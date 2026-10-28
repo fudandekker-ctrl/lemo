@@ -209,7 +209,10 @@ int main() {
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"deferred error roundtrip");
             auto capability=plan;capability.version=69;const auto new_wire=encode_local_plan(capability);
             require(encode_local_plan(decode_local_plan(new_wire))==new_wire,"v69 capability changed existing node layout");
-            auto unknown=capability;unknown.version=70;bool future_rejected=false;try{encode_local_plan(unknown);}catch(const std::exception &){future_rejected=true;}require(future_rejected,"unknown future LocalPlan capability accepted");
+            auto unknown=capability;unknown.version=71;bool future_rejected=false;try{encode_local_plan(unknown);}catch(const std::exception &){future_rejected=true;}require(future_rejected,"unknown future LocalPlan capability accepted");
+            auto series=capability;series.version=70;series.nodes[0].expressions={scalar_expression("__cspark_deferred_error",{integer_expression(7),integer_expression(4)})};
+            require(encode_local_plan(decode_local_plan(encode_local_plan(series)))==encode_local_plan(series),"v70 series state roundtrip");
+            series.version=69;bool series_rejected=false;try{encode_local_plan(series);}catch(const std::exception &){series_rejected=true;}require(series_rejected,"v69 admitted series zero-step state");
             plan.version=67;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"v67 admitted deferred error");
             auto old_wire=wire;old_wire.replace(old_wire.find("CSPARK_LOCAL_PLAN 68"),std::string("CSPARK_LOCAL_PLAN 68").size(),"CSPARK_LOCAL_PLAN 67");rejected=false;try{decode_local_plan(old_wire);}catch(const std::exception &){rejected=true;}require(rejected,"v67 reader admitted deferred error");
             for(auto state:{null_expression(),comparison_expression("=",integer_expression(1),integer_expression(1))}){

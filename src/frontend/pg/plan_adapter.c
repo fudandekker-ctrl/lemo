@@ -5,6 +5,7 @@
 #include <parser/parsetree.h>
 #include <parser/parse_coerce.h>
 #include <parser/parse_clause.h>
+#include <parser/parse_agg.h>
 #include <parser/parse_oper.h>
 #include <parser/parse_func.h>
 #include <parser/parse_collate.h>
@@ -209,11 +210,17 @@ typedef struct QueryScope {
 } QueryScope;
 
 typedef struct GraphBuild GraphBuild;
+typedef struct ScopedExecBinding {int parameter;uint32 scope,identity;} ScopedExecBinding;
+typedef struct GroupCaptureBinding {uint32 scope,position;int parameter;Node *expression;} GroupCaptureBinding;
 typedef struct PlanContext {
     int relation_ids[257],sources,entries;
     QueryScope *scope;
     GraphBuild *build;
     List *mark_params,*correlated_params;
+    uint32 capture_scope;
+    List *exec_bindings;
+    List *group_capture_bindings;
+    const CsparkPgExpr **capture_args;
     ParamListInfo params;
     bool validating,mark_true_only;
     bool child_refs;
@@ -247,7 +254,7 @@ static void scope_bindings(QueryScope *scope,PlanContext *context);
 static void scope_relations(QueryScope *scope,List **relations,List **seen);
 static void validate_scope(QueryScope *scope,PlanContext *context);
 static Plan *cte_subplan(Plan *owner,PlanContext *context);
-static bool empty_null_any(SubPlan *sub,PlanContext *context);
+static uint32 owned_exec_identity(PlanContext *context,int parameter);
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth);
 static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *context,int depth) {
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(CsparkPgExpr *)*out->children);
@@ -283,36 +290,39 @@ static bool values_field(Node *node,void *opaque){
     }
     return expression_tree_walker(node,values_field,opaque);
 }
-static bool sort_binding_node(Node *node) {
-    if(!node || !IsA(node,FuncExpr))return false;FuncExpr *f=(FuncExpr *)node;char *name=get_func_name(f->funcid);
-    if(!name || strcmp(name,"cspark_sort_demand") || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE || f->funcresulttype!=INT8OID || list_length(f->args)!=2)return false;
-    ListCell *cell;foreach(cell,f->args){Node *arg=lfirst(cell);if(!IsA(arg,Const) || ((Const *)arg)->consttype!=TEXTOID || ((Const *)arg)->constisnull)return false;}return true;
-}
-static bool contains_sort_binding(Node *node,void *unused) {
-    (void)unused;if(!node)return false;check_stack_depth();if(sort_binding_node(node))return true;
-    if(IsA(node,Query))return query_tree_walker((Query *)node,contains_sort_binding,NULL,0);
-    return expression_tree_walker(node,contains_sort_binding,NULL);
-}
-static Node *without_sort_binding(Node *node,void *unused) {
-    (void)unused;if(!node)return NULL;check_stack_depth();
-    if(sort_binding_node(node))return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
-    if(IsA(node,Query))return (Node *)query_tree_mutator((Query *)node,without_sort_binding,NULL,0);
-    return expression_tree_mutator(node,without_sort_binding,NULL);
-}
 static bool volatile_computation(Node *node) {
-    return contain_volatile_functions(contains_sort_binding(node,NULL)?without_sort_binding(node,NULL):node);
+    return contain_volatile_functions(node);
+}
+static void slot_numeric_typmod(CsparkPgExpr *out,Oid type,int32 typmod) {
+    if(type==NUMERICOID && typmod>=VARHDRSZ){int32 numeric=typmod-VARHDRSZ;out->precision=(numeric>>16)&65535;out->scale=numeric&2047;}
 }
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth) {
     CsparkPgExpr *out;bool integral_numeric_parameter=false;
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
+    /* Restore a complete PG-bound grouping operand before translating its
+     * internals. A raw parameter is not the grouped value of that operand. */
+    {ListCell *cell;foreach(cell,context->group_capture_bindings){GroupCaptureBinding *binding=lfirst(cell);
+        if(binding->scope==context->capture_scope && equal(node,binding->expression)){
+            const uint32 position=binding->position;
+            if(!position || position>(uint32)list_length(context->correlated_params))cspark_pg_unsupported("group capture scope identity");
+            const CsparkPgExpr *value=context->capture_args[position-1];out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=value->type;out->precision=value->precision;out->scale=value->scale;out->value="__cspark_bound_parameter";out->children=2;
+            const CsparkPgExpr **args=palloc0(2*sizeof(*args));CsparkPgExpr *typed=palloc0(sizeof(*typed)),*identity=palloc0(sizeof(*identity));typed->kind=CSPARK_PG_NULL;typed->type=value->type;typed->precision=value->precision;typed->scale=value->scale;
+            identity->kind=CSPARK_PG_INTEGER;identity->type=0;identity->value=psprintf("%d",position);args[0]=typed;args[1]=identity;out->args=args;return out;
+        }
+    }}
+    if(cspark_pg_integer_series(node)){
+        RangeTblFunction descriptor={0};descriptor.funcexpr=node;descriptor.funccolcount=1;(void)integer_series_call(&descriptor);
+        out=palloc0(sizeof(*out));out->type=owned_type(exprType(node));
+        if(owner){if(!IsA(owner,ProjectSet))cspark_pg_unsupported("target generator requires ProjectSet owner");out->kind=CSPARK_PG_SERIES_OUTPUT;}
+        else out->kind=CSPARK_PG_NULL; /* Type/coercion validation, no relational lowering. */
+        return out;
+    }
     if(IsA(node,SubPlan)){
         SubPlan *sub=(SubPlan *)node;
-        if(sub->subLinkType==EXPR_SUBLINK && sub->parParam){
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=owned_type(sub->firstColType);out->slot=register_correlated_scalar(sub,owner,context,depth);return out;
+        if(sub->subLinkType==EXPR_SUBLINK || sub->subLinkType==EXISTS_SUBLINK){
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=sub->subLinkType==EXISTS_SUBLINK?2:owned_type(sub->firstColType);out->slot=register_correlated_scalar(sub,owner,context,depth);return out;
         }
-        if(empty_null_any(sub,context)){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_BOOLEAN;out->type=2;out->value=sub->subLinkType==ALL_SUBLINK?"t":"f";return out;}
         out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=2;out->slot=register_mark_subplan(sub,owner,context,depth);
-        if(sub->subLinkType==ALL_SUBLINK){CsparkPgExpr *negated=palloc0(sizeof(*negated));const CsparkPgExpr **args=palloc(sizeof(*args));args[0]=out;negated->kind=CSPARK_PG_SCALAR;negated->type=2;negated->value="not";negated->children=1;negated->args=args;return negated;}
         return out;
     }
     if(IsA(node,SubLink)){
@@ -331,15 +341,20 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     if(IsA(node,Param)){
         Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
         if(param->paramkind==PARAM_EXEC && list_member_int(context->correlated_params,param->paramid)){
+            {ListCell *cell;foreach(cell,context->group_capture_bindings){GroupCaptureBinding *binding=lfirst(cell);
+                if(binding->scope==context->capture_scope && binding->parameter==param->paramid)cspark_pg_unsupported("group capture requires its complete bound operand");}}
+
             int position=1;ListCell *cell;foreach(cell,context->correlated_params){if(lfirst_int(cell)==param->paramid)break;++position;}
             out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=owned_type(param->paramtype);out->value="__cspark_bound_parameter";out->children=2;
             const CsparkPgExpr **args=palloc0(2*sizeof(*args));CsparkPgExpr *typed=palloc0(sizeof(*typed)),*identity=palloc0(sizeof(*identity));
-            typed->kind=CSPARK_PG_NULL;typed->type=out->type;identity->kind=CSPARK_PG_INTEGER;identity->type=0;identity->value=psprintf("%d",position);args[0]=typed;args[1]=identity;out->args=args;return out;
+            typed->kind=CSPARK_PG_NULL;typed->type=out->type;
+            if(context->capture_args){const CsparkPgExpr *binding=context->capture_args[position-1];typed->type=out->type=binding->type;typed->precision=out->precision=binding->precision;typed->scale=out->scale=binding->scale;}
+            identity->kind=CSPARK_PG_INTEGER;identity->type=0;identity->value=psprintf("%d",position);args[0]=typed;args[1]=identity;out->args=args;return out;
         }
         if(param->paramkind==PARAM_EXEC && list_member_int(context->mark_params,param->paramid)){ListCell *cell;unsigned slot=1;out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);
             foreach(cell,context->mark_params){if(lfirst_int(cell)==param->paramid){out->slot=slot;break;}++slot;}return out;}
         if(param->paramkind==PARAM_SUBLINK && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);out->slot=param->paramid;return out;}
-        if(param->paramkind==PARAM_EXEC && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=owned_type(param->paramtype);out->slot=param->paramid;return out;}
+        if(param->paramkind==PARAM_EXEC && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=owned_type(param->paramtype);out->slot=owned_exec_identity(context,param->paramid);return out;}
         if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
         if(param->paramid<=0)cspark_pg_unsupported("invalid external parameter number");
         (void)owned_type(param->paramtype);
@@ -383,7 +398,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         }
         if(owner && ((IsA(owner,ValuesScan) && v->varno==(int)((ValuesScan *)owner)->scan.scanrelid) ||
             (IsA(owner,FunctionScan) && v->varno==(int)((FunctionScan *)owner)->scan.scanrelid))){
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;return out;
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod);return out;
         }
         if(context->validating && context->scope && v->varno>0 && v->varno<=list_length(context->scope->query->rtable) && (rt_fetch(v->varno,context->scope->query->rtable)->rtekind==RTE_VALUES || rt_fetch(v->varno,context->scope->query->rtable)->rtekind==RTE_FUNCTION))
             return owned_expr((Node *)makeNullConst(v->vartype,v->vartypmod,v->varcollid),NULL,context,depth+1);
@@ -403,12 +418,12 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             Plan *producer=cte_subplan(owner,context);
             TargetEntry *target=get_tle_by_resno(producer->targetlist,v->varattno);
             if(!target || target->resjunk || exprType((Node *)target->expr)!=v->vartype)cspark_pg_unsupported("invalid CTE output slot/type");
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;return out;
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod>=VARHDRSZ?v->vartypmod:exprTypmod((Node *)target->expr));return out;
         }
         if(owner && IsA(owner,SubqueryScan) && v->varno==(int)((SubqueryScan *)owner)->scan.scanrelid) {
             Plan *child=((SubqueryScan *)owner)->subplan;
-            if(!get_tle_by_resno(child->targetlist,v->varattno))cspark_pg_unsupported("invalid subquery output slot");
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;return out;
+            TargetEntry *target=get_tle_by_resno(child->targetlist,v->varattno);if(!target)cspark_pg_unsupported("invalid subquery output slot");
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod>=VARHDRSZ?v->vartypmod:exprTypmod((Node *)target->expr));return out;
         }
         if(v->varno==OUTER_VAR || v->varno==INNER_VAR){
             Plan *child=owner?(v->varno==OUTER_VAR?outerPlan(owner):innerPlan(owner)):NULL;TargetEntry *target;
@@ -416,7 +431,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             target=list_nth(child->targetlist,v->varattno-1);if(exprType((Node *)target->expr)!=v->vartype)cspark_pg_unsupported("planned slot type mismatch");
             if(context->child_refs && (!IsA(target->expr,Const) || nullable_join_child(owner,v->varno))) {
                 out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);
-                out->relation=v->varno==OUTER_VAR?0:1;out->slot=v->varattno;return out;
+                out->relation=v->varno==OUTER_VAR?0:1;out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod>=VARHDRSZ?v->vartypmod:exprTypmod((Node *)target->expr));return out;
             }
             return owned_expr((Node *)target->expr,child,context,depth+1);
         }
@@ -432,7 +447,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     if(IsA(node,Var)){
         Var *v=(Var *)node;int *ids=context->scope?context->scope->relation_ids:context->relation_ids;
         if(v->varno<=0 || v->varno>=257 || !ids[v->varno])cspark_pg_unsupported("unmapped relation reference");
-        out->kind=CSPARK_PG_COLUMN;out->relation=ids[v->varno];out->slot=v->varattno;
+        out->kind=CSPARK_PG_COLUMN;out->relation=ids[v->varno];out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod);
     }else if(IsA(node,Const)){
         Const *c=(Const *)node;
         if(c->constisnull){out->kind=CSPARK_PG_NULL;
@@ -548,10 +563,6 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
-        if(sort_binding_node(node)){
-            if(!context->validating)cspark_pg_unsupported("unbound sort demand metadata");
-            return owned_expr((Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true),NULL,context,depth+1);
-        }
         if(name && !strcmp(name,"cspark_deferred_error") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
             if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=INT8OID)cspark_pg_unsupported("deferred error guard signature");
             out->kind=CSPARK_PG_SCALAR;out->value="__cspark_deferred_error";children(out,f->args,owner,context,depth);return out;
@@ -637,7 +648,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && !(candidate_aggregate && (t==UUIDOID || t==BYTEAOID)) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TIMESTAMPOID && t!=TIMEOID && t!=TIMESTAMPTZOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
         if(a->aggdistinct)name=psprintf("%s_distinct",name);
         if(a->aggfilter){name=psprintf("%s_filtered",name);args=lappend(args,a->aggfilter);}
-        out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);if(regression_count)regr_count_pair(out);
+        out->kind=CSPARK_PG_AGGREGATE;out->transition=a->aggtransno<0?0:(uint32)a->aggtransno+1;out->value=name;children(out,args,owner,context,depth);if(regression_count)regr_count_pair(out);
     }else if(IsA(node,CaseExpr)){
         CaseExpr *c=(CaseExpr *)node;List *args=NIL;ListCell *cell;Node *saved=context->case_argument;
         if(c->arg)context->case_argument=(Node *)c->arg;
@@ -808,86 +819,24 @@ static void scope_bindings(QueryScope *scope,PlanContext *context) {
 }
 static void query_bindings(Query *query,PlanContext *context) {scope_bindings(query_scope(query,NULL,0),context);}
 
-typedef struct InlineCte {CommonTableExpr *cte;int levels;} InlineCte;
-/* Mirrors PG 17.4 inline_cte's scope adjustment. Deterministic multi-reference
- * SELECTs follow Spark InlineCTE; explicit materialization is a separate path. */
-static bool inline_cte_reference(Node *node,InlineCte *context) {
-    if(!node)return false;
-    if(IsA(node,Query)){
-        ++context->levels;query_tree_walker((Query *)node,inline_cte_reference,context,QTW_EXAMINE_RTES_AFTER);--context->levels;return false;
-    }
-    if(IsA(node,RangeTblEntry)){
-        RangeTblEntry *r=(RangeTblEntry *)node;
-        if(r->rtekind==RTE_CTE && r->ctelevelsup==(Index)context->levels && !strcmp(r->ctename,context->cte->ctename)){
-            Query *copy=(Query *)copyObject(context->cte->ctequery);
-            if(context->levels)IncrementVarSublevelsUp((Node *)copy,context->levels,1);
-            r->rtekind=RTE_SUBQUERY;r->subquery=copy;r->security_barrier=false;
-            r->ctename=NULL;r->ctelevelsup=0;r->self_reference=false;r->coltypes=NIL;r->coltypmods=NIL;r->colcollations=NIL;
-        }
-        return false;
-    }
-    return expression_tree_walker(node,inline_cte_reference,context);
-}
-static bool projection_sublink(Node *node,void *unused) {
-    (void)unused;if(!node)return false;check_stack_depth();if(IsA(node,SubLink))return true;
-    if(IsA(node,Query))return query_tree_walker((Query *)node,projection_sublink,NULL,0);
-    return expression_tree_walker(node,projection_sublink,NULL);
-}
-/* Expand a single-reference projection before owned checks add artificial
- * volatility. Keep grouping, ordering, joins and security boundaries intact. */
-static bool inline_control_projection(Query *query,int index) {
-    if(query->groupClause || query->groupingSets || query->havingQual || query->hasAggs || query->hasWindowFuncs || query->hasRowSecurity || list_length(query->jointree->fromlist)!=1)return false;
-    Node *source=linitial(query->jointree->fromlist);if(!IsA(source,RangeTblRef) || ((RangeTblRef *)source)->rtindex!=index)return false;
-    RangeTblEntry *rte=list_nth(query->rtable,index-1);if(rte->rtekind!=RTE_SUBQUERY || rte->lateral || rte->security_barrier)return false;
-    Query *body=rte->subquery;
-    if(!body || !projection_sublink((Node *)body,NULL) || body->hasAggs || body->groupClause || body->groupingSets || body->havingQual || body->windowClause || body->hasTargetSRFs || body->distinctClause || body->sortClause || body->limitCount || body->limitOffset || body->setOperations || body->cteList || body->rowMarks || body->hasRowSecurity || volatile_computation((Node *)body))return false;
-    if(list_length(body->jointree->fromlist)>1 || (body->jointree->fromlist && !IsA(linitial(body->jointree->fromlist),RangeTblRef)))return false;
-    body=copyObject(body);OffsetVarNodes((Node *)body,list_length(query->rtable),0);IncrementVarSublevelsUp((Node *)body,-1,1);
-    bool sublinks=query->hasSubLinks;Query *rewritten=(Query *)ReplaceVarsFromTargetList((Node *)query,index,0,rte,body->targetList,REPLACEVARS_REPORT_ERROR,0,&sublinks);
-    rewritten->hasSubLinks|=sublinks || body->hasSubLinks;rewritten->hasRowSecurity|=body->hasRowSecurity;
-    rewritten->jointree->fromlist=body->jointree->fromlist;rewritten->jointree->quals=(Node *)make_and_qual(rewritten->jointree->quals,body->jointree->quals);
-    CombineRangeTables(&rewritten->rtable,&rewritten->rteperminfos,body->rtable,body->rteperminfos);
-    rewritten->rtable=list_delete_nth_cell(rewritten->rtable,index-1);
-    for(int old=index+1;old<=list_length(rewritten->rtable)+1;++old)ChangeVarNodes((Node *)rewritten,old,old-1,0);
-    *query=*rewritten;return true;
-}
-static void inline_safe_ctes(Query *query) {
-    ListCell *cell;List *retained=NIL;
-    if(query->hasRecursive || query->hasModifyingCTE)cspark_pg_unsupported("recursive/modifying CTE unsupported");
-    foreach(cell,query->cteList){CommonTableExpr *cte=lfirst(cell);Query *body;InlineCte context;
-        if(!IsA(cte->ctequery,Query))cspark_pg_unsupported("invalid CTE query");body=(Query *)cte->ctequery;
-        if(cte->cterecursive ||
-           (cte->cterefcount>1 && cte->ctematerialized!=CTEMaterializeNever && contain_mutable_functions((Node *)body)) ||
-           body->commandType!=CMD_SELECT || body->rowMarks || volatile_computation((Node *)body))
-            cspark_pg_unsupported("CTE requires nonvolatile SELECT and immutable default multi-reference body");
-        if(cte->ctematerialized==CTEMaterializeAlways) {
-            if(contain_mutable_functions((Node *)body))cspark_pg_unsupported("materialized CTE requires immutable SELECT");
-            retained=lappend(retained,cte);continue;
-        }
-        int projection=0;
-        if(cte->cterefcount==1 && body->hasSubLinks && list_length(query->jointree->fromlist)==1 && IsA(linitial(query->jointree->fromlist),RangeTblRef)){
-            int index=((RangeTblRef *)linitial(query->jointree->fromlist))->rtindex;RangeTblEntry *r=list_nth(query->rtable,index-1);
-            if(r->rtekind==RTE_CTE && r->ctelevelsup==0 && !strcmp(r->ctename,cte->ctename))projection=index;
-        }
-        context.cte=cte;context.levels=-1;inline_cte_reference((Node *)query,&context);
-        if(projection)inline_control_projection(query,projection);
-    }
-    query->cteList=retained;
-}
 /* Child result signatures are fixed first. Refresh outer Vars by position,
  * before re-resolving operators/casts, rather than by display names. */
 static Node *refresh_derived_var(Node *node,void *opaque) {
     QueryScope *scope=opaque;Query *query=scope->query;
     if(!node)return NULL;
     if(IsA(node,Var)){
-        Var *v=copyObject((Var *)node);
-        if(v->varlevelsup)return (Node *)v;
+        Var *v=copyObject((Var *)node);QueryScope *binding=scope;
+        /* Correlated Vars keep their lexical identity, but use the converted
+         * field type of that same ancestor binding. No expression is pulled
+         * across a query boundary and varlevelsup/varno/attno remain unchanged. */
+        for(unsigned level=0;level<v->varlevelsup;++level){if(!binding->parent)cspark_pg_unsupported("outer derived binding scope");binding=binding->parent;}
+        query=binding->query;
         if(v->varno>0 && v->varno<=list_length(query->rtable)){
             RangeTblEntry *r=rt_fetch(v->varno,query->rtable);
             if(r->rtekind==RTE_VALUES){
                 if(v->varattno<=0 || v->varattno>list_length(r->coltypes))cspark_pg_unsupported("invalid VALUES column");
                 v->vartype=list_nth_oid(r->coltypes,v->varattno-1);v->vartypmod=list_nth_int(r->coltypmods,v->varattno-1);v->varcollid=list_nth_oid(r->colcollations,v->varattno-1);
-            }else if(scope->children[v->varno]){TargetEntry *target=get_tle_by_resno(scope->children[v->varno]->query->targetList,v->varattno);
+            }else if(binding->children[v->varno]){TargetEntry *target=get_tle_by_resno(binding->children[v->varno]->query->targetList,v->varattno);
                 if(!target || target->resjunk)cspark_pg_unsupported("invalid derived field reference");
                 v->vartype=exprType((Node *)target->expr);v->vartypmod=exprTypmod((Node *)target->expr);v->varcollid=exprCollation((Node *)target->expr);
             }
@@ -1424,14 +1373,18 @@ static bool raw_group_subquery(Node *node,void *unused) {
     if(IsA(node,SubLink) || IsA(node,Query))return true;
     return raw_expression_tree_walker(node,raw_group_subquery,NULL);
 }
-static bool correlated_group_consumer(Node *node,void *unused) {
-    if(!node || IsA(node,Query))return false;(void)unused;
-    if(IsA(node,SubLink)){SubLink *link=(SubLink *)node;
-        if(!IsA(link->subselect,Query))return true;
-        for(int level=1;level<=64;++level)if(contain_vars_of_level(link->subselect,level))return true;
-        return false;
+typedef struct GroupBindingWitness {List *groups;unsigned depth;} GroupBindingWitness;
+static Node *group_binding_witness(Node *node,void *opaque){
+    GroupBindingWitness *context=opaque;ListCell *cell;if(!node)return NULL;check_stack_depth();
+    if(context->depth>64)cspark_pg_unsupported("group binding witness depth");
+    if(IsA(node,Query)){Node *result;++context->depth;result=(Node *)query_tree_mutator((Query *)node,group_binding_witness,context,0);--context->depth;return result;}
+    if(context->depth){
+        Node *value=group_comparison_expression(node,NULL);
+        foreach(cell,context->groups){Node *group=copyObject(lfirst(cell));IncrementVarSublevelsUp(group,context->depth,0);
+            if(equal(value,group))return (Node *)makeNullConst(exprType(node),exprTypmod(node),exprCollation(node));
+        }
     }
-    return expression_tree_walker(node,correlated_group_consumer,NULL);
+    return expression_tree_mutator(node,group_binding_witness,context);
 }
 /* PG can deduplicate an identity CAST with an uncast SELECT expression. Restore
  * the actual GROUP BY domain after owned typing, retaining output casts/aliases. */
@@ -1448,14 +1401,21 @@ static void reconcile_group_casts(QueryScope *scope,List *original_targets,Norma
         }
     }
     if(!source)cspark_pg_unsupported("missing raw grouping scope");
-    if(raw_group_subquery((Node *)source->groupClause,NULL) || (query->hasSubLinks && query_tree_walker(query,correlated_group_consumer,NULL,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES)))
-        cspark_pg_unsupported("grouping casts with correlated consumers or group subqueries require preserved binding");
+    if(raw_group_subquery((Node *)source->groupClause,NULL))
+        cspark_pg_unsupported("grouping casts with group subqueries require preserved binding");
     NormalizeContext local=*context;ParseState *binding=scope->parent?group_scope_parse_state(scope,context):context->pstate;
     local.pstate=binding;GroupClauseBinding leaves={&local,binding,NIL};
     List *raw=(List *)bind_group_clause((Node *)source->groupClause,&leaves,0);
     ParseState state=*binding;state.p_next_resno=list_length(query->targetList)+1;state.p_paramref_hook=group_clause_proxy;state.p_coerce_param_hook=NULL;state.p_ref_hook_state=&leaves;
     query->groupClause=transformGroupClause(&state,raw,&query->groupingSets,&query->targetList,query->sortClause,EXPR_KIND_GROUP_BY,false);
     retain_group_targets(query);changed=true;
+    /* Raw grouping restoration can separate an identity output cast from its
+     * input. Reuse PG's scope-aware grouping check, including correlated Vars
+     * inside SubLinks, against those restored domains. */
+    {GroupBindingWitness witness={NIL,0};ListCell *key;
+        foreach(key,query->groupClause){TargetEntry *entry=get_sortgroupclause_tle(lfirst(key),query->targetList);witness.groups=lappend(witness.groups,group_comparison_expression((Node *)entry->expr,NULL));}
+        Query *checked=query_tree_mutator(query,group_binding_witness,&witness,0);parseCheckAggregates(binding,checked);
+    }
     if(changed || normalized_casts){List *groups=NIL;
         foreach(group_cell,query->groupClause){SortGroupClause *group=lfirst(group_cell);foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){groups=lappend(groups,group_comparison_expression((Node *)entry->expr,NULL));break;}}}
         foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(ungrouped_converted_var(group_comparison_expression((Node *)entry->expr,NULL),groups))
@@ -1497,23 +1457,6 @@ static List *union_targets(Node *node,Query *query,int depth) {
     }
     return outputs;
 }
-/* Semantic decorrelation only: equality-correlated scalar global aggregates
- * become grouped relations and a left join, with an explicit empty-input arm.
- * No Join order, distribution or runtime strategy is selected here. */
-static Node *empty_aggregate_value(Node *node,void *unused) {
-    (void)unused;if(!node)return NULL;
-    if(IsA(node,Aggref)){
-        Aggref *agg=(Aggref *)node;char *name=get_func_name(agg->aggfnoid);
-        if(name && (!strcmp(name,"count") || (get_func_namespace(agg->aggfnoid)==PG_CATALOG_NAMESPACE && !strcmp(name,"regr_count"))))return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
-        return (Node *)makeNullConst(agg->aggtype,-1,agg->aggcollid);
-    }
-    return expression_tree_mutator(node,empty_aggregate_value,NULL);
-}
-static Node *append_semantic_join(Query *query,Node *left,Node *right,JoinType type,Node *quals) {
-    RangeTblEntry *rte=makeNode(RangeTblEntry);JoinExpr *join=makeNode(JoinExpr);
-    rte->rtekind=RTE_JOIN;rte->jointype=type;rte->inFromCl=true;rte->eref=makeAlias("__semantic_join",NIL);
-    query->rtable=lappend(query->rtable,rte);join->jointype=type;join->larg=left;join->rarg=right;join->quals=quals;join->rtindex=list_length(query->rtable);return (Node *)join;
-}
 /* Read-only lexical frames bind CTE ownership for source safety checks.
  * They generate no plan and follow the same ctelevelsup/name ownership as PG. */
 typedef struct CorrelationScope {Query *query;const struct CorrelationScope *parent;unsigned depth;} CorrelationScope;
@@ -1529,9 +1472,6 @@ static bool correlation_cte(const CorrelationScope *scope,RangeTblEntry *r,Corre
 }
 typedef struct CorrelationSafetyMemo {List *safe,*active;unsigned entries;} CorrelationSafetyMemo;
 typedef struct CorrelationSafety {const CorrelationScope *scope;CorrelationSafetyMemo *memo;} CorrelationSafety;
-/* A new grouped decorrelation must not pre-evaluate failing expressions in
- * unrelated key groups. Admit a pure RHS; existing global-aggregate behavior
- * remains separate. All ordinary owned-plan checks still run afterwards. */
 /* Prove integer-leaf range widening or an exact finite NUMERIC literal
  * inside its DECIMAL grid, without executing a cast or catching errors. */
 static bool exact_decimal_cast(FuncExpr *function) {
@@ -1623,7 +1563,6 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
         if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || !name ||
            (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && !exact_integer_numeric_add(op)))return true;
     }else if(IsA(node,FuncExpr)){FuncExpr *func=(FuncExpr *)node;Oid from;
-        if(sort_binding_node(node))return false;
         if(exact_decimal_cast(func) || exact_integer_literal_cast(func))return false;
         if(get_func_namespace(func->funcid)!=PG_CATALOG_NAMESPACE || list_length(func->args)!=1 || func->funcformat==COERCE_EXPLICIT_CALL)return true;
         from=exprType(linitial(func->args));
@@ -1643,1190 +1582,7 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
 static bool unsafe_grouped_rhs(Node *node,const CorrelationScope *scope) {
     CorrelationSafetyMemo memo={NIL,NIL,0};CorrelationSafety safety={scope,&memo};return unsafe_grouped_expression(node,&safety);
 }
-static bool grouped_correlation_keys(Query *query,List *locals,const CorrelationScope *scope) {
-    ListCell *cell,*target,*local;
-    foreach(cell,locals){Node *key=lfirst(cell);
-        /* Equality fixes the entire local expression, not just a physical
-         * column. Every actual grouping expression must match such a key. */
-        if(IsA(key,Var)){Var *field=(Var *)key;
-            if(field->varlevelsup || field->varno<=0 || field->varno>list_length(query->rtable) || field->varattno<=0)return false;
-        }else if(unsafe_grouped_rhs(key,scope))return false;
-    }
-    foreach(cell,query->groupClause){SortGroupClause *group=lfirst(cell);bool matched=false;
-        foreach(target,query->targetList){TargetEntry *entry=lfirst(target);
-            if(entry->ressortgroupref!=group->tleSortGroupRef)continue;
-            Node *key=strip_implicit_coercions((Node *)entry->expr);
-            foreach(local,locals)if(equal(key,lfirst(local))){matched=true;break;}
-            break;
-        }
-        if(!matched)return false;
-    }
-    return !unsafe_grouped_rhs((Node *)query,scope);
-}
-static Node *correlated_condition(Node *test,Node *yes,Node *no) {
-    CaseExpr *result=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);
-    result->casetype=exprType(yes);result->casecollid=exprCollation(yes);result->location=-1;
-    when->expr=(Expr *)test;when->result=(Expr *)yes;result->args=list_make1(when);result->defresult=(Expr *)no;return (Node *)result;
-}
-static Node *having_is_true(Node *value) {
-    BooleanTest *test=makeNode(BooleanTest);test->arg=(Expr *)value;test->booltesttype=IS_TRUE;test->location=-1;return (Node *)test;
-}
 typedef struct GroupCorrelationCheck {Query *query;List *keys;} GroupCorrelationCheck;
-typedef struct SortDemand {Query *query;char *label,*original_name;Node *binding;int aggregate_location,original_location;} SortDemand;
-/* 1: complete blocking input; 2: ordered streaming/post-Sort.
- * Unknown and incremental frontiers are deliberately not guessed. */
-static bool sorted_scalar_queries(Node *node,void *opaque) {
-    List **queries=opaque;if(!node)return false;check_stack_depth();
-    if(IsA(node,SubLink)){SubLink *link=(SubLink *)node;
-        if(link->subLinkType==EXPR_SUBLINK && IsA(link->subselect,Query)){
-            Query *q=(Query *)link->subselect;
-            if((q->sortClause || (q->distinctClause && !q->hasDistinctOn)) && !q->limitCount && !q->limitOffset && !q->hasAggs && !q->groupClause && !q->havingQual && !q->windowClause && !q->setOperations && projection_sublink((Node *)q,NULL))*queries=lappend(*queries,q);
-        }
-    }
-    if(IsA(node,Query))return query_tree_walker((Query *)node,sorted_scalar_queries,opaque,0);
-    return expression_tree_walker(node,sorted_scalar_queries,opaque);
-}
-typedef struct SortProof {List *children;bool *safe;} SortProof;
-static Node *sort_proof_node(Node *node,void *opaque);
-static Query *sort_proof_query(Query *query,bool *safe) {
-    if(query->commandType!=CMD_SELECT || list_length(query->rtable)>256 || query->hasRecursive || query->hasModifyingCTE || query->hasRowSecurity || query->rowMarks ||
-       (query->limitCount && !integer_series_fixed_argument(query->limitCount)) || (query->limitOffset && !integer_series_fixed_argument(query->limitOffset)))*safe=false;
-    ListCell *cell;foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_RELATION && !cspark_pg_mapped(r->relid))*safe=false;}
-    SortProof proof={NIL,safe};Query *copy=query_tree_mutator(query,sort_proof_node,&proof,0);
-    copy->limitCount=NULL;copy->limitOffset=NULL;copy->hasSubLinks=false;
-    foreach(cell,proof.children){RangeTblEntry *r=palloc0(sizeof(*r));r->type=T_RangeTblEntry;r->rtekind=RTE_SUBQUERY;r->subquery=lfirst(cell);r->eref=makeAlias("__sort_proof",NIL);copy->rtable=lappend(copy->rtable,r);}
-    return copy;
-}
-static Node *sort_proof_node(Node *node,void *opaque) {
-    SortProof *proof=opaque;if(!node)return NULL;check_stack_depth();
-    if(IsA(node,Query))return (Node *)sort_proof_query((Query *)node,proof->safe);
-    if(IsA(node,SubLink)){SubLink *link=(SubLink *)node;
-        if(link->subLinkType!=EXPR_SUBLINK || !IsA(link->subselect,Query)){*proof->safe=false;return copyObject(node);}
-        proof->children=lappend(proof->children,sort_proof_query((Query *)link->subselect,proof->safe));
-        return (Node *)makeNullConst(exprType(node),exprTypmod(node),exprCollation(node));
-    }
-    return expression_tree_mutator(node,sort_proof_node,opaque);
-}
-static bool expression_subplan(Node *node,void *unused) {
-    (void)unused;if(!node)return false;check_stack_depth();if(IsA(node,SubPlan))return true;
-    return expression_tree_walker(node,expression_subplan,NULL);
-}
-static bool expression_exec_param(Node *node,void *unused) {
-    (void)unused;if(!node)return false;check_stack_depth();if(IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXEC)return true;
-    return expression_tree_walker(node,expression_exec_param,NULL);
-}
-static int sort_plan_demand(Plan *plan) {
-    bool postponed=false;unsigned depth=0;
-    while(plan && depth++<128){
-        if(IsA(plan,IncrementalSort))return 0;
-        if(IsA(plan,Sort))return postponed?2:1;
-        if(IsA(plan,Result)){if(empty_result(plan))return 2;if(expression_exec_param((Node *)plan->targetlist,NULL))return 0;postponed|=expression_subplan((Node *)plan->targetlist,NULL);plan=outerPlan(plan);continue;}
-        if(IsA(plan,Material)){plan=outerPlan(plan);continue;}
-        /* These streams do not buffer a complete upper relation. */
-        if(IsA(plan,ValuesScan) || IsA(plan,ForeignScan) || IsA(plan,SeqScan) || IsA(plan,IndexScan) || IsA(plan,IndexOnlyScan) || IsA(plan,CteScan) || IsA(plan,SubqueryScan) || IsA(plan,NestLoop) || IsA(plan,HashJoin) || IsA(plan,MergeJoin))return 2;
-        return 0;
-    }
-    return 0;
-}
-/* Ordinary DISTINCT must evaluate its input keys before a blocking hash
- * aggregate or complete sort can produce even the first distinct row. A
- * streaming Unique has a different duplicate-dependent demand; reject it. */
-static int distinct_plan_demand(Plan *plan) {
-    unsigned depth=0;
-    while(plan && depth++<128){
-        if(IsA(plan,Result)){
-            if(empty_result(plan))return 3;
-            if(expression_subplan((Node *)plan->targetlist,NULL) || expression_exec_param((Node *)plan->targetlist,NULL))return 0;
-            plan=outerPlan(plan);continue;
-        }
-        if(IsA(plan,Material)){plan=outerPlan(plan);continue;}
-        /* ORDER BY above a hash/streaming DISTINCT consumes its complete
-         * output too; its keys are the ordinary DISTINCT value itself. */
-        if(IsA(plan,Sort))return 1;
-        if(IsA(plan,Agg)){
-            Agg *aggregate=(Agg *)plan;
-            if(aggregate->aggstrategy==AGG_HASHED)return 1;
-            if(aggregate->aggstrategy==AGG_SORTED && outerPlan(plan) && IsA(outerPlan(plan),Sort))return 1;
-        }
-        if(IsA(plan,Unique) && outerPlan(plan) && IsA(outerPlan(plan),Sort))return 1;
-        return 0;
-    }
-    return 0;
-}
-static bool aggregate_references(Node *node,void *opaque) {
-    List **references=opaque;if(!node)return false;check_stack_depth();
-    if(IsA(node,Aggref) && !((Aggref *)node)->agglevelsup)*references=lappend(*references,node);
-    if(IsA(node,Query))return query_tree_walker((Query *)node,aggregate_references,opaque,0);
-    return expression_tree_walker(node,aggregate_references,opaque);
-}
-static bool nested_aggregate_query(Node *node,void *unused) {
-    (void)unused;if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){Query *q=(Query *)node;
-        if(q->hasAggs && (projection_sublink((Node *)q->targetList,NULL) || projection_sublink(q->havingQual,NULL)))return true;
-        return query_tree_walker(q,nested_aggregate_query,NULL,0);
-    }
-    return expression_tree_walker(node,nested_aggregate_query,NULL);
-}
-static List *capture_sort_demands(Query *query) {
-    List *originals=NIL,*copies=NIL,*demands=NIL;ListCell *a,*b,*p;bool safe=true;
-    List *aggregates=NIL,*aggregate_copies=NIL;if(nested_aggregate_query((Node *)query,NULL))aggregate_references((Node *)query,&aggregates);
-    sorted_scalar_queries((Node *)query,&originals);if(!originals && !aggregates)return NIL;
-    Query *proof=sort_proof_query(query,&safe);CorrelationScope scope={proof,NULL,0};
-    if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))return NIL;
-    Query *copy=copyObject(query);sorted_scalar_queries((Node *)copy,&copies);if(aggregates)aggregate_references((Node *)copy,&aggregate_copies);
-    if(list_length(originals)!=list_length(copies))cspark_pg_unsupported("sort demand snapshot identity");
-    /* SQL identifiers are shorter than NAMEDATALEN. These planner-only
-     * labels cannot collide with user aliases. Temporary live-query labels
-     * survive preparation copies and are restored before owned conversion. */
-    char marker[NAMEDATALEN+1];memset(marker,'_',NAMEDATALEN);marker[NAMEDATALEN]='\0';
-    unsigned ordinal=0;forboth(a,originals,b,copies){Query *q=lfirst(b);TargetEntry *output=NULL;
-        foreach(p,q->targetList){TargetEntry *t=lfirst(p);if(!t->resjunk){if(output){output=NULL;break;}output=t;}}
-        if(!output)continue;SortDemand *d=palloc0(sizeof(*d));d->query=lfirst(a);d->label=psprintf("%ssort_demand_%u",marker,++ordinal);output->resname=d->label;
-        foreach(p,d->query->targetList){TargetEntry *live=lfirst(p);if(!live->resjunk){d->original_name=live->resname;live->resname=d->label;break;}}
-        demands=lappend(demands,d);
-    }
-    if(list_length(aggregates)!=list_length(aggregate_copies))cspark_pg_unsupported("aggregate snapshot identity");
-    int identity=-1000000;forboth(a,aggregates,b,aggregate_copies){Aggref *live=lfirst(a),*saved=lfirst(b);SortDemand *d=palloc0(sizeof(*d));
-        d->aggregate_location=--identity;d->original_location=live->location;live->location=d->aggregate_location;saved->location=d->aggregate_location;
-        d->label=psprintf("@aggregate-transition:%d",d->aggregate_location);demands=lappend(demands,d);
-    }
-    if(!demands)return NIL;
-    char *payload=nodeToString(copy);Oid types[2]={TEXTOID,TEXTOID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_sort_demand")),2,types,false);
-    foreach(p,demands){SortDemand *d=lfirst(p);Node *tree=(Node *)makeConst(TEXTOID,-1,DEFAULT_COLLATION_OID,-1,CStringGetTextDatum(payload),false,false);
-        Node *label=(Node *)makeConst(TEXTOID,-1,DEFAULT_COLLATION_OID,-1,CStringGetTextDatum(d->label),false,false);
-        d->binding=(Node *)makeFuncExpr(function,INT8OID,list_make2(tree,label),InvalidOid,InvalidOid,COERCE_EXPLICIT_CALL);
-    }
-    return demands;
-}
-static Node *query_sort_demand(Query *query,List *demands) {
-    ListCell *cell,*target;foreach(target,query->targetList){TargetEntry *t=lfirst(target);if(t->resjunk)continue;
-        foreach(cell,demands){SortDemand *d=lfirst(cell);if(!d->aggregate_location && t->resname && !strcmp(t->resname,d->label)){t->resname=d->original_name;return copyObject(d->binding);}}
-        break;
-    }return NULL;
-}
-static Node *aggregate_transition_binding(Aggref *aggregate,List *demands) {
-    ListCell *cell;foreach(cell,demands){SortDemand *d=lfirst(cell);if(d->aggregate_location && d->aggregate_location==aggregate->location)return copyObject(d->binding);}return NULL;
-}
-static bool restore_sort_labels(Node *node,void *opaque) {
-    if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){query_sort_demand((Query *)node,(List *)opaque);return query_tree_walker((Query *)node,restore_sort_labels,opaque,0);}
-    if(IsA(node,Aggref)){ListCell *cell;foreach(cell,(List *)opaque){SortDemand *d=lfirst(cell);if(d->aggregate_location && d->aggregate_location==((Aggref *)node)->location){((Aggref *)node)->location=d->original_location;break;}}}
-    return expression_tree_walker(node,restore_sort_labels,opaque);
-}
-typedef struct SortBoundPlan {char *payload;PlannedStmt *planned;List *distinct_labels,*erased_aggregates;} SortBoundPlan;
-typedef struct SortBindContext {ParamListInfo params;const char *text;int options;List *plans;} SortBindContext;
-static Node *fold_aggregate_control(Node *node,void *opaque) {
-    ParamListInfo params=opaque;if(!node)return NULL;check_stack_depth();
-    if(IsA(node,Query)){
-        Query *copy=copyObject((Query *)node);PlannerGlobal global;PlannerInfo root;
-        memset(&global,0,sizeof(global));memset(&root,0,sizeof(root));global.type=T_PlannerGlobal;root.type=T_PlannerInfo;global.boundParams=params;root.glob=&global;root.parse=copy;
-        copy->targetList=(List *)eval_const_expressions(&root,(Node *)copy->targetList);
-        copy->havingQual=eval_const_expressions(&root,copy->havingQual);
-        if(!copy->groupingSets){List *gates=list_copy(make_ands_implicit((Expr *)copy->havingQual));ListCell *cell;
-            if(copy->groupClause && copy->jointree){
-                /* Ordinary explicit grouping has no result group on empty
-                 * input. A global aggregate still has a row and may demand
-                 * target/HAVING subqueries, so do not apply this there. */
-                copy->jointree->quals=eval_const_expressions(&root,copy->jointree->quals);
-                gates=list_concat(gates,list_copy(make_ands_implicit((Expr *)copy->jointree->quals)));
-            }
-            foreach(cell,gates){Node *clause=lfirst(cell);
-                if(IsA(clause,Const) && ((Const *)clause)->consttype==BOOLOID && (((Const *)clause)->constisnull || !DatumGetBool(((Const *)clause)->constvalue))){
-                    /* A never-TRUE HAVING gate closes input and output;
-                     * an explicit group's WHERE gate also leaves no group. */
-                    copy->targetList=NIL;copy->havingQual=NULL;break;
-                }
-            }
-        }
-        return (Node *)query_tree_mutator(copy,fold_aggregate_control,opaque,0);
-    }
-    return expression_tree_mutator(node,fold_aggregate_control,opaque);
-}
-
-/* Only an actual constant-false/NULL one-time input gate proves no rows.
- * A false aggregate output qual does not suppress transition evaluation. */
-static bool aggregate_input_empty(Plan *plan) {
-    if(!plan || !IsA(plan,Result))return false;
-    Node *qual=((Result *)plan)->resconstantqual;if(!qual || !IsA(qual,List))return false;
-    ListCell *cell;foreach(cell,(List *)qual){Node *clause=lfirst(cell);
-        if(IsA(clause,Const)){Const *c=(Const *)clause;
-            if(c->consttype==BOOLOID && (c->constisnull || !DatumGetBool(c->constvalue)))return true;
-        }
-    }
-    return false;
-}
-typedef struct AggregateTransitionSearch {int identity,rank;bool found,input_empty;} AggregateTransitionSearch;
-static bool find_aggregate_transition(Node *node,void *opaque) {
-    AggregateTransitionSearch *search=opaque;if(!node)return false;check_stack_depth();
-    if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;if(a->location==search->identity){
-        int rank=search->input_empty?0:a->aggtransno+1;
-        if(a->aggtransno<0 || (search->found && search->rank!=rank))cspark_pg_unsupported("ambiguous aggregate transition identity");search->found=true;search->rank=rank;
-    }}
-    return expression_tree_walker(node,find_aggregate_transition,opaque);
-}
-static void search_aggregate_plan(Plan *plan,AggregateTransitionSearch *search) {
-    if(!plan)return;check_stack_depth();
-    search->input_empty=IsA(plan,Agg) && aggregate_input_empty(outerPlan(plan));
-    find_aggregate_transition((Node *)plan->targetlist,search);find_aggregate_transition((Node *)plan->qual,search);
-    search->input_empty=false;
-    search_aggregate_plan(outerPlan(plan),search);search_aggregate_plan(innerPlan(plan),search);ListCell *cell;
-    if(IsA(plan,SubqueryScan))search_aggregate_plan(((SubqueryScan *)plan)->subplan,search);
-    else if(IsA(plan,Append)){foreach(cell,((Append *)plan)->appendplans)search_aggregate_plan(lfirst(cell),search);}
-    else if(IsA(plan,MergeAppend)){foreach(cell,((MergeAppend *)plan)->mergeplans)search_aggregate_plan(lfirst(cell),search);}
-}
-static Node *bind_sort_demand(Node *node,void *opaque) {
-    SortBindContext *context=opaque;if(!node)return NULL;check_stack_depth();
-    if(IsA(node,Query))return (Node *)query_tree_mutator((Query *)node,bind_sort_demand,opaque,0);
-    if(sort_binding_node(node)){
-        FuncExpr *function=(FuncExpr *)node;char *payload=TextDatumGetCString(((Const *)linitial(function->args))->constvalue);
-        char *label=TextDatumGetCString(((Const *)lsecond(function->args))->constvalue);ListCell *cell;SortBoundPlan *binding=NULL;
-        foreach(cell,context->plans){SortBoundPlan *prior=lfirst(cell);if(!strcmp(prior->payload,payload)){binding=prior;break;}}
-        if(!binding){
-            Node *tree=stringToNode(payload);if(!IsA(tree,Query))cspark_pg_unsupported("sort demand snapshot kind");
-            bool safe=true;Query *proof=sort_proof_query((Query *)tree,&safe);CorrelationScope scope={proof,NULL,0};
-            if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))cspark_pg_unsupported("sort demand snapshot proof");
-            /* nodeToString/stringToNode deliberately discard source locations.
-             * Reapply compiler identities to the untouched decoded snapshot
-             * in the same Query traversal order, before native planning. */
-            List *references=NIL;aggregate_references(tree,&references);int aggregate_identity=-1000000;
-            foreach(cell,references)((Aggref *)lfirst(cell))->location=--aggregate_identity;
-            binding=palloc0(sizeof(*binding));binding->payload=payload;
-            if(references){
-                Node *folded=fold_aggregate_control(tree,context->params);List *retained=NIL,*identities=NIL;aggregate_references(folded,&retained);
-                foreach(cell,retained){int id=((Aggref *)lfirst(cell))->location;if(id>=-1000000 || id<aggregate_identity)cspark_pg_unsupported("aggregate erasure proof lost identity");identities=lappend_int(identities,id);}
-                foreach(cell,references){int id=((Aggref *)lfirst(cell))->location;if(!list_member_int(identities,id))binding->erased_aggregates=lappend_int(binding->erased_aggregates,id);}
-            }
-            List *queries=NIL;sorted_scalar_queries(tree,&queries);
-            foreach(cell,queries){Query *q=lfirst(cell);ListCell *entry;if(!q->distinctClause || q->hasDistinctOn)continue;
-                foreach(entry,q->targetList){TargetEntry *t=lfirst(entry);if(!t->resjunk){if(t->resname)binding->distinct_labels=lappend(binding->distinct_labels,pstrdup(t->resname));break;}}
-            }
-            /* The real planning call supplies bound params for a custom plan,
-             * and NULL for a generic plan. Do not freeze that choice at PREPARE. */
-            binding->planned=standard_planner((Query *)tree,context->text,context->options,context->params);context->plans=lappend(context->plans,binding);
-        }
-        int identity=0,used=0;
-        if(sscanf(label,"@aggregate-transition:%d%n",&identity,&used)==1 && used>0 && !label[used]){
-            AggregateTransitionSearch search={identity,0,false,false};search_aggregate_plan(binding->planned->planTree,&search);
-            foreach(cell,binding->planned->subplans)search_aggregate_plan(lfirst(cell),&search);
-            if((!search.found || !search.rank) && !list_member_int(binding->erased_aggregates,identity))cspark_pg_unsupported("aggregate transition identity not preserved");
-            return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(search.rank),false,true);
-        }
-        bool distinct=false;foreach(cell,binding->distinct_labels)if(!strcmp(label,(char *)lfirst(cell)))distinct=true;
-        int mode=0;bool found=false;List *plans=lcons(binding->planned->planTree,list_copy(binding->planned->subplans));
-        foreach(cell,plans){Plan *plan=lfirst(cell);ListCell *target;
-            foreach(target,plan->targetlist){TargetEntry *t=lfirst(target);if(!t->resjunk && t->resname && !strcmp(label,t->resname)){
-                    int current=distinct?distinct_plan_demand(plan):sort_plan_demand(plan);if(found && mode!=current)cspark_pg_unsupported("ambiguous copied sort frontier");found=true;mode=current;
-                }}
-        }
-        /* An EXPR subplan omitted by the native planner is not demanded
-         * (for example a constant-unselected CASE arm). Keep its RTE checks. */
-        if(!found)mode=3;
-        if(mode!=1 && mode!=2 && mode!=3)cspark_pg_unsupported("unproved sort evaluation frontier");
-        return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(mode),false,true);
-    }
-    return expression_tree_mutator(node,bind_sort_demand,opaque);
-}
-typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;bool require_pure_rhs;Query *domain_input;bool projection;} DecorrelateContext;
-/* EXISTS over a pure comparison can use the existing quantified mark path:
- * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
- * The subquery retains its relational source and local filters. */
-typedef struct CorrelationExpressionSide {unsigned levels;bool grouped;} CorrelationExpressionSide;
-static bool correlation_expression_side(Node *node,void *opaque) {
-    CorrelationExpressionSide *side=opaque;if(!node)return false;check_stack_depth();
-    if(side->grouped && IsA(node,Aggref) && !((Aggref *)node)->agglevelsup)return expression_tree_walker(node,correlation_expression_side,opaque);
-    if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,SubPlan) || IsA(node,Aggref) || IsA(node,WindowFunc) || IsA(node,GroupingFunc)){side->levels|=4;return true;}
-    if(IsA(node,Var)){Var *value=(Var *)node;side->levels|=value->varlevelsup==0?1:value->varlevelsup==1?2:4;return false;}
-    return expression_tree_walker(node,correlation_expression_side,opaque);
-}
-static unsigned correlation_operand_side(Node *node) {
-    CorrelationExpressionSide side={0,false};correlation_expression_side(node,&side);return side.levels;
-}
-static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context,bool allow_equal) {
-    Query *sub=(Query *)link->subselect;List *remaining=NIL,*tests=NIL,*targets=NIL;ListCell *cell;bool unequal=false,computed=false;
-    if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
-    sub=copyObject(sub);
-    foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false))){Node *clause=lfirst(cell);
-        if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
-        if(!IsA(clause,OpExpr))return NULL;
-        OpExpr *comparison=(OpExpr *)clause;const char *name=get_opname(comparison->opno);
-        if(!name || (strcmp(name,"=") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && strcmp(name,"<>")) ||
-           get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE || list_length(comparison->args)!=2)return NULL;
-        Node *a=linitial(comparison->args),*b=lsecond(comparison->args),*local,*outer;bool swapped=false;
-        const unsigned a_side=correlation_operand_side(a),b_side=correlation_operand_side(b);
-        if(a_side<=1 && b_side==2){local=a;outer=copyObject(b);swapped=true;}
-        else if(a_side==2 && b_side<=1){outer=copyObject(a);local=b;}
-        else return NULL;
-        /* Moving expressions across EXISTS is safe only for the existing
-         * total/pure whitelist. Do not precompute overflow/division/cast errors. */
-        if(unsafe_grouped_rhs(a,context->scope) || unsafe_grouped_rhs(b,context->scope))return NULL;
-        computed|=!IsA(a,Var) || !IsA(b,Var);IncrementVarSublevelsUp(outer,-1,0);unequal|=strcmp(name,"=")!=0;
-        TargetEntry *target=NULL;ListCell *entry;
-        foreach(entry,targets)if(equal(((TargetEntry *)lfirst(entry))->expr,local)){target=lfirst(entry);break;}
-        if(!target){if(list_length(targets)>=10000)return NULL;target=makeTargetEntry((Expr *)copyObject(local),list_length(targets)+1,pstrdup("__exists_comparison"),false);targets=lappend(targets,target);}
-        OpExpr *test=copyObject(comparison);if(swapped){test->opno=get_commutator(test->opno);if(!OidIsValid(test->opno))return NULL;}
-        test->opfuncid=get_opcode(test->opno);Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=target->resno;
-        parameter->paramtype=exprType(local);parameter->paramtypmod=exprTypmod(local);parameter->paramcollid=exprCollation(local);parameter->location=-1;
-        test->args=list_make2(outer,parameter);tests=lappend(tests,test);
-    }
-    if(!tests || (!unequal && !allow_equal && !computed))return NULL; // Preserve the ordinary equality path.
-    sub->jointree->quals=(Node *)make_ands_explicit(remaining);sub->targetList=targets;sub->sortClause=NIL;
-    CorrelationScope right={sub,context->scope,context->scope->depth+1};
-    if(contain_vars_of_level((Node *)sub,1) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
-    SubLink *quantified=copyObject(link);quantified->subLinkType=ANY_SUBLINK;quantified->subselect=(Node *)sub;quantified->testexpr=(Node *)make_ands_explicit(tests);quantified->operName=NIL;
-    return having_is_true((Node *)quantified);
-}
-/* Pure EXISTS distributes over OR, including AND products. Build branches
- * without changing the outer relation; an unsupported branch leaves the
- * original query untouched. This is semantic lowering, not another planner. */
-static List *exists_boolean_branches(Node *node,unsigned depth,bool *overflow) {
-    if(depth>=64){*overflow=true;return NIL;}
-    if(!contain_vars_of_level(node,1) || !IsA(node,BoolExpr) || ((BoolExpr *)node)->boolop==NOT_EXPR)return list_make1(list_make1(node));
-    BoolExpr *boolean=(BoolExpr *)node;List *result=boolean->boolop==AND_EXPR?list_make1(NIL):NIL;ListCell *cell;
-    foreach(cell,boolean->args){List *part=exists_boolean_branches(lfirst(cell),depth+1,overflow);if(*overflow)return NIL;
-        if(boolean->boolop==OR_EXPR){if(list_length(result)+list_length(part)>64){*overflow=true;return NIL;}result=list_concat(result,part);}
-        else {List *product=NIL;ListCell *left,*right;
-            if(list_length(result)*list_length(part)>64){*overflow=true;return NIL;}
-            foreach(left,result)foreach(right,part)product=lappend(product,list_concat_copy(lfirst(left),lfirst(right)));result=product;
-        }
-    }
-    return result;
-}
-static Node *decorrelate_boolean_exists(SubLink *link,const DecorrelateContext *context) {
-    Query *sub=(Query *)link->subselect;bool overflow=false;List *results=NIL;ListCell *cell;
-    if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
-    for(int level=2;level<=64;++level)if(contain_vars_of_level((Node *)sub,level))return NULL;
-    List *branches=exists_boolean_branches((Node *)canonicalize_qual((Expr *)sub->jointree->quals,false),0,&overflow);
-    if(overflow)cspark_pg_unsupported("correlated EXISTS Boolean expansion exceeds 64 branches or depth");
-    if(list_length(branches)<=1)return NULL;
-    Query *proof=copyObject(sub);proof->targetList=NIL;proof->sortClause=NIL;
-    CorrelationScope right={proof,context->scope,context->scope->depth+1};
-    if(unsafe_grouped_rhs((Node *)proof,&right))return NULL;
-    foreach(cell,branches){SubLink *branch=copyObject(link);Query *body=(Query *)branch->subselect;
-        body->jointree->quals=(Node *)make_ands_explicit(copyObject(lfirst(cell)));
-        if(!contain_vars_of_level((Node *)body,1)){results=lappend(results,branch);continue;}
-        Node *converted=decorrelate_comparison_exists(branch,context,true);if(!converted)return NULL;results=lappend(results,converted);
-    }
-    return (Node *)make_orclause(results);
-}
-/* Every field's NULL must propagate to the root. This is deliberately
- * structural: COALESCE/CASE and NULL tests cannot inherit this proof. */
-static bool strict_correlation_key(Node *node) {
-    List *args=NIL;ListCell *cell;if(!node)return false;check_stack_depth();
-    if(IsA(node,Var) || IsA(node,Const))return true;
-    if(IsA(node,RelabelType))return strict_correlation_key((Node *)((RelabelType *)node)->arg);
-    if(IsA(node,FuncExpr)){FuncExpr *call=(FuncExpr *)node;if(!func_strict(call->funcid))return false;args=call->args;}
-    else if(IsA(node,OpExpr)){OpExpr *call=(OpExpr *)node;if(!func_strict(get_opcode(call->opno)))return false;args=call->args;}
-    else if(IsA(node,BoolExpr) && ((BoolExpr *)node)->boolop==NOT_EXPR)args=((BoolExpr *)node)->args;
-    else return false;
-    foreach(cell,args)if(!strict_correlation_key(lfirst(cell)))return false;return args!=NIL;
-}
-/* For ordinary groups a total expression is fixed when each referenced
- * input field is fixed. Grouping sets need a separate omitted-key contract. */
-static List *outer_correlation_fields(List *keys) {
-    List *fields=NIL;ListCell *cell;
-    foreach(cell,keys){Node *key=lfirst(cell);
-        if(IsA(key,Var))fields=lappend(fields,key);
-        else fields=list_concat(fields,pull_var_clause(key,0));
-    }
-    return fields;
-}
-static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
-    ListCell *cell,*group,*target;
-    foreach(cell,outer_correlation_fields(keys)){Var *key=lfirst(cell);Index matched=0;
-        /* A field selected from the outer input is fixed by its grouping
-         * identity even if that input computed it. Both the grouping target
-         * and generated join operand are refreshed from the same QueryScope
-         * after child conversion; do not require a physical-column lineage. */
-        if(key->varlevelsup || key->varno<=0 || key->varno>list_length(outer->rtable) || key->varattno<=0)return false;
-        foreach(group,outer->groupClause)foreach(target,outer->targetList){TargetEntry *entry=lfirst(target);
-            if(entry->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef && equal(strip_implicit_coercions((Node *)entry->expr),key)){matched=entry->ressortgroupref;break;}
-        }
-        if(!matched)return false;*refs=lappend_int(*refs,matched);
-    }
-    return true;
-}
-/* Proven correlation keys are fixed within an outer group: MIN/BOOL_OR
- * preserve that constant value. Rollup-omitted keys instead see SQL NULL,
- * so their correlated scalar/EXISTS result must use the missing-row arm. */
-static Node *group_constant_result(Query *outer,Node *value,Node *missing,List *keys,List *refs,Oid function) {
-    Aggref *aggregate=makeNode(Aggref);Oid type=exprType(value);Oid collation=exprCollation(value);
-    aggregate->aggfnoid=function;aggregate->aggtype=type;aggregate->aggcollid=collation;aggregate->inputcollid=collation;
-    aggregate->aggargtypes=list_make1_oid(type);aggregate->args=list_make1(makeTargetEntry((Expr *)value,1,NULL,false));
-    aggregate->aggkind='n';aggregate->aggsplit=AGGSPLIT_SIMPLE;aggregate->aggno=-1;aggregate->aggtransno=-1;aggregate->location=-1;
-    outer->hasAggs=true;
-    if(!outer->groupingSets)return (Node *)aggregate;
-    GroupingFunc *grouping=makeNode(GroupingFunc);grouping->args=copyObject(outer_correlation_fields(keys));grouping->refs=refs;grouping->location=-1;
-    Oid eq;get_sort_group_operators(INT4OID,false,true,false,NULL,&eq,NULL,NULL);
-    OpExpr *condition=(OpExpr *)make_opclause(eq,BOOLOID,false,(Expr *)grouping,(Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(0),false,true),InvalidOid,InvalidOid);condition->opfuncid=get_opcode(eq);
-    CaseExpr *result=makeNode(CaseExpr);CaseWhen *present=makeNode(CaseWhen);
-    result->casetype=type;result->casecollid=collation;result->location=-1;present->expr=(Expr *)condition;present->result=(Expr *)aggregate;
-    result->args=list_make1(present);result->defresult=(Expr *)missing;return (Node *)result;
-}
-static Aggref *scalar_count(Node *value,bool distinct) {
-    Aggref *count=makeNode(Aggref);Oid argument=ANYOID;
-    count->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("count")),value?1:0,value?&argument:NULL,false);
-    count->aggtype=INT8OID;count->aggstar=!value;count->aggkind='n';count->aggsplit=AGGSPLIT_SIMPLE;count->aggno=-1;count->aggtransno=-1;count->location=-1;
-    if(value){TargetEntry *entry=makeTargetEntry((Expr *)copyObject(value),1,NULL,false);count->args=list_make1(entry);count->aggargtypes=list_make1_oid(exprType(value));count->inputcollid=exprCollation(value);
-        if(distinct){SortGroupClause *key=makeNode(SortGroupClause);Oid lt,eq;
-            get_sort_group_operators(exprType(value),true,true,false,&lt,&eq,NULL,&key->hashable);key->tleSortGroupRef=1;key->sortop=lt;key->eqop=eq;
-            entry->ressortgroupref=1;count->aggdistinct=list_make1(key);
-        }
-    }
-    return count;
-}
-static Node *scalar_count_greater(Node *left,Node *right) {
-    Oid greater;get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&greater,NULL);
-    OpExpr *test=(OpExpr *)make_opclause(greater,BOOLOID,false,(Expr *)left,(Expr *)right,InvalidOid,InvalidOid);test->opfuncid=get_opcode(greater);return (Node *)test;
-}
-/* A strict comparison ANY is true if a qualifying comparison is true,
- * unknown if none is true but a qualifying operand is NULL, otherwise false.
- * ALL is NOT ANY of the comparison negator. Keep correlation in each EXISTS
- * input so NULLs outside the current key never affect the result. */
-static Param *quantified_output_param(Node *value,int position) {
-    Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=position;
-    parameter->paramtype=exprType(value);parameter->paramtypmod=exprTypmod(value);parameter->paramcollid=exprCollation(value);parameter->location=-1;return parameter;
-}
-/* Each equality correlation key is fixed for one outer row. Adding those
- * keys to a pure explicit grouping preserves its per-row grouped relation.
- * Plain relations retain their rows and only expose the correlation keys.
- * Both use one uncorrelated RHS and truth-only tuple marks. */
-static Node *decorrelate_relation_quantified(SubLink *link,const DecorrelateContext *context,Node *left,Oid operation) {
-    Query *body=copyObject((Query *)link->subselect);List *remaining=NIL,*locals=NIL,*outers=NIL,*tests=NIL;ListCell *cell,*other;
-    if(body->hasDistinctOn)return NULL;bool grouped_relation=body->groupClause!=NIL;
-    foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)body->jointree->quals,false))){Node *clause=lfirst(cell);
-        if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
-        if(!IsA(clause,OpExpr))return NULL;OpExpr *comparison=(OpExpr *)clause;char *name=get_opname(comparison->opno);
-        if(!name || strcmp(name,"=") || list_length(comparison->args)!=2 || get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE)return NULL;
-        Node *local=linitial(comparison->args),*outer=lsecond(comparison->args);unsigned a=correlation_operand_side(local),b=correlation_operand_side(outer);
-        if(a==2 && b<=1){Node *swap=local;local=outer;outer=swap;}
-        else if(!(a<=1 && b==2))return NULL;
-        locals=lappend(locals,copyObject(local));outer=copyObject(outer);IncrementVarSublevelsUp(outer,-1,0);outers=lappend(outers,outer);
-    }
-    if(!locals)return NULL;body->jointree->quals=(Node *)make_ands_explicit(remaining);body->sortClause=NIL;body->distinctClause=NIL;body->hasDistinctOn=false;
-    if(contain_vars_of_level((Node *)body,1))return NULL;
-    CorrelationScope right={body,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)body,&right))return NULL;
-    List *refs=NIL;if(context->after_group && !fixed_outer_group_keys(context->outer,outers,&refs))return NULL;
-    TargetEntry *output=NULL;unsigned next_ref=0;
-    foreach(cell,body->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref>next_ref)next_ref=entry->ressortgroupref;if(!entry->resjunk){if(output)return NULL;output=entry;}}
-    if(!output)return NULL;Param *value=quantified_output_param((Node *)output->expr,1);int position=2;
-    forboth(cell,locals,other,outers){Node *local=lfirst(cell),*outer=lfirst(other);bool grouped=false;ListCell *group,*target;
-        foreach(group,body->groupClause)foreach(target,body->targetList){TargetEntry *entry=lfirst(target);
-            if(entry->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef && equal(entry->expr,local))grouped=true;}
-        TargetEntry *entry=makeTargetEntry((Expr *)copyObject(local),list_length(body->targetList)+1,psprintf("__quantified_key_%d",position),false);
-        if(grouped_relation && !grouped){SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;entry->ressortgroupref=++next_ref;
-            get_sort_group_operators(exprType(local),true,true,false,&lt,&eq,NULL,&group->hashable);group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;body->groupClause=lappend(body->groupClause,group);}
-        body->targetList=lappend(body->targetList,entry);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
-        OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)copyObject(outer),(Expr *)quantified_output_param(local,position++),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);tests=lappend(tests,test);
-    }
-    OpExpr *comparison=copyObject((OpExpr *)link->testexpr);comparison->opno=operation;comparison->opfuncid=get_opcode(operation);comparison->args=list_make2(copyObject(left),copyObject(value));
-    NullTest *left_null=makeNode(NullTest),*right_null=makeNode(NullTest);left_null->arg=(Expr *)copyObject(left);left_null->nulltesttype=IS_NULL;left_null->location=-1;
-    right_null->arg=(Expr *)copyObject(value);right_null->nulltesttype=IS_NULL;right_null->location=-1;
-    Oid boolean_equal;get_sort_group_operators(BOOLOID,false,true,false,NULL,&boolean_equal,NULL,NULL);
-    OpExpr *null_comparison=(OpExpr *)make_opclause(boolean_equal,BOOLOID,false,(Expr *)makeBoolConst(true,false),(Expr *)right_null,InvalidOid,InvalidOid);null_comparison->opfuncid=get_opcode(boolean_equal);
-    Node *predicates[3]={(Node *)comparison,(Node *)null_comparison,NULL},*exists[3];
-    for(int i=0;i<3;++i){SubLink *mark=copyObject(link);mark->subLinkType=ANY_SUBLINK;mark->operName=NIL;mark->subselect=(Node *)copyObject(body);
-        List *conditions=copyObject(tests);if(predicates[i])conditions=lappend(conditions,predicates[i]);
-        mark->testexpr=(Node *)make_ands_explicit(conditions);exists[i]=having_is_true((Node *)mark);}
-    if(context->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=context->outer;check->keys=copyObject(outer_correlation_fields(outers));*context->group_checks=lappend(*context->group_checks,check);}
-    Node *result=correlated_condition((Node *)left_null,correlated_condition(exists[2],(Node *)makeBoolConst(false,true),(Node *)makeBoolConst(false,false)),
-        correlated_condition(exists[0],(Node *)makeBoolConst(true,false),correlated_condition(exists[1],(Node *)makeBoolConst(false,true),(Node *)makeBoolConst(false,false))));
-    return link->subLinkType==ALL_SUBLINK?(Node *)make_notclause((Expr *)result):result;
-}
-static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *context) {
-    Query *sub=(Query *)link->subselect;ListCell *cell;TargetEntry *output=NULL;
-    if(sub->hasDistinctOn)return NULL;
-    if((link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) ||
-       !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) ||
-       sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->hasSubLinks || sub->hasTargetSRFs)return NULL;
-    OpExpr *test=(OpExpr *)link->testexpr;if(list_length(test->args)!=2)return NULL;
-    Node *left=linitial(test->args),*parameter=lsecond(test->args);
-    CorrelationExpressionSide left_side={0,context->after_group};correlation_expression_side(left,&left_side);
-    if(!IsA(parameter,Param) || ((Param *)parameter)->paramkind!=PARAM_SUBLINK || ((Param *)parameter)->paramid!=1 || left_side.levels>1)return NULL;
-    Oid operation=link->subLinkType==ALL_SUBLINK?get_negator(test->opno):test->opno;char *name=get_opname(operation);
-    if(!OidIsValid(operation) || !name || (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,">") && strcmp(name,"<=") && strcmp(name,">=")) ||
-       get_func_namespace(get_opcode(operation))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(operation)))return NULL;
-    foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(output)return NULL;output=entry;}}
-    if(!output || contain_vars_of_level((Node *)output->expr,1))return NULL;
-    CorrelationScope right={sub,context->scope,context->scope->depth+1};
-    if(unsafe_grouped_rhs(left,context->scope) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
-    if(sub->groupClause)return decorrelate_relation_quantified(link,context,left,operation);
-    if(sub->hasAggs || sub->havingQual){
-        // An ungrouped aggregate without HAVING or row slicing has exactly
-        // one result even on empty input. ANY and ALL both reduce to the
-        // original comparison against that scalar result (not empty ANY).
-        SubLink *scalar=copyObject(link);scalar->subLinkType=EXPR_SUBLINK;scalar->testexpr=NULL;scalar->operName=NIL;
-        OpExpr *comparison=copyObject(test);comparison->args=list_make2(copyObject(left),scalar);
-        if(sub->havingQual){
-            // HAVING can remove that row. Distinguish absence from a present
-            // aggregate NULL, including a NULL left operand.
-            SubLink *present=copyObject(link);present->subLinkType=EXISTS_SUBLINK;present->testexpr=NULL;present->operName=NIL;
-            return correlated_condition((Node *)present,(Node *)comparison,(Node *)makeBoolConst(link->subLinkType==ALL_SUBLINK,false));
-        }
-        return (Node *)comparison;
-    }
-    if(context->after_group)return decorrelate_relation_quantified(link,context,left,operation);
-    Node *outer=copyObject(left);IncrementVarSublevelsUp(outer,1,0);
-    OpExpr *comparison=copyObject(test);comparison->opno=operation;comparison->opfuncid=get_opcode(operation);comparison->args=list_make2(outer,copyObject(output->expr));
-    NullTest *right_null=makeNode(NullTest);right_null->arg=copyObject(output->expr);right_null->nulltesttype=IS_NULL;right_null->location=-1;
-    NullTest *left_null=makeNode(NullTest);left_null->arg=(Expr *)copyObject(left);left_null->nulltesttype=IS_NULL;left_null->location=-1;
-    Node *existence[3];Node *extra[3]={(Node *)comparison,(Node *)right_null,NULL};
-    for(int i=0;i<3;++i){SubLink *exists=makeNode(SubLink);Query *body=copyObject(sub);
-        body->sortClause=NIL;body->distinctClause=NIL;body->hasDistinctOn=false;
-        body->targetList=list_make1(makeTargetEntry((Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(1),false,true),1,NULL,false));
-        if(extra[i])body->jointree->quals=(Node *)make_and_qual(body->jointree->quals,copyObject(extra[i]));
-        exists->subLinkType=EXISTS_SUBLINK;exists->subselect=(Node *)body;exists->location=-1;existence[i]=(Node *)exists;
-    }
-    Node *unknown=(Node *)makeBoolConst(false,true),*no=(Node *)makeBoolConst(false,false);
-    Node *result=correlated_condition((Node *)left_null,correlated_condition(existence[2],copyObject(unknown),copyObject(no)),
-        correlated_condition(existence[0],(Node *)makeBoolConst(true,false),correlated_condition(existence[1],unknown,no)));
-    return link->subLinkType==ALL_SUBLINK?(Node *)make_notclause((Expr *)result):result;
-}
-static Oid scalar_candidate_aggregate(Oid type) {
-    Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(type==BOOLOID?"bool_or":"min")),1,&type,true);
-    if(!OidIsValid(function) && (type==UUIDOID || type==BYTEAOID)){
-        Oid argument=ANYELEMENTOID;function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("any_value")),1,&argument,false);
-    }
-    return function;
-}
-/* Only generated nonnegative cardinality states may cross a containing
- * scalar producer. Arbitrary private-function calls keep normal validation. */
-static bool nonnegative_cardinality(Node *node) {
-    ListCell *cell;if(!node)return false;check_stack_depth();
-    if(IsA(node,Const)){Const *value=(Const *)node;return value->consttype==INT8OID && !value->constisnull && DatumGetInt64(value->constvalue)>=0;}
-    if(IsA(node,Aggref)){Aggref *aggregate=(Aggref *)node;char *name=get_func_name(aggregate->aggfnoid);
-        return get_func_namespace(aggregate->aggfnoid)==PG_CATALOG_NAMESPACE && name && !strcmp(name,"count") && aggregate->aggtype==INT8OID;}
-    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!nonnegative_cardinality(lfirst(cell)))return false;return true;}
-    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(!nonnegative_cardinality((Node *)value->defresult))return false;
-        foreach(cell,value->args)if(!nonnegative_cardinality((Node *)((CaseWhen *)lfirst(cell))->result))return false;return true;}
-    return false;
-}
-static bool nested_scalar_cardinality(Query *query,FuncExpr *guard) {
-    char *name=get_func_name(guard->funcid);if(!name || strcmp(name,"cspark_scalar_value") || get_func_namespace(guard->funcid)!=PG_CATALOG_NAMESPACE || list_length(guard->args)!=2)return false;
-    Node *count=lsecond(guard->args);if(!IsA(count,CoalesceExpr) || list_length(((CoalesceExpr *)count)->args)!=2)return false;
-    Node *first=linitial(((CoalesceExpr *)count)->args),*zero=lsecond(((CoalesceExpr *)count)->args);
-    if(!IsA(first,Var) || !IsA(zero,Const) || ((Const *)zero)->consttype!=INT8OID || ((Const *)zero)->constisnull || DatumGetInt64(((Const *)zero)->constvalue)!=0)return false;
-    Var *field=(Var *)first;if(field->varlevelsup || field->vartype!=INT8OID || field->varno<=0 || field->varno>list_length(query->rtable) || field->varattno<=0)return false;
-    RangeTblEntry *relation=rt_fetch(field->varno,query->rtable);if(relation->rtekind!=RTE_SUBQUERY)return false;
-    TargetEntry *target=get_tle_by_resno(relation->subquery->targetList,field->varattno);
-    return target && target->resname && !strcmp(target->resname,"__scalar_cardinality") && nonnegative_cardinality((Node *)target->expr);
-}
-static Node *nested_error_code(int64 code) {
-    return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(code),false,true);
-}
-static Node *nested_error_present(Node *state) {
-    return scalar_count_greater(state,nested_error_code(0));
-}
-typedef struct AggregateInputLift {Node *ordinal;List *originals,*errors;bool inputs,unsupported;List *demands,*positions,*ranks;bool require_binding;} AggregateInputLift;
-typedef struct NestedScalarLift {Query *query;Node *error;bool found;AggregateInputLift *aggregate;} NestedScalarLift;
-/* Prove the generated state domain independently of error precedence. */
-static bool bounded_error_state(Node *node,Query *owner,int64 maximum) {
-    ListCell *cell;if(!node)return false;check_stack_depth();
-    if(IsA(node,Var)){
-        Var *field=(Var *)node;if(!owner || field->varlevelsup || field->vartype!=INT8OID || field->varno<=0 || field->varno>list_length(owner->rtable) || field->varattno<=0)return false;
-        RangeTblEntry *rte=rt_fetch(field->varno,owner->rtable);if(rte->rtekind!=RTE_SUBQUERY)return false;
-        TargetEntry *target=get_tle_by_resno(rte->subquery->targetList,field->varattno);
-        return target && target->resname && !strcmp(target->resname,"__scalar_error") && bounded_error_state((Node *)target->expr,rte->subquery,maximum);
-    }
-    if(IsA(node,Const)){Const *c=(Const *)node;return c->consttype==INT8OID && !c->constisnull && (DatumGetInt64(c->constvalue)>=0 && DatumGetInt64(c->constvalue)<=maximum);}
-    if(IsA(node,CaseExpr)){CaseExpr *c=(CaseExpr *)node;if(!bounded_error_state((Node *)c->defresult,owner,maximum))return false;foreach(cell,c->args)if(!bounded_error_state((Node *)((CaseWhen *)lfirst(cell))->result,owner,maximum))return false;return true;}
-    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!bounded_error_state(lfirst(cell),owner,maximum))return false;return true;}
-    if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);return get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && name && !strcmp(name,"max") && list_length(a->args)==1 && bounded_error_state((Node *)((TargetEntry *)linitial(a->args))->expr,owner,maximum);}
-    return false;
-}
-static bool nested_deferred_error(Query *query,FuncExpr *guard) {
-    char *name=get_func_name(guard->funcid);if(!name || strcmp(name,"cspark_deferred_error") || get_func_namespace(guard->funcid)!=PG_CATALOG_NAMESPACE || list_length(guard->args)!=2)return false;
-    Node *state=lsecond(guard->args);if(!IsA(state,CoalesceExpr) || list_length(((CoalesceExpr *)state)->args)!=2)return false;
-    Node *first=linitial(((CoalesceExpr *)state)->args),*zero=lsecond(((CoalesceExpr *)state)->args);
-    if(!IsA(first,Var) || !IsA(zero,Const) || !bounded_error_state(zero,query,3) || DatumGetInt64(((Const *)zero)->constvalue)!=0)return false;
-    Var *field=(Var *)first;if(field->varlevelsup || field->vartype!=INT8OID || field->varno<=0 || field->varno>list_length(query->rtable) || field->varattno<=0)return false;
-    RangeTblEntry *rte=rt_fetch(field->varno,query->rtable);if(rte->rtekind!=RTE_SUBQUERY)return false;
-    TargetEntry *target=get_tle_by_resno(rte->subquery->targetList,field->varattno);
-    return target && target->resname && !strcmp(target->resname,"__scalar_error") && bounded_error_state((Node *)target->expr,rte->subquery,3);
-}
-static Node *lift_nested_scalar(Node *node,void *opaque);
-static Node *lift_nested_child(Node *node,NestedScalarLift *parent,Node **failure) {
-    NestedScalarLift child={parent->query,nested_error_code(0),false,parent->aggregate};
-    Node *value=lift_nested_scalar(node,&child);parent->found|=child.found;*failure=child.error;return value;
-}
-static bool nested_no_error(Node *node) {
-    return IsA(node,Const) && ((Const *)node)->consttype==INT8OID && !((Const *)node)->constisnull && DatumGetInt64(((Const *)node)->constvalue)==0;
-}
-static Node *nested_error_first(Node *left,Node *right) {
-    if(nested_no_error(left))return right;
-    if(nested_no_error(right))return left;
-    return correlated_condition(nested_error_present(copyObject(left)),left,right);
-}
-/* Failure states follow the same conditional domain as their candidates.
- * All rewritten candidates remain subject to the ordinary pure-RHS proof. */
-static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state);
-static Node *lift_nested_scalar(Node *node,void *opaque) {
-    NestedScalarLift *state=opaque;ListCell *cell;if(!node)return NULL;check_stack_depth();
-    if(IsA(node,Query) || IsA(node,SubLink))return copyObject(node);
-    if(IsA(node,Aggref) && state->aggregate)return lift_aggregate_input((Aggref *)node,state);
-    if(IsA(node,FuncExpr) && state->aggregate && !state->aggregate->inputs){
-        FuncExpr *f=(FuncExpr *)node;char *name=get_func_name(f->funcid);
-        if(get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && name && (!strcmp(name,"cspark_scalar_value") || !strcmp(name,"cspark_slice_bounds") || !strcmp(name,"cspark_deferred_error"))){state->aggregate->unsupported=true;return copyObject(node);}
-    }
-    if(IsA(node,FuncExpr)){
-        FuncExpr *guard=(FuncExpr *)node;char *name=get_func_name(guard->funcid);
-        if(name && !strcmp(name,"cspark_slice_bounds") && get_func_namespace(guard->funcid)==PG_CATALOG_NAMESPACE && list_length(guard->args)==3 && exprType(lsecond(guard->args))==INT8OID && exprType(lthird(guard->args))==INT8OID && integer_series_fixed_argument(lsecond(guard->args)) && integer_series_fixed_argument(lthird(guard->args))){
-            Node *child_error;Node *candidate=lift_nested_child(linitial(guard->args),state,&child_error);state->found=true;
-            Node *offset=scalar_count_greater(nested_error_code(0),copyObject(lthird(guard->args)));
-            Node *limit=scalar_count_greater(nested_error_code(0),copyObject(lsecond(guard->args)));
-            Node *error=correlated_condition(offset,nested_error_code(2),correlated_condition(limit,nested_error_code(3),child_error));
-            state->error=nested_error_first(state->error,error);return candidate;
-        }
-    }
-    if(IsA(node,FuncExpr) && nested_deferred_error(state->query,(FuncExpr *)node)){
-        FuncExpr *guard=(FuncExpr *)node;state->found=true;
-        state->error=nested_error_first(state->error,copyObject(lsecond(guard->args)));
-        return copyObject(linitial(guard->args));
-    }
-    if(IsA(node,FuncExpr) && nested_scalar_cardinality(state->query,(FuncExpr *)node)){
-        FuncExpr *guard=(FuncExpr *)node;Node *count=copyObject(lsecond(guard->args));state->found=true;
-        Node *zero=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
-        Node *one=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(1),false,true);
-        state->error=nested_error_first(state->error,correlated_condition(scalar_count_greater(copyObject(count),one),nested_error_code(1),nested_error_code(0)));
-        return correlated_condition(scalar_count_greater(count,zero),copyObject(linitial(guard->args)),(Node *)makeNullConst(guard->funcresulttype,-1,guard->funccollid));
-    }
-    if(IsA(node,CaseExpr)){
-        CaseExpr *original=(CaseExpr *)node;
-        if(original->arg){
-            CaseExpr *value=copyObject(original),*failure=makeNode(CaseExpr);Node *argument_failure,*default_failure;
-            value->arg=(Expr *)lift_nested_child((Node *)original->arg,state,&argument_failure);value->args=NIL;
-            value->defresult=(Expr *)lift_nested_child((Node *)original->defresult,state,&default_failure);
-            failure->casetype=INT8OID;failure->casecollid=InvalidOid;failure->arg=copyObject(value->arg);failure->defresult=(Expr *)default_failure;failure->location=-1;
-            foreach(cell,original->args){CaseWhen *when=lfirst(cell),*copy=copyObject(when),*failed=makeNode(CaseWhen);Node *test_failure,*value_failure;
-                copy->expr=(Expr *)lift_nested_child((Node *)when->expr,state,&test_failure);copy->result=(Expr *)lift_nested_child((Node *)when->result,state,&value_failure);value->args=lappend(value->args,copy);
-                // Keep CaseTestExpr inside the CASE owning its argument. A
-                // failed WHEN expression selects an error state regardless of
-                // the placeholder candidate's comparison result.
-                failed->expr=(Expr *)make_orclause(list_make2(nested_error_present(copyObject(test_failure)),copyObject((Node *)copy->expr)));
-                failed->result=(Expr *)nested_error_first(test_failure,value_failure);failed->location=-1;failure->args=lappend(failure->args,failed);
-            }
-            state->error=nested_error_first(state->error,nested_error_first(argument_failure,(Node *)failure));return (Node *)value;
-        }
-        CaseExpr *value=copyObject(original);List *tests=NIL,*results=NIL;Node *failure;
-        value->defresult=(Expr *)lift_nested_child((Node *)original->defresult,state,&failure);value->args=NIL;
-        foreach(cell,original->args){CaseWhen *when=lfirst(cell),*copy=copyObject(when);Node *test_failure,*value_failure;
-            copy->expr=(Expr *)lift_nested_child((Node *)when->expr,state,&test_failure);copy->result=(Expr *)lift_nested_child((Node *)when->result,state,&value_failure);
-            value->args=lappend(value->args,copy);tests=lappend(tests,test_failure);results=lappend(results,value_failure);
-        }
-        for(int i=list_length(value->args)-1;i>=0;--i){CaseWhen *when=list_nth(value->args,i);
-            failure=nested_error_first(list_nth(tests,i),correlated_condition(copyObject((Node *)when->expr),list_nth(results,i),failure));}
-        state->error=nested_error_first(state->error,failure);return (Node *)value;
-    }
-    if(IsA(node,CoalesceExpr) || (IsA(node,BoolExpr) && ((BoolExpr *)node)->boolop!=NOT_EXPR)){
-        bool coalesce=IsA(node,CoalesceExpr);List *args=coalesce?((CoalesceExpr *)node)->args:((BoolExpr *)node)->args;List *values=NIL,*failures=NIL;
-        foreach(cell,args){Node *failure;values=lappend(values,lift_nested_child(lfirst(cell),state,&failure));failures=lappend(failures,failure);}
-        Node *failure=nested_error_code(0);
-        for(int i=list_length(values)-1;i>=0;--i){Node *skip;
-            if(coalesce){NullTest *test=makeNode(NullTest);test->arg=(Expr *)copyObject(list_nth(values,i));test->nulltesttype=IS_NOT_NULL;test->location=-1;skip=(Node *)test;}
-            else {BooleanTest *test=makeNode(BooleanTest);test->arg=(Expr *)copyObject(list_nth(values,i));test->booltesttype=((BoolExpr *)node)->boolop==AND_EXPR?IS_FALSE:IS_TRUE;test->location=-1;skip=(Node *)test;}
-            failure=nested_error_first(list_nth(failures,i),correlated_condition(skip,nested_error_code(0),failure));
-        }
-        state->error=nested_error_first(state->error,failure);
-        if(coalesce){CoalesceExpr *value=copyObject(node);value->args=values;return (Node *)value;}
-        BoolExpr *value=copyObject(node);value->args=values;return (Node *)value;
-    }
-    return expression_tree_mutator(node,lift_nested_scalar,opaque);
-}
-/* FILTER/argument demand is row-major. Multiple fallible aggregates use
- * native transition identities to resolve errors on the same input row;
- * identical references in SELECT/HAVING share the same lifted state. */
-static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
-    AggregateInputLift *context=state->aggregate;
-    if(context->inputs || original->agglevelsup || original->aggkind!='n' || original->aggorder || original->aggdistinct){context->unsupported=true;return (Node *)copyObject(original);}
-    Aggref *value=copyObject(original);NestedScalarLift input={state->query,nested_error_code(0),false,context};
-    Node *filter_error=nested_error_code(0),*argument_error=nested_error_code(0);ListCell *cell;
-    context->inputs=true;
-    if(original->aggfilter)value->aggfilter=(Expr *)lift_nested_child((Node *)original->aggfilter,&input,&filter_error);
-    foreach(cell,value->args){TargetEntry *entry=lfirst(cell);Node *error;entry->expr=(Expr *)lift_nested_child((Node *)entry->expr,&input,&error);argument_error=nested_error_first(argument_error,error);}
-    context->inputs=false;
-    if(!input.found)return (Node *)value;
-    state->found=true;
-    Node *error=argument_error;
-    if(value->aggfilter)error=correlated_condition(having_is_true(copyObject((Node *)value->aggfilter)),error,nested_error_code(0));
-    error=nested_error_first(filter_error,error);
-    if(!bounded_error_state(error,state->query,3)){context->unsupported=true;return (Node *)value;}
-    Node *rank=aggregate_transition_binding(original,context->demands);
-    if(context->require_binding && !rank){context->unsupported=true;return (Node *)value;}
-    foreach(cell,context->originals){Aggref *prior=lfirst(cell);if(equal(original,prior) && (!rank || original->location==prior->location))return (Node *)value;}
-    if(context->originals && (!rank || !linitial(context->ranks))){context->unsupported=true;return (Node *)value;}
-    context->originals=lappend(context->originals,copyObject(original));context->ranks=lappend(context->ranks,rank);
-    Node *selected_row=correlated_condition(nested_error_present(copyObject(error)),copyObject(context->ordinal),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
-    Oid row_type=INT8OID;Aggref *first_row=scalar_count(selected_row,false);first_row->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&row_type,false);first_row->aggargtypes=list_make1_oid(row_type);context->positions=lappend(context->positions,first_row);
-    Node *first[3];Oid type=INT8OID;
-    for(int category=1;category<=3;++category){
-        Node *matched=(Node *)make_andclause(list_make2(scalar_count_greater(copyObject(error),nested_error_code(category-1)),makeBoolExpr(NOT_EXPR,list_make1(scalar_count_greater(copyObject(error),nested_error_code(category))),-1)));
-        Node *selected=correlated_condition(matched,copyObject(context->ordinal),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
-        Aggref *minimum=scalar_count(selected,false);minimum->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,false);minimum->aggargtypes=list_make1_oid(type);first[category-1]=(Node *)minimum;
-    }
-    Node *code=nested_error_code(0);
-    for(int category=0;category<3;++category){
-        NullTest *present=makeNode(NullTest);present->arg=(Expr *)copyObject(first[category]);present->nulltesttype=IS_NOT_NULL;List *conditions=list_make1(present);
-        for(int other=0;other<3;++other)if(other!=category){
-            NullTest *missing=makeNode(NullTest);missing->arg=(Expr *)copyObject(first[other]);missing->nulltesttype=IS_NULL;
-            conditions=lappend(conditions,make_orclause(list_make2(missing,scalar_count_greater(copyObject(first[other]),copyObject(first[category])))));
-        }
-        code=correlated_condition((Node *)make_ands_explicit(conditions),nested_error_code(category+1),code);
-    }
-    context->errors=lappend(context->errors,code);return (Node *)value;
-}
-/* Outside aggregate input, parameter/constant Boolean control can erase a
- * whole aggregate during custom planning. Do not assume it is demanded. */
-typedef struct AggregateControl {bool requires_binding;List *group_keys;} AggregateControl;
-static bool unsafe_aggregate_control(Node *node,void *opaque) {
-    AggregateControl *control=opaque;if(!node)return false;check_stack_depth();
-    ListCell *key;foreach(key,control->group_keys)if(equal(node,lfirst(key)) && correlation_operand_side(node)==1){control->requires_binding=true;return false;}
-    if(IsA(node,Aggref))return false;
-    if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,Var))return true;
-    if(IsA(node,Param) || (IsA(node,Const) && ((Const *)node)->consttype==BOOLOID)){control->requires_binding=true;return false;}
-    if(IsA(node,CaseExpr)){CaseExpr *c=(CaseExpr *)node;ListCell *cell;
-        if(c->arg){if(!contain_agg_clause((Node *)c->arg))control->requires_binding=true;}
-        else{foreach(cell,c->args)if(!contain_agg_clause((Node *)((CaseWhen *)lfirst(cell))->expr))control->requires_binding=true;}
-    }
-    if(IsA(node,CoalesceExpr)){List *args=((CoalesceExpr *)node)->args;ListCell *cell;foreach(cell,args){if(!lnext(args,cell))break;Node *arg=lfirst(cell);if(!contain_agg_clause(arg) && !(IsA(arg,Const) && ((Const *)arg)->constisnull))control->requires_binding=true;}}
-    if(IsA(node,OpExpr) || IsA(node,FuncExpr)){List *args=IsA(node,OpExpr)?((OpExpr *)node)->args:((FuncExpr *)node)->args;ListCell *cell;foreach(cell,args)if(IsA(lfirst(cell),Const) && ((Const *)lfirst(cell))->constisnull)control->requires_binding=true;}
-    return expression_tree_walker(node,unsafe_aggregate_control,opaque);
-}
-typedef struct AggregateProjection {List *fields;int ordinal;bool invalid;int depth;bool subqueries;} AggregateProjection;
-static bool aggregate_projection_fields(Node *node,void *opaque) {
-    AggregateProjection *context=opaque;if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){
-        if(!context->subqueries){context->invalid=true;return false;}
-        ++context->depth;query_tree_walker((Query *)node,aggregate_projection_fields,opaque,0);--context->depth;return false;
-    }
-    if(IsA(node,SubLink) && !context->subqueries){context->invalid=true;return false;}
-    if(IsA(node,Var)){Var *v=(Var *)node;
-        if(v->varno==OUTER_VAR && !v->varattno)return false;
-        if(v->varlevelsup==(unsigned)context->depth){Var *field=copyObject(v);field->varlevelsup=0;if(!list_member(context->fields,field))context->fields=lappend(context->fields,field);}return false;
-    }
-    return expression_tree_walker(node,aggregate_projection_fields,opaque);
-}
-static Node *aggregate_projection_map(Node *node,void *opaque) {
-    AggregateProjection *context=opaque;if(!node)return NULL;check_stack_depth();
-    if(IsA(node,Query)){++context->depth;Query *copy=query_tree_mutator((Query *)node,aggregate_projection_map,opaque,0);--context->depth;return (Node *)copy;}
-    if(IsA(node,Var)){Var *v=(Var *)node;if(v->varlevelsup!=(unsigned)context->depth)return copyObject(node);int position=0;ListCell *cell;Var *field=copyObject(v);field->varlevelsup=0;
-        if(v->varno==OUTER_VAR && !v->varattno)return (Node *)makeVar(1,context->ordinal,INT8OID,-1,InvalidOid,context->depth);
-        foreach(cell,context->fields){++position;if(equal(field,lfirst(cell)))return (Node *)makeVar(1,position,v->vartype,v->vartypmod,v->varcollid,context->depth);}
-        cspark_pg_unsupported("aggregate input field mapping");
-    }
-    return expression_tree_mutator(node,aggregate_projection_map,opaque);
-}
-/* Stamp the original producer before scalar decorrelation introduces joins.
- * Those joins may reorder rows; the ordinal must travel as data through them. */
-static bool independent_having_input(Node *clause,const CorrelationScope *scope) {
-    /* PG copies variable-free, nonaggregate, nonvolatile, subplan-free
-     * HAVING conjuncts into the input. Require our total-expression proof
-     * too: evaluating it once per input row must not introduce failures. */
-    return clause && !contain_agg_clause(clause) && !correlation_operand_side(clause) &&
-        !volatile_computation(clause) && !unsafe_grouped_rhs(clause,scope);
-}
-/* PG17 moves independent local HAVING conjuncts into WHERE for ordinary
- * explicit grouping. Do this before child scalar conversion and producer
- * numbering, so discarded groups never consume aggregate argument errors. */
-static void move_grouped_local_having(Query *query,const CorrelationScope *scope) {
-    if(!query->groupClause || query->groupingSets || !query->havingQual)return;
-    List *input=list_copy(make_ands_implicit((Expr *)query->jointree->quals)),*retained=NIL;ListCell *cell;bool moved=false;
-    foreach(cell,make_ands_implicit((Expr *)query->havingQual)){Node *clause=lfirst(cell);
-        if(correlation_operand_side(clause)==1 && !volatile_computation(clause) && !unsafe_grouped_rhs(clause,scope)){
-            input=lappend(input,clause);moved=true;
-        }else retained=lappend(retained,clause);
-    }
-    if(!moved)return;
-    query->jointree->quals=(Node *)make_ands_explicit(input);query->havingQual=retained?(Node *)make_ands_explicit(retained):NULL;
-}
-static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope) {
-    if(!query->hasAggs || !query->hasSubLinks || query->groupingSets || query->windowClause || query->sortClause || query->distinctClause || query->setOperations || query->limitCount || query->limitOffset || query->hasTargetSRFs || query->cteList)return;
-    AggregateProjection projection={NIL,0,false,0,true};List *correlation=NIL,*remaining=NIL;ListCell *cell;
-    foreach(cell,make_ands_implicit((Expr *)query->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
-    if(!correlation)return;
-    foreach(cell,make_ands_implicit((Expr *)query->havingQual)){Node *clause=lfirst(cell);
-        if(independent_having_input(clause,scope))remaining=lappend(remaining,copyObject(clause));
-    }
-    aggregate_projection_fields((Node *)query->targetList,&projection);aggregate_projection_fields(query->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);
-    if(projection.invalid || list_length(projection.fields)>=10000)return;
-    Query *input=copyObject(query);input->targetList=NIL;input->hasAggs=false;input->groupClause=NIL;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(copyObject(remaining));
-    List *names=NIL;int position=0;
-    foreach(cell,projection.fields){++position;TargetEntry *target=makeTargetEntry((Expr *)copyObject(lfirst(cell)),position,psprintf("__producer_input_%d",position),false);input->targetList=lappend(input->targetList,target);names=lappend(names,makeString(pstrdup(target->resname)));}
-    WindowClause *window=makeNode(WindowClause);window->winref=1;window->frameOptions=FRAMEOPTION_DEFAULTS;input->windowClause=list_make1(window);input->hasWindowFuncs=true;
-    WindowFunc *number=makeNode(WindowFunc);number->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false);number->wintype=INT8OID;number->winref=1;number->location=-1;
-    input->targetList=lappend(input->targetList,makeTargetEntry((Expr *)number,++position,pstrdup("__producer_row"),false));names=lappend(names,makeString("__producer_row"));input->hasSubLinks=false;
-    CorrelationScope proof={input,scope->parent,scope->depth};if(unsafe_grouped_rhs((Node *)input,&proof))return;
-    IncrementVarSublevelsUp((Node *)input,1,1);
-    query->targetList=(List *)aggregate_projection_map((Node *)query->targetList,&projection);query->havingQual=aggregate_projection_map(query->havingQual,&projection);
-    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=input;rte->inFromCl=true;rte->eref=makeAlias("__aggregate_producer",names);query->rtable=list_make1(rte);query->rteperminfos=NIL;
-    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;query->jointree=makeFromExpr(list_make1(source),aggregate_projection_map((Node *)make_ands_explicit(correlation),&projection));
-}
-static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent,List *demands) {
-    if(!original->hasAggs || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
-    List *group_keys=NIL;ListCell *group,*output;
-    foreach(group,original->groupClause)foreach(output,original->targetList){TargetEntry *target=lfirst(output);
-        if(target->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef){group_keys=lappend(group_keys,target->expr);break;}
-    }
-    AggregateControl output_control={false,group_keys};
-    foreach(output,original->targetList){TargetEntry *target=lfirst(output);if(!target->resjunk && unsafe_aggregate_control((Node *)target->expr,&output_control))return NULL;}
-    bool requires_binding=output_control.requires_binding;
-    if(!original->rtable)return NULL;RangeTblEntry *producer=linitial(original->rtable);
-    if(producer->rtekind!=RTE_SUBQUERY || !producer->eref || strcmp(producer->eref->aliasname,"__aggregate_producer") || !producer->subquery->targetList)return NULL;
-    TargetEntry *ordinal=llast(producer->subquery->targetList);
-    if(!IsA(ordinal->expr,WindowFunc) || ((WindowFunc *)ordinal->expr)->wintype!=INT8OID || !ordinal->resname || strcmp(ordinal->resname,"__producer_row"))return NULL;
-    WindowFunc *number=(WindowFunc *)ordinal->expr;Query *stream=producer->subquery;
-    if(number->winfnoid!=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false) || number->args || number->aggfilter || list_length(stream->windowClause)!=1 || stream->hasAggs || stream->sortClause || stream->distinctClause || stream->limitCount || stream->limitOffset)return NULL;
-    WindowClause *frontier=linitial(stream->windowClause);
-    if(frontier->winref!=number->winref || frontier->partitionClause || frontier->orderClause || frontier->frameOptions!=FRAMEOPTION_DEFAULTS || frontier->startOffset || frontier->endOffset)return NULL;
-    CorrelationScope having_scope={original,parent,parent?parent->depth+1:0};ListCell *having_cell;
-    foreach(having_cell,make_ands_implicit((Expr *)original->havingQual)){Node *clause=lfirst(having_cell);AggregateControl control={false,group_keys};
-        if(independent_having_input(clause,&having_scope)){
-            if(!list_member(make_ands_implicit((Expr *)stream->jointree->quals),clause))return NULL;
-            continue;
-        }
-        if(unsafe_aggregate_control(clause,&control))return NULL;
-        /* A folded mixed predicate can create a new input gate. Demand
-         * requires both the fold proof and an absent transition or a native
-         * constant-false input Result, never a false output qual alone. */
-        requires_binding|=control.requires_binding;
-    }
-    Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL,requires_binding};
-    NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;
-    foreach(cell,result->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)lift_nested_scalar((Node *)target->expr,&rewrite);}
-    result->havingQual=lift_nested_scalar(result->havingQual,&rewrite);
-    if(!rewrite.found || aggregate.unsupported || !aggregate.errors)return NULL;
-    if(requires_binding || list_length(aggregate.errors)>1){
-        for(int index=0;index<list_length(aggregate.errors);++index){Node *rank=list_nth(aggregate.ranks,index);if(!rank)return NULL;
-            lfirst(list_nth_cell(aggregate.errors,index))=correlated_condition(nested_error_present(copyObject(rank)),list_nth(aggregate.errors,index),nested_error_code(0));
-            lfirst(list_nth_cell(aggregate.positions,index))=correlated_condition(nested_error_present(copyObject(rank)),list_nth(aggregate.positions,index),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
-        }
-    }
-    Node *state=linitial(aggregate.errors);
-    if(list_length(aggregate.errors)>1){
-        Node *row=linitial(aggregate.positions),*rank=linitial(aggregate.ranks);
-        for(int index=1;index<list_length(aggregate.errors);++index){Node *next_row=list_nth(aggregate.positions,index),*next_rank=list_nth(aggregate.ranks,index);
-            NullTest *present=makeNode(NullTest);present->arg=(Expr *)copyObject(next_row);present->nulltesttype=IS_NOT_NULL;
-            NullTest *missing=makeNode(NullTest);missing->arg=(Expr *)copyObject(row);missing->nulltesttype=IS_NULL;
-            Node *same_row=(Node *)makeBoolExpr(NOT_EXPR,list_make1(make_orclause(list_make2(scalar_count_greater(copyObject(row),copyObject(next_row)),scalar_count_greater(copyObject(next_row),copyObject(row))))),-1);
-            Node *earlier=(Node *)make_orclause(list_make3(missing,scalar_count_greater(copyObject(row),copyObject(next_row)),make_andclause(list_make2(same_row,scalar_count_greater(copyObject(rank),copyObject(next_rank))))));
-            Node *choose=(Node *)make_andclause(list_make2(present,earlier));
-            state=correlated_condition(copyObject(choose),copyObject(list_nth(aggregate.errors,index)),state);
-            row=correlated_condition(copyObject(choose),copyObject(next_row),row);rank=correlated_condition(choose,copyObject(next_rank),rank);
-        }
-    }
-    List *correlation=NIL,*remaining=NIL;
-    foreach(cell,make_ands_implicit((Expr *)result->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
-    if(!correlation)return NULL;
-    AggregateProjection projection={NIL,0,false,0,false};
-    aggregate_projection_fields((Node *)result->targetList,&projection);aggregate_projection_fields(result->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);aggregate_projection_fields(state,&projection);
-    if(projection.invalid || list_length(projection.fields)>=10000)return NULL;
-    Query *input=copyObject(original);input->targetList=NIL;input->hasAggs=false;input->groupClause=NIL;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(remaining);
-    List *names=NIL;int position=0;
-    foreach(cell,projection.fields){Var *field=lfirst(cell);++position;TargetEntry *target=makeTargetEntry((Expr *)copyObject(field),position,psprintf("__aggregate_input_%d",position),false);input->targetList=lappend(input->targetList,target);names=lappend(names,makeString(pstrdup(target->resname)));}
-    projection.ordinal=++position;input->targetList=lappend(input->targetList,makeTargetEntry((Expr *)makeVar(1,ordinal->resno,INT8OID,-1,InvalidOid,0),position,pstrdup("__aggregate_row"),false));names=lappend(names,makeString("__aggregate_row"));
-    IncrementVarSublevelsUp((Node *)input,1,1);
-    result->targetList=(List *)aggregate_projection_map((Node *)result->targetList,&projection);result->havingQual=aggregate_projection_map(result->havingQual,&projection);*error=aggregate_projection_map(state,&projection);
-    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=input;rte->inFromCl=true;rte->eref=makeAlias("__aggregate_input",names);
-    result->rtable=list_make1(rte);result->rteperminfos=NIL;result->cteList=NIL;
-    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;result->jointree=makeFromExpr(list_make1(source),aggregate_projection_map((Node *)make_ands_explicit(correlation),&projection));
-    CorrelationScope frame={result,parent,parent?parent->depth+1:0};
-    if(unsafe_grouped_rhs((Node *)result,&frame) || unsafe_grouped_rhs(*error,&frame))return NULL;
-    return result;
-}
-/* Normalize only exact domains: signed integer widening, or integer to
- * NUMERIC. Floating and narrowing coercions need their own equivalence proof. */
-static bool exact_correlation_keys(Node **local,Node **outer) {
-    Oid a=exprType(*local),b=exprType(*outer),common;
-    if(a==b)return true;
-    bool ai=a==INT2OID || a==INT4OID || a==INT8OID,bi=b==INT2OID || b==INT4OID || b==INT8OID;
-    if(ai && bi)common=a==INT8OID || b==INT8OID?INT8OID:INT4OID;
-    else if((ai && b==NUMERICOID) || (a==NUMERICOID && bi))common=NUMERICOID;
-    else return false;
-    *local=coerce_to_common_type(NULL,copyObject(*local),common,"correlation key");
-    *outer=coerce_to_common_type(NULL,copyObject(*outer),common,"correlation key");
-    return true;
-}
-/* Preserve DISTINCT/grouped row sets and optional ordered slicing inside
- * each fixed key domain. Cardinality checks consume the resulting relation. */
-static Node *slice_comparison(Node *left,Node *right,const char *name) {
-    Oid op=OpernameGetOprid(list_make2(makeString("pg_catalog"),makeString(pstrdup(name))),exprType(left),exprType(right));
-    OpExpr *result=(OpExpr *)make_opclause(op,BOOLOID,false,(Expr *)left,(Expr *)right,InvalidOid,InvalidOid);result->opfuncid=get_opcode(op);return (Node *)result;
-}
-static Node *slice_numeric(Node *value) {
-    return (Node *)makeFuncExpr(F_NUMERIC_INT8,NUMERICOID,list_make1(value),InvalidOid,InvalidOid,COERCE_EXPLICIT_CAST);
-}
-static Node *slice_bound_or_null(Node *value) {return value?copyObject(value):(Node *)makeNullConst(INT8OID,-1,InvalidOid);}
-static Node *slice_offset(Node *value) {
-    CoalesceExpr *offset=makeNode(CoalesceExpr);offset->coalescetype=INT8OID;offset->args=list_make2(slice_bound_or_null(value),makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));return (Node *)offset;
-}
-/* A streaming scalar consumer asks for at most two producer rows; a
- * proven blocking frontier consumes the complete input instead. Number
- * the pure producer stream before choosing the demanded error state. MIN
- * selects the row position, never an error category priority. */
-static Query *nested_error_relation(Query *original,List **keys,Node **error,Node *demand,Node **ordinal) {
-    if(((original->sortClause || original->distinctClause) && !demand) || original->hasDistinctOn || original->hasAggs || original->groupClause || original->havingQual || original->windowClause || original->setOperations)return NULL;
-    Query *inner=copyObject(original);inner->distinctClause=NIL;List *names=NIL,*partitions=NIL,*mapped=NIL;ListCell *cell;int ref=0,position=0,output=0;
-    foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(output)return NULL;output=position+1;}entry->resno=++position;entry->resjunk=false;
-        if((int)entry->ressortgroupref>ref)ref=entry->ressortgroupref;entry->resname=psprintf("__nested_input_%d",position);names=lappend(names,makeString(pstrdup(entry->resname)));}
-    if(!output)return NULL;
-    foreach(cell,*keys){Node *key=lfirst(cell);++position;TargetEntry *entry=makeTargetEntry((Expr *)copyObject(key),position,psprintf("__nested_key_%d",position),false);SortGroupClause *partition=makeNode(SortGroupClause);Oid lt,eq;
-        entry->ressortgroupref=++ref;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,NULL,&partition->hashable);partition->tleSortGroupRef=ref;partition->eqop=eq;partition->sortop=lt;
-        partitions=lappend(partitions,partition);inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
-        mapped=lappend(mapped,makeVar(1,position,exprType(key),exprTypmod(key),exprCollation(key),0));}
-    int error_slot=++position;inner->targetList=lappend(inner->targetList,makeTargetEntry((Expr *)copyObject(*error),error_slot,pstrdup("__nested_error"),false));names=lappend(names,makeString("__nested_error"));
-    List *ordering=NIL;
-    if(demand){foreach(cell,inner->sortClause){SortGroupClause *source=lfirst(cell),*order=copyObject(source);TargetEntry *key=get_sortgroupclause_tle(source,inner->targetList);Node *value=(Node *)key->expr;
-        Node *bound=correlated_condition(slice_comparison(copyObject(demand),nested_error_code(2),"="),copyObject(value),(Node *)makeNullConst(exprType(value),exprTypmod(value),exprCollation(value)));
-        TargetEntry *entry=makeTargetEntry((Expr *)bound,++position,psprintf("__nested_order_%d",ref+1),false);entry->ressortgroupref=++ref;order->tleSortGroupRef=ref;
-        inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));ordering=lappend(ordering,order);
-    }}
-    WindowClause *window=makeNode(WindowClause);window->winref=1;window->partitionClause=partitions;window->orderClause=ordering;window->frameOptions=FRAMEOPTION_DEFAULTS;
-    inner->windowClause=list_make1(window);inner->hasWindowFuncs=true;inner->sortClause=NIL;
-    WindowFunc *number=makeNode(WindowFunc);number->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false);number->wintype=INT8OID;number->winref=1;number->location=-1;
-    int row_slot=++position;inner->targetList=lappend(inner->targetList,makeTargetEntry((Expr *)number,row_slot,pstrdup("__nested_row"),false));names=lappend(names,makeString("__nested_row"));
-    IncrementVarSublevelsUp((Node *)inner,1,1);
-    Query *wrapper=makeNode(Query);wrapper->commandType=CMD_SELECT;wrapper->querySource=original->querySource;
-    wrapper->externalFunctionChecks=list_copy(original->externalFunctionChecks);wrapper->externalFunctionChecksSet=original->externalFunctionChecksSet;
-    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=inner;rte->inFromCl=true;rte->eref=makeAlias("__nested_numbered",names);wrapper->rtable=list_make1(rte);
-    TargetEntry *target=get_tle_by_resno(inner->targetList,output);wrapper->targetList=list_make1(makeTargetEntry((Expr *)makeVar(1,output,exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr),0),1,pstrdup("__nested_value"),false));
-    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(source),NULL);
-    Node *state=(Node *)makeVar(1,error_slot,INT8OID,-1,InvalidOid,0),*row=(Node *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0);
-    if(demand){
-        Node *complete=slice_comparison(copyObject(demand),nested_error_code(1),"=");
-        Node *prefix=slice_comparison(copyObject(row),nested_error_code(2),"<=");
-        Node *streaming=(Node *)make_andclause(list_make2(slice_comparison(copyObject(demand),nested_error_code(2),"="),prefix));
-        *error=correlated_condition((Node *)make_orclause(list_make2(complete,streaming)),state,(Node *)makeNullConst(INT8OID,-1,InvalidOid));
-        *ordinal=row;*keys=mapped;return wrapper;
-    }
-    Node *absent=(Node *)makeNullConst(INT8OID,-1,InvalidOid),*second=copyObject(absent);
-    for(int code=1;code<=3;++code)second=correlated_condition(slice_comparison(copyObject(state),nested_error_code(code),"="),nested_error_code(4+code),second);
-    Node *first=correlated_condition(nested_error_present(copyObject(state)),state,copyObject(absent));
-    *error=correlated_condition(scalar_count_greater(copyObject(row),nested_error_code(2)),absent,correlated_condition(scalar_count_greater(row,nested_error_code(1)),second,first));
-    *keys=mapped;return wrapper;
-}
-static Query *correlated_ordered_relation(Query *original,const DecorrelateContext *context,bool sliced,int64 skip,bool finite,int64 take,bool ties,Query *dynamic) {
-    if((!sliced && !original->hasDistinctOn) || ((original->hasAggs || original->havingQual) && !original->groupClause) || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
-    CorrelationScope scope={original,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)original,&scope))return NULL;
-    Query *inner=copyObject(original);List *locals=NIL,*outers=NIL,*remaining=NIL,*prefix=NIL;ListCell *cell,*other;TargetEntry *output=NULL;unsigned reference=0;
-    foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref>reference)reference=entry->ressortgroupref;if(!entry->resjunk){if(output)return NULL;output=entry;}}
-    if(!output)return NULL;Oid result_type=exprType((Node *)output->expr),result_collation=exprCollation((Node *)output->expr);int32 result_modifier=exprTypmod((Node *)output->expr);int result_slot=output->resno;
-    foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)inner->jointree->quals,false))){Node *clause=lfirst(cell);
-        if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
-        if(!IsA(clause,OpExpr))return NULL;OpExpr *comparison=(OpExpr *)clause;char *name=get_opname(comparison->opno);
-        if(!name || strcmp(name,"=") || list_length(comparison->args)!=2 || get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE)return NULL;
-        Node *local=linitial(comparison->args),*outer=lsecond(comparison->args);unsigned a=correlation_operand_side(local),b=correlation_operand_side(outer);
-        if(a==2 && b<=1){Node *swap=local;local=outer;outer=swap;}else if(!(a<=1 && b==2))return NULL;
-        if(!exact_correlation_keys(&local,&outer))return NULL;
-        locals=lappend(locals,copyObject(local));outers=lappend(outers,copyObject(outer));
-    }
-    if(!locals)return NULL;inner->jointree->quals=(Node *)make_ands_explicit(remaining);if(contain_vars_of_level((Node *)inner,1))return NULL;
-    if(sliced && finite && take==0)inner->jointree->quals=(Node *)makeBoolConst(false,false);
-    int original_width=list_length(inner->targetList);List *names=NIL;int position=1;
-    foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry==output)result_slot=position;entry->resno=position++;entry->resjunk=false;entry->resname=psprintf("__distinct_input_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));}
-    foreach(cell,locals){Node *key=lfirst(cell);int slot=position++;TargetEntry *entry=makeTargetEntry((Expr *)copyObject(key),slot,psprintf("__distinct_key_%d",slot),false);SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;
-        entry->ressortgroupref=++reference;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,NULL,&group->hashable);
-        group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;prefix=lappend(prefix,group);if(original->groupClause)inner->groupClause=lappend(inner->groupClause,copyObject(group));inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
-    }
-    if(!sliced || inner->distinctClause)inner->distinctClause=list_concat(copyObject(prefix),inner->distinctClause);
-    inner->sortClause=list_concat(copyObject(prefix),inner->sortClause);
-    // Local CTEs stay local; ancestor references cross the added wrapper
-    // and, for slicing, the numbering query as well.
-    IncrementVarSublevelsUp((Node *)inner,sliced?2:1,1);
-    Query *wrapper=makeNode(Query);wrapper->commandType=CMD_SELECT;wrapper->querySource=original->querySource;
-    wrapper->externalFunctionChecks=list_copy(original->externalFunctionChecks);wrapper->externalFunctionChecksSet=original->externalFunctionChecksSet;
-    RangeTblEntry *relation=makeNode(RangeTblEntry);relation->rtekind=RTE_SUBQUERY;relation->subquery=inner;relation->inFromCl=true;relation->eref=makeAlias("__distinct_selected",names);wrapper->rtable=list_make1(relation);
-    int row_slot=0,rank_slot=0;
-    if(sliced){
-        if(list_length(inner->targetList)>10000-(ties?2:1))return NULL;
-        names=list_copy(names);
-        Query *numbered=makeNode(Query);numbered->commandType=CMD_SELECT;numbered->querySource=original->querySource;
-        numbered->externalFunctionChecks=list_copy(original->externalFunctionChecks);numbered->externalFunctionChecksSet=original->externalFunctionChecksSet;
-        numbered->rtable=list_make1(relation);RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;numbered->jointree=makeFromExpr(list_make1(source),NULL);
-        foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);TargetEntry *pass=copyObject(entry);
-            pass->expr=(Expr *)makeVar(1,entry->resno,exprType((Node *)entry->expr),exprTypmod((Node *)entry->expr),exprCollation((Node *)entry->expr),0);numbered->targetList=lappend(numbered->targetList,pass);}
-        WindowClause *window=makeNode(WindowClause);window->winref=1;window->partitionClause=copyObject(prefix);window->orderClause=copyObject(original->sortClause);window->frameOptions=FRAMEOPTION_DEFAULTS;
-        numbered->windowClause=list_make1(window);numbered->hasWindowFuncs=true;
-        for(int i=0;i<(ties?2:1);++i){
-            WindowFunc *function=makeNode(WindowFunc);function->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(i?"rank":"row_number")),0,NULL,false);
-            function->wintype=INT8OID;function->winref=1;function->location=-1;
-            int slot=list_length(numbered->targetList)+1;char *name=i?"__correlation_peer":"__correlation_row";
-            numbered->targetList=lappend(numbered->targetList,makeTargetEntry((Expr *)function,slot,pstrdup(name),false));names=lappend(names,makeString(pstrdup(name)));
-            if(i)rank_slot=slot;else row_slot=slot;
-        }
-        RangeTblEntry *ranked=makeNode(RangeTblEntry);ranked->rtekind=RTE_SUBQUERY;ranked->subquery=numbered;ranked->inFromCl=true;ranked->eref=makeAlias("__correlation_numbered",names);
-        wrapper->rtable=list_make1(ranked);
-    }
-
-    wrapper->targetList=list_make1(makeTargetEntry((Expr *)makeVar(1,result_slot,result_type,result_modifier,result_collation,0),1,pstrdup("__distinct_value"),false));
-    List *conditions=NIL;position=original_width+1;
-    forboth(cell,locals,other,outers){Node *local=lfirst(cell);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
-        OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)makeVar(1,position++,exprType(local),exprTypmod(local),exprCollation(local),0),(Expr *)lfirst(other),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);conditions=lappend(conditions,test);
-    }
-    if(sliced && dynamic){
-        Node *offset=slice_offset(dynamic->limitOffset),*limit=slice_bound_or_null(dynamic->limitCount);
-        Node *zero=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
-        NullTest *unbounded=makeNode(NullTest);unbounded->arg=(Expr *)copyObject(limit);unbounded->nulltesttype=IS_NULL;
-        conditions=lappend(conditions,slice_comparison(copyObject(offset),copyObject(zero),">="));
-        conditions=lappend(conditions,makeBoolExpr(OR_EXPR,list_make2(copyObject(unbounded),slice_comparison(copyObject(limit),copyObject(zero),">")),-1));
-        conditions=lappend(conditions,slice_comparison((Node *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0),copyObject(offset),">"));
-        Oid plus=OpernameGetOprid(list_make2(makeString("pg_catalog"),makeString("+")),NUMERICOID,NUMERICOID);
-        OpExpr *end=(OpExpr *)make_opclause(plus,NUMERICOID,false,(Expr *)slice_numeric(offset),(Expr *)slice_numeric(limit),InvalidOid,InvalidOid);end->opfuncid=get_opcode(plus);
-        Node *before=slice_comparison(slice_numeric((Node *)makeVar(1,ties?rank_slot:row_slot,INT8OID,-1,InvalidOid,0)),(Node *)end,"<=");
-        conditions=lappend(conditions,makeBoolExpr(OR_EXPR,list_make2(unbounded,before),-1));
-    }
-    if(sliced && !dynamic){
-        Oid gt;get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&gt,NULL);
-        Expr *row=(Expr *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0);
-        OpExpr *after=(OpExpr *)make_opclause(gt,BOOLOID,false,row,(Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(skip),false,true),InvalidOid,InvalidOid);after->opfuncid=get_opcode(gt);conditions=lappend(conditions,after);
-        if(finite){
-            if(take>0){int64 end=take>PG_INT64_MAX-skip?PG_INT64_MAX:skip+take;Oid le=get_negator(gt);
-                Expr *last=(Expr *)makeVar(1,ties?rank_slot:row_slot,INT8OID,-1,InvalidOid,0);
-                OpExpr *before=(OpExpr *)make_opclause(le,BOOLOID,false,last,(Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(end),false,true),InvalidOid,InvalidOid);before->opfuncid=get_opcode(le);conditions=lappend(conditions,before);}
-        }
-    }
-    RangeTblRef *input=makeNode(RangeTblRef);input->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(input),(Node *)make_ands_explicit(conditions));return wrapper;
-}
-static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
-    return correlated_ordered_relation(original,context,false,0,false,0,false,NULL);
-}
-/* Fixed slicing is evaluated after the original DISTINCT/grouped relation.
- * Row numbers skip input rows; peer ranks retain WITH TIES at the end. */
-/* Prove closed integer arithmetic without executing a cast/function or
- * catching SQL errors. Respect the PG operator's result width, not just int64. */
-static Const *fixed_slice_integer(Node *node) {
-    if(!node)return NULL;check_stack_depth();Oid type=exprType(node);
-    if(type!=INT2OID && type!=INT4OID && type!=INT8OID)return NULL;
-    if(IsA(node,Const))return (Const *)node;
-    int64 result=0;bool null=false;
-    if(IsA(node,FuncExpr)){
-        FuncExpr *cast=(FuncExpr *)node;if(list_length(cast->args)!=1 || cast->funcformat==COERCE_EXPLICIT_CALL)return NULL;
-        Const *value=fixed_slice_integer(linitial(cast->args));if(!value)return NULL;
-        if(!((value->consttype==INT2OID && ((type==INT4OID && cast->funcid==F_INT4_INT2) || (type==INT8OID && cast->funcid==F_INT8_INT2))) || (value->consttype==INT4OID && type==INT8OID && cast->funcid==F_INT8_INT4)))return NULL;
-        null=value->constisnull;result=null?0:value->consttype==INT2OID?DatumGetInt16(value->constvalue):DatumGetInt32(value->constvalue);
-    }else if(IsA(node,OpExpr)){
-        OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);int count=list_length(op->args);
-        if(!name || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(op->opno)) || (count!=1 && count!=2))return NULL;
-        if(strcmp(name,"+") && strcmp(name,"-") && strcmp(name,"*") && strcmp(name,"/") && strcmp(name,"%"))return NULL;
-        if(count==1 && strcmp(name,"+") && strcmp(name,"-"))return NULL;
-        Const *a=fixed_slice_integer(linitial(op->args)),*b=count==2?fixed_slice_integer(lsecond(op->args)):NULL;if(!a || (count==2 && !b))return NULL;
-        null=a->constisnull || (b && b->constisnull);
-        if(!null){int64 left=a->consttype==INT2OID?DatumGetInt16(a->constvalue):a->consttype==INT4OID?DatumGetInt32(a->constvalue):DatumGetInt64(a->constvalue);
-            int64 right=!b?0:b->consttype==INT2OID?DatumGetInt16(b->constvalue):b->consttype==INT4OID?DatumGetInt32(b->constvalue):DatumGetInt64(b->constvalue);
-            if(count==1){if(!strcmp(name,"-")){if(pg_sub_s64_overflow(0,left,&result))return NULL;}else result=left;}
-            else if(!strcmp(name,"+")){if(pg_add_s64_overflow(left,right,&result))return NULL;}
-            else if(!strcmp(name,"-")){if(pg_sub_s64_overflow(left,right,&result))return NULL;}
-            else if(!strcmp(name,"*")){if(pg_mul_s64_overflow(left,right,&result))return NULL;}
-            else {if(right==0)return NULL;if(left==PG_INT64_MIN && right==-1){if(!strcmp(name,"/"))return NULL;result=0;}else result=!strcmp(name,"/")?left/right:left%right;}
-        }
-    }else return NULL;
-    if(!null && ((type==INT2OID && (result<PG_INT16_MIN || result>PG_INT16_MAX)) || (type==INT4OID && (result<PG_INT32_MIN || result>PG_INT32_MAX))))return NULL;
-    if(null)return makeNullConst(type,-1,InvalidOid);
-    return makeConst(type,-1,InvalidOid,type==INT2OID?2:type==INT4OID?4:8,type==INT2OID?Int16GetDatum((int16)result):type==INT4OID?Int32GetDatum((int32)result):Int64GetDatum(result),false,true);
-}
-static bool fixed_slice_bounds(Query *query,int64 *skip,bool *finite,int64 *take) {
-    *skip=0;*take=0;*finite=false;Node *bounds[2]={query->limitOffset,query->limitCount};
-    for(int i=0;i<2;++i){if(!bounds[i])continue;Node *bound=(Node *)fixed_slice_integer(bounds[i]);
-        if(!bound){if(!integer_series_fixed_argument(bounds[i]))return false;bound=eval_const_expressions(NULL,bounds[i]);}if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID)return false;
-        Const *value=(Const *)bound;if(value->constisnull)continue;int64 number=DatumGetInt64(value->constvalue);if(number<0)return false;
-        if(i){*take=number;*finite=true;}else *skip=number;
-    }return true;
-}
-static Query *correlated_slice_relation(Query *original,const DecorrelateContext *context) {
-    if(!original->limitCount && !original->limitOffset)return NULL;
-    int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;
-    Query *selection=copyObject(original);selection->limitCount=NULL;selection->limitOffset=NULL;
-    return correlated_ordered_relation(selection,context,true,skip,finite,take,original->limitOption==LIMIT_OPTION_WITH_TIES,NULL);
-}
-/* A global aggregate has at most one row after HAVING, including empty
- * input. Slicing removes that result row, never its aggregate input. */
-static Query *correlated_global_slice(Query *original,const DecorrelateContext *context) {
-    if(original->groupClause || original->groupingSets || (!original->hasAggs && !original->havingQual) || original->setOperations || original->windowClause || original->hasSubLinks || original->hasTargetSRFs)return NULL;
-    int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;
-    Query *result=copyObject(original);result->limitCount=NULL;result->limitOffset=NULL;
-    CorrelationScope scope={result,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)result,&scope))return NULL;
-    if(skip>0 || (finite && take==0))result->havingQual=(Node *)makeBoolConst(false,false);
-    return result;
-}
-/* A CTE belongs to its declaration scope, not the scope referring to it.
- * Independently prove each external definition closed, retaining that owner
- * for peer dependencies and shadowed names. Cycles and row bindings fail. */
-typedef struct CandidateCteBinding {Query *query,*owner;} CandidateCteBinding;
-typedef struct CandidateBindingMemo {List *safe,*active;unsigned entries;} CandidateBindingMemo;
-typedef struct CandidateBindingContext {const CorrelationScope *scope;int depth;CandidateBindingMemo *memo;} CandidateBindingContext;
-static bool candidate_cte_seen(List *entries,const CorrelationScope *body) {
-    ListCell *cell;foreach(cell,entries){CandidateCteBinding *entry=lfirst(cell);
-        if(entry->query==body->query && entry->owner==body->parent->query)return true;
-    }return false;
-}
-static bool external_candidate_binding(Node *node,void *opaque) {
-    CandidateBindingContext *context=opaque;if(!node)return false;check_stack_depth();
-    if(++context->memo->entries>100000)return true;
-    if(IsA(node,Query)){
-        Query *query=(Query *)node;ListCell *cell;
-        CorrelationScope frame={query,context->scope->query==query?context->scope->parent:context->scope,0};frame.depth=frame.parent?frame.parent->depth+1:0;
-        CandidateBindingContext local={&frame,context->depth+1,context->memo};
-        foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
-            if(r->rtekind!=RTE_CTE || r->ctelevelsup<=(unsigned)local.depth)continue;
-            CorrelationScope body;if(!correlation_cte(&frame,r,&body) || candidate_cte_seen(context->memo->active,&body))return true;
-            if(candidate_cte_seen(context->memo->safe,&body))continue;
-            CandidateCteBinding *entry=palloc(sizeof(*entry));entry->query=body.query;entry->owner=body.parent->query;
-            context->memo->active=lappend(context->memo->active,entry);CandidateBindingContext definition={&body,-1,context->memo};
-            bool external=external_candidate_binding((Node *)body.query,&definition);context->memo->active=list_delete_ptr(context->memo->active,entry);
-            if(external)return true;context->memo->safe=lappend(context->memo->safe,entry);
-        }
-        return query_tree_walker(query,external_candidate_binding,&local,0);
-    }
-    if(IsA(node,Var))return ((Var *)node)->varlevelsup>(unsigned)context->depth;
-    if(IsA(node,Aggref) && ((Aggref *)node)->agglevelsup>(unsigned)context->depth)return true;
-    return expression_tree_walker(node,external_candidate_binding,opaque);
-}
-/* Compile-time parameter domains, adapted from Spark 4.0.1
- * DecorrelateInnerQuery and DuckDB 1.4.3 FlattenDependentJoins. The output
- * is ordinary bound relations, not a second planner or a runtime Apply. */
-typedef struct DomainReferences {List *fields;unsigned depth;bool invalid;} DomainReferences;
-static bool domain_references(Node *node,void *opaque) {
-    DomainReferences *refs=opaque;if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){++refs->depth;query_tree_walker((Query *)node,domain_references,refs,0);--refs->depth;return false;}
-    if(IsA(node,Var)){Var *v=(Var *)node;
-        if(v->varlevelsup>refs->depth)refs->invalid=true;
-        if(v->varlevelsup==refs->depth){
-            if(v->varattno<=0 || v->varno<=0){refs->invalid=true;return false;}
-            Var *field=copyObject(v);field->varlevelsup=0;
-            if(!list_member(refs->fields,field))refs->fields=lappend(refs->fields,field);
-        }return false;
-    }
-    return expression_tree_walker(node,domain_references,refs);
-}
-static TargetEntry *domain_target(Query *query,Node *value,const char *name) {
-    TargetEntry *entry=makeTargetEntry((Expr *)value,list_length(query->targetList)+1,pstrdup(name),false);
-    query->targetList=lappend(query->targetList,entry);return entry;
-}
-static SortGroupClause *domain_group(Query *query,TargetEntry *entry) {
-    unsigned reference=0;ListCell *cell;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->ressortgroupref>reference)reference=target->ressortgroupref;}
-    if(!entry->ressortgroupref)entry->ressortgroupref=reference+1;
-    SortGroupClause *key=makeNode(SortGroupClause);Oid lt,eq;
-    get_sort_group_operators(exprType((Node *)entry->expr),true,true,false,&lt,&eq,NULL,&key->hashable);
-    key->tleSortGroupRef=entry->ressortgroupref;key->eqop=eq;key->sortop=lt;return key;
-}
-static Index domain_source(Query *query,Query *source,const char *name) {
-    RangeTblEntry *r=makeNode(RangeTblEntry);List *names=NIL;ListCell *cell;
-    foreach(cell,source->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)names=lappend(names,makeString(pstrdup(entry->resname)));}
-    IncrementVarSublevelsUp((Node *)source,1,1);
-    r->rtekind=RTE_SUBQUERY;r->subquery=source;r->inFromCl=true;r->eref=makeAlias(pstrdup(name),names);
-    query->rtable=lappend(query->rtable,r);return list_length(query->rtable);
-}
-static Var *domain_column(Query *source,Index relation,int position) {
-    TargetEntry *entry=get_tle_by_resno(source->targetList,position);Node *value=(Node *)entry->expr;
-    return makeVar(relation,position,exprType(value),exprTypmod(value),exprCollation(value),0);
-}
-static Node *domain_equal(Node *left,Node *right) {
-    Oid eq;get_sort_group_operators(exprType(left),false,true,false,NULL,&eq,NULL,NULL);
-    DistinctExpr *distinct=(DistinctExpr *)make_opclause(eq,BOOLOID,false,(Expr *)left,(Expr *)right,InvalidOid,exprCollation(left));
-    NodeSetTag(distinct,T_DistinctExpr);distinct->opfuncid=get_opcode(eq);return (Node *)make_notclause((Expr *)distinct);
-}
-static Query *domain_query(void) {
-    Query *query=makeNode(Query);query->commandType=CMD_SELECT;query->querySource=QSRC_ORIGINAL;query->canSetTag=false;
-    query->jointree=makeFromExpr(NIL,NULL);return query;
-}
-static RangeTblRef *domain_ref(Index relation) {RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=relation;return ref;}
 /* Remove structural barriers only in a private safety proof. Every original
  * expression remains subject to the existing totality/ACL/type checks. */
 static Node *domain_safety_copy(Node *node,void *opaque) {
@@ -2852,734 +1608,6 @@ static Node *domain_safety_copy(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,domain_safety_copy,opaque);
 }
-typedef struct DomainMap {List *fields;Index relation;unsigned level;List *columns;} DomainMap;
-static Node *domain_replace(Node *node,void *opaque) {
-    DomainMap *map=opaque;if(!node)return NULL;if(IsA(node,Query))return copyObject(node);
-    if(IsA(node,Var) && ((Var *)node)->varlevelsup==map->level){Var *field=copyObject((Var *)node);field->varlevelsup=0;int position=1;ListCell *cell;
-        foreach(cell,map->fields){if(equal(field,lfirst(cell)))return map->columns?copyObject(list_nth(map->columns,position-1)):(Node *)makeVar(map->relation,position,field->vartype,field->vartypmod,field->varcollid,0);++position;}
-        cspark_pg_unsupported("missing parameter domain field");
-    }
-    return expression_tree_mutator(node,domain_replace,opaque);
-}
-/* A wrapper preserves the public positions; domain columns are always last. */
-static Query *domain_wrapper(Query *child) {
-    Query *query=domain_query();Index input=domain_source(query,child,"__domain_input");ListCell *cell;
-    query->jointree->fromlist=list_make1(domain_ref(input));
-    foreach(cell,child->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)domain_target(query,(Node *)domain_column(child,input,entry->resno),entry->resname);}
-    return query;
-}
-static Query *domain_slice(Query *query,int width,int keys,Node *limit,Node *offset,LimitOption option) {
-    if(!limit && !offset)return query;
-    Query *numbered=domain_wrapper(query);WindowClause *window=makeNode(WindowClause);window->winref=1;window->frameOptions=FRAMEOPTION_DEFAULTS;
-    for(int i=0;i<keys;++i)window->partitionClause=lappend(window->partitionClause,domain_group(numbered,get_tle_by_resno(numbered->targetList,width+i+1)));
-    /* Keep hidden ORDER BY expressions until numbering has consumed them. */
-    ListCell *cell;foreach(cell,query->sortClause){SortGroupClause *key=lfirst(cell);TargetEntry *source=NULL;ListCell *target;
-        foreach(target,query->targetList){TargetEntry *entry=lfirst(target);if(entry->ressortgroupref==key->tleSortGroupRef){source=entry;break;}}
-        if(!source)return NULL;TargetEntry *entry=get_tle_by_resno(numbered->targetList,source->resno);
-        SortGroupClause *mapped=copyObject(key);SortGroupClause *identity=domain_group(numbered,entry);mapped->tleSortGroupRef=identity->tleSortGroupRef;window->orderClause=lappend(window->orderClause,mapped);
-    }
-    query->sortClause=NIL;numbered->windowClause=list_make1(window);numbered->hasWindowFuncs=true;
-    int row_slot=list_length(numbered->targetList)+1,rank_slot=row_slot;
-    for(int i=0;i<(option==LIMIT_OPTION_WITH_TIES?2:1);++i){
-        WindowFunc *function=makeNode(WindowFunc);function->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(i?"rank":"row_number")),0,NULL,false);
-        function->wintype=INT8OID;function->winref=1;function->location=-1;domain_target(numbered,(Node *)function,i?"__domain_rank":"__domain_row");if(i)rank_slot=row_slot+1;
-    }
-    Query *selected=domain_wrapper(numbered);Node *zero=nested_error_code(0),*skip=slice_offset(offset),*take=slice_bound_or_null(limit);
-    Node *row=(Node *)domain_column(numbered,1,row_slot),*rank=(Node *)domain_column(numbered,1,rank_slot);
-    NullTest *unlimited=makeNode(NullTest);unlimited->arg=(Expr *)copyObject(take);unlimited->nulltesttype=IS_NULL;
-    Node *end=(Node *)make_opclause(LookupOperName(NULL,list_make1(makeString("+")),NUMERICOID,NUMERICOID,false,-1),NUMERICOID,false,(Expr *)slice_numeric(copyObject(skip)),(Expr *)slice_numeric(copyObject(take)),InvalidOid,InvalidOid);
-    ((OpExpr *)end)->opfuncid=get_opcode(((OpExpr *)end)->opno);
-    selected->jointree->quals=(Node *)make_ands_explicit(list_make4(slice_comparison(copyObject(skip),copyObject(zero),">="),
-        make_orclause(list_make2(copyObject(unlimited),slice_comparison(copyObject(take),copyObject(zero),">="))),
-        slice_comparison(row,copyObject(skip),">"),make_orclause(list_make2(unlimited,slice_comparison(slice_numeric(rank),end,"<=")))));
-    selected->targetList=list_truncate(selected->targetList,width+keys);return selected;
-}
-static Query *domain_visible(Query *query,int visible,int width,int keys) {
-    if(!query || visible==width)return query;
-    Query *result=domain_wrapper(query);List *outputs=NIL;
-    for(int i=0;i<visible;++i)outputs=lappend(outputs,list_nth(result->targetList,i));
-    for(int i=0;i<keys;++i)outputs=lappend(outputs,list_nth(result->targetList,width+i));
-    int position=0;ListCell *cell;foreach(cell,outputs)((TargetEntry *)lfirst(cell))->resno=++position;
-    result->targetList=outputs;return result;
-}
-typedef struct DomainCteName {const char *name;unsigned depth;unsigned references;bool found;} DomainCteName;
-static bool domain_cte_names(Node *node,void *opaque) {
-    DomainCteName *context=opaque;if(!node)return false;
-    if(IsA(node,Query)){Query *query=(Query *)node;ListCell *cell;foreach(cell,query->cteList)if(!strcmp(((CommonTableExpr *)lfirst(cell))->ctename,context->name))context->found=true;
-        return query_tree_walker(query,domain_cte_names,context,0);}
-    return expression_tree_walker(node,domain_cte_names,context);
-}
-static bool domain_cte_bind(Node *node,void *opaque) {
-    DomainCteName *context=opaque;if(!node)return false;
-    if(IsA(node,Query)){++context->depth;query_tree_walker((Query *)node,domain_cte_bind,context,QTW_EXAMINE_RTES_BEFORE);--context->depth;return false;}
-    if(IsA(node,RangeTblEntry)){RangeTblEntry *r=(RangeTblEntry *)node;
-        if(r->rtekind==RTE_CTE && !strcmp(r->ctename,context->name)){r->ctelevelsup=context->depth;++context->references;}return false;}
-    return expression_tree_walker(node,domain_cte_bind,context);
-}
-/* Only CTE ownership shifts when an outer input becomes a CTE definition;
- * local Vars and join aliases still belong to that input query itself. */
-static bool domain_cte_shift(Node *node,void *opaque) {
-    unsigned *depth=opaque;if(!node)return false;
-    if(IsA(node,Query)){++*depth;query_tree_walker((Query *)node,domain_cte_shift,depth,QTW_EXAMINE_RTES_BEFORE);--*depth;return false;}
-    if(IsA(node,RangeTblEntry)){RangeTblEntry *r=(RangeTblEntry *)node;if(r->rtekind==RTE_CTE && r->ctelevelsup>=*depth)++r->ctelevelsup;return false;}
-    return expression_tree_walker(node,domain_cte_shift,depth);
-}
-static Query *domain_cte_input(Query *definition,const char *name) {
-    Query *query=domain_query();RangeTblEntry *r=makeNode(RangeTblEntry);r->rtekind=RTE_CTE;r->ctename=pstrdup(name);r->inFromCl=true;List *names=NIL;ListCell *cell;
-    foreach(cell,definition->targetList){TargetEntry *entry=lfirst(cell);Node *value=(Node *)entry->expr;names=lappend(names,makeString(pstrdup(entry->resname)));
-        r->coltypes=lappend_oid(r->coltypes,exprType(value));r->coltypmods=lappend_int(r->coltypmods,exprTypmod(value));r->colcollations=lappend_oid(r->colcollations,exprCollation(value));
-        domain_target(query,(Node *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0),entry->resname);}
-    r->eref=makeAlias(pstrdup(name),names);query->rtable=list_make1(r);query->jointree->fromlist=list_make1(domain_ref(1));return query;
-}
-
-static Query *domain_lower(Query *original,Query *domain,List *fields,unsigned depth);
-static bool domain_set_columns(Node *node,Query *query,Query *domain,List *fields,unsigned depth) {
-    if(IsA(node,RangeTblRef)){RangeTblEntry *r=rt_fetch(((RangeTblRef *)node)->rtindex,query->rtable);
-        if(r->rtekind!=RTE_SUBQUERY)return false;r->subquery=domain_lower(r->subquery,domain,fields,depth+1);if(!r->subquery)return false;
-        r->eref->colnames=NIL;ListCell *cell;foreach(cell,r->subquery->targetList){TargetEntry *entry=lfirst(cell);r->eref->colnames=lappend(r->eref->colnames,makeString(pstrdup(entry->resname)));}return true;
-    }
-    if(!IsA(node,SetOperationStmt))return false;SetOperationStmt *set=(SetOperationStmt *)node;
-    if(!domain_set_columns(set->larg,query,domain,fields,depth) || !domain_set_columns(set->rarg,query,domain,fields,depth))return false;
-    ListCell *cell;foreach(cell,fields){Var *v=lfirst(cell);set->colTypes=lappend_oid(set->colTypes,v->vartype);set->colTypmods=lappend_int(set->colTypmods,v->vartypmod);set->colCollations=lappend_oid(set->colCollations,v->varcollid);
-        if(set->op!=SETOP_UNION || !set->all){SortGroupClause *key=makeNode(SortGroupClause);Oid lt,eq;get_sort_group_operators(v->vartype,true,true,false,&lt,&eq,NULL,&key->hashable);key->eqop=eq;key->sortop=lt;set->groupClauses=lappend(set->groupClauses,key);}
-    }return true;
-}
-typedef struct DomainRelation {Node *tree;List *columns;} DomainRelation;
-typedef struct DomainFrom {Query *query,*domain;List *fields;unsigned depth;} DomainFrom;
-static Node *domain_nulling(Node *node,void *opaque) {
-    if(!node)return NULL;
-    if(IsA(node,Var)){Var *value=copyObject((Var *)node);value->varnullingrels=bms_add_member(value->varnullingrels,*(Index *)opaque);return (Node *)value;}
-    return expression_tree_mutator(node,domain_nulling,opaque);
-}
-static List *domain_nullable(List *columns,Index join) {return (List *)domain_nulling((Node *)columns,&join);}
-static DomainRelation domain_from(Node *node,DomainFrom *context) {
-    Query *query=context->query;List *fields=context->fields;int keys=list_length(fields);
-    if(IsA(node,RangeTblRef)){
-        Index input=((RangeTblRef *)node)->rtindex;RangeTblEntry *r=rt_fetch(input,query->rtable);List *columns=NIL;
-        if(r->rtekind==RTE_SUBQUERY && contain_vars_of_level((Node *)r->subquery,context->depth+2)){
-            r->subquery=domain_lower(r->subquery,context->domain,fields,context->depth+1);if(!r->subquery)return (DomainRelation){NULL,NIL};
-            int width=list_length(r->subquery->targetList)-keys;r->eref->colnames=NIL;ListCell *cell;
-            foreach(cell,r->subquery->targetList){TargetEntry *entry=lfirst(cell);r->eref->colnames=lappend(r->eref->colnames,makeString(pstrdup(entry->resname)));}
-            for(int i=0;i<keys;++i)columns=lappend(columns,domain_column(r->subquery,input,width+i+1));
-            return (DomainRelation){node,columns};
-        }
-        Index d=domain_source(query,copyObject(context->domain),"__parameter_domain");
-        for(int i=0;i<keys;++i)columns=lappend(columns,domain_column(context->domain,d,i+1));
-        return (DomainRelation){append_semantic_join(query,(Node *)domain_ref(d),node,JOIN_INNER,NULL),columns};
-    }
-    if(!IsA(node,JoinExpr))return (DomainRelation){NULL,NIL};
-    JoinExpr *join=(JoinExpr *)node;DomainRelation left=domain_from(join->larg,context),right=domain_from(join->rarg,context);
-    if(!left.tree || !right.tree)return (DomainRelation){NULL,NIL};
-    DomainMap map={fields,0,context->depth+1,left.columns};Node *condition=domain_replace(join->quals,&map);
-    for(int i=0;i<keys;++i)condition=(Node *)make_and_qual(condition,domain_equal(copyObject(list_nth(left.columns,i)),copyObject(list_nth(right.columns,i))));
-    join->larg=left.tree;join->rarg=right.tree;join->quals=condition;
-    if(join->jointype==JOIN_LEFT || join->jointype==JOIN_FULL)right.columns=domain_nullable(right.columns,join->rtindex);
-    if(join->jointype==JOIN_RIGHT || join->jointype==JOIN_FULL)left.columns=domain_nullable(left.columns,join->rtindex);
-    List *output=left.columns;
-    if(join->jointype==JOIN_RIGHT)output=right.columns;
-    if(join->jointype==JOIN_FULL){output=NIL;for(int i=0;i<keys;++i){CoalesceExpr *value=makeNode(CoalesceExpr);Node *a=list_nth(left.columns,i),*b=list_nth(right.columns,i);
-        value->coalescetype=exprType(a);value->coalescecollid=exprCollation(a);value->args=list_make2(a,b);value->location=-1;output=lappend(output,value);}}
-    return (DomainRelation){node,output};
-}
-typedef struct DomainEmpty {List *columns;Query *domain;Index relation;} DomainEmpty;
-static Node *domain_empty_columns(Node *node,void *opaque) {
-    DomainEmpty *context=opaque;if(!node)return NULL;ListCell *cell;int i=1;
-    foreach(cell,context->columns){if(equal(node,lfirst(cell)))return (Node *)domain_column(context->domain,context->relation,i);++i;}
-    return expression_tree_mutator(node,domain_empty_columns,context);
-}
-static Node *domain_empty_value(Node *node,DomainEmpty *context) {
-    return domain_empty_columns(empty_aggregate_value(copyObject(node),NULL),context);
-}
-/* Fields refer to the containing outer query. Each recursive child uses fresh
- * local domain columns, so outer references never survive into the owned DAG. */
-static Query *domain_lower(Query *original,Query *domain,List *fields,unsigned depth) {
-    if(depth>=32 || original->groupingSets)return NULL;
-    ListCell *definition;foreach(definition,original->cteList){CommonTableExpr *cte=lfirst(definition);if(contain_vars_of_level(cte->ctequery,depth+2))return NULL;}
-    Query *query=copyObject(original);int width=0,visible=0;ListCell *cell;
-    if(depth && (original->limitCount || original->limitOffset)){int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;}
-    /* Retain sort-only columns as real private outputs until the wrapper. */
-    foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)++visible;entry->resno=++width;entry->resjunk=false;if(!entry->resname)entry->resname=psprintf("__domain_value_%d",width);}
-    Node *limit=query->limitCount,*offset=query->limitOffset;LimitOption option=query->limitOption;query->limitCount=NULL;query->limitOffset=NULL;
-    if(query->setOperations){
-        if(!domain_set_columns(query->setOperations,query,domain,fields,depth))return NULL;
-        Node *leaf=query->setOperations;while(IsA(leaf,SetOperationStmt))leaf=((SetOperationStmt *)leaf)->larg;
-        Index input=((RangeTblRef *)leaf)->rtindex;RangeTblEntry *r=rt_fetch(input,query->rtable);
-        for(int i=0;i<list_length(fields);++i)domain_target(query,(Node *)domain_column(r->subquery,input,width+i+1),psprintf("__domain_%d",i));
-        return domain_visible(domain_slice(query,width,list_length(fields),limit,offset,option),visible,width,list_length(fields));
-    }
-    DomainFrom from={query,domain,fields,depth};DomainRelation relation={NULL,NIL};
-    foreach(cell,query->jointree->fromlist){DomainRelation next=domain_from(lfirst(cell),&from);if(!next.tree)return NULL;
-        if(!relation.tree)relation=next;
-        else {Node *condition=NULL;for(int i=0;i<list_length(fields);++i)condition=(Node *)make_and_qual(condition,domain_equal(copyObject(list_nth(relation.columns,i)),copyObject(list_nth(next.columns,i))));
-            relation.tree=append_semantic_join(query,relation.tree,next.tree,JOIN_INNER,condition);}
-    }
-    if(!relation.tree){Index d=domain_source(query,copyObject(domain),"__parameter_domain");relation.tree=(Node *)domain_ref(d);
-        for(int i=0;i<list_length(fields);++i)relation.columns=lappend(relation.columns,domain_column(domain,d,i+1));}
-    query->jointree->fromlist=list_make1(relation.tree);
-    DomainMap map={fields,0,depth+1,relation.columns};
-    query=(Query *)query_tree_mutator(query,domain_replace,&map,QTW_DONT_COPY_QUERY|QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
-    const bool global=(query->hasAggs || query->havingQual) && !query->groupClause;
-    Node *having=query->havingQual;if(global)query->havingQual=NULL;
-    for(int i=0;i<list_length(fields);++i){
-        TargetEntry *entry=domain_target(query,copyObject(list_nth(relation.columns,i)),psprintf("__domain_%d",i));SortGroupClause *key=domain_group(query,entry);
-        if(query->hasAggs || query->groupClause || global)query->groupClause=lappend(query->groupClause,copyObject(key));
-        if(query->distinctClause)query->distinctClause=lappend(query->distinctClause,copyObject(key));
-        ListCell *window;foreach(window,query->windowClause){WindowClause *w=lfirst(window);w->partitionClause=lappend(w->partitionClause,copyObject(key));}
-    }
-    if(global){
-        int present=list_length(query->targetList)+1;domain_target(query,(Node *)makeBoolConst(true,false),"__domain_present");
-        int having_slot=0;if(having){having_slot=list_length(query->targetList)+1;domain_target(query,copyObject(having),"__domain_having");}
-        Query *restored=domain_query();Index d=domain_source(restored,copyObject(domain),"__empty_domain"),a=domain_source(restored,query,"__domain_aggregate");Node *condition=NULL;
-        for(int i=0;i<list_length(fields);++i)condition=(Node *)make_and_qual(condition,domain_equal((Node *)domain_column(domain,d,i+1),(Node *)domain_column(query,a,width+i+1)));
-        Node *join=append_semantic_join(restored,(Node *)domain_ref(d),(Node *)domain_ref(a),JOIN_LEFT,condition);restored->jointree->fromlist=list_make1(join);
-        DomainEmpty empty={relation.columns,domain,d};
-        NullTest *missing=makeNode(NullTest);Var *marker=domain_column(query,a,present);marker->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);missing->arg=(Expr *)marker;missing->nulltesttype=IS_NULL;
-        foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resno>width)break;Var *value=domain_column(query,a,entry->resno);value->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
-            TargetEntry *output=domain_target(restored,correlated_condition(copyObject((Node *)missing),domain_empty_value((Node *)entry->expr,&empty),(Node *)value),entry->resname);output->ressortgroupref=entry->ressortgroupref;}
-        for(int i=0;i<list_length(fields);++i)domain_target(restored,(Node *)domain_column(domain,d,i+1),psprintf("__domain_%d",i));
-        if(having){Var *value=domain_column(query,a,having_slot);value->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
-            restored->jointree->quals=having_is_true(correlated_condition((Node *)missing,domain_empty_value(having,&empty),(Node *)value));}
-        restored->sortClause=copyObject(query->sortClause);query->sortClause=NIL;query=restored;
-    }
-    return domain_visible(domain_slice(query,width,list_length(fields),limit,offset,option),visible,width,list_length(fields));
-}
-static Node *decorrelate_domain(SubLink *link,const DecorrelateContext *context) {
-    Query *outer=context->outer,*original=(Query *)link->subselect;
-    if(!outer->jointree->fromlist || outer->groupingSets || outer->setOperations)return (Node *)link;
-    if(link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK)return (Node *)link;
-    DomainReferences refs={NIL,0,false};domain_references((Node *)original,&refs);
-    Node *comparison_left=NULL;Oid comparison_operation=InvalidOid;
-    if(link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK){
-        if(!IsA(link->testexpr,OpExpr))return (Node *)link;OpExpr *test=(OpExpr *)link->testexpr;
-        if(list_length(test->args)!=2 || !IsA(lsecond(test->args),Param) || ((Param *)lsecond(test->args))->paramkind!=PARAM_SUBLINK ||
-           get_func_namespace(get_opcode(test->opno))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(test->opno)))return (Node *)link;
-        comparison_left=linitial(test->args);comparison_operation=link->subLinkType==ALL_SUBLINK?get_negator(test->opno):test->opno;
-        if(!OidIsValid(comparison_operation) || unsafe_grouped_rhs(comparison_left,context->scope))return (Node *)link;
-        domain_references(comparison_left,&refs);
-    }
-    if(refs.invalid || !refs.fields || list_length(refs.fields)>32)return (Node *)link;
-    List *group_refs=NIL;
-    if(context->after_group && !fixed_outer_group_keys(outer,refs.fields,&group_refs))return (Node *)link;
-    bool safe=true;Query *proof=(Query *)domain_safety_copy((Node *)original,&safe);CorrelationScope scope={proof,context->scope,context->scope->depth+1};
-    if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))return (Node *)link;
-    Query *domain=copyObject(context->domain_input?context->domain_input:outer);domain->targetList=NIL;domain->jointree->quals=NULL;domain->sortClause=NIL;domain->limitCount=NULL;domain->limitOffset=NULL;domain->distinctClause=NIL;domain->hasDistinctOn=false;domain->hasSubLinks=false;domain->windowClause=NIL;domain->hasWindowFuncs=false;domain->hasAggs=false;domain->groupClause=NIL;domain->havingQual=NULL;domain->cteList=NIL;
-    ListCell *cell;foreach(cell,refs.fields){TargetEntry *entry=domain_target(domain,copyObject(lfirst(cell)),psprintf("__parameter_%d",list_length(domain->targetList)));domain->groupClause=lappend(domain->groupClause,domain_group(domain,entry));}
-    unsigned cte_depth=0;query_tree_walker(domain,domain_cte_shift,&cte_depth,QTW_EXAMINE_RTES_BEFORE);
-    CorrelationScope domain_scope={domain,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)domain,&domain_scope))return (Node *)link;
-    const char *name=NULL;
-    for(unsigned i=0;i<10000;++i){name=psprintf("__cspark_parameter_domain_%u",i);DomainCteName names={name,0,0,false};domain_cte_names((Node *)outer,&names);if(!names.found)break;name=NULL;}
-    if(!name)return (Node *)link;
-    Query *input_domain=domain_cte_input(domain,name);
-    Query *lowered=domain_lower(original,input_domain,refs.fields,0);if(!lowered || contain_vars_of_level((Node *)lowered,1))return (Node *)link;
-    int keys=list_length(refs.fields),width=list_length(lowered->targetList)-keys;
-    if(width<1)return (Node *)link;
-    /* Reduce each domain once. NULL/TRUE/existence counts reconstruct ANY;
-     * scalar COUNT(*) deliberately includes duplicate and NULL result rows. */
-    Query *reduced=domain_query();Index input=domain_source(reduced,lowered,"__domain_results");reduced->jointree->fromlist=list_make1(domain_ref(input));reduced->hasAggs=true;
-    Node *candidate=NULL;
-    if(link->subLinkType==EXPR_SUBLINK){Oid type=exprType((Node *)((TargetEntry *)linitial(lowered->targetList))->expr),function=scalar_candidate_aggregate(type);if(!OidIsValid(function))return (Node *)link;
-        Aggref *value=scalar_count((Node *)domain_column(lowered,input,1),false);value->aggfnoid=function;value->aggtype=type;value->aggargtypes=list_make1_oid(type);value->aggcollid=exprCollation((Node *)((TargetEntry *)linitial(lowered->targetList))->expr);value->inputcollid=value->aggcollid;candidate=(Node *)value;
-    }
-    if(candidate)domain_target(reduced,candidate,"__domain_value");
-    int count_slot=list_length(reduced->targetList)+1;domain_target(reduced,(Node *)scalar_count(NULL,false),"__domain_count");
-    int true_slot=0,null_slot=0;
-    if(comparison_left){
-        List *columns=NIL;for(int i=0;i<keys;++i)columns=lappend(columns,domain_column(lowered,input,width+i+1));
-        DomainMap left_map={refs.fields,0,0,columns};Node *lhs=domain_replace(comparison_left,&left_map);
-        OpExpr *test=(OpExpr *)make_opclause(comparison_operation,BOOLOID,false,(Expr *)lhs,(Expr *)domain_column(lowered,input,1),InvalidOid,exprCollation(lhs));test->opfuncid=get_opcode(comparison_operation);
-        NullTest *unknown=makeNode(NullTest);unknown->arg=(Expr *)copyObject(test);unknown->nulltesttype=IS_NULL;
-        true_slot=list_length(reduced->targetList)+1;domain_target(reduced,(Node *)scalar_count(correlated_condition((Node *)test,nested_error_code(1),(Node *)makeNullConst(INT8OID,-1,InvalidOid)),false),"__domain_true");
-        null_slot=list_length(reduced->targetList)+1;domain_target(reduced,(Node *)scalar_count(correlated_condition((Node *)unknown,nested_error_code(1),(Node *)makeNullConst(INT8OID,-1,InvalidOid)),false),"__domain_unknown");
-    }
-    int key_slot=list_length(reduced->targetList)+1;
-    for(int i=0;i<keys;++i){TargetEntry *entry=domain_target(reduced,(Node *)domain_column(lowered,input,width+i+1),psprintf("__domain_%d",i));reduced->groupClause=lappend(reduced->groupClause,domain_group(reduced,entry));}
-    CommonTableExpr *cte=makeNode(CommonTableExpr);cte->ctename=pstrdup(name);cte->ctematerialized=CTEMaterializeAlways;cte->ctequery=(Node *)domain;
-    DomainCteName binding={name,0,0,false};domain_cte_bind((Node *)reduced,&binding);cte->cterefcount=binding.references;
-    foreach(cell,domain->targetList){TargetEntry *entry=lfirst(cell);Node *value=(Node *)entry->expr;cte->ctecolnames=lappend(cte->ctecolnames,makeString(pstrdup(entry->resname)));cte->ctecoltypes=lappend_oid(cte->ctecoltypes,exprType(value));cte->ctecoltypmods=lappend_int(cte->ctecoltypmods,exprTypmod(value));cte->ctecolcollations=lappend_oid(cte->ctecolcollations,exprCollation(value));}
-    outer->cteList=lappend(outer->cteList,cte);
-    Index relation=domain_source(outer,reduced,"__correlated_domain");
-    /* This replaces the original SubLink at the same lexical boundary;
-     * unlike the wrappers above, attachment adds no ancestor level. */
-    IncrementVarSublevelsUp((Node *)reduced,-1,1);binding.depth=0;binding.references=0;domain_cte_bind((Node *)reduced,&binding);cte->cterefcount=binding.references;Node *condition=NULL;int i=0;
-    foreach(cell,refs.fields){condition=(Node *)make_and_qual(condition,domain_equal(copyObject(lfirst(cell)),(Node *)domain_column(reduced,relation,key_slot+i)));++i;}
-    Node *left=linitial(outer->jointree->fromlist);for_each_from(cell,outer->jointree->fromlist,1)left=append_semantic_join(outer,left,lfirst(cell),JOIN_INNER,NULL);
-    Node *join=append_semantic_join(outer,left,(Node *)domain_ref(relation),JOIN_LEFT,condition);outer->jointree->fromlist=list_make1(join);
-    Var *rows=domain_column(reduced,relation,count_slot);rows->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
-    CoalesceExpr *count=makeNode(CoalesceExpr);count->coalescetype=INT8OID;count->args=list_make2(rows,nested_error_code(0));count->location=-1;
-    if(context->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=outer;check->keys=copyObject(refs.fields);*context->group_checks=lappend(*context->group_checks,check);}
-    Node *result;
-    if(comparison_left){
-        Var *yes=domain_column(reduced,relation,true_slot),*unknown=domain_column(reduced,relation,null_slot);
-        yes->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);unknown->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
-        result=correlated_condition(scalar_count_greater((Node *)yes,nested_error_code(0)),(Node *)makeBoolConst(true,false),
-            correlated_condition(scalar_count_greater((Node *)unknown,nested_error_code(0)),(Node *)makeBoolConst(false,true),(Node *)makeBoolConst(false,false)));
-        if(link->subLinkType==ALL_SUBLINK)result=(Node *)make_notclause((Expr *)result);
-    }else if(link->subLinkType==EXISTS_SUBLINK)result=scalar_count_greater((Node *)count,nested_error_code(0));
-    else {Var *value=domain_column(reduced,relation,1);value->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);Oid types[2]={ANYELEMENTOID,INT8OID};
-        Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_scalar_value")),2,types,false);
-        Node *candidate=(Node *)value,*cardinality=(Node *)count;
-        if(context->after_group){Oid type=INT8OID;Oid minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,false);
-            candidate=group_constant_result(outer,candidate,(Node *)makeNullConst(value->vartype,value->vartypmod,value->varcollid),refs.fields,group_refs,scalar_candidate_aggregate(value->vartype));
-            cardinality=group_constant_result(outer,cardinality,nested_error_code(0),refs.fields,group_refs,minimum);
-            CoalesceExpr *rows=makeNode(CoalesceExpr);rows->coalescetype=INT8OID;rows->args=list_make2(cardinality,nested_error_code(0));rows->location=-1;cardinality=(Node *)rows;}
-        result=(Node *)makeFuncExpr(function,value->vartype,list_make2(candidate,cardinality),value->varcollid,InvalidOid,COERCE_EXPLICIT_CALL);
-    }
-    if(context->after_group && link->subLinkType!=EXPR_SUBLINK)result=group_constant_result(outer,result,(Node *)makeBoolConst(link->subLinkType==ALL_SUBLINK,false),refs.fields,group_refs,scalar_candidate_aggregate(BOOLOID));
-    if(original->limitCount || original->limitOffset){Oid types[3]={ANYELEMENTOID,INT8OID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_slice_bounds")),3,types,false);
-        result=(Node *)makeFuncExpr(function,exprType(result),list_make3(result,slice_bound_or_null(original->limitCount),slice_bound_or_null(original->limitOffset)),exprCollation(result),InvalidOid,COERCE_EXPLICIT_CALL);}
-    return result;
-}
-
-static Node *decorrelate_scalar(Node *node,void *opaque);
-static Node *decorrelate_scalar_existing(Node *node,void *opaque) {
-    DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
-    bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false,ordered_error=false;Node *cardinality_value=NULL,*nested_error=NULL,*nested_ordinal=NULL,*sort_demand=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0,error_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
-    if(!node)return NULL;
-    if(IsA(node,Query))return node;
-    if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
-    if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
-    link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;sort_demand=query_sort_demand(sub,conversion->sort_demands);exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
-    /* PG moves independent HAVING conjuncts into the input. An outer-only
-     * total predicate is constant within each correlated domain: when it is
-     * not TRUE, neither an output row nor aggregate input errors are consumed.
-     * Keep the deferred guard inside that domain, after ordinary conversion.
-     * Root slicing is excluded because its initialization may fail even when
-     * HAVING closes the aggregate input. */
-    if(link->subLinkType==EXPR_SUBLINK && sub->hasAggs && sub->havingQual &&
-       !sub->groupingSets && !sub->windowClause && !sub->sortClause && !sub->distinctClause &&
-       !sub->setOperations && !sub->limitCount && !sub->limitOffset && !sub->hasTargetSRFs){
-        List *input_conditions=NIL,*retained=NIL;CorrelationScope proof={sub,conversion->scope,conversion->scope->depth+1};
-        foreach(cell,make_ands_implicit((Expr *)sub->havingQual)){Node *clause=lfirst(cell);
-            if(correlation_operand_side(clause)==2 && !volatile_computation(clause) && !unsafe_grouped_rhs(clause,&proof))input_conditions=lappend(input_conditions,clause);
-            else retained=lappend(retained,clause);
-        }
-        if(input_conditions){
-            SubLink *prepared=copyObject(link);Query *body=(Query *)prepared->subselect;body->havingQual=(Node *)make_ands_explicit(copyObject(retained));
-            DecorrelateContext guarded=*conversion;guarded.require_pure_rhs=true;
-            Node *converted=decorrelate_scalar((Node *)prepared,&guarded);
-            CorrelationScope candidate_scope={body,conversion->scope,conversion->scope->depth+1};
-            CandidateBindingMemo memo={NIL,NIL,0};CandidateBindingContext candidate={&candidate_scope,-1,&memo};
-            bool independent=converted==(Node *)prepared && !body->groupClause &&
-                !external_candidate_binding((Node *)body,&candidate) && !unsafe_grouped_rhs((Node *)body,&candidate_scope);
-            /* A closed, total global aggregate has at most one result row,
-             * including HAVING. Its ordinary InitPlan cannot expose a scalar
-             * cardinality or expression error before the row's input gate. */
-            if(independent || (converted!=(Node *)prepared && !IsA(converted,SubLink))){
-                Node *condition=(Node *)make_ands_explicit(copyObject(input_conditions));IncrementVarSublevelsUp(condition,-1,1);
-                return correlated_condition(having_is_true(condition),converted,(Node *)makeNullConst(exprType(converted),exprTypmod(converted),exprCollation(converted)));
-            }
-            return node;
-        }
-    }
-    if((exists || link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
-        int64 skip,take;bool finite;
-        if(!fixed_slice_bounds(sub,&skip,&finite,&take) && (!sub->limitCount || integer_series_fixed_argument(sub->limitCount)) && (!sub->limitOffset || integer_series_fixed_argument(sub->limitOffset))){
-            Query *body=copyObject(sub);body->limitCount=NULL;body->limitOffset=NULL;Query *selected=NULL;
-            if(global_aggregate){
-                CorrelationScope proof={body,conversion->scope,conversion->scope->depth+1};
-                if(!body->groupingSets && !body->setOperations && !body->windowClause && !body->hasSubLinks && !body->hasTargetSRFs && !unsafe_grouped_rhs((Node *)body,&proof)){
-                    Node *zero=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true),*limit=slice_bound_or_null(sub->limitCount);
-                    NullTest *unbounded=makeNode(NullTest);unbounded->arg=(Expr *)copyObject(limit);unbounded->nulltesttype=IS_NULL;
-                    Node *keep=(Node *)makeBoolExpr(AND_EXPR,list_make2(slice_comparison(slice_offset(sub->limitOffset),zero,"="),makeBoolExpr(OR_EXPR,list_make2(unbounded,slice_comparison(limit,copyObject(zero),">")),-1)),-1);
-                    body->havingQual=(Node *)make_and_qual(body->havingQual,keep);selected=body;
-                }
-            }else selected=correlated_ordered_relation(body,conversion,true,0,false,0,sub->limitOption==LIMIT_OPTION_WITH_TIES,sub);
-            if(selected){
-                SubLink *prepared=copyObject(link);prepared->subselect=(Node *)selected;Node *value=decorrelate_scalar((Node *)prepared,opaque);
-                Oid types[3]={ANYELEMENTOID,INT8OID,INT8OID};Oid guard=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_slice_bounds")),3,types,false);
-                return (Node *)makeFuncExpr(guard,exprType(value),list_make3(value,slice_bound_or_null(sub->limitCount),slice_bound_or_null(sub->limitOffset)),exprCollation(value),InvalidOid,COERCE_EXPLICIT_CALL);
-            }
-        }
-    }
-    if((exists || link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && global_aggregate && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
-        Query *selected=correlated_global_slice(sub,conversion);
-        if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;}
-    }
-    if((link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
-        Query *selected=correlated_slice_relation(sub,conversion);
-        if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;grouped=false;global_aggregate=false;global_exists=false;}
-    }
-    if((link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && sub->hasDistinctOn && contain_vars_of_level((Node *)sub,1)){
-        Query *selected=correlated_distinct_relation(sub,conversion);
-        if(!selected)return node;
-        link=copyObject(link);link->subselect=(Node *)selected;sub=selected;
-    }
-    if(link->subLinkType==EXPR_SUBLINK && sub->hasDistinctOn && sub->groupClause){
-        Query *selected=correlated_distinct_relation(sub,conversion);
-        if(!selected)return node;
-        link=copyObject(link);link->subselect=(Node *)selected;sub=selected;
-        grouped=false;global_aggregate=false;global_exists=false;
-    }
-    Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
-    if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
-    if(!exists && sub->hasAggs){
-        Node *state=NULL;Query *prepared=nested_aggregate_relation(sub,&state,conversion->scope,conversion->sort_demands);
-        if(prepared){link=copyObject(link);link->subselect=(Node *)prepared;sub=prepared;nested_error=state;}
-    }
-    if(!exists && !grouped && !sub->hasAggs && !sub->havingQual){
-        TargetEntry *target=NULL;bool single=true;
-        foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(target)single=false;target=entry;}}
-        if(single && target){
-            NestedScalarLift rewrite={sub,nested_error_code(0),false,NULL};Node *candidate=lift_nested_scalar((Node *)target->expr,&rewrite);
-            if(rewrite.found){link=copyObject(link);sub=(Query *)link->subselect;target=get_tle_by_resno(sub->targetList,target->resno);target->expr=(Expr *)candidate;
-                nested_error=rewrite.error;
-            }
-        }
-    }
-    if(conversion->require_pure_rhs){
-        /* Removing the last HAVING must not bypass its producer proof. Only
-         * total candidates and lifted error states can run before the outer
-         * row's input gate without exposing an unrequested failure. */
-        CorrelationScope proof={sub,conversion->scope,conversion->scope->depth+1};
-        if(unsafe_grouped_rhs((Node *)sub,&proof) || (nested_error && unsafe_grouped_rhs(nested_error,&proof)))return node;
-    }
-    /* Keep the original relation tree/permission metadata for LIMIT 0.
-     * Only an undemanded pure WHERE correlation is removed; the retained
-     * empty subquery still travels through normal validation and planning. */
-    if(exists && sub->limitCount && !sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual){
-        Query *proof=copyObject(sub);proof->limitCount=NULL;
-        CorrelationScope right={proof,conversion->scope,conversion->scope->depth+1};
-        if(!unsafe_grouped_rhs((Node *)proof,&right)){
-            Node *folded=eval_const_expressions(NULL,sub->limitCount);proof->jointree->quals=NULL;
-            if(IsA(folded,Const) && ((Const *)folded)->consttype==INT8OID && !((Const *)folded)->constisnull &&
-               DatumGetInt64(((Const *)folded)->constvalue)==0 && !contain_vars_of_level((Node *)proof,1)){
-                link=copyObject(link);sub=(Query *)link->subselect;
-                sub->jointree->quals=(Node *)makeBoolConst(false,false);
-                sub->targetList=list_make1(makeTargetEntry((Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(1),false,true),1,NULL,false));
-                sub->sortClause=NIL;sub->distinctClause=NIL;sub->hasDistinctOn=false;
-                return (Node *)link;
-            }
-        }
-    }
-    /* For a pure equality-correlated relation, OFFSET k preserves existence
-     * exactly when COUNT(*) > k. Reuse owned grouped aggregation/HAVING. */
-    if(exists && sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual && !sub->distinctClause){
-        Query *proof=copyObject(sub);proof->limitCount=NULL;proof->limitOffset=NULL;
-        CorrelationScope right={proof,conversion->scope,conversion->scope->depth+1};
-        if(!unsafe_grouped_rhs((Node *)proof,&right)){
-            Node *folded=eval_const_expressions(NULL,sub->limitOffset);
-            Node *bound=sub->limitCount?eval_const_expressions(NULL,sub->limitCount):NULL;
-            bool positive=!bound || (IsA(bound,Const) && ((Const *)bound)->consttype==INT8OID &&
-                (((Const *)bound)->constisnull || DatumGetInt64(((Const *)bound)->constvalue)>0));
-            if(positive && IsA(folded,Const) && ((Const *)folded)->consttype==INT8OID){
-                Const *offset=(Const *)folded;int64 skip=offset->constisnull?0:DatumGetInt64(offset->constvalue);
-                if(skip>=0){
-                    link=copyObject(link);sub=(Query *)link->subselect;sub->limitCount=NULL;sub->limitOffset=NULL;
-                    if(skip>0){
-                        Aggref *count=makeNode(Aggref);Oid gt;
-                        count->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("count")),0,NULL,false);
-                        count->aggtype=INT8OID;count->aggstar=true;count->aggkind='n';count->aggsplit=AGGSPLIT_SIMPLE;
-                        count->aggno=-1;count->aggtransno=-1;count->location=-1;
-                        get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&gt,NULL);
-                        OpExpr *having=(OpExpr *)make_opclause(gt,BOOLOID,false,(Expr *)count,
-                            (Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(skip),false,true),InvalidOid,InvalidOid);
-                        having->opfuncid=get_opcode(gt);sub->havingQual=(Node *)having;sub->hasAggs=true;
-                        sub->targetList=NIL;sub->sortClause=NIL;global_aggregate=true;global_exists=true;
-                    }
-                }
-            }
-        }
-    }
-    /* Match PG17 simplify_EXISTS_query's positive/NULL constant LIMIT
-     * rule. Prove the relation pure before exposing all RHS rows to a mark;
-     * an ordinary early-stop LIMIT must not expose previously unseen errors. */
-    if(exists && sub->limitCount && !sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual){
-        Query *proof=copyObject(sub);proof->limitCount=NULL;proof->targetList=NIL;proof->sortClause=NIL;
-        CorrelationScope right={proof,conversion->scope,conversion->scope->depth+1};
-        if(!unsafe_grouped_rhs((Node *)proof,&right)){
-            Node *folded=eval_const_expressions(NULL,sub->limitCount);
-            if(IsA(folded,Const)){
-                Const *limit=(Const *)folded;
-                if(limit->consttype==INT8OID && (limit->constisnull || DatumGetInt64(limit->constvalue)>0)){
-                    link=copyObject(link);sub=(Query *)link->subselect;sub->limitCount=NULL;
-                }
-            }
-        }
-    }
-    /* DISTINCT ON the sole output expression has the same scalar row set
-     * as DISTINCT: ordering can only choose an identical output value. */
-    if(!exists && sub->hasDistinctOn && !sub->hasAggs && !sub->groupClause && !sub->havingQual){
-        TargetEntry *output=NULL;bool equivalent=true;ListCell *key_cell,*entry_cell;
-        foreach(entry_cell,sub->targetList){TargetEntry *entry=lfirst(entry_cell);if(!entry->resjunk){if(output){equivalent=false;break;}output=entry;}}
-        if(!output)equivalent=false;
-        foreach(key_cell,sub->distinctClause){SortGroupClause *key=lfirst(key_cell);bool matched=false;
-            foreach(entry_cell,sub->targetList){TargetEntry *entry=lfirst(entry_cell);
-                if(entry->ressortgroupref==key->tleSortGroupRef && output && equal(entry->expr,output->expr)){matched=true;break;}
-            }
-            if(!matched){equivalent=false;break;}
-        }
-        if(equivalent){link=copyObject(link);sub=(Query *)link->subselect;sub->hasDistinctOn=false;}else {Query *selected=correlated_distinct_relation(sub,conversion);if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;}}
-    }
-    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || (!exists && sub->distinctClause && (sub->hasDistinctOn || sub->hasAggs || sub->groupClause || sub->havingQual)) || sub->hasSubLinks || sub->hasTargetSRFs || volatile_computation((Node *)sub))return node;
-    /* PG17 simplify_EXISTS_query likewise discards DISTINCT: duplicates
-     * cannot change existence. Keep aggregate/HAVING cases separate, since
-     * those still need the owned grouped decorrelation proof. */
-    if(exists && sub->distinctClause){
-        if(sub->hasAggs || sub->groupClause || sub->havingQual)return node;
-        link=copyObject(link);sub=(Query *)link->subselect;
-        sub->distinctClause=NIL;sub->hasDistinctOn=false;
-    }
-    if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion,false);if(comparison)return comparison;
-        Node *boolean=decorrelate_boolean_exists(link,conversion);if(boolean)return boolean;}
-    plain_scalar=!exists && !sub->hasAggs && !grouped && !sub->havingQual;
-    distinct_scalar=plain_scalar && sub->distinctClause!=NIL;
-    sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
-    foreach(cell,clauses){Node *clause=lfirst(cell);
-        if(contain_vars_of_level(clause,1)){
-            OpExpr *op;Node *a,*b;
-            if(!IsA(clause,OpExpr))return node;op=(OpExpr *)clause;
-            if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"="))return node;
-            if((grouped || global_exists || sub->havingQual) && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
-            a=linitial(op->args);b=lsecond(op->args);
-            if(!IsA(a,Var) || !IsA(b,Var)){
-                if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
-                unsigned left=correlation_operand_side(a),right=correlation_operand_side(b);
-                if(left==2 && right<=1){Node *swap=a;a=b;b=swap;}
-                else if(!(left<=1 && right==2))return node;
-                if(conversion->after_group && outer->groupingSets && !strict_correlation_key(b))return node;
-                if(unsafe_grouped_rhs(a,conversion->scope) || unsafe_grouped_rhs(b,conversion->scope))return node;
-                expression_keys=true;
-            }else{
-                if(((Var *)a)->varlevelsup==1 && ((Var *)b)->varlevelsup==0){Node *swap=a;a=b;b=swap;}
-                if(((Var *)a)->varlevelsup!=0 || ((Var *)b)->varlevelsup!=1)return node;
-            }
-            locals=lappend(locals,copyObject(a));b=copyObject(b);IncrementVarSublevelsUp(b,-1,0);outers=lappend(outers,b);
-        }else remaining=lappend(remaining,clause);
-    }
-    if(!locals){
-        Node *residual=(Node *)make_ands_explicit(remaining);
-        /* Canonical FALSE can remove the correlation equality. A checked
-         * non-aggregate empty producer never consumes its generated state;
-         * retain its Query/RTEs so permission and shape checks still run. */
-        if(nested_error && !grouped && !sub->hasAggs && IsA(residual,Const) && ((Const *)residual)->consttype==BOOLOID && !((Const *)residual)->constisnull && !DatumGetBool(((Const *)residual)->constvalue) && bounded_error_state(nested_error,sub,3)){
-            sub->jointree->quals=residual;
-            if(!contain_vars_of_level((Node *)sub,1) && !unsafe_grouped_rhs((Node *)sub,&right) && !unsafe_grouped_rhs(nested_error,&right))return (Node *)link;
-        }
-        return node;
-    }
-    sub->jointree->quals=(Node *)make_ands_explicit(remaining);
-    if(contain_vars_of_level((Node *)sub,1))return node;
-    if(plain_scalar && unsafe_grouped_rhs((Node *)sub,&right))return node;
-    if(nested_error && (!bounded_error_state(nested_error,sub,3) || unsafe_grouped_rhs(nested_error,&right)))return node;
-    if(expression_keys && unsafe_grouped_rhs((Node *)sub,&right))return node;
-    if(grouped && !grouped_correlation_keys(sub,locals,&right))return node;
-    if(sub->cteList && unsafe_grouped_rhs((Node *)sub,&right))return node;
-    if(!grouped && (sub->havingQual || global_exists)){
-        if(unsafe_grouped_rhs((Node *)sub,&right))return node;
-        having=sub->havingQual;empty_having=having?empty_aggregate_value(copyObject(having),NULL):(Node *)makeBoolConst(true,false);
-        sub->havingQual=NULL;
-    }
-    if(grouped && nested_error && sub->havingQual){
-        /* The scalar domain contains at most one fixed-key group. Carry
-         * HAVING separately so filtering that group cannot hide its inputs'
-         * errors; an empty grouped domain still has no result row. */
-        having=sub->havingQual;empty_having=(Node *)makeBoolConst(false,false);sub->havingQual=NULL;
-    }
-    if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,&right)))return node;
-    if(plain_scalar && nested_error && !bounded_error_state(nested_error,sub,1)){
-        Query *numbered=nested_error_relation(sub,&locals,&nested_error,sort_demand,&nested_ordinal);if(!numbered)return node;sub=numbered;right.query=sub;ordered_error=true;
-    }
-    if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
-        if(!value)return node;
-        if(plain_scalar){
-            cardinality_value=(Node *)copyObject(value->expr);sub->distinctClause=NIL;
-            Oid type=exprType((Node *)value->expr),minimum=scalar_candidate_aggregate(type);
-            if(!OidIsValid(minimum))return node;
-            Aggref *aggregate=makeNode(Aggref);aggregate->aggfnoid=minimum;aggregate->aggtype=type;
-            aggregate->aggcollid=exprCollation((Node *)value->expr);aggregate->inputcollid=aggregate->aggcollid;
-            aggregate->aggargtypes=list_make1_oid(type);aggregate->args=list_make1(makeTargetEntry(value->expr,1,NULL,false));
-            aggregate->aggkind='n';aggregate->aggsplit=AGGSPLIT_SIMPLE;aggregate->aggno=-1;aggregate->aggtransno=-1;aggregate->location=-1;
-            value->expr=(Expr *)aggregate;sub->hasAggs=true;
-        }
-        sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
-    }else sub->targetList=NIL;
-    if(conversion->after_group){Oid type=exists?BOOLOID:exprType((Node *)value->expr);
-        group_function=scalar_candidate_aggregate(type);
-        if(!OidIsValid(group_function))return node;
-    }
-    sub->sortClause=NIL;sub->groupClause=NIL;
-    foreach(cell,locals){Node *key=lfirst(cell);int slot=list_length(sub->targetList)+1;TargetEntry *entry=makeTargetEntry((Expr *)key,slot,psprintf("__correlation_%d",slot),false);SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq,gt;
-        entry->ressortgroupref=slot;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,&gt,&group->hashable);group->tleSortGroupRef=slot;group->eqop=eq;group->sortop=lt;
-        sub->targetList=lappend(sub->targetList,entry);sub->groupClause=lappend(sub->groupClause,group);
-    }
-    present_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)makeBoolConst(true,false),present_slot,pstrdup("__present"),false));
-    if(plain_scalar){
-        Node *count=(Node *)scalar_count(NULL,false);
-        if(distinct_scalar){
-            Node *unique=(Node *)scalar_count(cardinality_value,true);
-            Node *has_null=scalar_count_greater(count,(Node *)scalar_count(cardinality_value,false));
-            Node *zero=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
-            Node *one=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(1),false,true);
-            Node *two=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(2),false,true);
-            count=correlated_condition(has_null,correlated_condition(scalar_count_greater(copyObject(unique),zero),two,one),unique);
-        }
-        count_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)count,count_slot,pstrdup("__scalar_cardinality"),false));
-        if(nested_error){
-            Oid type=INT8OID;Aggref *maximum=scalar_count(copyObject(nested_error),false);
-            maximum->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(ordered_error?"min":"max")),1,&type,false);maximum->aggargtypes=list_make1_oid(type);
-            Node *code=correlated_condition(scalar_count_greater(copyObject(count),nested_error_code(1)),nested_error_code(1),nested_error_code(0));
-            if(nested_ordinal){
-                Node *first[3];
-                for(int category=1;category<=3;++category){
-                    Node *selected=correlated_condition(slice_comparison(copyObject(nested_error),nested_error_code(category),"="),copyObject(nested_ordinal),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
-                    Aggref *minimum=scalar_count(selected,false);minimum->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,false);minimum->aggargtypes=list_make1_oid(type);first[category-1]=(Node *)minimum;
-                }
-                for(int category=0;category<3;++category){
-                    NullTest *present=makeNode(NullTest);present->arg=(Expr *)copyObject(first[category]);present->nulltesttype=IS_NOT_NULL;List *conditions=list_make1(present);
-                    for(int other=0;other<3;++other)if(other!=category){
-                        NullTest *missing=makeNode(NullTest);missing->arg=(Expr *)copyObject(first[other]);missing->nulltesttype=IS_NULL;
-                        conditions=lappend(conditions,make_orclause(list_make2(missing,slice_comparison(copyObject(first[category]),copyObject(first[other]),"<"))));
-                    }
-                    code=correlated_condition((Node *)make_ands_explicit(conditions),nested_error_code(category+1),code);
-                }
-            }else if(ordered_error){
-                for(int category=1;category<=3;++category){
-                    Node *matched=(Node *)make_orclause(list_make2(slice_comparison(copyObject((Node *)maximum),nested_error_code(category),"="),slice_comparison(copyObject((Node *)maximum),nested_error_code(category+4),"=")));
-                    code=correlated_condition(matched,nested_error_code(category),code);
-                }
-            }else code=correlated_condition(nested_error_present((Node *)maximum),nested_error_code(1),code);
-            error_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)code,error_slot,pstrdup("__scalar_error"),false));
-        }
-    }
-    if(nested_error && !plain_scalar){error_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)copyObject(nested_error),error_slot,pstrdup("__scalar_error"),false));}
-    if(having){having_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)having,having_slot,pstrdup("__having"),false));}
-    rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=sub;rte->inFromCl=true;
-    foreach(cell,sub->targetList)names=lappend(names,makeString(pstrdup(((TargetEntry *)lfirst(cell))->resname)));
-    rte->eref=makeAlias(psprintf("__correlated_%d",list_length(outer->rtable)+1),names);outer->rtable=lappend(outer->rtable,rte);relation=list_length(outer->rtable);
-    result_slot=exists?present_slot:1;
-    {int slot=exists?1:2;forboth(cell,locals,other,outers){Node *key=lfirst(cell);Var *right=makeVar(relation,slot++,exprType(key),exprTypmod(key),exprCollation(key),0);
-        Oid eq;get_sort_group_operators(exprType(key),false,true,false,NULL,&eq,NULL,NULL);
-        {Expr *condition=make_opclause(eq,BOOLOID,false,(Expr *)lfirst(other),(Expr *)right,InvalidOid,exprCollation(key));((OpExpr *)condition)->opfuncid=get_opcode(eq);
-        quals=(Node *)makeBoolExpr(AND_EXPR,list_make2(quals?quals:(Node *)makeBoolConst(true,false),condition),-1);}
-    }}
-    ref=makeNode(RangeTblRef);ref->rtindex=relation;left=linitial(outer->jointree->fromlist);
-    for_each_from(cell,outer->jointree->fromlist,1)left=append_semantic_join(outer,left,lfirst(cell),JOIN_INNER,NULL);
-    left=append_semantic_join(outer,left,(Node *)ref,JOIN_LEFT,quals);outer->jointree->fromlist=list_make1(left);
-    if(conversion->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=outer;check->keys=copyObject(outer_correlation_fields(outers));
-        *conversion->group_checks=lappend(*conversion->group_checks,check);
-    }
-    if(exists){NullTest *present=makeNode(NullTest);present->arg=(Expr *)makeVar(relation,result_slot,BOOLOID,-1,InvalidOid,0);((Var *)present->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);present->nulltesttype=IS_NOT_NULL;
-        Node *result=(Node *)present,*missing=(Node *)makeBoolConst(false,false);
-        if(global_exists){missing=having_is_true(empty_having);Node *matched=(Node *)makeBoolConst(true,false);
-            if(having){Var *condition=makeVar(relation,having_slot,BOOLOID,-1,InvalidOid,0);condition->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);matched=having_is_true((Node *)condition);}
-            result=correlated_condition((Node *)present,matched,missing);
-        }
-        return conversion->after_group?group_constant_result(outer,result,missing,outers,group_refs,group_function):result;
-    }
-    {CaseExpr *result=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);NullTest *missing=makeNode(NullTest);
-        result->casetype=exprType((Node *)value->expr);result->casecollid=exprCollation((Node *)value->expr);
-        missing->arg=(Expr *)makeVar(relation,present_slot,BOOLOID,-1,InvalidOid,0);((Var *)missing->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);missing->nulltesttype=IS_NULL;
-        when->expr=(Expr *)missing;when->result=grouped?(Expr *)makeNullConst(result->casetype,exprTypmod((Node *)value->expr),result->casecollid):(Expr *)empty_aggregate_value((Node *)value->expr,NULL);result->args=list_make1(when);
-        result->defresult=(Expr *)makeVar(relation,1,result->casetype,exprTypmod((Node *)value->expr),result->casecollid,0);((Var *)result->defresult)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
-        if(having){Var *condition=makeVar(relation,having_slot,BOOLOID,-1,InvalidOid,0);condition->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
-            Node *null= (Node *)makeNullConst(result->casetype,exprTypmod((Node *)value->expr),result->casecollid);
-            when->result=(Expr *)correlated_condition(copyObject(empty_having),(Node *)when->result,copyObject(null));
-            result->defresult=(Expr *)correlated_condition((Node *)condition,(Node *)result->defresult,copyObject(null));
-        }
-        if(plain_scalar){
-            Var *count=makeVar(relation,count_slot,INT8OID,-1,InvalidOid,0);count->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
-            CoalesceExpr *rows=makeNode(CoalesceExpr);rows->coalescetype=INT8OID;rows->location=-1;
-            rows->args=list_make2(count,makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));
-            Oid types[2]={ANYELEMENTOID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_scalar_value")),2,types,false);
-            Node *guard_value=(Node *)result,*guard_count=(Node *)rows;
-            if(conversion->after_group){
-                Oid count_type=INT8OID;Oid minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&count_type,false);
-                guard_value=group_constant_result(outer,guard_value,(Node *)copyObject(when->result),outers,group_refs,group_function);
-                guard_count=group_constant_result(outer,guard_count,(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true),outers,group_refs,minimum);
-                CoalesceExpr *group_rows=makeNode(CoalesceExpr);group_rows->coalescetype=INT8OID;group_rows->location=-1;
-                group_rows->args=list_make2(guard_count,makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));guard_count=(Node *)group_rows;
-            }
-            if(error_slot){
-                Var *state=makeVar(relation,error_slot,INT8OID,-1,InvalidOid,0);state->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
-                Node *code=(Node *)state;
-                if(conversion->after_group){Oid type=INT8OID;Oid maximum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("max")),1,&type,false);code=group_constant_result(outer,code,nested_error_code(0),outers,group_refs,maximum);}
-                CoalesceExpr *safe=makeNode(CoalesceExpr);safe->coalescetype=INT8OID;safe->args=list_make2(code,nested_error_code(0));safe->location=-1;
-                function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_deferred_error")),2,types,false);
-                return (Node *)makeFuncExpr(function,result->casetype,list_make2(guard_value,safe),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
-            }
-            return (Node *)makeFuncExpr(function,result->casetype,list_make2(guard_value,guard_count),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
-        }
-        if(error_slot){
-            Var *state=makeVar(relation,error_slot,INT8OID,-1,InvalidOid,0);state->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);Node *code=(Node *)state,*candidate=(Node *)result;
-            if(conversion->after_group){Oid type=INT8OID;Oid maximum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("max")),1,&type,false);code=group_constant_result(outer,code,nested_error_code(0),outers,group_refs,maximum);candidate=group_constant_result(outer,candidate,(Node *)copyObject(when->result),outers,group_refs,group_function);}
-            CoalesceExpr *safe=makeNode(CoalesceExpr);safe->coalescetype=INT8OID;safe->args=list_make2(code,nested_error_code(0));safe->location=-1;
-            Oid types[2]={ANYELEMENTOID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_deferred_error")),2,types,false);
-            return (Node *)makeFuncExpr(function,result->casetype,list_make2(candidate,safe),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
-        }
-        return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
-    }
-}
-/* Only admission: joined outer bags remain PG-bound relations, not adapter
- * generated decorrelation joins. Other outer shapes retain the existing path. */
-static bool master_scalar_outer(const DecorrelateContext *context) {
-    Query *outer=context->outer;ListCell *cell;
-    if(list_length(outer->rtable)==1 && linitial_node(RangeTblEntry,outer->rtable)->rtekind==RTE_RELATION)return true;
-    if(!context->projection || outer->distinctClause || outer->hasRowSecurity || outer->rowMarks ||
-       list_length(outer->jointree->fromlist)!=1 || list_length(outer->rtable)!=3)return false;
-    Node *from=linitial(outer->jointree->fromlist);
-    if(!IsA(from,JoinExpr))return false;
-    JoinExpr *join=(JoinExpr *)from;
-    if(join->jointype!=JOIN_INNER || !IsA(join->larg,RangeTblRef) || !IsA(join->rarg,RangeTblRef) || join->usingClause || join->alias)return false;
-    unsigned relations=0,joins=0;
-    foreach(cell,outer->rtable){RangeTblEntry *entry=lfirst(cell);
-        if(entry->rtekind==RTE_RELATION && !entry->lateral)++relations;
-        else if(entry->rtekind==RTE_JOIN && entry->jointype==JOIN_INNER)++joins;
-        else return false;
-    }
-    return relations==2 && joins==1 && !unsafe_grouped_rhs(join->quals,context->scope) &&
-        !unsafe_grouped_rhs(outer->jointree->quals,context->scope);
-}
-/* Admission only: preserve the original bound relation and correlation.
- * The master owns the equivalent relational rewrite for the admitted slices. */
-static bool master_scalar_value_type(Oid type) {
-    return type==INT2OID || type==INT4OID || type==INT8OID || type==TEXTOID || type==BOOLOID;
-}
-static bool master_scalar_target(Node *node,bool aggregate) {
-    if(!aggregate)return IsA(node,Var) && !((Var *)node)->varlevelsup && master_scalar_value_type(exprType(node));
-    if(!IsA(node,Aggref))return false;
-    Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);
-    if(a->agglevelsup || a->aggkind!='n' || a->aggsplit!=AGGSPLIT_SIMPLE || a->aggfilter || a->aggorder || a->aggdirectargs ||
-       get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name)return false;
-    if(!strcmp(name,"count")) {
-        if(a->aggtype!=INT8OID)return false;
-        if(a->aggstar)return !a->args;
-        if(list_length(a->args)!=1)return false;
-        TargetEntry *argument=linitial_node(TargetEntry,a->args);
-        return IsA(argument->expr,Var) && !((Var *)argument->expr)->varlevelsup;
-    }
-    if((strcmp(name,"min") && strcmp(name,"max")) || a->aggdistinct || a->aggstar || list_length(a->args)!=1)return false;
-    TargetEntry *argument=linitial_node(TargetEntry,a->args);
-    return IsA(argument->expr,Var) && !((Var *)argument->expr)->varlevelsup && master_scalar_value_type(a->aggtype) && exprType((Node *)argument->expr)==a->aggtype;
-}
-static bool master_scalar_shape(SubLink *link,const DecorrelateContext *context) {
-    if(link->subLinkType!=EXPR_SUBLINK || !IsA(link->subselect,Query) || context->after_group || context->scope->parent)return false;
-    Query *q=(Query *)link->subselect,*outer=context->outer;ListCell *cell;bool correlated=false;
-    if(!master_scalar_outer(context))return false;
-    if(outer->hasAggs || outer->groupClause || outer->havingQual || outer->groupingSets || outer->setOperations || outer->cteList || outer->windowClause || outer->hasTargetSRFs)return false;
-    if(q->groupClause || q->havingQual || q->groupingSets || q->windowClause || q->setOperations || q->distinctClause || q->sortClause || q->limitCount || q->limitOffset || q->hasSubLinks || q->hasTargetSRFs || q->cteList || q->hasRowSecurity || q->rowMarks)return false;
-    if(list_length(q->rtable)!=1 || list_length(q->jointree->fromlist)!=1 || !IsA(linitial(q->jointree->fromlist),RangeTblRef))return false;
-    RangeTblEntry *source=linitial_node(RangeTblEntry,q->rtable);if(source->rtekind!=RTE_RELATION)return false;
-    CorrelationScope scope={q,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)q,&scope))return false;
-    unsigned visible=0;foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(!t->resjunk){++visible;if(!master_scalar_target((Node *)t->expr,q->hasAggs))return false;}}
-    if(visible!=1)return false;
-    foreach(cell,make_ands_implicit((Expr *)q->jointree->quals)){
-        Node *clause=lfirst(cell);if(!contain_vars_of_level(clause,1))continue;
-        if(!IsA(clause,OpExpr))return false;OpExpr *op=(OpExpr *)clause;
-        if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"=") || !func_strict(get_opcode(op->opno)))return false;
-        Node *a=linitial(op->args),*b=lsecond(op->args);if(!IsA(a,Var) || !IsA(b,Var))return false;
-        Var *x=(Var *)a,*y=(Var *)b;if(!((x->varlevelsup==0 && y->varlevelsup==1)||(x->varlevelsup==1 && y->varlevelsup==0)) || x->vartype!=y->vartype)return false;
-        if(!master_scalar_value_type(x->vartype))return false;
-        correlated=true;
-    }
-    return correlated;
-}
-static Node *decorrelate_scalar(Node *node,void *opaque) {
-    if(node && IsA(node,SubLink) && master_scalar_shape((SubLink *)node,opaque))return node;
-    Node *converted=decorrelate_scalar_existing(node,opaque);
-    if(converted && IsA(converted,SubLink) && IsA(((SubLink *)converted)->subselect,Query))
-        return decorrelate_domain((SubLink *)converted,opaque);
-    return converted;
-}
 static bool contains_scalar_guard(Node *node,void *unused) {
     (void)unused;if(!node)return false;
     if(IsA(node,FuncExpr)){FuncExpr *function=(FuncExpr *)node;char *name=get_func_name(function->funcid);
@@ -3587,13 +1615,6 @@ static bool contains_scalar_guard(Node *node,void *unused) {
     }
     return expression_tree_walker(node,contains_scalar_guard,NULL);
 }
-static void decorrelate_query(Query *query,const CorrelationScope *scope,List **group_checks,List *sort_demands) {
-    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands,false,copyObject(query),true};
-    foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,&context);}
-    context.projection=false;context.after_group=true;query->havingQual=decorrelate_scalar(query->havingQual,&context);
-    context.after_group=false;query->jointree->quals=decorrelate_scalar(query->jointree->quals,&context);
-}
-
 /* Resolve every VALUES column before its Vars are rebound. PG owns the
  * original common type; the shared converter retains precision after numeric
  * operators change type. No inferred public type depends on one chosen row. */
@@ -3628,98 +1649,22 @@ static void normalize_values(NormalizeContext *normalization){
 }
 static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_casts,List *group_checks);
 typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *explicit_casts;List *group_checks;} ConvertSublinks;
-typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_checks;List *sort_demands;} PrepareQueryContext;
-/* A row-independent target generator with pure companions uses an owned cross product.
- * Bind it as the existing owned relation, preserving LIMIT/ORDER semantics.
- * Aggregation remains in a seed query; multiple SRFs/windows stay separate. */
-static void standalone_target_series(Query *query) {
-    if(!query->hasTargetSRFs || !query->jointree || query->hasRecursive || query->hasModifyingCTE ||
-       query->hasWindowFuncs ||
-       query->hasSubLinks || query->setOperations)return;
-    const bool input=query->jointree->fromlist!=NIL;
-    const bool grouped_seed=query->hasAggs || query->groupClause || query->groupingSets || query->havingQual;
-    if(!input && (query->rtable || query->cteList || (query->jointree->quals && !IsA(query->jointree->quals,Const))))return;
-    TargetEntry *target=NULL;ListCell *cell;
-    foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);
-        if(cspark_pg_integer_series((Node *)entry->expr)){if(target || entry->resjunk)return;target=entry;}
-        else if(expression_returns_set((Node *)entry->expr) || (!input && !grouped_seed && !integer_series_fixed_argument((Node *)entry->expr)))return;
-    }
-    if(!target)return;
-    RangeTblFunction *function=makeNode(RangeTblFunction);function->funcexpr=(Node *)copyObject(target->expr);function->funccolcount=1;
-    (void)integer_series_call(function);
-    const bool postponed_distinct=query->hasDistinctOn && !target->ressortgroupref;
-    if(input || postponed_distinct || grouped_seed){
-        FuncExpr *call=(FuncExpr *)function->funcexpr;
-        if(list_length(call->args)==3){Node *step=lthird(call->args);
-            while(IsA(step,FuncExpr) && list_length(((FuncExpr *)step)->args)==1)step=linitial(((FuncExpr *)step)->args);
-            if(!IsA(step,Const))return;Const *fixed=(Const *)step;
-            if(!fixed->constisnull){int64 value=fixed->consttype==INT2OID?DatumGetInt16(fixed->constvalue):fixed->consttype==INT4OID?DatumGetInt32(fixed->constvalue):DatumGetInt64(fixed->constvalue);if(!value)return;}
-        }
-        Query *proof=copyObject(query);proof->limitCount=NULL;proof->limitOffset=NULL;proof->hasTargetSRFs=false;
-        foreach(cell,proof->targetList){TargetEntry *entry=lfirst(cell);if(entry->resno==target->resno)entry->expr=(Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(0),false,true);}
-        CorrelationScope scope={proof,NULL,0};if(unsafe_grouped_rhs((Node *)proof,&scope))return;
-    }
-
-    if(postponed_distinct || grouped_seed){
-        Query *seed=copyObject(query);List *names=NIL;seed->hasTargetSRFs=false;seed->limitCount=NULL;seed->limitOffset=NULL;
-        if(!postponed_distinct){seed->distinctClause=NIL;seed->hasDistinctOn=false;seed->sortClause=NIL;}
-        foreach(cell,seed->targetList){TargetEntry *entry=lfirst(cell);
-            if(entry->resno==target->resno)entry->expr=(Expr *)makeNullConst(exprType(function->funcexpr),-1,InvalidOid);
-            entry->resjunk=false;entry->resname=psprintf("__series_seed_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));
-        }
-        RangeTblEntry *source=makeNode(RangeTblEntry);source->rtekind=RTE_SUBQUERY;source->subquery=seed;source->inFromCl=true;source->eref=makeAlias("__series_seed",names);
-        query->rtable=list_make1(source);query->rteperminfos=NIL;RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=1;
-        query->jointree=makeFromExpr(list_make1(ref),NULL);query->cteList=NIL;
-        if(postponed_distinct){query->distinctClause=NIL;query->hasDistinctOn=false;}
-        query->hasAggs=false;query->groupClause=NIL;query->groupingSets=NIL;query->havingQual=NULL;
-        foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry==target)continue;
-            Node *value=(Node *)entry->expr;entry->expr=(Expr *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0);
-        }
-    }
-    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_FUNCTION;rte->functions=list_make1(function);rte->inFromCl=true;
-    rte->eref=makeAlias("__target_series",list_make1(makeString("value")));query->rtable=lappend(query->rtable,rte);
-    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=list_length(query->rtable);query->jointree->fromlist=lappend(query->jointree->fromlist,source);
-    target->expr=(Expr *)makeVar(source->rtindex,1,exprType(function->funcexpr),-1,InvalidOid,0);query->hasTargetSRFs=false;
-}
 static bool query_has_sublink(Node *node,void *unused) {
     (void)unused;if(!node || IsA(node,Query))return false;
     if(IsA(node,SubLink))return true;
     return expression_tree_walker(node,query_has_sublink,NULL);
 }
-/* Normalize original derived projections in a separate phase, before CTE
- * references become subqueries or any internal guard is introduced. */
-static bool prepare_derived_projections(Node *node,void *unused) {
-    (void)unused;if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){
-        Query *query=(Query *)node;
-        if(query->commandType!=CMD_SELECT || !query->jointree || query->hasRecursive || query->hasModifyingCTE)return false;
-        while(list_length(query->jointree->fromlist)==1 && IsA(linitial(query->jointree->fromlist),RangeTblRef)){
-            int index=((RangeTblRef *)linitial(query->jointree->fromlist))->rtindex;
-            if(!inline_control_projection(query,index))break;
-        }
-        return query_tree_walker(query,prepare_derived_projections,NULL,0);
-    }
-    return expression_tree_walker(node,prepare_derived_projections,NULL);
-}
+/* PG produces the bound relational shape. This walk only refreshes parser
+ * bookkeeping after expression/type conversion; master owns all rewrites. */
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){Query *query=(Query *)node;PrepareQueryContext *conversion=opaque;
-        CorrelationScope frame={query,conversion->scope,conversion->scope?conversion->scope->depth+1:0};PrepareQueryContext child={&frame,conversion->group_checks,conversion->sort_demands};
-        standalone_target_series(query);
-        inline_safe_ctes(query);
-        move_grouped_local_having(query,&frame);
-        stamp_aggregate_producer(query,&frame);
-        // Prepare each lexical child before deciding whether its containing
-        // scalar producer still has unresolved sublinks. Preserve guards for
-        // genuinely fallible/multirow children; pure aggregate children can
-        // reuse the ordinary grouped decorrelation contract.
-        query_tree_walker(query,prepare_query,&child,0);
-        query->hasSubLinks=query_tree_walker(query,query_has_sublink,NULL,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
-        decorrelate_query(query,&frame,conversion->group_checks,conversion->sort_demands);
+    if(IsA(node,Query)){
+        Query *query=(Query *)node;query_tree_walker(query,prepare_query,opaque,0);
         query->hasSubLinks=query_tree_walker(query,query_has_sublink,NULL,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);return false;
     }
     return expression_tree_walker(node,prepare_query,opaque);
 }
+
 static bool convert_sublinks(Node *node,void *opaque){
     ConvertSublinks *conversion=opaque;
     if(!node)return false;
@@ -3826,10 +1771,8 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     if(query->commandType==CMD_INSERT){foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,r->subquery);}return;}
     if(query->commandType!=CMD_SELECT)return;
     {SqlInlineContext expansion={&query->externalFunctionChecks,NIL,0};expand_sql_functions((Node *)query,&expansion);}
-    {uint64 prepare_started=cspark_pg_phase_clock();List *group_checks=NIL;QueryScope *scope;PrepareQueryContext preparation={NULL,&group_checks,NIL};
-    prepare_derived_projections((Node *)query,NULL);
-    preparation.sort_demands=capture_sort_demands(query);
-    prepare_query((Node *)query,&preparation);restore_sort_labels((Node *)query,preparation.sort_demands);scope=query_scope(query,NULL,0);
+    {uint64 prepare_started=cspark_pg_phase_clock();List *group_checks=NIL;QueryScope *scope;
+    prepare_query((Node *)query,NULL);scope=query_scope(query,NULL,0);
     cspark_pg_phase_record("query_convert_prepare",prepare_started);
     convert_scope(pstate,scope,query_explicit_integer_casts(pstate),group_checks);}
 
@@ -3974,7 +1917,6 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
-    if(contains_sort_binding((Node *)q,NULL)){SortBindContext binding={params,text,options,NIL};q=(Query *)bind_sort_demand((Node *)q,&binding);}
     memset(&context,0,sizeof(context));context.validating=true;query_bindings(q,&context);validate_scope(context.scope,&context);
     initStringInfo(&ordering);appendStringInfo(&ordering,"CSPARK_ORDER 3 %d",list_length(q->sortClause));
     foreach(cell,q->sortClause){SortGroupClause *key=lfirst(cell);char *name=get_opname(key->sortop);
@@ -4020,30 +1962,30 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     cspark_pg_phase_record("postplan_bindings",phase_started);
     return planned;
 }
+typedef struct ScopedCte {
+    uint32 producer,scope,root;
+    int rescan_parameter;
+    List *captures;const CsparkPgExpr **capture_args;List *exec_bindings;
+    bool building;
+} ScopedCte;
 typedef struct GraphBuild {
     PlanContext *context;
     CsparkPgOperator *nodes;
-    uint32 count,result_fields;
+    uint32 count,result_fields,next_scope;
     CsparkPgField *result_schema;
     CsparkPgOperator ordering;
     bool order_applied,preserve_subquery_order;
     PlannedStmt *planned;
-    bool *marks,*true_marks;
-    uint32 *ctes;
-    bool *cte_building;
+    List *scoped_ctes;
 } GraphBuild;
-static bool empty_null_any(SubPlan *sub,PlanContext *context) {
-    Plan *rhs;
-    /* PG folds NULL = RHS into a NULL testexpr and may wrap the empty
-     * subplan in Material. That wrapper adds no evaluation or rows. */
-    if(!context->build || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || sub->parParam || sub->args ||
-       sub->plan_id<=0 || sub->plan_id>list_length(context->build->planned->subplans) ||
-       !sub->testexpr || !IsA(sub->testexpr,Const) || ((Const *)sub->testexpr)->consttype!=BOOLOID ||
-       !((Const *)sub->testexpr)->constisnull)return false;
-    rhs=list_nth(context->build->planned->subplans,sub->plan_id-1);
-    for(int depth=0;rhs && IsA(rhs,Material) && depth<128;++depth)rhs=outerPlan(rhs);
-    return empty_result(rhs);
+static uint32 owned_exec_identity(PlanContext *context,int parameter) {
+    ListCell *cell;
+    foreach(cell,context->exec_bindings){ScopedExecBinding *entry=lfirst(cell);
+        if(entry->parameter==parameter && (entry->scope==context->capture_scope || !entry->scope))return entry->identity;
+    }
+    cspark_pg_unsupported("unbound lexical execution parameter");return 0;
 }
+static List *subplan_captures(SubPlan *sub,Plan *rhs,Plan *owner,PlanContext *context,CsparkPgOperator *descriptor,int depth);
 
 static Plan *cte_subplan(Plan *owner,PlanContext *context) {
     CteScan *scan=(CteScan *)owner;
@@ -4069,7 +2011,7 @@ static uint32 graph_append(GraphBuild *build,CsparkPgOperator *op) {
 static uint32 graph_order(GraphBuild *build,uint32 child) {
     CsparkPgOperator op=build->ordering;uint32 *input;
     if(build->order_applied || !op.orders)return child;build->order_applied=true;
-    input=palloc(sizeof(uint32));input[0]=child;op.kind=CSPARK_PG_OP_SORT;op.children=1;op.child_ids=input;
+    input=palloc(sizeof(uint32));input[0]=child;op.kind=CSPARK_PG_OP_SORT;op.blocking_input=1;op.children=1;op.child_ids=input;
     return graph_append(build,&op);
 }
 static void graph_order_requirement(GraphBuild *build,const char *metadata,Plan *root) {
@@ -4144,12 +2086,6 @@ static const CsparkPgExpr *rows_offset(Node *node,PlanContext *context,uint64_t 
      * while the Portal is compiling a potentially unrequested subtree. */
     return original;
 }
-static uint64 graph_bound(Node *node,PlanContext *context,bool *present) {
-    CsparkPgExpr *e;int64 value;
-    *present=false;if(!node)return 0;e=owned_expr(node,NULL,context,0);if(e->kind==CSPARK_PG_NULL)return 0;
-    if(e->kind!=CSPARK_PG_INTEGER)cspark_pg_unsupported("LIMIT/OFFSET requires an integer constant or external parameter");
-    value=pg_strtoint64(e->value);if(value<0)cspark_pg_unsupported("negative LIMIT/OFFSET");*present=true;return value;
-}
 /* A subgraph result carries positional output identity and the ordering PG
  * relied on. Re-establish this property before LIMIT: C++ joins/aggregates
  * may choose different algorithms. It is not a choice of physical strategy. */
@@ -4166,7 +2102,7 @@ static CsparkPgExpr *child_slot(Plan *plan,int slot) {
 static uint32 restore_order(GraphBuild *build,SubgraphResult child) {
     CsparkPgOperator op;uint32 *input;
     if(!child.orders)return child.id;
-    memset(&op,0,sizeof(op));op.kind=CSPARK_PG_OP_SORT;op.children=1;
+    memset(&op,0,sizeof(op));op.kind=CSPARK_PG_OP_SORT;op.blocking_input=1;op.children=1;
     input=palloc(sizeof(uint32));input[0]=child.id;op.child_ids=input;op.orders=child.orders;op.order=child.order;
     return graph_append(build,&op);
 }
@@ -4237,60 +2173,49 @@ static SubgraphResult graph_setop(SetOp *set,GraphBuild *build,int depth) {
     {SubgraphResult result={graph_append(build,&output),0,NULL};return result;}
 }
 
-/* PG Unique keeps the first complete row in each key domain. Grouping all
- * outputs is equivalent only when every output is a key. Otherwise preserve
- * the PG input ordering using existing ROW_NUMBER -> Filter -> Project. */
-static SubgraphResult graph_first_row(Unique *unique,GraphBuild *build,SubgraphResult child,CsparkPgOperator *output) {
-    Plan *input=outerPlan(&unique->plan);uint32 width=list_length(input->targetlist),position=0;
-    CsparkPgOperator window={0},filter={0};CsparkPgOutput *targets;const CsparkPgExpr **keys;
-    CsparkPgExpr *rank=palloc0(sizeof(*rank)),*condition=palloc0(sizeof(*condition)),*slot=palloc0(sizeof(*slot)),*one=palloc0(sizeof(*one));
-    const CsparkPgExpr **args=palloc(sizeof(*args)*2);uint32 *edge=palloc(sizeof(*edge));ListCell *cell;
-    if(width>=10000)cspark_pg_unsupported("first-row selection requires a private field within the Schema limit");
-    window.kind=CSPARK_PG_OP_WINDOW_RANK;window.children=1;edge[0]=child.id;window.child_ids=edge;
-    window.window_ref=UINT32_MAX-build->count;window.groups=unique->numCols;keys=palloc(sizeof(*keys)*window.groups);window.group=keys;
-    for(uint32 i=0;i<window.groups;++i)keys[i]=child_slot(input,unique->uniqColIdx[i]);
-    window.orders=child.orders;window.order=child.order;window.outputs=width+1;
-    targets=palloc0(sizeof(*targets)*window.outputs);window.target=targets;
-    foreach(cell,input->targetlist){TargetEntry *target=lfirst(cell);
-        targets[position].name="first_row_input";targets[position++].expression=child_slot(input,target->resno);
-    }
-    rank->kind=CSPARK_PG_WINDOW;rank->relation=window.window_ref;rank->value="row_number";
-    targets[width].name="first_row_rank";targets[width].expression=rank;
-    edge=palloc(sizeof(*edge));edge[0]=graph_append(build,&window);filter.kind=CSPARK_PG_OP_FILTER;filter.children=1;filter.child_ids=edge;
-    slot->kind=CSPARK_PG_CHILD_COLUMN;slot->slot=width+1;one->kind=CSPARK_PG_INTEGER;one->value="1";
-    condition->kind=CSPARK_PG_COMPARE;condition->type=2;condition->value="=";condition->children=2;condition->args=args;
-    args[0]=slot;args[1]=one;filter.predicate=condition;
-    edge=palloc(sizeof(*edge));edge[0]=graph_append(build,&filter);output->kind=CSPARK_PG_OP_PROJECT;output->children=1;output->child_ids=edge;
-    return output_order(&unique->plan,child,graph_append(build,output));
-}
-
 static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     CsparkPgOperator op;uint32 *children;PlanContext *context=build->context;SubgraphResult left={0,0,NULL};
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
     children=palloc0(sizeof(uint32)*2);op.child_ids=children;
     {ListCell *cell;foreach(cell,plan->initPlan){SubPlan *sub=lfirst(cell);CsparkPgOperator scalar;uint32 *input;
-        if(sub->subLinkType==CTE_SUBLINK){if(sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("parameterized CTE producer unsupported");continue;}
+        if(sub->subLinkType==CTE_SUBLINK){
+            if(sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || list_length(sub->setParam)!=1)cspark_pg_unsupported("CTE producer binding contract");
+            ScopedCte *definition=palloc0(sizeof(*definition));definition->producer=sub->plan_id;definition->scope=context->capture_scope;definition->captures=context->correlated_params;definition->capture_args=context->capture_args;definition->exec_bindings=context->exec_bindings;definition->rescan_parameter=linitial_int(sub->setParam);build->scoped_ctes=lcons(definition,build->scoped_ctes);continue;
+        }
         if((sub->subLinkType!=EXPR_SUBLINK && sub->subLinkType!=EXISTS_SUBLINK) || sub->parParam || sub->args || list_length(sub->setParam)!=1 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("unsupported InitPlan parameter contract");
-        memset(&scalar,0,sizeof(scalar));scalar.kind=CSPARK_PG_OP_SCALAR_SUBQUERY;scalar.exec_param=linitial_int(sub->setParam);
+        memset(&scalar,0,sizeof(scalar));scalar.kind=CSPARK_PG_OP_SCALAR_SUBQUERY;scalar.scope=++build->next_scope;scalar.exec_param=300000u+scalar.scope;scalar.subquery_kind=sub->subLinkType==EXISTS_SUBLINK?1:0;
+        ScopedExecBinding *binding=palloc0(sizeof(*binding));binding->parameter=linitial_int(sub->setParam);binding->scope=context->capture_scope;binding->identity=scalar.exec_param;context->exec_bindings=lcons(binding,context->exec_bindings);
+        Plan *producer=list_nth(build->planned->subplans,sub->plan_id-1);List *captures=subplan_captures(sub,producer,plan,context,&scalar,depth);List *saved_captures=context->correlated_params;uint32 saved_scope=context->capture_scope;
+        const CsparkPgExpr **saved_args=context->capture_args;context->correlated_params=captures;context->capture_args=scalar.parameter_args;context->capture_scope=scalar.scope;
         if(sub->subLinkType==EXISTS_SUBLINK){
             scalar.kind=CSPARK_PG_OP_EXISTS_SUBQUERY;scalar.children=1;input=palloc(sizeof(uint32));
             input[0]=graph_plan(list_nth(build->planned->subplans,sub->plan_id-1),build,depth+1).id;scalar.child_ids=input;
-            graph_append(build,&scalar);continue;
+            context->correlated_params=saved_captures;context->capture_args=saved_args;context->capture_scope=saved_scope;graph_append(build,&scalar);continue;
         }
         {Plan *subplan=list_nth(build->planned->subplans,sub->plan_id-1);CsparkPgOperator visible;CsparkPgOutput *target;ListCell *cell;
-            memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));input[0]=graph_plan(subplan,build,depth+1).id;visible.child_ids=input;
+            memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));SubgraphResult produced=graph_plan(subplan,build,depth+1);input[0]=build->preserve_subquery_order?restore_order(build,produced):produced.id;visible.child_ids=input;
             target=palloc0(sizeof(*target));visible.target=target;
             foreach(cell,subplan->targetlist){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(visible.outputs)cspark_pg_unsupported("scalar plan output width");visible.outputs=1;target->name="scalar";target->expression=child_slot(subplan,entry->resno);}}
             input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);scalar.children=1;scalar.child_ids=input;
         }
-        graph_append(build,&scalar);
+        context->correlated_params=saved_captures;context->capture_args=saved_args;context->capture_scope=saved_scope;graph_append(build,&scalar);
     }}
     if(IsA(plan,CteScan)) {
         CteScan *scan=(CteScan *)plan;Plan *producer=cte_subplan(plan,context);uint32 key=scan->ctePlanId;
-        if(build->cte_building[key])cspark_pg_unsupported("cyclic CTE producer graph");
-        if(!build->ctes[key]) {
+        /* CTE identity includes its lexical capture owner. A materialized
+         * producer may be shared within a scope, never across unrelated
+         * parameter instantiations merely because PG reused a plan index. */
+        ScopedCte *cached=NULL;ListCell *cached_cell;
+        foreach(cached_cell,build->scoped_ctes){ScopedCte *entry=lfirst(cached_cell);if(entry->producer==key){cached=entry;break;}}
+        if(!cached)cspark_pg_unsupported("CTE definition owner missing");
+        uint32 capture_scope=cached->scope;
+        if(cached->building)cspark_pg_unsupported("cyclic CTE producer graph");
+        if(!cached->root) {
             CsparkPgOperator visible={0},shared={0};ListCell *cell;uint32 *input=palloc(sizeof(uint32));
-            build->cte_building[key]=true;input[0]=graph_plan(producer,build,depth+1).id;
+            List *saved_captures=context->correlated_params,*saved_exec=context->exec_bindings;const CsparkPgExpr **saved_args=context->capture_args;uint32 saved_scope=context->capture_scope;
+            context->correlated_params=cached->captures;context->capture_args=cached->capture_args;context->capture_scope=cached->scope;context->exec_bindings=cached->exec_bindings;
+            cached->building=true;input[0]=graph_plan(producer,build,depth+1).id;
+            context->correlated_params=saved_captures;context->capture_args=saved_args;context->capture_scope=saved_scope;context->exec_bindings=saved_exec;
             visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;visible.child_ids=input;
             foreach(cell,producer->targetlist)if(!((TargetEntry *)lfirst(cell))->resjunk)++visible.outputs;
             visible.target=palloc0(sizeof(CsparkPgOutput)*visible.outputs);
@@ -4300,9 +2225,9 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             }}
             input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);
             shared.kind=CSPARK_PG_OP_SHARED_ROOT;shared.children=1;shared.child_ids=input;
-            build->ctes[key]=graph_append(build,&shared);build->cte_building[key]=false;
+            shared.scope=capture_scope;cached->root=graph_append(build,&shared);cached->building=false;
         }
-        children[0]=build->ctes[key];op.children=1;op.kind=CSPARK_PG_OP_PROJECT;
+        children[0]=cached->root;op.children=1;op.kind=CSPARK_PG_OP_PROJECT;
         op.predicate=predicate(plan->qual,plan,context);graph_targets(&op,plan,context,false);
         {SubgraphResult result={graph_append(build,&op),0,NULL};return result;}
     }
@@ -4383,7 +2308,17 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     if(left.id)children[op.children++]=left.id;
     if(innerPlan(plan))children[op.children++]=graph_plan(innerPlan(plan),build,depth+1).id;
     op.predicate=predicate(plan->qual,plan,context);graph_targets(&op,plan,context,false);
-    if(IsA(plan,ForeignScan)) {
+    if(IsA(plan,ProjectSet)){
+        FuncExpr *function=NULL;ListCell *cell;
+        foreach(cell,plan->targetlist){TargetEntry *target=lfirst(cell);
+            if(cspark_pg_integer_series((Node *)target->expr)){if(function)cspark_pg_unsupported("multiple target generators unsupported");function=(FuncExpr *)target->expr;}
+            else if(expression_returns_set((Node *)target->expr))cspark_pg_unsupported("target generator must be a direct integer series");
+        }
+        if(!function || op.children!=1 || plan->qual)cspark_pg_unsupported("ProjectSet generator contract");
+        op.kind=CSPARK_PG_OP_PROJECT_SET;
+        op.series_start=owned_expr(linitial(function->args),plan,context,0);op.series_end=owned_expr(lsecond(function->args),plan,context,0);
+        op.series_step=owned_expr(list_length(function->args)==3?lthird(function->args):(Node *)makeConst(function->funcresulttype,-1,InvalidOid,function->funcresulttype==INT4OID?4:8,function->funcresulttype==INT4OID?Int32GetDatum(1):Int64GetDatum(1),false,true),plan,context,0);
+    }else if(IsA(plan,ForeignScan)) {
         ForeignScan *scan=(ForeignScan *)plan;
         if(op.children || scan->scan.scanrelid>=257 || !context->relation_ids[scan->scan.scanrelid] || scan->fdw_scan_tlist || scan->fdw_exprs)cspark_pg_unsupported("unsupported foreign scan operator");
         op.kind=CSPARK_PG_OP_INPUT;op.source=context->relation_ids[scan->scan.scanrelid];
@@ -4467,7 +2402,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             CsparkPgExpr *constant=palloc0(sizeof(*constant));constant->kind=CSPARK_PG_INTEGER;constant->type=5;constant->value="1";keys[0]=constant;
         }
     }else if(IsA(plan,Agg)) {
-        Agg *agg=(Agg *)plan;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
+        Agg *agg=(Agg *)plan;op.aggregate_global=agg->aggstrategy==AGG_PLAIN;op.blocking_input=agg->aggstrategy==AGG_SORTED?1:2;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
         List *all=list_concat(list_make1(agg),list_copy(agg->chain));ListCell *part,*setcell;
         // Keep aggregate scratch storage in the query context: this function
         // recurses through every plan node, including non-aggregate nodes.
@@ -4494,27 +2429,27 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     }else if(IsA(plan,Unique)) {
         Unique *unique=(Unique *)plan;const CsparkPgExpr **groups;
         if(unique->numCols<1 || unique->numCols>10000 || op.children!=1 || plan->qual)cspark_pg_unsupported("unsupported distinct operator");
-        if(unique->numCols<list_length(plan->targetlist))return graph_first_row(unique,build,left,&op);
-        op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=unique->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
+        /* Translate Unique's keys, complete input order and output only.
+         * Complete-row selection and grouping are master lowering decisions. */
+        op.kind=CSPARK_PG_OP_UNIQUE;op.groups=unique->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
         for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),unique->uniqColIdx[i]);
-        /* Every output is a key here. First-row selection with additional
-         * slots was handled above. The owned grouping need not execute in
-         * order; retain PG Unique ordering metadata for semantic consumers
-         * to restore a Sort or bind the following window order. */
+        op.orders=left.orders;op.order=left.order;
     }else if(IsA(plan,Sort) || IsA(plan,IncrementalSort)) {
         Sort *sort=IsA(plan,IncrementalSort)?&((IncrementalSort *)plan)->sort:(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
         /* Record the property rather than retaining PG implementation sorts.
          * Only semantic consumers (query boundaries/LIMIT) demand a real Sort. */
-        op.kind=CSPARK_PG_OP_PROJECT;op.orders=sort->numCols;op.order=keys;
+        op.kind=CSPARK_PG_OP_PROJECT;op.blocking_input=IsA(plan,Sort)?2:0;op.orders=sort->numCols;op.order=keys;
         for(int i=0;i<sort->numCols;++i){char *name=get_opname(sort->sortOperators[i]);
             if(!name || (strcmp(name,"<") && strcmp(name,">")))cspark_pg_unsupported("unsupported subgraph ordering operator");
             keys[i].expression=child_slot(outerPlan(plan),sort->sortColIdx[i]);keys[i].descending=!strcmp(name,">");keys[i].nulls_first=sort->nullsFirst[i];
         }
     }else if(IsA(plan,Limit)) {
-        Limit *limit=(Limit *)plan;bool present;
-        if(limit->limitOption!=LIMIT_OPTION_COUNT)cspark_pg_unsupported("FETCH WITH TIES unsupported");
+        Limit *limit=(Limit *)plan;
+        op.with_ties=limit->limitOption==LIMIT_OPTION_WITH_TIES;
         if(op.children!=1)cspark_pg_unsupported("LIMIT child arity");children[0]=depth==0 && build->ordering.orders?graph_order(build,children[0]):restore_order(build,left);
-        op.kind=CSPARK_PG_OP_LIMIT;op.limit=graph_bound(limit->limitCount,context,&present);op.has_limit=present;op.offset=graph_bound(limit->limitOffset,context,&present);
+        op.kind=CSPARK_PG_OP_LIMIT;
+        if(limit->limitCount)op.limit_expression=owned_expr(limit->limitCount,plan,context,0);
+        if(limit->limitOffset)op.offset_expression=owned_expr(limit->limitOffset,plan,context,0);
     }else if(IsA(plan,Hash) || IsA(plan,Material) || IsA(plan,Result) || IsA(plan,SubqueryScan)) {
         op.kind=CSPARK_PG_OP_PROJECT;
         /* LIMIT always restores the property independently. Explicit nested
@@ -4531,15 +2466,115 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         return result;
     }
 }
+/* PG's parParam only names values supplied by this immediate caller. extParam
+ * also contains inherited ancestor captures. Normalize the complete set into
+ * this producer's own positional scope; parent scopes remain explicit in args. */
+/* PG's correlation parameters are allocated for Vars before their enclosing
+ * casts. When adopted typing separates a former identity cast from its Var,
+ * the grouped caller owns the complete cast slot, not an arbitrary raw value
+ * from that group. Preserve that existing PG group-slot binding in the owned
+ * capture; the producer's already-bound cast becomes an identity operation. */
+typedef struct GroupOperandScope {Plan *owner;unsigned depth;} GroupOperandScope;
+static Node *group_operand(Node *node,void *opaque){
+    GroupOperandScope *scope=opaque;if(!node)return NULL;check_stack_depth();
+    if(scope->depth>=64)cspark_pg_unsupported("group capture projection depth");
+    /* Follow only PG's transparent one-input projection coordinate changes.
+     * A join or aggregate remains an indivisible binding plane. */
+    if(IsA(node,Var) && scope->owner &&
+       (IsA(scope->owner,Result) || IsA(scope->owner,Sort) || IsA(scope->owner,IncrementalSort) || IsA(scope->owner,Material) || IsA(scope->owner,Limit))){
+        Var *var=(Var *)node;Plan *child=outerPlan(scope->owner);
+        if(var->varno==OUTER_VAR && child){TargetEntry *target=get_tle_by_resno(child->targetlist,var->varattno);
+            if(target){GroupOperandScope nested={child,scope->depth+1};return group_operand((Node *)target->expr,&nested);}}
+    }
+    GroupOperandScope nested={scope->owner,scope->depth+1};return expression_tree_mutator(node,group_operand,&nested);
+}
+typedef struct GroupCaptureTemplate {Node *source;Param *parameter;Node *pattern;} GroupCaptureTemplate;
+static Node *group_capture_template(Node *node,void *opaque){
+    GroupCaptureTemplate *context=opaque;if(!node)return NULL;check_stack_depth();
+    if(equal(node,context->source))return (Node *)copyObject(context->parameter);
+    return expression_tree_mutator(node,group_capture_template,opaque);
+}
+static bool group_capture_occurs(Node *node,void *opaque){
+    GroupCaptureTemplate *context=opaque;if(!node)return false;check_stack_depth();
+    if(equal(node,context->pattern))return true;
+    return expression_tree_walker(node,group_capture_occurs,opaque);
+}
+static bool group_capture_plan(Plan *plan,GroupCaptureTemplate *context){
+    ListCell *cell;if(!plan)return false;check_stack_depth();
+    if(group_capture_occurs((Node *)plan->targetlist,context) || group_capture_occurs((Node *)plan->qual,context))return true;
+    if((IsA(plan,NestLoop) || IsA(plan,HashJoin) || IsA(plan,MergeJoin)) && group_capture_occurs((Node *)((Join *)plan)->joinqual,context))return true;
+    if(IsA(plan,Limit) && (group_capture_occurs(((Limit *)plan)->limitCount,context) || group_capture_occurs(((Limit *)plan)->limitOffset,context)))return true;
+    if(IsA(plan,Append) || IsA(plan,MergeAppend)){
+        List *children=IsA(plan,Append)?((Append *)plan)->appendplans:((MergeAppend *)plan)->mergeplans;
+        foreach(cell,children)if(group_capture_plan(lfirst(cell),context))return true;
+    }
+    if(IsA(plan,SubqueryScan) && group_capture_plan(((SubqueryScan *)plan)->subplan,context))return true;
+    return group_capture_plan(outerPlan(plan),context) || group_capture_plan(innerPlan(plan),context);
+}
+static CsparkPgExpr *grouped_capture_argument(Node *argument,Plan *owner,Plan *rhs,int parameter,uint32 position,List **extra,CsparkPgOperator *descriptor,PlanContext *context,int depth){
+    if(IsA(owner,Agg) && IsA(argument,Var) && ((Var *)argument)->varno==OUTER_VAR){
+        Agg *aggregate=(Agg *)owner;Plan *child=outerPlan(owner);Var *var=(Var *)argument;
+        TargetEntry *source=child?get_tle_by_resno(child->targetlist,var->varattno):NULL;int matched=0;CsparkPgExpr *first=NULL;
+        GroupOperandScope plane={child,0};Node *source_operand=source?group_operand((Node *)source->expr,&plane):NULL;
+        /* PG's grouping-set phases share the input tuple descriptor; later
+         * phases can bind grouping operands absent from the first subset. */
+        List *group_slots=NIL;ListCell *phase,*slot;
+        for(int i=0;i<aggregate->numCols;++i)group_slots=list_append_unique_int(group_slots,aggregate->grpColIdx[i]);
+        foreach(phase,aggregate->chain){Agg *other=lfirst(phase);for(int i=0;i<other->numCols;++i)group_slots=list_append_unique_int(group_slots,other->grpColIdx[i]);}
+        if(source)foreach(slot,group_slots){
+            const int group_slot=lfirst_int(slot);
+            TargetEntry *target=get_tle_by_resno(child->targetlist,group_slot);Node *node=target?group_operand((Node *)target->expr,&plane):NULL;
+            if(!node || equal(node,source_operand))continue;
+            Param *param=makeNode(Param);param->paramkind=PARAM_EXEC;param->paramid=parameter;param->paramtype=exprType(argument);param->paramtypmod=exprTypmod(argument);param->paramcollid=exprCollation(argument);param->location=-1;
+            GroupCaptureTemplate candidate={source_operand,param,NULL};candidate.pattern=group_capture_template(node,&candidate);
+            if(equal(candidate.pattern,node) || !group_capture_plan(rhs,&candidate))continue;
+            /* A native Param can participate in several distinct grouped
+             * operands. Each has its own owned positional capture. */
+            bool duplicate=false;ListCell *entry;foreach(entry,context->group_capture_bindings){GroupCaptureBinding *existing=lfirst(entry);
+                if(existing->scope==descriptor->scope && equal(existing->expression,candidate.pattern)){duplicate=true;break;}}
+            if(duplicate)continue;
+            CsparkPgExpr *value=(CsparkPgExpr *)child_slot(child,group_slot);
+            uint32 owned_position=position;
+            if(matched){owned_position=descriptor->parameters+list_length(*extra)+1;if(owned_position>32)cspark_pg_unsupported("subquery capture budget");*extra=lappend_int(*extra,parameter);descriptor->parameter_args[owned_position-1]=value;}
+            else first=value;
+            GroupCaptureBinding *binding=palloc0(sizeof(*binding));binding->scope=descriptor->scope;binding->parameter=parameter;binding->position=owned_position;binding->expression=candidate.pattern;context->group_capture_bindings=lcons(binding,context->group_capture_bindings);++matched;
+        }
+        if(matched)return first;
+    }
+    return owned_expr(argument,owner,context,depth);
+}
+static List *subplan_captures(SubPlan *sub,Plan *rhs,Plan *owner,PlanContext *context,CsparkPgOperator *descriptor,int depth) {
+    List *captures=NIL,*extra=NIL;int key=-1;ListCell *cell;
+    while((key=bms_next_member(rhs->extParam,key))>=0){
+        if(key>=list_length(context->build->planned->paramExecTypes))cspark_pg_unsupported("subquery capture identity");
+        /* InvalidOid slots carry PG CTE rescan signals, never SQL values.
+         * The owned shared-producer edge represents that dependency. */
+        if(OidIsValid(list_nth_oid(context->build->planned->paramExecTypes,key))){if(!list_member_int(captures,key))captures=lappend_int(captures,key);}
+        else {ListCell *definition;foreach(definition,context->build->scoped_ctes){ScopedCte *cte=lfirst(definition);if(cte->rescan_parameter==key){ListCell *capture;foreach(capture,cte->captures)if(!list_member_int(captures,lfirst_int(capture)))captures=lappend_int(captures,lfirst_int(capture));break;}}}
+    }
+    foreach(cell,sub->parParam)if(!list_member_int(captures,lfirst_int(cell)))captures=lappend_int(captures,lfirst_int(cell));
+    if(list_length(captures)>32)cspark_pg_unsupported("subquery capture budget");
+    descriptor->parameters=list_length(captures);descriptor->parameter_args=palloc0(sizeof(*descriptor->parameter_args)*32);
+    uint32 position=0;
+    foreach(cell,captures){int param=lfirst_int(cell),direct=0;ListCell *binding;Node *argument=NULL;
+        foreach(binding,sub->parParam){if(lfirst_int(binding)==param){argument=list_nth(sub->args,direct);break;}++direct;}
+        if(!argument){
+            if(param<0 || param>=list_length(context->build->planned->paramExecTypes))cspark_pg_unsupported("subquery inherited capture type");
+            Param *value=makeNode(Param);value->paramkind=PARAM_EXEC;value->paramid=param;value->paramtype=list_nth_oid(context->build->planned->paramExecTypes,param);value->paramtypmod=-1;value->paramcollid=get_typcollation(value->paramtype);value->location=-1;argument=(Node *)value;
+        }
+        descriptor->parameter_args[position]=grouped_capture_argument(argument,owner,rhs,param,position+1,&extra,descriptor,context,depth+1);++position;
+    }
+    captures=list_concat(captures,extra);descriptor->parameters=list_length(captures);
+    return captures;
+}
 static uint32 register_correlated_scalar(SubPlan *sub,Plan *owner,PlanContext *context,int depth) {
     GraphBuild *build=context->build;CsparkPgOperator scalar={0};ListCell *cell;uint32 *input;
-    if(!build || !owner || context->correlated_params || depth>=64 || sub->subLinkType!=EXPR_SUBLINK || !sub->parParam || list_length(sub->parParam)!=list_length(sub->args) || list_length(sub->args)>32 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("correlated scalar descriptor");
-    const uint32 identity=200000u+sub->plan_id;
-    for(uint32 i=0;i<build->count;++i)if(build->nodes[i].kind==CSPARK_PG_OP_CORRELATED_SCALAR && build->nodes[i].exec_param==identity)return identity;
-    scalar.kind=CSPARK_PG_OP_CORRELATED_SCALAR;scalar.exec_param=identity;scalar.parameters=list_length(sub->args);scalar.parameter_args=palloc0(scalar.parameters*sizeof(*scalar.parameter_args));
-    unsigned i=0;foreach(cell,sub->args)scalar.parameter_args[i++]=owned_expr(lfirst(cell),owner,context,depth+1);
-    Plan *rhs=list_nth(build->planned->subplans,sub->plan_id-1);List *saved=context->correlated_params;context->correlated_params=sub->parParam;
-    uint32 root=graph_plan(rhs,build,depth+1).id;context->correlated_params=saved;
+    if(!build || !owner || depth>=64 || (sub->subLinkType!=EXPR_SUBLINK && sub->subLinkType!=EXISTS_SUBLINK) || list_length(sub->parParam)!=list_length(sub->args) || list_length(sub->args)>32 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("correlated scalar descriptor");
+    const uint32 identity=200000u+build->next_scope+1;
+    scalar.kind=CSPARK_PG_OP_CORRELATED_SCALAR;scalar.exec_param=identity;scalar.scope=++build->next_scope;scalar.subquery_kind=sub->subLinkType==EXISTS_SUBLINK?1:0;
+    Plan *rhs=list_nth(build->planned->subplans,sub->plan_id-1);List *captures=subplan_captures(sub,rhs,owner,context,&scalar,depth);List *saved=context->correlated_params;uint32 saved_scope=context->capture_scope;const CsparkPgExpr **saved_args=context->capture_args;context->correlated_params=captures;context->capture_args=scalar.parameter_args;context->capture_scope=scalar.scope;
+    SubgraphResult produced=graph_plan(rhs,build,depth+1);uint32 root=build->preserve_subquery_order?restore_order(build,produced):produced.id;context->correlated_params=saved;context->capture_args=saved_args;context->capture_scope=saved_scope;
+    if(sub->subLinkType==EXISTS_SUBLINK){input=palloc(sizeof(uint32));input[0]=root;scalar.children=1;scalar.child_ids=input;graph_append(build,&scalar);return identity;}
     CsparkPgOperator visible={0};visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;visible.child_ids=palloc(sizeof(uint32));((uint32 *)visible.child_ids)[0]=root;
     foreach(cell,rhs->targetlist){TargetEntry *t=lfirst(cell);if(!t->resjunk)++visible.outputs;}
     if(visible.outputs!=1)cspark_pg_unsupported("correlated scalar output width");
@@ -4548,26 +2583,22 @@ static uint32 register_correlated_scalar(SubPlan *sub,Plan *owner,PlanContext *c
     graph_append(build,&scalar);return identity;
 }
 static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *context,int depth){
-    GraphBuild *build=context->build;Plan *plan;CsparkPgOperator visible,mark;CsparkPgOutput *target;ListCell *cell;uint32 *input;
-    if(!build || !owner || depth>=64 || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || sub->plan_id>=10000 || !sub->testexpr || (!IsA(sub->testexpr,OpExpr) && !(context->mark_true_only && sub->subLinkType==ANY_SUBLINK && IsA(sub->testexpr,BoolExpr) && ((BoolExpr *)sub->testexpr)->boolop==AND_EXPR) && !(IsA(sub->testexpr,Const) && ((Const *)sub->testexpr)->consttype==BOOLOID && ((Const *)sub->testexpr)->constisnull)))cspark_pg_unsupported("unsupported predicate SubPlan contract");
-    if(build->marks[sub->plan_id]){if(build->true_marks[sub->plan_id] && !context->mark_true_only)cspark_pg_unsupported("truth-only mark reused by a nullable consumer");return 100000u+sub->plan_id;}
-    build->marks[sub->plan_id]=true;plan=list_nth(build->planned->subplans,sub->plan_id-1);
-    {bool saved=context->mark_true_only;context->mark_true_only=false;
-    memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));input[0]=graph_plan(plan,build,1).id;visible.child_ids=input;
-    context->mark_true_only=saved;}
+    GraphBuild *build=context->build;Plan *plan;CsparkPgOperator visible={0},mark={0};CsparkPgOutput *target;ListCell *cell;uint32 *input;
+    if(!build || !owner || depth>=64 || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || list_length(sub->parParam)!=list_length(sub->args) || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || !sub->testexpr)cspark_pg_unsupported("unsupported predicate SubPlan contract");
+    plan=list_nth(build->planned->subplans,sub->plan_id-1);mark.scope=++build->next_scope;mark.exec_param=100000u+mark.scope;
+    List *captures=subplan_captures(sub,plan,owner,context,&mark,depth),*saved=context->correlated_params;uint32 saved_scope=context->capture_scope;
+    bool saved_truth=context->mark_true_only;const CsparkPgExpr **saved_args=context->capture_args;context->mark_true_only=false;context->correlated_params=captures;context->capture_args=mark.parameter_args;context->capture_scope=mark.scope;
+    visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));SubgraphResult produced=graph_plan(plan,build,depth+1);input[0]=build->preserve_subquery_order?restore_order(build,produced):produced.id;visible.child_ids=input;
+    context->mark_true_only=saved_truth;context->correlated_params=saved;context->capture_args=saved_args;context->capture_scope=saved_scope;
     foreach(cell,plan->targetlist)if(!((TargetEntry *)lfirst(cell))->resjunk)++visible.outputs;
-    if(!visible.outputs || visible.outputs>10000 || (visible.outputs>1 && (!context->mark_true_only || sub->subLinkType!=ANY_SUBLINK)))cspark_pg_unsupported("IN plan output width requires a truth-only consumer");
+    if(!visible.outputs || visible.outputs>10000)cspark_pg_unsupported("IN plan output width");
     target=palloc0(sizeof(*target)*visible.outputs);visible.target=target;
     {unsigned slot=0;foreach(cell,plan->targetlist){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){target[slot].name=psprintf("in_value_%u",slot+1);target[slot].expression=child_slot(plan,entry->resno);++slot;}}}
-    memset(&mark,0,sizeof(mark));mark.kind=CSPARK_PG_OP_MARK_SUBQUERY;mark.exec_param=100000u+sub->plan_id;mark.children=1;input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);mark.child_ids=input;
-    mark.mark_true_only=context->mark_true_only && (visible.outputs>1 || IsA(sub->testexpr,BoolExpr));build->true_marks[sub->plan_id]=mark.mark_true_only;
-    {List *saved=context->mark_params;if(list_length(sub->paramIds)!=(int)visible.outputs)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;
-        if(sub->subLinkType==ALL_SUBLINK && IsA(sub->testexpr,OpExpr)){
-            OpExpr *inverse=copyObject((OpExpr *)sub->testexpr);inverse->opno=get_negator(inverse->opno);
-            if(!OidIsValid(inverse->opno))cspark_pg_unsupported("ALL requires a supported comparison negator");
-            inverse->opfuncid=get_opcode(inverse->opno);mark.predicate=owned_expr((Node *)inverse,owner,context,depth+1);
-        }else mark.predicate=owned_expr(sub->testexpr,owner,context,depth+1);
-        context->mark_params=saved;}
+    mark.kind=CSPARK_PG_OP_MARK_SUBQUERY;mark.children=1;input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);mark.child_ids=input;
+    mark.mark_true_only=sub->subLinkType==ANY_SUBLINK && (sub->unknownEqFalse || (saved_truth && (visible.outputs>1 || IsA(sub->testexpr,BoolExpr))));
+    mark.subquery_kind=mark.mark_true_only?4:sub->subLinkType==ALL_SUBLINK?3:2;
+    {List *saved_params=context->mark_params;if(list_length(sub->paramIds)!=(int)visible.outputs)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;
+        mark.predicate=owned_expr(sub->testexpr,owner,context,depth+1);context->mark_params=saved_params;}
     graph_append(build,&mark);return mark.exec_param;
 }
 void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
@@ -4582,7 +2613,7 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
         List *relations=planned->commandType==CMD_INSERT?list_truncate(list_copy(planned->rtable),list_length(planned->rtable)-1):planned->rtable;
         get_bindings(relations,bindings,&context);
     }
-    memset(&build,0,sizeof(build));build.context=&context;build.planned=planned;build.marks=palloc0(sizeof(bool)*10000);build.true_marks=palloc0(sizeof(bool)*10000);build.ctes=palloc0(sizeof(uint32)*10001);build.cte_building=palloc0(sizeof(bool)*10001);context.build=&build;build.nodes=palloc0(sizeof(CsparkPgOperator)*10000);
+    memset(&build,0,sizeof(build));build.context=&context;build.planned=planned;context.build=&build;build.nodes=palloc0(sizeof(CsparkPgOperator)*10000);
     graph_order_requirement(&build,strVal(list_nth(planned->externalBindings,list_length(planned->externalBindings)-(planned->commandType==CMD_INSERT?2:1))),planned->planTree);
     memset(&output,0,sizeof(output));output.kind=CSPARK_PG_OP_PROJECT;output.children=1;child=palloc(sizeof(uint32));child[0]=graph_order(&build,graph_plan(planned->planTree,&build,0).id);output.child_ids=child;output.final_output=1;
     graph_targets(&output,planned->planTree,&context,true);

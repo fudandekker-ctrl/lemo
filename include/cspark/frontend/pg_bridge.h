@@ -16,7 +16,7 @@ typedef enum CsparkPgExprKind {
     CSPARK_PG_COLUMN, CSPARK_PG_INTEGER, CSPARK_PG_NULL, CSPARK_PG_COMPARE,
     CSPARK_PG_AND, CSPARK_PG_OR, CSPARK_PG_IS_NULL, CSPARK_PG_IS_NOT_NULL,
     CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT,
-    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR, CSPARK_PG_WINDOW, CSPARK_PG_GROUPING, CSPARK_PG_EXEC_PARAM, CSPARK_PG_SUBLINK_COLUMN
+    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR, CSPARK_PG_WINDOW, CSPARK_PG_GROUPING, CSPARK_PG_EXEC_PARAM, CSPARK_PG_SUBLINK_COLUMN, CSPARK_PG_SERIES_OUTPUT
 } CsparkPgExprKind;
 typedef struct CsparkPgExpr {
     CsparkPgExprKind kind;
@@ -29,6 +29,7 @@ typedef struct CsparkPgExpr {
 #else
     uint32_t precision,scale;
 #endif
+    uint32_t transition; /* owned aggregate input evaluation order, zero unknown */
 } CsparkPgExpr;
 typedef struct CsparkPgOutput { const char *name; const CsparkPgExpr *expression; } CsparkPgOutput;
 typedef struct CsparkPgQuery {
@@ -44,7 +45,7 @@ typedef struct CsparkPgQuery {
  * adapter; the public graph uses stable field identities and child ports. */
 typedef struct CsparkPgOrder {const CsparkPgExpr *expression;int descending,nulls_first;} CsparkPgOrder;
 typedef enum CsparkPgOperatorKind {CSPARK_PG_OP_INPUT,CSPARK_PG_OP_FILTER,CSPARK_PG_OP_PROJECT,
-    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN,CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL,CSPARK_PG_OP_WINDOW_AGGREGATE,CSPARK_PG_OP_WINDOW_RANK,CSPARK_PG_OP_WINDOW_ROWS,CSPARK_PG_OP_WINDOW_RANGE,CSPARK_PG_OP_SCALAR_SUBQUERY,CSPARK_PG_OP_SEMI_JOIN,CSPARK_PG_OP_MARK_SUBQUERY,CSPARK_PG_OP_SHARED_ROOT,CSPARK_PG_OP_EMPTY,CSPARK_PG_OP_VALUES,CSPARK_PG_OP_EXISTS_SUBQUERY,CSPARK_PG_OP_INTEGER_SERIES,CSPARK_PG_OP_CORRELATED_SCALAR} CsparkPgOperatorKind;
+    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN,CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL,CSPARK_PG_OP_WINDOW_AGGREGATE,CSPARK_PG_OP_WINDOW_RANK,CSPARK_PG_OP_WINDOW_ROWS,CSPARK_PG_OP_WINDOW_RANGE,CSPARK_PG_OP_SCALAR_SUBQUERY,CSPARK_PG_OP_SEMI_JOIN,CSPARK_PG_OP_MARK_SUBQUERY,CSPARK_PG_OP_SHARED_ROOT,CSPARK_PG_OP_EMPTY,CSPARK_PG_OP_VALUES,CSPARK_PG_OP_EXISTS_SUBQUERY,CSPARK_PG_OP_INTEGER_SERIES,CSPARK_PG_OP_CORRELATED_SCALAR,CSPARK_PG_OP_UNIQUE,CSPARK_PG_OP_PROJECT_SET} CsparkPgOperatorKind;
 typedef struct CsparkPgGroupingSet { uint32_t count; const uint32_t *keys; } CsparkPgGroupingSet;
 typedef struct CsparkPgCalendarOffset {
     int32_t months,days;int64_t micros;int32_t infinity;
@@ -80,6 +81,12 @@ typedef struct CsparkPgOperator {
     const CsparkPgExpr *series_start,*series_end,*series_step;
     uint32_t parameters;
     const CsparkPgExpr **parameter_args;
+    uint32_t scope; /* owned lexical capture scope, zero denotes global */
+    uint32_t subquery_kind; /* Scalar=0, Exists=1, Any=2, All=3, TrueOnly=4 */
+    uint32_t blocking_input; /* 0 unknown; 1 ordered streaming; 2 complete input. */
+    const CsparkPgExpr *limit_expression,*offset_expression;
+    int with_ties;
+    int aggregate_global; /* PG AGG_PLAIN empty-input cardinality proof */
 } CsparkPgOperator;
 typedef struct CsparkPgGraph {
     uint32_t sources,nodes,result;

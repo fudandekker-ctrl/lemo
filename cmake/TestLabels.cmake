@@ -70,6 +70,10 @@ cspark_label_tests(recovery
   network_resume_repeated network_resume_budget network_resume_table network_cluster
   hudi_cow hudi_distributed)
 
+cspark_label_tests(core project_set_demand domain_prefix domain_demand slice_semantics aggregate_semantics window_semantics series_semantics mark_lowering subquery_consumer_lowering domain_lowering scoped_cte_domain bound_graph_metadata)
+cspark_label_tests(master project_set_demand domain_prefix domain_demand slice_semantics aggregate_semantics window_semantics series_semantics mark_lowering subquery_consumer_lowering domain_lowering scoped_cte_domain)
+cspark_label_tests(plan bound_graph_metadata)
+
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
 foreach(name IN LISTS registered_tests)
   get_property(labels TEST ${name} PROPERTY LABELS)

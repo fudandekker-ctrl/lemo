@@ -34,10 +34,58 @@ struct BoundPlanNode {
     std::vector<PlanAggregate> aggregates = {};
     std::optional<PlanExpression> having = {};
 };
-// v6: compile-only scalar RHS and lexical parameter types; never a Task operator.
+enum class BoundSubqueryKind { Scalar, Exists, Any, All, TrueOnly };
+// Compile-only RHS and lexical parameter types; never a Task operator.
 struct BoundScalarSubquery {
     uint32_t id = 0, root = 0;
     std::vector<DataType> parameters;
+    BoundSubqueryKind kind = BoundSubqueryKind::Scalar; // v7 permits independent producers.
+};
+// Compile-only Unique: keys and order address stable fields of the input
+// to the owning Project. Master chooses grouping or complete-row selection.
+struct BoundUniqueOrder {
+    uint32_t field = 0;
+    bool descending = false, nulls_first = false;
+};
+struct BoundUnique {
+    uint32_t node = 0;
+    std::vector<uint32_t> keys;
+    std::vector<BoundUniqueOrder> order;
+};
+struct BoundSharedScope {
+    uint32_t root = 0, scope = 0;
+};
+struct BoundSlice {
+    uint32_t node = 0;
+    std::optional<Expression> limit, offset;
+    bool with_ties = false;
+};
+struct BoundBlockingDemand {
+    uint32_t node=0;
+    bool complete=false;
+};
+struct BoundAggregateDemand {
+    uint32_t node = 0;
+    std::vector<uint32_t> transitions;
+};
+struct BoundAggregatePassthrough {
+    uint32_t node = 0;
+    Expression expression;
+    ColumnField field;
+    bool global = false; // PG AGG_PLAIN; zero visible keys alone is not this proof.
+};
+struct BoundProjectSet {
+    uint32_t node = 0;
+    ColumnField output_field;
+    Expression start, end, step;
+};
+struct BoundAggregateFilter {
+    uint32_t node = 0, index = 0;
+    Expression predicate;
+};
+struct BoundAggregateCardinality {
+    uint32_t node = 0;
+    ColumnField field;
 };
 struct BoundOperatorGraph {
     std::vector<BoundRelation> sources;
@@ -46,6 +94,15 @@ struct BoundOperatorGraph {
     // references remain ordinary Projects with independent output field IDs.
     std::vector<uint32_t> shared_roots = {};
     std::vector<BoundScalarSubquery> subqueries = {};
+    std::vector<BoundUnique> uniques = {}; // v7: not a Worker operation.
+    std::vector<BoundSharedScope> shared_scopes = {};
+    std::vector<BoundSlice> slices = {};
+    std::vector<BoundAggregateDemand> aggregate_demands = {};
+    std::vector<BoundBlockingDemand> blocking_demands = {};
+    std::vector<BoundAggregatePassthrough> aggregate_passthroughs = {};
+    std::vector<BoundProjectSet> project_sets = {};
+    std::vector<BoundAggregateFilter> aggregate_filters = {};
+    std::vector<BoundAggregateCardinality> empty_aggregates = {};
 };
 struct BoundPlan {
     uint32_t format_version = 1;

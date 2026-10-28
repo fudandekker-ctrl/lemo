@@ -1,3 +1,4 @@
+#include "aggregate_semantics.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/bound_semantics.hpp"
 #include "bound_aggregation.hpp"
@@ -57,6 +58,6 @@ ExecutionPlan lower_bound_plan(const BoundPlan &p,const TableCatalog &sources,ui
         validate_bound_plan(p);
         return compile_bound_graph(p,sources,partitions,strategy,scan,optimizer).plan;
     }
-    return compile_rdd_graph(build_bound_rdds(p,sources,partitions,strategy,scan));
+    return compile_rdd_graph(build_bound_rdds(lower_bound_aggregate_semantics(p),sources,partitions,strategy,scan));
 }
 } // namespace cspark

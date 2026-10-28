@@ -1,5 +1,7 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/worker/client.hpp"
+#include <iomanip>
 #include "typed_graph_fixture.hpp"
 #include "../plan/relational_fixture.hpp"
 #include "cspark/master/relational_planning.hpp"
@@ -11,7 +13,7 @@
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
 
-// A coordinator-side test gate stops after durable producer selection and
+// A coordinator-side test gate stops after in-memory producer selection and
 // before consumer reservation. No production Worker or execution hook is added.
 int main(int argc, char **argv) {
     if (argc != 5 && argc != 6 && argc != 7) return 2;
@@ -28,7 +30,7 @@ int main(int argc, char **argv) {
             if(empty) {
                 if(bound.graph->operators.version<35 || !bound.graph->sources.empty())throw std::runtime_error("empty recovery requires source-less v35 graph");
             } else {
-                if(bound.graph->sources.empty() || (scalar ? (bound.format_version!=6 || bound.graph->subqueries.empty()) : (bound.format_version!=5 || (!aliases && bound.graph->sources.size()!=1) || bound.graph->shared_roots.empty())))throw std::runtime_error("bound recovery requires one-source shared graph or explicit identical aliases");
+                if(bound.graph->sources.empty() || (scalar ? ((bound.format_version!=6 && bound.format_version!=7) || bound.graph->subqueries.empty()) : ((bound.format_version!=5 && bound.format_version!=7) || (!aliases && bound.graph->sources.size()!=1) || bound.graph->shared_roots.empty())))throw std::runtime_error("bound recovery requires one-source shared graph or explicit identical aliases");
                 const auto &source=bound.graph->sources.front();
                 const auto binding=cspark::encode_bound_plan(cspark::source_binding(source.table,source.definition));
                 for(const auto &alias:bound.graph->sources)if(alias.table!=source.table || cspark::encode_bound_plan(cspark::source_binding(alias.table,alias.definition))!=binding)
@@ -186,8 +188,9 @@ int main(int argc, char **argv) {
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;
-        hooks.reserve = [job,consumer,shared_source_stage,prerequisite_tasks](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
+        hooks.reserve = [job,consumer,shared_source_stage,prerequisite_tasks,live_bound=argc==7](const cspark::SchedulingWorker &worker, const cspark::TaskIdentity &id) {
             if (id.stage_id == consumer) {
+                if(live_bound){std::ofstream stage(job/"test-consumer-stage");stage<<consumer<<'\n';}
                 if(shared_source_stage){std::ofstream producer(job/"test-shared-producer");producer<<*shared_source_stage<<'\n';}
                 if(!prerequisite_tasks.empty()){std::ofstream tasks(job/"test-prerequisite-tasks");for(const auto &[stage,task]:prerequisite_tasks)tasks<<stage<<' '<<task<<'\n';}
                 { std::ofstream ready(job / "test-consumer-ready"); ready << id.query_id << '\n'; }
@@ -197,15 +200,30 @@ int main(int argc, char **argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
-            return true;
+            // For saved-bound tests the owned Worker may restart at this address
+            // while gated. Leave discovery/fencing to the production backend;
+            // do not allocate an attempt to its stale incarnation in the gate race.
+            return !live_bound || cspark::NetworkClient(worker.endpoint).health()==worker.incarnation;
         };
         cspark::NetworkOptions options;
         const auto *disable_aqe=std::getenv("CSPARK_TEST_AQE_OFF");
         if(disable_aqe && std::string(disable_aqe)=="1")options.aqe_enabled=false;
         options.max_attempts = static_cast<uint32_t>(std::stoul(argv[4]));
         cspark::NetworkCoordinator coordinator(job,{cspark::Endpoint::parse(argv[3])},options,hooks);
-        if (table) coordinator.execute_table(plan);
-        else coordinator.execute(plan);
+        std::exception_ptr failure;
+        try {
+            if (table) coordinator.execute_table(plan);
+            else coordinator.execute(plan);
+        } catch (...) { failure=std::current_exception(); }
+        if(argc==7) {
+            // Test observation only: this is never read to restore execution.
+            std::ofstream report(job/"test-attempts");
+            for(const auto &attempt:coordinator.attempts())
+                report<<attempt.identity.stage_id<<' '<<attempt.identity.task_id<<' '
+                    <<attempt.identity.attempt_id<<' '<<attempt.stage_round<<' '
+                    <<std::quoted(attempt.state)<<' '<<std::quoted(attempt.detail)<<'\n';
+        }
+        if(failure)std::rethrow_exception(failure);
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

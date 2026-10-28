@@ -25,7 +25,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 - PG core 补丁：Portal 策略、分派回调、业务计划标记、Executor 围栏、清理及 EXPLAIN 分派。
 - resident.c：PG hook、业务归属、权限和能力门禁、Foreign Table 元信息映射；保留改写/常量折叠前检查。
 - plan_adapter.c：PG Query/Plan/Expr → 纯 C 描述；分析阶段调用共享定型并映射结果描述，执行准备阶段转换实际计划和参数。
-- pg_operator_graph.cpp：纯 C 算子描述 → 公共 BoundPlan v4；pg_adapter.cpp 保留旧描述兼容。无 PG 内部对象。
+- pg_operator_graph.cpp：纯 C 算子描述 → 公共 BoundPlan（存在未降低语义时为 v7）；pg_adapter.cpp 保留旧描述兼容。无 PG 内部对象。
 - runtime.c：Portal 私有状态、结果描述/Slot、限行/EOF、DestReceiver 调用及幂等清理，无业务 EState/PlanState。
 - pg_gateway.cpp：后端 RPC、固定上下文、查询/游标身份、批次序号、续租、取消和释放。
 - 公共模块：类型、Schema、SourceSnapshot、查询计划/表达式和协议；Stage/Task 与运行状态仍归后端。
@@ -53,9 +53,11 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 ### 3.1 PG 描述到 C++ 关系语义
 
-通用去关联的目标所有者为 master RBO。已迁移范围为根查询单一关系输入，以及两个普通表显式 INNER JOIN 的投影消费上的单层、纯 RHS、直接等值相关的普通单列标量，以及无分组的单个 COUNT(*) / COUNT(直接列，含 DISTINCT) / MIN/MAX(直接列)：adapter 保留 PG 参数化 SubPlan 并导出 owned 绑定/消费表达式，master 生成候选、分组计数和回接；CASE/COALESCE 中的基数错误仍在消费点检查。该片当前参数/值类型限已接通的有符号整数、BOOLEAN、VARCHAR，RHS 仅普通单关系的总性 Filter/Project，以及上述全局聚合（COUNT单列可带DISTINCT；无FILTER/HAVING）；COUNT 输出 BIGINT，MIN/MAX 参数与结果沿前述类型范围。其余聚合/分组、CTE、窗口、切片、嵌套和复杂外层仍沿原转换，不因此缩减已有能力。公共表示见 [BoundPlan v6](../reference/protocols/bound-plan.md#v6-相关标量语义)，实际证据见[首片迁移](../work-items/adapter-master-boundary.md)、[外层Join迁移](../work-items/adapter-join-boundary.md)及[普通聚合标量迁移](../work-items/adapter-aggregate-boundary.md)。PG Join 的输出列表若含待消解标量，adapter 仅将原输出投影拆出并重映射两侧字段，不在这里生成去关联Join；master仍在可选优化前消解。
+通用去关联及关系降低由 master 拥有。adapter 从 PG 已绑定 Plan 导出原子查询生产者、Scalar/Exists/Any/All/TrueOnly 消费、完整类型化捕获、共享定义归属，以及聚合/FILTER、去重、切片、ProjectSet 和已确定的求值需求。master 统一完成域传播、NULL-safe 回接、空全局聚合恢复、量词三值逻辑、聚合分解/复用和错误守卫；这些必须降低不受可选优化开关控制。编译期表示见 [BoundPlan v7](../reference/protocols/bound-plan.md#v7-原始语义与编译期元数据)，实现与验证状态见[全量迁移记录](../work-items/adapter-semantic-migration.md)。
 
-类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。后续文字描述尚存的原转换，不代表这些通用改写应永久留在 adapter。
+类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。以下历史增量描述用于解释已采用 SQL 语义；具体关系变换的当前所有者为 master，不沿用旧 adapter 实现位置。
+
+有限消费者的关系改写由 master 在可选优化前统一处理：延迟错误 VALUES 的前缀裁剪、标量守卫投影与 Sort/Limit 的调整，以及窗口有限消费的需求证明检查。adapter 保留原表达式和关系边界，不在出站图中预先执行这些变换。共享生产者不能按单个消费者裁剪；OFFSET 跳过行上的显式兼容错误检查仍须保留。实施范围与剩余迁移见[全量迁移记录](../work-items/adapter-semantic-migration.md)。
 
 当前正常入口从 PlannedStmt/Plan 导出纯 C 算子图，分析 hook 复用 C++ 推导固定 Describe。PG 按自己的机制规划，adapter 负责翻译，cspark 在接收自有关系图后独立优化与规划；该路径符合确认的职责边界，直接 Query 导出不作为既定目标。Query 的绑定和查询层级可以辅助语义转换；adapter 不替后端选择 Join 顺序或分布策略。PG 的物理算法不冻结 cspark 的实现选择，SQL 的类型/NULL、重复行及排序/LIMIT 等语义必须保留。具体边界见[总体设计](README.md#计划分层与执行主链路)和[数据分层](data-description.md)。
 
@@ -79,7 +81,7 @@ UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperat
 
 ### 3.2 自有计划到物理执行与 AQE
 
-frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的 v4 入口先对计划副本执行有界关系规则，再独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。 Spark v4.0.1 的独立计划类型、输出属性重写、logicalLink 与 AQE 物化关联已完成[源码对照](../history/architecture-snapshot-2026-10-27.md#spark-planning-source-review)；演进沿现有降低边界保持身份与来源关联，不要求 adapter 改为 Query 直接导出。
+frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的图入口先完成必须的聚合、窗口、去重、系列、切片、子查询及消费需求降低，清理编译期元数据并验证可执行图，再对计划副本执行有界关系规则，独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。 Spark v4.0.1 的独立计划类型、输出属性重写、logicalLink 与 AQE 物化关联已完成[源码对照](../history/architecture-snapshot-2026-10-27.md#spark-planning-source-review)；演进沿现有降低边界保持身份与来源关联，不要求 adapter 改为 Query 直接导出。
 
 关系、物理属性和字段映射的有效契约见[数据分层](data-description.md)，当前源码链路见[前端参考](../reference/frontend.md)。前端继续沿 Portal/PlannedStmt → C 描述 → BoundPlan 路径；公共关系图复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不要求另建 AST。原首个 Join 切片方案保留为[历史基线](../history/architecture-snapshot-2026-10-27.md#plan-layering-current)，不规定后续实施顺序。
 
@@ -97,7 +99,7 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 普通业务 EXPLAIN 转换/展示但不提交；EXPLAIN ANALYZE 经专属路径远端执行，不调用本地 Executor。SQL PREPARE/EXECUTE 与前向 DECLARE/FETCH/CLOSE 接入 Portal 分派；SCROLL/WITH HOLD、SPI/函数包装、COPY/CTAS 等未支持路径明确拒绝，不退回本地业务扫描或写入。
 
-外部参数沿用 PG 类型推断、Bind 文本/二进制解码及 SQL PREPARE/EXECUTE 的 ParamListInfo。PG 初始规划不使用绑定值做常量折叠，避免 NULL/false 折叠改变支持形状。分析后先做值无关的类型及表达式检查；PortalStart 的 adapter 将 PARAM_EXTERN 复制为 Portal 私有的带类型 Const，再转换成公共计划常量。共享 Query/PlannedStmt 不被改写，也不携带运行绑定值；不同 Portal 独立，后续 Execute 沿用已转换计划与同一次后端查询。PG Result 的参数门控条件转换为公共过滤条件，不调用 PG ExecQual。未被既有有界子查询转换消解的 PARAM_EXEC、缺失/类型不匹配或不支持类型明确报错。
+外部参数沿用 PG 类型推断、Bind 文本/二进制解码及 SQL PREPARE/EXECUTE 的 ParamListInfo。PG 初始规划不使用绑定值做常量折叠，避免 NULL/false 折叠改变支持形状。分析后先做值无关的类型及表达式检查；PortalStart 的 adapter 将 PARAM_EXTERN 复制为 Portal 私有的带类型 Const，再转换成公共计划常量。共享 Query/PlannedStmt 不被改写，也不携带运行绑定值；不同 Portal 独立，后续 Execute 沿用已转换计划与同一次后端查询。PG Result 的参数门控条件转换为公共过滤条件，不调用 PG ExecQual。PARAM_EXEC 按生产者定义作用域与完整捕获位置转换为 owned 绑定；缺失、类型不匹配、越界作用域或不支持类型明确报错。
 
 参数层沿用公共类型、表达式和固定读取边界，具体签名与限制见[能力矩阵](../development/capabilities.md)及[参数操作](../guides/deployment/frontend.md#外部参数)。参数复制、wire 和错误清理由 Portal 内存上下文与清理回调管理；Bind/Describe 不提交计算。TableDefinition 的历史物理字段保留兼容，公共出站计划仍拒绝物理来源；这不等于已完全拆分逻辑/物理表类型。
 

@@ -58,7 +58,7 @@ PG Query/Plan → owned 关系语义 → C++ 关系优化和物理策略
 
 PG 初始 PlannedStmt/Plan 是既定交接入口。adapter 可读取 Query 的绑定与作用域辅助还原语义；SQL 要求的排序、LIMIT、NULL、重复行及求值边界必须保留。PG 辅助 Sort 和本地 Join 算法不自动成为 master 的实现义务。
 
-去关联等通用等价改写归 master 关系优化；adapter 应保留相关绑定及消费边界。当前首个纯等值标量子集通过 BoundPlan v6 交接，master 在可选规则之前完成必须的语义降低；其他既有转换仍待逐项迁移。迁移不能扩大 PG 业务 Executor 职责，不能以第三条长期后备路径代替已有路径退出。
+去关联等通用关系改写归 master 关系规划；adapter 保留相关绑定、词法共享身份及消费边界。BoundPlan v7 表达尚未降低的子查询、聚合、去重、切片及 ProjectSet 语义；master 在可选规则之前完成必须的语义降低，再校验严格可执行图。旧 v6 保存计划仍按旧合同读取。迁移不能扩大 PG 业务 Executor 职责，不能以第三条长期后备路径代替已有路径退出。实现与验证状态见[迁移记录](../work-items/adapter-semantic-migration.md)。
 
 <a id="type-computation-contract"></a>
 ## 数据与计算语义

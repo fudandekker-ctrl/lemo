@@ -195,21 +195,31 @@ void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server)
         }
         require(encode_bound_plan(bound)==original,"RBO mutated the source plan");
     }
-    for(bool enabled:{false,true}) {
+    // Ordinary native output expressions are demanded only by retained rows.
+    // Keep a paired consumed-error case rather than forcing materialization
+    // merely to evaluate output that a rejecting filter makes irrelevant.
+    for(bool enabled:{false,true})for(bool consumed:{false,true}) {
         auto guarded=fixture;auto &g=guarded.graph->operators;
         auto &join=g.nodes.back();join.expressions[1]=arithmetic_expression(ExpressionKind::Add,join.expressions[1],integer_expression(INT64_MAX));
         LocalPlanNode filter;filter.id=8;filter.kind=LocalNodeKind::Filter;filter.children={7};filter.schema=join.schema;
-        filter.predicate=comparison_expression("<",column(0,join.schema[0]),integer_expression(0));
+        filter.predicate=comparison_expression(consumed?">":"<",column(0,join.schema[0]),integer_expression(0));
         g.nodes.push_back(filter);g.outputs={{0,8,true}};
         TableCatalog tables;for(size_t i=0;i<files.size();++i)tables.emplace(guarded.graph->sources[i].table,TableDefinition({files[i]},guarded.graph->sources[i].definition.schema));
         RelationalOptimizerOptions options;options.enabled=enabled;
         const auto compiled=compile_bound_graph(guarded,tables,3,JoinStrategy::Shuffle,{},options);
-        NetworkCoordinator query(root/(enabled?"rbo-error-on":"rbo-error-off"),{server.endpoint()});
+        const auto job=root/(std::string(enabled?"rbo-error-on":"rbo-error-off")+(consumed?"-consumed":"-rejected"));
+        NetworkCoordinator query(job,{server.endpoint()});
         bool failed=false;
-        try {query.execute(compiled.plan);}catch(const std::exception &e) {
+        try {
+            const auto output=query.execute(compiled.plan);
+            require(!consumed,"RBO published a consumed failing Join expression");
+            require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==0,"rejecting Join filter retained a row");
+        }catch(const std::exception &e) {
             const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;
+            if(!failed)throw;
         }
-        require(failed,"RBO hid checked Join output behind a rejecting filter");
+        require(failed==consumed,"RBO changed ordinary Join expression consumption");
+        if(consumed)require(!fs::exists(job/"result.parquet"),"failed consumed Join expression published a result");
     }
     std::cout<<"PASS RBO four-way Join: on/off, Shuffle/broadcast, duplicates, NULL-safe keys, empty input and saved plans\n";
 }
@@ -927,12 +937,12 @@ int main(int argc, char **argv) {
                 NetworkCoordinator coordinator(directory,{server.endpoint()});bool failed=false;
                 try {
                     const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"projection"),"projection"));
-                    require(mode!=1 && mode!=3,"projection normalization suppressed evaluation error");
+                    require(mode!=3,"projection normalization suppressed consumed evaluation error");
                     const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
                     auto expected=mode==2?"SELECT 1::BIGINT FROM read_parquet("+files+")":"SELECT k,v FROM read_parquet("+files+")";
                     if(mode==7)expected="SELECT CAST(NULL AS DECIMAL(18,2)) FROM read_parquet("+files+")";
                     if(mode==4)expected="("+expected+") UNION ALL ("+expected+")";
-                    if(mode==6)expected+=" WHERE false";
+                    if(mode==1 || mode==6)expected+=" WHERE false";
                     const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                     require(db.query("WITH e AS MATERIALIZED ("+expected+"), a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"projection switch changed values/NULLs/bags");
                 }catch(const std::exception &error){
@@ -940,7 +950,7 @@ int main(int argc, char **argv) {
                     failed=message.find("overflow")!=std::string::npos || message.find("Overflow")!=std::string::npos || message.find("out of range")!=std::string::npos;
                     if(!failed)throw;
                 }
-                require(failed==(mode==1 || mode==3),"projection error boundary changed");
+                require(failed==(mode==3),"projection error boundary changed");
                 if(failed)require(!fs::exists(directory/"result.parquet"),"failed projection published result");
             }
             std::cout<<"PASS projection normalization on/off: long chains, typed NULLs, conservative metadata, error/filter, narrowing, multi-consumer/shared and LIMIT boundaries\n";
@@ -1664,18 +1674,28 @@ int main(int argc, char **argv) {
                 require(db.query(expected).rows==2 && db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"bounded rules changed typed rows, NULL or Sort/LIMIT semantics");
             }
             require(encode_bound_plan(relation)==before,"optimizer mutated the cached relation");
-            // A rejected row must not hide an overflow in a required earlier projection.
+            // A rejected row does not demand ordinary output arithmetic; a
+            // retained row must still report its checked arithmetic failure.
             auto guarded=relational_project_fixture();auto &h=guarded.graph->operators;h.nodes.pop_back();
             h.nodes[1].expressions[2]=arithmetic_expression(ExpressionKind::Add,column(0,h.nodes[0].schema[1]),integer_expression(INT64_MAX));
             filter.id=3;filter.children={2};filter.schema=h.nodes[1].schema;
             filter.predicate=comparison_expression("<",column(0,filter.schema[0]),integer_expression(0));h.nodes.push_back(filter);h.outputs={{0,3,true}};
-            for(bool enabled:{false,true}) {
+            for(bool enabled:{false,true})for(bool consumed:{false,true}) {
+                h.nodes.back().predicate=comparison_expression(consumed?">":"<",column(0,filter.schema[0]),integer_expression(0));
                 const auto chosen=plan_bound_graph(guarded,tables,3,JoinStrategy::Auto,{enabled,16,256});
-                NetworkCoordinator coordinator(root/(enabled?"rules-overflow-on":"rules-overflow-off"),{server.endpoint()});
+                const auto job=root/(std::string(enabled?"rules-overflow-on":"rules-overflow-off")+(consumed?"-consumed":"-rejected"));
+                NetworkCoordinator coordinator(job,{server.endpoint()});
                 bool failed=false;
-                try {coordinator.execute(compile_rdd_graph(plan_rdds(chosen.graph,3)));}
-                catch(const std::exception &e){const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;}
-                require(failed,"logical rules hid a fallible projection behind a filter");
+                try {
+                    const auto output=coordinator.execute(compile_rdd_graph(plan_rdds(chosen.graph,3)));
+                    require(!consumed,"logical rules published a consumed failing projection");
+                    require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==0,"rejecting projection filter retained a row");
+                }catch(const std::exception &e){
+                    const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;
+                    if(!failed)throw;
+                }
+                require(failed==consumed,"logical rules changed ordinary projection consumption");
+                if(consumed)require(!fs::exists(job/"result.parquet"),"failed consumed projection published a result");
             }
         }
         {

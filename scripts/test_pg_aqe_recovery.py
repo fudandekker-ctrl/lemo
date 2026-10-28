@@ -1,12 +1,12 @@
-"""Test-worker gate and ordinary resident-PG AQE crash/replay checks.
+"""Owned Worker gate, advisory AQE observation, and unsupported master restart.
 
-No production hooks: the gate forwards CSP1 to an owned real standalone Worker,
-registered through the public cluster protocol. Only Exchange-backed submissions
-are withheld. Recovery uses that fixed Worker, not managed membership recovery.
+No production hooks. A completed companion query provides same-scope AQE phase
+observations; active queries do not export those diagnostics before termination.
+A second real query is killed with its coalesced Exchange task withheld and still
+unknown to the Worker. No diagnostic file is read as execution authority.
 """
 import hashlib
 import json
-import re
 import shlex
 import signal
 import socket
@@ -16,7 +16,6 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from pathlib import Path
 
 from catalog_fault_proxy import frame
 from test_pg_custom_scan import packet
@@ -101,7 +100,9 @@ class ExchangeTaskGate:
         return self
 
     def release(self):
-        self.armed = False
+        # Keep interception armed through shutdown. A late old request must
+        # never slip upstream merely because the killed master is gone.
+        self.armed = True
         self.discard.set()
 
     def __exit__(self, kind, value, traceback):
@@ -118,14 +119,60 @@ class ExchangeTaskGate:
             assert not self.errors, self.errors
 
 
+def _task_counts(wire):
+    tokens = shlex.split(wire); counts = {}; stage = None
+    for i, token in enumerate(tokens):
+        if token == 'stage': stage = int(tokens[i+1])
+        elif token == 'tasks': counts[stage] = int(tokens[i+1])
+    return counts
+
+
+def _submission(body):
+    tokens = shlex.split(body); remote = tokens.index('CSPARK_REMOTE')
+    assert int(tokens[remote+1]) in (4, 5, 6, 7)
+    spec = shlex.split(tokens[remote+2])
+    assert spec[0] == 'CSPARK_TASK' and spec[2:3] == ['query']
+    assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
+    identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
+    inputs = int(tokens[remote+3]); cursor = remote+4; files = []
+    for _ in range(inputs):
+        assert tokens[cursor:cursor+2] == ['file', 'exchange'], tokens[cursor:cursor+2]
+        files.append({'owner': tokens[cursor+2], 'key': tokens[cursor+3], 'bytes': int(tokens[cursor+4])})
+        cursor += 7
+    assert int(spec[spec.index('inputs')+1]) == inputs
+    port = spec.index('input_ports'); assert int(spec[port+1]) == 1 and spec[port+2] == 'port'
+    assert int(spec[port+4]) == inputs and list(map(int, spec[port+5:port+5+inputs])) == list(range(inputs))
+    return tokens[0], identity, files
+
+
+def _unknown_consumer(actual, incarnation, identity):
+    key = 'q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:]
+    payload = (quote(incarnation) + '\n' + key).encode()
+    host, port = actual.split(':')
+    with socket.create_connection((host, int(port)), timeout=5) as connection:
+        connection.sendall(b'CSP1' + bytes([3]) + struct.pack('>Q', len(payload)) + payload)
+        header, body = frame(connection)
+    assert header[4] == 2 and body == b'unknown task attempt', (identity, header[4], body)
+
+
+def _assert_no_authority(job):
+    for name in ('tasks', 'execution.context', 'terminal.intent', 'result-coalescing.plan', 'adaptive-revisions', 'stage-rounds', 'coordinator.lock'):
+        assert not (job/name).exists(), name
+    assert not [path for path in job.rglob('*') if path.suffix in ('.selected', '.remote', '.reservation')]
+
+
 def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
-    """Kill the real master after AQE publication, then replay its original job."""
+    """Observe AQE normally, then SIGKILL a second query; restart must reject.
+
+    Complete phase diagnostics belong to the companion query only. The killed
+    query is observed through its real gated TaskSpec and original diagnostic
+    plan; its in-memory AQE phase log is deliberately not claimed as exported.
+    """
     for line in run([binary, 'cluster-members', endpoint]).splitlines()[1:]:
         member = shlex.split(line)
         if member[4] != 'lost':
             run([binary, 'cluster-drain', endpoint, member[0]])
-    directory = root / 'aqe-crash-worker'
-    directory.mkdir()
+    directory = root / 'aqe-crash-worker'; directory.mkdir()
     log = (directory / 'worker.log').open('w')
     worker = subprocess.Popen([str(binary), 'serve', '127.0.0.1', '0', str(directory)], stdout=log, stderr=log)
     try:
@@ -135,105 +182,112 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             time.sleep(.01)
         actual, incarnation = (directory / 'endpoint').read_text().split()
         inventory = shlex.split(rpc(actual, 16, quote(incarnation)))
-        assert inventory[0] == 'CSPARK_WORKER_INVENTORY'
-        worker_id = inventory[2]
+        assert inventory[0] == 'CSPARK_WORKER_INVENTORY'; worker_id = inventory[2]
         with ExchangeTaskGate(actual) as gate:
-            registration = rpc(endpoint, 6, 'CSPARK_CLUSTER 1 register ' +
-                               ' '.join(map(quote, [worker_id, incarnation, gate.endpoint])))
-            assert shlex.split(registration)[0]
-            assert not client.query('SET cspark.partitions=3')[1]
+            gate.armed = False
+            registration = shlex.split(rpc(endpoint, 6, 'CSPARK_CLUSTER 1 register ' +
+                               ' '.join(map(quote, [worker_id, incarnation, gate.endpoint]))))[0]
+            assert registration and not client.query('SET cspark.partitions=3')[1]
             sql = 'SELECT amount,COUNT(*) AS n FROM business.orders WHERE user_id<23 GROUP BY amount'
-            expected = [[None if v is None else str(v) for v in row]
+            expected = [[None if value is None else str(value) for value in row]
                         for row in db.execute(sql.replace('business.orders', 'orders')).fetchall()]
             assert any(row[0] is None and row[1] == '4' for row in expected)
+
+            # Hold a completed companion's result Portal so its advisory files
+            # can be copied before normal QueryService cleanup removes the job.
+            before_plans = set((root/'master').glob('session-*/**/execution.plan'))
+            parse = b'crash_diag_stmt\0' + sql.encode() + b'\0' + struct.pack('!H', 0)
+            bind = b'crash_diag_portal\0crash_diag_stmt\0' + struct.pack('!HHH', 0, 0, 0)
+            execute = lambda count: packet(b'E', b'crash_diag_portal\0' + struct.pack('!I', count))
+            client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) + execute(1) + packet(b'H'))
+            first, errors, _, kind = client.read_until(b's')
+            assert not errors and kind == b's' and len(first) == 1, (errors, kind)
+            observed = set((root/'master').glob('session-*/**/execution.plan')) - before_plans
+            assert len(observed) == 1, observed
+            companion_plan = next(iter(observed)); companion_job = companion_plan.parent
+            companion_query = shlex.split(companion_plan.read_text())[3]
+            diagnostics = json.loads((companion_job/'aqe-diagnostics.json').read_text())
+            assert diagnostics['advisory'] and diagnostics['version'] == 1 and diagnostics['omitted'] == 0
+            events = diagnostics['events']
+            activations = [i for i, event in enumerate(events) if event['phase'] == 'activation' and event['outcome'] == 'completed']
+            assert len(activations) == 1, diagnostics
+            activation = activations[0]; scope = events[activation]
+            same_scope = lambda event: event['stage'] == scope['stage'] and event['revision'] == scope['revision']
+            assert any(same_scope(event) and event['phase'] == 'candidate' and event['rule'] == 'coalesce' and event['outcome'] == 'selected' for event in events[:activation]), diagnostics
+            inputs = [event for event in events[:activation] if same_scope(event) and event['phase'] == 'input-snapshot' and event['outcome'] == 'observed']
+            assert len(inputs) == 1 and inputs[0]['source_stage'] is not None and inputs[0]['generation'] > 0 and inputs[0]['blocks'] == 3, diagnostics
+            previous = -1
+            for phase in ('proof-validation', 'output-install', 'stage-install', 'coordinator-install'):
+                completed = [i for i, event in enumerate(events[:activation]) if same_scope(event) and event['phase'] == phase and event['outcome'] == 'completed']
+                assert len(completed) == 1 and previous < completed[0], (phase, diagnostics)
+                previous = completed[0]
+            assert not any(event['phase'] in ('publication', 'writer-install') for event in events), diagnostics
+            producer, consumer = inputs[0]['source_stage'], scope['stage']
+            original_tasks = _task_counts(companion_plan.read_text()); assert original_tasks[consumer] == 3
+            evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
+            for name in ('execution.plan', 'aqe-diagnostics.json', 'optimizer-feedback.txt'):
+                assert (companion_job/name).is_file(), name
+                (evidence/name).write_bytes((companion_job/name).read_bytes())
+            companion_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.iterdir()}
+            _assert_no_authority(companion_job)
+            client.socket.sendall(execute(0) + packet(b'H'))
+            rest, errors, _, kind = client.read_until(b's'); assert not errors and kind == b'C', (errors, kind)
+            assert Counter(map(tuple, first+rest)) == Counter(map(tuple, expected))
+            client.socket.sendall(packet(b'C', b'Scrash_diag_stmt\0') + packet(b'S')); client.read_until(b'Z')
+            assert rpc(endpoint, 6, 'CSPARK_CLUSTER 1 heartbeat ' + ' '.join(map(quote, [worker_id, incarnation, registration]))) == 'accepted'
+
+            gate.armed = True
             client.socket.sendall(packet(b'Q', sql.encode() + b'\0'))
             assert gate.blocked.wait(10), 'ordinary query did not reach the Exchange consumer gate'
-            query, consumer, task, attempt = gate.identity
-            plans = [p for p in (root / 'master').glob('session-*/**/execution.plan')
-                     if shlex.split(p.read_text())[3] == query]
+            query, blocked_stage, task, attempt = gate.identity
+            assert query != companion_query and blocked_stage == consumer and task == 0
+            plans = [path for path in (root/'master').glob('session-*/**/execution.plan') if shlex.split(path.read_text())[3] == query]
             assert len(plans) == 1, plans
-            job = plans[0].parent
-            proof = job / 'result-coalescing.plan'
-            binding = shlex.split(proof.read_text())
-            assert binding[:2] == ['CSPARK_RESULT_COALESCING', '2']
-            assert binding[2] == query and int(binding[4]) == consumer
-            producer = int(binding[5])
-            assert int(binding[6]) > 0 and int(binding[8]) > 0
-            selected = [tuple(map(int, binding[9+2*i:11+2*i])) for i in range(int(binding[8]))]
-            receipts = [job / 'tasks' / ('stage-%d-task-%d-attempt-%d.selected' % (producer, t, a))
-                        for t, a in selected]
-            before_receipts = {str(p.relative_to(job)): hashlib.sha256(p.read_bytes()).hexdigest() for p in receipts}
-            proof_digest = hashlib.sha256(proof.read_bytes()).hexdigest()
+            job = plans[0].parent; assert _task_counts(plans[0].read_text()) == original_tasks
+            _assert_no_authority(job)
+            with gate.lock: submissions = list(gate.requests)
+            assert submissions
+            submitted = []
+            for body in submissions:
+                session, identity, files = _submission(body)
+                assert session == incarnation and identity[0] == query and identity[1] == consumer and identity[2] == 0
+                assert len(files) == inputs[0]['blocks'] == 3 and len({file['key'] for file in files}) == 3
+                prefix = 'q' + query.encode().hex() + '-stage-' + str(producer) + '-'
+                assert all(file['owner'] == gate.endpoint and file['key'].startswith(prefix) for file in files), files
+                _unknown_consumer(actual, incarnation, identity)
+                submitted.append({'identity': list(identity), 'exchange_blocks': files})
             original_digest = hashlib.sha256(plans[0].read_bytes()).hexdigest()
-            assert original_digest == binding[3] and not (job / 'terminal.intent').exists()
-            def task_counts(wire):
-                tokens = shlex.split(wire); counts = {}; stage = None
-                for i, token in enumerate(tokens):
-                    if token == 'stage': stage = int(tokens[i+1])
-                    elif token == 'tasks': counts[stage] = int(tokens[i+1])
-                return counts
-            original_tasks = task_counts(plans[0].read_text())
-            effective_tasks = task_counts(binding[-1])
-            assert original_tasks[consumer] == 3 and effective_tasks[consumer] == 1
-            assert original_tasks[producer] == effective_tasks[producer]
-
-            # No consumer computation has reached the real Worker. The gate is
-            # signaled only after Coordinator has persisted the AQE decision.
-            master_process.kill()
-            master_process.wait(timeout=5)
+            crash_phase_exported_before_kill = (job/'aqe-diagnostics.json').exists()
+            # No submission was forwarded. SIGKILL tests the current explicit
+            # unsupported boundary, not replay from diagnostic observations.
+            master_process.kill(); master_process.wait(timeout=5)
             assert master_process.returncode == -signal.SIGKILL
             gate.release()
-            _, errors, _, _ = client.read_until(b'Z')
-            assert errors and errors[0]['C'] == '08006', errors
-            assert not (job / 'terminal.intent').exists()
-            resumed = run([binary, 'resume-query', job, query, gate.endpoint])
-            marker = Path(shlex.split(next(line[7:] for line in resumed.splitlines() if line.startswith('result=')))[0])
-            assert marker == job / 'result-remote.txt'
-            feedback = (job / 'optimizer-feedback.txt').read_text()
-            assert 'availability missing-compilation-evidence' in feedback
-            assert 'nodes 0' in feedback and query in feedback
-            lines = marker.read_text().splitlines()
-            assert lines[0] == 'CSPARK_REMOTE_RESULT 1'
-            assert shlex.split(lines[1])[0] == query
-            actual_rows = []
-            for i, line in enumerate(lines[2:]):
-                fields = shlex.split(line)
-                owner, key, size, digest = fields[4], fields[6], int(fields[7]), fields[8]
-                host, port = owner.split(':')
-                with socket.create_connection((host, int(port)), timeout=10) as connection:
-                    connection.sendall(b'CSP1' + bytes([4]) + struct.pack('>Q', len(key.encode())) + key.encode())
-                    header, payload = frame(connection)
-                assert header[4] == 0 and len(payload) == size and hashlib.sha256(payload).hexdigest() == digest
-                result = root / ('aqe-crash-result-%d.parquet' % i)
-                result.write_bytes(payload)
-                actual_rows += [[None if v is None else str(v) for v in row]
-                                for row in db.execute('SELECT * FROM read_parquet(?)', [str(result)]).fetchall()]
-            assert Counter(map(tuple, actual_rows)) == Counter(map(tuple, expected))
-            assert hashlib.sha256(proof.read_bytes()).hexdigest() == proof_digest
+            _, errors, _, _ = client.read_until(b'Z'); assert errors and errors[0]['C'] == '08006', errors
+            rejected = subprocess.run([str(binary), 'resume-query', str(job), query, gate.endpoint], text=True, capture_output=True, timeout=10)
+            (root/'aqe-crash-resume-rejected.log').write_text(rejected.stdout+rejected.stderr)
+            assert rejected.returncode == 2 and 'cspark serve' in rejected.stderr, (rejected.returncode, rejected.stderr)
+            assert not (job/'result.parquet').exists() and not (job/'result-remote.txt').exists()
             assert hashlib.sha256(plans[0].read_bytes()).hexdigest() == original_digest
-            for relative, digest in before_receipts.items():
-                assert hashlib.sha256((job / relative).read_bytes()).hexdigest() == digest
-            producer_attempts = sorted(p.name for p in (job / 'tasks').glob('stage-%d-*.selected' % producer))
-            assert producer_attempts == sorted(p.name for p in receipts), producer_attempts
-            consumer_attempts = [tuple(map(int, re.fullmatch(r'stage-\d+-task-(\d+)-attempt-(\d+)\.selected', p.name).groups()))
-                                 for p in (job / 'tasks').glob('stage-%d-*.selected' % consumer)]
-            assert len(consumer_attempts) == 1 and consumer_attempts[0][0] == task
-            assert consumer_attempts[0][1] > attempt, consumer_attempts
-
-            (root / 'main-path-aqe-crash.json').write_text(json.dumps({
-                'sql': sql, 'query': query, 'job': str(job), 'consumer': consumer, 'producer': producer,
-                'blocked_attempt': [task, attempt], 'selected_consumer': consumer_attempts,
-                'original_tasks': original_tasks, 'effective_tasks': effective_tasks,
-                'worker_confirmed_unsubmitted': True, 'selected_producer': selected,
-                'original_sha256': original_digest, 'aqe_sha256': proof_digest,
-                'producer_receipts_unchanged': before_receipts, 'result_rows': len(actual_rows),
+            for name, digest in companion_hashes.items(): assert hashlib.sha256((evidence/name).read_bytes()).hexdigest() == digest
+            for item in submitted: _unknown_consumer(actual, incarnation, tuple(item['identity']))
+            _assert_no_authority(job)
+            assert not gate.errors, gate.errors
+            (root/'main-path-aqe-crash.json').write_text(json.dumps({
+                'sql': sql, 'query': query, 'companion_query': companion_query, 'job': str(job),
+                'consumer': consumer, 'producer': producer, 'blocked_attempt': [task, attempt],
+                'original_tasks': original_tasks, 'gated_single_consumer_blocks': submitted,
+                'worker_confirmed_unsubmitted_before_and_after_kill': True,
+                'companion_aqe_scope': {'stage': scope['stage'], 'revision': scope['revision']},
+                'companion_advisory_hashes': companion_hashes, 'companion_result_rows': len(first+rest),
+                'crash_original_sha256': original_digest,
+                'crash_phase_exported_before_kill': crash_phase_exported_before_kill,
+                'crash_same_query_phase_diagnostics_verified': False,
                 'master_signal': 'SIGKILL', 'fixed_worker': gate.endpoint,
-                'managed_membership_recovery': False}, indent=2) + '\n')
+                'query_restart_supported': False, 'resume_exit_code': rejected.returncode,
+                'result_published_after_kill': False, 'managed_membership_recovery': False}, indent=2) + '\n')
     finally:
-        if worker.poll() is None:
-            worker.terminate()
-        try:
-            worker.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            worker.kill(); worker.wait(timeout=5)
+        if worker.poll() is None: worker.terminate()
+        try: worker.wait(timeout=5)
+        except subprocess.TimeoutExpired: worker.kill(); worker.wait(timeout=5)
         log.close()

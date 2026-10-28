@@ -427,26 +427,28 @@ def main():
                     diagnostic=json.loads((job/'aqe-diagnostics.json').read_text());assert diagnostic['advisory'] and diagnostic['version']==1,diagnostic
                     events=diagnostic['events']
                     activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
-                    published=[i for i,e in enumerate(events) if e['phase']=='publication' and e['outcome']=='completed']
+                    retired=[e for e in events if e['phase'] in ('publication','writer-install')]
+                    assert not retired,diagnostic
                     if mode in ('broadcast','coalesce'):
-                        assert activated and published and published[0]<activated[0],diagnostic
+                        assert activated,diagnostic
                         assert any(e['phase']=='candidate' and e['rule']==mode and e['outcome']=='selected' for e in events),diagnostic
                         for index in activated:
                             revision_id=events[index]['revision'];stage_id=events[index]['stage']
-                            for phase in ('candidate-validation','publication','writer-install','output-install','stage-install','coordinator-install'):
-                                assert any(e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id for e in events[:index]),(phase,diagnostic)
-                    else:assert not activated and not published,diagnostic
+                            previous=-1
+                            for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
+                                completed=[i for i,e in enumerate(events[:index]) if e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id]
+                                assert len(completed)==1 and previous<completed[0],(phase,diagnostic)
+                                previous=completed[0]
+                    else:assert not activated,diagnostic
                     revision=job/'result-coalescing.plan'
-                    assert revision.exists()==(mode not in ('off','master-off')),(mode,output)
-                    if mode=='broadcast':assert 'broadcast_right' in revision.read_text(),revision.read_text()
-                    if mode=='coalesce':assert 'broadcast_right' not in revision.read_text(),revision.read_text()
+                    assert not revision.exists(),(mode,output)
                 observer_off=root/'aqe-observer-off';observer_arguments=list(arguments);observer_arguments[2]=observer_off
                 previous=os.environ.get('CSPARK_AQE_DIAGNOSTICS');os.environ['CSPARK_AQE_DIAGNOSTICS']='0'
                 try:output=run(observer_arguments)
                 finally:
                     if previous is None:os.environ.pop('CSPARK_AQE_DIAGNOSTICS',None)
                     else:os.environ['CSPARK_AQE_DIAGNOSTICS']=previous
-                assert not (observer_off/'aqe-diagnostics.json').exists() and (observer_off/'result-coalescing.plan').exists(),output
+                assert not (observer_off/'aqe-diagnostics.json').exists() and not (observer_off/'result-coalescing.plan').exists(),output
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
             finally:replay_worker.stop()
@@ -481,10 +483,10 @@ def main():
                     assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(enabled,output)
                     if enabled=='on':
                         saved_plan=(job/'execution.plan').read_bytes()
-                        query_id=shlex.split((job/'execution.context').read_text().splitlines()[1])[0]
+                        query_id='unsupported-retired-resume'
                         replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,replay_worker.endpoint])),capture_output=True,text=True,timeout=30)
                         (root/'join-order-resume.txt').write_text(replay.stdout+replay.stderr)
-                        assert replay.returncode and 'query is terminal' in replay.stderr,replay
+                        assert replay.returncode==2 and 'Usage:' in replay.stderr and 'resume-query' not in replay.stderr,replay
                         assert (job/'execution.plan').read_bytes()==saved_plan,'resume recompiled CBO graph'
 
             finally:replay_worker.stop()
@@ -943,16 +945,16 @@ def main():
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                 pending.append({'sql':sql,'reason':errors[0]['M']})
             saved=query('SELECT pg_catalog.cspark_compile('+literal('VALUES (7),((SELECT id FROM business.items)) LIMIT 1')+')')[0][0]
-            assert 'CSPARK_LOCAL_PLAN 58' in saved,saved;(root/'deferred-scalar.bound').write_text(saved)
+            assert saved.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in saved and '__cspark_scalar_value' not in saved,saved;(root/'deferred-scalar.bound').write_text(saved)
             shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 LIMIT 2) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
             check(shared_sql)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 58' in shared,shared
+            assert 'CSPARK_BOUND_PLAN 7' in shared and '__cspark_bound_subquery' in shared and '__cspark_scalar_value' not in shared,shared
             shared_bound=root/'shared-deferred-scalar.bound';shared_bound.write_text(shared)
             empty_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items)),(7) LIMIT 0) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v'
             check(empty_sql,[])
             empty=query('SELECT pg_catalog.cspark_compile('+literal(empty_sql)+')')[0][0]
-            assert 'CSPARK_LOCAL_PLAN 58' in empty,empty
+            assert empty.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in empty,empty
             empty_bound=root/'empty-deferred-scalar.bound';empty_bound.write_text(empty)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
@@ -1026,7 +1028,7 @@ def main():
             large='VALUES ((SELECT MAX(id) FROM business.items)),'+','.join('('+('NULL' if i%11==0 else str(i%17))+')' for i in range(2499))+' ORDER BY 1 NULLS LAST'
             check(large)
             large_wire=query('SELECT pg_catalog.cspark_compile('+literal(large)+')')[0][0]
-            assert len(large_wire.encode())<=512*1024 and 'CSPARK_LOCAL_PLAN 57' in large_wire,len(large_wire)
+            assert len(large_wire.encode())<=512*1024 and large_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in large_wire,len(large_wire)
             (root/'large-values-subqueries.bound').write_text(large_wire)
             query('CREATE ROLE cspark_reader');query('GRANT USAGE ON SCHEMA business TO cspark_reader');query('GRANT SELECT ON business.items TO cspark_reader')
             query('SET ROLE cspark_reader');query('PREPARE reader_values AS VALUES ((SELECT MAX(id) FROM business.items)),(NULL) ORDER BY 1 NULLS LAST');check('EXECUTE reader_values',[(22,),(None,)],expected_oids=[23]);query('RESET ROLE')
@@ -1036,7 +1038,7 @@ def main():
             shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
             check(shared_sql)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 57' in shared,shared
+            assert shared.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in shared and 'shared_roots ' in shared,shared
             shared_bound=root/'shared-values-subqueries.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
@@ -1082,7 +1084,7 @@ def main():
                 peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'scalar-boundary-peer'],'worker-scalar-boundary-peer')
                 base='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value FROM business.items a ORDER BY a.id'
                 wire=query('SELECT pg_catalog.cspark_compile('+literal(base)+')')[0][0]
-                assert wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in wire and '__cspark_bound_parameter' in wire,wire
+                assert wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in wire and '__cspark_bound_parameter' in wire,wire
                 assert 'cspark_sort_demand' not in wire and '{QUERY' not in wire,wire
                 bound=root/'scalar-boundary.bound';bound.write_text(wire)
                 queries=[base,
@@ -1102,7 +1104,7 @@ def main():
                 for sql in queries:check(sql,ordered=('ORDER BY' in sql or 'WHERE a.id=' in sql or 'WHERE false' in sql))
                 joined_base='SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a INNER JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id'
                 joined_wire=query('SELECT pg_catalog.cspark_compile('+literal(joined_base)+')')[0][0]
-                assert joined_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in joined_wire and '__cspark_bound_parameter' in joined_wire and '__cspark_scalar_value' not in joined_wire,joined_wire
+                assert joined_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in joined_wire and '__cspark_bound_parameter' in joined_wire and '__cspark_scalar_value' not in joined_wire,joined_wire
                 joined_bound=root/'scalar-joined-boundary.bound';joined_bound.write_text(joined_wire)
                 joined_queries=[joined_base,
                     'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value,(SELECT COUNT(DISTINCT d.amount) FROM business.items d WHERE d.id=c.id) AS n FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
@@ -1137,13 +1139,13 @@ def main():
                 ])
                 for index,sql in enumerate(aggregate_queries):
                     aggregate_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert aggregate_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in aggregate_wire,aggregate_wire
+                    assert aggregate_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in aggregate_wire,aggregate_wire
                     (root/('scalar-aggregate-'+str(index)+'.bound')).write_text(aggregate_wire)
                     check(sql,ordered='ORDER BY' in sql or 'WHERE a.id=1' in sql)
                 aggregate_base=aggregate_queries[2];aggregate_bound=root/'scalar-aggregate-2.bound'
                 distinct_sql='SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a ORDER BY a.id'
                 distinct_wire=query('SELECT pg_catalog.cspark_compile('+literal(distinct_sql)+')')[0][0]
-                assert distinct_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in distinct_wire,distinct_wire
+                assert distinct_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in distinct_wire,distinct_wire
                 distinct_bound=root/'scalar-distinct.bound';distinct_bound.write_text(distinct_wire)
                 check(distinct_sql)
                 fallback_queries=[
@@ -1153,7 +1155,7 @@ def main():
                 ]
                 for sql in fallback_queries:
                     fallback_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert not fallback_wire.startswith('CSPARK_BOUND_PLAN 6'),fallback_wire
+                    assert fallback_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in fallback_wire,fallback_wire
                     check(sql)
                 failures=[]
                 for output in ['amount','label']:
@@ -1164,7 +1166,7 @@ def main():
                 for output in ['amount','label']:
                     sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1'
                     failure_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert failure_wire.startswith('CSPARK_BOUND_PLAN 6'),failure_wire
+                    assert failure_wire.startswith('CSPARK_BOUND_PLAN 7'),failure_wire
                     rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
                     assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
                     failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
@@ -3206,9 +3208,11 @@ def main():
 
                     'SELECT id,v FROM (SELECT id,CASE WHEN id=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) x WHERE v=7 LIMIT 1',
                 ]:
+                    if sql.startswith('SELECT id,v FROM (SELECT id,CASE'):
+                        (root/'filtered-scalar-pending.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
                 shared_sql='WITH x AS MATERIALIZED(SELECT id,CASE WHEN id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
-                expected=check(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert '__cspark_scalar_value' in wire
+                expected=check(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert '__cspark_bound_subquery' in wire and '__cspark_scalar_value' not in wire
                 bound=root/'scalar-consumers.bound';bound.write_text(wire)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
@@ -3346,7 +3350,7 @@ def main():
                 query('SET enable_presorted_aggregate=on')
                 shared_sql='WITH x AS MATERIALIZED (SELECT active,COUNT(DISTINCT label,MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)) n,COUNT(*) total FROM business.items GROUP BY active) SELECT a.n,b.n,a.total,b.total FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.total'
                 expected=[(1,1,4,4),(1,1,9,9),(1,1,10,10)];assert query(shared_sql)==values_text(expected)
-                wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in wire
+                wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert wire.startswith('CSPARK_BOUND_PLAN 7')
                 bound=root/'count-domains.bound';bound.write_text(wire)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
@@ -3400,7 +3404,7 @@ def main():
                 query('DEALLOCATE regr_demand_parameter')
                 shared_sql='WITH x AS MATERIALIZED (SELECT active,REGR_COUNT(id,amount) n FROM business.items GROUP BY active) SELECT a.n,b.n FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.n,b.n'
                 expected=check(shared_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-                assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 61' in shared and '__cspark_regr_pair' in shared
+                assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 61' in shared and '__cspark_regr_pair' in shared
                 shared_bound=root/'shared-regr-demand.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
@@ -3506,7 +3510,7 @@ def main():
             check('EXECUTE aggregate_argument_parameter(22)');check('EXECUTE aggregate_argument_parameter(NULL)');query('DEALLOCATE aggregate_argument_parameter')
             shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) FILTER(WHERE id>0) OVER w v,COUNT(*) FILTER(WHERE active) OVER w n,REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id<0) OVER w r FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)) SELECT a.id,a.v,b.v,a.n,b.n,a.r,b.r FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=check(shared_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert 'CSPARK_BOUND_PLAN 5' in shared
+            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('CSPARK_BOUND_PLAN 7')
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
@@ -3713,7 +3717,7 @@ def main():
             shared_sql="WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 'Infinity'::DOUBLE PRECISION PRECEDING AND 'Infinity'::DOUBLE PRECISION FOLLOWING) n FROM (VALUES (0,'-Infinity'::DOUBLE PRECISION),(1,0::DOUBLE PRECISION),(2,'Infinity'::DOUBLE PRECISION),(3,'NaN'::DOUBLE PRECISION),(4,'NaN'::DOUBLE PRECISION),(5,NULL::DOUBLE PRECISION)) t(id,k)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id"
             expected=[(0,3,3),(1,3,3),(2,3,3),(3,2,2),(4,2,2),(5,1,1)];check(shared_sql,expected)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 56' in shared,shared
+            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 56' in shared,shared
             shared_bound=root/'shared-floating-range.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
@@ -3801,7 +3805,7 @@ def main():
             shared_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) n FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=[(i,min(8,i+3)-max(0,i-2)+1,min(8,i+3)-max(0,i-2)+1) for i in range(9)];check(shared_sql,expected)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 55' in shared,shared
+            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 55' in shared,shared
             shared_bound=root/'shared-range-offsets.bound';shared_bound.write_text(shared)
             empty_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER w AS n,LAST_VALUE(id) OVER w AS v FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id) WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND 30 PRECEDING EXCLUDE TIES)) SELECT a.id,a.n,a.v,b.n,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             empty_expected=[(i,0,None,0,None) for i in range(9)];check(empty_sql,empty_expected)
@@ -3884,7 +3888,7 @@ def main():
             shared_sql='WITH x AS MATERIALIZED (SELECT id,NTILE(CASE WHEN id<2 THEN NULL WHEN id=2 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM '+domain+') SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=[(i,n,n) for i,n in enumerate(pg_ntile(23,4,2))];check(shared_sql,expected)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 54' in shared,shared
+            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 54' in shared,shared
             shared_bound=root/'shared-ntile.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
@@ -4052,12 +4056,12 @@ def main():
             (root/'literal-values.bound').write_text(saved)
             shared_sql=next(sql for sql in requests if sql.startswith('WITH x AS MATERIALIZED'))
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 52' in shared,shared
+            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 52' in shared,shared
             shared_bound=root/'shared-literal-values.bound';shared_bound.write_text(shared)
             temporal_sql="WITH x AS MATERIALIZED (SELECT v::date d,v FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.999999'),(TIMESTAMP '2000-02-29 00:00:00'),(NULL::timestamp)) t(v)) SELECT a.d,b.v FROM x a JOIN x b ON a.d=b.d ORDER BY 1"
             values_check(temporal_sql)
             temporal=query('SELECT pg_catalog.cspark_compile('+literal(temporal_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in temporal and 'CSPARK_LOCAL_PLAN 53' in temporal,temporal
+            assert temporal.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 53' in temporal,temporal
             temporal_bound=root/'temporal-casts.bound';temporal_bound.write_text(temporal)
             temporal_expected=db.execute(temporal_sql).fetchall()
             assert query("SELECT v::date FROM (VALUES ('infinity'::timestamp),('-infinity'::timestamp)) t(v) ORDER BY 1")==[['-infinity'],['infinity']]
@@ -4218,7 +4222,7 @@ def main():
             shared_expected=[(i,None,shared_groups[i],shared_groups[i],1) for i in sorted(shared_groups)]+[(None,i/2,1,1,2) for i in range(18)]+[(None,None,18,18,3)]
             cast_check(shared_sql,shared_expected,[23,701,20,20,23])
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 5' in shared,shared
+            assert shared.startswith('CSPARK_BOUND_PLAN 7'),shared
             shared_bound=root/'group-scope-cast.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
@@ -5580,7 +5584,7 @@ def main():
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 path=root/('cte-shared-'+str(len(evidence))+'.bound');wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0];path.write_text(wire)
-                assert wire.startswith('CSPARK_BOUND_PLAN 5') and 'shared_roots ' in wire,(sql,wire)
+                assert wire.startswith(('CSPARK_BOUND_PLAN 5','CSPARK_BOUND_PLAN 7')) and 'shared_roots ' in wire,(sql,wire)
                 run([binary,'explain','--bound-plan',path,'--table','money='+str(money),'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
                 if len(evidence) in (1,3):
                     job=root/('cte-shared-replay-'+str(len(evidence)))
@@ -5668,7 +5672,7 @@ def main():
                         if reference is None:assert value is None,(sql,value,reference)
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_BOUND_PLAN 4'),path
+                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith(('CSPARK_BOUND_PLAN 5','CSPARK_BOUND_PLAN 7')) and 'shared_roots ' in path.read_text(),path
                 run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
@@ -6612,6 +6616,10 @@ def main():
                     mapping={'INTEGER':23,'BIGINT':20,'BOOLEAN':16,'VARCHAR':25,'DATE':1082,'DOUBLE':701,'HUGEINT':1700}
                     assert oids==[1700 if kind.startswith('DECIMAL') else mapping[kind] for kind in types],(sql,oids,types)
                 evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
+            from sql_group_capture_cases import run as run_group_capture_cases
+            run_group_capture_cases(client,db,typed,root)
+            from sql_join_predicate_cases import run as run_join_predicate_cases
+            run_join_predicate_cases(client,db,typed,root)
             sliced='SELECT a.id,(SELECT COUNT(*) FROM (SELECT id FROM business.items LIMIT 3) b WHERE b.id=a.id GROUP BY b.id) FROM business.items a'
             rows,errors,_,_=client.query(sliced)
             assert not errors and Counter(map(tuple,rows))==Counter((str(i),'1' if i<3 else None) for i in range(23)),(rows,errors)
@@ -6652,7 +6660,7 @@ def main():
                 shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items), computed_input AS MATERIALIZED (SELECT id/2 AS v FROM base), x AS MATERIALIZED ('+computed_global.replace('(SELECT id/2 AS v FROM business.items)','computed_input').replace('business.items','base')+') SELECT a.v,a.n,a.e,a.group_mask,b.n FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.group_mask=b.group_mask ORDER BY a.group_mask,a.v NULLS LAST'
                 shared_expected=[(key,n,e,mask,n) for key,n,e,mask in oracle_overrides[computed_global][0]]
                 assert [[None if value is None else value=='t' if index==2 else float(value) if index==0 else int(value) for index,value in enumerate(row)] for row in query(shared_sql)]==[list(row) for row in shared_expected]
-                shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in shared,shared
+                shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert shared.startswith('CSPARK_BOUND_PLAN 7'),shared
                 shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
                 from test_bound_recovery import check_bound_recovery
@@ -7404,50 +7412,35 @@ def main():
             active_plans=set((root/'master').glob('session-*/**/execution.plan'))-before_plans
             assert len(active_plans)==1,active_plans
             job=next(iter(active_plans)).parent
-            proof=job/'result-coalescing.plan'
-            assert proof.is_file(),list(job.iterdir())
+            assert not (job/'result-coalescing.plan').exists() and not (job/'adaptive-revisions').exists(),list(job.iterdir())
             feedback=(job/'optimizer-feedback.txt').read_text()
+            original=(job/'execution.plan').read_bytes()
+            original_hash=hashlib.sha256(original).hexdigest()
             assert 'availability available' in feedback
-            assert 'original_plan_sha256 '+hashlib.sha256((job/'execution.plan').read_bytes()).hexdigest() in feedback
+            assert 'original_plan_sha256 '+original_hash in feedback
             assert any(reason in feedback for reason in ['effective-stage-changed','effective-input-lineage-changed'])
             assert 'actual_logical_bytes unknown not-collected' in feedback
+            diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
+            assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
+            events=diagnostic['events'];rule='broadcast' if broadcast else 'coalesce'
+            activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
+            assert activated and any(e['phase']=='candidate' and e['rule']==rule and e['outcome']=='selected' for e in events),diagnostic
+            assert not any(e['phase'] in ('publication','writer-install') for e in events),diagnostic
+            snapshots=[]
+            for index in activated:
+                event=events[index];scope=lambda e:e['stage']==event['stage'] and e['revision']==event['revision']
+                selected=[e for e in events[:index] if scope(e) and e['phase']=='candidate' and e['rule']==rule and e['outcome']=='selected']
+                inputs=[e for e in events[:index] if scope(e) and e['phase']=='input-snapshot' and e['outcome']=='observed']
+                assert selected and len(inputs)==(2 if broadcast else 1) and all(e['source_stage'] is not None and e['generation']>0 and e['blocks']>0 for e in inputs),diagnostic
+                previous=-1
+                for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
+                    completed=[i for i,e in enumerate(events[:index]) if scope(e) and e['phase']==phase and e['outcome']=='completed']
+                    assert len(completed)==1 and previous<completed[0],(phase,diagnostic)
+                    previous=completed[0]
+                snapshots.extend(inputs)
             evidence=root/label;shutil.copytree(job,evidence)
-            original=(evidence/'execution.plan').read_text()
-            records=[evidence/'result-coalescing.plan']+sorted((evidence/'adaptive-revisions').glob('*.plan'))
-            assert all('CSPARK_RESULT_COALESCING' in p.read_text() for p in records)
-            # The published record includes its effective ExecutionPlan. Keep the
-            # byte hashes and complete proof artifacts alongside the row oracle.
-            assert 'CSPARK_EXECUTION_PLAN' in records[-1].read_text()
-            binding=shlex.split(proof.read_text())
-            assert binding[0]=='CSPARK_RESULT_COALESCING' and binding[1]==('4' if broadcast else '2'),binding[:5]
-            offset=5 if broadcast else 4
-            if broadcast:assert binding[4]=='broadcast_right'
-            assert binding[3]==hashlib.sha256(original.encode()).hexdigest()
-            consumer,producer,generation=map(int,binding[offset:offset+3]);selected_count=int(binding[offset+4])
-            assert generation>0 and selected_count>0
-            selected=[tuple(map(int,binding[offset+5+2*i:offset+7+2*i])) for i in range(selected_count)]
-            assert all((evidence/'tasks'/('stage-%d-task-%d-attempt-%d.selected'%(producer,t,a))).is_file() for t,a in selected)
-            secondary=None
-            if broadcast:
-                start=offset+5+2*selected_count
-                stage,version,count=map(int,binding[start:start+3])
-                attempts=[tuple(map(int,binding[start+3+2*i:start+5+2*i])) for i in range(count)]
-                assert version>0 and count>0
-                assert all((evidence/'tasks'/('stage-%d-task-%d-attempt-%d.selected'%(stage,t,a))).is_file() for t,a in attempts)
-                secondary={'stage':stage,'generation':version,'selected':attempts}
-            effective=binding[-1]
-            def task_counts(wire):
-                tokens=shlex.split(wire);counts={};stage=None
-                for i,t in enumerate(tokens):
-                    if t=='stage':stage=int(tokens[i+1])
-                    elif t=='tasks':counts[stage]=int(tokens[i+1])
-                return counts
-            original_tasks,effective_tasks=task_counts(original),task_counts(effective)
-            if broadcast:
-                assert effective!=original and effective_tasks[consumer]==original_tasks[consumer]
-            else:assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
-            assert effective_tasks[producer]==original_tasks[producer]
-
+            proof_hashes={name:hashlib.sha256((evidence/name).read_bytes()).hexdigest()
+                          for name in ('execution.plan','optimizer-feedback.txt','aqe-diagnostics.json')}
             client.socket.sendall(execute_aqe(0)+packet(b'H'))
             aqe_rest,errors,_,kind=client.read_until(b's')
             assert not errors and kind==b'C',(errors,kind)
@@ -7456,20 +7449,20 @@ def main():
             deadline=time.monotonic()+6
             while 'CSPARK_QUERIES 1 0' not in rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
-            # A suspended Portal already owns a successful distributed result.
-            # Recovery must respect that terminal fence rather than rerun it.
-            replay=root/(label+'-terminal-check');shutil.copytree(evidence,replay)
-            resumed=subprocess.run(list(map(str,[binary,'resume-query',replay,binding[2],worker_endpoint,peer_endpoint])),
+            # This entry validates live Portal ownership and advisory AQE
+            # observation. Disk attempt selection/replay is retired; live
+            # coordinator fixtures own retry/output fencing coverage.
+            replay=root/(label+'-unsupported-resume');shutil.copytree(evidence,replay)
+            resumed=subprocess.run(list(map(str,[binary,'resume-query',replay,'unsupported-retired-resume',worker_endpoint,peer_endpoint])),
                                    capture_output=True,text=True,timeout=30)
-            assert resumed.returncode!=0 and 'query is terminal; reconcile publication' in resumed.stderr,resumed
-            assert (replay/'execution.plan').read_bytes()==(evidence/'execution.plan').read_bytes()
+            assert resumed.returncode==2 and 'Usage:' in resumed.stderr and 'resume-query' not in resumed.stderr,resumed
+            assert all(hashlib.sha256((replay/name).read_bytes()).hexdigest()==digest for name,digest in proof_hashes.items())
             (root/(label+'.json')).write_text(json.dumps({
-                'sql':aqe_sql,'rows':len(aqe_expected),'partitions':3,
-                'original_sha256':hashlib.sha256(original.encode()).hexdigest(),
-                'records':{str(p.relative_to(evidence)):hashlib.sha256(p.read_bytes()).hexdigest() for p in records},
-                'workers':[worker_endpoint,peer_endpoint],'evidence':str(evidence),
-                'consumer_stage':consumer,'producer_stage':producer,'generation':generation,
-                'terminal_check':str(replay),'selected':selected,'secondary':secondary,'original_tasks':original_tasks,'effective_tasks':effective_tasks},indent=2)+'\n')
+                'sql':aqe_sql,'rows':len(aqe_expected),'partitions':3,'original_sha256':original_hash,
+                'advisory_sha256':proof_hashes,'workers':[worker_endpoint,peer_endpoint],'evidence':str(evidence),
+                'activation': [events[i] for i in activated], 'input_snapshots':snapshots,
+                'unsupported_resume':str(replay),
+                'verification_scope':'live Portal rows, candidate/input/proof/install/activation diagnostics; no disk attempt replay authority'},indent=2)+'\n')
         check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
         check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)
         counters={ep:json.loads(run([binary,'worker-stats',ep])) for ep in [worker_endpoint,peer_endpoint]}
@@ -7575,7 +7568,7 @@ def main():
         assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
         assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
         assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
-        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_BOUND_PLAN 4')
+        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_BOUND_PLAN 7')
         environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
         compiled=subprocess.run([str(binary),'explain','--sql','SELECT SUM(amount) AS total FROM business.orders','--table','orders='+str(file)],env=environment,capture_output=True,text=True,timeout=30)
         assert compiled.returncode==0,(compiled.stdout,compiled.stderr)
@@ -7763,7 +7756,7 @@ def main():
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_fixed_worker_replay':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_query_restart_unsupported':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         body_ok=sys.exc_info()[0] is None

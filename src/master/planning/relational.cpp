@@ -1,4 +1,12 @@
+#include "slice_semantics.hpp"
+#include "aggregate_semantics.hpp"
+#include "window_semantics.hpp"
+#include "series_semantics.hpp"
+#include "scoped_series.hpp"
+#include "subquery_consumer_lowering.hpp"
 #include "subquery_lowering.hpp"
+#include "semantic_demand.hpp"
+#include "unique_lowering.hpp"
 #include "cspark/master/relational_planning.hpp"
 #include "bound_aggregation.hpp"
 #include "graph_builder.hpp"
@@ -34,6 +42,20 @@ BoundPlan lower_zero_limit_inputs(const BoundPlan &input) {
     graph.sources.erase(std::remove_if(graph.sources.begin(),graph.sources.end(),[&](const auto &source){return !ports.count(source.id);}),graph.sources.end());
     graph.shared_roots.erase(std::remove_if(graph.shared_roots.begin(),graph.shared_roots.end(),[&](uint32_t id){return !needed.count(id);}),graph.shared_roots.end());
     validate_bound_plan(result);return result;
+}
+// Compile-only evaluation proofs have served the mandatory lowering passes.
+// Require a fully executable graph before optional rewrites can change owners.
+BoundPlan finish_semantic_lowering(BoundPlan plan) {
+    auto &graph = *plan.graph;
+    require(graph.subqueries.empty() && graph.shared_scopes.empty() && graph.uniques.empty() &&
+        graph.slices.empty() && graph.project_sets.empty() && graph.aggregate_filters.empty() &&
+        graph.aggregate_passthroughs.empty() && graph.empty_aggregates.empty(),
+        "unresolved compile semantics after mandatory lowering");
+    graph.aggregate_demands.clear();
+    graph.blocking_demands.clear();
+    plan.format_version = graph.shared_roots.empty() ? 4 : 5;
+    validate_bound_plan(plan);
+    return plan;
 }
 bool single(const RelationalProperties &properties) {
     return properties.partitioning == OutputPartitioning::Single;
@@ -425,7 +447,11 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     require(partitions > 0 && partitions <= 10000, "partition count");
     auto effective_optimizer=optimizer;
     if(strategy!=JoinStrategy::Auto) effective_optimizer.cost_based_reorder=false;
-    auto optimized = optimize_bound_graph(lower_zero_limit_inputs(lower_bound_subqueries(plan)),effective_optimizer,&sources);
+    auto semantic = lower_bound_subquery_consumers(lower_bound_window_semantics(
+        lower_bound_aggregate_semantics(plan)));
+    semantic = lower_bound_series_semantics(lower_bound_project_sets(lower_bound_uniques(semantic)));
+    auto lowered = lower_bound_subqueries_with_demand(lower_bound_slice_semantics(semantic));
+    auto optimized = optimize_bound_graph(lower_zero_limit_inputs(finish_semantic_lowering(lower_semantic_demand(lowered.plan,lowered.passthrough_joins,plan.format_version==7))),effective_optimizer,&sources);
     BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     const auto statistics = estimate_bound_graph(optimized.plan, sources);
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;

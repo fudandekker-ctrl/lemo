@@ -12,6 +12,8 @@
 
 ## 前端与 SQL 接入
 
+- [adapter 全量关系职责迁移：实现、验证与基线失败记录](adapter-semantic-migration.md)
+
 - [普通COUNT/MIN/MAX关联标量的master迁移](adapter-aggregate-boundary.md)
 
 - [adapter 剩余职责清单与外层INNER JOIN标量迁移](adapter-join-boundary.md)

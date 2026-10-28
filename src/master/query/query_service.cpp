@@ -1,6 +1,7 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/query_service.hpp"
+#include "cspark/master/planning_error.hpp"
 #include "cspark/master/result_cursor.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/common/cancellation.hpp"
@@ -657,6 +658,7 @@ struct ClusterQueryService::Impl {
             q->finished_ms=now_ms();
             if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
             else if(dynamic_cast<const WorkerCapabilityError *>(&e))q->sqlstate="0A000";
+            else if(dynamic_cast<const PlanningCapabilityError *>(&e))q->sqlstate="0A000";
             else if(q->publishing)q->sqlstate="08007";
             q->publishing=false;
             q->state=(q->cancel_accepted || dynamic_cast<const Cancelled *>(&e)) ? "cancelled" : "failed";
