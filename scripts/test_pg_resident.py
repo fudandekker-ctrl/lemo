@@ -29,9 +29,31 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
     parser.add_argument('--case',choices=['physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
+    timing_enabled=args.timing;timing_case=args.case
+    timing_started=time.perf_counter();timing_last=timing_started
+    timing_current='data_preparation';timing_phases=[]
+    def timing_phase(name):
+        nonlocal timing_last,timing_current
+        if not timing_enabled:return
+        now=time.perf_counter()
+        timing_phases.append({'phase':timing_current,'seconds':now-timing_last})
+        timing_current=name;timing_last=now
+    def timing_finish(body_ok,cleanup_ok):
+        if not timing_enabled:return
+        timing_phase('finished')
+        totals={}
+        for entry in timing_phases:
+            name=entry['phase'];totals[name]=totals.get(name,0.0)+entry['seconds']
+        report={'version':1,'case':timing_case,'body_ok':body_ok,'cleanup_ok':cleanup_ok,
+                'total_seconds':sum(totals.values()),'phases':timing_phases,'seconds_by_phase':totals,
+                'binary':str(binary),'module':str(module),'pg_install':str(install),
+                'scope':'after artifact creation through cleanup; excludes imports and interpreter startup; scenario includes SQL, oracle checks, recovery and case-specific preparation'}
+        (root/'timing.json').write_text(json.dumps(report,indent=2)+'\n')
+        print('TIMING resident '+json.dumps({'case':timing_case,**totals}),flush=True)
     children=[];logs=[];started=False;clients=[]
     def run(argv):
         p=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
@@ -206,12 +228,17 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
+        timing_phase('coordinator_start')
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
+        timing_phase('worker_start')
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
+        timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
+        timing_phase('frontend_start_bootstrap')
         run([sys.executable,ROOT/'scripts/pg_frontend.py','start',frontend]);started=True
+        timing_phase('source_binding')
         postmaster=(frontend/'data/postmaster.pid').read_text().splitlines()[0]
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
@@ -230,6 +257,7 @@ def main():
             for name in temporal_files:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='timestamp':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','timestamp_values','--source','timestamp_values'])
         if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
+        timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
         if args.case=='physical-properties':
@@ -776,6 +804,7 @@ def main():
             return
         if args.case in ('mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
+            timing_phase('oracle_start')
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
             oracle_process=subprocess.Popen([str(install/'bin/postgres'),'-D',str(oracle_data),'-k',str(sockets),'-p','55440','-h',''],stdout=oracle_log,stderr=oracle_log);children.append(oracle_process)
@@ -786,6 +815,7 @@ def main():
                 try:oracle_client=Client(sockets/'.s.PGSQL.55440');clients.append(oracle_client);break
                 except OSError:
                     assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'aggregate-oracle.log').read_text();time.sleep(.02)
+            timing_phase('scenario_execution')
             def oracle(sql):
                 rows,errors,_,_=oracle_client.query(sql);assert not errors,(sql,errors);return rows
             assert oracle('SHOW shared_preload_libraries')==[['']]
@@ -3093,6 +3123,7 @@ def main():
             return
         if args.case in ('calendar-range','time-range','timestamptz-range'):
             clock=args.case=='time-range';evidence=[]
+            timing_phase('oracle_start')
             oracle_data=root/'calendar-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'calendar-oracle.log').open('w');logs.append(oracle_log)
             oracle_process=subprocess.Popen([str(install/'bin/postgres'),'-D',str(oracle_data),'-k',str(sockets),'-p','55440','-h',''],stdout=oracle_log,stderr=oracle_log);children.append(oracle_process)
@@ -3101,6 +3132,7 @@ def main():
                 try:oracle_client=Client(sockets/'.s.PGSQL.55440');clients.append(oracle_client);break
                 except OSError:
                     assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'calendar-oracle.log').read_text();time.sleep(.02)
+            timing_phase('scenario_execution')
             def oracle(sql):
                 rows,errors,_,_=oracle_client.query(sql);assert not errors,(sql,errors);return rows
             assert oracle('SHOW shared_preload_libraries')==[['']]
@@ -7318,13 +7350,20 @@ def main():
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_fixed_worker_replay':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
-        for client in clients:
-            try:client.close()
-            except Exception:pass
-        if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
-        for p in reversed(children):
-            if p.poll() is None:p.terminate()
-            try:p.wait(timeout=5)
-            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
-        for log in logs:log.close()
+        body_ok=sys.exc_info()[0] is None
+        timing_phase('cleanup')
+        cleanup_ok=False
+        try:
+            for client in clients:
+                try:client.close()
+                except Exception:pass
+            if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
+            for p in reversed(children):
+                if p.poll() is None:p.terminate()
+                try:p.wait(timeout=5)
+                except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
+            for log in logs:log.close()
+            cleanup_ok=True
+        finally:
+            timing_finish(body_ok,cleanup_ok)
 if __name__=='__main__':main()

@@ -82,11 +82,11 @@ DEALLOCATE ranged;
 
 ## 升级与部署隔离
 
-PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核 EXECUTE 权限。旧 ABI 1 的 PG 安装和 frontend 部署目录应保留；升级应构建匹配的新 PG/模块并初始化新部署，不能把新模块覆盖到旧 PG 上。已有部署可采用独立依赖目录，例如：
+PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核 EXECUTE 权限。旧 ABI 1 的 PG 安装和 frontend 部署目录应保留；升级应构建匹配的新 PG/模块并初始化新部署，不能把新模块覆盖到旧 PG 上。已有部署应选未使用的新依赖目录；以下名称仅作示例，若已存在且补丁摘要不同，应换一个新名称：
 
 ```sh
-python3 scripts/bootstrap_pg.py --deps .deps/pg-function-acl
-cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-function-acl" -UCSPARK_PQ_LIBRARY
+python3 scripts/bootstrap_pg.py --deps .deps/pg-sql-inline
+cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-sql-inline" -UCSPARK_PQ_LIBRARY
 cmake --build build
 ```
 

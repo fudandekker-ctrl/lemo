@@ -34,6 +34,7 @@ This file defines how agents work in this repository. Project architecture, inte
 ## Verification and delivery
 
 - Select verification by affected behavior and contracts using the [testing rules](docs/testing/README.md). During iteration, run focused affected tests; prepare code, documentation, build and environment before one final scope-appropriate regression.
+- Before running tests, name the changed behavior, selected scenarios and reusable evidence. At delivery or merge, fill only evidence gaps for the final artifact and affected interactions; do not run whole module tiers or repeat suites merely because a commit or merge occurred. Use full regression when the impact cannot be reliably bounded, and record why.
 - Preview test registration and labels. Do not repeat quick checks covered by acceptance; broaden verification only for changed artifacts, failures, unresolved risks or an explicit repository requirement.
 - Separate environment/bootstrap failures from product failures. Documentation-only changes require content, local-link and diff checks, not engine regression. Run the module-boundary check when changing ownership or includes, as specified in the module reference.
 - Report the actual artifact, selected verification scope, results, remaining uncertainty and commit/push status. Distinguish design from implementation, and implementation from validation; do not extrapolate beyond the tested artifact or environment.

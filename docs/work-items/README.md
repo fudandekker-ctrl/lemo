@@ -113,6 +113,11 @@
 
 ## 集成、验证与基线
 
+- [resident 专项分段计时与重复准备分析（2026-10-28）](resident-timing-2026-10-28.md)
+
+- [测试环境与注册修复（2026-10-28）](test-environment-repair-2026-10-28.md)
+
+- [测试组织、注册与耗时审计（2026-10-28）](test-organization-audit-2026-10-28.md)
 - [文档职责与目录整理](documentation-reorganization.md)
 - [文档阅读路径与当前内容补齐](documentation-reading-paths.md)
 - [C03 / P07 合并验证](C03-P07-integration.md)
