@@ -93,7 +93,7 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     const auto metadata = io.read_metadata(snapshot.metadata_uri);
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
-    require(DuckDBExecutor::version() == "v1.4.3", "unvalidated DuckDB version");
+    require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
     executor.query("LOAD " + sql_string((extension_directory_ / "httpfs.duckdb_extension").string()));
     executor.query("LOAD " + sql_string((extension_directory_ / "avro.duckdb_extension").string()));
     io.configure(executor);

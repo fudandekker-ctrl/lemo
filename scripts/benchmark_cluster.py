@@ -42,8 +42,8 @@ def main():
     args = parser.parse_args()
     if args.workload != 'join' and (args.join_strategy != 'legacy' or args.expect_join_strategy):
         parser.error('join-strategy requires --workload join')
-    if duckdb.__version__ != '1.4.3':
-        parser.error('requires Python DuckDB 1.4.3 to match the engine')
+    if duckdb.__version__ != '2.0.0':
+        parser.error('requires Python DuckDB 2.0.0 to match the engine')
     if args.right_rows < 0 or args.right_rows > 1000000 or (args.workload == 'join' and args.files >= 10000):
         parser.error('right-rows must be in 0..1000000; join left files must be <10000')
     if max(args.files, args.partitions) > 10000 or args.repeats > 100 or args.local_workers > 64:

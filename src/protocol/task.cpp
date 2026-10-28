@@ -318,7 +318,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
         identity(out, spec.identity);
         out << "operation " << operation_name(spec.operation) << "\nsql " << std::quoted(spec.legacy.local_sql)
             << "\noutput_directory " << std::quoted(spec.output_directory.string())
-            << "\npartition_rule " << (spec.operation == TaskOperation::HashProject ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero")
+            << "\npartition_rule " << (spec.operation == TaskOperation::HashProject ? "duckdb_hash_2_0_0" : "user_id_modulo_null_zero")
             << "\npartition_count " << spec.legacy.partition_count
             << "\noutput_partition " << spec.legacy.output_partition << '\n';
         if (joins_inputs(spec.operation)) out << "left_input_count " << spec.legacy.left_input_count << '\n';
@@ -373,7 +373,7 @@ TaskSpec decode_task_spec(const std::string &text) {
     field(in, "sql"); spec.legacy.local_sql = quoted(in);
     field(in, "output_directory"); spec.output_directory = quoted(in);
     field(in, "partition_rule");
-    field(in, spec.operation == TaskOperation::HashProject ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero");
+    field(in, spec.operation == TaskOperation::HashProject ? "duckdb_hash_2_0_0" : "user_id_modulo_null_zero");
     field(in, "partition_count"); spec.legacy.partition_count = number(in, max_entries);
     field(in, "output_partition"); spec.legacy.output_partition = number(in, UINT32_MAX);
     if (joins_inputs(spec.operation)) {

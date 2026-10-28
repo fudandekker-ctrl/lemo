@@ -60,11 +60,11 @@ private:
         if(command==inventory_command && retention_fault_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
             return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 5 7 \"duckdb_hash_1_4_3\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+                " 5 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
         }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 5 7 \"duckdb_hash_1_4_3\" 1 1 64000000 0"};
+                " 5 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-part-0";

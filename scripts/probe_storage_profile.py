@@ -18,8 +18,8 @@ def main():
     parser.add_argument('--output', type=pathlib.Path, required=True, help='fresh output directory')
     parser.add_argument('--httpfs', type=pathlib.Path, default=pathlib.Path('.deps/duckdb_extensions/httpfs.duckdb_extension'))
     args = parser.parse_args()
-    if duckdb.__version__ != '1.4.3':
-        parser.error('requires DuckDB 1.4.3')
+    if duckdb.__version__ != '2.0.0':
+        parser.error('requires DuckDB 2.0.0')
     extension = args.httpfs.resolve(strict=True)
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -51,6 +51,7 @@ def main():
                     connection.execute(f"CREATE SECRET probe (TYPE S3, KEY_ID 'probe', SECRET 'probe', "
                                        f"REGION 'us-east-1', ENDPOINT '{host}:{port}', USE_SSL false, URL_STYLE 'path')")
                 connection.execute(f'CREATE TEMP VIEW input AS SELECT * FROM read_parquet({quote(uri)})')
+                connection.execute("SET legacy_metrics_format=true")
                 connection.execute("PRAGMA enable_profiling='json'")
                 connection.execute('SET profiling_output=' + quote(root / f'{mode}.json'))
                 connection.execute('CREATE TEMP TABLE computed AS SELECT k, SUM(v) AS total FROM input GROUP BY k')

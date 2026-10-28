@@ -54,8 +54,8 @@ std::vector<OutputFile> execute_legacy_task(const TaskSpec &spec, DuckDBExecutor
     const std::vector<std::string> &locations, const fs::path &temporary) {
     if (spec.operation == TaskOperation::LocalPlan)
         throw std::invalid_argument("fragment passed to SQL compatibility execution");
-    if (spec.operation == TaskOperation::HashProject && DuckDBExecutor::version() != "v1.4.3")
-        throw std::runtime_error("hash protocol requires DuckDB v1.4.3 on every worker");
+    if (spec.operation == TaskOperation::HashProject && DuckDBExecutor::version() != "v2.0.0")
+        throw std::runtime_error("hash protocol requires DuckDB v2.0.0 on every worker");
     const auto &committed = spec.output_directory;
     std::vector<OutputFile> outputs;
     auto view = [&](const std::string &name, size_t begin, size_t end) {
@@ -100,8 +100,9 @@ std::vector<OutputFile> execute_legacy_task(const TaskSpec &spec, DuckDBExecutor
     const auto profile_setting = std::getenv("CSPARK_PROFILE_TASKS");
     const bool profile = profile_setting && std::string(profile_setting) == "1";
     if (profile) {
-        executor.query("SET profiling_output=" + sql_string((temporary / "compute-profile.json").string()));
+        executor.query("SET legacy_metrics_format=true");
         executor.query("PRAGMA enable_profiling='json'");
+        executor.query("SET profiling_output=" + sql_string((temporary / "compute-profile.json").string()));
     }
     try {
         executor.query("CREATE TEMP TABLE computed AS " + spec.legacy.local_sql);

@@ -1,6 +1,6 @@
 # SQL 与分布式计算语义参考
 
-本文集中解释当前关键语义及实现边界；支持清单只在[能力矩阵](../development/capabilities.md)维护，类型基准见[类型设计](../design/types.md)。版本号表示最早格式门禁或当前兼容点，不是开发时间线。固定参考为 PG 17.4、DuckDB 1.4.3 与 Spark 4.0.1。
+本文集中解释当前关键语义及实现边界；支持清单只在[能力矩阵](../development/capabilities.md)维护，类型基准见[类型设计](../design/types.md)。版本号表示最早格式门禁或当前兼容点，不是开发时间线。固定参考为 PG 17.4、DuckDB 2.0.0 与 Spark 4.0.1。
 
 <a id="joins"></a>
 <a id="set-operations-slice"></a>
@@ -67,6 +67,8 @@ GroupingSets 保留显式 set、重复集合、GROUPING 位与真实 NULL/合成
 <a id="concat-ws-v30"></a>
 <a id="text-repeat-v36"></a>
 ## 表达式与错误边界
+
+PG 窗口支持函数可能改写 `frameOptions` 而保留原 offset 表达式。转换器遵循 PG 17.4 执行器，只导出当前边界标志仍启用的 offset；例如 NTILE 的帧优化后，不初始化已失效的原始边界。有效边界的 NULL、负数与求值错误检查继续保留。
 
 IS DISTINCT FROM / IS NOT DISTINCT FROM 和六种布尔真值测试返回 BOOLEAN NOT NULL。NULLIF 保留第一结果类型并仅求值其左表达式一次；不表示通用共享表达式或 UDF 已开放。
 

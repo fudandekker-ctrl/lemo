@@ -3,7 +3,8 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_config.hpp>
-#include <thread>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/main/query_result_stream.hpp>
 
 namespace cspark {
 namespace {
@@ -24,14 +25,19 @@ public:
     UnionResultOrder(duckdb::Connection &connection, bool enabled)
         : config_(enabled ? &duckdb::ClientConfig::GetConfig(*connection.context) : nullptr) {
         if (!config_) return;
-        const auto found = config_->set_variables.find("preserve_insertion_order");
-        if (found != config_->set_variables.end()) prior_ = found->second;
-        config_->set_variables["preserve_insertion_order"] = duckdb::Value::BOOLEAN(false);
+        const auto index = duckdb::PreserveInsertionOrderSetting::SettingIndex;
+        if (config_->user_settings.IsSet(index)) {
+            duckdb::Value value;
+            connection.context->TryGetCurrentSetting("preserve_insertion_order", value);
+            prior_ = std::move(value);
+        }
+        config_->user_settings.SetUserSetting(index, duckdb::Value::BOOLEAN(false));
     }
     ~UnionResultOrder() {
         if (!config_) return;
-        if (prior_) config_->set_variables.at("preserve_insertion_order") = std::move(*prior_);
-        else config_->set_variables.erase("preserve_insertion_order");
+        const auto index = duckdb::PreserveInsertionOrderSetting::SettingIndex;
+        if (prior_) config_->user_settings.SetUserSetting(index, std::move(*prior_));
+        else config_->user_settings.ClearSetting(index);
     }
 private:
     duckdb::ClientConfig *config_;
@@ -40,7 +46,7 @@ private:
 }
 DuckDBExecutor::~DuckDBExecutor() {
     if (connection_) {
-        // v1.4.3 skips ClientContext::Destroy during exception unwinding. Drain
+        // The pinned ClientContext still skips Destroy during exception unwinding. Drain
         // its tasks explicitly before disconnecting, including cancelled sinks.
         try {
             auto &connection = *reinterpret_cast<duckdb::Connection *>(connection_);
@@ -55,7 +61,7 @@ DuckDBExecutor::~DuckDBExecutor() {
 QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
                                 const std::function<bool(duckdb_data_chunk)> &consume) {
     if (!plan.bind) throw std::invalid_argument("missing native plan binder");
-    if (version() != "v1.4.3") throw std::runtime_error("native plans require pinned DuckDB v1.4.3");
+    if (version() != "v2.0.0") throw std::runtime_error("native plans require pinned DuckDB v2.0.0");
     if (active_.exchange(true)) throw std::logic_error("executor already has an active query");
     struct ActiveGuard {
         std::atomic<bool> &active;
@@ -67,7 +73,7 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
         check(); throw DuckDBQueryError(message, phase);
     };
     check();
-    // Pinned v1.4.3 C API creates the handle as a Connection*, in duckdb-c.cpp.
+    // Pinned v2.0.0 C API creates the handle as a Connection*, in capi/v1/duckdb-c.cpp.
     auto &connection = *reinterpret_cast<duckdb::Connection *>(connection_);
     duckdb::unique_ptr<duckdb::LogicalOperator> root;
     try {
@@ -78,24 +84,14 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
     catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
     check();
     UnionResultOrder result_order(connection, contains_union(*root));
-    auto pending = connection.PendingQuery(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)), true);
-    if (pending->HasError()) fail(pending->GetError(), DuckDBQueryPhase::Pending);
-    while (true) {
-        check();
-        const auto state = pending->ExecuteTask();
-        if (state == duckdb::PendingExecutionResult::EXECUTION_ERROR)
-            fail(pending->GetError(), DuckDBQueryPhase::Pending);
-        if (duckdb::PendingQueryResult::IsResultReady(state)) break;
-        std::this_thread::yield();
-    }
-    check();
-    auto result = pending->Execute();
-    if (result->HasError()) fail(result->GetError(), DuckDBQueryPhase::Execute);
+    auto handle = connection.Submit(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)));
+    if (handle->HasError()) fail(handle->GetError(), DuckDBQueryPhase::Pending);
+    duckdb::QueryResultStream<> result(std::move(handle));
     QueryStats stats;
     while (true) {
         check();
         duckdb::unique_ptr<duckdb::DataChunk> chunk;
-        try { chunk = result->Fetch(); }
+        try { chunk = result.Fetch(); }
         catch (const duckdb::Exception &error) { fail(error.what(), DuckDBQueryPhase::Fetch); }
         if (!chunk || !chunk->size()) break;
         stats.rows += chunk->size(); ++stats.batches;
@@ -104,7 +100,7 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
             request_cancel(); throw Cancelled();
         }
     }
-    if (result->HasError()) fail(result->GetError(), DuckDBQueryPhase::Fetch);
+    if (result.HasError()) fail(result.GetError(), DuckDBQueryPhase::Fetch);
     check(); return stats;
 }
 } // namespace cspark

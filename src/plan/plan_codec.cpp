@@ -20,7 +20,7 @@ const std::vector<std::pair<TaskOperation, std::string>> operations{
     {TaskOperation::BroadcastRows, "broadcast_rows"}, {TaskOperation::LocalPlan, "local_plan"}};
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::UserIdModuloNullZero, "user_id_modulo_null_zero"},
-    {PartitionRule::DuckDBHash, "duckdb_hash_1_4_3"}, {PartitionRule::FileRoundRobin, "file_round_robin"}};
+    {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}, {PartitionRule::FileRoundRobin, "file_round_robin"}};
 const std::vector<std::pair<DatasetInputKind, std::string>> dataset_inputs{
     {DatasetInputKind::None, "none"}, {DatasetInputKind::Source, "source"},
     {DatasetInputKind::Narrow, "narrow"}, {DatasetInputKind::HashExchange, "hash_exchange"},

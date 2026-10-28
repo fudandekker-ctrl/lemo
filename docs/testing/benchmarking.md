@@ -1,6 +1,6 @@
 # 基准方法、计时与观测口径
 
-使用与引擎相同的 Python DuckDB 1.4.3，例如已有的 `.deps/iceberg-tools/bin/python`：
+使用与引擎相同的 Python DuckDB 2.0.0，例如已有的 `.deps/iceberg-tools/bin/python`：
 
 ```sh
 .deps/iceberg-tools/bin/python scripts/benchmark_cluster.py \
@@ -96,7 +96,7 @@ can be inspected through the reader API, but do not emit the success-task log.
 ### DuckDB storage-profile probe
 
 Run `.deps/iceberg-tools/bin/python scripts/probe_storage_profile.py --output runs/storage-profile-new`
-with a fresh directory. The script requires pinned DuckDB 1.4.3, boto3, Moto and
+with a fresh directory. The script requires pinned DuckDB 2.0.0, boto3, Moto and
 the existing signed httpfs extension. It generates 50,000 nullable input rows,
 compares local Parquet and loopback S3 aggregation exactly, and retains raw
 `local.json`, `s3.json` and a summary `report.json`. It checks scan cardinalities

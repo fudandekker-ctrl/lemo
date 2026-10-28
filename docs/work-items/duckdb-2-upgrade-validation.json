@@ -1,0 +1,733 @@
+{
+  "date": "2026-10-28",
+  "status": "validated_with_full_run_transport_failures_and_passed_rechecks",
+  "branch": "codex/main-work-20261028",
+  "base_commit": "3e55c3745ba3f1b7a7d158302f451105ad27acf8",
+  "upstream": {
+    "project": "DuckDB",
+    "version": "2.0.0",
+    "commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa",
+    "source_archive_sha256": "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00",
+    "library": "official release, no core patch"
+  },
+  "runtime_artifacts": [
+    {
+      "path": "build/cspark",
+      "sha256": "e7133c66dbd6f11f94dff6049517f027f0e4f8a5166321afbf61e90a6bef2f34"
+    },
+    {
+      "path": "build/cspark_pg.so",
+      "sha256": "0bb7f9ab9d125ca918006c1270f44f0725cef4aa72e7028a5e2d0d1dc39cd887"
+    },
+    {
+      "path": "build/typed_execution_test",
+      "sha256": "ddd8b27e7ee70762865a3e42dde3fcb72860fd25f17d12819c21bdaba9e2a861"
+    },
+    {
+      "path": "build/typed_recovery_fixture",
+      "sha256": "3b3c7d44ccf0c2aff0cf6ece1cec159ab288b65adf274ddcc7415c89af9edf47"
+    },
+    {
+      "path": ".deps/duckdb/libduckdb.dylib",
+      "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
+    }
+  ],
+  "engine_diff_sha256": "3f957b8e80dbc9441e15ccbde2c586c32eeb6ff3d055186f8ea7d24b6bb4c981",
+  "full_regression": {
+    "tests": 105,
+    "passed": 103,
+    "failed": 2,
+    "skipped": 0,
+    "seconds_xml": 1117.0,
+    "xml": "runs/duckdb-2-upgrade/repair-final-regression.xml",
+    "failed_tests": [
+      {
+        "test": "pg_resident",
+        "category": "loopback_tcp_connect_timeout",
+        "sql": "SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1",
+        "error": "cspark: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
+      },
+      {
+        "test": "pg_correlated_subquery",
+        "category": "loopback_tcp_connect_timeout",
+        "sql": "PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id",
+        "error": "cspark: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
+      }
+    ],
+    "log": "runs/duckdb-2-upgrade/repair-final-regression.log",
+    "seconds_log": 1117.39
+  },
+  "focused_repair": {
+    "tests": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped": 0,
+    "seconds_log": 151.09,
+    "xml": "runs/duckdb-2-upgrade/repair-transport-recheck.xml",
+    "log": "runs/duckdb-2-upgrade/repair-transport-recheck.log",
+    "cases": [
+      {
+        "test": "pg_resident",
+        "seconds": 110.892
+      },
+      {
+        "test": "pg_correlated_subquery",
+        "seconds": 40.192
+      }
+    ],
+    "same_runtime_artifacts": true,
+    "same_runtime_source_diff": true
+  },
+  "latest_per_test_evidence": {
+    "passed": 105,
+    "failed": 0,
+    "is_one_full_pass": false,
+    "evidence": "103 tests passed in the full run; its two TCP timeout failures passed targeted reruns on unchanged artifacts."
+  },
+  "baseline_comparison": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/baseline-final-comparison.json",
+  "dependency_manifest": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/dependency-manifest.json",
+  "verification_limits": [
+    "The final full run passed 103/105; two TCP connect timeouts passed focused reruns without runtime changes. This is 105/105 per-test evidence, not a single all-pass full run.",
+    "macOS arm64 loopback processes/Moto/HDFS bridge only; no Linux/physical multi-host/real remote storage/performance acceptance.",
+    "One Worker/one DuckDB fixed Task quotas remain deferred; existing multi-instance fixed is legacy.",
+    "No old Hash checkpoint migration or mixed-engine rolling upgrade claim.",
+    "Root cause of intermittent loopback connect errno=60 is not established; no transport mechanism changed in this repair."
+  ],
+  "old_environment_preserved": true,
+  "new_fixed_quota_implementation": false,
+  "pushed": false,
+  "baseline_failure_repair": {
+    "status": "validated_with_full_run_transport_failures_and_passed_rechecks",
+    "base_commit": "d359f5fa0b783b81a646671ce04575ad25d4a84e",
+    "scope": "Repair the 25 previously baseline-reproduced failures; fixed quota design remains deferred",
+    "artifacts": [
+      {
+        "path": "build/cspark",
+        "sha256": "e7133c66dbd6f11f94dff6049517f027f0e4f8a5166321afbf61e90a6bef2f34"
+      },
+      {
+        "path": "build/cspark_pg.so",
+        "sha256": "0bb7f9ab9d125ca918006c1270f44f0725cef4aa72e7028a5e2d0d1dc39cd887"
+      },
+      {
+        "path": "build/typed_execution_test",
+        "sha256": "ddd8b27e7ee70762865a3e42dde3fcb72860fd25f17d12819c21bdaba9e2a861"
+      },
+      {
+        "path": "build/typed_recovery_fixture",
+        "sha256": "3b3c7d44ccf0c2aff0cf6ece1cec159ab288b65adf274ddcc7415c89af9edf47"
+      },
+      {
+        "path": ".deps/duckdb/libduckdb.dylib",
+        "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
+      }
+    ],
+    "source_evidence": {
+      "spark": {
+        "version": "4.0.1",
+        "commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
+        "inspected": [
+          "partitioning.scala: Partitioning.satisfies0/SinglePartition",
+          "EnsureRequirements.scala: ensureDistributionAndOrdering",
+          "WindowExecBase.scala: requiredChildDistribution",
+          "ExchangeSuite.scala: SinglePartition shuffle result test"
+        ]
+      },
+      "postgresql": {
+        "version": "17.4",
+        "inspected": [
+          "planner.c: optimize_window_clauses",
+          "windowfuncs.c: window_ntile_support",
+          "nodeWindowAgg.c: active offset initialization",
+          "src/test/regress/sql/window.sql: frameOptions optimization",
+          "clauses.c: external_inline_sql_function and inline_function immutable/security-definer gates"
+        ]
+      },
+      "duckdb": {
+        "version": "2.0.0",
+        "commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa",
+        "inspected": [
+          "extension/core_functions/aggregate/algebraic/stddev.cpp",
+          "extension/core_functions/include/core_functions/aggregate/algebraic/stddev.hpp",
+          "test/sql/aggregate/aggregates/test_stddev.test"
+        ]
+      }
+    },
+    "development_logs": [
+      "runs/duckdb-2-upgrade/repair-focused.log",
+      "runs/duckdb-2-upgrade/repair-remaining.log",
+      "runs/duckdb-2-upgrade/repair-followup.log",
+      "runs/duckdb-2-upgrade/repair-nested-diagnostic.log",
+      "runs/duckdb-2-upgrade/repair-final-focused2.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout2.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout3.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout4.log"
+    ],
+    "development_failures": {
+      "product_or_test_assertions": "Preserved in development logs; follow-on assertions were audited individually after each original first failure",
+      "environment_or_transport": "repair-typed2.log failed with connection errno=60/no live workers; a later serial typed_execution run passed; resident closeout2/3 encountered loopback connect errno=60 at different SQLs; closeout4 passed. Root cause of the transient connection failure is not established; listen queue sampling in closeout4 showed no backlog.",
+      "build": "repair-final-build.log used a nonexistent enum member; corrected to existing Keyed. Subsequent stale test run interrupted and excluded; repair-final-build2.log succeeded."
+    },
+    "registration": {
+      "count": 105,
+      "unchanged": true,
+      "path": "runs/duckdb-2-upgrade/repair-final-registration.json"
+    },
+    "full_regression": {
+      "tests": 105,
+      "passed": 103,
+      "failed": 2,
+      "skipped": 0,
+      "seconds_xml": 1117.0,
+      "xml": "runs/duckdb-2-upgrade/repair-final-regression.xml",
+      "failed_tests": [
+        {
+          "test": "pg_resident",
+          "category": "loopback_tcp_connect_timeout",
+          "sql": "SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1",
+          "error": "cspark: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
+        },
+        {
+          "test": "pg_correlated_subquery",
+          "category": "loopback_tcp_connect_timeout",
+          "sql": "PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id",
+          "error": "cspark: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
+        }
+      ],
+      "log": "runs/duckdb-2-upgrade/repair-final-regression.log",
+      "seconds_log": 1117.39
+    },
+    "metadata_regression": {
+      "tests": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "seconds_xml": 0.0,
+      "xml": "runs/duckdb-2-upgrade/repair-metadata-regression.xml",
+      "failed_tests": [],
+      "reused_existing_metadata_artifact": true,
+      "log": "runs/duckdb-2-upgrade/repair-metadata-regression.log"
+    },
+    "upstream_test_execution": "No Spark, PG or DuckDB upstream suite executed; inspected source/tests and ran cspark integration tests",
+    "focused_resident_closeout": {
+      "passed": true,
+      "seconds": 116.85,
+      "log": "runs/duckdb-2-upgrade/repair-resident-closeout4.log"
+    },
+    "runtime_source_diff_sha256": "2bf6e20987c968cf4a96723a09babb7ae46556f9a1722a5a3efca046082d07a8",
+    "transport_recheck": {
+      "tests": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "seconds_log": 151.09,
+      "xml": "runs/duckdb-2-upgrade/repair-transport-recheck.xml",
+      "log": "runs/duckdb-2-upgrade/repair-transport-recheck.log",
+      "cases": [
+        {
+          "test": "pg_resident",
+          "seconds": 110.892
+        },
+        {
+          "test": "pg_correlated_subquery",
+          "seconds": 40.192
+        }
+      ],
+      "same_runtime_artifacts": true,
+      "same_runtime_source_diff": true
+    },
+    "latest_per_test_evidence": {
+      "passed": 105,
+      "failed": 0,
+      "is_one_full_pass": false,
+      "evidence": "103 tests passed in the full run; its two TCP timeout failures passed targeted reruns on unchanged artifacts."
+    },
+    "preserved_old_duckdb": {
+      "path": "/Users/dekker/code/ai/cspark/.deps/duckdb/libduckdb.dylib",
+      "version": "v1.4.3",
+      "sha256": "e22548be6012078788cf5fd845835323c43d3e96c6ed55a45ae96a942b964acd"
+    }
+  },
+  "initial_upgrade_runtime_artifacts": [
+    {
+      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/build/cspark",
+      "sha256": "e0490eaec905ffe2c0df975613a75a649eae53e55c838d3ec7f869c3fbebd236"
+    },
+    {
+      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/build/cspark_pg.so",
+      "sha256": "d3fd2e508dac21adec81898e348dda26cda0fe3390021be9cb598f9459a36fb9"
+    },
+    {
+      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/.deps/duckdb-2.0.0/libduckdb.dylib",
+      "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
+    }
+  ],
+  "initial_upgrade_engine_diff_sha256": "9c771d1dfdf8d201813396b191d6077f76561754039d456948a413395cecfd2d",
+  "initial_upgrade_full_regression": {
+    "total": 105,
+    "passed": 76,
+    "failed": 29,
+    "seconds": 859.29,
+    "log": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/full-regression.log",
+    "junit": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/full-regression.xml"
+  },
+  "initial_upgrade_focused_repair": {
+    "total": 6,
+    "passed": 4,
+    "failed": 2,
+    "passed_tests": [
+      "pg_bound_plan",
+      "s3_table_write",
+      "bound_aggregation_network",
+      "bound_plan_network"
+    ],
+    "environment_repaired_tests": [
+      "pg_integer_series",
+      "pg_instant_range"
+    ],
+    "log": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/repair-tests.log"
+  },
+  "initial_upgrade_latest_per_test_evidence": {
+    "passed": 80,
+    "failed": 25,
+    "is_one_full_pass": false
+  },
+  "initial_upgrade_verification_limits": [
+    "No full all-pass claim; later assertions after the first failure remain unverified.",
+    "macOS arm64 loopback processes/Moto/HDFS bridge only; no Linux/physical multi-host/real remote storage/performance acceptance.",
+    "One Worker/one DuckDB fixed Task quotas deferred by user; existing multi-instance fixed is legacy.",
+    "No old Hash checkpoint migration or mixed-engine rolling upgrade claim."
+  ],
+  "initial_baseline_failure_signatures": [
+    {
+      "test": "pg_resident",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT NTILE(2) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items",
+        "errors": [
+          {
+            "C": "0A000",
+            "M": "cspark: local plan: frame initialization-only requires v65 frameless functions"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "219",
+          "query"
+        ]
+      }
+    },
+    {
+      "test": "pg_resident_uuid",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "physical_plan_assertion",
+        "location": [
+          "scripts/test_pg_resident.py",
+          "596",
+          "main"
+        ],
+        "assertion": "if sql==queries[10]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical"
+      }
+    },
+    {
+      "test": "pg_resident_blob",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "physical_plan_assertion",
+        "location": [
+          "scripts/test_pg_resident.py",
+          "528",
+          "main"
+        ],
+        "assertion": "if sql==queries[9]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical"
+      }
+    },
+    {
+      "test": "pg_resident_timestamp",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "physical_plan_assertion",
+        "location": [
+          "scripts/test_pg_resident.py",
+          "453",
+          "main"
+        ],
+        "assertion": "if sql==queries[3]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical"
+      }
+    },
+    {
+      "test": "pg_resident_temporal",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "physical_plan_assertion",
+        "location": [
+          "scripts/test_pg_resident.py",
+          "383",
+          "main"
+        ],
+        "assertion": "if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical"
+      }
+    },
+    {
+      "test": "pg_resident_integer_types",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "physical_plan_assertion",
+        "location": [
+          "scripts/test_pg_resident.py",
+          "320",
+          "main"
+        ],
+        "assertion": "if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical"
+      }
+    },
+    {
+      "test": "pg_values_subqueries",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "VALUES ((SELECT 7)),(NULL) ORDER BY 1 NULLS LAST",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "697",
+          "check"
+        ]
+      }
+    },
+    {
+      "test": "pg_integer_series",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT v,ROW_NUMBER() OVER(ORDER BY v),SUM(v) FILTER(WHERE v%2=0) OVER(ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM generate_series(-3,3) t(v) ORDER BY v",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "795",
+          "check"
+        ]
+      }
+    },
+    {
+      "test": "pg_instant_range",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,COUNT(*) OVER w,SUM(id) FILTER(WHERE id%2=0) OVER w,RANK() OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w FROM (VALUES (0,NULL::TIMESTAMPTZ),(1,'-infinity'::TIMESTAMPTZ),(2,'2024-03-09 02:30:00-05'::TIMESTAMPTZ),(3,'2024-03-10 01:30:00-05'::TIMESTAMPTZ),(4,'2024-03-10 03:00:00-04'::TIMESTAMPTZ),(5,'2024-03-10 03:30:00-04'::TIMESTAMPTZ),(6,'2024-11-03 01:30:00-04'::TIMESTAMPTZ),(7,'2024-11-03 01:30:00-05'::TIMESTAMPTZ),(8,'2024-11-03 01:30:00-05'::TIMESTAMPTZ),(9,'infinity'::TIMESTAMPTZ)) t(id,k) WINDOW w AS (ORDER BY k ASC NULLS FIRST RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND INTERVAL '30 minutes' FOLLOWING EXCLUDE CURRENT ROW) ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "219",
+          "query"
+        ]
+      }
+    },
+    {
+      "test": "pg_time_range",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,COUNT(*) OVER w,SUM(m) OVER w,MIN(k) OVER w,MAX(k) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w,RANK() OVER w,DENSE_RANK() OVER w FROM (VALUES (0,NULL::TIME,NULL::BIGINT),(1,'00:00:00'::TIME,2::BIGINT),(2,'00:00:00.000001'::TIME,3::BIGINT),(3,'00:00:00.000001'::TIME,4::BIGINT),(4,'00:30:00'::TIME,NULL::BIGINT),(5,'01:00:00'::TIME,6::BIGINT),(6,'11:59:59.999999'::TIME,7::BIGINT),(7,'12:00:00'::TIME,8::BIGINT),(8,'12:00:00.123456'::TIME,NULL::BIGINT),(9,'23:59:59.999998'::TIME,10::BIGINT),(10,'23:59:59.999999'::TIME,11::BIGINT),(11,'24:00:00'::TIME,12::BIGINT),(12,'24:00:00'::TIME,NULL::BIGINT)) t(id,k,m) WINDOW w AS (ORDER BY k NULLS LAST RANGE BETWEEN INTERVAL '1 month' PRECEDING AND CURRENT ROW EXCLUDE NO OTHERS) ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3168",
+          "main"
+        ]
+      }
+    },
+    {
+      "test": "pg_aggregate_demand",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,COUNT(NULL::integer) FILTER(WHERE MOD(id,0)=0) OVER() FROM business.items WHERE false",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "795",
+          "check"
+        ]
+      }
+    },
+    {
+      "test": "pg_calendar_range",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,COUNT(*) OVER w,SUM(m) OVER w,MIN(k) OVER w,MAX(k) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w,RANK() OVER w,DENSE_RANK() OVER w FROM (VALUES (0,NULL::DATE,NULL::BIGINT),(1,'2024-01-28'::DATE,2::BIGINT),(2,'2024-01-29'::DATE,3::BIGINT),(3,'2024-01-30'::DATE,4::BIGINT),(4,'2024-01-31'::DATE,NULL::BIGINT),(5,'2024-01-31'::DATE,6::BIGINT),(6,'2024-02-01'::DATE,7::BIGINT),(7,'2024-02-28'::DATE,8::BIGINT),(8,'2024-02-29'::DATE,NULL::BIGINT),(9,'2024-03-01'::DATE,10::BIGINT),(10,'2024-03-30'::DATE,11::BIGINT),(11,'2024-03-31'::DATE,12::BIGINT),(12,'2024-04-01'::DATE,NULL::BIGINT)) t(id,k,m) WINDOW w AS (ORDER BY k NULLS LAST RANGE BETWEEN INTERVAL '1 month' PRECEDING AND CURRENT ROW EXCLUDE NO OTHERS) ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3168",
+          "main"
+        ]
+      }
+    },
+    {
+      "test": "pg_floating_range",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,COUNT(*) OVER w,SUM(m) OVER w FROM (VALUES (0,NULL::REAL,NULL::BIGINT),(1,'-Infinity'::REAL,2::BIGINT),(2,'-3.5'::REAL,3::BIGINT),(3,'3.3999999521443642e+38'::REAL,4::BIGINT),(4,'-0.0'::REAL,NULL::BIGINT),(5,'0.0'::REAL,6::BIGINT),(6,'1.25'::REAL,7::BIGINT),(7,'1.25'::REAL,8::BIGINT),(8,'Infinity'::REAL,NULL::BIGINT),(9,'Infinity'::REAL,10::BIGINT),(10,'NaN'::REAL,11::BIGINT),(11,'NaN'::REAL,12::BIGINT)) t(id,k,m) WINDOW w AS (ORDER BY k NULLS FIRST RANGE BETWEEN '0.0'::DOUBLE PRECISION PRECEDING AND '0.0'::DOUBLE PRECISION FOLLOWING EXCLUDE NO OTHERS) ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3228",
+          "check"
+        ]
+      }
+    },
+    {
+      "test": "pg_range_offsets",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,COUNT(*) OVER w,SUM(m) OVER w FROM (VALUES (0,NULL::NUMERIC(38,0),NULL::BIGINT),(1,'-99999999999999999999999999999999999999'::NUMERIC(38,0),2::BIGINT),(2,'-99999999999999999999999999999999999999'::NUMERIC(38,0),3::BIGINT),(3,'-1'::NUMERIC(38,0),NULL::BIGINT),(4,'0'::NUMERIC(38,0),5::BIGINT),(5,'1'::NUMERIC(38,0),6::BIGINT),(6,'99999999999999999999999999999999999999'::NUMERIC(38,0),NULL::BIGINT)) t(id,k,m) WINDOW w AS (ORDER BY k NULLS FIRST RANGE BETWEEN 99999999999999999999999999999999999999 PRECEDING AND 99999999999999999999999999999999999999 FOLLOWING) ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3301",
+          "check"
+        ]
+      }
+    },
+    {
+      "test": "pg_ntile",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,NTILE(4) OVER(ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING EXCLUDE TIES),FIRST_VALUE(id) OVER(ORDER BY id),LAG(id) OVER(ORDER BY id) FROM business.items ORDER BY id",
+        "errors": [
+          {
+            "C": "0A000",
+            "M": "cspark: local plan: frame initialization-only requires v65 frameless functions"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3392",
+          "check"
+        ]
+      }
+    },
+    {
+      "test": "pg_exists_subquery",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT EXISTS(SELECT ROW_NUMBER() OVER(ORDER BY id) FROM business.items WHERE false),NOT EXISTS(SELECT ROW_NUMBER() OVER(ORDER BY id) FROM business.items WHERE false) FROM business.items WHERE id=0",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3494",
+          "main"
+        ]
+      }
+    },
+    {
+      "test": "pg_literal_values",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT v,FIRST_VALUE(v) OVER(ORDER BY v NULLS FIRST),ROW_NUMBER() OVER(ORDER BY v NULLS FIRST) FROM (VALUES (1),(2),(NULL)) t(v) ORDER BY 3",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3534",
+          "values_check"
+        ]
+      }
+    },
+    {
+      "test": "pg_cast_boundary",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,CAST((SELECT 1) AS INTEGER) AS c FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2)) ORDER BY v,n",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3648",
+          "cast_check"
+        ]
+      }
+    },
+    {
+      "test": "pg_lazy_offset",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),1,-9) OVER(ORDER BY id) FROM business.items WHERE false ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "3803",
+          "check_lazy"
+        ]
+      }
+    },
+    {
+      "test": "pg_window_values",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,FIRST_VALUE(amount) OVER(ORDER BY id),LAST_VALUE(amount) OVER(ORDER BY id),NTH_VALUE(amount,0) OVER(ORDER BY id) FROM business.items WHERE false ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "219",
+          "query"
+        ]
+      }
+    },
+    {
+      "test": "pg_window_frames",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,SUM(amount) OVER(ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items WHERE false ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "219",
+          "query"
+        ]
+      }
+    },
+    {
+      "test": "pg_fractional_ranking",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,PERCENT_RANK() OVER(ORDER BY id),CUME_DIST() OVER(ORDER BY id) FROM business.items WHERE false ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "219",
+          "query"
+        ]
+      }
+    },
+    {
+      "test": "pg_lag_lead",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "sql_error",
+        "sql": "SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id",
+        "errors": [
+          {
+            "C": "XX000",
+            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+          }
+        ],
+        "location": [
+          "scripts/test_pg_resident.py",
+          "4089",
+          "lag_check"
+        ]
+      }
+    },
+    {
+      "test": "typed_recovery",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "assertion",
+        "location": [
+          "scripts/test_typed_recovery.py",
+          "91",
+          "main"
+        ],
+        "message": "producer selection missing or Master mirror retained diamond-selected"
+      }
+    },
+    {
+      "test": "typed_execution",
+      "same_first_failure": true,
+      "signature": {
+        "kind": "physical_plan_assertion",
+        "message": "TopK physical selection"
+      }
+    }
+  ],
+  "remaining_baseline_failures": []
+}

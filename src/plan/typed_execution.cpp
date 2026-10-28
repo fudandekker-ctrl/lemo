@@ -389,14 +389,10 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     [&](const auto &p){return p.port==id;});
                 require(port!=task.input_ports.end(),"matching input port missing");
                 if(port->kind==PartitionReadKind::Gather)return true;
-                if(port->kind==PartitionReadKind::Source) {
-                    // Only an explicit empty input proves a complete domain.
-                    // A single file or task does not establish a source layout.
-                    return !port->inputs.empty() && std::all_of(port->inputs.begin(),port->inputs.end(),[&](auto index){
-                        const auto &input=task.inputs.at(index);
-                        return input.empty && !input.producer && input.file.empty() && input.uri.empty();
-                    });
-                }
+                // One physical consumer owns the complete fixed Source input
+                // domain declared by this port. This is not an RDD layout hint.
+                if(port->kind==PartitionReadKind::Source)
+                    return stage.tasks.size()==1 && !port->inputs.empty();
                 if(port->kind!=PartitionReadKind::Narrow || port->exchange || port->inputs.empty())return false;
                 std::optional<std::pair<uint32_t,uint32_t>> parent;
                 std::set<Block> read;

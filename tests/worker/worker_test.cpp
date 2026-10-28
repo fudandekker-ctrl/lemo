@@ -170,7 +170,7 @@ int main() {
             DuckDBPlan allocation{[&](duckdb::Connection &connection) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
                 manager=&duckdb::BufferManager::GetBufferManager(*connection.context);
                 pin=manager->Allocate(duckdb::MemoryTag::HASH_TABLE,8000000);
-                return duckdb::make_uniq<duckdb::LogicalDummyScan>(0);
+                return duckdb::make_uniq<duckdb::LogicalDummyScan>(duckdb::TableIndex(0));
             }};
             shared_a->query(allocation);
             auto lower=config;lower.memory_bytes=4000000;

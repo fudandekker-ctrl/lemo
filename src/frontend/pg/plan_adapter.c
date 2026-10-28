@@ -3965,7 +3965,11 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             op.kind=join->jointype==JOIN_SEMI?CSPARK_PG_OP_SEMI_JOIN:join->jointype==JOIN_ANTI?CSPARK_PG_OP_ANTI_JOIN:join->jointype==JOIN_RIGHT_ANTI?CSPARK_PG_OP_RIGHT_ANTI_JOIN:join->jointype==JOIN_LEFT?CSPARK_PG_OP_LEFT_JOIN:join->jointype==JOIN_RIGHT?CSPARK_PG_OP_RIGHT_JOIN:CSPARK_PG_OP_FULL_JOIN;
         }
     }else if(IsA(plan,WindowAgg)) {
-        WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
+        WindowAgg frame=*(WindowAgg *)plan;WindowAgg *window=&frame;const CsparkPgExpr **groups;
+        /* PG support functions can rewrite frameOptions while retaining the
+         * original offset expressions. Only active boundaries initialize them. */
+        if(!(window->frameOptions&FRAMEOPTION_START_OFFSET))window->startOffset=NULL;
+        if(!(window->frameOptions&FRAMEOPTION_END_OFFSET))window->endOffset=NULL;
         const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false,false};
         window_shape((Node *)plan->targetlist,&shape);
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");

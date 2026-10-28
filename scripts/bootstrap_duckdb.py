@@ -6,16 +6,15 @@ import hashlib
 import pathlib
 import platform
 import urllib.request
-import zipfile
 import tarfile
 
-VERSION = "1.4.3"
-SOURCE_SHA256 = "b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64"
-# Digests/sizes from the official v1.4.3 GitHub release asset metadata.
+VERSION = "2.0.0"
+SOURCE_SHA256 = "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00"
+# Digests/sizes from the official v2.0.0 GitHub release asset metadata.
 ARTIFACTS = {
-    "osx-universal": ("efd0c2424589f0d5743ffdc0de22ce84b99bf307c330752f44277cffa3406e43", 34189615, "libduckdb.dylib"),
-    "linux-amd64": ("3c7bb8d586d39ccce56442c3f6bafa97f53d7b6bb5405dac827442fcb31494aa", 36042490, "libduckdb.so"),
-    "linux-arm64": ("2882ed153f620a7f185b232d13694d481db3458ad1e4c04a4775d97b60567b4a", 33288758, "libduckdb.so"),
+    "osx-universal": ("14cd63180614cfd961f7959146ecd9087527ff20b67311efdc3fa1c29c18204d", 40361654, "libduckdb.dylib"),
+    "linux-amd64": ("993ad89e7dfca66cd6da994c2cad090c2fc160ddf9f550498a098ab4bb13cfb1", 27841656, "libduckdb.so"),
+    "linux-arm64": ("c60eecf91143ca6bbac55c4f4d40dc22520488b0ac257c86e0fe9a2b451cf2b7", 25735927, "libduckdb.so"),
 }
 ROOT = pathlib.Path(__file__).resolve().parents[1] / ".deps" / "duckdb"
 
@@ -48,7 +47,7 @@ def main():
         parser.error("cross-platform artifacts cannot replace the default host dependency")
     sha256, size, library = ARTIFACTS[target]
     root.mkdir(parents=True, exist_ok=True)
-    archive = root / f"libduckdb-{target}.zip"
+    archive = root / f"duckdb-shared-libs-{target}.tar.gz"
     url = f"https://github.com/duckdb/duckdb/releases/download/v{VERSION}/{archive.name}"
 
     def verified():
@@ -93,9 +92,12 @@ def main():
             partial.unlink()
             raise SystemExit("DuckDB checksum mismatch; remove the artifact parts directory before retrying")
         partial.replace(archive)
-    with zipfile.ZipFile(archive) as source:
+    with tarfile.open(archive) as source:
         for name in ("duckdb.h", library):
-            (root / name).write_bytes(source.read(name))
+            matches = [member for member in source if member.isfile() and pathlib.PurePosixPath(member.name).name == name]
+            if len(matches) != 1:
+                raise SystemExit(f"release archive must contain exactly one {name}")
+            (root / name).write_bytes(source.extractfile(matches[0]).read())
     if args.cpp:
         source_archive = root / f"v{VERSION}-source.tar.gz"
         if not source_archive.exists() or hashlib.sha256(source_archive.read_bytes()).hexdigest() != SOURCE_SHA256:
