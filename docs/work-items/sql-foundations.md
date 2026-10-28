@@ -1410,3 +1410,18 @@ row-having-producer-proof.log / runs/pg-resident-u58w5x5q/row-having-witness.jso
 row-having-checked-correlated-regression.log / runs/pg-resident-j706z30g/correlated-subquery-acceptance.json通过既有关联标量/EXISTS的80项结果对照、7项准入围栏、3项分组域错误及参数/固定Q32/Q92检查；该既有入口还执行了共享绑定计划的selected、restart-lineage和budget三种恢复检查，均通过。这是该旧共享计划的恢复证据，不外推为新row-having.bound路径已单独恢复。该入口使用原有DuckDB/固定PG差异预期，不能称作80条新独立PG oracle；新行HAVING矩阵才使用独立原生PG。
 
 row-having-checked-registration.log预览pg_adapter/module_boundaries，row-having-checked-core.log实际2/2通过（0.24秒）。最终Python语法、五份变更文档本地链接及diff检查通过；未变Worker/v68、窗口/VALUES/类型、排序和深层证据复用，不重跑全仓、性能或物理多机。实际支持限于能够沿既有等值关联聚合路径完成转换且生产者总性的范围，只有HAVING建立关联、含聚合的混合行条件、局部分组行条件及一般可失败RHS继续按实际缺口推进，不把它们称作架构阻塞。提交后未推送，总目标active。
+
+
+## 只有HAVING关联的封闭全局候选与整数NUMERIC贯通
+
+基线68f54e7。补上仅由独立外层行HAVING建立关联的全局COUNT/MIN/MAX：取出该输入谓词后，普通关联转换若原样返回，另证明候选无GROUP BY、整体总性且没有外部行/外部查询所属CTE绑定。external_candidate_binding按Query词法深度检查，嵌套局部Var和自有CTE不误认外部引用；越过候选范围的行或CTE绑定仍拒绝。无分组全局聚合经剩余HAVING后至多一行，可复用既有EXPR InitPlan/ScalarSubquery的零/一行契约，原外层条件仍决定NULL结果。没有放开多组候选或未证明的可失败输入，不引入Apply、另一套规划或PG业务执行。
+
+同时补纯度证明的类型贯通：exact_decimal_cast保留原精确字面量规则，额外证明INT16/INT32/INT64字段或外部参数的完整有符号值域可写入目标NUMERIC(p,s)，要求整数位p-s分别至少5/10/19。只接受类型匹配的整数叶Var或PARAM_EXTERN，不能跳过整数转换下的可失败表达式；未证明的窄精度/舍入仍拒绝。该条件保证所有合法整数及NULL无损，不基于样本值或运行时捕错。
+
+having-only-build.log构建成功，首次having-only-final.log / runs/pg-resident-a8rlvnvy在EXECUTE以0A000拒绝、未完成验收；源码确认缺少整数列NUMERIC扩宽的总性证明。补充完整值域规则后having-only-checked-build.log构建成功（两处既有copyObject指针告警）；having-only-checked-final.log / runs/pg-resident-eaac69yg完成108条PG结果后，独立PG oracle对测试写法-9223372036854775808::bigint报22003：类型转换先于取负，正数超界。改为合法的有类型字符串字面量保留同一INT64最小值，不改生产代码，不把测试SQL错误称作执行引擎失败。
+
+having-only-typed-final.log / runs/pg-resident-4vg7uq8l实际完成14组×18=252条独立PG结果对照，涵盖空/非空输入、COUNT(*)/COUNT(value)/MIN/MAX、剩余聚合HAVING、NULL/重复/不同外层标志、custom/generic、参数复用及NUMERIC38和INT64→NUMERIC19边界。随后在附加wire围栏退出1：测试错误地要求LocalPlan68，而纯InitPlan组合按所需特性合法编码为LocalPlan52。修正该围栏，不改运行源/二进制或矩阵SQL，复用已完成252项，不把该进程称为完整入口通过。
+
+having-only-boundaries.log / runs/pg-resident-vwfuncrg/having-only-boundaries.json实际0项基础矩阵、17项边界检查通过：INT16→NUMERIC5、INT32→NUMERIC10、INT64→NUMERIC(23,4)正负完整范围、custom/generic外部INT64参数的MIN/MAX/NULL、普通与ROLLUP消费者、自有MATERIALIZED CTE、owned LocalPlan52且无PG Query/私有需求调用、可失败参数/窄化/多组候选的显式拒绝、未选候选money.price cached撤权42501。runs/sql-foundations/having-only-evidence.json核对252逐组完成计数、17项边界、各自退出状态及制品SHA256；聚焦入口不冒称252项重验。
+
+having-only-row-regression.log / runs/pg-resident-fnc866k7/row-having-witness.json为原行HAVING的24项边界；having-only-types-regression.log / runs/pg-resident-e0u7o5xi/typed-scalar-acceptance.json为8条独立PG结果及2条基数错误，均通过。having-only-registration.log预览pg_adapter/module_boundaries，having-only-core.log实际2/2通过（0.26秒）。最终Python语法、五份变更文档本地链接及diff检查通过。没有公共版本/Worker/Bootstrap变化；复用此前480项等值关联行HAVING、其他窗口/VALUES/类型及恢复证据，不重跑全仓/性能/物理多机。含聚合的混合行HAVING、保留外部CTE绑定的候选、多组或一般可失败RHS等仍是普通实现事项；没有最新main联合或所有SQL完成声明，未推送，总目标active。

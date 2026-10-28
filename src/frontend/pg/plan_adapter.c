@@ -1522,9 +1522,9 @@ typedef struct CorrelationSafety {const CorrelationScope *scope;CorrelationSafet
 /* A new grouped decorrelation must not pre-evaluate failing expressions in
  * unrelated key groups. Admit a pure RHS; existing global-aggregate behavior
  * remains separate. All ordinary owned-plan checks still run afterwards. */
-/* An exact finite NUMERIC literal already inside its declared DECIMAL
- * grid cannot throw. Inspect its representation; do not execute the cast. */
-static bool exact_decimal_literal_cast(FuncExpr *function) {
+/* Prove integer-leaf range widening or an exact finite NUMERIC literal
+ * inside its DECIMAL grid, without executing a cast or catching errors. */
+static bool exact_decimal_cast(FuncExpr *function) {
     if(function->funcid!=F_NUMERIC_NUMERIC_INT4 || function->funcformat==COERCE_EXPLICIT_CALL || list_length(function->args)!=2)return false;
     Node *argument=linitial(function->args),*target=lsecond(function->args);Oid source=NUMERICOID;
     if(IsA(argument,FuncExpr)){FuncExpr *widen=(FuncExpr *)argument;
@@ -1532,11 +1532,18 @@ static bool exact_decimal_literal_cast(FuncExpr *function) {
         source=widen->funcid==F_NUMERIC_INT2?INT2OID:widen->funcid==F_NUMERIC_INT4?INT4OID:widen->funcid==F_NUMERIC_INT8?INT8OID:InvalidOid;
         if(!OidIsValid(source))return false;argument=linitial(widen->args);
     }
-    if(!IsA(argument,Const) || !IsA(target,Const))return false;Const *value=(Const *)argument,*modifier=(Const *)target;
-    if(value->consttype!=source || modifier->consttype!=INT4OID || modifier->constisnull)return false;
+    if(!IsA(target,Const) || exprType(argument)!=source)return false;Const *modifier=(Const *)target;
+    if(modifier->consttype!=INT4OID || modifier->constisnull)return false;
     int32 typmod=DatumGetInt32(modifier->constvalue);if(typmod<VARHDRSZ)return false;typmod-=VARHDRSZ;
     int precision=(typmod>>16)&65535,scale=typmod&2047;
     if(precision<1 || precision>38 || scale>precision || (typmod&65535)!=scale)return false;
+    /* Integer fields and external parameters fit exactly when the decimal
+     * integer domain covers their complete signed range. Do not skip a
+     * possibly failing expression hidden beneath the integer conversion. */
+    if(source!=NUMERICOID && (IsA(argument,Var) || (IsA(argument,Param) && ((Param *)argument)->paramkind==PARAM_EXTERN))){
+        int digits=source==INT2OID?5:source==INT4OID?10:19;return precision-scale>=digits;
+    }
+    if(!IsA(argument,Const))return false;Const *value=(Const *)argument;
     if(value->constisnull)return true;
     Datum formatted=source==INT2OID?DirectFunctionCall1(int2out,value->constvalue):source==INT4OID?DirectFunctionCall1(int4out,value->constvalue):source==INT8OID?DirectFunctionCall1(int8out,value->constvalue):DirectFunctionCall1(numeric_out,value->constvalue);
     const char *text=DatumGetCString(formatted),*start=text,*dot=NULL,*end;
@@ -1607,7 +1614,7 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
            (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && !exact_integer_numeric_add(op)))return true;
     }else if(IsA(node,FuncExpr)){FuncExpr *func=(FuncExpr *)node;Oid from;
         if(sort_binding_node(node))return false;
-        if(exact_decimal_literal_cast(func) || exact_integer_literal_cast(func))return false;
+        if(exact_decimal_cast(func) || exact_integer_literal_cast(func))return false;
         if(get_func_namespace(func->funcid)!=PG_CATALOG_NAMESPACE || list_length(func->args)!=1 || func->funcformat==COERCE_EXPLICIT_CALL)return true;
         from=exprType(linitial(func->args));
         const bool integer_numeric=func->funcresulttype==NUMERICOID &&
@@ -2699,6 +2706,20 @@ static Query *correlated_global_slice(Query *original,const DecorrelateContext *
     if(skip>0 || (finite && take==0))result->havingQual=(Node *)makeBoolConst(false,false);
     return result;
 }
+/* Distinguish a closed aggregate candidate from one still bound to an
+ * outer row or an externally owned CTE. Nested local Vars remain local. */
+static bool external_candidate_binding(Node *node,void *opaque) {
+    int *depth=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){
+        Query *query=(Query *)node;ListCell *cell;++*depth;
+        foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
+            if(r->rtekind==RTE_CTE && r->ctelevelsup>(unsigned)*depth){--*depth;return true;}
+        }
+        bool external=query_tree_walker(query,external_candidate_binding,opaque,0);--*depth;return external;
+    }
+    if(IsA(node,Var))return ((Var *)node)->varlevelsup>(unsigned)*depth;
+    return expression_tree_walker(node,external_candidate_binding,opaque);
+}
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
     bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false,ordered_error=false;Node *cardinality_value=NULL,*nested_error=NULL,*nested_ordinal=NULL,*sort_demand=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0,error_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
@@ -2725,7 +2746,13 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             SubLink *prepared=copyObject(link);Query *body=(Query *)prepared->subselect;body->havingQual=(Node *)make_ands_explicit(copyObject(retained));
             DecorrelateContext guarded=*conversion;guarded.require_pure_rhs=true;
             Node *converted=decorrelate_scalar((Node *)prepared,&guarded);
-            if(converted!=(Node *)prepared && !IsA(converted,SubLink)){
+            int candidate_depth=-1;
+            bool independent=converted==(Node *)prepared && !body->groupClause &&
+                !external_candidate_binding((Node *)body,&candidate_depth) && !unsafe_grouped_rhs((Node *)body,&proof);
+            /* A closed, total global aggregate has at most one result row,
+             * including HAVING. Its ordinary InitPlan cannot expose a scalar
+             * cardinality or expression error before the row's input gate. */
+            if(independent || (converted!=(Node *)prepared && !IsA(converted,SubLink))){
                 Node *condition=(Node *)make_ands_explicit(copyObject(input_conditions));IncrementVarSublevelsUp(condition,-1,1);
                 return correlated_condition(having_is_true(condition),converted,(Node *)makeNullConst(exprType(converted),exprTypmod(converted),exprCollation(converted)));
             }
