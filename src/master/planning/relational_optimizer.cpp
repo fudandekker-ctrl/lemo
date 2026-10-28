@@ -536,7 +536,13 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
     auto &g = result.plan.graph->operators;
     const auto uses = consumers(result.plan);
     for (const auto &root : g.nodes) {
-        if (root.kind != LocalNodeKind::InnerJoin || !total_region(result.plan, root.id)) continue;
+        if(root.kind!=LocalNodeKind::InnerJoin)continue;
+        CostDecisionDiagnostic scratch;CostDecisionDiagnostic *cost=&scratch;
+        if(sources) {
+            scratch.node=root.id;scratch.rewrite_index=uint32_t(result.changes.size());scratch.scope="join-order";scratch.model="left-deep-intermediate-v1";scratch.unit=CostUnit::EstimatedIntermediateBytes;
+            if(auto *record=record_cost_decision(result.cost_diagnostics,scratch))cost=record;
+        }
+        if(!total_region(result.plan,root.id)) {cost->reason=CostReason::UnsafeRegion;continue;}
         if (sources) {
             auto current=root.id;bool nested=false;
             for(unsigned depth=0;depth<32;++depth) {
@@ -546,7 +552,7 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
                 if(parent.kind==LocalNodeKind::InnerJoin) {nested=true;break;}
                 if(!direct_project(parent)) break;current=parent.id;
             }
-            if(nested) continue;
+            if(nested) {cost->reason=CostReason::CoveredByParent;continue;}
         }
         try {
             using Fields = std::map<uint32_t, Expression>;
@@ -596,7 +602,8 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
                 return fields;
             };
             const auto outputs = flatten(root.id, 0);
-            if (leaves.size()<3 || (!sources && !unconnected)) continue;
+            cost->relations=uint32_t(leaves.size());
+            if (leaves.size()<3 || (!sources && !unconnected)) {cost->reason=CostReason::TooFewRelations;continue;}
             std::vector<uint32_t> preferred;
             std::string cost_detail;
             if (sources) {
@@ -604,15 +611,17 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
                 // estimated intermediate-byte plan per subset. No Cartesian or
                 // checked-expression expansion, no exponential unbounded search.
                 const auto original_stats=estimate_bound_graph(result.plan,*sources);
+                for(auto leaf:leaves) {const auto &s=original_stats.at(leaf);cost->inputs.push_back({leaf,s.rows,s.logical_bytes,s.rows_upper_bound,{}});}
                 uint64_t original_cost=0;
                 bool supported=true;
                 for (auto id:retired) if (node(g,id).kind==LocalNodeKind::InnerJoin) {
                     const auto &stats=original_stats.at(id);
-                    if (!stats.logical_bytes.value || !stats.rows.value || stats.rows.kind==StatisticsKind::UpperBound) {supported=false;break;}
-                    if(*stats.logical_bytes.value>UINT64_MAX-original_cost) {supported=false;break;}
+                    if (!stats.logical_bytes.value || !stats.rows.value || stats.rows.kind==StatisticsKind::UpperBound) {cost->reason=!stats.rows.value?CostReason::MissingRows:stats.rows.kind==StatisticsKind::UpperBound?CostReason::UpperBoundRows:CostReason::MissingLogicalBytes;supported=false;break;}
+                    if(*stats.logical_bytes.value>UINT64_MAX-original_cost) {cost->reason=CostReason::CostOverflow;supported=false;break;}
                     original_cost+=*stats.logical_bytes.value;
                 }
                 if (!supported) continue;
+                cost->candidates.push_back({"original",{},true,true,true,CostReason::Selected,static_cast<long double>(original_cost)});
                 const auto full=(1U<<leaves.size())-1;
                 using Coordinate=std::pair<uint32_t,uint32_t>;
                 std::map<Coordinate,ColumnField> canonical;
@@ -633,19 +642,19 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
                         equality->children[0]->relation_id==equality->children[1]->relation_id) {supported=false;break;}
                     term_masks.push_back((1U<<equality->children[0]->relation_id)|(1U<<equality->children[1]->relation_id));
                 }
-                if(!supported || terms.empty()) continue;
+                if(!supported || terms.empty()) {cost->reason=CostReason::UnsupportedKeys;continue;}
                 struct State { RelationalStatistics statistics; Schema schema; std::vector<uint32_t> order; uint64_t cost=0; };
                 std::map<uint32_t,State> states;
                 for(uint32_t side=0;side<leaves.size();++side) {
                     State state;state.statistics=original_stats.at(leaves[side]);
-                    if(!state.statistics.rows.value || state.statistics.rows.kind==StatisticsKind::UpperBound || !state.statistics.logical_bytes.value) {supported=false;break;}
+                    if(!state.statistics.rows.value || state.statistics.rows.kind==StatisticsKind::UpperBound || !state.statistics.logical_bytes.value) {cost->reason=!state.statistics.rows.value?CostReason::MissingRows:state.statistics.rows.kind==StatisticsKind::UpperBound?CostReason::UpperBoundRows:CostReason::MissingLogicalBytes;supported=false;break;}
                     state.statistics.columns.clear();state.order={side};
                     for(const auto &field:node(g,leaves[side]).schema) {
                         const auto &mapped=canonical.at({side,field.id});state.schema.push_back(mapped);
                         const auto found=original_stats.at(leaves[side]).columns.find(field.id);
                         if(found!=original_stats.at(leaves[side]).columns.end()) state.statistics.columns.emplace(mapped.id,found->second);
                     }
-                    states.emplace(1U<<side,std::move(state));
+                    states.emplace(1U<<side,std::move(state));cost->states=uint32_t(states.size());
                 }
                 if(!supported) continue;
                 uint32_t candidates=0;
@@ -653,12 +662,13 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
                     const auto previous=states.find(mask);if(previous==states.end()) continue;
                     for(uint32_t next=0;next<leaves.size();++next) {
                         const auto bit=1U<<next, combined=mask|bit;if(mask&bit) continue;
+                        cost->attempts=candidates+1;
                         if(++candidates>4096) throw std::length_error("CBO candidate budget");
                         std::vector<Expression> predicates;
                         for(size_t i=0;i<terms.size();++i) if((term_masks[i]&combined)==term_masks[i] &&
                             (term_masks[i]&bit) && (term_masks[i]&mask))
                             predicates.push_back(rewrite_columns(terms[i],[&](uint32_t side,uint32_t field){return attribute(side==next?1:0,canonical.at({side,field}));},budget));
-                        if(predicates.empty()) continue;
+                        if(predicates.empty()) {++cost->disconnected;continue;}
                         LocalPlanNode trial;trial.kind=LocalNodeKind::InnerJoin;trial.predicate=bounded_conjunction(predicates);
                         auto required=final_fields;
                         for(size_t i=0;i<terms.size();++i) if((term_masks[i]&combined)!=term_masks[i]) columns(terms[i],required);
@@ -666,18 +676,21 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
                             trial.schema.push_back(field);trial.expressions.push_back(attribute(coordinate.first==next?1:0,field));
                         }
                         auto estimate=estimate_relational_join(trial,previous->second.statistics,states.at(bit).statistics);
-                        if(!estimate.rows.value || estimate.rows.kind==StatisticsKind::UpperBound || !estimate.logical_bytes.value) continue;
+                        if(!estimate.rows.value || estimate.rows.kind==StatisticsKind::UpperBound || !estimate.logical_bytes.value) {++cost->uncosted;continue;}
                         const auto extra=combined==full?0:*estimate.logical_bytes.value;
-                        if(extra>UINT64_MAX-previous->second.cost) continue;
-                        const auto cost=previous->second.cost+extra;
+                        if(extra>UINT64_MAX-previous->second.cost) {++cost->overflowed;continue;}
+                        const auto candidate_cost=previous->second.cost+extra;
                         const auto found=states.find(combined);
-                        if(found!=states.end() && found->second.cost<=cost) continue;
+                        if(found!=states.end() && found->second.cost<=candidate_cost) continue;
                         State state;state.statistics=std::move(estimate);state.schema=std::move(trial.schema);state.order=previous->second.order;
-                        state.order.push_back(next);state.cost=cost;states[combined]=std::move(state);
+                        state.order.push_back(next);state.cost=candidate_cost;states[combined]=std::move(state);cost->states=uint32_t(states.size());
                     }
                 }
                 const auto best=states.find(full);
-                if(best==states.end() || !(best->second.cost<original_cost)) continue;
+                cost->states=uint32_t(states.size());
+                if(best==states.end()) {cost->reason=CostReason::NoConnectedPlan;continue;}
+                cost->candidates.push_back({"best-left-deep",{},true,true,false,CostReason::NoStrictSaving,static_cast<long double>(best->second.cost)});
+                if(!(best->second.cost<original_cost)) {cost->reason=CostReason::NoStrictSaving;continue;}
                 preferred=best->second.order;
                 std::ostringstream detail;detail<<"CBO left-deep DP relations="<<leaves.size()<<" states="<<states.size()<<" candidates="<<candidates
                     <<" intermediate_bytes="<<original_cost<<"->"<<best->second.cost<<" order=";
@@ -758,13 +771,18 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
             for (auto id : retired) erase_node(updated, id);
             erase_node(updated, root.id);
             updated.nodes.insert(updated.nodes.end(), replacements.begin(), replacements.end());
-            if (!validate_rewrite(candidate)) continue;
+            if (!validate_rewrite(candidate)) {cost->reason=CostReason::CandidateInvalid;if(cost->candidates.size()>1){auto &best=cost->candidates[1];best.legal=best.eligible=false;best.reason=CostReason::CandidateInvalid;}continue;}
+            if(sources) {
+                cost->reason=CostReason::Selected;cost->candidates[0].selected=false;cost->candidates[0].reason=CostReason::NoStrictSaving;
+                cost->candidates[1].selected=true;cost->candidates[1].reason=CostReason::Selected;
+                for(auto side:preferred)cost->selected_order.push_back(leaves[side]);
+            }
             const auto id = root.id;
             result.plan = std::move(candidate);
             for (auto retired_id : retired) retire_aliases(result, retired_id);
             result.changes.push_back({sources?"cost_reorder_inner_joins":"reorder_inner_joins",id,id,0,cost_detail});
             return true;
-        } catch (const std::length_error &) { /* No safe bounded rewrite. */ }
+        } catch (const std::length_error &error) {cost->reason=CostReason::SearchBoundary;cost->boundary_detail=std::string(error.what()).substr(0,160);}
     }
     return false;
 }
@@ -1058,7 +1076,7 @@ RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOpt
     const BoundGraphView before(plan);
     if (!options.max_passes || options.max_passes > 64 || !options.max_changes || options.max_changes > 10000 || options.max_diagnostic_events>10000)
         throw std::invalid_argument("invalid relational optimizer limits");
-    RelationalOptimization result;result.plan=plan;
+    RelationalOptimization result;result.plan=plan;result.cost_diagnostics.limit=options.max_diagnostic_events;
     auto &diagnostics=result.diagnostics;diagnostics.input_root=diagnostics.output_root=before.result();
     std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
     const auto phase_rules=[](RulePhase phase) {
@@ -1087,8 +1105,9 @@ RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOpt
                 auto &metric=phase.rules[i];if(!metric.enabled)continue;
                 if(result.changes.size()>=options.max_changes)break;
                 for(const auto &n:result.plan.graph->operators.nodes)reserved.insert(n.id);
-                const auto previous=result.changes.size();++metric.calls;
+                const auto previous=result.changes.size();const auto cost_begin=result.cost_diagnostics.decisions.size();++metric.calls;
                 const bool applied=rules[i]->apply(result,reserved,sources);
+                for(size_t c=cost_begin;c<result.cost_diagnostics.decisions.size();++c)result.cost_diagnostics.decisions[c].pass=pass;
                 const auto count=result.changes.size()-previous;
                 if(count>options.max_changes || applied!=(count>0) || result.changes.size()>options.max_changes)
                     throw std::logic_error("optimizer rule violated rewrite accounting");

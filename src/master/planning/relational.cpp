@@ -71,45 +71,22 @@ void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalPrope
 }
 void choose_cost_join(const BoundGraphView &view, const LocalPlanNode &node,
     const std::vector<RelationalProperties> &inputs, const std::map<uint32_t,RelationalStatistics> &statistics,
-    uint32_t partitions, bool hash_satisfaction, RelationalDecision &decision) {
-    const bool inner = node.kind == LocalNodeKind::InnerJoin;
-    if ((!inner && node.kind != LocalNodeKind::LeftSemiJoin) || !node.predicate || !equi_join_keys(*node.predicate)) return;
-    const auto &left = statistics.at(node.children[0]), &right = statistics.at(node.children[1]);
-    // Start from the conservative choice, even when legacy auto-mapjoin is on.
-    decision = select_relational_implementation(view, node.id, inputs, JoinStrategy::Shuffle);
-    const auto fallback = [&] { decision.reason += "; CBO missing/overflow statistics; Hash fallback"; };
-    if (!left.rows.value || !right.rows.value || left.rows.kind==StatisticsKind::UpperBound || right.rows.kind==StatisticsKind::UpperBound ||
-        !left.logical_bytes.value || !right.logical_bytes.value) { fallback(); return; }
-    const auto pair = *equi_join_keys(*node.predicate);
-    const std::vector<Expression> keys{pair.first,pair.second};
-    const auto shuffle_cost = [&](unsigned side) {
-        if (hash_satisfaction && inputs[side].partitioning == OutputPartitioning::Hash && inputs[side].key_field == keys[side]->column_id) return 0.0L;
-        return static_cast<long double>(*(side ? right : left).logical_bytes.value) * (partitions - 1) / partitions;
-    };
-    const auto hash_cost = shuffle_cost(0) + shuffle_cost(1);
-    long double selected_cost = hash_cost;
-    std::optional<unsigned> build;
-    for (unsigned side = inner ? 0 : 1; side < 2; ++side) {
-        const auto &stats = side ? right : left;
-        // Estimate-based cost does not prove RAM safety. Retain a proven row cap
-        // and bounded logical payload/replication heuristics for every candidate.
-        if (!stats.rows_upper_bound || *stats.rows_upper_bound > 100000 ||
-            *stats.logical_bytes.value > 8ULL*1024*1024 ||
-            *stats.logical_bytes.value > (64ULL*1024*1024)/partitions) continue;
-        bool widths = true;
-        for (const auto &field : view.node(node.children[side]).schema)
-            if (field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob) {
-                const auto found = stats.columns.find(field.id);
-                const bool all_null=found!=stats.columns.end() && stats.rows.kind==StatisticsKind::Exact &&
-                    found->second.null_count.kind==StatisticsKind::Exact && found->second.null_count.value==stats.rows.value;
-                widths &= all_null || (found!=stats.columns.end() && found->second.average_width.value &&
-                    found->second.average_width.kind==StatisticsKind::Exact);
-            }
-        if (!widths) continue;
-        // Hash and broadcast perform the same join work. Compare the modeled
-        // distribution transfer, requiring a strict saving and stable tie order.
-        const auto cost = static_cast<long double>(*stats.logical_bytes.value) * (partitions - 1);
-        if (cost < selected_cost) { selected_cost = cost; build = side; }
+    uint32_t partitions, bool hash_satisfaction, RelationalDecision &decision, CostDecisionDiagnostic &diagnostic) {
+    const bool inner=node.kind==LocalNodeKind::InnerJoin;
+    const std::array<JoinCostInput,2> candidates{{
+        {view.node(node.children[0]).schema,inputs[0],statistics.at(node.children[0])},
+        {view.node(node.children[1]).schema,inputs[1],statistics.at(node.children[1])}}};
+    diagnostic=evaluate_join_candidates(node.id,node.kind,node.predicate?*node.predicate:Expression{},candidates,partitions,hash_satisfaction);
+    for(size_t i=0;i<diagnostic.inputs.size();++i)diagnostic.inputs[i].node=node.children[i];
+    if(diagnostic.reason==CostReason::UnsupportedOperator || diagnostic.reason==CostReason::UnsupportedKeys)return;
+    decision=select_relational_implementation(view,node.id,inputs,JoinStrategy::Shuffle);
+    if(!diagnostic.candidates[0].estimated_cost) {
+        decision.reason+="; CBO missing/overflow statistics; Hash fallback ("+std::string(cost_reason_name(diagnostic.reason))+")";return;
+    }
+    const auto hash_cost=*diagnostic.candidates[0].estimated_cost;
+    long double selected_cost=hash_cost;std::optional<unsigned> build;
+    for(const auto &candidate:diagnostic.candidates)if(candidate.selected && candidate.build_side) {
+        build=*candidate.build_side;selected_cost=*candidate.estimated_cost;
     }
     if (build) {
         const unsigned probe = 1 - *build;
@@ -130,6 +107,7 @@ void choose_cost_join(const BoundGraphView &view, const LocalPlanNode &node,
     reason << "CBO transfer model hash=" << hash_cost << " selected=" << selected_cost
         << " logical_bytes; build=" << (build ? std::to_string(*build) : "none")
         << "; strict saving, row/payload/replication guards; estimates are not RAM bounds";
+    for(const auto &candidate:diagnostic.candidates)reason<<"; "<<candidate.candidate<<"="<<cost_reason_name(candidate.reason);
     decision.reason = reason.str();
 }
 LocalPlan physical_fragment(const LocalPlanNode &node,const std::vector<Schema> &schemas,uint32_t version) {
@@ -359,6 +337,64 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     }
     return decision;
 }
+CostDecisionDiagnostic evaluate_join_candidates(uint32_t node,LocalNodeKind kind,const Expression &predicate,
+    const std::array<JoinCostInput,2> &inputs,uint32_t partitions,bool hash_satisfaction) {
+    if(!partitions || partitions>10000)throw std::invalid_argument("partition count");
+    CostDecisionDiagnostic result;result.node=node;result.scope="join-implementation";result.model="join-transfer-v1";
+    for(const auto &input:inputs)result.inputs.push_back({{},input.statistics.rows,input.statistics.logical_bytes,input.statistics.rows_upper_bound,{}});
+    const bool inner=kind==LocalNodeKind::InnerJoin;
+    if(!inner && kind!=LocalNodeKind::LeftSemiJoin) {result.reason=CostReason::UnsupportedOperator;return result;}
+    const auto pair=predicate?equi_join_keys(predicate):std::nullopt;
+    if(!pair) {result.reason=CostReason::UnsupportedKeys;return result;}
+    result.candidates={{"hash",{},true,false,true},{"broadcast-left",0},{"broadcast-right",1}};
+    if(!inner) {result.candidates[1].legal=false;result.candidates[1].reason=CostReason::BuildSide;}
+    // As before, both inputs must supply point rows and logical payload before
+    // any candidate enters the cost comparison. Hash remains the safe fallback.
+    for(uint32_t side=0;side<2;++side) {
+        const auto &stats=inputs[side].statistics;
+        const auto why=!stats.rows.value?CostReason::MissingRows:stats.rows.kind==StatisticsKind::UpperBound?CostReason::UpperBoundRows:
+            !stats.logical_bytes.value?CostReason::MissingLogicalBytes:CostReason::NotCompared;
+        if(why!=CostReason::NotCompared) {
+            result.reason=why;result.evidence_side=side;
+            for(auto &candidate:result.candidates)if(candidate.legal)candidate.reason=why;
+            return result;
+        }
+    }
+    const Expression keys[]={pair->first,pair->second};
+    long double hash_cost=0;
+    for(uint32_t side=0;side<2;++side) {
+        const auto &properties=inputs[side].properties;
+        result.inputs[side].hash_satisfied=hash_satisfaction && properties.partitioning==OutputPartitioning::Hash && properties.key_field==keys[side]->column_id;
+        if(!*result.inputs[side].hash_satisfied)
+            hash_cost+=static_cast<long double>(*inputs[side].statistics.logical_bytes.value)*(partitions-1)/partitions;
+    }
+    result.candidates[0].eligible=true;result.candidates[0].estimated_cost=hash_cost;
+    auto selected_cost=hash_cost;size_t selected=0;
+    for(uint32_t side=0;side<2;++side) {
+        auto &candidate=result.candidates[side+1];const auto &input=inputs[side];const auto &stats=input.statistics;
+        if(!inner && side==0) {candidate.legal=false;candidate.reason=CostReason::BuildSide;continue;}
+        if(!stats.rows_upper_bound) {candidate.reason=CostReason::MissingRowBound;continue;}
+        if(*stats.rows_upper_bound>100000) {candidate.reason=CostReason::RowLimit;continue;}
+        if(*stats.logical_bytes.value>8ULL*1024*1024) {candidate.reason=CostReason::PayloadLimit;continue;}
+        if(*stats.logical_bytes.value>(64ULL*1024*1024)/partitions) {candidate.reason=CostReason::ReplicationLimit;continue;}
+        bool widths=true;
+        for(const auto &field:input.schema)if(field.type.kind==TypeKind::Varchar || field.type.kind==TypeKind::Blob) {
+            const auto found=stats.columns.find(field.id);
+            const bool all_null=found!=stats.columns.end() && stats.rows.kind==StatisticsKind::Exact &&
+                found->second.null_count.kind==StatisticsKind::Exact && found->second.null_count.value==stats.rows.value;
+            widths &= all_null || (found!=stats.columns.end() && found->second.average_width.value && found->second.average_width.kind==StatisticsKind::Exact);
+        }
+        if(!widths) {candidate.reason=CostReason::VariableWidth;continue;}
+        candidate.eligible=true;candidate.estimated_cost=static_cast<long double>(*stats.logical_bytes.value)*(partitions-1);
+        if(*candidate.estimated_cost<selected_cost) {selected_cost=*candidate.estimated_cost;selected=side+1;}
+    }
+    for(size_t i=0;i<result.candidates.size();++i) {
+        auto &candidate=result.candidates[i];candidate.selected=i==selected;
+        if(candidate.eligible)candidate.reason=candidate.selected?CostReason::Selected:CostReason::NoStrictSaving;
+    }
+    result.reason=selected?CostReason::Selected:CostReason::NoStrictSaving;
+    return result;
+}
 RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
     uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer) {
     using namespace typed_lowering;
@@ -373,6 +409,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
     result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
     result.optimizer_diagnostics = std::move(optimized.diagnostics);
+    result.cost_diagnostics = std::move(optimized.cost_diagnostics);
     // Fuse only an exclusively consumed immediate Sort+finite Limit. A Sort
     // that also feeds another consumer must still publish its complete bag.
     std::map<uint32_t,uint32_t> uses,top_k_sorts;
@@ -420,8 +457,17 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             size_hints.emplace(id,source_size_hint(view,node,sources,size_hints));
             choose_map_join(node,children,size_hints,partitions,decision);
         }
-        if (strategy == JoinStrategy::Auto && optimizer.enabled && optimizer.cost_based_join)
-            choose_cost_join(view,node,children,statistics,partitions,optimizer.physical.hash_satisfaction,decision);
+        const bool join_node=node.kind==LocalNodeKind::InnerJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::NestedLoopJoin ||
+            node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin ||
+            node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::LeftMarkJoin;
+        if(join_node) {
+            CostDecisionDiagnostic cost;cost.node=id;cost.scope="join-implementation";cost.model="join-transfer-v1";
+            if(strategy!=JoinStrategy::Auto)cost.reason=CostReason::ExplicitStrategy;
+            else if(!optimizer.enabled || !optimizer.cost_based_join)cost.reason=CostReason::Disabled;
+            else choose_cost_join(view,node,children,statistics,partitions,optimizer.physical.hash_satisfaction,decision,cost);
+            cost.rewrite_index=uint32_t(result.rewrites.size());
+            record_cost_decision(result.cost_diagnostics,std::move(cost));
+        }
         if(!optimizer.physical.single_satisfaction && (node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit) && !top_k)
             decision.inputs[0]={DataDistribution::Gather,0};
         uint32_t dataset;
@@ -610,6 +656,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     for(auto alias=result.identity_aliases.begin();alias!=result.identity_aliases.end();){
         if(fused_sorts.count(alias->second))alias=result.identity_aliases.erase(alias);else ++alias;
     }
+    reasons << "cbo_decisions=" << result.cost_diagnostics.decisions.size() << " cbo_omitted=" << result.cost_diagnostics.omitted << "; ";
     reasons << "statistics_omitted_nodes=" << result.omitted_statistics_nodes << "; ";
     result.graph = builder.finish(datasets.at(view.result())); result.graph.strategy_reason = reasons.str();
     for(auto root:optimized.plan.graph->shared_roots) {
@@ -631,6 +678,7 @@ RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCata
     result.rewrites = std::move(relational.rewrites);
     result.identity_aliases = std::move(relational.identity_aliases);
     result.optimizer_diagnostics = std::move(relational.optimizer_diagnostics);
+    result.cost_diagnostics = std::move(relational.cost_diagnostics);
     result.omitted_statistics_nodes = relational.omitted_statistics_nodes;
     std::map<uint32_t, const RDD *> rdd_by_id;
     std::map<uint32_t, const RelationalBinding *> by_dataset;

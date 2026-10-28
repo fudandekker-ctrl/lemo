@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/plan/bound_graph.hpp"
 #include "cspark/plan/dataset.hpp"
+#include "cspark/master/cost_diagnostics.hpp"
 
 namespace cspark {
 struct RelationalOptimizerOptions {
@@ -66,6 +67,7 @@ struct RelationalOptimization {
     uint32_t passes = 0;
     bool limit_reached = false;
     OptimizerDiagnostics diagnostics;
+    CostDiagnostics cost_diagnostics;
 };
 // Owns an optimized copy; preserves the source contract and result Schema.
 // This is a bounded master rule batch, not a second expression/type system.

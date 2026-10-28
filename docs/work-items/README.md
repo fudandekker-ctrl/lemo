@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [CBO候选决策与诊断](cbo-candidate-decisions.md)
+
 - [规则执行与诊断框架](optimizer-rule-execution.md)
 
 - [优化器框架审计与估计对照](optimizer-framework-audit.md)

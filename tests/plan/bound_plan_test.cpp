@@ -942,6 +942,12 @@ void cost_join_order_search() {
     }
     check(small_pair && encode_bound_plan(plan)==original && view.node(view.result()).schema==BoundGraphView(plan).node(BoundGraphView(plan).result()).schema);
     check(optimized.diagnostics.phases[2].phase=="cost-reorder" && optimized.diagnostics.phases[2].changes>0 && optimized.diagnostics.phases[2].stop==OptimizerStop::Converged);
+    auto quiet_options=options;quiet_options.max_diagnostic_events=0;
+    const auto quiet=optimize_bound_graph(plan,quiet_options,&tables);
+    check(encode_bound_plan(quiet.plan)==encode_bound_plan(optimized.plan) && quiet.cost_diagnostics.decisions.empty() && quiet.cost_diagnostics.omitted>0);
+    quiet_options.max_diagnostic_events=1;const auto capped_trace=optimize_bound_graph(plan,quiet_options,&tables);
+    check(encode_bound_plan(capped_trace.plan)==encode_bound_plan(optimized.plan) && capped_trace.cost_diagnostics.decisions.size()==1 && capped_trace.cost_diagnostics.omitted>0);
+    check(std::any_of(optimized.cost_diagnostics.decisions.begin(),optimized.cost_diagnostics.decisions.end(),[](const auto &d){return d.scope=="join-order" && d.pass>0 && d.inputs.size()==4 && d.reason==CostReason::Selected && d.candidates.size()==2 && d.candidates[1].selected && d.attempts>0 && d.states>0 && d.selected_order.size()==4 && d.unit==CostUnit::EstimatedIntermediateBytes;}));
     const auto repeated=optimize_bound_graph(optimized.plan,options,&tables);
     check(std::none_of(repeated.changes.begin(),repeated.changes.end(),[](const auto &r){return r.rule=="cost_reorder_inner_joins";}));
     const auto kept=[&](BoundPlan candidate,RelationalOptimizerOptions policy,TableCatalog catalog) {
@@ -1023,6 +1029,61 @@ void partial_statistics_contract() {
     data.statistics->columns={{2,{{TypeKind::Varchar},{},3,{}}}};
     estimates=estimate_bound_graph(width,{{"mixed",data}});check(estimates.at(1).logical_bytes.value==30 && estimates.at(1).columns.at(2).distinct_count.value==0);
     data.statistics.reset();estimates=estimate_bound_graph(width,{{"mixed",data}});check(!estimates.at(1).rows.value && !estimates.at(2).logical_bytes.value);
+}
+void cbo_candidate_contract() {
+    Schema left_schema{{7,"k",{},true}},right_schema=left_schema;
+    RelationalProperties lp,rp;RelationalStatistics left,right;
+    left.rows={1000,StatisticsKind::Exact};left.rows_upper_bound=1000;left.logical_bytes={10000,StatisticsKind::Estimated};
+    right.rows={10,StatisticsKind::Exact};right.rows_upper_bound=10;right.logical_bytes={100,StatisticsKind::Estimated};
+    const auto column=[](uint32_t side){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},true,side,7,{},"k",0,{}});};
+    auto predicate=comparison_expression("=",column(0),column(1));
+    const auto evaluate=[&](LocalNodeKind kind=LocalNodeKind::InnerJoin,uint32_t partitions=3,bool reuse=true){
+        return evaluate_join_candidates(91,kind,predicate,{{{left_schema,lp,left},{right_schema,rp,right}}},partitions,reuse);
+    };
+    auto result=evaluate();check(result.node==91 && result.model=="join-transfer-v1" && result.unit==CostUnit::EstimatedTransferBytes);
+    check(result.inputs.size()==2 && result.inputs[0].rows.kind==StatisticsKind::Exact && result.inputs[0].logical_bytes.kind==StatisticsKind::Estimated);
+    check(result.candidates.size()==3 && result.candidates[2].selected && result.candidates[2].estimated_cost==200);
+    check(*result.candidates[0].estimated_cost>6733 && *result.candidates[0].estimated_cost<6734);
+    check(result.candidates[1].eligible && result.candidates[1].reason==CostReason::NoStrictSaving);
+    check(evaluate(LocalNodeKind::InnerJoin,1).candidates[0].selected); // Stable ties retain Hash.
+    lp.partitioning=rp.partitioning=OutputPartitioning::Hash;lp.key_field=rp.key_field=7;
+    check(evaluate().candidates[0].selected && evaluate().candidates[0].estimated_cost==0);
+    check(evaluate(LocalNodeKind::InnerJoin,3,false).candidates[2].selected);lp={};rp={};
+    std::swap(left,right);check(evaluate().candidates[1].selected);
+    result=evaluate(LocalNodeKind::LeftSemiJoin);check(!result.candidates[1].legal && result.candidates[1].reason==CostReason::BuildSide && !result.candidates[1].estimated_cost);
+    std::swap(left,right);
+    left.rows.value.reset();result=evaluate();check(result.reason==CostReason::MissingRows && result.evidence_side==0 && result.candidates[0].selected && !result.candidates[0].eligible && !result.candidates[0].estimated_cost);
+    check(!evaluate(LocalNodeKind::LeftSemiJoin).candidates[1].legal);
+    left.rows={1000,StatisticsKind::UpperBound};check(evaluate().reason==CostReason::UpperBoundRows);left.rows.kind=StatisticsKind::Exact;
+    left.logical_bytes.value.reset();check(evaluate().reason==CostReason::MissingLogicalBytes);left.logical_bytes.value=10000;
+    left.rows_upper_bound.reset();check(evaluate().candidates[1].reason==CostReason::MissingRowBound);
+    left.rows_upper_bound=100001;check(evaluate().candidates[1].reason==CostReason::RowLimit);left.rows_upper_bound=1000;
+    left.logical_bytes.value=8ULL*1024*1024+1;check(evaluate().candidates[1].reason==CostReason::PayloadLimit);
+    left.logical_bytes.value=7ULL*1024*1024;check(evaluate(LocalNodeKind::InnerJoin,10).candidates[1].reason==CostReason::ReplicationLimit);left.logical_bytes.value=10000;
+    left_schema.push_back({8,"v",{TypeKind::Varchar},true});check(evaluate().candidates[1].reason==CostReason::VariableWidth);
+    left.columns[8].average_width={5,StatisticsKind::Estimated};check(evaluate().candidates[1].reason==CostReason::VariableWidth);
+    left.columns[8].average_width.kind=StatisticsKind::Exact;check(evaluate().candidates[1].eligible);
+    left.columns[8].average_width={};left.columns[8].null_count={1000,StatisticsKind::Exact};check(evaluate().candidates[1].eligible);
+    check(evaluate(LocalNodeKind::LeftJoin).reason==CostReason::UnsupportedOperator);
+    predicate=comparison_expression(">",column(0),column(1));check(evaluate().reason==CostReason::UnsupportedKeys);
+    rejects([&]{evaluate(LocalNodeKind::InnerJoin,0);});
+    // Diagnostic truncation never changes the chosen physical implementation.
+    const auto plan=relational_join_fixture();TableCatalog tables;
+    for(const auto &source:plan.graph->sources) {
+        auto table=source.definition;table.files={"/tmp/candidate-contract"};table.statistics=TableStatistics{source.id==1?1000ULL:10ULL,100};
+        tables.emplace(source.table,std::move(table));
+    }
+    RelationalOptimizerOptions options;options.cost_based_join=true;
+    const auto full=compile_bound_graph(plan,tables,3,JoinStrategy::Auto,{},options);
+    check(!full.cost_diagnostics.decisions.empty() && full.plan.strategy_reason.find("cbo_decisions=")!=std::string::npos);
+    options.max_diagnostic_events=0;const auto silent=compile_bound_graph(plan,tables,3,JoinStrategy::Auto,{},options);
+    check(silent.cost_diagnostics.decisions.empty() && silent.cost_diagnostics.omitted>0);
+    check(full.bindings.size()==silent.bindings.size());
+    for(size_t i=0;i<full.bindings.size();++i)check(full.bindings[i].decision.implementation==silent.bindings[i].decision.implementation);
+    options.max_diagnostic_events=256;const auto forced=plan_bound_graph(plan,tables,3,JoinStrategy::Shuffle,options);
+    check(std::any_of(forced.cost_diagnostics.decisions.begin(),forced.cost_diagnostics.decisions.end(),[](const auto &d){return d.scope=="join-implementation" && d.reason==CostReason::ExplicitStrategy;}));
+    options.cost_based_join=false;const auto disabled=plan_bound_graph(plan,tables,3,JoinStrategy::Auto,options);
+    check(std::any_of(disabled.cost_diagnostics.decisions.begin(),disabled.cost_diagnostics.decisions.end(),[](const auto &d){return d.reason==CostReason::Disabled;}));
 }
 void optimizer_execution_contract() {
     const auto plan=relational_project_fixture();const auto original=encode_bound_plan(plan);
@@ -1300,6 +1361,7 @@ int main() {
         analyzed_source_statistics();
         partial_statistics_contract();
         optimizer_execution_contract();
+        cbo_candidate_contract();
         null_range_outer_estimates();
         cost_join_order_search();
         cbo_cardinality_and_choices();

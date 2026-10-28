@@ -198,3 +198,5 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 统计指标的可用性/来源及类型域校验放在无角色依赖的plan类型；table来源适配读取Parquet页脚，master关系统计负责证明、估计和未知回退。未改变模块依赖或公共wire。见[统计契约](optimizer-statistics.md)。
 
 规则执行器与编译期OptimizerDiagnostics同属master/planning；内置描述共用于逻辑规则设置与三阶段执行，强制契约不属于策略开关。RelationalPlanningResult/RelationalCompilation携带诊断，未增加公共wire或执行状态。见[执行契约](optimizer-framework.md#规则执行与诊断契约)。
+
+`master/cost_diagnostics.hpp`与纯evaluate_join_candidates同属master/planning编译期候选决策边界，复用已有统计类型；不拥有来源采集、物理有效性、AQE激活或持久恢复。诊断通过现有规划/编译结果传递，未改模块依赖。见[CBO契约](optimizer-framework.md#cbo候选决策与诊断契约)。

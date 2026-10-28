@@ -330,6 +330,7 @@ def main():
                 saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 command=[binary,'explain','--bound-plan',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
                 normal=run(command);costed=run(command+['--analyze-statistics','on','--optimizer-rule','cost-based-join=on'])
+                assert 'broadcast-left=' in costed and 'broadcast-right=' in costed and 'cbo_decisions=' in costed,costed
                 (root/('cbo-'+str(index)+'.txt')).write_text(costed)
                 assert 'CBO transfer model' not in normal and 'CBO transfer model' in costed and build in costed,costed
                 forced=run(command+['--optimizer-rule','cost-based-join=on','--join-strategy','shuffle'])

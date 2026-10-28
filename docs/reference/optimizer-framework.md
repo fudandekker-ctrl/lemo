@@ -14,11 +14,11 @@
 | RBO执行 | `relational_optimizer.cpp::optimize_bound_graph`复制输入；逐次改写校验、最终公开Schema对比；共享/可失败表达式门禁；默认16轮/256变化及硬上限 | 已统一逻辑规则内置描述，区分normalization/relational/cost-reorder阶段、调用和改写计数及停止状态；保持原顺序、默认值与预算分配。物理选择不伪装成关系改写 |
 | 改写安全 | 规则内先判断可移动/求值域/共享消费者，部分候选在副本校验；仅图深度耗尽按回退处理，其他非法计划抛错 | 执行器统一校验成功改写的计数、合法图、公开Schema、版本/共享根和来源身份/快照，不受策略开关控制；非法候选抛错，不返回部分优化结果。现有规则内部false仅表示无改写，尚不细分前提/内部候选拒绝原因；语义等价仍须规则证明 |
 | 图 → 统计 | `plan_bound_graph`先RBO/CBO改写，再在最终owned图上重新估计；绑定到每个RelationalBinding，不维护跨修订统计缓存 | 保持统计绑定图节点、来源快照和字段身份；后续缓存必须有修订键，不能只按显示名/旧node ID复用 |
-| CBO候选 | Join顺序复用纯Join估计；`relational.cpp`明确Hash/Broadcast选择；显式策略优先，缺失/溢出保守回退 | 成本公式、资格判定和诊断部分交织；下一步分清候选合法性、统计假设、成本单位及选择结果。接口先于更复杂成本函数，但先保留现有算法/阈值 |
+| CBO候选 | Join顺序复用纯Join估计；`relational.cpp`明确Hash/Broadcast选择；显式策略优先，缺失/溢出保守回退 | Hash/Broadcast已抽出纯候选评估，区分合法性、成本资格、输入统计质量、单位和最终选择；Join顺序补充区域/搜索汇总与回退原因，算法及阈值不变。详见下文CBO契约 |
 | 物理要求 | Dataset推导分布、落实Exchange，RDD核对实际分区域；统计不证明分布满足 | 所有新策略须经过同一物理准备及RDD校验，不能靠新策略旁路强制契约 |
 | AQE候选 | `dataset.cpp::select_adaptive_plan`组合纯候选，目前按skew→broadcast→coalesce顺序首个可用；选中物化输出提供实际规模 | 优先级是当前策略，不等于通用成本最优。可先统一候选接受/拒绝原因，再按需求换比较策略 |
 | AQE激活/恢复 | `query/coordinator.cpp`依赖有效输出、保存证明及持久修订后激活；恢复核对修订链，规则不在恢复时重跑 | 保持“提案→核验→持久化→安装→激活”状态边界；多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
-| 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。后续仍需细分CBO/AQE候选拒绝原因及关联实际输出；文本explain不是长期机器API |
+| 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。CBO已补候选/搜索汇总；后续仍需AQE候选拒绝原因及关联实际输出；文本explain不是长期机器API |
 
 现有开关表共26项，混合逻辑规则、成本策略及物理准备策略；独立开关已存在，不能据此宣称统一插件框架完成。执行器的强制图/类型/输出检查和持久恢复核验不属于这26项可关闭策略。
 
@@ -35,7 +35,7 @@
 ## 建议实施顺序与验收
 
 1. **规则生命周期和诊断已实施。** 内置描述、三阶段及预算/停止状态、强制改写契约、有界事件与截断计数已交付；根映射和rewrite区间连接既有编译期别名/字段链路。规则内无改写原因及估计假设的统一结构化表达尚待后续，详见下节。
-2. **CBO交接。** 在现有关系/物理规划中区分候选资格、估计和成本比较，固定行/有效载荷/压缩字节/复制量单位，记录被拒候选原因。按当前信息选择模型，未知回退。验收同成本平局、显式覆盖、缺统计、全NULL、溢出及分布校验；沿用现有Hash/Broadcast/左深实现，不先上完整CPU/I/O或bushy。
+2. **CBO候选决策与诊断已实施。** 纯Hash/Broadcast候选评估和原左深搜索区域汇总共用CostDiagnostics；不增加候选策略或改变成本模型。实际验证见[候选框架记录](../work-items/cbo-candidate-decisions.md)，更复杂成本模型仍按需。
 3. **AQE交接。** 统一候选及接受原因，沿现有Coordinator核验/持久安装职责；连接同一诊断上下文与有效输出修订。验收旧输出失效、安装异常、崩溃窗口、恢复重放及预算。保留原优先级，收益评价按实际需求再换。
 4. **逐项策略与反馈。** 用代表查询对照预计/实际，确定最有价值的规则；再选外连接简化、倾斜修正、频繁值或新成本项。采集昂贵信息仍需成本依据。结果正确性、估计误差和实际性能分别验收。
 
@@ -59,3 +59,19 @@
 每次成功改写强制检查图、公开结果Schema、BoundPlan/LocalPlan版本、共享根及固定来源ID/名称/别名/Schema/文件袋/URI/空标记/快照；验证接口`validate_relational_rewrite`可检查准备好的候选。它不声称证明表达式代数等价，也不建立统计缓存或替代来源读取验证。改写日志增量须与回调返回值一致且不得超过变化预算。非法候选/记账错误抛异常；输入始终为只读，候选异常不会返回半成品。父开关关闭仍校验输入。
 
 结构化诊断只存在C++编译期结果，不新增BoundPlan/Task/ExecutionPlan字段、调度状态或恢复权威。explain现有strategy含`optimizer_execution=v1`阶段摘要、输入/输出逻辑根、events/omitted_events；完整事件通过编译结果获取。节点统计文本仍有原有约16KB预算，但显式附`statistics_omitted_nodes=N`，对应typed bindings不丢失。现有rewrite/identity_aliases/fragment links继续负责字段/身份映射，诊断事件不是语义等价或运行时输出证明。
+
+## CBO候选决策与诊断契约
+
+`master/cost_diagnostics.hpp`是编译期诊断类型，使用已有统计类型，不扫描、不决定调度/输出或恢复。`evaluate_join_candidates`只接收已绑定谓词、两侧Schema、关系统计、初步物理属性和分区数，返回候选评估；原relational规划再把选中项落实为已有实现。语义/统计/资源资格与成本比较分别表达，后续仍经过原Dataset/RDD/Stage强制校验。
+
+**Hash/Broadcast候选。** 保留原InnerJoin双侧构建及LeftSemiJoin仅右侧构建范围、普通直接等值键准入。候选按Hash、broadcast-left、broadcast-right固定排列；不支持的算子/键整体不进入比较，保留原实现。两侧必须具备原模型要求的行数值（不接受upper）及logical bytes，缺项仍沿原Hash回退。统计缺项保留input侧和CountEstimate的kind/evidence，不伪造成本零；半连接左构建的非法性不依赖统计是否齐全。
+
+`legal`表达当前模型/连接语义允许的构建方式，不替代完整物理合法性证明；`eligible`表达满足本次成本比较的统计和资源门槛；`selected`表达最终沿用/选择。Hash回退可以selected=true、eligible=false、cost未知，这表示保守实现，不是以零成本获胜。可比较但落选的候选保留eligible和实际模型成本，原因no-strict-saving；与构建侧非法、缺统计、缺行数证明、行/有效载荷/复制量超限及变长宽度未知分开。记录确定性首要原因，不声称列出所有同时失败的前提。
+
+成本模型ID为`join-transfer-v1`，单位EstimatedTransferBytes。原Hash成本为各侧logical bytes乘(P−1)/P；初步Hash属性被原模型判为满足时该侧记0。Broadcast为构建侧logical bytes乘(P−1)。保留long double及分数，不先取整；仅严格更小才替换，平局保留Hash，等成本广播沿原左侧优先。门槛仍为已证明行数上界100000、有效载荷8MiB及估计复制量64MiB；变长宽度须精确，已证明全NULL除外。输入Hash满足标记只是原成本假设，实际RDD仍核验；这些都不是压缩字节、实测网络量或Hash内存保证。
+
+**Join顺序搜索。** 保留原3～8关系、4096候选检查、单状态/子集、左深、连接约束和原预算/剪枝。模型ID为`left-deep-intermediate-v1`，单位EstimatedIntermediateBytes。每个实际访问的InnerJoin根记录区域原因、叶输入统计、原成本、最优完整左深成本、状态/尝试及无连接、缺估计、溢出跳过计数；不逐个存指数候选。记录unsafe-region、covered-by-parent、too-few-relations、缺统计/upper行数/成本溢出、unsupported-keys、no-connected-plan、no-strict-saving、candidate-invalid和search-boundary。边界可混合结构/预算限制，保留最多160字节的既有内部说明；0计数表示尚未执行对应计数步骤，不证明实际关系为空。候选检查attempts包含触发预算保护的那次检查。
+
+纯候选数据只描述当时的优化/编译上下文：node/pass/rewrite_index关联已有改写日志；搜索节点可能随后退休，不能把它当作最终物理节点。输入行数和logical bytes保留Exact/Upper/Estimated/Unknown及来源/未知原因。实现选择pass=0，表示规则改写后的物理选择；搜索pass随原cost-reorder轮次标记。不同单位/模型的成本不混合比较，也不新增全局成本或统计缓存。
+
+`CostDiagnostics`由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递，共享一个决策记录预算；预算取已有max_diagnostic_events（0～10000、默认256），与规则事件分别计数。达到上限仅增加omitted，后续完整决策照常执行；汇总explain给cbo_decisions/cbo_omitted，活跃传输比较的节点说明给各候选原因。关闭CBO或显式策略分别记disabled/explicit-strategy，不执行新模型；缺Catalog仍由已有阶段missing-sources表达。未新增CLI策略开关、公共wire、运行时反馈或AQE规则。
