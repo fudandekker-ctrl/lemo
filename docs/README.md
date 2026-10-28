@@ -59,6 +59,8 @@
 | `work-items/` | 固定基线工作项、源码分析、交付与集成证据 | 当前架构或下一任务授权 |
 | `history/` | 退役入口、旧路线、综合历史与整理前快照 | 当前支持范围和有效操作入口 |
 
+优化器现有策略、Spark 4.0.1 对照与后续依赖见[迁移顺序](development/optimizer-strategy-migration.md)。
+
 ## 接口与语义参考
 
 - [BoundPlan](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/LocalPlan/Result](reference/protocols/task.md)。

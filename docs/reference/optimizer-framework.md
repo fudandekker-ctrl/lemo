@@ -2,6 +2,8 @@
 
 审计基线 `70b03a0`；后续规则执行与诊断已按下文落地，验收见[执行框架记录](../work-items/optimizer-rule-execution.md)。本页区分现有实现、框架缺口和按需策略；未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，本轮实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
 
+当前策略、Spark 4.0.1 对照与后续依赖统一见[策略迁移顺序](../development/optimizer-strategy-migration.md)。
+
 ## 优先原则
 
 框架优先保证职责、信息语义、生命周期、资源预算、校验、失败回退、可观测性及恢复。具体规则/搜索算法/阈值按需求添加，保持低成本扩展；可插拔首先采用现有C++内置接口和配置，不提前建设动态插件ABI或通用外部规则平台。不能把强制正确性校验做成可关闭策略。

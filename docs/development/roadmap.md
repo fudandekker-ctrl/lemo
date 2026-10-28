@@ -37,6 +37,8 @@
 
 ## 优化器的当前依赖顺序
 
+当前策略对照和细化迁移依赖见[优化器策略迁移](optimizer-strategy-migration.md)；下一切片建议为预计/实际反馈关联，具体规则继续按需求选择。
+
 本轮用户已授权在 RBO/CBO/AQE 边界内持续推进，实施证据见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。现有有界 RBO → 固定来源列统计 → Project/Filter → InnerJoin/Aggregate 估计及 opt-in 成本选择已接通；AQE 仍基于已选物化输出，子规则和稀疏广播门禁可单独控制。
 
 NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左深Join顺序搜索已接入，统计基础见[统计信息策略](../reference/optimizer-statistics.md)。后续按用户明确原则：**先做扎实框架，具体可插拔规则/策略按需求低成本增加**。顺序为规则/阶段生命周期、预算及结构化诊断 → CBO候选资格/统计/成本单位交接 → AQE候选/核验/持久激活及反馈映射 → 有查询收益依据的具体规则和策略。沿现有内置C++扩展，不提前冻结动态插件ABI；默认算法/优先级的替换与框架收敛分开验收。详见[框架审计及验收](../reference/optimizer-framework.md)和[代表查询对照](../work-items/optimizer-framework-audit.md)。
@@ -52,8 +54,8 @@ NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左�
 
 统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。
 
-规则阶段生命周期/预算/停止状态和编译期诊断已按[本轮执行框架](../work-items/optimizer-rule-execution.md)实施；下一步仍按框架参考收敛CBO候选交接与AQE诊断，具体策略保持按需开发。
+规则阶段生命周期/预算/停止状态和编译期诊断已按[本轮执行框架](../work-items/optimizer-rule-execution.md)实施，具体策略保持按需开发。
 
-CBO候选决策与诊断已按[本轮切片](../work-items/cbo-candidate-decisions.md)收敛，未扩展具体策略；后续框架重点为AQE候选/核验/激活诊断及反馈关联。
+CBO候选决策与诊断已按[本轮切片](../work-items/cbo-candidate-decisions.md)收敛，未扩展具体策略；AQE交接也已完成，下一共同基础是预计/实际反馈关联。
 
 AQE候选/核验/激活诊断已按[本轮切片](../work-items/aqe-candidate-lifecycle.md)落地；框架后续仍需依据真实需求完善规则内部原因和预计/实际反馈，不据阶段诊断宣称完整优化器或原子安装。
