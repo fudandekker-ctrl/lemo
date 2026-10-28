@@ -96,3 +96,44 @@ B1以审计/机制映射落地；B2采用现有节点承载参数域；B3覆盖�
 - 历史`final-*`、`focused-*`及`revision-focused-*`保留开发/失败定位过程，不冒充修订制品联合验收。
 
 构建、221项源码/头文件模块边界、Python语法、修改文档本地链接与diff检查通过。单机回环测试不代表物理多机、容量或性能验证；未安装的可选Hudi/外部元信息不计通过。未推送、未合并其他分支；本轮交付后停止，不创建持续目标。
+
+## 连续多聚合连接故障的根因调查
+
+用户另行授权继续定位、先查清根因。调查基线`634ad9f`，生产源码和二进制未修改；本节是诊断与待讨论的修正方案，不代表剩余验收已完成。证据目录为本树`runs/connection-investigation/`。
+
+### 已观测的触发机制
+
+`transport/detail.hpp::rpc/connect_to`每次RPC新建TCP连接；`NetworkServer::Impl::start/handle`处理一帧、发送响应后立即关闭连接。默认客户端连接/收发超时500ms，服务端3000ms。当前没有连接池或多帧连接生命周期。
+
+在本机Darwin22.6.0/XNU8796.141.3上，对空闲原生Worker只发串行health请求、不提交任何SQL：第12857号请求首次连接超时，此后又出现两次，Worker始终存活。失败时精确观测到同一对端点：客户端`127.0.0.1:60245 → 60244 SYN_SENT`，反向`60244 → 60245 TIME_WAIT`。临时端口范围49152–65535，TCP MSL15000ms。证据为`short-result.json`、`short-connections.log`和三个`short-failure-*-netstat.txt`，不是通过SQL形状推断网络错误。
+
+独立TCP关闭方对照也复现：服务端立即关连接在15212号请求后连接超时；仅改为等客户端EOF，在15749号请求后变成errno49、无法分配临时地址。因此把TIME_WAIT简单搬给客户端不能解决高频短连接。`close-ownership-result.json`保留两种结果。隔离多帧原型则在一个连接上完成60000次串行请求、500ms超时、零错误（`persistent-control-result.json`）；它不是生产补丁或吞吐能力验证。
+
+读取与运行内核版本相同的[Apple XNU tcp_input.c](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/netinet/tcp_input.c)：TIME_WAIT收到新SYN并非无条件重建，存在序列号等约束。这里可确定的是短连接端口复用与旧TIME_WAIT重叠导致建连失败；未采集包级序列号，不声称已证实某个唯一内核分支或所有平台均同样失败。
+
+### 与SQL故障及容量超时的关联
+
+一次不变SQL连续运行通过（70个结果、72个预期错误），见`continuous-1.log`。第二次诊断保留现场，捕获Master到Worker、Worker到Worker的三组`SYN_SENT`/反向`TIME_WAIT`同时存在，日志出现相同errno60。Worker进程仍存活；采样时执行线程及RPC线程处于等待，监听线程仍在poll，没有观测到整进程崩溃或所有RPC线程卡在DuckDB。证据为`second/syn-timewait-pairs.json`、线程sample及`lsof-failure.txt`。
+
+第二次调查前段与独立短连接对照有过时间重叠，不能作为原默认负载的独立验收；上述SQL中的成对状态在之后仍被捕获。首次无附加压力的原生Worker最小复现已独立证明连接层可以触发该故障。诊断fixture的暂停只发生在异常之后、清理之前；未暂停业务中途、修改SQL或修改超时。结束后仅恢复自身fixture清理，原始文件保留。
+
+容量超时还存在明确的放大链：`TaskSetManager::advance`遇NetworkError进入`lose`，将该查询视图中节点`alive=false`，保留完成情况未知Attempt的全局预留；`NetworkSchedulerBackend::refresh`对于相同registration仅刷新schedulable/slots，不自行确认未知Attempt终止或恢复alive。没有可选节点时，达到原admission期限后报告cluster capacity wait deadline exceeded。Registry心跳自身也经过同一短连接路径，可能进一步触发成员过期。故容量错误不能直接解读为DuckDB内存/槽位实际耗尽；也不能为消除症状而清空未知预留或跳过现有围栏。
+
+### 上游依据与最小候选修正（尚未实施）
+
+固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：
+
+- [TransportClientFactory.java](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java)::createClient按peer维护有界连接槽，复用active连接，失活后重建；并发创建在槽锁内再次核对。
+- [TransportChannelHandler.java](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/server/TransportChannelHandler.java)::channelRead0/channelInactive/exceptionCaught/userEventTriggered分别处理消息、失联、失败及空闲关闭；不在每次响应后强制断开。
+- [TransportClientFactorySuite.java](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/test/java/org/apache/spark/network/client/TransportClientFactorySuite.java)：顺序/并发复用上限、不同server隔离、失活client不返回、factory关闭和idle超时。原始文件及SHA在`upstream/manifest.json`；未审计Netty全部实现，不宣称已迁移。
+
+推荐有限transport修正：复用上述按peer有界连接、失活剔除和生命周期机制，适配现有C++ CSP1同步帧；不引入JVM/Netty依赖。候选契约如下，须讨论后再实现：
+
+1. 明确协商连接是否支持连续帧，保持旧单帧客户端可用；新客户端对旧server的探测不得发送或重放业务操作。具体协商命令需核对现有命令表后确定，不占用角色私有命令。
+2. 每连接同一时刻只有一个请求/响应，完整读完响应才归还池；pool总量、peer槽、空闲回收有界。连接/读取/协议错误剔除连接并向原调用方报告，不自动重放可能已提交的RPC；Task/Attempt重试权威保持。
+3. 服务端空闲连接不能占满现有六个RPC处理线程；使用就绪检测后派发，维持同连接串行与现有队列边界。文件流首批可维持原独立连接，但必须覆盖其关闭/取消与池隔离，不让文件字节混入RPC响应。PG backend不能跨fork共享连接或锁。
+4. 不修改SQL、错误消费、调度放置、成员/预留权威、超时和Attempt预算。查询内失联视图及未知Attempt核对作为单独状态契约问题记录，不通过放松它来掩盖传输故障。
+
+验收应固定：超过临时端口范围的连续RPC及实际连接复用证据；并发响应隔离、失活/旧注册、旧客户端兼容、空闲连接不占RPC线程、部分响应/丢回复不重放、文件下载/取消、PG进程隔离；随后原完整multi-aggregate连续运行及受影响公共transport/保存恢复验收。由于涉及共享传输实现，最终范围需要按测试规则覆盖frontend、master、worker和协议交接，不能只用health原型宣布闭环。
+
+此修正将把当前源码的“一连接一帧后关闭”扩展为协商后的多帧连接生命周期，属于公共通信契约变化。遵循仓库AGENTS.md的“Do not independently change ... public contracts”及先给证据、影响和最小方案再讨论的要求，根因阶段不直接实施该扩展。剩余连续验收保持未闭环，不以单次通过覆盖既有失败。
