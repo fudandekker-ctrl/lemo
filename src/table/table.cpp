@@ -370,6 +370,7 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
         if(old->second.distinct_count) {column.distinct_count=old->second.distinct_count;column.ndv_evidence=old->second.ndv_evidence;}
         if(old->second.null_count) {column.null_count=old->second.null_count;column.null_evidence=old->second.null_evidence;}
         if(old->second.average_width) {column.average_width=old->second.average_width;column.width_evidence=old->second.width_evidence;}
+        if(old->second.common_values) {column.common_values=old->second.common_values;column.frequency_evidence=old->second.frequency_evidence;}
         if(old->second.minimum) {column.minimum=old->second.minimum;column.maximum=old->second.maximum;column.range_exact=old->second.range_exact;column.range_evidence=old->second.range_evidence;}
     }
     if(!source.statistics->rows_known) {source.statistics->rows=combined.rows;source.statistics->rows_known=true;}
@@ -487,6 +488,36 @@ void collect_parquet_column_statistics(TableDefinition &source) {
         return true;
     });
     if (records != 1) throw std::runtime_error("missing analyzed column statistics");
+    size_t frequency_columns = 0;
+    for (const auto &field : source.schema) {
+        auto &column = statistics.columns.at(field.id);
+        if (!statistics_frequency_type(field.type)) {
+            column.frequency_evidence=evidence(StatisticsOrigin::FullScan,StatisticsUnavailable::UnsupportedType);
+            continue;
+        }
+        if (frequency_columns++ >= max_frequency_columns) {
+            column.frequency_evidence=evidence(StatisticsOrigin::FullScan,StatisticsUnavailable::BudgetExceeded);
+            continue;
+        }
+        std::vector<CommonValueFrequency> frequencies;
+        const auto name=sql_identifier(field.name);
+        executor.query("SELECT CAST("+name+" AS VARCHAR), CAST(COUNT(*) AS VARCHAR) FROM read_parquet("+files+
+            ") WHERE "+name+" IS NOT NULL GROUP BY "+name+" ORDER BY COUNT(*) DESC, "+name+" ASC LIMIT "+std::to_string(max_common_values),
+            [&](duckdb_data_chunk chunk) {
+                for(idx_t row=0;row<duckdb_data_chunk_get_size(chunk);++row) {
+                    const auto key=text_at(duckdb_data_chunk_get_vector(chunk,0),row),frequency=text_at(duckdb_data_chunk_get_vector(chunk,1),row);
+                    CommonValueFrequency entry;
+                    auto k=std::from_chars(key.data(),key.data()+key.size(),entry.value);
+                    auto n=std::from_chars(frequency.data(),frequency.data()+frequency.size(),entry.count);
+                    if(k.ec!=std::errc{} || k.ptr!=key.data()+key.size() || n.ec!=std::errc{} || n.ptr!=frequency.data()+frequency.size() || !entry.count || frequencies.size()>=max_common_values)
+                        throw std::runtime_error("invalid analyzed common-value frequency");
+                    frequencies.push_back(entry);
+                }
+                return true;
+            });
+        column.common_values=std::move(frequencies);
+        column.frequency_evidence=evidence(StatisticsOrigin::FullScan);
+    }
     source.statistics = std::move(statistics);
 }
 TableDefinition discover_parquet_table(const std::vector<fs::path> &files, bool analyze_columns) {
