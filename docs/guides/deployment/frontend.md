@@ -33,7 +33,7 @@ ctest --test-dir build/frontend-only --output-on-failure
 
 制品为 `build/frontend-only/frontend/cspark_pg.so`。部署时给 init 增加 `--module /absolute/build/frontend-only/frontend/cspark_pg.so`；master/worker 仍另行部署。独立 CTest 仅验证 adapter，不代替真实 PG/master/worker 集成验证。根入口也支持 `-DCSPARK_FRONTEND_ONLY=ON`，应使用独立构建目录。
 
-生产模块不链接 libpq；CLI compile-only 客户端及历史 debug 编译工具在完整构建中保留。模块分层和公共契约边界见[前端整体设计](../../design/frontend.md)。
+生产模块不链接 libpq；CLI compile-only libpq 客户端在完整构建中保留。模块分层和公共契约边界见[前端整体设计](../../design/frontend.md)。
 
 ## 查询路径与权限
 
@@ -43,7 +43,7 @@ PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG �
 
 原有 C++ `bind_sql` 默认通过 `CSPARK_FRONTEND_DSN` 和 libpq 调用常驻 compile-only 函数，复核调用方的固定来源，无 Python/私有 PG 回退。缺少 DSN 明确报错。`cspark explain --table ... --sql ...` 可走此路径；普通查询优先用 psql/libpq 直接连接 frontend。
 
-C++ 默认入口的历史私有编译回退仅 `CSPARK_PRIVATE_PG_DEBUG=1` 可用；手工 Python 适配工具保留为历史开发 fixture，不由正常服务调用；历史 CTest 明确开启该兼容 fixture，生产 `pg_resident` 禁止此标志。master 旧 SQL 接口也需显式 `--sql-compat on`，不作为正常执行链路。
+历史私有 PG 编译实现、Python 适配器及 debug 开关已删除；后端测试显式提交 owned 计划。master 旧 SQL 接口也需显式 `--sql-compat on`，不作为正常执行链路。
 
 ## 会话、事务与能力边界
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Persistent membership and query service with real worker processes and PG frontend."""
+"""Persistent membership and query service with real worker processes and owned plans."""
 import concurrent.futures
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ import duckdb
 
 binary=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
+plan_fixture=Path(sys.argv[3]).resolve()
 root=Path(tempfile.mkdtemp(prefix='cluster-service-',dir=Path(__file__).resolve().parents[1]/'runs'))
 children=[]
 
@@ -182,20 +183,25 @@ try:
     # An invalid query fails explicitly and leaves healthy capacity reusable.
     cli('cluster-submit',address,'bad','--sql','unknown');finish(address,'bad','failed')
     stop(w1);stop(w2);stop(coor)
-    # Public CLI uses the real PG compiler; separate processes, two files and NULL semantics.
+    # Public CLI submits owned plans; separate processes, two files and NULL semantics.
     a=root/'orders-a.parquet';b=root/'orders-b.parquet'
     db.execute('CREATE TABLE orders AS SELECT (i%13)::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END amount FROM range(20000) t(i)')
     for i,path in enumerate((a,b)):
         db.execute(f"COPY (SELECT * FROM orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
-    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--sql-compat','on','--table',f'orders={a}','--table',f'orders={b}'],root/'pg','coordinator')
+    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--frontend-role','fixture','--table',f'orders={a}','--table',f'orders={b}'],root/'pg','coordinator')
     w1,_,_=worker(address,'pg-w1');w2,_,_=worker(address,'pg-w2')
     wait(lambda: len(members(address))==2)
     queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",
              "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2",
              "SELECT a.user_id,COUNT(*) AS n FROM orders a JOIN orders b ON a.user_id=b.user_id GROUP BY a.user_id"]
+    source=root/'service-source.bound'
+    subprocess.run([str(plan_fixture),'source',str(a),str(source)],check=True)
+    plans=[]
+    for shape in ('service-group','service-global','service-join'):
+        path=root/(shape+'.bound');subprocess.run([str(plan_fixture),shape,str(source),str(path)],check=True);plans.append(path)
     def query(i):
         job=root/f'pg-query-{i}'
-        cli('cluster-sql',address,job,'--sql',queries[i],'--partitions','3')
+        cli('cluster-sql',address,job,'--bound-plan',plans[i],'--principal','fixture','--partitions','3')
         local=duckdb.connect()
         local.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet(['{a}','{b}'])")
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()
@@ -203,13 +209,11 @@ try:
         assert actual==expected,(actual,expected)
     with concurrent.futures.ThreadPoolExecutor(2) as executor:
         list(executor.map(query,range(len(queries))))
-    cli('cluster-submit',address,'join-rejected','--sql','SELECT a.user_id FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id')
-    finish(address,'join-rejected','failed')
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
     evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','stage lifecycle logs','scheduler diagnostics','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
-                        'concurrent real PG queries and Join aggregate versus DuckDB','unsupported outer Join rejection','graceful Coordinator shutdown'],
+                        'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,
               'fifo_baseline':{'workers':1,'slots':2,'first_tasks':8,'second_tasks':2,
                                'ready_to_reserve_ns':[int(row[6].split('=',1)[1]) for row in grants if row[3] in ('fifo-first','fifo-second')],

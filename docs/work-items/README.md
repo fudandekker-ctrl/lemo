@@ -135,6 +135,22 @@
 
 ## 集成、验证与基线
 
+- [Hudi COW 直接计划迁移（2026-10-28）](hudi-direct-plan-2026-10-28.md)
+
+- [扫描测试直接计划迁移（2026-10-28）](scan-direct-plan-2026-10-28.md)
+
+- [内部表测试直接计划迁移（2026-10-28）](internal-direct-plan-2026-10-28.md)
+
+- [旧 frontend/Planner/网络测试取舍（2026-10-28）](legacy-test-retention-2026-10-28.md)
+
+- [网络测试直接计划迁移（2026-10-28）](network-direct-plan-2026-10-28.md)
+
+- [历史私有 PG 编译路径退役审计](private-planner-retirement.md)
+
+- [表测试私有 Planner 复用提速（2026-10-28）](table-planner-speed-2026-10-28.md)
+
+- [resident 来源绑定提速（2026-10-28）](resident-binding-speed-2026-10-28.md)
+
 - [resident 专项分段计时与重复准备分析（2026-10-28）](resident-timing-2026-10-28.md)
 
 - [测试环境与注册修复（2026-10-28）](test-environment-repair-2026-10-28.md)

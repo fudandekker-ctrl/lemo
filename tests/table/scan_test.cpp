@@ -1,11 +1,9 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
-#include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
-#include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include <fstream>
@@ -81,6 +79,61 @@ struct WorkerProcess {
     ~WorkerProcess() { stop(); }
     Endpoint endpoint() const { return address; }
 };
+// Storage tests consume owned plans; SQL parsing belongs to resident frontend tests.
+enum class ScanShape { Rows, SelfJoin, Count, Sum, GroupCount, GroupSum };
+BoundPlan scan_bound_fixture(const TableDefinition &table, ScanShape shape = ScanShape::Rows) {
+    BoundPlan plan; plan.format_version = 4; plan.graph = BoundOperatorGraph{};
+    auto &bound = *plan.graph;
+    TableDefinition source({}, table.schema); source.snapshot = table.snapshot;
+    bound.sources = {{1, "orders", "l", source}};
+    auto &graph = bound.operators;
+    graph.inputs = {{1, table.schema}};
+    LocalPlanNode input; input.id = 1; input.input_port = 1; input.schema = table.schema;
+    graph.nodes = {input};
+    const auto field = [&](const std::string &name) -> const ColumnField & {
+        for (const auto &column : table.schema) if (column.name == name) return column;
+        throw std::runtime_error("scan fixture missing column: " + name);
+    };
+    const auto column = [](uint32_t side, const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Column, f.type, f.nullable, side, f.id, {}, f.name, 0, {}});
+    };
+    LocalPlanNode output; output.id = 2; output.kind = LocalNodeKind::Project; output.children = {1};
+    if (shape == ScanShape::Rows) {
+        uint32_t id = 0;
+        for (auto f : table.schema) {
+            output.expressions.push_back(column(0, f)); f.id = ++id; output.schema.push_back(f);
+        }
+    } else if (shape == ScanShape::SelfJoin) {
+        bound.sources.push_back({2, "orders", "r", source});
+        graph.inputs.push_back({2, table.schema});
+        auto right = input; right.id = 2; right.input_port = 2; graph.nodes.push_back(right);
+        output.id = 3; output.kind = LocalNodeKind::InnerJoin; output.children = {1, 2};
+        const auto &key = field("user_id");
+        output.predicate = comparison_expression("=", column(0, key), column(1, key));
+        auto result = key; result.id = 1; output.schema = {result}; output.expressions = {column(0, key)};
+    } else {
+        output.kind = LocalNodeKind::Aggregate;
+        if (shape == ScanShape::GroupCount || shape == ScanShape::GroupSum) {
+            auto key = field("user_id"); output.expressions = {column(0, key)};
+            key.id = 1; output.schema.push_back(key);
+        }
+        const auto id = static_cast<uint32_t>(output.schema.size() + 1);
+        if (shape == ScanShape::Sum || shape == ScanShape::GroupSum) {
+            output.schema.push_back({id, "total", {TypeKind::Decimal, 38, 0}, true});
+            output.aggregates = {{LocalAggregateKind::Sum, column(0, field("amount"))}};
+        } else {
+            output.schema.push_back({id, "n", {}, false});
+            output.aggregates = {{LocalAggregateKind::CountStar, {}}};
+        }
+    }
+    graph.nodes.push_back(output); graph.outputs = {{0, output.id, true}};
+    validate_bound_plan(plan); return plan;
+}
+ExecutionPlan scan_fixture(const TableDefinition &table, ScanShape shape = ScanShape::Rows, uint32_t partitions = 2) {
+    return lower_bound_plan(scan_bound_fixture(table, shape), {{"orders", table}}, partitions);
+}
+
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-scan-test-" + std::to_string(getpid()));
     try {
@@ -161,11 +214,11 @@ int main(int argc, char **argv) {
         const auto initial_scan = planner.pin("orders");
         check(initial_scan.table_snapshot_id == 0 && initial_scan.table.empty_source, "new table should have no snapshot and empty source");
         check(initial_scan.table.statistics && initial_scan.table.statistics->rows == 0 && initial_scan.table.statistics->data_bytes == 0, "initial empty statistics missing");
-        const auto initial_plan = compile_sql("SELECT * FROM orders", {{"orders", initial_scan.table}});
+        const auto initial_plan = scan_fixture(initial_scan.table);
         commit.request_id = "first"; commit.expected_revision = 1; commit.metadata_uri = first; catalog.commit(commit);
         const auto old = planner.pin("orders");
         check(old.table.files.size() + old.table.object_uris.size() == 1 && old.table_snapshot_id > 0, "first snapshot not planned");
-        const auto old_plan = compile_sql("SELECT * FROM orders", {{"orders", old.table}}, 2);
+        const auto old_plan = scan_fixture(old.table);
         check(old_plan.snapshots.size() == 1 && old_plan.snapshots[0].metadata_uri == first, "plan lost snapshot provenance");
         commit.request_id = "second"; commit.expected_revision = 2; commit.metadata_uri = second; catalog.commit(commit);
         const auto current = planner.pin("orders");
@@ -174,8 +227,7 @@ int main(int argc, char **argv) {
         check(current.table.file_statistics.size() == current.table.files.size() + current.table.object_uris.size(), "new scan file metadata missing");
         check(old.table.statistics && current.table.statistics && old.table.statistics->rows == 4 && current.table.statistics->rows == 5 &&
             current.table.statistics->data_bytes > old.table.statistics->data_bytes, "snapshot statistics incorrect");
-        const auto joined = compile_sql("SELECT l.user_id FROM orders l JOIN orders r ON l.user_id=r.user_id",
-            {{"orders", current.table}});
+        const auto joined = scan_fixture(current.table, ScanShape::SelfJoin);
         check(joined.snapshots.size() == 2 && joined.snapshots[0].snapshot_id == joined.snapshots[1].snapshot_id, "self Join lost fixed snapshots");
         check(planner.pin("orders", 2).table.files == old.table.files, "historical pin changed");
         if (remote) {
@@ -221,7 +273,7 @@ int main(int argc, char **argv) {
             check(mapped.table.statistics->rows == old.table.statistics->rows &&
                   mapped.table.statistics->data_bytes == old.table.statistics->data_bytes,
                   "canonical URI used as physical footer location");
-            const auto mapped_plan = compile_sql("SELECT * FROM orders", {{"orders", mapped.table}}, 2);
+            const auto mapped_plan = scan_fixture(mapped.table);
             std::vector<std::string> plan_uris;
             for (const auto &stage : mapped_plan.stages) for (const auto &task : stage.tasks)
                 for (const auto &input : task.inputs) if (!input.producer && !input.empty) {
@@ -276,13 +328,13 @@ int main(int argc, char **argv) {
         NetworkCoordinator repeated(root / "old-replayed", {worker.endpoint()});
         check(rows(repeated.execute(old_plan), root / "check-replayed") == 4, "reused plan refreshed snapshot");
         NetworkCoordinator latest(root / "latest", {worker.endpoint()});
-        check(rows(latest.execute(compile_sql("SELECT * FROM orders", {{"orders", current.table}})), root / "check-new") == 5,
+        check(rows(latest.execute(scan_fixture(current.table)), root / "check-new") == 5,
               "latest plan missed appended row");
         compare(current, root / "latest/result.parquet");
         const auto overwritten = format.plan(CatalogSnapshot{id, "orders", 3, third, raw_schema()}, *io);
         check(overwritten.table.files.size() + overwritten.table.object_uris.size() == 1, "deleted manifest entries leaked into scan");
         NetworkCoordinator overwrite_query(root / "overwritten", {worker.endpoint()});
-        const auto overwrite_result = overwrite_query.execute(compile_sql("SELECT * FROM orders", {{"orders", overwritten.table}}));
+        const auto overwrite_result = overwrite_query.execute(scan_fixture(overwritten.table));
         check(rows(overwrite_result, root / "check-overwrite") == 1, "overwritten snapshot kept old rows");
         compare(overwritten, overwrite_result);
         auto mismatch = old.catalog_snapshot; mismatch.table_id = "different";
@@ -331,11 +383,15 @@ int main(int argc, char **argv) {
         size_t empty_index = 0;
         for (const auto &empty_scan : {initial_scan, emptied}) {
             for (uint32_t partitions : {1u, 4u}) {
-                for (const auto &sql : {"SELECT * FROM orders", "SELECT COUNT(*) AS n FROM orders", "SELECT SUM(amount) AS total FROM orders",
-                                       "SELECT user_id, COUNT(*) AS n FROM orders GROUP BY user_id"}) {
+                for (const auto &scenario : std::vector<std::pair<ScanShape, std::string>>{
+                        {ScanShape::Rows, "SELECT * FROM orders"},
+                        {ScanShape::Count, "SELECT COUNT(*) AS n FROM orders"},
+                        {ScanShape::Sum, "SELECT SUM(amount) AS total FROM orders"},
+                        {ScanShape::GroupCount, "SELECT user_id, COUNT(*) AS n FROM orders GROUP BY user_id"}}) {
+                    const auto &sql = scenario.second;
                     const auto job = root / ("empty-" + std::to_string(empty_index++));
                     NetworkCoordinator query(job, {worker.endpoint()});
-                    const auto result = query.execute(compile_sql(sql, {{"orders", empty_scan.table}}, partitions));
+                    const auto result = query.execute(scan_fixture(empty_scan.table, scenario.first, partitions));
                     DuckDBExecutor baseline((root / "empty-baseline").string());
                     baseline.query("CREATE VIEW orders AS SELECT NULL::BIGINT AS user_id, NULL::BIGINT AS amount WHERE false");
                     int64_t differences = -1;
@@ -357,7 +413,7 @@ int main(int argc, char **argv) {
         size_t query_index = 0;
         for (const auto &sql : {"SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id"}) {
             NetworkCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});
-            compare(current, query.execute(compile_sql(sql, {{"orders", current.table}}, 4)), sql);
+            compare(current, query.execute(scan_fixture(current.table, ScanShape::GroupSum, 4)), sql);
         }
         if (remote) {
             const char *gate_environment = std::getenv("CSPARK_TEST_S3_GATE");
@@ -441,17 +497,19 @@ int main(int argc, char **argv) {
             check(lost && selected, "S3 failure attempt was not replaced on healthy worker");
             auto missing = old.table; missing.object_uris[0] += "-missing";
             NetworkCoordinator failed(root / "missing-object", {worker.endpoint()});
-            rejects([&] { failed.execute(compile_sql("SELECT * FROM orders", {{"orders", missing}})); }, "remote task error");
+            rejects([&] { failed.execute(scan_fixture(missing)); }, "remote task error");
             check(!fs::exists(root / "missing-object/result.parquet"), "missing object published result");
         }
+        const auto cli_plan = root / "cli.bound";
+        { std::ofstream out(cli_plan); out << encode_bound_plan(scan_bound_fixture(current.table)); }
         std::vector<std::string> args{argv[3], "sql", (root / "cli").string(), "--catalog", catalog_server.endpoint().str(),
-            "--catalog-table", "orders", "--extensions", argv[2], "--sql", "SELECT * FROM orders", "--worker", worker.endpoint().str()};
+            "--catalog-table", "orders", "--extensions", argv[2], "--bound-plan", cli_plan.string(), "--worker", worker.endpoint().str()};
         if (remote) args.insert(args.end(), {"--storage", "s3"});
         std::vector<char *> child_args; for (auto &arg : args) child_args.push_back(arg.data()); child_args.push_back(nullptr);
-        pid_t pid; check(posix_spawn(&pid, argv[3], nullptr, nullptr, child_args.data(), environ) == 0, "cannot launch SQL CLI");
-        int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "Catalog SQL CLI failed");
+        pid_t pid; check(posix_spawn(&pid, argv[3], nullptr, nullptr, child_args.data(), environ) == 0, "cannot launch bound-plan CLI");
+        int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "Catalog bound-plan CLI failed");
         check(rows(root / "cli/result.parquet", root / "check-cli") == 5, "CLI read incorrect snapshot");
-        std::cout << "PASS real Iceberg snapshots, remote Catalog, pinned plans, schema rejection and SQL CLI\n";
+        std::cout << "PASS real Iceberg snapshots, remote Catalog, pinned plans, schema rejection and bound-plan CLI\n";
         cleanup.success = true; // Cleanup runs after servers stop; failures retain evidence.
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << " artifacts=" << root << '\n'; return 1; }

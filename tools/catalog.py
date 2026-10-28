@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve mounted internal/external tables, pin once, compile and execute read-only SQL."""
+"""Resolve mounted authorities and execute an explicitly supplied owned plan; never compile SQL."""
 import argparse
 import json
 import os
@@ -9,7 +9,19 @@ import signal
 import subprocess
 import sys
 
-from compile import Planner, ROOT, validate_mapping
+ROOT = Path(__file__).resolve().parents[1]
+
+def validate_mapping(mapping):
+    # Source descriptor v1: identity/type validation, independent of any SQL compiler.
+    fields=mapping['fields'];ids=set();names=set()
+    if not isinstance(fields,list) or not 1<=len(fields)<=1600:raise ValueError('invalid field count')
+    for field in fields:
+        if (type(field['field_id']) is not int or not 0<field['field_id']<=2**32-1 or field['field_id'] in ids or
+            field['name'] in names or not field['name'] or '\0' in field['name'] or len(field['name'].encode())>63 or
+            field['type'] not in ('int32','int64','text','boolean','date') or type(field['nullable']) is not bool):
+            raise ValueError('invalid source field mapping')
+        ids.add(field['field_id']);names.add(field['name'])
+    return mapping
 
 KINDS = {0:'int64', 5:'int32', 2:'boolean', 3:'text', 4:'date'}
 ICEBERG_TYPES = {'long':'int64', 'int':'int32', 'boolean':'boolean', 'string':'text', 'date':'date'}
@@ -33,7 +45,7 @@ def internal_binding(binary, endpoint, table, storage, extensions, source):
     for line in lines[5:5+int(header[1])]:
         tag, field_id, name, kind, precision, scale, nullable = shlex.split(line)
         if tag != 'field' or int(kind) not in KINDS or precision != '0' or scale != '0' or nullable not in ('0','1'):
-            raise ValueError('PG mapping does not support exported field type')
+            raise ValueError('source descriptor does not support exported field type')
         fields.append({'field_id':int(field_id), 'name':name, 'type':KINDS[int(kind)], 'nullable':nullable=='1'})
     return snapshot, fields
 
@@ -80,8 +92,8 @@ def resolve(config, source, binary, extensions):
         snapshot, fields = external_binding(mount, remote_name)
     else:
         raise ValueError('unknown Catalog kind')
-    # PostgreSQL has schema.table names within its private database. Encode the
-    # catalog/namespace into one quoted schema, preserving an unambiguous mapping.
+    # Retain descriptor display names for existing binding evidence consumers.
+    # Native execution uses the canonical source name and stable field IDs.
     mapping = validate_mapping({'pg_schema':catalog+'.'+namespace, 'pg_relation':table, 'fields':fields})
     return {'version':1, 'source':source, 'kind':kind, 'storage':storage, 'snapshot':snapshot,
             'mapping':mapping, 'catalog_endpoint':mount.get('endpoint') if kind=='internal' else None,
@@ -116,25 +128,21 @@ def main():
     parser.add_argument('--table', required=True, help='catalog.namespace.table')
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--extensions', type=Path, default=ROOT/'.deps/duckdb_extensions')
-    parser.add_argument('--deps', type=Path, default=ROOT/'.deps/pg')
     parser.add_argument('--output', required=True, type=Path, help='Fresh evidence directory')
-    parser.add_argument('--sql', help='Use quoted "catalog.namespace".table in SQL')
+    parser.add_argument('--bound-plan',type=Path,help='Already bound owned plan; no SQL compilation')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--worker', action='append', default=[])
     parser.add_argument('--partitions',type=int, default=2)
     args = parser.parse_args()
-    if args.execute and (not args.sql or not args.worker):
-        parser.error('--execute requires SQL and Worker endpoints')
+    if args.execute and (not args.bound_plan or not args.worker):
+        parser.error('--execute requires a bound plan and Worker endpoints')
     args.output.mkdir(parents=True, exist_ok=False)
     config_text = sys.stdin.read() if str(args.config) == '-' else args.config.read_text()
     binding = resolve(json.loads(config_text), args.table, args.binary.resolve(), args.extensions.resolve())
     (args.output/'binding.json').write_text(json.dumps(binding,indent=2)+'\n')
-    if args.sql:
-        with Planner(args.deps, args.output/'planner', binding['mapping']) as planner:
-            pg, wire = planner.export(args.sql, binding['source'], binding['snapshot'])
+    if args.bound_plan:
         plan = args.output/'plan.bound'
-        plan.write_text(wire)
-        (args.output/'pg.json').write_text(json.dumps(pg,indent=2)+'\n')
+        plan.write_bytes(args.bound_plan.resolve().read_bytes())
         subprocess.run(execution_args(binding,args.binary.resolve(),args.extensions.resolve(),plan,
                                      args.output/'query' if args.execute else None,args.worker,args.partitions),check=True)
     print(json.dumps({'binding':str(args.output/'binding.json'), 'kind':binding['kind'],

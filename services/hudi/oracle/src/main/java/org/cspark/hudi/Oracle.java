@@ -6,7 +6,7 @@ import org.apache.spark.sql.SparkSession;
 
 /** Independent native Spark/Hudi interoperability oracle; test-only. */
 public final class Oracle {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         SparkSession spark = SparkSession.builder().master("local[1]").appName("cspark-hudi-oracle")
             .config("spark.ui.enabled", "false").config("spark.driver.host", "127.0.0.1")
             .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
@@ -15,6 +15,13 @@ public final class Oracle {
             .config("spark.sql.shuffle.partitions", "1").getOrCreate();
         spark.sparkContext().setLogLevel("WARN");
         try {
+            if (args.length == 2 && args[0].equals("--session")) {
+                serve(spark, java.nio.file.Path.of(args[1]));
+            } else execute(spark, args);
+        } finally { spark.stop(); }
+    }
+
+    private static void execute(SparkSession spark, String[] args) throws Exception {
             if (args[0].equals("archive")) {
                 org.apache.hudi.common.table.HoodieTableMetaClient meta = org.apache.hudi.common.table.HoodieTableMetaClient.builder()
                     .setConf(new org.apache.hudi.storage.hadoop.HadoopStorageConfiguration(spark.sparkContext().hadoopConfiguration())).setBasePath(args[1]).build();
@@ -48,7 +55,39 @@ public final class Oracle {
                     .option("hoodie.insert.shuffle.parallelism", "1").option("hoodie.upsert.shuffle.parallelism", "1")
                     .mode("append").save(args[1]);
             } else throw new IllegalArgumentException("unknown oracle operation");
-        } catch (Exception error) { throw new RuntimeException(error); }
-        finally { spark.stop(); }
+    }
+
+    private static void serve(SparkSession owner, java.nio.file.Path directory) throws Exception {
+        java.nio.file.Files.createDirectories(directory);
+        java.nio.file.Files.writeString(directory.resolve("ready"), "Spark 3.5.7 oracle ready\n");
+        com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+        try (java.io.BufferedReader input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8))) {
+            String line; int request = 0;
+            while ((line = input.readLine()) != null) {
+                long started = System.nanoTime();
+                java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+                try {
+                    String[] args = json.readValue(line, String[].class);
+                    SparkSession session = owner.newSession();
+                    SparkSession.setActiveSession(session);
+                    try {
+                        session.catalog().clearCache();
+                        if (args.length > 1) session.catalog().refreshByPath(args[1]);
+                        execute(session, args);
+                        result.put("ok", true);
+                    } finally {
+                        owner.catalog().clearCache();
+                        SparkSession.clearActiveSession();
+                    }
+                } catch (Exception error) {
+                    error.printStackTrace(System.err);
+                    result.put("ok", false); result.put("error", error.toString());
+                }
+                result.put("seconds", (System.nanoTime() - started) / 1e9);
+                java.nio.file.Path temporary = directory.resolve("reply.tmp");
+                java.nio.file.Files.writeString(temporary, json.writeValueAsString(result));
+                java.nio.file.Files.move(temporary, directory.resolve("reply-" + (++request) + ".json"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            }
+        }
     }
 }

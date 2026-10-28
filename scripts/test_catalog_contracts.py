@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Real internal/external Catalog -> dynamic PG -> pinned two-Worker queries."""
+"""Independent Catalog authorities -> owned plans -> pinned two-Worker queries."""
 import argparse
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,21 +17,22 @@ from pyiceberg.schema import Schema
 from pyiceberg.types import NestedField, IntegerType, LongType, StringType
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'tools/pg_frontend'))
+sys.path.insert(0,str(ROOT/'tools'))
 sys.path.insert(0,str(ROOT/'scripts'))
 from catalog import resolve, execution_args
-from compile import Planner, validate_mapping
+from catalog import validate_mapping
+from plan_contracts import source_plan, make_plan
 from test_worker_resources import Worker, rpc, quote
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('binary',type=Path)
-    p.add_argument('deps',type=Path)
-    p.add_argument('extensions',type=Path)
+    p.add_argument('extensions',type=Path);p.add_argument('--plan-fixture',type=Path,required=True)
     args=p.parse_args()
     binary, extensions = args.binary.resolve(), args.extensions.resolve()
-    root=Path(tempfile.mkdtemp(prefix='catalog-frontend-',dir=ROOT/'runs'))
+    env={k:v for k,v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG','CSPARK_FRONTEND_DSN')}
+    root=Path(tempfile.mkdtemp(prefix='catalog-contracts-',dir=ROOT/'runs'))
     db=duckdb.connect()
     upstream=SqlCatalog('third_party',uri='sqlite:///'+str(root/'third-party.sqlite'),warehouse=(root/'warehouse').as_uri())
     upstream.create_namespace('sales')
@@ -94,17 +96,12 @@ def main():
         for i in range(2):
             w=Worker(binary,root/('worker-'+str(i)),'512000000','4');workers.append(w);w.ready()
         endpoints=[w.endpoint for w in workers]
-        def run(binding,sql,name,expected,planner=None):
-            if planner:
-                pg,wire=planner.export(sql,binding['source'],binding['snapshot'])
-            else:
-                with Planner(args.deps,root/('planner-'+name),binding['mapping']) as runtime:
-                    pg,wire=runtime.export(sql,binding['source'],binding['snapshot'])
-            plan=root/(name+'.bound');plan.write_text(wire)
-            (root/(name+'.pg.json')).write_text(json.dumps(pg,indent=2)+'\n')
+        def run(binding,shape,name,expected):
+            source=source_plan(binding,args.plan_fixture,root,name)
+            plan=make_plan(args.plan_fixture,shape,source,root/(name+'.bound'))
             job=root/('query-'+name)
             with (root/(name+'.log')).open('w') as log:
-                subprocess.run(execution_args(binding,binary,extensions,plan,job,endpoints,4),stdout=log,stderr=log,check=True,timeout=30)
+                subprocess.run(execution_args(binding,binary,extensions,plan,job,endpoints,4),stdout=log,stderr=log,check=True,timeout=30,env=env)
             actual="SELECT * FROM read_parquet('"+str(job/'result.parquet').replace("'","''")+"')"
             assert db.execute('SELECT count(*) FROM (('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+'))').fetchone()[0]==0,name
             return plan
@@ -112,27 +109,19 @@ def main():
         external.overwrite(pa.Table.from_pylist([{'value':999,'key':99,'note':'new'}],schema=arrow))
         internal.overwrite(pa.Table.from_pylist([{'stock':999}],schema=pa.schema([pa.field('stock',pa.int32())])))
         commit(internal,'sales.inventory','advance-inventory',1)
-        run(a,'SELECT sum(stock) AS total FROM "internal.sales".inventory','internal-old','SELECT 11::DECIMAL(38,0) AS total')
-        with Planner(args.deps,root/'planner-external',b['mapping']) as planner:
-            plan=run(b,'SELECT sum(value) AS total FROM "lake.sales".payments WHERE key > 1','external-old','SELECT 40::DECIMAL(38,0) AS total',planner)
-            run(b,'SELECT note,key FROM "lake.sales".payments WHERE value IS NULL','external-null',"SELECT 'null'::VARCHAR AS note,NULL::INTEGER AS key",planner)
-            run(b,'SELECT value,key,note FROM "lake.sales".payments','external-bag',"SELECT * FROM (VALUES (10::BIGINT,1::INTEGER,'first'::VARCHAR),(20,2,'duplicate'),(20,2,'duplicate'),(NULL,NULL,'null'))",planner)
-            for sql in ['SELECT sum(value) FROM "lake.sales".payments GROUP BY key,value',
-                        'SELECT * FROM pg_catalog.pg_class',
-                        'SELECT avg(value) FROM "lake.sales".payments']:
-                try: planner.export(sql,b['source'],b['snapshot'])
-                except (subprocess.CalledProcessError,ValueError): pass
-                else: raise AssertionError('unsupported query accepted')
-        passed.append('dynamic PG bag semantics, reordered IDs, NULL, rejected unsupported/system relations')
-        assert not (root/'planner-external/data/postmaster.pid').exists()
+        run(a,'stock-sum','internal-old','SELECT 11::DECIMAL(38,0) AS total')
+        plan=run(b,'value-filter','external-old','SELECT 40::DECIMAL(38,0) AS total')
+        run(b,'null-rows','external-null',"SELECT 'null'::VARCHAR AS note,NULL::INTEGER AS key")
+        run(b,'value-rows','external-bag',"SELECT * FROM (VALUES (10::BIGINT,1::INTEGER,'first'::VARCHAR),(20,2,'duplicate'),(20,2,'duplicate'),(NULL,NULL,'null'))")
+        passed.append('owned plan bag semantics, reordered IDs, NULL')
         anew=resolve(config,'internal.sales.inventory',binary,extensions)
         bnew=resolve(config,'lake.sales.payments',binary,extensions)
         assert anew['snapshot']['catalog_revision']==2 and bnew['snapshot']['metadata_uri']!=first
-        run(anew,'SELECT sum(stock) AS total FROM "internal.sales".inventory','internal-new','SELECT 999::DECIMAL(38,0) AS total')
-        run(bnew,'SELECT sum(value) AS total FROM "lake.sales".payments','external-new','SELECT 999::DECIMAL(38,0) AS total')
+        run(anew,'stock-sum','internal-new','SELECT 999::DECIMAL(38,0) AS total')
+        run(bnew,'value-sum','external-new','SELECT 999::DECIMAL(38,0) AS total')
         passed.append('both authorities advance; old compiled queries stay pinned and next resolution sees new heads')
-        run(e,'SELECT sum(stock) AS total FROM "internal.sales".empty','empty-internal','SELECT NULL::DECIMAL(38,0) AS total')
-        run(ee,'SELECT sum(stock) AS total FROM "lake.sales".empty','empty-external','SELECT NULL::DECIMAL(38,0) AS total')
+        run(e,'stock-sum','empty-internal','SELECT NULL::DECIMAL(38,0) AS total')
+        run(ee,'stock-sum','empty-external','SELECT NULL::DECIMAL(38,0) AS total')
         passed.append('empty internal/external snapshot produces one NULL SUM row')
         wire=plan.read_text()
         bad=root/'wrong-uuid.bound';bad.write_text(wire.replace(b['snapshot']['table_id'],'wrong-uuid'))
@@ -156,13 +145,15 @@ def main():
         assert rpc(endpoint,6,'CSPARK_CATALOG 1 load\n"sales.payments" 0\n').startswith('CSPARK_CATALOG 1 error')
         passed.append('UUID/snapshot mismatch rejects, invalid mapping rejects, no fallback or external import/write')
         # Exercise the user-facing CLI, including evidence preservation.
+        cli_source=source_plan(bnew,args.plan_fixture,root,'cli-source')
+        cli_plan=make_plan(args.plan_fixture,'value-project',cli_source,root/'cli-input.bound')
         with (root/'cli.log').open('w') as log:
-            subprocess.run([sys.executable,str(ROOT/'tools/pg_frontend/catalog.py'),'--config',str(root/'mounts.json'),
+            subprocess.run([sys.executable,str(ROOT/'tools/catalog.py'),'--config',str(root/'mounts.json'),
                             '--table','lake.sales.payments','--binary',str(binary),'--extensions',str(extensions),
-                            '--deps',str(args.deps),'--output',str(root/'cli'),'--sql','SELECT value FROM "lake.sales".payments'],
-                           stdout=log,stderr=log,check=True,timeout=30)
+                            '--output',str(root/'cli'),'--bound-plan',str(cli_plan)],
+                           stdout=log,stderr=log,check=True,timeout=30,env=env)
         assert (root/'cli/binding.json').exists() and (root/'cli/plan.bound').exists()
-        passed.append('unified CLI resolve/compile/EXPLAIN and retained source evidence')
+        passed.append('CLI resolve/owned-plan EXPLAIN and retained source evidence')
     finally:
         for worker in workers: worker.stop()
         if process is not None:
@@ -170,7 +161,7 @@ def main():
             try: process.wait(timeout=5)
             except subprocess.TimeoutExpired: process.kill();process.wait()
         db.close()
-    print(json.dumps({'status':'passed','cases':passed,'artifacts':str(root),'workers':2,'external':'independent PyIceberg SQL Catalog','pg_stopped':True}))
+    print(json.dumps({'status':'passed','cases':passed,'artifacts':str(root),'workers':2,'external':'independent PyIceberg SQL Catalog','input':'owned plans; no PG'}))
 
 
 if __name__=='__main__': main()

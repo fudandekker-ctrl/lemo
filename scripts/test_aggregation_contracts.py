@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Real PG aggregate plans, bag oracles, internal/external pinned reads."""
+"""Owned aggregate plans, bag oracles, internal/external pinned reads."""
 import argparse
-import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,20 +10,20 @@ import tempfile
 
 import duckdb
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'tools/pg_frontend'))
+sys.path.insert(0,str(ROOT/'tools'))
 sys.path.insert(0,str(ROOT/'scripts'))
-from compile import Planner
-from aggregate import validate_pg_aggregation
 from catalog import resolve
 from console_catalog_demo import Fixture
 from test_worker_resources import Worker
+from plan_contracts import source_plan, make_plan
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('binary',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('extensions',type=Path)
+    parser.add_argument('binary',type=Path);parser.add_argument('extensions',type=Path);parser.add_argument('--plan-fixture',type=Path,required=True)
     args=parser.parse_args();binary=args.binary.resolve();extensions=args.extensions.resolve()
-    root=Path(tempfile.mkdtemp(prefix='pg-aggregation-',dir=ROOT/'runs'))
+    root=Path(tempfile.mkdtemp(prefix='aggregation-contracts-',dir=ROOT/'runs'))
+    env={k:v for k,v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG','CSPARK_FRONTEND_DSN')}
     db=duckdb.connect();workers=[];fixture=None;passed=[]
     db.execute('CREATE TABLE orders(id INTEGER,amount BIGINT,label VARCHAR,active BOOLEAN,day DATE)')
     db.execute("INSERT INTO orders VALUES (1,10,'A',true,'2026-01-01'),(1,20,'a',false,'2026-01-01'),"
@@ -55,7 +55,7 @@ def main():
         job=root/('query-'+name)
         command=[str(binary),'sql',str(job),'--bound-plan',str(plan),'--partitions',str(partitions),*extra]
         for w in workers:command+=['--worker',w.endpoint]
-        with (root/(name+'.log')).open('w') as log:subprocess.run(command,stdout=log,stderr=log,check=True,timeout=30)
+        with (root/(name+'.log')).open('w') as log:subprocess.run(command,stdout=log,stderr=log,check=True,timeout=30,env=env)
         actual="SELECT * FROM read_parquet('"+str(job/'result.parquet')+"')"
         diff=db.execute('SELECT COUNT(*) FROM (('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+'))').fetchone()[0]
         assert diff==0,name
@@ -70,36 +70,16 @@ def main():
     try:
         for i in range(2): workers.append(Worker(binary,root/('worker-'+str(i)),'512000000','4').ready())
         registrations=[item for path in paths for item in ('--table','orders='+str(path))]
-        with Planner(args.deps,root/'planner') as planner:
-            assert planner.sql("SELECT pg_typeof(SUM(i))::text,pg_typeof(SUM(b))::text FROM (VALUES (1::integer,1::bigint)) t(i,b)")=='bigint|numeric'
-            for name,sql in cases:
-                pg,wire=planner.export(sql,'orders')
-                assert pg['version']==2 and wire.startswith('CSPARK_BOUND_PLAN 2\n'),name
-                (root/(name+'.pg.json')).write_text(json.dumps(pg,indent=2)+'\n')
-                for partitions in ([1,4] if name=='grouped' else [4]):
-                    execute(wire,name+'-'+str(partitions),sql.replace('p01.catalog_orders','orders'),registrations,partitions)
-                passed.append(name)
-            for sql in [
-                'SELECT AVG(amount) FROM p01.catalog_orders','SELECT SUM(DISTINCT amount) FROM p01.catalog_orders',
-                'SELECT COUNT(*) FILTER (WHERE id>0) FROM p01.catalog_orders',
-                'SELECT id,day,COUNT(*) FROM p01.catalog_orders GROUP BY id,day',
-                'SELECT SUM(amount) OVER () FROM p01.catalog_orders',
-                'SELECT SUM(amount+id) FROM p01.catalog_orders',
-                'SELECT SUM(amount) AS total FROM p01.catalog_orders HAVING SUM(amount)>1.5',
-                "SELECT MIN(label COLLATE \"C\") FROM p01.catalog_orders",
-                "SELECT lower('ABC'),COUNT(*) FROM p01.catalog_orders"]:
-                try:planner.export(sql,'orders')
-                except (ValueError,subprocess.CalledProcessError):pass
-                else:raise AssertionError('unsupported aggregate compiled: '+sql)
-            pg,_=planner.export(cases[1][1],'orders')
-            for mutate in [lambda p:p.update(version=99),lambda p:p['relation']['group'].update(field_id=999),
-                           lambda p:p['relation']['outputs'][1]['expression'].update(empty_result=None),
-                           lambda p:p['relation'].update(having=[{'kind':'column','type':{'name':'int32'},'field_id':1}])]:
-                bad=copy.deepcopy(pg);mutate(bad)
-                try:validate_pg_aggregation(bad,planner.mapping)
-                except ValueError:pass
-                else:raise AssertionError('invalid aggregate export accepted')
-        assert not (root/'planner/data/postmaster.pid').exists()
+        source=root/'source.bound';make_plan(args.plan_fixture,'source',paths[0],source)
+        for name,sql in cases:
+            path=make_plan(args.plan_fixture,name,source,root/(name+'.bound'));wire=path.read_text()
+            for partitions in ([1,4] if name=='grouped' else [4]):
+                execute(wire,name+'-'+str(partitions),sql.replace('p01.catalog_orders','orders'),registrations,partitions)
+            passed.append(name)
+        for case in ('bad-version','bad-group','bad-count','bad-having'):
+            path=root/(case+'.bound');bad=subprocess.run([str(args.plan_fixture),case,str(source),str(path)],capture_output=True,text=True,timeout=30)
+            assert bad.returncode and not path.exists(),case
+            (root/(case+'.log')).write_text(bad.stdout+bad.stderr)
         fixture=Fixture(root/'catalog-fixture',binary)
         config=json.loads(fixture.config.read_text())
         bindings=[resolve(config,t,binary,extensions) for t in fixture.tables]
@@ -107,8 +87,9 @@ def main():
         for i,binding in enumerate(bindings):
             sql=('SELECT stock,COUNT(*) AS n,SUM(stock) AS total FROM "internal.sales".inventory GROUP BY stock HAVING COUNT(*)>0' if i==0 else
                  'SELECT key,COUNT(*) AS n,COUNT(value) AS nn,SUM(value) AS total,MIN(value) AS lo,MAX(value) AS hi FROM "lake.sales".payments GROUP BY key HAVING COUNT(*)>0')
-            with Planner(args.deps,root/('catalog-planner-'+str(i)),binding['mapping']) as planner:
-                pg,wire=planner.export(sql,binding['source'],binding['snapshot']);compiled.append((binding,wire,sql))
+            source=source_plan(binding,args.plan_fixture,root,'catalog-source-'+str(i))
+            path=make_plan(args.plan_fixture,'stock-group' if i==0 else 'value-group',source,root/('catalog-plan-'+str(i)+'.bound'))
+            compiled.append((binding,path.read_text(),sql))
         fixture.advance()
         for i,(binding,wire,sql) in enumerate(compiled):
             # Local oracle describes the original data; both heads already moved.
@@ -119,7 +100,8 @@ def main():
             execute(wire,'catalog-old-'+str(i),expected,extra)
             new=resolve(config,fixture.tables[i],binary,extensions)
             assert new['snapshot']['snapshot_id']!=binding['snapshot']['snapshot_id']
-            with Planner(args.deps,root/('new-planner-'+str(i)),new['mapping']) as planner:_,newwire=planner.export(sql,new['source'],new['snapshot'])
+            source=source_plan(new,args.plan_fixture,root,'new-source-'+str(i))
+            newwire=make_plan(args.plan_fixture,'stock-group' if i==0 else 'value-group',source,root/('new-plan-'+str(i)+'.bound')).read_text()
             newexpected=('SELECT 999::INTEGER AS stock,1::BIGINT AS n,999::DECIMAL(38,0) AS total' if i==0 else
                          'SELECT 99::INTEGER AS key,1::BIGINT AS n,1::BIGINT AS nn,777::DECIMAL(38,0) AS total,777::BIGINT AS lo,777::BIGINT AS hi')
             execute(newwire,'catalog-new-'+str(i),newexpected,extra)
@@ -128,7 +110,7 @@ def main():
         for w in workers:w.stop()
         if fixture:fixture.close()
         db.close()
-    print(json.dumps({'status':'passed','cases':passed,'artifacts':str(root),'workers':2,'pg_stopped':True,'oracle':'DuckDB EXCEPT ALL both directions; adopted SUM type checked'}))
+    print(json.dumps({'status':'passed','cases':passed,'artifacts':str(root),'workers':2,'input':'owned plans; no PG','oracle':'DuckDB EXCEPT ALL both directions; adopted SUM type checked'}))
 
 
 if __name__=='__main__': main()

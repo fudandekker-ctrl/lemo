@@ -1,8 +1,6 @@
-#include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/common/expression.hpp"
 #include "cspark/executor/executor.hpp"
-#include "cspark/frontend/sql.hpp"
 #include "cspark/table/table.hpp"
 #include <functional>
 #include <iostream>
@@ -26,6 +24,43 @@ LogicalPlan join_fixture(const TableCatalog &tables, const std::string &left, co
     plan.projections={{"id",key},{"value",value}};
     plan.output_schema={{1,"id",key->type,key->nullable},{2,"value",value->type,value->nullable}};
     return plan;
+}
+
+
+PlanExpression ref(const ColumnField &field) {
+    return {BoundExprKind::Column, field.type, field.id, {}, {}};
+}
+BoundPlan projection_fixture(const std::string &name, const TableDefinition &table,
+    const std::vector<std::pair<uint32_t, std::string>> &fields, PlanExpression predicate) {
+    auto plan = source_binding(name, table);
+    auto &project = plan.nodes.back(); project.id = 3; project.input = 2; project.outputs.clear();
+    for (const auto &selected : fields) {
+        const auto field = std::find_if(table.schema.begin(), table.schema.end(),
+            [&](const auto &f) { return f.id == selected.first; });
+        if (field == table.schema.end()) throw std::runtime_error("unknown fixture field");
+        auto output = *field; output.id = project.outputs.size() + 1; output.name = selected.second;
+        project.outputs.push_back({output, ref(*field)});
+    }
+    BoundPlanNode filter; filter.id = 2; filter.input = 1; filter.kind = BoundNodeKind::Filter;
+    filter.predicate = std::move(predicate); plan.nodes.insert(plan.nodes.begin() + 1, filter);
+    validate_bound_plan(plan); return plan;
+}
+BoundPlan join_bound_fixture(const TableCatalog &tables, const std::string &left, const std::string &right) {
+    BoundPlan bound; bound.format_version = 3; bound.relational = join_fixture(tables, left, right);
+    for (auto &relation : bound.relational->relations) {
+        const auto snapshot = relation.definition.snapshot;
+        relation.definition = TableDefinition({}, relation.definition.schema); relation.definition.snapshot = snapshot;
+    }
+    validate_bound_plan(bound); return bound;
+}
+BoundPlan grouped_sum_fixture(const std::string &name, const TableDefinition &table) {
+    auto plan = source_binding(name, table); plan.format_version = 2;
+    auto &root = plan.nodes.back(); root.kind = BoundNodeKind::AggregateSet;
+    root.group = PlanOutput{{100, "__group", {}, true}, ref(table.schema[0])};
+    root.aggregates = {{BoundAggregateFunction::Sum, {101, "__sum", {TypeKind::Decimal,38,0}, true}, ref(table.schema[1])}};
+    root.outputs = {{{1, "user_id", {}, true}, {BoundExprKind::Column, {}, 100, {}, {}}},
+                   {{2, "total", {TypeKind::Decimal,38,0}, true}, {BoundExprKind::Column, {TypeKind::Decimal,38,0}, 101, {}, {}}}};
+    validate_bound_plan(plan); return plan;
 }
 
 }
@@ -87,22 +122,23 @@ int main() {
             return true;
         });
         check(rows == 3, "typed expression changed NULL/boolean/quoted identifier semantics");
-        TableDefinition numbers; numbers.empty_source = true;
-        numbers.schema = {{1,"x",{TypeKind::Decimal,15,2}}};
-        rejects([&] { compile_sql("SELECT SUM(x*x) FROM numbers", {{"numbers",numbers}}); });
         TableCatalog catalog{{"t", {root / "source.parquet"}}};
-        auto plan = compile_sql("SELECT user_id FROM t WHERE amount > 10 OR amount IS NULL", catalog, 4);
+        const auto &raw = catalog.at("t").schema;
+        const PlanExpression condition{BoundExprKind::Or, {TypeKind::Boolean}, 0, {}, {
+            {BoundExprKind::Compare, {TypeKind::Boolean}, 0, ">", {ref(raw[1]), {BoundExprKind::Integer, {}, 0, "10", {}}}},
+            {BoundExprKind::IsNull, {TypeKind::Boolean}, 0, {}, {ref(raw[1])}}}};
+        auto plan = lower_bound_plan(projection_fixture("t", catalog.at("t"), {{raw[0].id, "user_id"}}, condition), catalog, 4);
         check(plan.stages[0].local_plan && plan.stages[0].local_plan->inputs[0].schema == raw_schema(), "physical plan lost schema");
         auto malformed = plan; malformed.stages[0].local_plan->nodes.back().schema[0].id = 0;
         rejects([&] { validate_plan(malformed); });
-        const auto self_join = bind_sql("SELECT l.user_id FROM t l JOIN t r ON l.user_id=r.user_id", catalog);
-        check(self_join.format_version == 3 && self_join.relational->relations.size() == 2, "PG self Join identities lost");
-        check(!lower_bound_plan(self_join,catalog).stages.empty(), "PG self Join did not lower");
-        rejects([&] { compile_sql("INSERT INTO t SELECT * FROM t",catalog); });
-        rejects([&] { compile_sql("SELECT * FROM t",catalog,4,JoinStrategy::BroadcastRight); });
+        const auto self_join = join_bound_fixture(catalog,"t","t");
+        check(self_join.relational->relations.size() == 2, "self Join identities lost");
+        check(!lower_bound_plan(self_join,catalog).stages.empty(), "self Join did not lower");
+        rejects([&] { lower_bound_plan(source_binding("t",catalog.at("t")),catalog,4,JoinStrategy::BroadcastRight); });
         TableCatalog typed{{"items", TableDefinition({root / "items.parquet"},
             {{5, "id", {}, false}, {8, "label", {TypeKind::Varchar}, true}})}};
-        const auto logical = bind_sql("SELECT label AS title, id FROM items WHERE id >= 10", typed);
+        const auto logical = projection_fixture("items", typed.at("items"), {{8, "title"}, {5, "id"}},
+            {BoundExprKind::Compare, {TypeKind::Boolean}, 0, ">=", {ref(typed.at("items").schema[0]), {BoundExprKind::Integer, {}, 0, "10", {}}}});
         check(logical.nodes.back().outputs[0].field.type == DataType{TypeKind::Varchar} &&
               !logical.nodes.back().outputs[1].field.nullable, "source constraints lost");
         check(logical.nodes.back().outputs[0].expression.field_id == 8 &&
@@ -112,15 +148,7 @@ int main() {
         validate_bound_plan(logical);
         check(logical.source_schema[0].name == "id", "bound plan aliases catalog state");
         rejects([&] { lower_bound_plan(logical,typed); });
-        rejects([&] { bind_sql("SELECT SUM(label) FROM items", typed); });
-        rejects([&] { bind_sql("SELECT label FROM items WHERE label > 1", typed); });
-        const auto count_plan = bind_sql("SELECT COUNT(*) AS n FROM t", catalog);
-        check(!count_plan.nodes.back().outputs[0].field.nullable &&
-              count_plan.nodes.back().outputs[0].field.type == DataType{}, "COUNT type");
-        const auto sum_plan = bind_sql("SELECT SUM(user_id) AS total FROM t", catalog);
-        check(sum_plan.nodes.back().outputs[0].field.type == DataType{TypeKind::Decimal,38,0}, "SUM type");
-        const auto multiple = compile_sql("SELECT user_id,COUNT(*) AS n,SUM(amount) AS total FROM t GROUP BY user_id HAVING COUNT(*)>0", catalog,4);
-        check(multiple.stages.size()==2,"aggregate added a non-Exchange Stage");
+        rejects([&] { sum_type({TypeKind::Varchar}); });
         const auto broadcast = lower_logical_plan(join_fixture(catalog,"t","t"),4,JoinStrategy::BroadcastRight);
         const auto data = root / "typed 'input'.parquet", empty = root / "empty.parquet", bad = root / "bad.parquet";
         executor.query("COPY (SELECT 1::BIGINT AS id, 'text'::VARCHAR AS label, TRUE AS enabled, 1.25::DECIMAL(12,2) AS price) TO " + sql_string(data.string()) + " (FORMAT PARQUET)");
@@ -157,9 +185,9 @@ int main() {
             describe_plan(choose()).find("right_stored_bytes=8388608") != std::string::npos, "auto threshold or EXPLAIN wrong");
         check(has_exchange(lower_logical_plan(join_fixture(automatic,"probe","build"),16),ExchangeKind::Broadcast),
             "default logical entry bypassed Auto");
-        check(has_exchange(compile_sql("SELECT p.user_id FROM probe p JOIN build b ON p.user_id=b.user_id",automatic,16),ExchangeKind::Broadcast),
-            "normal SQL entry bypassed Auto");
-        check(has_exchange(compile_sql("SELECT p.user_id FROM probe p JOIN build b ON p.user_id=b.user_id",automatic,16,JoinStrategy::Shuffle),ExchangeKind::Hash),
+        check(has_exchange(lower_bound_plan(join_bound_fixture(automatic,"probe","build"),automatic,16),ExchangeKind::Broadcast),
+            "bound plan entry bypassed Auto");
+        check(has_exchange(lower_bound_plan(join_bound_fixture(automatic,"probe","build"),automatic,16,JoinStrategy::Shuffle),ExchangeKind::Hash),
             "explicit Shuffle selection ignored");
         automatic["build"].statistics->rows = 100001;
         check(has_exchange(choose(),ExchangeKind::Hash), "row cap ignored");
@@ -190,7 +218,7 @@ int main() {
         const auto reordered = root / "reordered.parquet";
         executor.query("COPY (SELECT label,id,enabled,price FROM read_parquet(" + sql_string(data.string()) + ")) TO " + sql_string(reordered.string()) + " (FORMAT PARQUET)");
         rejects([&] { discover_parquet_table({data, reordered}); });
-        auto aggregate_physical = compile_sql("SELECT user_id,SUM(amount) AS total FROM t GROUP BY user_id", catalog, 4);
+        auto aggregate_physical = lower_bound_plan(grouped_sum_fixture("t",catalog.at("t")), catalog, 4);
         // Recovery preserves the bound graph, including exact schemas and pinned snapshots.
         const std::string recovery_query = "query-quoted\"\\identity";
         auto pinned = typed_plan;
@@ -266,7 +294,7 @@ int main() {
         check(rule_pos != std::string::npos, "missing pinned hash rule");
         wrong_rule.replace(rule_pos, 17, "unrecognized_hash");
         rejects([&] { decode_task_spec(wrong_rule); });
-        std::cout << "PASS column identity, type checks, nullable expressions, SQL lowering and physical schema validation\n";
+        std::cout << "PASS column identity, type checks, nullable expressions, owned plan lowering and physical schema validation\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n'; return 1;
     }

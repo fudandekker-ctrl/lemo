@@ -221,8 +221,10 @@ try:
                     break
                 time.sleep(.01)
             worker_address = (root / 'worker/endpoint').read_text().split()[0]
+            bound = root / 'storage-source.bound'
+            bound.write_text(run([sys.argv[2], 'catalog-export', address, 'orders', 's3', sys.argv[3], 'orders']).stdout)
             run([sys.argv[2], 'sql', str(root / 'query-result'), '--catalog', address, '--catalog-table', 'orders',
-                 '--extensions', sys.argv[3], '--storage', 's3', '--worker', worker_address, '--sql', 'SELECT * FROM orders'])
+                 '--extensions', sys.argv[3], '--storage', 's3', '--worker', worker_address, '--bound-plan', str(bound)])
             assert sorted(pq.read_table(root / 'query-result/result.parquet').to_pylist(), key=str) == sorted(payload.to_pylist(), key=str)
         finally:
             worker.kill(); worker.wait(); worker.stderr.close()

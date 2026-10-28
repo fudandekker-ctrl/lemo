@@ -61,7 +61,7 @@ cmake --build build
   --worker WORKER_HOST:PORT
 ```
 
-写模式也可为 `overwrite`；它表示**全表覆盖为该 SELECT 的结果**。目标列按 SELECT 输出顺序匹配，类型必须相同，NULL 按目标约束验证。现有默认规划器仍负责计算，TM 不执行 SQL。初次导入可以加 `--input /absolute/input.parquet`，该来源需在 resident frontend 同样注册；`CSPARK_PRIVATE_PG_DEBUG=1` 仅用于显式历史测试 fixture。
+写模式也可为 `overwrite`；它表示**全表覆盖为该 SELECT 的结果**。目标列按 SELECT 输出顺序匹配，类型必须相同，NULL 按目标约束验证。现有默认规划器仍负责计算，TM 不执行 SQL。初次导入可以加 `--input /absolute/input.parquet`，该来源需在 resident frontend 同样注册；历史私有编译路径已删除。
 
 正常编译使用 `CSPARK_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
 
@@ -149,3 +149,5 @@ ctest --test-dir build --output-on-failure
 `iceberg_store` 验证真实 SqlCatalog 建表/加载/属性提交、并发 CAS、回执插入故障原子回滚、读取 pin、旧结果确认和进程退出事务恢复。`metadata_runtime` 验证错误请求不能终止服务。主 `typed_execution` 覆盖 v4 持久化往返及不完整/重复/异 Schema 的终端拒绝。最终命令、结果和制品摘要见交付验证记录。
 
 回环进程与本地存储验证不代表物理多主机、Linux 新路径、HA、S3/HDFS 新 TM、完整 PG DML 或 Spark 兼容；这些不属于此单表本地闭环的已验证能力。
+
+`metadata-sql` 同时接受已绑定计划输入 `--bound-plan FILE`，与 `--sql` 互斥。读取上下文仍通过 metadata acquire/release 固定，原生 lowering 校验来源 Schema 与 snapshot；写入和恢复协议不变。

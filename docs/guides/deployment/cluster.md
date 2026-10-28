@@ -62,7 +62,7 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 
 ## 显式 SQL 兼容入口
 
-此入口只用于需要旧 SQL 服务接口的调试/兼容调用，正常用户仍使用 PG。前提是 master 注册本地来源并显式传 `--sql-compat on`；编译使用已有 resident DSN，私有 PG 仅在历史 fixture 显式启用。输出目录和文件目标必须新建：
+此入口只用于需要旧 SQL 服务接口的调试/兼容调用，正常用户仍使用 PG。前提是 master 注册本地来源并显式传 `--sql-compat on`；编译使用已有 resident DSN，无私有 PG 回退。输出目录和文件目标必须新建：
 
 ```sh
 ./build/cspark cluster-submit 127.0.0.1:19090 example-001 --sql 'SELECT COUNT(*) AS n FROM orders'
@@ -230,3 +230,5 @@ sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coale
 ### Join 顺序搜索开关
 
 `--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。要利用本地来源统计，可同时显式加 `--analyze-statistics on`；分析仍是完整扫描，不自动后台刷新。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
+
+调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --bound-plan FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --bound-plan FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。此模式与 `--sql` 互斥，不需要开启 SQL compatibility。

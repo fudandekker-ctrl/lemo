@@ -1,5 +1,5 @@
 #include "cspark/worker/server.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "network_plan_fixture.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/registry.hpp"
@@ -11,7 +11,6 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
-#include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/table/table.hpp"
@@ -115,7 +114,7 @@ void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &sess
 
 void run_cli(const fs::path &executable, const fs::path &job, const fs::path &a, const fs::path &b,
              const std::vector<cspark::Endpoint> &nodes, const std::string &command = "cluster",
-             const std::string &statement = "SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id") {
+             const cspark::BoundPlan *bound = nullptr) {
     std::vector<std::string> args{executable.string(), command, job.string(), a.string(), b.string(), nodes[0].str(), nodes[1].str()};
     if (command == "run-aggregate" || command == "run-join") {
         args = {executable.string(), command, job.string(), "--partitions", "4",
@@ -126,8 +125,11 @@ void run_cli(const fs::path &executable, const fs::path &job, const fs::path &a,
     if (command == "sql" || command == "explain") {
         args = {executable.string(), command};
         if (command == "sql") args.push_back(job.string());
+        check(bound != nullptr, "bound-plan CLI fixture required");
+        const auto path = fs::path(job.string() + ".bound");
+        { std::ofstream out(path); out << cspark::encode_bound_plan(*bound); check(bool(out), "cannot write CLI plan"); }
         const std::vector<std::string> options{"--table", "orders=" + a.string(), "--table", "orders=" + b.string(),
-            "--partitions", "4", "--sql", statement};
+            "--partitions", "4", "--bound-plan", path.string()};
         args.insert(args.end(), options.begin(), options.end());
         if (command == "sql") {
             args.insert(args.end(), {"--worker", nodes[0].str(), "--worker", nodes[1].str()});
@@ -633,8 +635,6 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     fs::rename(handoff_directory / "incomplete.txt", marker);
     check(cspark::read_table_outputs(handoff_directory, target_schema).size() == 2, "restored valid handoff failed");
 
-    rejects([&] { cspark::compile_sql("INSERT INTO target SELECT * FROM source", {}); },
-            "unified frontend must reject INSERT SELECT");
     {
         auto invalid = write_plan; invalid.result_sql = "SELECT user_id,SUM(amount) FROM input GROUP BY user_id";
         cspark::NetworkCoordinator coordinator(root / "table-invalid-final", nodes);
@@ -811,23 +811,26 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     cspark::TableCatalog catalog{{"orders", {a, duplicates}}, {"users", {b}}, {"empty_table", {empty}}};
     for (const auto &entry : catalog)
         fixture.query("CREATE TEMP VIEW " + entry.first + " AS SELECT * FROM " + scan(entry.second.files));
-    const std::vector<std::string> sql_cases{
-        "SELECT * FROM orders",
-        R"SQL(/* PG comment */ SELECT o."user_id" AS "Key", o.amount AS "a""b" FROM orders o WHERE ((o.amount >= 10)))SQL",
-        "SELECT o.user_id, COUNT(*) AS n FROM orders o -- line comment\n GROUP BY o.user_id",
-        "SELECT SUM(amount) AS total FROM orders",
-        "SELECT SUM(user_id) AS total FROM orders",
-        "SELECT COUNT(*) AS n FROM empty_table",
-        "SELECT SUM(amount) AS total FROM empty_table",
-        "SELECT COUNT(amount) AS n FROM orders WHERE amount < -999",
-        "SELECT amount AS value, user_id AS key FROM orders WHERE (amount >= 10 AND user_id < 2) OR amount IS NULL",
-        "SELECT user_id FROM orders WHERE user_id = -9223372036854775808",
-        "SELECT user_id, SUM(amount) AS total FROM orders WHERE amount IS NOT NULL GROUP BY user_id",
-        "SELECT COUNT(*) AS n, user_id FROM orders GROUP BY user_id",
-        "SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id",
-        "SELECT user_id, COUNT(user_id) AS n FROM orders WHERE user_id IS NULL GROUP BY user_id",
-        "SELECT user_id, SUM(amount) AS total FROM empty_table GROUP BY user_id",
-        "SELECT amount FROM empty_table WHERE amount > 0"
+    using Raw = network_fixture::Raw;
+    using Typed = network_fixture::Typed;
+    struct RawScenario { Raw shape; const char *source; std::string sql; };
+    const std::vector<RawScenario> sql_cases{
+        {Raw::Rows, "orders", "SELECT * FROM orders"},
+        {Raw::QuotedFilter, "orders", R"SQL(/* PG comment */ SELECT o."user_id" AS "Key", o.amount AS "a""b" FROM orders o WHERE ((o.amount >= 10)))SQL"},
+        {Raw::GroupCount, "orders", "SELECT o.user_id, COUNT(*) AS n FROM orders o -- line comment\n GROUP BY o.user_id"},
+        {Raw::SumAmount, "orders", "SELECT SUM(amount) AS total FROM orders"},
+        {Raw::SumKey, "orders", "SELECT SUM(user_id) AS total FROM orders"},
+        {Raw::CountAll, "empty_table", "SELECT COUNT(*) AS n FROM empty_table"},
+        {Raw::SumAmount, "empty_table", "SELECT SUM(amount) AS total FROM empty_table"},
+        {Raw::EmptyCountAmount, "orders", "SELECT COUNT(amount) AS n FROM orders WHERE amount < -999"},
+        {Raw::SwapFilter, "orders", "SELECT amount AS value, user_id AS key FROM orders WHERE (amount >= 10 AND user_id < 2) OR amount IS NULL"},
+        {Raw::MinimumKey, "orders", "SELECT user_id FROM orders WHERE user_id = -9223372036854775808"},
+        {Raw::GroupSumNonNull, "orders", "SELECT user_id, SUM(amount) AS total FROM orders WHERE amount IS NOT NULL GROUP BY user_id"},
+        {Raw::CountBeforeGroup, "orders", "SELECT COUNT(*) AS n, user_id FROM orders GROUP BY user_id"},
+        {Raw::GroupCountAmount, "orders", "SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id"},
+        {Raw::GroupNullKey, "orders", "SELECT user_id, COUNT(user_id) AS n FROM orders WHERE user_id IS NULL GROUP BY user_id"},
+        {Raw::GroupSum, "empty_table", "SELECT user_id, SUM(amount) AS total FROM empty_table GROUP BY user_id"},
+        {Raw::PositiveAmount, "empty_table", "SELECT amount FROM empty_table WHERE amount > 0"},
 
     };
     auto compare_sql = [&](const std::string &sql, const fs::path &result) {
@@ -837,10 +840,11 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
               "planned SQL differs from DuckDB: " + sql);
     };
     size_t sql_index = 0;
-    for (const auto &sql : sql_cases) {
-        const std::string source = sql.find("empty_table") != std::string::npos ? "empty_table" : "orders";
+    for (const auto &scenario : sql_cases) {
+        const auto &sql = scenario.sql;
+        const std::string source = scenario.source;
         const cspark::TableCatalog single_source{{source,catalog.at(source)}};
-        const auto bound = cspark::bind_sql(sql,single_source);
+        const auto bound = network_fixture::raw(scenario.shape,source,catalog.at(source));
         for (uint32_t count : {1u,4u}) {
             const auto plan = cspark::lower_bound_plan(bound,single_source,count);
             cspark::NetworkCoordinator query(root / ("sql-" + std::to_string(sql_index++)), nodes);
@@ -848,32 +852,14 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         }
     }
 
-    for (const auto &sql : {"DELETE FROM orders", "SELECT * FROM absent", "SELECT missing FROM orders",
-         "SELECT user_id FROM orders ORDER BY user_id", "SELECT amount, SUM(amount) FROM orders",
-         "SELECT user_id, AVG(amount) FROM orders GROUP BY user_id", "SELECT DISTINCT user_id FROM orders",
-         "SELECT * FROM orders; SELECT * FROM users", "SELECT user_id FROM orders WHERE amount > 0; DROP TABLE orders",
-         "SELECT * FROM orders LEFT JOIN users ON orders.user_id = users.user_id",
-         "SELECT amount FROM orders JOIN users ON orders.user_id = users.user_id",
-         "SELECT amount FROM orders GROUP BY user_id",
-         "SELECT COUNT(DISTINCT amount) FROM orders", "SELECT COUNT(*) FILTER (WHERE amount > 0) FROM orders",
-         "SELECT COUNT(*) OVER () FROM orders", "SELECT * FROM orders LIMIT 1", "SELECT * FROM orders OFFSET 1",
-         "WITH x AS (SELECT * FROM orders) SELECT * FROM x", "SELECT * FROM orders UNION ALL SELECT * FROM users",
-         "SELECT * INTO copied FROM orders", "SELECT * FROM orders FOR UPDATE",
-         "SELECT * FROM ONLY orders", "SELECT * FROM orders o(x,y)",
-         "SELECT user_id FROM orders WHERE amount = 1e500", "SELECT * FROM orders TABLESAMPLE SYSTEM (10)"}) {
-        rejects([&] { cspark::compile_sql(sql, {{"orders",catalog.at("orders")}}); }, std::string("unsupported SQL: ") + sql);
-    }
-    run_cli(executable, root / "sql-cli", a, duplicates, nodes, "sql");
+    const auto raw_cli = network_fixture::raw(Raw::GroupCountAmount,"orders",cspark::discover_parquet_table({a,duplicates}));
+    run_cli(executable, root / "sql-cli", a, duplicates, nodes, "sql", &raw_cli);
     compare_sql("SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id", root / "sql-cli/result.parquet");
-    run_cli(executable, root / "explain-unused", a, duplicates, nodes, "explain");
+    run_cli(executable, root / "explain-unused", a, duplicates, nodes, "explain", &raw_cli);
     check(!fs::exists(root / "explain-unused"), "EXPLAIN created job directory");
-    std::cout << "PASS SQL scans, filters, projection, SUM/COUNT, equi joins, empty inputs, rejection and CLI\n";
-    phase("SQL scans, filters, projection, SUM/COUNT, equi joins, empty inputs, rejection and CLI");
+    std::cout << "PASS owned scans, filters, projection, SUM/COUNT, empty inputs and bound-plan CLI\n";
+    phase("owned scans, filters, projection, SUM/COUNT, empty inputs and bound-plan CLI");
 
-    cspark::TableDefinition decimal_source; decimal_source.empty_source=true;
-    decimal_source.schema={{1,"price",{cspark::TypeKind::Decimal,12,2},true}};
-    rejects([&] { cspark::compile_sql("SELECT SUM(price*price) FROM products", {{"products",decimal_source}}); },
-            "DECIMAL arithmetic has no legacy fallback");
     const auto typed_file = root / "typed.parquet";
     fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT, 'alpha'::VARCHAR, TRUE::BOOLEAN, 125::BIGINT),"
                   "(2,'beta',FALSE,250),(3,NULL,NULL,NULL),(1,'alpha',TRUE,125)) t(id,label,enabled,price)) TO " +
@@ -884,12 +870,13 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     fixture.query("CREATE TEMP VIEW products AS SELECT * FROM " + scan({typed_file, typed_file}));
     cspark::NetworkCoordinator typed_query(root / "typed-query", nodes);
     const std::string typed_sql = "SELECT label AS name, price, enabled FROM products WHERE id >= 2 OR label IS NULL";
-    const auto typed_plan = cspark::compile_sql(typed_sql, typed_catalog, 4);
+    const auto typed_bound = network_fixture::typed(Typed::Full,"products",typed_catalog.at("products"));
+    const auto typed_plan = cspark::lower_bound_plan(typed_bound, typed_catalog, 4);
     compare_sql(typed_sql, typed_query.execute(typed_plan));
     verify_statistics(root / "typed-query", typed_query.query_id());
     check(typed_query.attempts().size() == 1, "small typed source files did not share a scan task");
     {
-        const auto configured = cspark::compile_sql(typed_sql,typed_catalog,4,cspark::JoinStrategy::Auto,{1,0,0});
+        const auto configured = cspark::lower_bound_plan(typed_bound,typed_catalog,4,cspark::JoinStrategy::Auto,{1,0,0});
         check(configured.partition_count == 1 && configured.stages[0].tasks.size() == 2,"typed scan metadata or whole-file isolation changed");
         cspark::NetworkCoordinator query(root/"typed-query-scan-size",nodes);
         compare_sql(typed_sql,query.execute(configured));
@@ -897,10 +884,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
     for (const bool empty : {false, true}) {
         const auto job = root / (empty ? "single-empty-result" : "single-result");
-        const auto sql = empty ? "SELECT label, price FROM products WHERE id < 0" :
-            "SELECT label, price FROM products WHERE id >= 2 OR label IS NULL";
         const cspark::TableCatalog catalog{{"products", cspark::TableDefinition({typed_file}, typed_schema)}};
-        const auto plan = cspark::compile_sql(sql, catalog, 4);
+        const auto plan = cspark::lower_bound_plan(network_fixture::typed(empty?Typed::EmptyPair:Typed::Pair,"products",catalog.at("products")),catalog,4);
         check(plan.result_sql == "SELECT * FROM input", "single result fixture needs identity finalization");
         cspark::NetworkCoordinator query(job, nodes);
         const auto result = query.execute(plan);
@@ -931,11 +916,12 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(!fs::exists(blocked_job / "stage-statistics.txt"), "failed diagnostic published statistics");
         check(!query.request_cancel(), "diagnostic failure changed terminal publication");
     }
-    run_cli(executable, root / "typed-cli", typed_file, typed_file, nodes, "sql",
-            "SELECT label AS name, price, enabled FROM orders WHERE id >= 2 OR label IS NULL");
+    const auto cli_source = cspark::discover_parquet_table({typed_file,typed_file});
+    const auto typed_cli = network_fixture::typed(Typed::Full,"orders",cli_source);
+    run_cli(executable, root / "typed-cli", typed_file, typed_file, nodes, "sql", &typed_cli);
     compare_sql(typed_sql, root / "typed-cli/result.parquet");
-    run_cli(executable, root / "typed-explain", typed_file, typed_file, nodes, "explain",
-            "SELECT label,price FROM orders WHERE id > 1");
+    const auto explain_cli = network_fixture::typed(Typed::ExplainPair,"orders",cli_source);
+    run_cli(executable, root / "typed-explain", typed_file, typed_file, nodes, "explain", &explain_cli);
     check(!fs::exists(root / "typed-explain"), "EXPLAIN created a query directory");
     for (const auto &attempt : typed_query.attempts()) {
         std::ifstream in(root / "typed-query/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
@@ -953,34 +939,35 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         broken.replace(offset, std::string("schema 4").size(), "schema 0");
         rejects([&] { cspark::decode_remote_task(broken); }, "empty wire schema");
     }
-    const std::vector<std::string> typed_aggregates{
-        "SELECT label, SUM(id) AS total FROM products GROUP BY label",
-        "SELECT price, COUNT(label) AS n FROM products GROUP BY price",
-        "SELECT enabled, COUNT(*) AS n FROM products GROUP BY enabled",
-        "SELECT COUNT(label) AS n FROM products WHERE label IS NULL",
-        "SELECT SUM(id) AS total FROM products WHERE id < 0"
+    const std::vector<std::pair<Typed,std::string>> typed_aggregates{
+        {Typed::LabelSum, "SELECT label, SUM(id) AS total FROM products GROUP BY label"},
+        {Typed::PriceCount, "SELECT price, COUNT(label) AS n FROM products GROUP BY price"},
+        {Typed::BooleanCount, "SELECT enabled, COUNT(*) AS n FROM products GROUP BY enabled"},
+        {Typed::NullCount, "SELECT COUNT(label) AS n FROM products WHERE label IS NULL"},
+        {Typed::EmptySum, "SELECT SUM(id) AS total FROM products WHERE id < 0"},
     };
     size_t aggregate_index = 0;
-    for (uint32_t count : {1u, 4u}) for (const auto &sql : typed_aggregates) {
+    for (uint32_t count : {1u, 4u}) for (const auto &scenario : typed_aggregates) {
+        const auto &sql = scenario.second;
         cspark::NetworkCoordinator query(root / ("typed-aggregate-" + std::to_string(aggregate_index++)), nodes);
-        const auto plan = cspark::compile_sql(sql, typed_catalog, count);
+        const auto plan = cspark::lower_bound_plan(network_fixture::typed(scenario.first,"products",typed_catalog.at("products")),typed_catalog,count);
         for(const auto &stage:plan.stages)check(stage.operation==cspark::TaskOperation::LocalPlan && stage.local_plan && stage.legacy.local_sql.empty(),
               "typed aggregate retained compute SQL");
         compare_sql(sql, query.execute(plan));
     }
-    run_cli(executable, root / "typed-aggregate-cli", typed_file, typed_file, nodes, "sql",
-            "SELECT label, SUM(id) AS total FROM orders GROUP BY label");
+    const auto aggregate_cli = network_fixture::typed(Typed::LabelSum,"orders",cli_source);
+    run_cli(executable, root / "typed-aggregate-cli", typed_file, typed_file, nodes, "sql", &aggregate_cli);
     compare_sql("SELECT label, SUM(id) AS total FROM products GROUP BY label", root / "typed-aggregate-cli/result.parquet");
     {
         cspark::NetworkCoordinator query(root / "typed-self-join", nodes);
         const std::string sql = "SELECT p.id FROM products p JOIN products d ON p.id=d.id";
-        compare_sql(sql, query.execute(cspark::compile_sql(sql,typed_catalog)));
+        compare_sql(sql, query.execute(cspark::lower_bound_plan(network_fixture::typed(Typed::Join,"products",typed_catalog.at("products")),typed_catalog)));
     }
     {
         const auto directory = root / "typed-self-join-coalesced";
         cspark::NetworkCoordinator query(directory, nodes);
         const std::string sql = "SELECT p.id FROM products p JOIN products d ON p.id=d.id";
-        const auto plan = cspark::compile_sql(sql, typed_catalog, 4, cspark::JoinStrategy::Shuffle);
+        const auto plan = cspark::lower_bound_plan(network_fixture::typed(Typed::Join,"products",typed_catalog.at("products")),typed_catalog,4,cspark::JoinStrategy::Shuffle);
         compare_sql(sql, query.execute(plan));
         const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
             return stage.local_plan && std::any_of(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
@@ -1006,7 +993,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         const std::string sql = grouped ?
             "SELECT p.id,COUNT(d.id) AS n FROM products p JOIN products d ON p.id=d.id GROUP BY p.id" :
             "SELECT COUNT(d.id) AS n FROM products p JOIN products d ON p.id=d.id";
-        const auto plan = cspark::compile_sql(sql, typed_catalog, 4, cspark::JoinStrategy::Shuffle);
+        const auto plan = cspark::lower_bound_plan(network_fixture::typed(grouped?Typed::JoinGroupedCount:Typed::JoinCount,"products",typed_catalog.at("products")),typed_catalog,4,cspark::JoinStrategy::Shuffle);
         cspark::NetworkCoordinator query(directory, nodes);
         compare_sql(sql, query.execute(plan));
         std::ifstream record(directory / "result-coalescing.plan"); std::string header; std::getline(record, header);
@@ -1024,14 +1011,14 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     auto false_contract = typed_catalog;
     false_contract["products"].schema[1].nullable = false;
     cspark::NetworkCoordinator null_contract(root / "null-contract", nodes);
-    compare_sql("SELECT id FROM products", null_contract.execute(cspark::compile_sql("SELECT id FROM products", false_contract)));
+    compare_sql("SELECT id FROM products", null_contract.execute(cspark::lower_bound_plan(network_fixture::typed(Typed::Id,"products",false_contract.at("products")),false_contract)));
     cspark::NetworkCoordinator null_output(root / "null-output-contract", nodes);
-    rejects([&] { null_output.execute(cspark::compile_sql("SELECT label FROM products", false_contract)); }, "NULL output violates schema");
+    rejects([&] { null_output.execute(cspark::lower_bound_plan(network_fixture::typed(Typed::Label,"products",false_contract.at("products")),false_contract)); }, "NULL output violates schema");
     check(!fs::exists(root / "null-output-contract/result.parquet"), "NULL contract failure published output");
     auto wrong_type = typed_catalog;
     wrong_type["products"].schema[3].type = {cspark::TypeKind::Integer};
     cspark::NetworkCoordinator schema_contract(root / "schema-contract", nodes);
-    rejects([&] { schema_contract.execute(cspark::compile_sql("SELECT price FROM products", wrong_type)); }, "wrong declared input type");
+    rejects([&] { schema_contract.execute(cspark::lower_bound_plan(network_fixture::typed(Typed::Price,"products",wrong_type.at("products")),wrong_type)); }, "wrong declared input type");
     check(!fs::exists(root / "schema-contract/result.parquet"), "type contract failure published output");
     std::cout << "PASS generic network scan/project, VARCHAR/BOOLEAN/DECIMAL, duplicate inputs and schema contracts\n";
     phase("generic network scan/project, VARCHAR/BOOLEAN/DECIMAL, duplicate inputs and schema contracts");

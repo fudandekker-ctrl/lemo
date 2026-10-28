@@ -23,4 +23,4 @@ C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN`
 
 生产模块链接 `cspark_frontend_runtime`，不链接 DuckDB、后端角色实现或 libpq。CLI compile-only 客户端使用独立 `cspark_frontend` 目标，经 `CSPARK_FRONTEND_DSN` 连接 resident PG。
 
-`src/frontend/private_sql.cpp` 与 `tools/pg_frontend/` 保留历史开发 fixture；仅显式 `CSPARK_PRIVATE_PG_DEBUG=1` 使用私有编译路径。正常服务没有私有 PG 启动回退。模块目标与源码归属见[模块参考](modules.md)。
+历史私有 PG 编译器及 Python 适配器已删除；未设置 `CSPARK_FRONTEND_DSN` 时明确拒绝 SQL 编译，不启动替代实例。模块目标与源码归属见[模块参考](modules.md)。

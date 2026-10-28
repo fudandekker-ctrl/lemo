@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pyarrow as pa
 import pyarrow.parquet as pq
 from test_worker_resources import Worker
+from hudi_oracle_session import OracleSession
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,21 +24,36 @@ def main():
     parser.add_argument('binary', type=Path)
     parser.add_argument('bridge', type=Path)
     parser.add_argument('oracle', type=Path)
+    parser.add_argument('--oracle-session', action='store_true')
     args = parser.parse_args()
     binary, bridge, oracle = args.binary.resolve(), args.bridge.resolve(), args.oracle.resolve()
     root = Path(tempfile.mkdtemp(prefix='hudi-distributed-', dir=ROOT / 'runs'))
     print('artifacts=' + str(root), flush=True)
-    env = dict(os.environ, CSPARK_PRIVATE_PG_DEBUG='1')
+    env = {k: v for k, v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG', 'CSPARK_PRIVATE_PG_TEST_SOCKET', 'CSPARK_FRONTEND_DSN')}
     logs = 0
     workers = []
     children = []
     orphan = None
+    oracle_session = None
+    timings = []
 
     def run(command, ok=True, child_env=env):
         nonlocal logs
         logs += 1
-        result = subprocess.run(list(map(str, command)), input='commit\n', text=True, env=child_env,
-                                capture_output=True, timeout=150)
+        started = time.monotonic()
+        if oracle_session is not None and Path(command[0]).resolve() == oracle:
+            try:
+                reply = oracle_session.run(command[1:])
+                (root / f'command-{logs}.log').write_text(json.dumps(reply) + '\n')
+                assert ok, 'unexpected oracle success'
+                return ''
+            finally:
+                timings.append({'command': list(map(str, command)), 'seconds': time.monotonic()-started, 'mode': 'session'})
+        try:
+            result = subprocess.run(list(map(str, command)), input='commit\n', text=True, env=child_env,
+                                    capture_output=True, timeout=150)
+        finally:
+            timings.append({'command': list(map(str, command)), 'seconds': time.monotonic()-started, 'mode': 'process'})
         (root / f'command-{logs}.log').write_text(result.stdout + result.stderr)
         assert (result.returncode == 0) == ok, (command, result.stdout[-1000:], result.stderr[-4000:])
         return result.stdout
@@ -68,6 +84,7 @@ def main():
         return worker
 
     try:
+        if args.oracle_session: oracle_session = OracleSession(oracle, root / 'oracle-session', env, timeout=150)
         healthy = start_worker('healthy')
         second = start_worker('second')
         # Successful native output is genuinely produced on both Workers.
@@ -191,7 +208,13 @@ def main():
             except ProcessLookupError: pass
         for child in children:
             if child.poll() is None: child.kill(); child.wait(timeout=5)
-        for worker in workers: worker.stop()
+        try:
+            if oracle_session is not None: oracle_session.close()
+        finally:
+            for worker in workers: worker.stop()
+            (root / 'command-timings.json').write_text(json.dumps({'commands': timings,
+                'oracle_startup_seconds': oracle_session.startup_seconds if oracle_session is not None else None,
+                'oracle_requests': oracle_session.requests if oracle_session is not None else 0}, indent=2) + '\n')
 
 
 if __name__ == '__main__':

@@ -14,6 +14,7 @@ from collections import Counter
 import pyarrow as pa
 import pyarrow.parquet as pq
 from test_worker_resources import Worker
+from hudi_oracle_session import OracleSession
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,27 +24,43 @@ def main():
     parser.add_argument('binary', type=Path)
     parser.add_argument('--bridge', type=Path)
     parser.add_argument('--oracle', type=Path)
+    parser.add_argument('--plan-fixture', type=Path, required=True)
+    parser.add_argument('--oracle-session', action='store_true')
     args = parser.parse_args()
     binary = args.binary.resolve()
     (ROOT / 'runs').mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='open-tables-', dir=ROOT / 'runs'))
     print('artifacts=' + str(root), flush=True)
-    env = dict(os.environ, CSPARK_PRIVATE_PG_DEBUG='1')
+    env = {k: v for k, v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG', 'CSPARK_PRIVATE_PG_TEST_SOCKET', 'CSPARK_FRONTEND_DSN')}
     if args.bridge:
         env['CSPARK_HUDI_BRIDGE'] = str(args.bridge.resolve())
     logs = 0
+    timings = []
+    oracle_session = None
 
-    def run(command, ok=True, data='commit\n'):
+    def run(command, ok=True, data='commit\n', error=None):
         nonlocal logs
         logs += 1
+        started = time.monotonic()
+        if oracle_session is not None and Path(command[0]).resolve() == args.oracle.resolve():
+            try:
+                reply = oracle_session.run(command[1:])
+                (root / f'command-{logs}.log').write_text(json.dumps(reply) + '\n')
+                assert ok, 'unexpected oracle success'
+                return ''
+            finally:
+                timings.append({'command': list(map(str, command)), 'seconds': time.monotonic()-started, 'mode': 'session'})
         try:
             result = subprocess.run(list(map(str, command)), input=data, env=env, text=True,
                                     capture_output=True, timeout=100)
         except subprocess.TimeoutExpired as error:
             (root / f'command-{logs}.log').write_bytes((error.stdout or b'') + (error.stderr or b''))
             raise
+        finally:
+            timings.append({'command': list(map(str, command)), 'seconds': time.monotonic()-started, 'mode': 'process'})
         (root / f'command-{logs}.log').write_text(result.stdout + result.stderr)
         assert (result.returncode == 0) == ok, (command, result.stdout[-2000:], result.stderr[-5000:])
+        if error is not None: assert error.lower() in result.stderr.lower(), (command, result.stderr)
         return result.stdout
 
     def bag(file):
@@ -58,26 +75,45 @@ def main():
     source = fixture('source.parquet', [1, 2, 3], [10, None, 30])
     workers = [Worker(binary, root / f'worker-{i}', '268435456', '1').ready() for i in range(2)]
     try:
+        hudi_mode = 'hudi'
+
+        def plan(name, shape='rows', mode=None):
+            path = root / (name + '.bound')
+            run([args.plan_fixture.resolve(), shape, mode or hudi_mode, path])
+            return path
+
         def query(kind, name, *options, ok=True):
-            command = [binary, kind, root / name, '--sql', 'SELECT user_id,amount FROM t']
+            mode = 'input' if '--input' in options else ('hudi' if '--read-receipt' in options else hudi_mode)
+            command = [binary, kind, root / name, '--bound-plan', plan(name, mode=mode)]
             for worker in workers:
                 command += ['--worker', worker.endpoint]
             return run(command + list(options), ok)
 
-        published = root / 'published.parquet'
-        query('file-sql', 'raw-write', '--input', source, '--output', published)
-        assert bag(published) == bag(source)
-        query('file-sql', 'raw-read', '--input', published)
-        assert bag(root / 'raw-read/result.parquet') == bag(source)
-        query('file-sql', 'raw-conflict', '--input', source, '--output', published, ok=False)
-        assert bag(published) == bag(source)
-        assert not (root / 'raw-conflict').exists()
-        assert not list(root.rglob('catalog.db'))
-        print('PASS nontransactional read/write and existing-output rejection', flush=True)
         if not args.bridge:
+            published = root / 'published.parquet'
+            query('file-sql', 'raw-write', '--input', source, '--output', published)
+            assert bag(published) == bag(source)
+            query('file-sql', 'raw-read', '--input', published)
+            assert bag(root / 'raw-read/result.parquet') == bag(source)
+            # New plan-input boundaries fail before creating a job or publishing data.
+            raw_plan = plan('raw-validation', mode='input')
+            for name, query_options, error in [
+                ('both-query-modes', ['--bound-plan', raw_plan, '--sql', 'SELECT * FROM t'], 'exactly one'),
+                ('no-query-mode', [], 'exactly one'),
+                ('stale-plan-schema', ['--bound-plan', plan('wrong-schema', mode='scalars')], 'schema')]:
+                run([binary, 'file-sql', root / name, '--input', source,
+                     '--worker', workers[0].endpoint, *query_options], ok=False, error=error)
+                assert not (root / name).exists()
+            query('file-sql', 'raw-conflict', '--input', source, '--output', published, ok=False)
+            assert bag(published) == bag(source)
+            assert not (root / 'raw-conflict').exists()
+            assert not list(root.rglob('catalog.db'))
+            print('PASS nontransactional read/write and existing-output rejection', flush=True)
             return
         assert args.oracle, 'Hudi verification requires independent native Spark oracle'
         bridge, oracle = args.bridge.resolve(), args.oracle.resolve()
+        if args.oracle_session:
+            oracle_session = OracleSession(oracle, root / 'oracle-session', env)
         schema = root / 'schema.avsc'
         schema.write_text(json.dumps({'type': 'record', 'name': 'orders', 'fields': [
             {'name': 'user_id', 'type': 'long'}, {'name': 'amount', 'type': ['null', 'long'], 'default': None}]}))
@@ -113,16 +149,18 @@ def main():
         # Native Spark updates existing COW file groups; frozen files must remain.
         update = fixture('update.parquet', [1, 4], [99, 40])
         run([oracle, 'upsert', table, update, 'user_id'])
+        # Spark writes a nullable user_id in the new native schema; old receipts retain the required key.
+        hudi_mode = 'hudi-nullable'
         query('hudi-sql', 'read-two', '--table', table)
         expected = fixture('expected.parquet', [1, 2, 3, 4], [99, None, 30, 40])
         assert bag(root / 'read-two/result.parquet') == bag(expected)
         query('hudi-sql', 'read-old', '--table', table, '--read-receipt', receipt)
         assert bag(root / 'read-old/result.parquet') == bag(source)
-        for name, sql in [
-            ('direct-filter', 'SELECT user_id,amount FROM t WHERE amount IS NOT NULL'),
-            ('direct-self-join', 'SELECT l.user_id,l.amount FROM t l JOIN t r ON l.user_id=r.user_id'),
-            ('direct-aggregate', 'SELECT user_id,SUM(amount) AS total FROM t GROUP BY user_id')]:
-            run([binary, 'hudi-sql', root / name, '--table', table, '--sql', sql, '--worker', workers[0].endpoint,
+        for name, shape in [
+            ('direct-filter', 'filter'),
+            ('direct-self-join', 'join'),
+            ('direct-aggregate', 'aggregate')]:
+            run([binary, 'hudi-sql', root / name, '--table', table, '--bound-plan', plan(name, shape), '--worker', workers[0].endpoint,
                  '--worker', workers[1].endpoint])
             rows = pq.read_table(root / name / 'result.parquet').to_pylist()
             reference = pq.read_table(expected).to_pylist()
@@ -202,7 +240,7 @@ def main():
                                 'day': pa.array([datetime.date(1969, 12, 31), None], pa.date32())}), scalar_input)
         run([bridge, 'create', scalars, scalar_schema, 'user_id'])
         run([bridge, 'write', scalars, root / 'scalar-operation', 'scalars', scalar_input])
-        run([binary, 'hudi-sql', root / 'scalar-read', '--table', scalars, '--sql', 'SELECT * FROM t',
+        run([binary, 'hudi-sql', root / 'scalar-read', '--table', scalars, '--bound-plan', plan('scalars', mode='scalars'),
              '--worker', workers[0].endpoint])
         assert bag(root / 'scalar-read/result.parquet') == bag(scalar_input)
         run([oracle, 'read', scalars, root / 'native-scalars'])
@@ -264,8 +302,13 @@ def main():
         run([bridge, 'resume', table, opdir])
         print('PASS Hudi native bidirectional interoperability, fixed COW view, process failure and native result confirmation', flush=True)
     finally:
-        for worker in workers:
-            worker.stop()
+        try:
+            if oracle_session is not None: oracle_session.close()
+        finally:
+            for worker in workers: worker.stop()
+            (root / 'command-timings.json').write_text(json.dumps({'commands': timings,
+                'oracle_startup_seconds': oracle_session.startup_seconds if oracle_session is not None else None,
+                'oracle_requests': oracle_session.requests if oracle_session is not None else 0}, indent=2) + '\n')
 
 
 if __name__ == '__main__':
