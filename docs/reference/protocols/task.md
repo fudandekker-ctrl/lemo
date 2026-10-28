@@ -37,7 +37,7 @@
 
 重要兼容节点包括 v31 多参数聚合、v35 有类型 Empty/零输入、v38/v39 内部组合 Hash 与 Range、v40–v44 新类型、v45 WindowOffset（LAG/LEAD）。v40 旧 LAG/LEAD 分支布局不是合并后的 v45 契约，不能仅因旧分支名称相同就解释为兼容；见[算子集成记录](../../work-items/operator-extension-main-integration.md)。
 
-可失败中间节点须完成既定验收，不能被后续 HAVING/TopK 等裁掉错误；节点内临时物化不是新的 Stage 或可复用输出。计算语义见[参考](../sql-semantics.md)。
+任务内节点由固定 DuckDB 统一优化执行，不为可失败表达式或非根聚合增加临时物化验收。允许 DuckDB 裁剪未消费计算，实际执行的计算错误由原生执行器传播，全部必需输出成功后才能发布。计算语义见[参考](../sql-semantics.md)。
 
 ## LocalPlan 编码与版本字段
 

@@ -1880,74 +1880,13 @@ DuckDBPlan bind_local_output(LocalPlan plan, std::vector<LocalInputBinding> inpu
         return Adapter(connection, plan, inputs).output(root);
     }};
 }
-namespace {
-LocalPlan rooted(const LocalPlan &plan,uint32_t root) {
-    std::set<uint32_t> needed,ports;
-    std::function<void(uint32_t)> visit=[&](uint32_t id) {
-        if(!needed.insert(id).second)return;
-        auto node=std::find_if(plan.nodes.begin(),plan.nodes.end(),[&](const auto &n){return n.id==id;});
-        if(node->kind==LocalNodeKind::Input)ports.insert(node->input_port);
-        for(auto child:node->children)visit(child);
-    };
-    visit(root);LocalPlan result;result.version=plan.version;result.outputs={{0,root,true}};
-    for(const auto &node:plan.nodes)if(needed.count(node.id))result.nodes.push_back(node);
-    for(const auto &port:plan.inputs)if(ports.count(port.id))result.inputs.push_back(port);
-    return result;
-}
-std::vector<LocalInputBinding> bound_inputs(const LocalPlan &plan,const std::vector<LocalInputBinding> &inputs) {
-    std::vector<LocalInputBinding> result;
-    for(const auto &port:plan.inputs) {
-        auto found=std::find_if(inputs.begin(),inputs.end(),[&](const auto &in){return in.port==port.id;});
-        if(found==inputs.end())throw std::invalid_argument("missing intermediate input binding");
-        result.push_back(*found);
-    }
-    return result;
-}
-}
 void execute_local_output(LocalPlan plan,std::vector<LocalInputBinding> inputs,uint32_t output_port,
     DuckDBExecutor &executor,const std::filesystem::path &temporary,
     const std::function<bool(duckdb_data_chunk)> &consume) {
-    const auto order=validate_local_plan(plan);
-    const auto output=std::find_if(plan.outputs.begin(),plan.outputs.end(),[&](const auto &o){return o.id==output_port;});
-    if(output==plan.outputs.end())throw std::invalid_argument("unknown execution output");
-    const auto root=output->node;
-    // Only traverse the requested root; other required roots are handled by the
-    // same task publication transaction in execute_task.
-    auto working=rooted(plan,root);
-    struct Cleanup {
-        std::vector<std::filesystem::path> files;
-        ~Cleanup(){for(const auto &file:files){std::error_code ignored;std::filesystem::remove(file,ignored);}}
-    } cleanup;
-    uint32_t next_port=0;
-    for(const auto &port:plan.inputs)next_port=std::max(next_port,port.id);
-    for(auto id:order) {
-        auto node=std::find_if(working.nodes.begin(),working.nodes.end(),[&](const auto &n){return n.id==id;});
-        if(node==working.nodes.end() || id==root)continue;
-        bool checked=node->kind==LocalNodeKind::ScalarSubquery || node->kind==LocalNodeKind::Aggregate || node->kind==LocalNodeKind::GroupingSets;
-        if(node->predicate)checked|=expression_requires_acceptance(*node->predicate);
-        for(const auto &expression:node->expressions)checked|=expression_requires_acceptance(expression);
-        if(!checked)continue;
-        executor.check_stopped();
-        auto prefix=rooted(working,id);const auto bindings=bound_inputs(prefix,inputs);
-        const auto file=temporary/("checked-"+std::to_string(output_port)+"-"+std::to_string(id)+".parquet");
-        cleanup.files.push_back(file);
-        {
-            ParquetOutputWriter writer(executor,node->schema,{file});
-            executor.query(bind_local_output(prefix,bindings,0),[&](duckdb_data_chunk chunk){
-                executor.check_stopped();writer.append(chunk);return true;
-            });
-            writer.finish();
-        }
-        if(next_port==UINT32_MAX)throw std::invalid_argument("intermediate port space exhausted");
-        LocalPlanNode replacement;replacement.id=id;replacement.input_port=++next_port;replacement.schema=node->schema;
-        *node=replacement;working.inputs.push_back({next_port,replacement.schema});
-        inputs.push_back({next_port,{file.string()},false,{}});
-        working=rooted(working,root);
-    }
+    // DuckDB owns task-local evaluation, optimization and error propagation.
+    // Fallibility does not require a separate query or a Parquet barrier.
+    (void)temporary;
     executor.check_stopped();
-    executor.query(bind_local_output(working,bound_inputs(working,inputs),0),consume);
-    for(const auto &file:cleanup.files)
-        if(!std::filesystem::remove(file))throw std::runtime_error("checked intermediate cleanup failed");
-    cleanup.files.clear();
+    executor.query(bind_local_output(std::move(plan),std::move(inputs),output_port),consume);
 }
 } // namespace cspark
