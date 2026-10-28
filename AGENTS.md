@@ -9,6 +9,15 @@ This file defines how agents work in this repository. Project architecture, inte
 - Use the [document index](docs/README.md) to find authoritative information. Historical work items and past authorizations do not authorize new work.
 - Batch independent read-only checks; perform dependent or risky operations in sequence.
 
+## Open-source implementation evidence
+
+- Before implementing new operators, optimizer rules, scheduling, Shuffle, resource management, recovery or table-format capabilities, or fixing mechanism-level problems, inspect the existing project call chain, data structures, invariants and tests, then inspect the corresponding pinned upstream source and tests before editing implementation code.
+- Prefer Spark for relational optimization, distributed planning, Stage/Task, scheduling, Shuffle and AQE; DuckDB for task-local execution, expressions, types, aggregate states and spill; PostgreSQL for frontend integration, binding, permissions and Portal behavior; and the relevant format specification and official implementation for table formats and storage protocols. Use existing dependency sources first; use official repositories and documentation when external lookup is needed.
+- Before implementation, identify the upstream project and exact version or commit, relevant files/classes/functions and tests, normal execution, failure and recovery behavior, and what this project will adopt or adapt and why. A progress update is sufficient for a small fix; record complex work in its owning work item. Names, conceptual descriptions, memory or claims of being "Spark-like" are not source evidence.
+- Where an applicable mature upstream mechanism exists, preserve its essential semantics, state transitions and correctness constraints, making only the adaptations needed by the established project architecture. Do not import upstream language, process layout or dependencies in ways that change this project's assigned responsibilities.
+- If no applicable implementation is found, or a departure is necessary, first report the search scope, concrete incompatibility, smallest compatible alternative and impact, then discuss the proposed departure. Failure to find source is not proof that upstream lacks the capability. Ordinary compatible adaptation within the authorized scope does not require repeated approval; changes to core mechanisms, state authority or recovery semantics require discussion first.
+- Delivery reports for these changes must include open-source evidence and differences: source actually inspected, mechanisms adopted, retained differences and verification scope. Explicitly mark uninspected areas; do not claim the corresponding mechanism has been migrated without source evidence.
+
 ## Making changes
 
 - Make the smallest complete change that satisfies the task. Explain any necessary scope expansion before proceeding beyond the assigned scope.
