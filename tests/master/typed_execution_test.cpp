@@ -5,6 +5,9 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/optimizer_feedback.hpp"
+#include <fstream>
+#include <sstream>
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/worker/server.hpp"
@@ -159,8 +162,20 @@ void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server)
             const auto compiled=compile_bound_graph(bound,tables,3,strategy,{},options);
             validate_relational_compilation(compiled);
             const auto saved=decode_plan(encode_plan(compiled.plan,"rbo-roundtrip"),"rbo-roundtrip");
-            NetworkCoordinator query(root/("rbo-"+std::to_string(scenario)+(enabled?"-on":"-off")+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast")),{server.endpoint()});
+            const auto job=root/("rbo-"+std::to_string(scenario)+(enabled?"-on":"-off")+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast"));
+            NetworkCoordinator query(job,{server.endpoint()},{},{},{},make_optimizer_feedback_plan(compiled));
+            const bool diagnostic_failure=scenario==0 && !enabled && strategy==JoinStrategy::Shuffle;
+            if(diagnostic_failure)fs::create_directory(job/"optimizer-feedback.tmp");
             const auto result=query.execute(saved);
+            std::ifstream feedback_file(job/"optimizer-feedback.txt");
+            std::ostringstream feedback; feedback<<feedback_file.rdbuf();
+            if(diagnostic_failure)require(!fs::exists(job/"optimizer-feedback.txt"),"failed diagnostic published a partial report");
+            else {
+                require(feedback.str().find("availability available")!=std::string::npos,"missing compiled optimizer feedback");
+                require(feedback.str().find("complete-selected-stage-output")!=std::string::npos,"no complete runtime feedback boundary");
+                require(feedback.str().find("actual_logical_bytes unknown not-collected")!=std::string::npos,"stored bytes masqueraded as logical payload");
+                require(feedback.str().find(query.query_id())!=std::string::npos,"feedback query identity mismatch");
+            }
             const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
             require(db.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") SELECT * FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences").rows==0,"RBO changed four-way Join bags/NULLs/filters");
             if(enabled) {

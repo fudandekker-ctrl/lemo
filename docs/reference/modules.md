@@ -23,6 +23,8 @@
 
 `src/cli/open_table_execution.cpp` 组合普通文件读写及可选 Hudi 原型，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。分布式写入通过 CLI 注入的 NativeTableWriter 与 master 的 prepare/confirm 回调衔接；Remote v6 携带不透明 native context，Worker 核心只负责调用，master 仍选择完整 Attempt。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。
 
+预计/实际反馈仍归 master：`planning/optimizer_feedback.cpp` 固定编译绑定与覆盖证据，`query/optimizer_feedback.cpp` 核对最终选中输出并生成诊断。`CompiledQuery` 仅为编译器到查询服务的本地交接，不增加共享 plan/ 的运行状态或 wire 字段；契约见[优化器反馈](optimizer-framework.md#预计与实际反馈关联)。
+
 ## 公共基础
 
 | 模块 | 构建库 | 边界 |

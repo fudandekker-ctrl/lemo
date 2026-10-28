@@ -145,7 +145,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables,scan,optimizer](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan,optimizer);};
+            compiler=[tables,scan,optimizer](const std::string &sql,uint32_t partitions){return cspark::compile_feedback_query(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan,optimizer);};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
@@ -158,7 +158,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
-                return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
+                return cspark::compile_feedback_query(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
@@ -176,7 +176,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(base.table_id==target.snapshot->table_id && base.metadata_uri==target.snapshot->metadata_uri &&
                         base.schema==target.source_schema && base.revision==target.snapshot->snapshot_id,"fixed INSERT target changed");
                 cspark::InternalTableFormat{}.plan(base,cspark::LocalFileIO{});
-                auto plan=lower(statement.query,partitions,principal);
+                auto plan=lower(statement.query,partitions,principal).plan;
                 cspark::append_internal_table_sink(plan,base.schema);
                 return cspark::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {

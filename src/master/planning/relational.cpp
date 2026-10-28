@@ -673,6 +673,7 @@ RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCata
     auto rdds = plan_rdds(relational.graph, partitions, scan);
     auto physical = planning_detail::compile_rdd_boundaries(rdds);
     RelationalCompilation result;
+    for (const auto &node : plan.graph->operators.nodes) result.original_logical_nodes.push_back(node.id);
     result.plan = std::move(physical.plan);
     result.bindings = std::move(relational.bindings);
     result.rewrites = std::move(relational.rewrites);

@@ -3466,6 +3466,11 @@ def main():
             job=next(iter(active_plans)).parent
             proof=job/'result-coalescing.plan'
             assert proof.is_file(),list(job.iterdir())
+            feedback=(job/'optimizer-feedback.txt').read_text()
+            assert 'availability available' in feedback
+            assert 'original_plan_sha256 '+hashlib.sha256((job/'execution.plan').read_bytes()).hexdigest() in feedback
+            assert any(reason in feedback for reason in ['effective-stage-changed','effective-input-lineage-changed'])
+            assert 'actual_logical_bytes unknown not-collected' in feedback
             evidence=root/label;shutil.copytree(job,evidence)
             original=(evidence/'execution.plan').read_text()
             records=[evidence/'result-coalescing.plan']+sorted((evidence/'adaptive-revisions').glob('*.plan'))

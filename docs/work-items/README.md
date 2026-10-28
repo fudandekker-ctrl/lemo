@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [预计/实际反馈关联](optimizer-estimate-actual-feedback.md)
+
 - [RPC 超时修复与优化器策略审计](transport-reuse-and-strategies.md)
 
 - [AQE候选、核验和激活诊断](aqe-candidate-lifecycle.md)

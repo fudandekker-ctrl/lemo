@@ -7,6 +7,7 @@
 
 namespace cspark {
 class TaskSchedulerImpl;
+class OptimizerFeedbackPlan;
 struct RemoteResultFile {
     TaskIdentity identity;
     uint32_t output = 0;
@@ -42,7 +43,8 @@ struct NativeWriteCallbacks {
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {},
-        std::shared_ptr<TaskSchedulerImpl> scheduler = {});
+        std::shared_ptr<TaskSchedulerImpl> scheduler = {},
+        std::shared_ptr<const OptimizerFeedbackPlan> feedback = {});
     ~NetworkCoordinator();
     // Same-host continuation of an unfinished ordinary query; keeps identity,
     // retry budget and delivery mode. Partitioned modes return their local/remote manifest.

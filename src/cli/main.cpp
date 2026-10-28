@@ -2,6 +2,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/optimizer_feedback.hpp"
 #include "cluster.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/task.hpp"
@@ -395,18 +396,19 @@ void run_sql_cli(int argc, char **argv) {
                                          binding.metadata_uri, source.schema};
         tables.emplace(name, format.plan(snapshot, *io).table);
     }
-    const auto plan = [&] {
+    const auto compiled = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            return cspark::lower_bound_plan(*public_plan, tables, count, strategy, scan, optimizer);
+            return cspark::compile_feedback_query(*public_plan, tables, count, strategy, scan, optimizer);
         }
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        return cspark::lower_bound_plan(logical, tables, count, strategy, scan, optimizer);
+        return cspark::compile_feedback_query(logical, tables, count, strategy, scan, optimizer);
     }();
+    const auto &plan = compiled.plan;
     std::cout << cspark::describe_plan(plan);
     if (!explain) {
-        cspark::NetworkCoordinator coordinator(argv[2], workers, options);
+        cspark::NetworkCoordinator coordinator(argv[2], workers, options, {}, {}, compiled.feedback);
         const auto result = coordinator.execute(plan);
         std::cout << "result=" << result << '\n';
     }

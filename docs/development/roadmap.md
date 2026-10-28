@@ -37,7 +37,7 @@
 
 ## 优化器的当前依赖顺序
 
-当前策略对照和细化迁移依赖见[优化器策略迁移](optimizer-strategy-migration.md)；下一切片建议为预计/实际反馈关联，具体规则继续按需求选择。
+当前策略对照和细化迁移依赖见[优化器策略迁移](optimizer-strategy-migration.md)；预计/实际反馈已按可证明的完整物化边界接通，具体规则继续按需求选择。
 
 本轮用户已授权在 RBO/CBO/AQE 边界内持续推进，实施证据见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。现有有界 RBO → 固定来源列统计 → Project/Filter → InnerJoin/Aggregate 估计及 opt-in 成本选择已接通；AQE 仍基于已选物化输出，子规则和稀疏广播门禁可单独控制。
 
@@ -56,6 +56,6 @@ NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左�
 
 规则阶段生命周期/预算/停止状态和编译期诊断已按[本轮执行框架](../work-items/optimizer-rule-execution.md)实施，具体策略保持按需开发。
 
-CBO候选决策与诊断已按[本轮切片](../work-items/cbo-candidate-decisions.md)收敛，未扩展具体策略；AQE交接也已完成，下一共同基础是预计/实际反馈关联。
+CBO候选决策与诊断已按[本轮切片](../work-items/cbo-candidate-decisions.md)收敛，未扩展具体策略；AQE交接也已完成，共同反馈基础已按[本轮契约](../reference/optimizer-framework.md#预计与实际反馈关联)接通。
 
 AQE候选/核验/激活诊断已按[本轮切片](../work-items/aqe-candidate-lifecycle.md)落地；框架后续仍需依据真实需求完善规则内部原因和预计/实际反馈，不据阶段诊断宣称完整优化器或原子安装。

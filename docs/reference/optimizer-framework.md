@@ -77,3 +77,19 @@
 纯候选数据只描述当时的优化/编译上下文：node/pass/rewrite_index关联已有改写日志；搜索节点可能随后退休，不能把它当作最终物理节点。输入行数和logical bytes保留Exact/Upper/Estimated/Unknown及来源/未知原因。实现选择pass=0，表示规则改写后的物理选择；搜索pass随原cost-reorder轮次标记。不同单位/模型的成本不混合比较，也不新增全局成本或统计缓存。
 
 `CostDiagnostics`由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递，共享一个决策记录预算；预算取已有max_diagnostic_events（0～10000、默认256），与规则事件分别计数。达到上限仅增加omitted，后续完整决策照常执行；汇总explain给cbo_decisions/cbo_omitted，活跃传输比较的节点说明给各候选原因。关闭CBO或显式策略分别记disabled/explicit-strategy，不执行新模型；缺Catalog仍由已有阶段missing-sources表达。未新增CLI策略开关、公共wire、运行时反馈或AQE规则。
+
+## 预计与实际反馈关联
+
+`master/optimizer_feedback.hpp`提供只读 `OptimizerFeedbackPlan` 和结构化报告。普通 PG 的 cluster plan resolver 及 CLI `sql` 使用 `CompiledQuery` 交接 ExecutionPlan 与可选反馈证据；旧编译回调仍可返回 ExecutionPlan，明确得到 `missing-compilation-evidence`。该值仅在 master 内传递，不增加 BoundPlan/Task/ExecutionPlan 编码、持久恢复状态或策略配置。原编译/调度/输出选择职责不变。
+
+快照由已校验的 `RelationalCompilation` 创建，独立 codec 快照固定原执行计划；保留优化后绑定的 rows/logical_bytes 及 kind/origin/unavailable、rows 上界、原逻辑节点 ID、identity_aliases 和可观测边界。alias 继承的是最终 canonical binding 的估计，不冒充改写前的估计。被融合的完整 Sort、被删除且没有身份别名的节点也列出，分别标 `fused-logical-output` / `retired-logical-output`；未知不写零。
+
+fragment link 只证明分区内关系。反馈仅接纳同一逻辑节点在同一 Stage/port 上覆盖全部原 Task 的物化输出，且来源为生产计算或直接固定来源读取。指向其他 Stage 的 Input、重用 Exchange 的读取链接不作为新生产；多个完整边界无法唯一选择时标 `ambiguous-materialized-boundary`，不累加重复消费。融合中间值/不完整覆盖标 `no-complete-materialized-boundary`。原编译字段身份/Schema/Exchange 证明仍由既有校验器负责，不根据节点名或 Schema 相同推断关系相同。
+
+成功发布计算输出后，Coordinator 从最终选中完整 ResultManifest 集合生成 `optimizer-feedback.txt`，绑定 query ID 和原 `execution.plan` SHA-256，校验实际身份、输出布局、重复 Task/Attempt 和溢出。只统计选中 Attempt，不把失败、被替换或失效输出累加。报告是计算诊断，不证明 Catalog 事务已提交、PG 已消费全部结果或数据可用于恢复。
+
+本切片对发生 AQE 定义变化的 Stage 保守标 `effective-stage-changed`；Stage 本身未变但上游生产谱系变化时标 `effective-input-lineage-changed`，固定来源上下文变化时标 `effective-source-context-changed`。只有本身及传递输入谱系保持不变的 Stage 才继续关联。即使实际变换保持全关系语义，也不凭 Stage ID 相同沿用旧 Task 覆盖证明。缺选中 Stage/port 分别标未知。恢复不重新编译、不加载旧反馈授权读取；先删除崩溃残留，成功后标 `missing-compilation-evidence`。更广的 AQE 修订映射需要沿已验证修订另补证明，不在本轮猜测。
+
+实际值分开表达 `actual_rows` 和 `actual_stored_bytes`（被观测 Stage 输出 Parquet 文件字节）；它不是原文件输入量、解压后逻辑有效载荷或 Hash 内存。manifest 不测逻辑字节，`actual_logical_bytes` 固定标未知，不计算跨单位字节偏差。行数比较区分 `exact-match/mismatch`、`within/exceeds-upper`、`estimate-unknown`；仅 Estimated 行数计算 q-error=max(预计,实际)/min(预计,实际)。均为零时 q-error=1；恰一侧为零标 `zero-mismatch`、q-error 未知，不生成无穷值。独立 rows 上界也有核验结果；违反证明只记录诊断，不改变计划或查询结果。
+
+快照默认最多 256 节点，可经 C++ 工厂设置 0～10000；省略数明确记录。每节点最多保留 64 个选中身份，并记录选中总数与省略数；文本最多 1MiB，按完整节点截断并附 `omitted_rendered_nodes`。不改变原 stage-statistics 文件或查询观察协议。文件在 Query 目录有效期间可读，释放时随 Query 删除；配置既有 `CSPARK_AQE_TELEMETRY_DIR` 时随原诊断文件复制保留。写入/编码/映射失败清理部分文件、报告不可用，不覆盖已发布结果或查询错误。诊断文本尚不是长期稳定外部 API。

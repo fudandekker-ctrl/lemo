@@ -74,6 +74,8 @@ struct RelationalFragmentLink {
 };
 struct RelationalCompilation {
     ExecutionPlan plan;
+    // Original logical identities, including boundaries retired by fusion/RBO.
+    std::vector<uint32_t> original_logical_nodes;
     std::vector<RelationalBinding> bindings;
     std::vector<RelationalFragmentLink> links;
     std::map<uint32_t, uint32_t> rdd_datasets;
