@@ -1453,3 +1453,18 @@ grouped-local-build.log构建通过（两处既有copyObject指针告警）；gr
 为覆盖该准备步骤在其他普通分组消费者中的交接，增加纯分组→目标generate_series及纯分组→ROW_NUMBER两条PG对照；运行源码/二进制不变。grouped-local-combination-boundaries.log / runs/pg-resident-1q8cunkq/grouped-local-boundaries.json实际0项240基础矩阵、11项附加检查通过，包含上述9项重验及新增2项，不冒称重跑240项。没有通过缩窄准备规则来规避窗口/SRF组合检查。
 
 grouped-local-registration.log预览pg_adapter/module_boundaries，grouped-local-core.log实际2/2通过。Python语法、五份变更文档本地链接及diff检查通过。未改Worker/协议/依赖/Bootstrap，复用既有行HAVING、封闭CTE、类型、排序及恢复证据，不重跑全仓/性能/物理多机；未声明所有GROUP BY/HAVING或最新main联合验收完成。含聚合的混合行条件、未证明总性/一般可失败RHS等仍按普通实现事项继续，未推送，总目标active。
+
+
+## 固定分组键的结果与混合HAVING控制（阶段性收尾）
+
+基线0cfda67。AggregateControl按原GROUP BY目标结构匹配含本层字段的完整分组表达式，允许其参与聚合外结果CASE、键值输出和混合HAVING的OR/CASE/COALESCE/比较。完整表达式匹配不允许任意本层或外层Var；后续grouped_correlation_keys仍要求所有分组键都由关联等式固定，整体候选/错误状态仍通过总性校验。混合HAVING留在聚合后，结果分支不隐藏已消费输入错误；实际需求仍由同次custom/generic PG聚合身份、常量化及实际计划共同确认。没有更换规划/执行体系或新增公共状态编码。
+
+mixed-group-build.log构建通过（两处既有copyObject指针告警）；mixed-group-final.log / runs/pg-resident-cadxpx66/mixed-group-control-acceptance.json完整入口退出0，280项为118条独立PG结果、162条错误（PG 21000/2201W/2201X各54，C++按消息核对，远端SQLSTATE仍可能XX000），另13项附加检查通过。覆盖HAVING键OR聚合、键CASE/COALESCE、HAVING可失败值比较键、结果键CASE、键值输出配可失败HAVING、多聚合，custom/generic、NULL阈值、空/重复/缺组及正/零/空/负切片。非固定分组和混合外层控制仍明确拒绝，未靠MIN/MAX合并多个结果组。
+
+mixed-group-expression-boundaries.log / runs/pg-resident-1k79w5zh为49项附加检查；mixed-group-result-regression.log / runs/pg-resident-otzuve9n/aggregate-control-acceptance.json通过原182条PG结果/70条需求错误及3围栏。收尾代码复核把键许可限定为correlation_operand_side==1，仅常量/参数继续原控制逻辑，避免给旧常量分组增加需求元数据依赖。mixed-group-checked-build.log重建后，mixed-group-checked-boundaries.log / runs/pg-resident-bi_yq7hc为50项附加检查，新增常量分组配外层DENSE_RANK的旧需求路径。上述280/252矩阵中的分组键为本层Var（或无键许可匹配），新增限定不改变其已验证路径；明确作为历史复用，不宣称在最后制品重跑。
+
+追加WHERE空输入探针mixed-group-null-source-probe.log / runs/pg-resident-3qwhz60q复现真实缺口：source_where/custom/NULL/1,0，PG六行标量NULL，C++0A000 aggregate transition identity not preserved。显式分组WHERE被同次参数常量化为NULL后，原生规划删除整个分组，旧身份消去证明仅看目标/HAVING，未证明零组。fold_aggregate_control现仅对普通显式分组额外常量化WHERE，FALSE/NULL合取项证明没有结果组，可移除该查询目标/HAVING身份；实际查询及standard_planner仍使用原快照。保留RTE/CTE来源，且仍需实际计划缺失身份或恒假输入门控共同确认。全局空聚合仍有一行，可能消费结果/HAVING子查询，因此不应用这条WHERE零组规则；分组集也不应用。
+
+mixed-group-empty-build.log最终构建通过（两处既有copyObject指针告警）；mixed-group-empty-boundaries.log / runs/pg-resident-j1r577_9/mixed-group-boundaries.json完整入口退出0，实际0项基础矩阵、68项附加检查。含完整CAST键、参数CASE键和WHERE参数输入域三类36+18条custom/generic需求比较（包括custom消去MAX而generic仍报21000、NULL WHERE没有组）、常量分组旧路径、原组合/权限及非固定/外层/非总性/分组集准入检查。原生结果和C++结果/错误消息逐项对照，不把68项称作280项重验。
+
+用户随后明确要求阶段性结束、不再扩展实现或启动测试。本批功能边界已有最终构建及68项边界验证，整理为独立提交；收尾指令后未启动任何测试、未追加pg_adapter/module_boundaries或完整回归，也不把此前280/252或其他模块历史结果当作最终制品全量通过。剩余混合外层行HAVING、行依赖CTE、一般可失败RHS/多组及未证明需求域等普通实现缺口仍保留；递归工作表、非内联UDF和TIMESTAMPTZ日历时区权威仍需另行讨论。未经授权未推送，原目标按用户要求暂停，不标为全部完成。侧聊新增的开源借鉴计划不属于本批提交，也不授权自动续作。
