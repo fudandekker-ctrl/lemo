@@ -113,23 +113,15 @@ void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
         const auto &field = schema[column];
         if (native.data[column].GetType().ToString() != type_sql(field.type))
             throw std::runtime_error("native chunk type differs from contract");
-        for (duckdb::idx_t row = 0; row < native.size(); ++row) {
-            auto value = native.GetValue(column, row);
-            if (value.IsNull()) {
-                if (!field.nullable) throw std::runtime_error("NULL violates task schema contract");
-                continue;
-            }
-            if (field.type.kind == TypeKind::Decimal) {
-                auto text = value.ToString();
-                auto first = text.find_first_not_of("-0.");
-                // DuckDB DECIMAL(38) uses HUGEINT backing storage whose range
-                // exceeds 38 decimal digits. Check the declared decimal range.
-                if (first != std::string::npos) {
-                    auto dot = text.find('.');
-                    const auto end = dot == std::string::npos ? text.size() : dot;
-                    if (first < end && end - first > field.type.precision - field.type.scale)
-                        throw std::runtime_error("native value exceeds declared DECIMAL precision");
-                }
+        // Values and DECIMAL range checks belong to DuckDB's operators and
+        // casts. Only the output's declared NOT NULL contract is ours.
+        if (!field.nullable) {
+            duckdb::UnifiedVectorFormat format;
+            native.data[column].ToUnifiedFormat(native.size(), format);
+            if (!format.validity.AllValid()) {
+                for (duckdb::idx_t row = 0; row < native.size(); ++row)
+                    if (!format.validity.RowIsValid(format.sel->get_index(row)))
+                        throw std::runtime_error("NULL violates task schema contract");
             }
         }
     }

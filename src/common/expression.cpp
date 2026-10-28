@@ -221,6 +221,9 @@ std::string expression_sql(const Expression &e) {
 } // namespace cspark
 
 namespace cspark {
+// Conservative fallibility classification for relational rewrites and lazy
+// window arguments. It is not a request to execute/materialize a subtree:
+// DuckDB owns evaluation and reports errors for the work it consumes.
 bool expression_requires_acceptance(const Expression &expression,unsigned depth) {
     if(!expression)return false;
     if(depth>=64)throw std::invalid_argument("expression acceptance depth");

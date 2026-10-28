@@ -76,7 +76,7 @@ GREATEST/LEAST 忽略 NULL，全 NULL 返回 NULL，使用显式共同类型。C
 
 LPAD/RPAD 按 Unicode 码点处理长度；NULL、负长度、空填充与分配上限保持显式规则。REPEAT 按 UTF8 字节重复、非正次数为空串、严格 NULL 传播，并在分配前检查 PG 实际字节上限 1073741819；不表示 BINARY/ARRAY 重复已开放。
 
-已有 LOWER 使用 C locale 的 ASCII 大写转换，非 ASCII 保持。浮点 ROUND 保留 PG ties-even 等兼容差异，见[差异清单](type-semantics-differences.md)。LIMIT、TopK、HAVING 或输出裁剪不能吞掉已约定必须暴露的类型/溢出错误。
+已有 LOWER 使用 C locale 的 ASCII 大写转换，非 ASCII 保持。浮点 ROUND 保留 PG ties-even 等兼容差异，见[差异清单](type-semantics-differences.md)。cspark 的关系改写仍保留显式兼容求值边界；任务内 LIMIT、TopK、HAVING 和输出裁剪服从固定 DuckDB 的优化及错误处理，允许消除未消费计算。不得以强制中间物化重新求值已消除的子树。
 
 <a id="cte"></a>
 <a id="cte-two-step-authorized"></a>

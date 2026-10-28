@@ -203,6 +203,24 @@ int main() {
         // Auxiliary SQL creates input only; tested compute uses native operators.
         executor.query("COPY (SELECT CASE WHEN i % 100 = 0 THEN NULL ELSE i END::BIGINT AS k FROM range(10000) t(i)) TO " +
             cspark::sql_string(input) + " (FORMAT PARQUET)");
+        {
+            using namespace cspark;
+            using namespace duckdb;
+            DataChunk chunk;chunk.Initialize(Allocator::DefaultAllocator(),{LogicalType::BIGINT});
+            chunk.SetCardinality(3);
+            chunk.SetValue(0,0,Value::BIGINT(1));chunk.SetValue(0,1,Value(LogicalType::BIGINT));chunk.SetValue(0,2,Value::BIGINT(3));
+            Schema schema{{1,"k",{TypeKind::BigInt},true}};
+            validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);
+            schema[0].nullable=false;bool rejected=false;
+            try{validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);}catch(const std::exception &){rejected=true;}
+            require(rejected,"NOT NULL output accepted a NULL");
+            SelectionVector selection(2);selection.set_index(0,2);selection.set_index(1,0);
+            chunk.Slice(selection,2);
+            validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);
+            schema[0].type={TypeKind::Integer};rejected=false;
+            try{validate_chunk(reinterpret_cast<duckdb_data_chunk>(&chunk),schema);}catch(const std::exception &){rejected=true;}
+            require(rejected,"output schema type mismatch accepted");
+        }
         int64_t sum = 0;
         auto stats = executor.query(scan(input, 10), [&](duckdb_data_chunk chunk) {
             auto values = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));

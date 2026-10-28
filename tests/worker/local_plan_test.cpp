@@ -1283,6 +1283,28 @@ int main() {
             LocalInputBinding mixed{3, {left_file, right_file}, false, {ParquetReadRange{0, 2}, {}}};
             require(executor.query(bind_local_output(scan, {mixed}, 0)).rows == 6, "mixed whole/range binding changed bag semantics");
         }
+        {
+            // Arithmetic, narrowing CAST and non-root aggregate stay in one
+            // native query. A regular file cannot host checked intermediates.
+            LocalPlan fused;fused.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            auto value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+            value=cast_expression(value,{TypeKind::Decimal,7,2});
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+            project.schema={{18,"v",value->type,true}};project.expressions={value};
+            LocalPlanNode sum;sum.id=2;sum.kind=LocalNodeKind::Aggregate;sum.children={1};
+            sum.schema={{19,"s",{TypeKind::Decimal,38,2},true}};
+            sum.aggregates={{LocalAggregateKind::Sum,column(0,project.schema[0])}};
+            LocalPlanNode result;result.id=3;result.kind=LocalNodeKind::Project;result.children={2};
+            result.schema=sum.schema;result.expressions={column(0,sum.schema[0])};
+            fused.nodes={input,project,sum,result};fused.outputs={{0,3,true}};
+            std::string actual;
+            execute_local_output(fused,{{0,{left_file},false}},0,executor,left_file,[&](duckdb_data_chunk chunk){
+                validate_chunk(chunk,result.schema);
+                actual=reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).ToString();return true;
+            });
+            require(actual=="7.00","fused arithmetic/CAST/SUM changed result or required temporary materialization");
+        }
         LocalPlan plan; plan.inputs = {{3, schema}, {7, schema}};
         LocalPlanNode left; left.id = 10; left.input_port = 3; left.schema = schema;
         LocalPlanNode right = left; right.id = 20; right.input_port = 7;
@@ -1314,8 +1336,8 @@ int main() {
             require(executor.query("SELECT * FROM read_parquet("+sql_string(target.string())+") WHERE total=3.75").rows==1,"NULL CASE aggregate changed result");
             require(fs::is_regular_file(blocked),"NULL CASE changed temporary sentinel");
         }
-        // A downstream false predicate cannot hide an invalid intermediate
-        // aggregate. Acceptance happens inside the Task, without a Stage cut.
+        // DuckDB may eliminate an unconsumed aggregate, but a consumed SUM
+        // must still report its native DECIMAL overflow before publication.
         {
             const auto huge_file=directory/"checked-overflow.parquet";
             executor.query("COPY (SELECT 60000000000000000000000000000000000000::DECIMAL(38,0) v FROM range(2)) TO "+sql_string(huge_file.string())+" (FORMAT PARQUET)");
@@ -1332,8 +1354,14 @@ int main() {
             rejected.local_plan=checked;rejected.inputs={{huge_file,fs::file_size(huge_file)}};
             rejected.input_ports={{0,{0}}};rejected.output_ports={{0,OutputLayout::Single,1,0,0}};
             rejected.output_directory=directory/"checked-overflow-output";
-            bool failed=false;try {execute_task(rejected,&executor);}catch(const std::exception &error){const std::string detail=error.what();failed=detail.find("exceeds declared DECIMAL precision")!=std::string::npos || detail.find("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)")!=std::string::npos;}
-            require(failed && !fs::exists(rejected.output_directory) && !fs::exists(rejected.output_directory.string()+".tmp"),"hidden intermediate overflow published output or leaked files");
+            execute_task(rejected,&executor);
+            require(fs::exists(rejected.output_directory),"eliminated aggregate did not publish empty output");
+            rejected.local_plan->nodes={scan,sum};
+            rejected.local_plan->outputs={{0,1,true}};
+            rejected.identity.query_id="consumed-overflow";
+            rejected.output_directory=directory/"consumed-overflow-output";
+            bool failed=false;try {execute_task(rejected,&executor);}catch(const std::exception &error){failed=std::string(error.what()).find("Overflow in SUM of DECIMAL")!=std::string::npos;}
+            require(failed && !fs::exists(rejected.output_directory) && !fs::exists(rejected.output_directory.string()+".tmp"),"consumed overflow published output or leaked files");
             executor.query("SELECT 1");
         }
         const auto decoded = decode_local_plan(encode_local_plan(plan));
