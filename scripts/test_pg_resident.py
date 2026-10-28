@@ -22,9 +22,25 @@ import time
 import duckdb
 from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc
+from pg_frontend import identifier
 ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
+
+def bind_test_source(socket_path, relation, source, schema='business'):
+    """Use the CLI's SQL and fresh backends, without launching Python/psql per table."""
+    def execute(sql):
+        client=Client(socket_path)
+        try:
+            client.socket.settimeout(30)
+            rows,errors,_,_=client.query(sql)
+            if errors:raise AssertionError((sql,errors))
+            return rows
+        finally:
+            client.socket.close()
+    ddl=execute('SELECT pg_catalog.cspark_source_ddl('+','.join(literal(s) for s in [schema,relation,source])+')')
+    assert len(ddl)==1 and len(ddl[0])==1 and ddl[0][0],ddl
+    execute('BEGIN; CREATE SCHEMA IF NOT EXISTS '+identifier(schema)+'; '+ddl[0][0]+'; COMMIT')
 
 def assert_shared_hash_join(physical):
     exchanges=[shlex.split(line) for line in physical.splitlines()
@@ -44,7 +60,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -285,22 +301,39 @@ def main():
             if errors:raise AssertionError((sql,errors,(frontend/'postgres.log').read_text()))
             return rows
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
+        bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
+        bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
-            run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
-        for name,path in statistics_tables:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
-        for name,path in optimizer_tables:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
-        if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
+            bind_test_source(sockets/'.s.PGSQL.55439', name, name)
+        for name,path in statistics_tables:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
+        for name,path in optimizer_tables:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
+        if args.case=='uuid':bind_test_source(sockets/'.s.PGSQL.55439', 'uuid_values', 'uuid_values')
         if args.case=='integer-types':
-            for name in integer_files:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
+            for name in integer_files:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         if args.case=='temporal':
-            for name in temporal_files:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
-        if args.case=='timestamp':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','timestamp_values','--source','timestamp_values'])
-        if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
+            for name in temporal_files:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
+        if args.case=='timestamp':bind_test_source(sockets/'.s.PGSQL.55439', 'timestamp_values', 'timestamp_values')
+        if args.case=='blob':bind_test_source(sockets/'.s.PGSQL.55439', 'blob_values', 'blob_values')
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='network-frontend-boundaries':
+            assert query('/* PG comment */ SELECT o."user_id" AS "Key",o.amount AS "a""b" FROM business.orders o WHERE ((o.amount>=10)) ORDER BY o.user_id LIMIT 3')==[['10','10'],['11','11'],['12','12']]
+            assert query('SELECT o.user_id,COUNT(*) AS n FROM business.orders o -- line comment\n GROUP BY o.user_id ORDER BY o.user_id LIMIT 2')==[['0','1'],['1','1']]
+            # Parser/binder guards belong to the real frontend, not the network executor fixture.
+            for sql,state in [
+                ('SELECT missing FROM business.orders','42703'),
+                ('SELECT * FROM business.unregistered_relation','42P01'),
+                ('SELECT amount,SUM(amount) FROM business.orders','42803'),
+                ('SELECT amount FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id','42702'),
+                ('SELECT user_id FROM business.orders GROUP BY amount','42803'),
+                ('SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id HAVING COUNT(*)>0','42803'),
+                ('SELECT user_id INTO public.forbidden_network FROM business.orders','0A000'),
+                ('SELECT (','42601')]:
+                failed(sql,state)
+                assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            print('PASS resident parser/binder guards and error recovery',flush=True)
+            return
         if args.case=='optimizer-audit':
             from optimizer_calibration import calibrate
             cases=[

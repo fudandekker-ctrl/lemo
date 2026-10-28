@@ -161,8 +161,10 @@ def main():
             wait_ready(lambda: (root / name / 'endpoint').is_file(), proc, name)
         catalog = (root / 'catalog/endpoint').read_text().split()[0]
         worker = (root / 'worker/endpoint').read_text().split()[0]
+        bound = root / 'storage-source.bound'
+        bound.write_bytes(run([args.binary, 'catalog-export', catalog, 'orders', 'hdfs', args.extensions, 'orders']))
         common = ['--catalog', catalog, '--catalog-table', 'orders', '--storage', 'hdfs',
-                  '--extensions', args.extensions, '--sql', 'SELECT * FROM orders', '--worker', worker]
+                  '--extensions', args.extensions, '--bound-plan', str(bound), '--worker', worker]
         run([args.binary, 'sql', root / 'nonempty'] + common)
         run([args.binary, 'catalog-backfill-references', catalog, 'orders', '2', args.extensions])
         helper(uri, 'check-nonempty-query', args.extensions, root)

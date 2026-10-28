@@ -225,8 +225,12 @@ try:
                         time.sleep(.01)
                 catalog = (root / 'catalog/endpoint').read_text().split()[0]
                 worker = (root / 'worker/endpoint').read_text().split()[0]
+                bound = root / 'storage-source.bound'
+                bound.write_bytes(subprocess.run([executable, 'catalog-export', catalog, 'orders', 'hdfs', sys.argv[2], 'orders'], env=env, capture_output=True, check=True).stdout)
+                count_plan = root / 'count.bound'
+                subprocess.run([sys.argv[3], 'count-all', str(bound), str(count_plan)], env=env, check=True, capture_output=True)
                 common = ['--catalog', catalog, '--catalog-table', 'orders', '--storage', 'hdfs',
-                    '--extensions', sys.argv[2], '--sql', 'SELECT COUNT(*) AS n FROM orders']
+                    '--extensions', sys.argv[2], '--bound-plan', str(count_plan)]
                 for command in ([executable, 'explain'] + common,
                                 [executable, 'sql', str(root / 'query')] + common + ['--worker', worker],
                                 [executable, 'catalog-backfill-references', catalog, 'orders', '1', sys.argv[2]]):
@@ -244,8 +248,10 @@ try:
                 for name in ('data-0.parquet', 'data-1.parquet', 'manifest.avro', 'list.avro'):
                     objects['/webhdfs/v1/' + name] = (root / name).read_bytes()
                 before = len(requests)
+                current_bound = root / 'nonempty.bound'
+                current_bound.write_bytes(subprocess.run([executable, 'catalog-export', catalog, 'orders', 'hdfs', sys.argv[2], 'orders'], env=env, capture_output=True, check=True).stdout)
                 command = [executable, 'sql', str(root / 'nonempty')] + common[:-1] + [
-                    'SELECT * FROM orders', '--worker', worker]
+                    str(current_bound), '--worker', worker]
                 result = subprocess.run(command, env=env, capture_output=True, timeout=15)
                 assert result.returncode == 0, result.stderr
                 worker_opens = {path for kind, path, q in requests[before:]

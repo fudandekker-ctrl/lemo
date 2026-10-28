@@ -193,8 +193,10 @@ def main():
         worker = start('worker', [args.binary, 'serve', '127.0.0.1', '0', root / 'worker'])
         wait_ready(lambda: (root / 'worker/endpoint').is_file(), worker)
         worker_address = (root / 'worker/endpoint').read_text().split()[0]
+        bound = root / 'storage-source.bound'
+        bound.write_text(run([args.binary, 'catalog-export', address, 'orders', 's3', args.extensions, 'orders']).stdout)
         run([args.binary, 'sql', root / 'query-result', '--catalog', address, '--catalog-table', 'orders',
-             '--extensions', args.extensions, '--storage', 's3', '--worker', worker_address, '--sql', 'SELECT * FROM orders'])
+             '--extensions', args.extensions, '--storage', 's3', '--worker', worker_address, '--bound-plan', str(bound)])
         assert rows(pq.read_table(root / 'query-result/result.parquet')) == rows(payload)
         stats = json.loads(run([args.binary, 'worker-stats', worker_address]).stdout)
         assert stats['executions'] == stats['completed_attempts'] == 1

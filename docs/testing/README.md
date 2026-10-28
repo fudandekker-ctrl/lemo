@@ -147,25 +147,31 @@ CTest 不再重复注册原全包；原 `network_test <cspark>` 手动入口仍�
 
 双向 EXCEPT ALL 继续检查额外行、缺失行、NULL 和重复次数。expected 和 actual 通过 MATERIALIZED CTE 各计算一次，再双向比较；避免将带大量计算的 oracle 或 Join 在一条验证语句中重复执行。仅改变测试 oracle 的计算组织，不缓存跨场景结果、不减少对晚到结果前后两次检查。
 
-## 6. 网络综合项计时与私有编译 fixture
+## 6. 网络综合项计时与直接计划 fixture
 
-network_cluster 每个历史 PASS 场景后打印 `TIMING <名称> <秒>`，表示上个计时点至该点的墙钟时间，包含本组准备、执行及校验，不是纯算子耗时；首项含 fixture 与可选恢复。CTest 的整项耗时还包括 wrapper 初始化和最终清理，不能把分段累计当作严格端到端时间。定位慢项优先看分段，避免凭总耗时缩减故障等待。
+network_cluster 每个 PASS 场景后打印 `TIMING <名称> <秒>`，表示上个计时点至该点的墙钟时间，包含本组准备、执行及校验，不是纯算子耗时；首项含 fixture。CTest 整项还包括进程初始化和最终清理，不能把分段累计当作严格端到端时间，不凭总耗时缩减故障等待。
 
-network_cluster 经 `scripts/test_network_planner.py` 在一次测试内拥有一个私有 PostgreSQL 17.4 Planner。每次请求重建 cspark 来源 schema/表映射，使用新 psql backend 真实编译，再按本次固定来源和 snapshot 适配；不缓存计划或编译结果。SQL、分区数量、数据量、断言、SIGKILL/SIGSTOP、超时和恢复预算保持原样。61 次编译不再重复 make/initdb/启停 postmaster；Python 子进程、映射 DDL 和逐次实际编译仍然存在。
+网络固定场景由 tests/master/network_plan_fixture.hpp 显式构造 owned 计划：单来源使用 v4 typed graph，双来源 Join 使用现有 v3 relational 计划。SQL 字符串只用于原 DuckDB 双向 EXCEPT ALL oracle，不再交给 PG/Python 编译。source Schema/固定身份、分区、数据、结果及全部网络故障断言保持；CLI sql/explain 场景使用已有 --bound-plan，明确不是 SQL parser 验证。
 
-`CSPARK_PRIVATE_PG_TEST_SOCKET` 仅由测试 wrapper 提供，且 query.py 要求 `CSPARK_PRIVATE_PG_DEBUG=1` 才能使用；依赖路径须匹配 wrapper。无该变量时仍按原独立 Planner 路径运行，不进入正常 resident frontend 执行。wrapper 串行接收编译请求，并在子测试结束/失败时关闭服务和自己持有的 PG。
+`pg_network_frontend` 是正式 resident PG 前端专项，检查注释/带引号别名、未知字段/关系、非法分组/歧义列、SELECT INTO 拒绝、语法错误及每次错误后的正常查询。网络测试本身不连接或启动 PG。
 
-`pg_private_session` 是新增短集成测试，覆盖映射/类型/来源身份隔离、未知列和旧表拒绝、错误后恢复、依赖不匹配拒绝、debug 门以及默认独立模式与复用模式 wire 一致。CTest 默认完整集合包含它，原有测试名仍全部保留。手动直接运行 network_test 仍使用原默认独立编译模式；需要复用 fixture 时用 CTest。
-
-计时和覆盖的历史证据见[交付记录](../work-items/master-dag-integration.md)，不把单项结果视为完整回归。
+原 scripts/test_network_planner.py、专用 test_network_planner_session.py/pg_private_session 和 query.py 的 CSPARK_PRIVATE_PG_TEST_SOCKET 转发分支已删除。其历史复用证据保留在[旧交付记录](../work-items/master-dag-integration.md)，不能当作当前执行路径；新的迁移与验证见[网络直接计划记录](../work-items/network-direct-plan-2026-10-28.md)。其余消费者也已迁移，旧私有编译器及构建入口已删除；最终验收范围见[退役记录](../work-items/private-planner-retirement.md)。
 
 ## 7. 其他私有 PG 重复准备
 
-`frontend`、`iceberg_scan`、`s3_scan` 也通过现有 `test_network_planner.py` 包装一次测试会话，测试命令原有参数和专用 Python 保持。frontend 每轮 11 次、scan_test 每轮 24 次请求都重新映射并真实编译，不再逐次 make/initdb/启停；不改 C++ 测试正文或扫描故障条件。
+原 `frontend` 已整理为 `planning_contracts`（tests/plan/planning_contracts_test.cpp）：保留表达式/字段身份、类型、Schema 发现、owned 计划 lowering、Auto/Shuffle、codec 和恢复描述检查，直接构造输入计划，不链接 frontend/CLI、不套私有 Planner、不启用 private debug。仅针对旧 PG 编译器的固定版本和不支持特性断言删除；已有 bound_plan 覆盖的重复聚合类型/阶段断言去重。逐项取舍与实际结果见[旧测试取舍审计](../work-items/legacy-test-retention-2026-10-28.md)。
 
-`pg_bound_plan`、`pg_relational` 等 Python 场景原本已在一个 Planner 上批量 export；`pg_aggregation`、`catalog_frontend` 的部分映射组仍单独拥有 Planner 并检查其关闭边界，这些场景分别拥有其 fixture 生命周期。正常 resident PG 测试要求关闭 private debug，不能套用该 wrapper。Hudi/Java 原生互操作按实际影响单独选择。
+`iceberg_scan`、`s3_scan` 已改为直接构造 owned BoundPlan 并调用既有 lowering，不启动私有 PG；其 CTest 命令不套 Planner wrapper，不设置 private debug，scan_test 不链接 frontend/CLI 库。快照、分区、空输入聚合、DuckDB 双向结果比较、对象缺失和 Worker 故障断言保留。末尾 CLI 检查使用已有 `--bound-plan` 验证 Catalog 固定快照交接，不再承担 SQL 解析/绑定覆盖；正式 SQL 覆盖归 resident 前端专项。实施与实际证据见[扫描测试直接计划迁移](../work-items/scan-direct-plan-2026-10-28.md)。
 
-只运行修改入口与现有 fixture 隔离检查；不能将这组测试通过视作同时进行的元信息合并验收。实际结果见[其他私有 PG 测试优化](../work-items/private-pg-expansion.md)。
+`file_tables`、`hudi_cow` 已使用 `open_table_plan_fixture` 生成显式 owned 计划，通过其 CLI 的 `--bound-plan` 输入执行，不再启动私有 PG，也不连接 resident PG。普通文件发布及 Hudi 原生互操作、固定读取、进程故障、回滚和归档断言保留；独立 Spark oracle 保留。更新前/更新后/旧 receipt 的 Schema 由 fixture 分别声明并经运行时严格核对。此组不再承担 SQL 编译覆盖，证据见[Hudi 直接计划迁移](../work-items/hudi-direct-plan-2026-10-28.md)。
+
+`hudi_cow` 的七次原生 Spark oracle 请求通过单项内专用 JVM 串行执行，每次使用 fresh SparkSession、清理 shared cache 并 refreshByPath 后新建读取，不缓存 Dataset/结果；writer、故障 agent 和被杀进程仍独立。默认单次 oracle 命令保留；`--oracle-session` 仅测试使用。启动/请求均有 deadline，父测试在 finally 关闭 stdin、等待并在超时时终止自己持有的进程。脚本在 artifacts 写 command-timings.json，单列 oracle 启动时间；命令计时不包含所有直接 Popen 故障步骤，不能当作完整端到端分解。Java oracle 源码变更后须重建，推荐使用表指南中的隔离构建及 CSPARK_HUDI_TEST_ORACLE 配置，不覆盖正在使用的安装。
+
+`hudi_distributed` 的四次原生 Spark read 同样使用单项专用 OracleSession，正常 read 使用新 session/缓存清理，写入者、fault agent、Worker 死亡、orphan 围栏和回滚进程仍独立；保留其原 150 秒命令等待上限。`internal_tables` 则由 internal_plan_fixture 每次从真实 Catalog/内部快照或写入 Parquet 生成固定来源计划，经 internal-sql --bound-plan 执行，保留历史版本、未知提交、SIGKILL、回收及旧计划拒绝，不启动 PG。见 [Hudi 记录](../work-items/hudi-direct-plan-2026-10-28.md)和[内部表迁移](../work-items/internal-direct-plan-2026-10-28.md)。
+
+四组 Python 后端契约现为 `bound_plan_contracts`、`relational_contracts`、`aggregation_contracts`、`catalog_contracts`，使用原生具名计划 fixture，保留 DuckDB bag/type oracle、NULL、快照推进、UUID/Schema 错配和无回退断言。SQL parser/绑定覆盖由正式 resident 专项承担。元信息与控制台 seed、服务集成及 S3/HDFS 读取同样使用固定计划；metadata_loop 的 resident SQL 交接和控制台真实前端仍保留。
+
+Hudi 不再重复普通 file_tables 的前置段；普通文件发布及公共参数拒绝由 file_tables 独立覆盖，Hudi 的数据量、原生 oracle 与故障场景保持。
 
 
 SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多行、NULL、CASE/COALESCE、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、前缀/零行/排序完整域OFFSET/LIMIT及MATERIALIZED完整域，并在停PG后对排序结果和零行输入各验证v58保存图三种恢复。修改受控标量表示或callback时同时选择`local_plan`、`worker_local_plan`；修改参数连接/类型时选择`pg_adapter`、`pg_values_subqueries`。这是受影响聚焦集合，不是全仓或完整SQL兼容验收。
@@ -301,3 +307,9 @@ CSPARK_RESIDENT_TIMING=1 ctest --test-dir build -j 1 --no-tests=error --output-o
 | cleanup | 原客户端/PG/子进程清理和日志关闭 |
 
 分段互不重叠，相同阶段多次进入累加。总时间从创建 artifacts 后到清理完成，不含 Python 启动/import，也不含计时文件写出及进程退出；与 CTest 墙钟的差值不能全部归为解释器开销。`body_ok` 与 `cleanup_ok` 分别记录正文和清理是否正常退出，均不替代 CTest 结果。失败正文时间包含等待和未完成场景，必须与成功样本分开。源码、测量结果和未计时对照见 [resident 计时记录](../work-items/resident-timing-2026-10-28.md)。
+
+## 9. resident 来源绑定的进程开销
+
+resident fixture 保留 `orders` 的真实 `pg_frontend.py bind` 命令行路径，其余来源使用测试已有的 PG wire 客户端发送相同 SQL。每个来源仍分别在两个新 backend 中查询 `cspark_source_ddl`、执行 `BEGIN / CREATE SCHEMA / DDL / COMMIT`；不共享会话、不缓存 DDL，不改变表顺序、来源校验、权限、数据或故障场景。失败立即终止准备，连接在 finally 中关闭，未提交事务由 PG 回滚。普通 22 个来源由此减少 21 个 Python 和 42 个 psql 子进程，连接数不变。
+
+辅助路径检查命令为 `python scripts/test_resident_binding.py`（使用能导入测试依赖的 Python）；这是直接脚本检查，尚未注册为 CTest 入口。实际场景及单次前后计时见[绑定提速记录](../work-items/resident-binding-speed-2026-10-28.md)，不将样本收益外推为完整回归收益。

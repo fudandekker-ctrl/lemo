@@ -27,7 +27,16 @@ cmake --build build
 
 Maven 下载地址在 `services/hudi/settings.xml`，依赖版本在两个 `pom.xml`，Hudi JAR 的 SHA-256 在 `artifacts.json` 并于 provisioning 校验。传递依赖尚未完整锁定。生成内容只在 `.deps/hudi/`；运行时直接启动已编译 Java 类，不运行 Maven 或 provisioning Python。可通过 `CSPARK_HUDI_BRIDGE=/absolute/launcher` 指定同版本适配进程入口。两套 Java classpath 独立，避免 Spark 与纯 Java Writer 的依赖混用。
 
-正常 SELECT 编译仍使用 `CSPARK_FRONTEND_DSN`，PG 受控来源映射须与 `--alias`、Schema 匹配。`CSPARK_PRIVATE_PG_DEBUG=1` 仅用于仓库历史/集成测试，不是新增的正常查询入口。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT。
+测试 oracle 可从已准备的固定 classpath 单独编译到一个新目录，不重新下载依赖或覆盖旧安装（JAVA_HOME 应指向 JDK 17）：
+
+```sh
+python3 scripts/build_hudi_oracle.py --java-home "$JAVA_HOME" --output build/hudi-oracle-local
+cmake -S . -B build -DCSPARK_HUDI_TEST_ORACLE="$PWD/build/hudi-oracle-local/oracle"
+```
+
+输出目录必须尚不存在，便于保留旧制品。脚本核对 JDK 17、Spark 3.5.7 和已锁定 Hudi JAR 摘要，写入源码/工具链/classpath provenance；传递依赖完整锁定限制仍与上文相同。`hudi_cow` 要求支持 `--session` 的新 oracle，旧 Java classes 需重新构建；`hudi_distributed` 等未迁移项保持原 launcher。该配置只改变独立测试 oracle，不改变产品 Java writer。
+
+正常 SELECT 编译仍使用 `CSPARK_FRONTEND_DSN`，PG 受控来源映射须与 `--alias`、Schema 匹配。历史私有编译路径已删除。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT。
 
 ## 使用
 
@@ -38,6 +47,8 @@ Maven 下载地址在 `services/hudi/settings.xml`，依赖版本在两个 `pom.
   --alias t --sql 'SELECT user_id,amount FROM t' --worker HOST:PORT \
   --output /absolute/new-output.parquet
 ```
+
+`file-sql` 和 `hudi-sql` 也接受 `--bound-plan /absolute/query.bound`，与 `--sql` 二选一。它使用既有 owned BoundPlan 编解码及 master lowering，直接计划路径不连接 PG；计划的来源名、Schema 和快照约束仍由既有校验核对实际来源，Hudi 原生 receipt 继续负责固定读取语义。该参数不会重新绑定计划至最新 Schema。
 
 允许多个 `--input`、`--worker`。省略 `--output` 则保留 job 内的 `result.parquet`；新目标已存在时拒绝。文件发布成功不代表存在表事务；源文件在查询期间须保持不变。
 

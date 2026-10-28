@@ -236,17 +236,21 @@ bool run_cluster_cli(int argc,char **argv) {
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR REQUEST_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
-        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID --sql SQL [--partitions N]; cluster-sql COORDINATOR NEW_JOB --sql SQL [--partitions N]");
-        std::string sql; uint32_t partitions=2;
+        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID (--sql SQL | --bound-plan FILE --principal ROLE) [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
+        std::string sql,principal; fs::path bound_path; uint32_t partitions=2;
         for (int i=4;i<argc;i+=2) {
             const std::string key=argv[i],value=argv[i+1];
             if (key=="--sql" && sql.empty()) sql=value;
+            else if(key=="--bound-plan" && bound_path.empty()) bound_path=value;
+            else if(key=="--principal" && principal.empty()) principal=value;
             else if (key=="--partitions") {
                 const auto p=std::from_chars(value.data(),value.data()+value.size(),partitions);
                 require(p.ec==std::errc{} && p.ptr==value.data()+value.size() && partitions>0 && partitions<=10000,"invalid partitions");
             } else throw std::invalid_argument("unknown query option");
         }
-        require(!sql.empty(),"missing SQL");
+        require(sql.empty()!=bound_path.empty(),"exactly one of --sql or --bound-plan required");
+        require(bound_path.empty()?principal.empty():!principal.empty(),"bound plan requires principal; SQL compatibility does not accept principal");
+        const auto wire=bound_path.empty()?std::string{}:cspark::encode_bound_plan(cspark::read_bound_plan(bound_path));
         fs::path destination;
         std::string id=argv[3];
         if (command=="cluster-sql") {
@@ -254,7 +258,8 @@ bool run_cluster_cli(int argc,char **argv) {
             destination=job/"result.parquet";
             id="cli-"+std::to_string(::getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         }
-        std::cout<<rpc(coordinator,"submit "+qtext(id)+" "+std::to_string(partitions)+" "+qtext(sql))<<" request_id="<<id<<std::endl;
+        std::cout<<rpc(coordinator,bound_path.empty()?"submit "+qtext(id)+" "+std::to_string(partitions)+" "+qtext(sql):
+            "submit_plan 1 "+qtext(id)+" "+std::to_string(partitions)+" "+qtext(principal)+" "+qtext(wire))<<" request_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {
                 const auto current=status(coordinator,id);

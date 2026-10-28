@@ -1,8 +1,6 @@
 #include "cspark/frontend/sql.hpp"
-#include "private_sql.hpp"
 #include <libpq-fe.h>
 #include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -11,11 +9,9 @@ namespace {
 [[noreturn]] void fail(const std::string &message){throw std::invalid_argument("resident PG frontend: "+message);}
 }
 BoundPlan bind_sql(const std::string &sql,const TableCatalog &tables){
-    const auto debug=std::getenv("CSPARK_PRIVATE_PG_DEBUG");
-    if(debug && !std::strcmp(debug,"1"))return bind_sql_private_for_debug(sql,tables);
     if(sql.empty() || sql.size()>65536 || sql.find('\0')!=std::string::npos || tables.empty() || tables.size()>2)fail("invalid SQL/source dimensions");
     const auto dsn=std::getenv("CSPARK_FRONTEND_DSN");
-    if(!dsn || !*dsn)fail("set CSPARK_FRONTEND_DSN for the resident service; private PG compilation requires explicit CSPARK_PRIVATE_PG_DEBUG=1");
+    if(!dsn || !*dsn)fail("set CSPARK_FRONTEND_DSN for the resident service");
     std::unique_ptr<PGconn,decltype(&PQfinish)> connection(PQconnectdb(dsn),PQfinish);
     if(!connection || PQstatus(connection.get())!=CONNECTION_OK)fail(connection?PQerrorMessage(connection.get()):"connection allocation failed");
     if(PQserverVersion(connection.get())!=170004)fail("requires pinned PostgreSQL 17.4");

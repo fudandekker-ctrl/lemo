@@ -20,12 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('binary', type=Path)
+    p.add_argument('--plan-fixture', type=Path, required=True)
     args = p.parse_args()
     binary = args.binary.resolve()
     root = Path(tempfile.mkdtemp(prefix='internal-tables-', dir=ROOT / 'runs'))
     print('artifacts=' + str(root), flush=True)
     warehouse = root / 'warehouse'
-    env = dict(os.environ, CSPARK_PRIVATE_PG_DEBUG='1')
+    env = {k: v for k, v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG', 'CSPARK_PRIVATE_PG_TEST_SOCKET', 'CSPARK_FRONTEND_DSN')}
     workers, processes, logs = [], [], []
     seq = 0
 
@@ -56,9 +57,18 @@ def main():
         with sqlite3.connect(root / 'catalog.sqlite') as db:
             return db.execute("SELECT revision FROM tables WHERE name='orders'").fetchone()[0]
 
+    def plan(name, revision=None, input_file=None):
+        path = root / (name + '.bound')
+        command = [str(args.plan_fixture.resolve()), ep, 'orders', str(revision) if revision else 'latest',
+                   str(input_file) if input_file else '-', str(path)]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        (root / (name + '-fixture.log')).write_text(result.stdout + result.stderr)
+        assert result.returncode == 0, (command, result.stderr)
+        return path
+
     def query(name, mode='', endpoint=None, operation=None, revision=None, success=True):
         command = ['internal-sql', endpoint or ep, warehouse, root / name,
-                   '--table', 'orders', '--sql', 'SELECT user_id,amount FROM t']
+                   '--table', 'orders', '--bound-plan', plan(name, revision, source if mode else None)]
         if mode:
             command += ['--write', mode, '--operation', operation or name, '--input', source]
         if revision:
@@ -82,8 +92,13 @@ def main():
         pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
                                 'amount': pa.array([10, None, 30], pa.int64())}), source)
         expected = Counter(tuple(sorted(row.items())) for row in pq.read_table(source).to_pylist())
+        old_plan = plan('fixed-initial')
         query('append-one', 'append')
         assert head() == 2 and bag(query('read-one')) == expected
+        run(['internal-sql', ep, warehouse, root / 'reject-stale-plan', '--table', 'orders',
+             '--bound-plan', old_plan, '--worker', workers[0].endpoint], False)
+        assert 'snapshot' in (root / f'command-{seq}.log').read_text().lower()
+        assert not (root / 'reject-stale-plan').exists()
         assert not bag(query('read-empty-history', revision=1))
         # Drop either the commit request or its successful reply. Both resume with original identity.
         for after in [False, True]:
@@ -119,7 +134,7 @@ def main():
         with CommitFaultProxy(ep, after_commit=True) as proxy:
             proxy.hold_reply = True
             command = [str(binary), 'internal-sql', proxy.endpoint, str(warehouse), str(root / 'killed-writer'),
-                       '--table', 'orders', '--sql', 'SELECT user_id,amount FROM t', '--write', 'append',
+                       '--table', 'orders', '--bound-plan', str(plan('killed-writer', input_file=source)), '--write', 'append',
                        '--operation', 'killed-writer', '--input', str(source)]
             for worker in workers:
                 command += ['--worker', worker.endpoint]

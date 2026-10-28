@@ -167,10 +167,11 @@ bool run_metadata_cli(int argc, char **argv) {
     }
     require(command == "metadata-sql", "unknown metadata command");
     require(argc >= 8 && (argc - 4) % 2 == 0,
-            "metadata-sql ENDPOINT NEW_JOB --table CATALOG.NS.TABLE --sql SELECT [--input FILE --alias NAME "
+            "metadata-sql ENDPOINT NEW_JOB --table CATALOG.NS.TABLE (--sql SELECT | --bound-plan FILE) [--input FILE --alias NAME "
             "--write append|overwrite --request-id ID --worker HOST:PORT]");
     MetadataTable table;
     std::string sql, alias = "t", mode, operation;
+    fs::path bound_path;
     std::vector<Endpoint> workers;
     std::vector<fs::path> inputs;
     for (int i = 4; i < argc; i += 2) {
@@ -179,6 +180,8 @@ bool run_metadata_cli(int argc, char **argv) {
             table = parse_table(v);
         else if (k == "--sql")
             sql = v;
+        else if (k == "--bound-plan" && bound_path.empty())
+            bound_path = fs::absolute(v);
         else if (k == "--alias")
             alias = v;
         else if (k == "--write")
@@ -192,7 +195,8 @@ bool run_metadata_cli(int argc, char **argv) {
         else
             throw std::invalid_argument("unknown metadata SQL option");
     }
-    require(!table.name.empty() && !sql.empty() && !workers.empty(),
+    require(sql.empty() != bound_path.empty(), "exactly one of --sql or --bound-plan required");
+    require(!table.name.empty() && !workers.empty(),
             "table, SQL and at least one Worker required");
     require(mode.empty() || mode == "append" || mode == "overwrite", "invalid write mode");
     require(mode.empty() == operation.empty(), "write requires operation ID");
@@ -213,7 +217,7 @@ bool run_metadata_cli(int argc, char **argv) {
     } release{client, table, read_id};
     auto source = inputs.empty() ? definition(read) : discover_parquet_table(inputs);
     TableCatalog sources{{alias, source}};
-    auto bound = bind_sql(sql, sources);
+    auto bound = bound_path.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_path);
     auto plan = lower_bound_plan(bound, sources, 2);
     if (mode.empty()) {
         NetworkCoordinator coordinator(job, workers);

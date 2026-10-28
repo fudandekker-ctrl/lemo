@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real C++ metadata service / PG compiler / master / Worker / Iceberg oracle loop."""
+"""Real metadata service / owned plans / Workers; normal resident frontend at the end."""
 import argparse
 from pathlib import Path
 import os,subprocess,tempfile,time,sqlite3,shlex,json,hashlib,signal,sys,getpass
@@ -10,10 +10,10 @@ from pyiceberg.table import StaticTable
 from test_worker_resources import Worker,quote,rpc
 ROOT=Path(__file__).resolve().parents[1]
 def main():
- p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('metadata',type=Path);p.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal');p.add_argument('--pg-module',type=Path,default=ROOT/'build/cspark_pg.so');a=p.parse_args();binary=a.binary.resolve();metadata=a.metadata.resolve()
+ p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('metadata',type=Path);p.add_argument('--plan-fixture',type=Path,required=True);p.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal');p.add_argument('--pg-module',type=Path,default=ROOT/'build/cspark_pg.so');a=p.parse_args();binary=a.binary.resolve();metadata=a.metadata.resolve()
  root=Path(tempfile.mkdtemp(prefix='metadata-loop-',dir=ROOT/'runs'));print('artifacts='+str(root),flush=True)
  processes=[];logs=[];workers=[];endpoint=None;frontend=None;pg_started=False;pg_client=None
- env=dict(os.environ,CSPARK_PRIVATE_PG_DEBUG='1')
+ env={k:v for k,v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG','CSPARK_FRONTEND_DSN')}
  def run(args,success=True):
   r=subprocess.run([str(binary),*map(str,args)],env=env,text=True,capture_output=True,timeout=100)
   if success:assert r.returncode==0,(args,r.stdout,r.stderr)
@@ -50,8 +50,10 @@ def main():
   schema=root/'schema';schema.write_text('2 1 "user_id" 0 0 0 1 2 "amount" 0 0 0 1')
   run(['metadata-create',endpoint,'local.default.orders','create-orders',schema]);empty=current();assert oracle(empty)==[]
   file=root/'input.parquet';pq.write_table(pa.table({'user_id':pa.array([1,2,None],pa.int64()),'amount':pa.array([10,None,30],pa.int64())}),file)
-  def query(job,sql='SELECT user_id, amount FROM t',mode='',source=None,operation=None):
-   args=['metadata-sql',endpoint,root/job,'--table','local.default.orders','--sql',sql]
+  def query(job,shape='rows',mode='',source=None,operation=None):
+   plan=root/(job+'.bound')
+   subprocess.run([str(a.plan_fixture), 'parquet' if source else 'metadata', str(source or endpoint), shape, str(plan)],env=env,check=True,timeout=30)
+   args=['metadata-sql',endpoint,root/job,'--table','local.default.orders','--bound-plan',plan]
    if mode:args+=['--write',mode,'--request-id',operation or job]
    if source:args+=['--input',source]
    for w in workers:args+=['--worker',w.endpoint]
@@ -77,9 +79,9 @@ def main():
   query('append-two',mode='append',source=file);second=current();assert len(oracle(second))==6 and len(oracle(first))==3
   # Exact saved identity confirms earlier success even after head moved.
   run(['metadata-resume',endpoint,root/'append-one']);assert current()==second
-  query('overwrite',sql='SELECT user_id, amount FROM t WHERE user_id = 2',mode='overwrite');third=current();assert oracle(third)==[{'user_id':2,'amount':None}]*2 and len(oracle(first))==3
+  query('overwrite',shape='key-two',mode='overwrite');third=current();assert oracle(third)==[{'user_id':2,'amount':None}]*2 and len(oracle(first))==3
   # Empty full overwrite remains a committed empty snapshot.
-  query('empty-overwrite',sql='SELECT user_id, amount FROM t WHERE user_id = 999',mode='overwrite');assert oracle(current())==[]
+  query('empty-overwrite',shape='key-999',mode='overwrite');assert oracle(current())==[]
   query('append-again',mode='append',source=file)
   call('catalog-create "scratch"');call('catalog-rename "scratch" "renamed"');call('catalog-drop "renamed"')
   # Reader pin survives service process death and later head movement.

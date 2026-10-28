@@ -6,7 +6,7 @@
 
 | 归属 | 源码及接口 | 当前负责什么 |
 |---|---|---|
-| frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关；私有编译仅显式 debug fixture |
+| frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
 | compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织完整文件扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend、共享 FIFO 与本地子进程调度 |
@@ -127,7 +127,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 ## PG 常驻入口与运行状态
 
-`src/frontend/pg/resident.c` 管理 PG hook、FDW 映射、权限及能力门禁；`pg/plan_adapter.c` 在执行准备入口导出计划，`pg/runtime.c` 管理独立 Portal 引擎、结果及失败清理；本地 PG 对象/回调与 C++ 会话分开，缓存计划只含执行标记和可复制表结构描述，运行句柄归 Portal。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI；`sql.cpp` 是 libpq compile-only 客户端，`private_sql.cpp` 为显式兼容实现。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
+`src/frontend/pg/resident.c` 管理 PG hook、FDW 映射、权限及能力门禁；`pg/plan_adapter.c` 在执行准备入口导出计划，`pg/runtime.c` 管理独立 Portal 引擎、结果及失败清理；本地 PG 对象/回调与 C++ 会话分开，缓存计划只含执行标记和可复制表结构描述，运行句柄归 Portal。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI；`sql.cpp` 是 libpq compile-only 客户端，无私有编译回退。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
 
 master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](../guides/deployment/frontend.md)。
 

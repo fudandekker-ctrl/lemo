@@ -264,13 +264,13 @@ row condition from the 8 MiB stored-byte condition in this fixture. This checks
 branch correctness, not that the threshold is a performance optimum. Byte and
 fanout thresholds need separate fixtures.
 
-Planner-level byte/fanout tests live in `tests/frontend/frontend_test.cpp`. They cover the
+Planner-level byte/fanout tests live in `tests/plan/planning_contracts_test.cpp`. They cover the
 inclusive 8 MiB right-table limit, the 64 MiB estimated total-transfer limit,
 9 source files constrained to 8 actual probe partitions, the integer-divided
 9-probe boundary (7,456,540 bytes accepted, 7,456,541 rejected), and UINT64_MAX
 stored-byte statistics falling back safely. These use controlled statistics and
 prove plan decisions, not actual transferred byte budgets or memory safety for
-arbitrary compressed data. Run `ctest --test-dir build -R '^frontend$' --output-on-failure`.
+arbitrary compressed data. Run `ctest --test-dir build -R '^planning_contracts$' --output-on-failure`.
 
 ### Native Iceberg/S3 scan baseline
 

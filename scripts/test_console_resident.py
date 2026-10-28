@@ -51,12 +51,13 @@ class Fixture:
         schema=self.root/'schema';schema.write_text('2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
         self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])
         data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]}),data)
-        # Historical compilation is used ONLY to seed this independent fixture, before Web starts.
+        # Seed through the same public owned-plan input, without an auxiliary compiler.
         seed=self.start([a.binary,'serve','127.0.0.1','0',self.root/'seed-worker'],'worker')
         seed_process=self.processes[-1]
+        plan=self.root/'seed.bound'
+        self.run([a.plan_fixture,'parquet',data,'rows',plan])
         self.run([a.binary,'metadata-sql',self.catalog,self.root/'seed','--table','local.default.orders',
-                  '--sql','SELECT user_id,amount FROM t','--input',data,'--write','append','--request-id','seed',
-                  '--worker',seed],dict(self.environment,CSPARK_PRIVATE_PG_DEBUG='1'))
+                  '--bound-plan',plan,'--input',data,'--write','append','--request-id','seed','--worker',seed])
         seed_process.terminate();seed_process.wait(timeout=10);self.processes.remove(seed_process)
         self.master=self.start([a.binary,'coordinator-serve','127.0.0.1:0',self.root/'master',
                                 '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
@@ -110,7 +111,7 @@ class Fixture:
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary',type=Path,default=ROOT/'build/cspark')
+    parser.add_argument('--plan-fixture',type=Path,required=True);parser.add_argument('--binary',type=Path,default=ROOT/'build/cspark')
     parser.add_argument('--metadata',type=Path,required=True)
     parser.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal')
     parser.add_argument('--pg-module',type=Path,default=ROOT/'build/cspark_pg.so')

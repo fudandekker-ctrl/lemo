@@ -62,7 +62,7 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 
 ## 显式 SQL 兼容入口
 
-此入口只用于需要旧 SQL 服务接口的调试/兼容调用，正常用户仍使用 PG。前提是 master 注册本地来源并显式传 `--sql-compat on`；编译使用已有 resident DSN，私有 PG 仅在历史 fixture 显式启用。输出目录和文件目标必须新建：
+此入口只用于需要旧 SQL 服务接口的调试/兼容调用，正常用户仍使用 PG。前提是 master 注册本地来源并显式传 `--sql-compat on`；编译使用已有 resident DSN，无私有 PG 回退。输出目录和文件目标必须新建：
 
 ```sh
 ./build/cspark cluster-submit 127.0.0.1:19090 example-001 --sql 'SELECT COUNT(*) AS n FROM orders'
@@ -234,3 +234,5 @@ sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coale
 ### 所有 Worker 均有本地副本
 
 常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。普通 `--table` 仍采用 master 文件传输。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
+
+调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --bound-plan FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --bound-plan FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。此模式与 `--sql` 互斥，不需要开启 SQL compatibility。
