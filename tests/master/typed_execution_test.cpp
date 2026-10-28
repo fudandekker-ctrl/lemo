@@ -437,34 +437,40 @@ int main(int argc, char **argv) {
             require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES master composition/NULL/duplicate mismatch");
         }
 
-        {
-            // A global window over VALUES consumes a complete Narrow read after
-            // Single satisfaction removes Gather. Missing blocks remain invalid.
+        for (bool eliminate_gather : {false, true}) {
+            // The input requirement survives both retained Gather and its
+            // replacement by a proven complete Narrow read.
             BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};
             auto &g=bound.graph->operators;g.version=52;
             LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
-            values.schema={{1,"k",{},true}};values.expressions={integer_expression(2),integer_expression(1),integer_expression(1)};
+            values.schema={{1,"k",{},true}};values.expressions={integer_expression(2),integer_expression(1),integer_expression(1),null_expression()};
             LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRowNumber;window.children={1};
             window.schema=values.schema;window.schema.push_back({2,"n",{},false});
             window.sort_keys={{column(0,values.schema[0]),false,false}};
             g.nodes={values,window};g.outputs={{0,2,true}};
-            auto physical=compile_bound_graph(bound,{},3,JoinStrategy::Auto).plan;
+            RelationalOptimizerOptions options;
+            set_optimizer_rule(options,"single-satisfaction",eliminate_gather);
+            const auto mode=eliminate_gather?"elided":"retained";
+            auto physical=compile_bound_graph(bound,{},3,JoinStrategy::Auto,{},options).plan;
             validate_plan(decode_plan(encode_plan(physical,"single-window"),"single-window"));
             auto consumer=std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &stage){return stage.id==physical.result_stage;});
             require(consumer->tasks.size()==1 && !consumer->tasks[0].input_ports.empty(),"single window lacks producer read");
+            require(consumer->tasks[0].input_ports[0].kind==(eliminate_gather?PartitionReadKind::Narrow:PartitionReadKind::Gather),"Gather on/off matrix did not exercise different reads");
             auto bad=physical;auto &task=bad.stages[consumer-physical.stages.begin()].tasks[0];
             const auto index=task.input_ports[0].inputs.at(0);
             task.inputs[index]={};task.inputs[index].empty=true;
-            bool rejected=false;try{validate_plan(bad);}catch(const std::exception &e){
-                rejected=std::string(e.what()).find("matching operator lacks a proven partition key")!=std::string::npos;
-            }
-            require(rejected,"global window accepted an incomplete Narrow domain");
-            NetworkCoordinator coordinator(root/"single-window",{server.endpoint()});
+            bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}
+            require(rejected,"global window accepted incomplete input with Gather retained/elided");
+            NetworkCoordinator coordinator(root/(std::string("single-window-")+mode),{server.endpoint()});
             const auto output=coordinator.execute(physical);
-            require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==3,"single window lost VALUES rows");
+            const std::string expected="SELECT * FROM (VALUES (1::BIGINT,1::BIGINT),(1::BIGINT,2::BIGINT),(2::BIGINT,3::BIGINT),(NULL::BIGINT,4::BIGINT)) t(k,n)";
+            const auto compare=[&](const fs::path &file,const std::string &query){
+                require(db.query("WITH actual AS MATERIALIZED (SELECT * FROM read_parquet("+sql_string(file.string())+")),expected AS MATERIALIZED ("+query+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"Gather retained/elided changed window values or bag multiplicity");
+            };
+            compare(output,expected);
             LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;
             united.children={2,2};united.schema=window.schema;g.nodes.push_back(united);g.outputs={{0,3,true}};
-            const auto repeated=compile_bound_graph(bound,{},3,JoinStrategy::Auto).plan;
+            const auto repeated=compile_bound_graph(bound,{},3,JoinStrategy::Auto,{},options).plan;
             bool matching=false;
             for(const auto &stage:repeated.stages)for(const auto &task:stage.tasks){
                 const auto &local=task.local_plan?*task.local_plan:*stage.local_plan;
@@ -473,9 +479,9 @@ int main(int argc, char **argv) {
                 }
             }
             require(matching,"UNION dropped its window");
-            NetworkCoordinator union_coordinator(root/"single-window-union",{server.endpoint()});
+            NetworkCoordinator union_coordinator(root/(std::string("single-window-union-")+mode),{server.endpoint()});
             const auto union_output=union_coordinator.execute(repeated);
-            require(db.query("SELECT * FROM read_parquet("+sql_string(union_output.string())+")").rows==6,"UNION changed window multiplicity");
+            compare(union_output,expected+" UNION ALL "+expected);
         }
 
         for(bool empty_input:{false,true})for(bool constants:{false,true}){
