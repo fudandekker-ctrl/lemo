@@ -1425,3 +1425,16 @@ having-only-typed-final.log / runs/pg-resident-4vg7uq8l实际完成14组×18=252
 having-only-boundaries.log / runs/pg-resident-vwfuncrg/having-only-boundaries.json实际0项基础矩阵、17项边界检查通过：INT16→NUMERIC5、INT32→NUMERIC10、INT64→NUMERIC(23,4)正负完整范围、custom/generic外部INT64参数的MIN/MAX/NULL、普通与ROLLUP消费者、自有MATERIALIZED CTE、owned LocalPlan52且无PG Query/私有需求调用、可失败参数/窄化/多组候选的显式拒绝、未选候选money.price cached撤权42501。runs/sql-foundations/having-only-evidence.json核对252逐组完成计数、17项边界、各自退出状态及制品SHA256；聚焦入口不冒称252项重验。
 
 having-only-row-regression.log / runs/pg-resident-fnc866k7/row-having-witness.json为原行HAVING的24项边界；having-only-types-regression.log / runs/pg-resident-e0u7o5xi/typed-scalar-acceptance.json为8条独立PG结果及2条基数错误，均通过。having-only-registration.log预览pg_adapter/module_boundaries，having-only-core.log实际2/2通过（0.26秒）。最终Python语法、五份变更文档本地链接及diff检查通过。没有公共版本/Worker/Bootstrap变化；复用此前480项等值关联行HAVING、其他窗口/VALUES/类型及恢复证据，不重跑全仓/性能/物理多机。含聚合的混合行HAVING、保留外部CTE绑定的候选、多组或一般可失败RHS等仍是普通实现事项；没有最新main联合或所有SQL完成声明，未推送，总目标active。
+
+
+## 外部非递归CTE候选：声明域与封闭依赖证明
+
+基线04f9e54。补上仅HAVING关联的全局候选读取外层查询所属非递归CTE的路径。解析仍使用既有correlation_cte声明作用域，不复制外部定义到引用者，不改ctelevelsup、物化选项或共享关系。每个外部定义及其CTE依赖链独立证明无外部行/聚合绑定，Query与声明者Query联合标识证明键，防止同名遮蔽选错定义；活动链与节点预算拒绝循环/无界查找。该缓存只证明绑定独立，整条候选的总性仍由既有unsafe_grouped_rhs单独完整检查，不能把“已见CTE”当作安全执行。
+
+首次cte-candidate-build.log构建通过（两处既有copyObject指针告警）；cte-candidate-final.log / runs/pg-resident-2aiypij6在EXECUTE拒绝0A000，未完成验证。定位到复制候选Query沿用了原Query的proof帧，检查入口增加了一层原Query，使外部CTE所属查询错误。改为显式candidate_scope={body,conversion->scope,...}，绑定独立与整体总性检查都使用复制体自身的词法帧。未通过放宽未知依赖、绕过校验或猜测CTE名称处理该错误。
+
+cte-candidate-scoped-build.log重新构建通过；cte-candidate-scoped-final.log / runs/pg-resident-y_fv6gmm/cte-candidate-acceptance.json完整入口退出0，实际324条独立PG结果及7项边界通过。矩阵为默认/MATERIALIZED/NOT MATERIALIZED × 空/非空 × COUNT、外部依赖链MAX、同CTE重复JOIN COUNT × custom/generic × TRUE/FALSE/NULL × 三个绑定值。保留NULL、重复值、空全局COUNT0与不同外层标志，不只验证单次内联CTE。
+
+7项附加检查为：引用者内部同名base=7但依赖链仍取声明域base=99、多层MATERIALIZED行生产者访问祖先CTE、ROLLUP消费者、owned wire不含PG Query或私有需求调用、捕获外层行的CTE在EXECUTE明确0A000、可失败CTE在EXECUTE明确0A000，以及未选外层标志下materialized money.price cached撤权仍42501。未把拒绝项当作支持，也不把CTE多行误当作候选多行；最终候选仍须无分组全局聚合保证零/一行。
+
+cte-candidate-closed-regression.log / runs/pg-resident-l4zzr5sk/having-only-boundaries.json为原封闭候选17项边界通过（0项基础252矩阵，不声称重跑252项）。cte-candidate-registration.log预览pg_adapter/module_boundaries，cte-candidate-core.log实际2/2通过（0.27秒）。最终Python语法、五份变更文档本地链接和diff检查通过。源码只改前端证明与作用域，复用已有InitPlan/共享输入/ScalarSubquery，无公共版本、Worker、依赖或Bootstrap变化；复用其他窗口/VALUES/类型、行HAVING及恢复证据，不重跑全仓、性能、物理多机。行依赖CTE、含聚合的混合行HAVING、多组及一般可失败RHS继续是普通实现事项，递归工作表契约仍单独待讨论；未推送，总目标active。

@@ -2706,18 +2706,37 @@ static Query *correlated_global_slice(Query *original,const DecorrelateContext *
     if(skip>0 || (finite && take==0))result->havingQual=(Node *)makeBoolConst(false,false);
     return result;
 }
-/* Distinguish a closed aggregate candidate from one still bound to an
- * outer row or an externally owned CTE. Nested local Vars remain local. */
+/* A CTE belongs to its declaration scope, not the scope referring to it.
+ * Independently prove each external definition closed, retaining that owner
+ * for peer dependencies and shadowed names. Cycles and row bindings fail. */
+typedef struct CandidateCteBinding {Query *query,*owner;} CandidateCteBinding;
+typedef struct CandidateBindingMemo {List *safe,*active;unsigned entries;} CandidateBindingMemo;
+typedef struct CandidateBindingContext {const CorrelationScope *scope;int depth;CandidateBindingMemo *memo;} CandidateBindingContext;
+static bool candidate_cte_seen(List *entries,const CorrelationScope *body) {
+    ListCell *cell;foreach(cell,entries){CandidateCteBinding *entry=lfirst(cell);
+        if(entry->query==body->query && entry->owner==body->parent->query)return true;
+    }return false;
+}
 static bool external_candidate_binding(Node *node,void *opaque) {
-    int *depth=opaque;if(!node)return false;check_stack_depth();
+    CandidateBindingContext *context=opaque;if(!node)return false;check_stack_depth();
+    if(++context->memo->entries>100000)return true;
     if(IsA(node,Query)){
-        Query *query=(Query *)node;ListCell *cell;++*depth;
+        Query *query=(Query *)node;ListCell *cell;
+        CorrelationScope frame={query,context->scope->query==query?context->scope->parent:context->scope,0};frame.depth=frame.parent?frame.parent->depth+1:0;
+        CandidateBindingContext local={&frame,context->depth+1,context->memo};
         foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
-            if(r->rtekind==RTE_CTE && r->ctelevelsup>(unsigned)*depth){--*depth;return true;}
+            if(r->rtekind!=RTE_CTE || r->ctelevelsup<=(unsigned)local.depth)continue;
+            CorrelationScope body;if(!correlation_cte(&frame,r,&body) || candidate_cte_seen(context->memo->active,&body))return true;
+            if(candidate_cte_seen(context->memo->safe,&body))continue;
+            CandidateCteBinding *entry=palloc(sizeof(*entry));entry->query=body.query;entry->owner=body.parent->query;
+            context->memo->active=lappend(context->memo->active,entry);CandidateBindingContext definition={&body,-1,context->memo};
+            bool external=external_candidate_binding((Node *)body.query,&definition);context->memo->active=list_delete_ptr(context->memo->active,entry);
+            if(external)return true;context->memo->safe=lappend(context->memo->safe,entry);
         }
-        bool external=query_tree_walker(query,external_candidate_binding,opaque,0);--*depth;return external;
+        return query_tree_walker(query,external_candidate_binding,&local,0);
     }
-    if(IsA(node,Var))return ((Var *)node)->varlevelsup>(unsigned)*depth;
+    if(IsA(node,Var))return ((Var *)node)->varlevelsup>(unsigned)context->depth;
+    if(IsA(node,Aggref) && ((Aggref *)node)->agglevelsup>(unsigned)context->depth)return true;
     return expression_tree_walker(node,external_candidate_binding,opaque);
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
@@ -2746,9 +2765,10 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             SubLink *prepared=copyObject(link);Query *body=(Query *)prepared->subselect;body->havingQual=(Node *)make_ands_explicit(copyObject(retained));
             DecorrelateContext guarded=*conversion;guarded.require_pure_rhs=true;
             Node *converted=decorrelate_scalar((Node *)prepared,&guarded);
-            int candidate_depth=-1;
+            CorrelationScope candidate_scope={body,conversion->scope,conversion->scope->depth+1};
+            CandidateBindingMemo memo={NIL,NIL,0};CandidateBindingContext candidate={&candidate_scope,-1,&memo};
             bool independent=converted==(Node *)prepared && !body->groupClause &&
-                !external_candidate_binding((Node *)body,&candidate_depth) && !unsafe_grouped_rhs((Node *)body,&proof);
+                !external_candidate_binding((Node *)body,&candidate) && !unsafe_grouped_rhs((Node *)body,&candidate_scope);
             /* A closed, total global aggregate has at most one result row,
              * including HAVING. Its ordinary InitPlan cannot expose a scalar
              * cardinality or expression error before the row's input gate. */
