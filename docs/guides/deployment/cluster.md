@@ -195,7 +195,7 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 ### 显式分析本地来源统计
 
-explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。用途为 explain 的 Source/Project/Filter 估计，不改变现有广播和 AQE 策略。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。
+explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。默认另有本地页脚低成本统计；缺失指标保持未知。采集值供关系估计与显式CBO选项使用，AQE仍使用有效输出规模。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。
 
 <a id="optimizer-rule-controls"></a>
 ### RBO、成本选择和 AQE 子规则

@@ -44,7 +44,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['optimizer-next','optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -197,6 +197,14 @@ def main():
             for name in ('using_left','using_right','using_third'):
                 using_files[name]=root/(name+'.parquet')
                 db.execute('COPY '+name+' TO '+literal(using_files[name])+' (FORMAT PARQUET)')
+        statistics_tables=[]
+        if args.case in (None,'statistics-contract'):
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+            values=pa.table({'k':pa.array([1,2,None,4],type=pa.int64()),'s':['a',None,'bbbb','c']})
+            for name,enabled in (('footer_complete',True),('footer_missing',False)):
+                path=root/(name+'.parquet');pq.write_table(values,path,write_statistics=enabled,row_group_size=2)
+                statistics_tables.append((name,path))
         optimizer_tables=[]
         if args.case in (None,'optimizer-next'):
             for index,rows in enumerate((1000,10,100,20),1):
@@ -205,6 +213,7 @@ def main():
                 optimizer_tables.append((name,path))
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
+        for name,path in statistics_tables:master_args.extend(['--table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--table',name+'='+str(path)])
         if args.case=='integer-types':
             for name,path in integer_files.items():master_args.extend(['--table',name+'='+str(path)])
@@ -237,6 +246,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
+        for name,path in statistics_tables:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         for name,path in optimizer_tables:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
         if args.case=='integer-types':
@@ -247,6 +257,29 @@ def main():
         if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case in (None,'statistics-contract'):
+            for name,path in statistics_tables:
+                sql='SELECT k FROM business.'+name+' WHERE k IS NULL'
+                bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                command=[binary,'explain','--bound-plan',bound,'--table',name+'='+str(path)]
+                text=run(command);(root/(name+'-explain.txt')).write_text(text)
+                assert 'parquet-footer' in text and 'width_source=parquet-footer(requires-scan)' in text,text
+                assert 'logical_bytes=unknown(missing-input)' in text,text
+                if name=='footer_complete':
+                    assert 'rows=1:exact' in text and 'range=1..4' in text and 'nulls=1:exact' in text,text
+                else:
+                    assert 'rows=4:upper' in text and 'nulls_source=parquet-footer(not-in-metadata)' in text,text
+                    analyzed=run(command+['--analyze-statistics','on'])
+                    (root/(name+'-analyzed.txt')).write_text(analyzed)
+                    assert 'rows=1:exact' in analyzed and 'full-scan' in analyzed,analyzed
+                assert query(sql)==[[None]]
+                sql='SELECT k FROM business.'+name+' WHERE k>CAST(100 AS BIGINT)'
+                bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                text=run(command)
+                assert ('rows=0:exact' in text) if name=='footer_complete' else ('rows=4:upper' in text),text
+                assert query(sql)==[]
+            print('PASS statistics contract: footer-only complete/missing, no scan, explicit analysis and native rows',root)
+            if args.case=='statistics-contract':return
         if args.case in (None,'source-statistics'):
             sql="SELECT id,label FROM business.items WHERE label='你好'"
             saved=root/'source-statistics.bound'

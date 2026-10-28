@@ -42,7 +42,7 @@ void split_source(RDD &result,const TableDefinition &source,const ScanPlanningOp
             const auto metadata=source.file_row_groups.find(identity);
             const auto statistics=source.file_statistics.find(identity);
             if(ordinal_collision || file.empty || metadata==source.file_row_groups.end() ||
-                metadata->second.size()<2 || statistics==source.file_statistics.end() || statistics->second.data_bytes<target) {
+                metadata->second.size()<2 || statistics==source.file_statistics.end() || !statistics->second.rows_known || !statistics->second.data_bytes_known || statistics->second.data_bytes<target) {
                 whole_files.push_back(file);continue;
             }
             uint64_t next_row=0,begin=0,bytes=0;

@@ -27,7 +27,7 @@ DatasetGraph build_logical_dataset(const LogicalPlan &logical,uint32_t partition
             const auto probe_rdds=plan_rdds(probe,partitions,scan);
             const auto probes=std::min<uint64_t>(partitions,probe_rdds.rdds.front().partitions.size());
             decision="auto: shuffle (right statistics unavailable)";
-            if(right.statistics) {
+            if(right.statistics && right.statistics->rows_known && right.statistics->data_bytes_known) {
                 const auto &stats=*right.statistics;
                 const bool small=stats.data_bytes<=8*1024*1024 && stats.rows<=100000 && probes>0 && stats.data_bytes<=(64*1024*1024)/probes;
                 strategy=small?JoinStrategy::BroadcastRight:JoinStrategy::Shuffle;

@@ -69,3 +69,5 @@
 当前暂缓：HUGEINT/UHUGEINT、BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS及独立TIMESTAMP_SEC/MS，LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM；CHAR不作为独立bpchar能力开放。逐项“为什么暂缓、重新启动前须补什么”统一见[类型设计中的暂缓决策](../design/types.md#4-为什么剩余类型暂不实现)。SQLNULL等绑定/内部类型不作为待补业务列。
 
 当前结论：5种窄/无符号整数已接通，公共类型19种；整数类型接入的最低 LocalPlan 版本为 v44，当前计划最高版本为 v45。TIMESTAMP_SEC/MS的值可按已有TIMESTAMP读取，不等于独立精度类型已经实现。其他类型依据独立需求及依赖决定。
+
+统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。

@@ -12,15 +12,20 @@
 namespace cspark {
 namespace {
 constexpr size_t max_column_hints = 256;
-CountEstimate count(uint64_t value, StatisticsKind kind = StatisticsKind::Exact) { return {value, kind}; }
+CountEstimate count(uint64_t value, StatisticsKind kind = StatisticsKind::Exact) {
+    return {value,kind,{StatisticsOrigin::Derived,StatisticsUnavailable::None}};
+}
+StatisticsEvidence supplied(StatisticsEvidence value) {
+    if(value.origin==StatisticsOrigin::Unknown)value.origin=StatisticsOrigin::Provided;
+    value.unavailable=StatisticsUnavailable::None;return value;
+}
 double default_width(DataType type) {
     switch (type.kind) {
     case TypeKind::Boolean: case TypeKind::TinyInt: case TypeKind::UTinyInt: return 1;
     case TypeKind::SmallInt: case TypeKind::USmallInt: return 2;
     case TypeKind::Integer: case TypeKind::UInteger: case TypeKind::Float: case TypeKind::Date: return 4;
     case TypeKind::Decimal: case TypeKind::Uuid: return 16;
-    case TypeKind::Varchar: return 20;
-    case TypeKind::Blob: return 100;
+    case TypeKind::Varchar: case TypeKind::Blob: return 0; // Payload remains unknown until measured/proven empty.
     default: return 8;
     }
 }
@@ -37,7 +42,7 @@ uint64_t scale(uint64_t value, long double fraction) {
     return result >= static_cast<long double>(value) ? value : static_cast<uint64_t>(result);
 }
 void output_size(RelationalStatistics &result, const Schema &schema) {
-    if (!result.rows.value) return;
+    if (!result.rows.value) {result.logical_bytes.evidence.unavailable=StatisticsUnavailable::MissingInput;return;}
     if (!*result.rows.value && result.rows.kind == StatisticsKind::Exact) {
         result.logical_bytes = count(0); return;
     }
@@ -46,17 +51,25 @@ void output_size(RelationalStatistics &result, const Schema &schema) {
     long double width = 0;
     for (const auto &field : schema) {
         const auto column = result.columns.find(field.id);
-        const auto payload = column != result.columns.end() && column->second.average_width.value ?
-            *column->second.average_width.value : default_width(field.type);
-        long double nonnull = 1;
-        if (column != result.columns.end() && column->second.null_count.value && *result.rows.value)
+        const bool variable=field.type.kind==TypeKind::Varchar || field.type.kind==TypeKind::Blob;
+        const bool all_null=column!=result.columns.end() && ((column->second.distinct_count.value==std::optional<uint64_t>{0} &&
+            (column->second.distinct_count.kind==StatisticsKind::Exact || column->second.distinct_count.kind==StatisticsKind::UpperBound)) ||
+            (column->second.null_count.kind==StatisticsKind::Exact && result.rows.kind==StatisticsKind::Exact && column->second.null_count.value==result.rows.value));
+        if(variable && !all_null && (column==result.columns.end() || !column->second.average_width.value)) {
+            result.logical_bytes={};result.logical_bytes.evidence.unavailable=StatisticsUnavailable::MissingInput;
+            result.reason+="; logical bytes unknown: variable-width payload unavailable";return;
+        }
+        const auto payload=column!=result.columns.end() && column->second.average_width.value?*column->second.average_width.value:default_width(field.type);
+        long double nonnull=all_null?0:1;
+        if (!all_null && column != result.columns.end() && column->second.null_count.value && *result.rows.value &&
+            column->second.null_count.kind!=StatisticsKind::UpperBound && result.rows.kind!=StatisticsKind::UpperBound)
             nonnull -= std::min<long double>(1, static_cast<long double>(*column->second.null_count.value) / *result.rows.value);
         width += 1 + nonnull * payload;
     }
     const auto bytes = std::ceil(width * *result.rows.value);
     if (std::isfinite(bytes) && bytes < static_cast<long double>(UINT64_MAX))
         result.logical_bytes = count(static_cast<uint64_t>(bytes), StatisticsKind::Estimated);
-    else result.reason += "; logical size overflow/unknown";
+    else { result.logical_bytes.evidence.unavailable=StatisticsUnavailable::Overflow;result.reason += "; logical size overflow/unknown"; }
 }
 ColumnEstimate empty_column() { return {count(0), count(0), {}}; }
 ColumnEstimate literal_column(const Expression &expression, const RelationalStatistics &input) {
@@ -71,7 +84,7 @@ ColumnEstimate literal_column(const Expression &expression, const RelationalStat
             count(*input.rows.value ? 1 : 0) : count(1, StatisticsKind::UpperBound);
         result.null_count = count(0);
         if (expression->kind == ExpressionKind::TextLiteral)
-            result.average_width = {static_cast<double>(expression->name.size()), StatisticsKind::Exact};
+            result.average_width = {static_cast<double>(expression->name.size()),StatisticsKind::Exact,{StatisticsOrigin::Derived,StatisticsUnavailable::None}};
         break;
     default: break;
     }
@@ -124,6 +137,8 @@ struct Selectivity {
     long double fraction = 1;
     std::optional<uint64_t> exact_rows;
     bool preserves_rows = false;
+    std::optional<uint64_t> upper_rows = {};
+    bool bound_only = false;
 };
 std::optional<Selectivity> range_selectivity(const Expression &e, const RelationalStatistics &input) {
     std::vector<RangeConstraint> parts;
@@ -144,7 +159,7 @@ std::optional<Selectivity> range_selectivity(const Expression &e, const Relation
     const auto &column=found->second;
     auto low=*column.minimum, high=*column.maximum;
     for (const auto &part:parts) if (!intersect_range(part,low,high)) return Selectivity{0,0,false};
-    if (!input.rows.value || !column.null_count.value) return {};
+    if (!input.rows.value || !column.null_count.value || input.rows.kind==StatisticsKind::UpperBound || column.null_count.kind==StatisticsKind::UpperBound) return {};
     const auto rows=*input.rows.value, nulls=std::min(rows,*column.null_count.value);
     const auto nonnull=rows?static_cast<long double>(rows-nulls)/rows:0;
     const bool full=low==*column.minimum && high==*column.maximum;
@@ -200,7 +215,7 @@ void filter_constraints(const Expression &e, RelationalStatistics &result) {
             stats.minimum=*point;stats.maximum=*point;stats.range_kind=StatisticsKind::UpperBound;
         }
         if (value->kind == ExpressionKind::TextLiteral)
-            stats.average_width = {static_cast<double>(value->name.size()), StatisticsKind::Exact};
+            stats.average_width = {static_cast<double>(value->name.size()),StatisticsKind::Exact,{StatisticsOrigin::Derived,StatisticsUnavailable::None}};
     }
 }
 std::optional<Selectivity> selectivity(const Expression &e, const RelationalStatistics &input, unsigned depth = 0) {
@@ -212,17 +227,25 @@ std::optional<Selectivity> selectivity(const Expression &e, const RelationalStat
     if (e->kind == ExpressionKind::And || e->kind == ExpressionKind::Or) {
         long double probability = e->kind == ExpressionKind::And ? 1 : 0;
         bool known = true, preserve = true;
+        std::optional<uint64_t> upper;
         for (const auto &child : e->children) {
             const auto part = selectivity(child, input, depth + 1);
             if (!part) { known = false; preserve = false; continue; }
             if (e->kind == ExpressionKind::And && part->exact_rows == std::optional<uint64_t>{0}) return Selectivity{0, 0, false};
             if (e->kind == ExpressionKind::Or && part->preserves_rows) return Selectivity{1, {}, true};
+            if(e->kind==ExpressionKind::And) {
+                const auto bound=part->exact_rows?part->exact_rows:part->upper_rows;
+                if(bound) upper=upper?std::min(*upper,*bound):*bound;
+            }
             preserve &= part->preserves_rows;
             probability = e->kind == ExpressionKind::And ? probability * part->fraction :
                 probability + part->fraction - probability * part->fraction;
         }
-        if (!known) return {};
-        return Selectivity{std::clamp<long double>(probability, 0, 1), {}, preserve};
+        if(!known) {
+            if(e->kind==ExpressionKind::And && upper) return Selectivity{1,{},false,upper,true};
+            return {};
+        }
+        return Selectivity{std::clamp<long double>(probability,0,1),{},preserve,upper,false};
     }
     bool is_null = e->kind == ExpressionKind::IsNull;
     const bool null_test = is_null || e->kind == ExpressionKind::IsNotNull;
@@ -243,10 +266,20 @@ std::optional<Selectivity> selectivity(const Expression &e, const RelationalStat
         if (!null_safe) return Selectivity{0, 0, false};
         is_null = true;
     }
-    const auto found = input.columns.find(column->column_id);
-    if (found == input.columns.end() || !input.rows.value) return {};
-    const auto &stats = found->second;
-    if (!stats.null_count.value) return {};
+    const auto found=input.columns.find(column->column_id);
+    if(found==input.columns.end()) return {};
+    const auto &stats=found->second;
+    if(value && statistics_range_type(column->type) && stats.minimum) if(const auto point=range_literal(value)) {
+        if(*point<*stats.minimum || *point>*stats.maximum) {
+            if(distinct)return Selectivity{1,{},true};
+            if(!unequal)return Selectivity{0,0,false};
+        }
+    }
+    if((null_test || (value && value->kind==ExpressionKind::Null)) && stats.null_count.kind==StatisticsKind::Exact && stats.null_count.value==std::optional<uint64_t>{0})
+        return (is_null!=distinct)?Selectivity{0,0,false}:Selectivity{1,{},true};
+    if((null_test || (value && value->kind==ExpressionKind::Null)) && (is_null!=distinct) && stats.null_count.value && stats.null_count.kind==StatisticsKind::Exact)
+        return Selectivity{input.rows.value && *input.rows.value?static_cast<long double>(*stats.null_count.value)/ *input.rows.value:1,stats.null_count.value,false};
+    if(!input.rows.value || !stats.null_count.value || input.rows.kind==StatisticsKind::UpperBound || stats.null_count.kind==StatisticsKind::UpperBound) return {};
     const auto rows = *input.rows.value;
     const auto nulls = std::min(rows, *stats.null_count.value);
     if (null_test || (value && value->kind == ExpressionKind::Null)) {
@@ -274,19 +307,6 @@ std::optional<Selectivity> selectivity(const Expression &e, const RelationalStat
     const auto fraction=nonnull * (unequal || distinct ? 1-equal : equal);
     return Selectivity{distinct ? 1-nonnull+fraction : fraction, {}, false};
 }
-bool valid_range(DataType type,int64_t low,int64_t high) {
-    if (!statistics_range_type(type) || low>high) return false;
-    switch (type.kind) {
-    case TypeKind::TinyInt: return low>=INT8_MIN && high<=INT8_MAX;
-    case TypeKind::SmallInt: return low>=INT16_MIN && high<=INT16_MAX;
-    case TypeKind::Integer: return low>=INT32_MIN && high<=INT32_MAX;
-    case TypeKind::Date: return low> -INT32_MAX && high<INT32_MAX;
-    case TypeKind::UTinyInt: return low>=0 && high<=UINT8_MAX;
-    case TypeKind::USmallInt: return low>=0 && high<=UINT16_MAX;
-    case TypeKind::UInteger: return low>=0 && uint64_t(high)<=UINT32_MAX;
-    default: return true;
-    }
-}
 RelationalStatistics source_statistics(const BoundRelation &relation, const TableDefinition &actual) {
     const auto &a = actual.snapshot, &b = relation.definition.snapshot;
     if (actual.schema != relation.definition.schema || bool(a) != bool(b) ||
@@ -294,34 +314,36 @@ RelationalStatistics source_statistics(const BoundRelation &relation, const Tabl
             a->snapshot_id != b->snapshot_id || a->metadata_uri != b->metadata_uri)))
         throw std::invalid_argument("statistics: stale source Schema/snapshot");
     RelationalStatistics result;
-    result.reason = "fixed-source metadata; missing column hints remain unknown";
+    result.reason = "fixed-source facts; unknown: histogram/frequent-values/joint-NDV/hash-RAM (not implemented)";
     if (actual.statistics) {
-        result.rows = count(actual.statistics->rows); result.rows_upper_bound = actual.statistics->rows;
-        result.stored_bytes = actual.statistics->data_bytes;
+        if(actual.statistics->rows_known) {result.rows=count(actual.statistics->rows);result.rows_upper_bound=actual.statistics->rows;}
+        if(actual.statistics->data_bytes_known) result.stored_bytes=actual.statistics->data_bytes;
         if (actual.statistics->columns.size() > max_column_hints) throw std::invalid_argument("statistics: column hint budget");
         for (const auto &[id, raw] : actual.statistics->columns) {
             const auto field_id = id;
             const auto field = std::find_if(actual.schema.begin(), actual.schema.end(), [&](const auto &f) { return f.id == field_id; });
-            const auto rows = actual.statistics->rows;
+            const auto rows = actual.statistics->rows;const auto known=actual.statistics->rows_known;
             if (field == actual.schema.end() || raw.type != field->type ||
-                (raw.null_count && (*raw.null_count > rows || (!field->nullable && *raw.null_count))) ||
-                (raw.distinct_count && *raw.distinct_count > rows - raw.null_count.value_or(0)) ||
-                (raw.distinct_count && !*raw.distinct_count && ((raw.null_count && *raw.null_count != rows) || (!field->nullable && rows))) ||
+                (raw.null_count && ((known && *raw.null_count>rows) || (!field->nullable && *raw.null_count))) ||
+                (known && raw.distinct_count && *raw.distinct_count>rows-raw.null_count.value_or(0)) ||
+                (known && raw.distinct_count && !*raw.distinct_count && ((raw.null_count && *raw.null_count!=rows) || (!field->nullable && rows))) ||
                 (raw.average_width && (!std::isfinite(*raw.average_width) || *raw.average_width < 0)))
                 throw std::invalid_argument("statistics: invalid fixed-source column hint");
             if (bool(raw.minimum)!=bool(raw.maximum) || (raw.minimum &&
-                (!valid_range(raw.type,*raw.minimum,*raw.maximum) || !rows || raw.null_count==std::optional<uint64_t>{rows} || raw.distinct_count==std::optional<uint64_t>{0})))
+                (!statistics_valid_range(raw.type,*raw.minimum,*raw.maximum) || (known && (!rows || raw.null_count==std::optional<uint64_t>{rows})) || raw.distinct_count==std::optional<uint64_t>{0})))
                 throw std::invalid_argument("statistics: invalid fixed-source range");
             if(raw.minimum && raw.distinct_count) {
                 const auto span=uint64_t(*raw.maximum)-uint64_t(*raw.minimum);
                 if(span!=UINT64_MAX && *raw.distinct_count>span+1) throw std::invalid_argument("statistics: NDV exceeds integer/day domain");
             }
             ColumnEstimate column;
+            column.distinct_count.evidence=raw.ndv_evidence;column.null_count.evidence=raw.null_evidence;
+            column.average_width.evidence=raw.width_evidence;column.range_evidence=raw.range_evidence;
             column.minimum=raw.minimum;column.maximum=raw.maximum;
-            if (raw.minimum) column.range_kind=StatisticsKind::Exact;
-            if (raw.distinct_count) column.distinct_count = count(*raw.distinct_count);
-            if (raw.null_count) column.null_count = count(*raw.null_count);
-            if (raw.average_width) column.average_width = {*raw.average_width, StatisticsKind::Exact};
+            if(raw.minimum) {column.range_kind=raw.range_exact?StatisticsKind::Exact:StatisticsKind::UpperBound;column.range_evidence=supplied(raw.range_evidence);}
+            if(raw.distinct_count) {column.distinct_count=count(*raw.distinct_count);column.distinct_count.evidence=supplied(raw.ndv_evidence);}
+            if(raw.null_count) {column.null_count=count(*raw.null_count);column.null_count.evidence=supplied(raw.null_evidence);}
+            if(raw.average_width) column.average_width={*raw.average_width,StatisticsKind::Exact,supplied(raw.width_evidence)};
             result.columns.emplace(id, std::move(column));
         }
     }
@@ -333,8 +355,23 @@ RelationalStatistics source_statistics(const BoundRelation &relation, const Tabl
         if (result.columns.size() >= max_column_hints && !result.columns.count(field.id)) break;
         if (result.rows.value && !*result.rows.value) result.columns[field.id] = empty_column();
         else if (!field.nullable) result.columns[field.id].null_count = count(0);
-        if (!result.columns[field.id].average_width.value)
-            result.columns[field.id].average_width = {default_width(field.type), StatisticsKind::Estimated};
+        auto &column=result.columns[field.id];
+        if(actual.statistics && !actual.statistics->columns.count(field.id)) {
+            const auto proof=actual.statistics->column_evidence;
+            if(!column.distinct_count.value)column.distinct_count.evidence=proof;
+            if(!column.null_count.value)column.null_count.evidence=proof;
+            if(!column.average_width.value)column.average_width.evidence=proof;
+            if(!column.minimum)column.range_evidence=proof;
+        }
+        if(!field.nullable)column.null_count=count(0);
+        if(result.rows.kind==StatisticsKind::Exact && column.null_count.kind==StatisticsKind::Exact && column.null_count.value==result.rows.value) {
+            column.distinct_count=count(0);
+            if(!column.average_width.value)column.average_width.evidence={StatisticsOrigin::Derived,StatisticsUnavailable::NoNonNullValues};
+        } else if(result.rows.kind==StatisticsKind::Exact && column.null_count.kind==StatisticsKind::Exact && column.null_count.value &&
+            column.minimum && column.minimum==column.maximum && *column.null_count.value<*result.rows.value && !column.distinct_count.value)
+            column.distinct_count=count(1);
+        if(!column.average_width.value && field.type.kind!=TypeKind::Varchar && field.type.kind!=TypeKind::Blob)
+            column.average_width={default_width(field.type),StatisticsKind::Estimated,{StatisticsOrigin::TypeModel,StatisticsUnavailable::None}};
     }
     return result;
 }
@@ -389,34 +426,30 @@ RelationalStatistics inner_join_statistics(const LocalPlanNode &node,
         result.reason = "InnerJoin proven empty input"; return result;
     }
     std::vector<JoinKey> keys;
-    bool estimated = node.predicate && join_keys(*node.predicate, keys) && !keys.empty() &&
-        left.rows.value && right.rows.value && left.rows.kind != StatisticsKind::UpperBound &&
-        right.rows.kind != StatisticsKind::UpperBound;
-    long double rows = left.rows.value && right.rows.value ?
-        static_cast<long double>(*left.rows.value) * *right.rows.value : 0;
+    const bool supported=node.predicate && join_keys(*node.predicate,keys) && !keys.empty();
+    bool estimated=supported && left.rows.value && right.rows.value && left.rows.kind!=StatisticsKind::UpperBound && right.rows.kind!=StatisticsKind::UpperBound;
+    long double rows=left.rows.value && right.rows.value?static_cast<long double>(*left.rows.value)* *right.rows.value:0;
     std::optional<uint64_t> exact_matches;
-    for (const auto &[l, r, null_safe] : keys) {
-        if (!estimated) break;
-        const auto a = left.columns.find(l), b = right.columns.find(r);
-        if (a == left.columns.end() || b == right.columns.end() || !a->second.distinct_count.value ||
-            !b->second.distinct_count.value || !a->second.null_count.value || !b->second.null_count.value) {
-            estimated = false; break;
-        }
+    if(supported) for(const auto &[l,r,null_safe]:keys) {
+        const auto a=left.columns.find(l),b=right.columns.find(r);
+        if(a==left.columns.end() || b==right.columns.end()) {estimated=false;continue;}
         const auto &lc=a->second,&rc=b->second;
         const bool disjoint=lc.minimum && rc.minimum && (*lc.maximum<*rc.minimum || *rc.maximum<*lc.minimum);
-        const bool empty_nonnull=disjoint || (lc.distinct_count.kind==StatisticsKind::Exact && !*lc.distinct_count.value) ||
-            (rc.distinct_count.kind==StatisticsKind::Exact && !*rc.distinct_count.value);
-        if (empty_nonnull && (!null_safe || (lc.null_count.kind==StatisticsKind::Exact && !*lc.null_count.value) ||
-            (rc.null_count.kind==StatisticsKind::Exact && !*rc.null_count.value))) exact_matches=0;
-        else if (empty_nonnull && keys.size()==1 && lc.null_count.kind==StatisticsKind::Exact && rc.null_count.kind==StatisticsKind::Exact)
+        const auto zero_ndv=[](const ColumnEstimate &c) {return c.distinct_count.value==std::optional<uint64_t>{0} &&
+            (c.distinct_count.kind==StatisticsKind::Exact || c.distinct_count.kind==StatisticsKind::UpperBound);};
+        const auto zero_nulls=[](const ColumnEstimate &c) {return c.null_count.value==std::optional<uint64_t>{0} && c.null_count.kind==StatisticsKind::Exact;};
+        const bool empty_nonnull=disjoint || zero_ndv(lc) || zero_ndv(rc);
+        if(empty_nonnull && (!null_safe || zero_nulls(lc) || zero_nulls(rc)))exact_matches=0;
+        else if(empty_nonnull && keys.size()==1 && lc.null_count.value && rc.null_count.value &&
+            lc.null_count.kind==StatisticsKind::Exact && rc.null_count.kind==StatisticsKind::Exact)
             exact_matches=multiply(*lc.null_count.value,*rc.null_count.value);
-        const auto ndv = std::max(*a->second.distinct_count.value, *b->second.distinct_count.value);
-        // The most selective key avoids multiplying correlated key selectivities.
-        const auto ln = *left.rows.value - std::min(*left.rows.value, *a->second.null_count.value);
-        const auto rn = *right.rows.value - std::min(*right.rows.value, *b->second.null_count.value);
-        const auto nonnull=empty_nonnull?0:(ndv ? static_cast<long double>(ln)*rn/ndv : 0);
-        const auto null_rows=null_safe?static_cast<long double>(*lc.null_count.value)* *rc.null_count.value:0;
-        rows=std::min(rows,nonnull+null_rows);
+        if(!estimated || !lc.distinct_count.value || !rc.distinct_count.value || !lc.null_count.value || !rc.null_count.value || lc.null_count.kind==StatisticsKind::UpperBound || rc.null_count.kind==StatisticsKind::UpperBound) {estimated=false;continue;}
+        const auto ndv=std::max(*lc.distinct_count.value,*rc.distinct_count.value);
+        const auto ln=*left.rows.value-std::min(*left.rows.value,*lc.null_count.value);
+        const auto rn=*right.rows.value-std::min(*right.rows.value,*rc.null_count.value);
+        const auto nonnull=empty_nonnull?0:(ndv?static_cast<long double>(ln)*rn/ndv:0);
+        const auto nulls=null_safe?static_cast<long double>(*lc.null_count.value)* *rc.null_count.value:0;
+        rows=std::min(rows,nonnull+nulls);
     }
     if (estimated) {
         if (const auto rounded = rounded_count(rows)) {
@@ -476,7 +509,7 @@ RelationalStatistics outer_join_statistics(const LocalPlanNode &node,
         else if (keep_left && keep_right && left.rows.value && right.rows.value && left.rows.kind!=StatisticsKind::UpperBound && right.rows.kind!=StatisticsKind::UpperBound) {
             if (const auto rows=add_counts(*left.rows.value,*right.rows.value)) result.rows=count(*rows,
                 left.rows.kind==StatisticsKind::Exact && right.rows.kind==StatisticsKind::Exact?StatisticsKind::Exact:StatisticsKind::Estimated);
-        } else result.rows=keep_left?left.rows:right.rows;
+        } else if (!(keep_left && keep_right)) result.rows=keep_left?left.rows:right.rows;
         result.reason="OuterJoin proven empty/unmatched input domain";
     } else if (inner.rows.value && inner.rows.kind!=StatisticsKind::UpperBound && left.rows.value && right.rows.value &&
         left.rows.kind!=StatisticsKind::UpperBound && right.rows.kind!=StatisticsKind::UpperBound) {
@@ -531,7 +564,7 @@ RelationalStatistics aggregate_statistics(const LocalPlanNode &node, const Relat
     }
     result.rows_upper_bound = input.rows_upper_bound;
     std::optional<uint64_t> groups = 1;
-    bool exact_group = node.expressions.size() == 1 && input.rows.kind == StatisticsKind::Exact;
+    bool exact_group = node.expressions.size()==1;
     std::set<uint32_t> seen;
     for (size_t i = 0; i < node.expressions.size(); ++i) {
         const auto &e = node.expressions[i];
@@ -579,6 +612,35 @@ RelationalStatistics aggregate_statistics(const LocalPlanNode &node, const Relat
         }
     } else if (result.rows_upper_bound) result.rows = count(*result.rows_upper_bound, StatisticsKind::UpperBound);
     return result;
+}
+const char *origin_name(StatisticsOrigin origin) {
+    switch(origin) {
+    case StatisticsOrigin::Provided:return "provided";
+    case StatisticsOrigin::ParquetFooter:return "parquet-footer";
+    case StatisticsOrigin::FullScan:return "full-scan";
+    case StatisticsOrigin::Derived:return "derived";
+    case StatisticsOrigin::TypeModel:return "type-model";
+    default:return "unknown";
+    }
+}
+const char *unavailable_name(StatisticsUnavailable reason) {
+    switch(reason) {
+    case StatisticsUnavailable::None:return "none";
+    case StatisticsUnavailable::NotCollected:return "not-collected";
+    case StatisticsUnavailable::NotInMetadata:return "not-in-metadata";
+    case StatisticsUnavailable::RequiresScan:return "requires-scan";
+    case StatisticsUnavailable::UnsupportedType:return "unsupported-type";
+    case StatisticsUnavailable::UnsupportedSource:return "unsupported-source";
+    case StatisticsUnavailable::UnsupportedValue:return "unsupported-value";
+    case StatisticsUnavailable::IncompleteMetadata:return "incomplete-metadata";
+    case StatisticsUnavailable::InvalidMetadata:return "invalid-metadata";
+    case StatisticsUnavailable::BudgetExceeded:return "budget-exceeded";
+    case StatisticsUnavailable::NoNonNullValues:return "no-non-null-values";
+    case StatisticsUnavailable::NotApplicable:return "not-applicable";
+    case StatisticsUnavailable::MissingInput:return "missing-input";
+    case StatisticsUnavailable::Overflow:return "overflow";
+    }
+    return "unknown";
 }
 const char *kind_name(StatisticsKind kind) {
     switch (kind) {
@@ -628,7 +690,12 @@ std::map<uint32_t, RelationalStatistics> estimate_bound_graph(const BoundPlan &p
             const auto &input = results.at(node.children[0]);
             result.rows_upper_bound = input.rows_upper_bound; result.columns = input.columns;
             const auto probability = selectivity(*node.predicate, input);
-            if (probability && probability->exact_rows) {
+            if(probability && probability->upper_rows)
+                result.rows_upper_bound=result.rows_upper_bound?std::min(*result.rows_upper_bound,*probability->upper_rows):probability->upper_rows;
+            if(probability && probability->bound_only) {
+                result.rows=count(*result.rows_upper_bound,StatisticsKind::UpperBound);
+                result.reason="Filter partial AND evidence; proven row upper bound only";
+            } else if (probability && probability->exact_rows) {
                 result.rows = count(*probability->exact_rows); result.rows_upper_bound = *probability->exact_rows;
                 result.reason = "Filter exact constant/NULL-count selectivity";
             } else if (probability && probability->preserves_rows) {
@@ -647,6 +714,7 @@ std::map<uint32_t, RelationalStatistics> estimate_bound_graph(const BoundPlan &p
                     else if (metric->kind == StatisticsKind::Exact && !*metric->value) continue;
                     else if (probability && !probability->preserves_rows && result.rows.kind == StatisticsKind::Estimated) {
                         metric->value = scale(*metric->value, probability->fraction); metric->kind = StatisticsKind::Estimated;
+                        metric->evidence={StatisticsOrigin::Derived,StatisticsUnavailable::None};
                     } else if (!probability || !probability->preserves_rows) metric->kind = StatisticsKind::UpperBound;
                 }
                 if (column.minimum && (!probability || !probability->preserves_rows)) column.range_kind=StatisticsKind::UpperBound;
@@ -690,9 +758,11 @@ std::string describe_relational_statistics(const RelationalStatistics &statistic
         else out << "unknown";
     };
     out << "rows="; metric(statistics.rows);
+    if(!statistics.rows.value)out<<'('<<unavailable_name(statistics.rows.evidence.unavailable)<<')';
     out << " row_upper=";
     if (statistics.rows_upper_bound) out << *statistics.rows_upper_bound; else out << "unknown";
     out << " logical_bytes="; metric(statistics.logical_bytes);
+    if(!statistics.logical_bytes.value)out<<'('<<unavailable_name(statistics.logical_bytes.evidence.unavailable)<<')';
     out << " stored_bytes=";
     if (statistics.stored_bytes) out << *statistics.stored_bytes; else out << "unknown";
     size_t n = 0;
@@ -704,6 +774,14 @@ std::string describe_relational_statistics(const RelationalStatistics &statistic
         if (column.average_width.value) out << std::setprecision(8) << *column.average_width.value << ':' << kind_name(column.average_width.kind);
         else out << "unknown";
         if (column.minimum) out << ",range=" << *column.minimum << ".." << *column.maximum << ':' << kind_name(column.range_kind);
+        const auto describe_evidence=[&](const char *name,const StatisticsEvidence &proof,bool known) {
+            out<<','<<name<<"_source="<<origin_name(known?supplied(proof).origin:proof.origin);
+            if(!known)out<<"("<<unavailable_name(proof.unavailable)<<")";
+        };
+        describe_evidence("ndv",column.distinct_count.evidence,bool(column.distinct_count.value));
+        describe_evidence("nulls",column.null_count.evidence,bool(column.null_count.value));
+        describe_evidence("width",column.average_width.evidence,bool(column.average_width.value));
+        describe_evidence("range",column.range_evidence,bool(column.minimum));
         out << '}';
     }
     out << " [" << statistics.reason << ']';

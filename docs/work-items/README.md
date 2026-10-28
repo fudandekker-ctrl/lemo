@@ -8,6 +8,7 @@
 
 - [首个 RBO 切片：Filter、列需求与 InnerJoin 规则重排](rbo-first-slice.md)
 - [首片五项既有失败修复](existing-five-failures.md)
+- [统计信息清单、低成本采集及未知回退](statistics-information-policy.md)
 - [来源统计与 Project/Filter 估计](source-statistics.md)
 - [RBO/CBO/AQE 优化器推进](optimizer-rbo-cbo-aqe.md)
 - [NULL/范围/外连接估计与有界Join顺序](optimizer-estimates-order.md)

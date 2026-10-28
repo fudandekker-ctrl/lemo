@@ -972,6 +972,57 @@ void cost_join_order_search() {
     }
     g.outputs={{0,parent,true}};kept(wide,options,catalog);
 }
+void partial_statistics_contract() {
+    const auto base=relational_project_fixture();auto plan=base;auto &graph=plan.graph->operators;
+    const auto &schema=graph.nodes.back().schema;
+    const auto column=[](uint32_t side,const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+    const auto key=column(0,schema[1]),other=column(0,schema[0]);
+    LocalPlanNode filter;filter.id=4;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=schema;graph.nodes.push_back(filter);graph.outputs={{0,4,true}};
+    TableDefinition source({"/tmp/partial-stats"},base.graph->sources[0].definition.schema);
+    source.statistics=TableStatistics{100,500};source.statistics->columns={{17,{{},{},20,{}}}};
+    TableCatalog tables{{"left",source}};
+    graph.nodes.back().predicate=boolean_expression(ExpressionKind::And,{null_test_expression(key,false),comparison_expression(">",other,integer_expression(1))});
+    auto result=estimate_bound_graph(plan,tables).at(4);
+    check(result.rows.value==20 && result.rows.kind==StatisticsKind::UpperBound && result.rows_upper_bound==20);
+    graph.nodes.back().predicate=boolean_expression(ExpressionKind::Or,{null_test_expression(key,false),comparison_expression(">",other,integer_expression(1))});
+    result=estimate_bound_graph(plan,tables).at(4);check(result.rows.value==100 && result.rows.kind==StatisticsKind::UpperBound);
+    auto &hint=tables.at("left").statistics->columns.at(17);hint.null_count.reset();hint.minimum=1;hint.maximum=10;hint.range_exact=false;
+    graph.nodes.back().predicate=comparison_expression("=",key,integer_expression(20));
+    result=estimate_bound_graph(plan,tables).at(4);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    tables.at("left").statistics->data_bytes_known=false;
+    auto available=estimate_bound_graph(plan,tables).at(1);
+    check(available.rows.value==100 && !available.stored_bytes);
+    tables.at("left").statistics->rows_known=false;tables.at("left").statistics->data_bytes_known=true;
+    tables.at("left").statistics->columns.at(17).null_count=20;
+    graph.nodes.back().predicate=null_test_expression(key,false);
+    available=estimate_bound_graph(plan,tables).at(1);check(!available.rows.value && available.stored_bytes==500);
+    result=estimate_bound_graph(plan,tables).at(4);check(result.rows.value==20 && result.rows.kind==StatisticsKind::Exact);
+    const auto join_plan=relational_join_fixture();auto join=join_plan.graph->operators.nodes[2];join.predicate=(*join.predicate)->children[0];
+    RelationalStatistics left,right;left.columns[17].minimum=20;left.columns[17].maximum=30;
+    right.columns[17].minimum=1;right.columns[17].maximum=10;
+    result=estimate_relational_join(join,left,right);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    left.rows={100,StatisticsKind::Exact};left.rows_upper_bound=100;join.kind=LocalNodeKind::LeftJoin;
+    result=estimate_relational_join(join,left,right);check(result.rows.value==100 && result.rows.kind==StatisticsKind::Exact && result.columns.at(71).null_count.value==100);
+    join.kind=LocalNodeKind::FullJoin;
+    result=estimate_relational_join(join,left,right);check(!result.rows.value && !result.rows_upper_bound);
+    join.kind=LocalNodeKind::InnerJoin;right.columns[17].minimum=25;right.columns[17].maximum=35;
+    right.rows={100,StatisticsKind::Exact};right.rows_upper_bound=100;
+    for(auto *stats:{&left,&right}) {auto &c=stats->columns.at(17);c.distinct_count={10,StatisticsKind::Exact};c.null_count={20,StatisticsKind::UpperBound};}
+    result=estimate_relational_join(join,left,right);check(result.rows.kind==StatisticsKind::UpperBound && result.rows.value==10000);
+    // Unknown variable payload width must not become an invented byte estimate.
+    const Schema mixed{{1,"k",{},true},{2,"text",{TypeKind::Varchar},true}};
+    BoundPlan width;width.format_version=4;width.graph=BoundOperatorGraph{};
+    width.graph->sources={{1,"mixed","s",TableDefinition({},mixed)}};auto &wg=width.graph->operators;wg.inputs={{1,mixed}};
+    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=mixed;
+    LocalPlanNode projection;projection.id=2;projection.kind=LocalNodeKind::Project;projection.children={1};projection.schema={{3,"key",{},true}};projection.expressions={column(0,mixed[0])};
+    wg.nodes={input,projection};wg.outputs={{0,2,true}};TableDefinition data({"/tmp/mixed"},mixed);data.statistics=TableStatistics{3,64};
+    auto estimates=estimate_bound_graph(width,{{"mixed",data}});
+    check(!estimates.at(1).columns.at(2).average_width.value && !estimates.at(1).logical_bytes.value);
+    check(estimates.at(1).logical_bytes.evidence.unavailable==StatisticsUnavailable::MissingInput && estimates.at(2).logical_bytes.value==27);
+    data.statistics->columns={{2,{{TypeKind::Varchar},{},3,{}}}};
+    estimates=estimate_bound_graph(width,{{"mixed",data}});check(estimates.at(1).logical_bytes.value==30 && estimates.at(1).columns.at(2).distinct_count.value==0);
+    data.statistics.reset();estimates=estimate_bound_graph(width,{{"mixed",data}});check(!estimates.at(1).rows.value && !estimates.at(2).logical_bytes.value);
+}
 void analyzed_source_statistics() {
     namespace fs=std::filesystem;
     const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
@@ -981,7 +1032,13 @@ void analyzed_source_statistics() {
     const auto a=root/"a' quoted.parquet",b=root/"b.parquet";
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",from_hex('00ff') AS payload FROM (VALUES (1,'汉'),(2,'ab'),(NULL,NULL)) q(k,t)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",NULL::BLOB AS payload FROM (VALUES (2,'ab'),(3,''),(NULL,NULL)) q(k,t)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
-    const auto ordinary=discover_parquet_table({a,b,a});check(ordinary.statistics->columns.empty());
+    const auto ordinary=discover_parquet_table({a,b,a});
+    check(ordinary.statistics->columns.at(1).null_count==3 && ordinary.statistics->columns.at(1).minimum==1 && ordinary.statistics->columns.at(1).maximum==3);
+    check(!ordinary.statistics->columns.at(1).distinct_count && !ordinary.statistics->columns.at(2).average_width);
+    check(ordinary.statistics->columns.at(1).null_evidence.origin==StatisticsOrigin::Derived);
+    auto budget=ordinary;budget.statistics->columns.clear();collect_parquet_footer_statistics(budget,1);
+    check(!budget.statistics->columns.at(1).null_count && budget.statistics->columns.at(1).null_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
+    check(budget.statistics->rows==9 && budget.statistics->data_bytes==ordinary.statistics->data_bytes);
     const auto analyzed=discover_parquet_table({a,b,a},true);
     check(analyzed.statistics->columns.at(1).minimum==1 && analyzed.statistics->columns.at(1).maximum==3);
     const auto &statistics=*analyzed.statistics;check(statistics.rows==9 && statistics.data_bytes==ordinary.statistics->data_bytes);
@@ -990,20 +1047,32 @@ void analyzed_source_statistics() {
     check(statistics.columns.at(2).average_width && std::abs(*statistics.columns.at(2).average_width-2.0)<1e-9);
     check(statistics.columns.at(3).distinct_count==1 && statistics.columns.at(3).null_count==3 && statistics.columns.at(3).average_width==2.0);
     auto invalid=ordinary;invalid.schema[0].type={TypeKind::Varchar};
-    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.empty());
+    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count &&
+        invalid.statistics->columns.at(1).minimum==ordinary.statistics->columns.at(1).minimum);
     invalid=ordinary;invalid.statistics->rows=8;
-    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.empty());
+    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count &&
+        invalid.statistics->columns.at(1).minimum==ordinary.statistics->columns.at(1).minimum);
     invalid=analyzed;invalid.file_statistics.at(a.string()).rows+=1;
     rejects([&]{collect_parquet_column_statistics(invalid);});
     check(invalid.statistics->columns.at(2).average_width==statistics.columns.at(2).average_width);
     invalid=ordinary;invalid.files.resize(10001,a);
-    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.empty());
+    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count &&
+        invalid.statistics->columns.at(1).minimum==ordinary.statistics->columns.at(1).minimum);
     const auto nulls=root/"nulls.parquet";
     db.query("COPY (SELECT NULL::VARCHAR AS text FROM range(4)) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
     const auto all_nulls=discover_parquet_table({nulls},true);
     check(all_nulls.statistics->columns.at(1).distinct_count==0 && all_nulls.statistics->columns.at(1).null_count==4 &&
         !all_nulls.statistics->columns.at(1).average_width);
-    TableStatistics merged=statistics;add_statistics(merged,statistics);check(merged.rows==18 && merged.columns.empty());
+    TableStatistics merged=statistics;add_statistics(merged,statistics);check(merged.rows==18 && !merged.columns.at(1).distinct_count && merged.columns.at(1).null_count==6 &&
+        merged.columns.at(1).minimum==1 && merged.columns.at(1).maximum==3);
+    const auto constant=root/"constant.parquet";
+    db.query("COPY (SELECT 7::BIGINT k FROM range(4)) TO "+sql_string(constant.string())+" (FORMAT PARQUET)");
+    const auto cheap=discover_parquet_table({constant,constant});
+    check(cheap.statistics->rows==8 && cheap.statistics->columns.at(1).distinct_count==1 && cheap.statistics->columns.at(1).null_count==0);
+    check(cheap.statistics->columns.at(1).minimum==7 && cheap.statistics->columns.at(1).ndv_evidence.origin==StatisticsOrigin::Derived);
+    auto preserved=analyzed;collect_parquet_footer_statistics(preserved);
+    check(preserved.statistics->columns.at(1).distinct_count==3 && preserved.statistics->columns.at(2).average_width==2.0 &&
+        preserved.statistics->columns.at(2).width_evidence.origin==StatisticsOrigin::FullScan);
     const auto dates=root/"dates.parquet";
     db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE '2000-01-03'),(NULL)) t(d)) TO "+sql_string(dates.string())+" (FORMAT PARQUET)");
     const auto date_stats=discover_parquet_table({dates},true).statistics->columns.at(1);
@@ -1055,6 +1124,10 @@ void scan_grouping() {
     const std::map<std::string, TableStatistics> metadata{{remote[0].uri, {3, 60}}, {remote[1].uri, {2, 20}}};
     check(group_source_inputs(remote, 100, 10, metadata).size() == 1);
     check(group_source_inputs(remote, 100, 10).size() == 2);
+    auto incomplete_sizes=metadata;for(auto &entry:incomplete_sizes)entry.second.data_bytes_known=false;
+    check(group_source_inputs(remote,100,10,incomplete_sizes).size()==2);
+    check(scan_target_bytes(remote,ScanPlanningOptions{100,10,4},incomplete_sizes)==100);
+
     ScanPlanningOptions sizing{100,10,2};
     check(scan_target_bytes(remote,sizing,metadata) == 50);
     check(scan_target_bytes(remote,sizing) == 100);
@@ -1147,6 +1220,7 @@ int main() {
         complete_narrow_matching();
         relational_statistics_contract();
         analyzed_source_statistics();
+        partial_statistics_contract();
         null_range_outer_estimates();
         cost_join_order_search();
         cbo_cardinality_and_choices();

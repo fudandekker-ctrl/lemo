@@ -56,10 +56,10 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 ## 显式来源列统计
 
-`discover_parquet_table(files, analyze_columns=false)` 默认仍只发现 Schema/footer 行数和压缩存储字节，不全表去重。`collect_parquet_column_statistics` 对已固定的本地 Parquet 文件袋执行显式分析；CLI explain/sql 及 coordinator-serve 的 `--analyze-statistics on|off` 默认 off，开启要求至少一个本地 `--table NAME=FILE` 来源。Coordinator 在启动注册阶段采集一次；不对每次查询重扫，不对 Catalog/Iceberg、远端 URI 或运行时 Shuffle 自动采集，不持久化结果。
+`discover_parquet_table(files, analyze_columns=false)` 默认发现 Schema/footer 行数、压缩存储字节及有预算的页脚 NULL/包含范围等低成本事实，不读取数据页或全表去重；缺项保留未知。指标、预算与回退详见[统计信息清单](optimizer-statistics.md)。`collect_parquet_column_statistics` 对已固定的本地 Parquet 文件袋执行显式分析；CLI explain/sql 及 coordinator-serve 的 `--analyze-statistics on|off` 默认 off，开启要求至少一个本地 `--table NAME=FILE` 来源。Coordinator 在启动注册阶段采集一次；不对每次查询重扫，不对 Catalog/Iceberg、远端 URI 或运行时 Shuffle 自动采集，不持久化结果。
 
 采集使用固定 DuckDB 的全袋 COUNT(*)、COUNT(DISTINCT column)、NULL 数及变长列非 NULL 字节均值，不相加单文件 NDV。重复路径保留袋重数；列名和路径按 SQL 标识符/字符串分别转义。上限 256 列、10000 文件；超限或来源不匹配报错，不静默退化为抽样。全量精确 DISTINCT 可能消耗较多时间、内存或 spill，因此仅应显式开启。
 
 采集前核对各文件 footer 行数/存储字节、列名/顺序/类型及来源总量；发布前核对实测行数，全部成功才替换列统计，失败保留旧值。仍依赖固定文件不可变约定：同大小同 Schema 的并发改写无法由这些检查可靠检测，检查不等于内容摘要或事务快照。空来源列 NDV/NULL 数均为 0，空或全 NULL 变长列均值未知。C++ 估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。
 
-显式列分析还为支持的整数和有限 DATE 采集 min/max，DATE 以epoch天数表示；含无限日期时不提供日期域。空/全NULL列没有端点，UBIGINT/DECIMAL/浮点/字符串等仍无范围提示。端点按字段类型校验，并由规划层区分实测极值与包含范围；不改变缺省发现或公共BoundPlan/Task编码。详见[范围估计契约](../design/data-description.md#estimation-and-join-order)。
+显式列分析还为支持的整数和有限 DATE 采集 min/max，DATE 以epoch天数表示；含无限日期时不提供日期域。空/全NULL列没有端点，UBIGINT/DECIMAL/浮点/字符串等仍无范围提示。端点按字段类型校验，并由规划层区分实测极值与包含范围；默认页脚也可提供受支持范围；不改变公共BoundPlan/Task编码。详见[范围估计契约](../design/data-description.md#estimation-and-join-order)。

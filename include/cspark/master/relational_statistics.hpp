@@ -6,16 +6,19 @@ enum class StatisticsKind { Unknown, Exact, UpperBound, Estimated };
 struct CountEstimate {
     std::optional<uint64_t> value;
     StatisticsKind kind = StatisticsKind::Unknown;
+    StatisticsEvidence evidence = {};
 };
 struct WidthEstimate {
     std::optional<double> value;
     StatisticsKind kind = StatisticsKind::Unknown;
+    StatisticsEvidence evidence = {};
 };
 struct ColumnEstimate {
     CountEstimate distinct_count, null_count;
     WidthEstimate average_width;
     std::optional<int64_t> minimum = {}, maximum = {};
     StatisticsKind range_kind = StatisticsKind::Unknown;
+    StatisticsEvidence range_evidence = {};
 };
 struct RelationalStatistics {
     CountEstimate rows, logical_bytes;

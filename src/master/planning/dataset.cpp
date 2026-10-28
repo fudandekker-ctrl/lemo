@@ -692,7 +692,7 @@ uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlann
         if (input.empty) continue;
         std::optional<uint64_t> bytes;
         const auto known = file_statistics.find(input.uri.empty() ? input.file.string() : input.uri);
-        if (known != file_statistics.end()) bytes = known->second.data_bytes;
+        if (known != file_statistics.end() && known->second.data_bytes_known) bytes = known->second.data_bytes;
         else if (!input.file.empty()) {
             std::error_code error;
             const auto size = std::filesystem::file_size(input.file, error);
@@ -719,7 +719,7 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
             "invalid source grouping input");
         std::optional<uint64_t> bytes;
         const auto known = file_statistics.find(input.uri.empty() ? input.file.string() : input.uri);
-        if (!input.empty && known != file_statistics.end()) bytes = known->second.data_bytes;
+        if (!input.empty && known != file_statistics.end() && known->second.data_bytes_known) bytes = known->second.data_bytes;
         else if (!input.file.empty() && input.uri.empty() && !input.empty) {
             std::error_code error;
             const auto size = std::filesystem::file_size(input.file, error);

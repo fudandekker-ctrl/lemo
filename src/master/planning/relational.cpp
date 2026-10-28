@@ -46,7 +46,7 @@ void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalPrope
     std::optional<unsigned> build;
     for(unsigned side=inner?0:1;side<2;++side) {
         const auto &hint=hints.at(node.children[side]);
-        if(!hint || hint->data_bytes>8*1024*1024 || hint->rows>100000 ||
+        if(!hint || !hint->rows_known || !hint->data_bytes_known || hint->data_bytes>8*1024*1024 || hint->rows>100000 ||
             hint->data_bytes>(64*1024*1024)/partitions)continue;
         if(!build || std::tie(hint->data_bytes,hint->rows)<
             std::tie(hints.at(node.children[*build])->data_bytes,hints.at(node.children[*build])->rows))build=side;
@@ -78,7 +78,8 @@ void choose_cost_join(const BoundGraphView &view, const LocalPlanNode &node,
     // Start from the conservative choice, even when legacy auto-mapjoin is on.
     decision = select_relational_implementation(view, node.id, inputs, JoinStrategy::Shuffle);
     const auto fallback = [&] { decision.reason += "; CBO missing/overflow statistics; Hash fallback"; };
-    if (!left.rows.value || !right.rows.value || !left.logical_bytes.value || !right.logical_bytes.value) { fallback(); return; }
+    if (!left.rows.value || !right.rows.value || left.rows.kind==StatisticsKind::UpperBound || right.rows.kind==StatisticsKind::UpperBound ||
+        !left.logical_bytes.value || !right.logical_bytes.value) { fallback(); return; }
     const auto pair = *equi_join_keys(*node.predicate);
     const std::vector<Expression> keys{pair.first,pair.second};
     const auto shuffle_cost = [&](unsigned side) {
@@ -99,8 +100,10 @@ void choose_cost_join(const BoundGraphView &view, const LocalPlanNode &node,
         for (const auto &field : view.node(node.children[side]).schema)
             if (field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob) {
                 const auto found = stats.columns.find(field.id);
-                widths &= found != stats.columns.end() && found->second.average_width.value.has_value() &&
-                    found->second.average_width.kind == StatisticsKind::Exact;
+                const bool all_null=found!=stats.columns.end() && stats.rows.kind==StatisticsKind::Exact &&
+                    found->second.null_count.kind==StatisticsKind::Exact && found->second.null_count.value==stats.rows.value;
+                widths &= all_null || (found!=stats.columns.end() && found->second.average_width.value &&
+                    found->second.average_width.kind==StatisticsKind::Exact);
             }
         if (!widths) continue;
         // Hash and broadcast perform the same join work. Compare the modeled
