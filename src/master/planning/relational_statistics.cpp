@@ -303,6 +303,21 @@ std::optional<Selectivity> selectivity(const Expression &e, const RelationalStat
         return {};
     }
     const auto nonnull = rows ? static_cast<long double>(rows - nulls) / rows : 0;
+    if (e->kind==ExpressionKind::Compare && e->name=="=" && value->kind==ExpressionKind::Integer &&
+        value->type==column->type && statistics_frequency_type(column->type) && stats.common_values &&
+        input.rows.kind==StatisticsKind::Exact && stats.null_count.kind==StatisticsKind::Exact &&
+        stats.distinct_count.kind==StatisticsKind::Exact) {
+        uint64_t common_rows=0;
+        for(const auto &entry:*stats.common_values) {
+            if(entry.value==value->integer)
+                return Selectivity{rows?static_cast<long double>(entry.count)/rows:0,{},false};
+            common_rows+=entry.count;
+        }
+        const auto remaining_distinct=*stats.distinct_count.value-stats.common_values->size();
+        long double matches=remaining_distinct?static_cast<long double>(rows-nulls-common_rows)/remaining_distinct:0;
+        if(!stats.common_values->empty())matches=std::min(matches,static_cast<long double>(stats.common_values->back().count));
+        return Selectivity{rows?matches/rows:0,{},false};
+    }
     const auto equal = 1.0L / *stats.distinct_count.value;
     const auto fraction=nonnull * (unequal || distinct ? 1-equal : equal);
     return Selectivity{distinct ? 1-nonnull+fraction : fraction, {}, false};
@@ -319,6 +334,7 @@ RelationalStatistics source_statistics(const BoundRelation &relation, const Tabl
         if(actual.statistics->rows_known) {result.rows=count(actual.statistics->rows);result.rows_upper_bound=actual.statistics->rows;}
         if(actual.statistics->data_bytes_known) result.stored_bytes=actual.statistics->data_bytes;
         if (actual.statistics->columns.size() > max_column_hints) throw std::invalid_argument("statistics: column hint budget");
+        size_t frequency_columns=0;
         for (const auto &[id, raw] : actual.statistics->columns) {
             const auto field_id = id;
             const auto field = std::find_if(actual.schema.begin(), actual.schema.end(), [&](const auto &f) { return f.id == field_id; });
@@ -336,9 +352,27 @@ RelationalStatistics source_statistics(const BoundRelation &relation, const Tabl
                 const auto span=uint64_t(*raw.maximum)-uint64_t(*raw.minimum);
                 if(span!=UINT64_MAX && *raw.distinct_count>span+1) throw std::invalid_argument("statistics: NDV exceeds integer/day domain");
             }
+            if(raw.common_values) {
+                if(++frequency_columns>max_frequency_columns)throw std::invalid_argument("statistics: frequency column budget");
+                if(!known || !raw.null_count || !raw.distinct_count || !statistics_frequency_type(raw.type) ||
+                    raw.common_values->size()>max_common_values || raw.common_values->size()>*raw.distinct_count)
+                    throw std::invalid_argument("statistics: invalid common-value metadata");
+                uint64_t sum=0,previous=UINT64_MAX;int64_t last=INT64_MIN;std::set<int64_t> values;
+                for(const auto &entry:*raw.common_values) {
+                    if(!entry.count || entry.count>previous || (entry.count==previous && !values.empty() && entry.value<=last) ||
+                        !statistics_valid_range(raw.type,entry.value,entry.value) || !values.insert(entry.value).second ||
+                        entry.count>rows-*raw.null_count-sum || (raw.minimum && (entry.value<*raw.minimum || entry.value>*raw.maximum)))
+                        throw std::invalid_argument("statistics: invalid common-value frequency");
+                    sum+=entry.count;previous=entry.count;last=entry.value;
+                }
+                const auto remaining=*raw.distinct_count-raw.common_values->size();
+                if(remaining>rows-*raw.null_count-sum || (!remaining && sum!=rows-*raw.null_count))
+                    throw std::invalid_argument("statistics: inconsistent common-value coverage");
+            }
             ColumnEstimate column;
             column.distinct_count.evidence=raw.ndv_evidence;column.null_count.evidence=raw.null_evidence;
             column.average_width.evidence=raw.width_evidence;column.range_evidence=raw.range_evidence;
+            column.common_values=raw.common_values;column.frequency_evidence=raw.common_values?supplied(raw.frequency_evidence):raw.frequency_evidence;
             column.minimum=raw.minimum;column.maximum=raw.maximum;
             if(raw.minimum) {column.range_kind=raw.range_exact?StatisticsKind::Exact:StatisticsKind::UpperBound;column.range_evidence=supplied(raw.range_evidence);}
             if(raw.distinct_count) {column.distinct_count=count(*raw.distinct_count);column.distinct_count.evidence=supplied(raw.ndv_evidence);}
@@ -469,6 +503,7 @@ RelationalStatistics inner_join_statistics(const LocalPlanNode &node,
         const auto found = input.columns.find(e->column_id);
         if (found == input.columns.end()) continue;
         auto column = found->second;
+        column.common_values.reset();column.frequency_evidence={StatisticsOrigin::Derived,StatisticsUnavailable::NotApplicable};
         if (column.distinct_count.value && column.distinct_count.kind != StatisticsKind::Estimated)
             column.distinct_count.kind = StatisticsKind::UpperBound;
         if (column.null_count.value && *column.null_count.value) column.null_count = {};
@@ -654,6 +689,7 @@ const char *kind_name(StatisticsKind kind) {
 
 RelationalStatistics estimate_relational_join(const LocalPlanNode &node,const RelationalStatistics &left,const RelationalStatistics &right) {
     auto result=node.kind==LocalNodeKind::InnerJoin?inner_join_statistics(node,left,right):outer_join_statistics(node,left,right);
+    for(auto &[field,column]:result.columns) { (void)field;column.common_values.reset();column.frequency_evidence={StatisticsOrigin::Derived,StatisticsUnavailable::NotApplicable}; }
     if(result.rows_upper_bound==std::optional<uint64_t>{0}) result.rows=count(0);
     if (exact_zero(result)) for (const auto &field:node.schema) if (result.columns.size()<max_column_hints) result.columns[field.id]=empty_column();
     output_size(result,node.schema);return result;
@@ -702,7 +738,7 @@ std::map<uint32_t, RelationalStatistics> estimate_bound_graph(const BoundPlan &p
                 result.rows = input.rows; result.reason = "Filter known true; rows preserved";
             } else if (probability && input.rows.value && input.rows.kind != StatisticsKind::UpperBound) {
                 result.rows = count(scale(*input.rows.value, probability->fraction), StatisticsKind::Estimated);
-                result.reason = "Filter uniform NDV/range / AND-OR estimate; no value-frequency proof";
+                result.reason = "Filter frequency/NDV/range / AND-OR estimate; not a row-count proof";
             } else {
                 if (input.rows_upper_bound) result.rows = count(*input.rows_upper_bound, StatisticsKind::UpperBound);
                 result.reason = "Filter selectivity unknown; preserve proven row upper bound";
@@ -742,6 +778,9 @@ std::map<uint32_t, RelationalStatistics> estimate_bound_graph(const BoundPlan &p
             else if (!result.rows.value && result.rows_upper_bound) result.rows = count(*result.rows_upper_bound, StatisticsKind::UpperBound);
             result.reason = "Limit/Offset bounds rows; subset column counts unknown";
         }
+        if(node.kind!=LocalNodeKind::Input && node.kind!=LocalNodeKind::Project && node.kind!=LocalNodeKind::Sort &&
+            node.kind!=LocalNodeKind::PartitionSort && !is_window_node(node.kind))
+            for(auto &[field,column]:result.columns) { (void)field; column.common_values.reset();column.frequency_evidence={StatisticsOrigin::Derived,StatisticsUnavailable::NotApplicable}; }
         if(result.rows_upper_bound==std::optional<uint64_t>{0}) result.rows=count(0);
         if (exact_zero(result)) for (size_t i = 0; i < node.schema.size() && i < max_column_hints; ++i)
             result.columns[node.schema[i].id] = empty_column();
@@ -781,6 +820,8 @@ std::string describe_relational_statistics(const RelationalStatistics &statistic
         describe_evidence("ndv",column.distinct_count.evidence,bool(column.distinct_count.value));
         describe_evidence("nulls",column.null_count.evidence,bool(column.null_count.value));
         describe_evidence("width",column.average_width.evidence,bool(column.average_width.value));
+        out << " common_values=" << (column.common_values?std::to_string(column.common_values->size()):"unknown");
+        describe_evidence("frequency",column.frequency_evidence,bool(column.common_values));
         describe_evidence("range",column.range_evidence,bool(column.minimum));
         out << '}';
     }

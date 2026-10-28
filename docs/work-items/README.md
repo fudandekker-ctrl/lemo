@@ -6,11 +6,23 @@
 
 - [Worker 原生计算与输出校验边界](worker-native-validation-20261028.md)
 
+- [有预算的单列常见值采集与等值估计](common-value-statistics.md)
+
+- [Gather 保留与消除的完整输入合同核对](gather-input-contract.md)
+
 ## 前端与 SQL 接入
+
+- [普通COUNT/MIN/MAX关联标量的master迁移](adapter-aggregate-boundary.md)
+
+- [adapter 剩余职责清单与外层INNER JOIN标量迁移](adapter-join-boundary.md)
+
+- [adapter 到 master 的关系改写职责迁移：调用链与最小契约提案](adapter-master-boundary.md)
 
 - [预计/实际反馈关联](optimizer-estimate-actual-feedback.md)
 
 - [RPC 超时修复与优化器策略审计](transport-reuse-and-strategies.md)
+
+- [查询失败与AQE诊断在清理后的有界留存](aqe-failure-retention.md)
 
 - [AQE候选、核验和激活诊断](aqe-candidate-lifecycle.md)
 
@@ -195,3 +207,5 @@
 - [Q2 NULL 转换验收误触发](q2-null-cast-acceptance-20261028.md)
 
 - [Q2 MIN/MAX 小阶段合并](q2-minmax-coalescing-20261028.md)
+
+- [关联 COUNT DISTINCT 的 master 迁移](adapter-distinct-boundary.md)

@@ -19,6 +19,8 @@ struct ColumnEstimate {
     std::optional<int64_t> minimum = {}, maximum = {};
     StatisticsKind range_kind = StatisticsKind::Unknown;
     StatisticsEvidence range_evidence = {};
+    std::optional<std::vector<CommonValueFrequency>> common_values = {};
+    StatisticsEvidence frequency_evidence = {};
 };
 struct RelationalStatistics {
     CountEstimate rows, logical_bytes;

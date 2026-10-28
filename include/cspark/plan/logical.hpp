@@ -15,6 +15,15 @@ struct StatisticsEvidence {
 };
 // Whole fixed-source bag statistics. Counts exclude NULL from distinct_count;
 // average_width is non-NULL VARCHAR UTF-8 / BLOB payload bytes, not file or RAM size.
+struct CommonValueFrequency {
+    int64_t value = 0;
+    uint64_t count = 0;
+};
+inline bool statistics_frequency_type(DataType type) {
+    return type.kind==TypeKind::TinyInt || type.kind==TypeKind::SmallInt ||
+        type.kind==TypeKind::Integer || type.kind==TypeKind::BigInt;
+}
+constexpr size_t max_common_values = 16, max_frequency_columns = 16;
 struct ColumnStatistics {
     DataType type;
     std::optional<uint64_t> distinct_count;
@@ -24,6 +33,9 @@ struct ColumnStatistics {
     std::optional<int64_t> minimum = {}, maximum = {};
     bool range_exact = true;
     StatisticsEvidence ndv_evidence = {}, null_evidence = {}, width_evidence = {}, range_evidence = {};
+    // Exact counts over this fixed source bag; absent means not collected.
+    std::optional<std::vector<CommonValueFrequency>> common_values = {};
+    StatisticsEvidence frequency_evidence = {};
 };
 inline bool statistics_range_type(DataType type) {
     switch (type.kind) {

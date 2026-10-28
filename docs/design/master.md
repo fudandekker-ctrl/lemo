@@ -149,3 +149,9 @@ AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/�
 ### AQE 候选、核验和激活诊断
 
 计划、trace、统计和日志可以按观测配置导出，都是诊断材料，不是运行时或恢复权威。缺失诊断不能授权任何新执行或结果选择。当前实现、上游证据、验证范围及历史恢复测试下线记录见[内存执行态工作项](../work-items/query-state-memory-only-20261028.md)。
+
+QueryService 在正常释放 failed 查询时（显式 release 或租约清理），默认先在本服务 `session-*/.failure-diagnostics/<query-id>/` 尽力留存摘要，再继续原结果/目录清理。`failure.txt`（私有文本格式 `CSPARK_QUERY_FAILURE 1`、advisory）含查询ID、SQLSTATE、阶段、时间及原异常最多4096字节；不附加SQL或执行计划正文。可用的原AQE快照完整复制为 `aqe-diagnostics.json`（最多256KiB），记录retained/missing/unavailable/oversized；不截断JSON。存在外部诊断目录配置时从原导出位置读取。原事件日志仅保留最后32KiB为 `events-tail.log`。缺失可来自未进入执行、关闭观察或导出失败，不推断优化没发生。
+
+每个服务会话正常情况下最多保留16个失败目录，按归档目录时间淘汰；不同于Spark按SQL完成时间的状态库淘汰。先在隐藏临时目录写完整摘要，再重命名公开，失败尽力清理临时目录。专用归档锁仅串行诊断操作，在原服务状态锁外使用；不改变取消、Attempt选择、发布围栏或释放条件。成功/取消查询不新增失败摘要。归档失败只在服务日志提示query ID，不能阻止清理或替换原SQL错误。旧服务会话按原手动管理规则保留，不承诺跨会话全局16条预算。
+
+这是正常释放时的有界人工排查材料，不是审计日志或崩溃恢复保证。硬崩溃、磁盘故障、摘要淘汰仍可能缺失，摘要存在也不证明远端资源全部回收或业务写入未提交；当前不做master HA、自动SQL接续或失败重跑。验证范围见[失败诊断留存工作项](../work-items/aqe-failure-retention.md)。

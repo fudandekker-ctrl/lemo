@@ -1188,6 +1188,72 @@ void optimizer_execution_contract() {
     const auto compiled=compile_bound_graph(plan,{{"left",source}},3,JoinStrategy::Shuffle);
     check(compiled.optimizer_diagnostics.input_root==trace.input_root && compiled.optimizer_diagnostics.output_root==trace.output_root);
 }
+void common_value_statistics() {
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("cspark-common-values-"+std::to_string(getpid()));
+    fs::create_directories(root);
+    struct Cleanup {fs::path root;~Cleanup(){std::error_code error;fs::remove_all(root,error);}} cleanup{root};
+    DuckDBExecutor db((root/"spill").string());const auto file=root/"hot ' keys.parquet";
+    db.query("COPY (SELECT 0::BIGINT k FROM range(90) UNION ALL SELECT 2*i FROM range(1,21) t(i) UNION ALL SELECT NULL::BIGINT FROM range(10)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    auto source=discover_parquet_table({file},true);const auto ordinary=discover_parquet_table({file});
+    const auto &raw=source.statistics->columns.at(1);
+    check(raw.common_values && raw.common_values->size()==16 && raw.common_values->front().value==0 && raw.common_values->front().count==90);
+    check(raw.common_values->at(1).value==2 && raw.frequency_evidence.origin==StatisticsOrigin::FullScan);
+    check(!ordinary.statistics->columns.at(1).common_values);
+    BoundPlan p;p.format_version=4;p.graph=BoundOperatorGraph{};auto &g=p.graph->operators;g.version=52;
+    p.graph->sources={{1,"hot","h",TableDefinition({},source.schema)}};g.inputs={{1,source.schema}};
+    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=source.schema;
+    const auto col=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},true,0,1,{},"k",0,{}});
+    LocalPlanNode filter;filter.id=2;filter.kind=LocalNodeKind::Filter;filter.children={1};filter.schema=source.schema;
+    filter.predicate=comparison_expression("=",col,integer_expression(0));g.nodes={input,filter};g.outputs={{0,2,true}};
+    auto estimate=[&](const TableDefinition &table,int64_t key){g.nodes[1].predicate=comparison_expression("=",col,integer_expression(key));return estimate_bound_graph(p,{{"hot",table}});};
+    auto hot=estimate(source,0);check(hot.at(2).rows.value==90 && hot.at(2).rows.kind==StatisticsKind::Estimated && hot.at(2).rows_upper_bound==120);
+    check(!hot.at(2).columns.at(1).common_values);
+    check(estimate(source,40).at(2).rows.value==1); // Outside retained top-K: residual population / residual NDV.
+    check(estimate(source,39).at(2).rows.value==1 && estimate(source,39).at(2).rows.kind==StatisticsKind::Estimated); // Absence is not proven.
+    auto no_frequency=source;no_frequency.statistics->columns.at(1).common_values.reset();
+    check(estimate(no_frequency,0).at(2).rows.value==6); // Original 110/21 fallback.
+    check(db.query("SELECT * FROM read_parquet("+sql_string(file.string())+") WHERE k=0").rows==90);
+    for(unsigned fault=0;fault<6;++fault){auto bad=source;auto &c=bad.statistics->columns.at(1);
+        if(fault==0)c.common_values->front().count=121;
+        if(fault==1)c.common_values->at(1).value=0;
+        if(fault==2)c.common_values->at(1).count=91;
+        if(fault==3)c.distinct_count=1;
+        if(fault==4)bad.statistics->rows_known=false;
+        if(fault==5)c.common_values->push_back({42,1});
+        rejects([&]{estimate(bad,0);});
+    }
+    auto complete=source;auto &complete_stats=*complete.statistics;complete_stats.rows=2;
+    auto &complete_column=complete_stats.columns.at(1);complete_column.distinct_count=2;complete_column.null_count=0;
+    complete_column.minimum=INT64_MIN;complete_column.maximum=INT64_MAX;
+    complete_column.common_values=std::vector<CommonValueFrequency>{{INT64_MIN,1},{INT64_MAX,1}};
+    check(estimate(complete,INT64_MIN).at(2).rows.value==1 && estimate(complete,INT64_MAX).at(2).rows.value==1);
+    const auto absent=estimate(complete,0).at(2);check(absent.rows.value==0 && absent.rows.kind==StatisticsKind::Estimated && absent.rows_upper_bound==2);
+    auto refreshed=source;collect_parquet_footer_statistics(refreshed);
+    check(refreshed.statistics->columns.at(1).common_values->front().count==90);
+    LocalPlanNode join;join.kind=LocalNodeKind::InnerJoin;join.schema=source.schema;join.expressions={col};
+    auto right_col=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},true,1,1,{},"k",0,{}});
+    join.predicate=comparison_expression("=",col,right_col);
+    check(!estimate_relational_join(join,hot.at(1),hot.at(1)).columns.at(1).common_values);
+    // Project aliases retain the same bag; a subsequent Filter must not reuse source frequencies.
+    g.nodes[1].predicate=comparison_expression("=",col,integer_expression(0));
+    LocalPlanNode project;project.id=3;project.kind=LocalNodeKind::Project;project.children={1};project.schema=source.schema;project.expressions={col};
+    g.nodes.push_back(project);g.nodes[1].children={3};
+    const auto aliased=estimate_bound_graph(p,{{"hot",source}});check(aliased.at(3).columns.at(1).common_values && aliased.at(2).rows.value==90);
+    LocalPlanNode limit;limit.id=4;limit.kind=LocalNodeKind::Limit;limit.children={3};limit.schema=source.schema;limit.limit=5;g.nodes.erase(g.nodes.begin()+1);g.nodes.push_back(limit);g.outputs={{0,4,true}};
+    check(estimate_bound_graph(p,{{"hot",source}}).at(4).columns.empty());
+    LocalPlanNode sort;sort.id=5;sort.kind=LocalNodeKind::Sort;sort.children={3};sort.schema=source.schema;sort.sort_keys={{col,false,false}};
+    g.nodes.push_back(sort);g.nodes[2].children={5};
+    check(estimate_bound_graph(p,{{"hot",source}}).at(5).columns.at(1).common_values.has_value());
+    // Collection counts the fixed input bag, including duplicate file occurrences.
+    const auto doubled=discover_parquet_table({file,file},true);check(doubled.statistics->columns.at(1).common_values->front().count==180);
+    const auto empty=root/"nulls.parquet";db.query("COPY (SELECT NULL::BIGINT k FROM range(3)) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    check(discover_parquet_table({empty},true).statistics->columns.at(1).common_values->empty());
+    std::string wide="SELECT ";for(unsigned n=0;n<17;++n){if(n)wide+=",";wide+="i::BIGINT k"+std::to_string(n);}wide+=" FROM range(2) t(i)";
+    const auto wide_file=root/"wide.parquet";db.query("COPY ("+wide+") TO "+sql_string(wide_file.string())+" (FORMAT PARQUET)");
+    const auto bounded=discover_parquet_table({wide_file},true);check(bounded.statistics->columns.at(16).common_values && !bounded.statistics->columns.at(17).common_values && bounded.statistics->columns.at(17).frequency_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
+}
+
 void analyzed_source_statistics() {
     namespace fs=std::filesystem;
     const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
@@ -1395,6 +1461,7 @@ int main() {
         complete_narrow_matching();
         relational_statistics_contract();
         analyzed_source_statistics();
+        common_value_statistics();
         partial_statistics_contract();
         optimizer_execution_contract();
         cbo_candidate_contract();

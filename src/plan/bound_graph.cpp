@@ -26,12 +26,12 @@ std::vector<BoundRelation> *bound_relations(BoundPlan &p) {
     return p.relational?&p.relational->relations:nullptr;
 }
 void validate_graph_bound_plan(const BoundPlan &p) {
-    require((p.format_version==4 || p.format_version==5) && p.semantic_version==1 && p.graph && !p.relational && p.source_name.empty() &&
+    require((p.format_version==4 || p.format_version==5 || p.format_version==6) && p.semantic_version==1 && p.graph && !p.relational && p.source_name.empty() &&
         p.source_schema.empty() && !p.snapshot && p.nodes.empty(),"version/legacy fields");
     const auto &g=*p.graph;validate_local_plan(g.operators);
     require((!g.sources.empty() || g.operators.version>=35) && g.sources.size()<=128 && g.sources.size()==g.operators.inputs.size() &&
-        g.operators.outputs.size()==1,"source/output count");
-    require(p.format_version==5 || g.shared_roots.empty(),"shared roots require v5");
+        g.operators.outputs.size()==1+g.subqueries.size(),"source/output count");
+    require(p.format_version>=5 || g.shared_roots.empty(),"shared roots require v5");
     require(g.shared_roots.size()<=10000,"shared root count");
     std::set<uint32_t> roots;
     for(auto id:g.shared_roots) {
@@ -39,6 +39,7 @@ void validate_graph_bound_plan(const BoundPlan &p) {
         require(std::any_of(g.operators.nodes.begin(),g.operators.nodes.end(),
             [&](const auto &node){return node.id==id;}),"unknown shared root");
     }
+    validate_bound_subqueries(p);
     std::set<uint32_t> ids;
     for(const auto &r:g.sources) {
         require(r.id>0 && ids.insert(r.id).second && !r.table.empty() && r.table.size()<=256 && r.alias.size()<=256,"source identity");
@@ -59,12 +60,16 @@ std::string encode_graph_bound_plan(const BoundPlan &p) {
         out<<"\nschema "<<r.definition.schema.size()<<'\n';
         for(const auto &f:r.definition.schema)out<<"field "<<f.id<<' '<<std::quoted(f.name)<<' '<<unsigned(f.type.kind)<<' '<<f.type.precision<<' '<<f.type.scale<<' '<<f.nullable<<'\n';
     }
-    if(p.format_version==5) {out<<"shared_roots "<<p.graph->shared_roots.size();for(auto id:p.graph->shared_roots)out<<' '<<id;out<<'\n';}
+    if(p.format_version>=5) {out<<"shared_roots "<<p.graph->shared_roots.size();for(auto id:p.graph->shared_roots)out<<' '<<id;out<<'\n';}
+    if(p.format_version==6) {
+        out<<"subqueries "<<p.graph->subqueries.size()<<'\n';
+        for(const auto &q:p.graph->subqueries){out<<"subquery "<<q.id<<' '<<q.root<<' '<<q.parameters.size();for(auto t:q.parameters)out<<' '<<unsigned(t.kind)<<' '<<t.precision<<' '<<t.scale;out<<'\n';}
+    }
     out<<"operators "<<std::quoted(encode_local_plan(p.graph->operators))<<"\nend\n";return out.str();
 }
 BoundPlan decode_graph_bound_plan(const std::string &wire) {
     require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"wire size/NUL");
-    Reader r(wire);r.tag("CSPARK_BOUND_PLAN");auto version=r.number();require(version==4 || version==5,"version");r.tag("semantics");require(r.number()==1,"semantics");
+    Reader r(wire);r.tag("CSPARK_BOUND_PLAN");auto version=r.number();require(version==4 || version==5 || version==6,"version");r.tag("semantics");require(r.number()==1,"semantics");
     BoundPlan p;p.format_version=version;p.graph=BoundOperatorGraph{};r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i) {
         r.tag("relation");BoundRelation source;source.id=r.number();source.table=r.text();source.alias=r.text();r.tag("snapshot");
@@ -73,7 +78,8 @@ BoundPlan decode_graph_bound_plan(const std::string &wire) {
         for(uint32_t j=0;j<fields;++j){r.tag("field");ColumnField f;f.id=r.number();f.name=r.text();f.type={static_cast<TypeKind>(r.number(unsigned(TypeKind::Last))),uint32_t(r.number(38)),uint32_t(r.number(38))};f.nullable=r.number(1);source.definition.schema.push_back(f);}
         p.graph->sources.push_back(std::move(source));
     }
-    if(version==5){r.tag("shared_roots");auto roots=r.number(10000);for(uint32_t i=0;i<roots;++i)p.graph->shared_roots.push_back(r.number());}
+    if(version>=5){r.tag("shared_roots");auto roots=r.number(10000);for(uint32_t i=0;i<roots;++i)p.graph->shared_roots.push_back(r.number());}
+    if(version==6){r.tag("subqueries");auto count=r.number(128);for(uint32_t i=0;i<count;++i){r.tag("subquery");BoundScalarSubquery q;q.id=r.number(10000);q.root=r.number();auto n=r.number(32);for(uint32_t j=0;j<n;++j)q.parameters.push_back({static_cast<TypeKind>(r.number(unsigned(TypeKind::Last))),uint32_t(r.number(38)),uint32_t(r.number(38))});p.graph->subqueries.push_back(std::move(q));}}
     r.tag("operators");p.graph->operators=decode_local_plan(r.text());r.tag("end");wire_text::finish(r.in);validate_graph_bound_plan(p);return p;
 }
 } // namespace cspark

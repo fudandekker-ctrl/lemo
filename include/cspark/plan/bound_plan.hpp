@@ -34,12 +34,18 @@ struct BoundPlanNode {
     std::vector<PlanAggregate> aggregates = {};
     std::optional<PlanExpression> having = {};
 };
+// v6: compile-only scalar RHS and lexical parameter types; never a Task operator.
+struct BoundScalarSubquery {
+    uint32_t id = 0, root = 0;
+    std::vector<DataType> parameters;
+};
 struct BoundOperatorGraph {
     std::vector<BoundRelation> sources;
     LocalPlan operators; // Typed operators; Input ports name fixed logical sources.
     // v5: query-local complete relation roots. Node identity is producer identity;
     // references remain ordinary Projects with independent output field IDs.
     std::vector<uint32_t> shared_roots = {};
+    std::vector<BoundScalarSubquery> subqueries = {};
 };
 struct BoundPlan {
     uint32_t format_version = 1;
@@ -55,6 +61,8 @@ struct BoundPlan {
 };
 const std::vector<BoundRelation> *bound_relations(const BoundPlan &plan);
 std::vector<BoundRelation> *bound_relations(BoundPlan &plan);
+// Validate compile-only markers against their RHS scopes.
+void validate_bound_subqueries(const BoundPlan &plan);
 void validate_graph_bound_plan(const BoundPlan &plan);
 std::string encode_graph_bound_plan(const BoundPlan &plan);
 BoundPlan decode_graph_bound_plan(const std::string &wire);

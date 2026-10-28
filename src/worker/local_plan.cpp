@@ -715,6 +715,7 @@ private:
             result->ElseMutable()=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            require(contract.family!=ScalarFamily::BoundSubquery && contract.family!=ScalarFamily::BoundParameter,"unlowered bound semantics cannot execute on Worker");
             if(contract.family==ScalarFamily::RegressionPair){
                 d::ScalarFunction function("__cspark_regr_pair",{d::LogicalType::DOUBLE,d::LogicalType::DOUBLE},d::LogicalType::BIGINT,
                     [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row)

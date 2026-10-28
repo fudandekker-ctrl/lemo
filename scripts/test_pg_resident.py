@@ -60,7 +60,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -1044,7 +1044,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('domain-adoption','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('scalar-boundary','domain-adoption','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             timing_phase('oracle_start')
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
@@ -1078,6 +1078,145 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='scalar-boundary':
+                peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'scalar-boundary-peer'],'worker-scalar-boundary-peer')
+                base='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value FROM business.items a ORDER BY a.id'
+                wire=query('SELECT pg_catalog.cspark_compile('+literal(base)+')')[0][0]
+                assert wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in wire and '__cspark_bound_parameter' in wire,wire
+                assert 'cspark_sort_demand' not in wire and '{QUERY' not in wire,wire
+                bound=root/'scalar-boundary.bound';bound.write_text(wire)
+                queries=[base,
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id<3) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.label FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.active=a.active) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a WHERE a.id=0',
+                    'SELECT a.active,(SELECT b.amount FROM business.items b WHERE b.active=a.active AND b.id=2) FROM business.items a',
+                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT b.amount FROM business.items b WHERE b.active=a.active) END FROM business.items a WHERE a.id=1',
+                    'SELECT a.id,COALESCE(a.amount,(SELECT b.amount FROM business.items b WHERE b.active=a.active)) FROM business.items a WHERE a.id=1',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a ORDER BY a.id LIMIT 1',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a ORDER BY a.id LIMIT 0',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a WHERE false',
+                    'SELECT a.id FROM business.items a WHERE (SELECT b.amount FROM business.items b WHERE b.id=a.id)=a.amount ORDER BY a.id',
+                ]
+                for sql in queries:check(sql,ordered=('ORDER BY' in sql or 'WHERE a.id=' in sql or 'WHERE false' in sql))
+                joined_base='SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a INNER JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id'
+                joined_wire=query('SELECT pg_catalog.cspark_compile('+literal(joined_base)+')')[0][0]
+                assert joined_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in joined_wire and '__cspark_bound_parameter' in joined_wire and '__cspark_scalar_value' not in joined_wire,joined_wire
+                joined_bound=root/'scalar-joined-boundary.bound';joined_bound.write_text(joined_wire)
+                joined_queries=[joined_base,
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value,(SELECT COUNT(DISTINCT d.amount) FROM business.items d WHERE d.id=c.id) AS n FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
+                    joined_base.replace(' ORDER BY',' WHERE false ORDER BY'),
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.label FROM business.items b WHERE b.id=c.id) AS value FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS x,(SELECT d.amount FROM business.items d WHERE d.id=c.id) AS y FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=c.id) AS value FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT b.amount FROM business.items b WHERE b.active=c.active) END FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1',
+                    'SELECT a.id,COALESCE(a.amount,(SELECT b.amount FROM business.items b WHERE b.active=c.active)) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id LIMIT 1',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id LIMIT 0',
+                ]
+                for sql in joined_queries:check(sql)
+                aggregate_queries=[]
+                for aggregate in ['COUNT(*)','COUNT(b.label)','COUNT(b.id)','COUNT(b.day)','COUNT(b.active)','COUNT(DISTINCT b.label)','COUNT(DISTINCT b.id)','COUNT(DISTINCT b.day)','COUNT(DISTINCT b.active)','MIN(b.amount)','MAX(b.amount)','MIN(b.label)','MAX(b.label)']:
+                    for suffix in ['', ' AND b.id<0', ' AND b.id<3']:
+                        aggregate_queries.append('SELECT a.id,(SELECT '+aggregate+' FROM business.items b WHERE b.id=a.id'+suffix+') AS value FROM business.items a ORDER BY a.id')
+                aggregate_queries.extend([
+                    'SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
+                    'SELECT a.active,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
+                    'SELECT a.active,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
+                    'SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.id=a.id AND b.id=0) AS n FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,c.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active AND b.active=c.active) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.active,(SELECT MIN(b.amount) FROM business.items b WHERE b.active=a.active AND b.id<0) AS value FROM business.items a',
+                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) END FROM business.items a WHERE a.id=1',
+                    'SELECT a.id,COALESCE(a.amount,(SELECT MIN(b.amount) FROM business.items b WHERE b.active=a.active)) FROM business.items a WHERE a.id=1',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id=c.id) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id) AS n,(SELECT MIN(d.amount) FROM business.items d WHERE d.id=a.id) AS value FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0) AS n FROM business.items a WHERE (SELECT COUNT(*) FROM business.items d WHERE d.id=a.id AND d.id<0)=0 ORDER BY a.id',
+                ])
+                for index,sql in enumerate(aggregate_queries):
+                    aggregate_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert aggregate_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in aggregate_wire,aggregate_wire
+                    (root/('scalar-aggregate-'+str(index)+'.bound')).write_text(aggregate_wire)
+                    check(sql,ordered='ORDER BY' in sql or 'WHERE a.id=1' in sql)
+                aggregate_base=aggregate_queries[2];aggregate_bound=root/'scalar-aggregate-2.bound'
+                distinct_sql='SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a ORDER BY a.id'
+                distinct_wire=query('SELECT pg_catalog.cspark_compile('+literal(distinct_sql)+')')[0][0]
+                assert distinct_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in distinct_wire,distinct_wire
+                distinct_bound=root/'scalar-distinct.bound';distinct_bound.write_text(distinct_wire)
+                check(distinct_sql)
+                fallback_queries=[
+                    'SELECT a.id FROM business.items a JOIN business.items c ON c.id=a.id WHERE (SELECT b.amount FROM business.items b WHERE b.id=c.id)=a.amount ORDER BY a.id',
+                    'SELECT a.id,(SELECT COUNT(DISTINCT b.amount+1) FROM business.items b WHERE b.id=a.id) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a LEFT JOIN business.items c ON c.id=a.id ORDER BY a.id',
+                ]
+                for sql in fallback_queries:
+                    fallback_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert not fallback_wire.startswith('CSPARK_BOUND_PLAN 6'),fallback_wire
+                    check(sql)
+                failures=[]
+                for output in ['amount','label']:
+                    sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=a.active) FROM business.items a WHERE a.id=1'
+                    rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
+                    assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
+                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                for output in ['amount','label']:
+                    sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1'
+                    failure_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert failure_wire.startswith('CSPARK_BOUND_PLAN 6'),failure_wire
+                    rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
+                    assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
+                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                body='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id>=$1) FROM business.items a ORDER BY a.id'
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                    query('PREPARE scalar_binding(integer) AS '+body);oracle('PREPARE scalar_binding(integer) AS '+body.replace('business.items','items'))
+                    for value in ['0','3','NULL']:check('EXECUTE scalar_binding('+value+')')
+                    query('DEALLOCATE scalar_binding');oracle('DEALLOCATE scalar_binding')
+                joined_body=joined_base.replace('b.amount=c.amount','b.amount=c.amount AND b.id>=$1')
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                    query('PREPARE joined_scalar_binding(integer) AS '+joined_body);oracle('PREPARE joined_scalar_binding(integer) AS '+joined_body.replace('business.items','items'))
+                    for value in ['0','3','NULL']:check('EXECUTE joined_scalar_binding('+value+')')
+                    query('DEALLOCATE joined_scalar_binding');oracle('DEALLOCATE joined_scalar_binding')
+                aggregate_body='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id>=$1) AS n FROM business.items a ORDER BY a.id'
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                    query('PREPARE aggregate_scalar_binding(integer) AS '+aggregate_body);oracle('PREPARE aggregate_scalar_binding(integer) AS '+aggregate_body.replace('business.items','items'))
+                    for value in ['0','3','NULL']:check('EXECUTE aggregate_scalar_binding('+value+')')
+                    query('DEALLOCATE aggregate_scalar_binding');oracle('DEALLOCATE aggregate_scalar_binding')
+                query('CREATE ROLE scalar_reader; GRANT USAGE ON SCHEMA business TO scalar_reader; GRANT SELECT(id) ON business.items TO scalar_reader; SET ROLE scalar_reader')
+                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT b.amount FROM business.items b WHERE b.id=a.id) END FROM business.items a')
+                assert errors and errors[0]['C']=='42501',(rows,errors)
+                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id=c.id) END FROM business.items a JOIN business.items c ON c.id=a.id')
+                assert errors and errors[0]['C']=='42501',(rows,errors)
+                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT MIN(b.amount) FROM business.items b WHERE b.id=a.id) END FROM business.items a')
+                assert errors and errors[0]['C']=='42501',(rows,errors)
+                query('RESET ROLE')
+                # Explain with optional optimizations disabled must still lower
+                # correlation before any executable plan is constructed.
+                physical=run([binary,'explain','--bound-plan',bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
+                assert 'CSPARK_PLAN 1' in physical and '__cspark_bound_' not in physical.split('CSPARK_PLAN 1',1)[1],physical
+                (root/'scalar-boundary-physical.txt').write_text(physical)
+                joined_physical=run([binary,'explain','--bound-plan',joined_bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
+                assert '__cspark_bound_' not in joined_physical.split('CSPARK_PLAN 1',1)[1],joined_physical
+                (root/'scalar-joined-boundary-physical.txt').write_text(joined_physical)
+                aggregate_physical=run([binary,'explain','--bound-plan',aggregate_bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
+                assert '__cspark_bound_' not in aggregate_physical.split('CSPARK_PLAN 1',1)[1],aggregate_physical
+                (root/'scalar-aggregate-boundary-physical.txt').write_text(aggregate_physical)
+                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                from test_bound_recovery import check_bound_recovery
+                recovery=check_bound_recovery(binary,root,bound,typed,db,[(i,i*10) for i in range(23)],prefix='scalar-boundary-recovery',kind='bound-scalar')
+                joined_recovery=check_bound_recovery(binary,root,joined_bound,typed,db,[(i,i,i*10) for i in range(23)],prefix='scalar-joined-boundary-recovery',kind='bound-scalar')
+                (root/'scalar-joined-boundary-acceptance.json').write_text(json.dumps({'queries':joined_queries,'fallback':fallback_queries,'recovery':joined_recovery,'workers':[endpoint,peer_endpoint]},indent=2))
+                distinct_recovery=check_bound_recovery(binary,root,distinct_bound,typed,db,[(i,0 if i%7==0 else 1) for i in range(23)],prefix='scalar-distinct-boundary-recovery',kind='bound-scalar')
+                (root/'scalar-distinct-boundary-acceptance.json').write_text(json.dumps({'sql':distinct_sql,'recovery':distinct_recovery},indent=2))
+                aggregate_recovery=check_bound_recovery(binary,root,aggregate_bound,typed,db,[(i,int(i<3)) for i in range(23)],prefix='scalar-aggregate-boundary-recovery',kind='bound-scalar')
+                (root/'scalar-aggregate-boundary-acceptance.json').write_text(json.dumps({'queries':aggregate_queries,'recovery':aggregate_recovery},indent=2))
+                (root/'scalar-boundary-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'permission_guard':True,'optional_optimizer_off':True},indent=2)+'\n')
+                print('PASS scalar boundary PG/oracle, conditional cardinality, parameter/ACL and PG-stopped recovery',root,flush=True)
+                return
             if args.case=='domain-adoption':
                 from sql_domain_cases import run as run_domain_cases
                 run_domain_cases(client,oracle,root)

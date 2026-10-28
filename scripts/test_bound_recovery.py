@@ -21,7 +21,7 @@ def check_bound_recovery(binary,root,bound,source,db,expected,prefix='cte-shared
             saved=(job/'execution.plan').read_bytes()
             originals=list((job/'tasks').glob('stage-'+str(producer)+'-task-*-attempt-0.selected'));assert len(originals)==1,(mode,originals)
             prerequisites=[]
-            if kind=='bound-aliases':
+            if kind in ('bound-aliases','bound-scalar'):
                 prerequisites=[tuple(map(int,line.split())) for line in (job/'test-prerequisite-tasks').read_text().splitlines()]
                 assert prerequisites and len(set(prerequisites))==len(prerequisites),prerequisites
                 for stage,task in prerequisites:assert (job/'tasks'/('stage-'+str(stage)+'-task-'+str(task)+'-attempt-0.selected')).exists(),(mode,stage,task)

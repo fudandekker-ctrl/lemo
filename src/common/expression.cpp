@@ -142,7 +142,8 @@ std::string expression_sql(const Expression &e) {
         return s+" ELSE "+expression_sql(e->children.back())+" END";
     }
     case ExpressionKind::Scalar: {
-        scalar_contract(e->name);
+        auto semantic=scalar_contract(e->name);
+        if(semantic.family==ScalarFamily::BoundSubquery || semantic.family==ScalarFamily::BoundParameter)throw std::invalid_argument("unlowered bound subquery in executable expression");
         if(e->name=="__cspark_partition_hash"){
             std::string args;for(const auto &arg:e->children){if(!args.empty())args+=",";args+=expression_sql(arg);}
             return "CAST(hash("+args+") AS DECIMAL(20,0))";
@@ -302,6 +303,8 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"__cspark_bound_subquery","",3,34,ScalarFamily::BoundSubquery,true},
+        {"__cspark_bound_parameter","",2,2,ScalarFamily::BoundParameter,true},
         {"__cspark_regr_pair","",2,2,ScalarFamily::RegressionPair,false,61},
         {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue,true,58},
         {"__cspark_slice_bounds","",3,3,ScalarFamily::SliceBounds,true,67},
@@ -342,7 +345,10 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::RegressionPair){
+    if(contract.family==ScalarFamily::BoundSubquery || contract.family==ScalarFamily::BoundParameter){
+        require(args[0]->kind==ExpressionKind::Null && args[1]->kind==ExpressionKind::Integer && args[1]->type==DataType{} && args[1]->integer>0 && args[1]->integer<=10000,"bound semantic identity/type");
+        result=args[0]->type;nullable=true;
+    }else if(contract.family==ScalarFamily::RegressionPair){
         require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
     }else if(contract.family==ScalarFamily::DeferredError){
         require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"deferred error state requires non-null BIGINT");result=args[0]->type;nullable=args[0]->nullable;

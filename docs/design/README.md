@@ -23,7 +23,7 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、绑�
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
 | frontend / PG | 协议、会话、解析绑定、权限、初始规划、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
-| adapter | PG 描述到 owned 关系语义；必要的等价转换 | 不选择全局 Join 顺序、分布策略或运行时调度 |
+| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系改写向 master RBO 迁移；不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布 | 不修改全局输入域、Exchange、字段身份或输出契约 |
@@ -57,6 +57,8 @@ PG Query/Plan → owned 关系语义 → C++ 关系优化和物理策略
 关系语义、分布式实现和任务片段是职责层次，不要求复制多套 AST 或另建优化器。沿 BoundPlan、Dataset/RDD 和 LocalPlan 演进；当前结构与目标差距见[数据分层](data-description.md)及[实现参考](../reference/protocols/execution-plan.md)。
 
 PG 初始 PlannedStmt/Plan 是既定交接入口。adapter 可读取 Query 的绑定与作用域辅助还原语义；SQL 要求的排序、LIMIT、NULL、重复行及求值边界必须保留。PG 辅助 Sort 和本地 Join 算法不自动成为 master 的实现义务。
+
+去关联等通用等价改写归 master 关系优化；adapter 应保留相关绑定及消费边界。当前首个纯等值标量子集通过 BoundPlan v6 交接，master 在可选规则之前完成必须的语义降低；其他既有转换仍待逐项迁移。迁移不能扩大 PG 业务 Executor 职责，不能以第三条长期后备路径代替已有路径退出。
 
 <a id="type-computation-contract"></a>
 ## 数据与计算语义

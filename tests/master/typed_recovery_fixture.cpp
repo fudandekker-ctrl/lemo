@@ -21,14 +21,14 @@ int main(int argc, char **argv) {
         std::optional<uint32_t> shared_source_stage;
         std::vector<std::pair<uint32_t,uint32_t>> prerequisite_tasks;
         if(argc==7) {
-            const bool empty=std::string(argv[5])=="empty",aliases=std::string(argv[5])=="bound-aliases",pruned=std::string(argv[5])=="bound-pruned";
-            if(!empty && !aliases && !pruned && std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
+            const bool scalar=std::string(argv[5])=="bound-scalar",empty=std::string(argv[5])=="empty",aliases=std::string(argv[5])=="bound-aliases",pruned=std::string(argv[5])=="bound-pruned";
+            if(!scalar && !empty && !aliases && !pruned && std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
             const auto bound=cspark::read_bound_plan(argv[6]);cspark::TableCatalog sources;
             if(!bound.graph)throw std::runtime_error("bound recovery requires operator graph");
             if(empty) {
                 if(bound.graph->operators.version<35 || !bound.graph->sources.empty())throw std::runtime_error("empty recovery requires source-less v35 graph");
             } else {
-                if(bound.format_version!=5 || bound.graph->sources.empty() || (!aliases && bound.graph->sources.size()!=1) || bound.graph->shared_roots.empty())throw std::runtime_error("bound recovery requires one-source shared graph or explicit identical aliases");
+                if(bound.graph->sources.empty() || (scalar ? (bound.format_version!=6 || bound.graph->subqueries.empty()) : (bound.format_version!=5 || (!aliases && bound.graph->sources.size()!=1) || bound.graph->shared_roots.empty())))throw std::runtime_error("bound recovery requires one-source shared graph or explicit identical aliases");
                 const auto &source=bound.graph->sources.front();
                 const auto binding=cspark::encode_bound_plan(cspark::source_binding(source.table,source.definition));
                 for(const auto &alias:bound.graph->sources)if(alias.table!=source.table || cspark::encode_bound_plan(cspark::source_binding(alias.table,alias.definition))!=binding)
@@ -48,8 +48,9 @@ int main(int argc, char **argv) {
                 for(const auto &stage:plan.stages)if(stage.id!=plan.result_stage)for(const auto &task:stage.tasks)prerequisite_tasks.emplace_back(stage.id,task.id);
             }else for(const auto &stage:plan.stages)for(const auto &task:stage.tasks) {
                 bool leaf=(empty || pruned)?task.inputs.empty():std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.file.empty();});
-                if(leaf){if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("producer executed in multiple stages");shared_source_stage=stage.id;}
+                if(leaf && (!scalar || !shared_source_stage)){if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("producer executed in multiple stages");shared_source_stage=stage.id;}
             }
+            if(scalar)for(const auto &stage:plan.stages)if(stage.id!=plan.result_stage)for(const auto &task:stage.tasks)prerequisite_tasks.emplace_back(stage.id,task.id);
             if(!shared_source_stage)throw std::runtime_error("missing shared source stage");
         }
         if(argc==6 && std::string(argv[5])=="cbo") {

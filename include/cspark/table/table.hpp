@@ -21,7 +21,8 @@ void add_statistics(TableStatistics &total, const TableStatistics &file);
 void collect_parquet_footer_statistics(TableDefinition &source, uint64_t max_entries = 10000);
 // Explicit full data scan over the fixed local Parquet bag (including repeats).
 // Does not sum per-file NDV. Publishes all column hints atomically after checking
-// row totals and schemas. At most 256 columns; no catalog persistence or wire change.
+// row totals and schemas. At most 256 columns; signed-integer common values use
+// at most 16 extra grouped scans retaining 16 values per column. No wire change.
 void collect_parquet_column_statistics(TableDefinition &source);
 
 // Reads each local Parquet file's schema, rejects unsupported/mixed structures.

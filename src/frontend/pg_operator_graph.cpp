@@ -1,5 +1,6 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/bound_subquery.hpp"
 #include "pg_plan_handle.hpp"
 #include <algorithm>
 #include <charconv>
@@ -41,6 +42,8 @@ class GraphAdapter {
     const CsparkPgGraph &input_;
     BoundPlan plan_;
     std::map<uint32_t,View> views_,params_;
+    struct Correlated {uint32_t id; View rhs; std::vector<const CsparkPgExpr *> arguments;};
+    std::map<uint32_t,Correlated> correlated_;
     std::set<uint32_t> used_params_,fallible_exists_,fallible_scalars_,deferred_params_,deferred_values_;
     struct Mark {View input;const CsparkPgExpr *predicate;bool true_only;};
     std::map<uint32_t,Mark> marks_;
@@ -87,6 +90,11 @@ class GraphAdapter {
     }
     Expression expression(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0,bool aggregate_result=false) {
         const auto key=signature(e);require(depth<64,"operator expression depth");
+        if(e->kind==CSPARK_PG_EXEC_PARAM && correlated_.count(e->slot)){
+            const auto &q=correlated_.at(e->slot);std::vector<Expression> args{null_expression(q.rhs.schema[0].type),integer_expression(q.id)};
+            for(const auto *arg:q.arguments)args.push_back(expression(arg,children,depth+1));
+            return scalar_expression("__cspark_bound_subquery",std::move(args));
+        }
         if(e->kind==CSPARK_PG_SUBLINK_COLUMN){require(children.size()==2 && e->slot>0 && e->slot<=children[1].schema.size(),"sublink right column");return column(children[1],children[1].schema[e->slot-1].id,1);}
         if(e->kind==CSPARK_PG_CHILD_COLUMN && mark_predicate_){
             require(e->relation==mark_ordinal_,"mark consumer child ordinal");
@@ -157,7 +165,7 @@ class GraphAdapter {
             auto digits=uint32_t(value.size()-(value[0]=='-'));return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,digits,0},false,0,0,{},value,0,{}});}
         if(e->kind==CSPARK_PG_DOUBLE)return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,type,false,0,0,{},text(e->value),0,{}});
         std::vector<Expression> args;for(uint32_t i=0;i<e->children;++i)args.push_back(expression(e->args[i],children,depth+1,aggregate_result));
-        if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}graph().version=std::max<uint32_t>(graph().version,scalar_contract(text(e->value)).min_version);return scalar_expression(text(e->value),std::move(args));}
+        if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="__cspark_bound_parameter"){require(args.size()==2,"bound parameter arity");args[0]=null_expression(args[0]->type);}if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}graph().version=std::max<uint32_t>(graph().version,scalar_contract(text(e->value)).min_version);return scalar_expression(text(e->value),std::move(args));}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(args.size()==1,"numeric widen arity");return args[0];}
         if(e->kind==CSPARK_PG_CAST && args.size()==1 && ((type.kind==TypeKind::Timestamp && args[0]->type.kind==TypeKind::Date) || (type.kind==TypeKind::Date && args[0]->type.kind==TypeKind::Timestamp)))graph().version=std::max<uint32_t>(graph().version,53);
         if(e->kind==CSPARK_PG_CAST){require(args.size()==1,"cast arity");auto target=type;
@@ -242,6 +250,39 @@ class GraphAdapter {
             auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
             n.schema.push_back({id,name,e->type,e->nullable});n.expressions.push_back(e);fields.emplace(signature(op.target[i].expression),id);}
         if(op.final_output)unique_output_names(n.schema);
+        std::function<bool(const Expression &)> pending=[&](const Expression &e){
+            if(is_bound_marker(e))return true;
+            for(const auto &child:e->children)if(pending(child))return true;
+            return false;
+        };
+        if(kind==LocalNodeKind::InnerJoin && !correlated_.empty() && std::any_of(n.expressions.begin(),n.expressions.end(),pending)) {
+            // PG Join targetlists also perform projection. Export that
+            // projection separately so unresolved scalar consumption is unary;
+            // no subquery relation is rewritten here.
+            require(!n.predicate || !pending(*n.predicate),"unresolved scalar in Join predicate");
+            LocalPlanNode joined;joined.kind=n.kind;joined.children=n.children;joined.predicate=n.predicate;
+            std::map<std::pair<uint32_t,uint32_t>,uint32_t> positions;
+            std::set<std::pair<uint32_t,uint32_t>> required;
+            std::function<void(const Expression &)> references=[&](const Expression &e) {
+                if(e->kind==ExpressionKind::Column)required.emplace(e->relation_id,e->column_id);
+                for(const auto &child:e->children)references(child);
+            };
+            for(const auto &e:n.expressions)references(e);
+            for(uint32_t side=0;side<children.size();++side)for(const auto &field:children[side].schema)if(required.count({side,field.id})) {
+                auto output=field;output.id=joined.schema.size()+1;output.name="__join"+std::to_string(next_)+"_f"+std::to_string(output.id);
+                positions.emplace(std::make_pair(side,field.id),output.id);joined.schema.push_back(output);
+                joined.expressions.push_back(column(children[side],field.id,side));
+            }
+            if(joined.schema.empty()){joined.schema={{1,"__join_present",{},false}};joined.expressions={integer_expression(1)};}
+            const auto input=append(std::move(joined),{});
+            std::function<Expression(const Expression &)> rebind=[&](const Expression &e)->Expression {
+                if(e->kind==ExpressionKind::Column)return column(input,positions.at({e->relation_id,e->column_id}),0);
+                auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(rebind(child));
+                return std::make_shared<const BoundExpression>(std::move(value));
+            };
+            for(auto &e:n.expressions)e=rebind(e);
+            n.kind=LocalNodeKind::Project;n.children={input.node};n.predicate.reset();
+        }
         return append(std::move(n),std::move(fields));
     }
     View outer_join(const CsparkPgOperator &op,std::vector<View> children,LocalNodeKind kind) {
@@ -676,6 +717,7 @@ class GraphAdapter {
         // An aggregate/projection already represented by a field must not
         // reattach its input subqueries in the new output namespace.
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){if(!e || child.fields.count(signature(e)))return;
+            if(e->kind==CSPARK_PG_EXEC_PARAM && correlated_.count(e->slot))return;
             if(e->kind==CSPARK_PG_EXEC_PARAM){needed.emplace(e->slot,e);return;}
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);};
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);collect(op.predicate);collect(op.post_predicate);
@@ -864,7 +906,7 @@ public:
             refs(op.range_start_offset,0);refs(op.range_end_offset,0);
             if(op.kind==CSPARK_PG_OP_VALUES){require(uint64_t(op.value_rows)*op.outputs<=10000 && op.values,"VALUES parameter dimensions");for(uint32_t j=0;j<op.value_rows*op.outputs;++j)refs(op.values[j],0);}
         }
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_INTEGER_SERIES && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_CORRELATED_SCALAR && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
             require(op.mark_true_only>=0 && op.mark_true_only<=1 && (!op.mark_true_only || op.kind==CSPARK_PG_OP_MARK_SUBQUERY),"truth-only mark descriptor kind/mode");
             if(op.kind==CSPARK_PG_OP_INTEGER_SERIES){
                 require(!op.children && (op.outputs==1 || op.outputs==2) && op.target && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"integer series descriptor");
@@ -939,7 +981,15 @@ public:
                 require(op.children==1 && views_.count(op.child_ids[0]) && !op.outputs && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders && !op.exec_param && !op.final_output && !op.has_limit,"shared root descriptor");
                 const auto child=views_.at(op.child_ids[0]);auto &roots=plan_.graph->shared_roots;
                 require(std::find(roots.begin(),roots.end(),child.node)==roots.end(),"duplicate shared producer marker");
-                roots.push_back(child.node);plan_.format_version=5;views_.emplace(op.id,child);continue;
+                roots.push_back(child.node);plan_.format_version=std::max<uint32_t>(5,plan_.format_version);views_.emplace(op.id,child);continue;
+            }
+            if(op.kind==CSPARK_PG_OP_CORRELATED_SCALAR){
+                require(op.children==1 && views_.count(op.child_ids[0]) && op.parameters>0 && op.parameters<=32 && op.parameter_args && !correlated_.count(op.exec_param),"correlated scalar ABI");
+                auto rhs=views_.at(op.child_ids[0]);require(rhs.schema.size()==1,"correlated scalar width");
+                const auto id=uint32_t(plan_.graph->subqueries.size()+1);BoundScalarSubquery q;q.id=id;q.root=rhs.node;
+                Correlated value{id,rhs,{}};for(uint32_t i=0;i<op.parameters;++i){value.arguments.push_back(op.parameter_args[i]);auto t=scalar(op.parameter_args[i]->type);q.parameters.push_back(t);}
+                plan_.graph->subqueries.push_back(std::move(q));correlated_.emplace(op.exec_param,std::move(value));plan_.format_version=6;
+                views_.emplace(op.id,rhs);continue;
             }
             if(op.kind==CSPARK_PG_OP_MARK_SUBQUERY){
                 require(op.children==1 && views_.count(op.child_ids[0]) && op.predicate && !marks_.count(op.exec_param),"mark subquery descriptor");
@@ -1005,6 +1055,25 @@ public:
             views_.emplace(op.id,std::move(result));
         }
         require(views_.count(input_.result),"operator graph result");graph().outputs={{0,views_.at(input_.result).node,true}};
+        if(!correlated_.empty()){
+            // PG may eliminate a consumer (constant false input or dead arm).
+            // Drop its private descriptor structurally, keeping original ACL checks.
+            std::map<uint32_t,const LocalPlanNode *> nodes;
+            for(const auto &n:graph().nodes)nodes.emplace(n.id,&n);
+            std::set<uint32_t> reachable,consumed;
+            std::function<void(uint32_t)> walk=[&](uint32_t id){if(!reachable.insert(id).second)return;auto n=*nodes.at(id);
+                visit_bound_expressions(n,[&](Expression &e){std::function<void(const Expression &)> refs=[&](const Expression &v){
+                    if(is_bound_marker(v) && v->name=="__cspark_bound_subquery")consumed.insert(uint32_t(v->children[1]->integer));
+                    for(const auto &child:v->children)refs(child);
+                };refs(e);});for(auto child:n.children)walk(child);
+            };
+            walk(graph().outputs[0].node);
+            auto &queries=plan_.graph->subqueries;
+            queries.erase(std::remove_if(queries.begin(),queries.end(),[&](const auto &q){return !consumed.count(q.id);}),queries.end());
+            for(const auto &q:queries){graph().outputs.push_back({q.id,q.root,false});walk(q.root);}
+            auto &nodes_list=graph().nodes;nodes_list.erase(std::remove_if(nodes_list.begin(),nodes_list.end(),[&](const auto &n){return !reachable.count(n.id);}),nodes_list.end());
+            if(queries.empty())plan_.format_version=plan_.graph->shared_roots.empty()?4:5;
+        }
         // PG may prune an empty UNION branch while retaining its permission
         // entries. Only actual scan inputs belong to the owned computation.
         std::set<uint32_t> used;for(const auto &node:graph().nodes)if(node.kind==LocalNodeKind::Input)used.insert(node.input_port);
