@@ -360,7 +360,9 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer) {
     using namespace typed_lowering;
     require(partitions > 0 && partitions <= 10000, "partition count");
-    auto optimized = optimize_bound_graph(plan, optimizer);
+    auto effective_optimizer=optimizer;
+    if(strategy!=JoinStrategy::Auto) effective_optimizer.cost_based_reorder=false;
+    auto optimized = optimize_bound_graph(plan,effective_optimizer,&sources);
     BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     const auto statistics = estimate_bound_graph(optimized.plan, sources);
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
@@ -395,6 +397,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     reasons << "projection_normalization=" << (optimizer.enabled && optimizer.projection_normalization ? "on" : "off")
         << "; normalization_rewrites=" << std::count_if(result.rewrites.begin(),result.rewrites.end(),
             [](const auto &rewrite){return rewrite.rule=="normalize_projection";}) << "; ";
+    for(const auto &rewrite:result.rewrites) if(!rewrite.detail.empty()) reasons<<rewrite.detail<<"; ";
     reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
         const auto &node = view.node(id); std::vector<RelationalProperties> children;

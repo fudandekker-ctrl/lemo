@@ -803,7 +803,7 @@ int main(int argc, char **argv) {
         {
             RelationalOptimizerOptions defaults;
             const auto settings=optimizer_rule_settings(defaults);
-            const std::set<std::string> expected_rules{"redundant-sort","cost-based-join","combine-filters","push-join-predicates",
+            const std::set<std::string> expected_rules{"cost-based-reorder","redundant-sort","cost-based-join","combine-filters","push-join-predicates",
                 "prune-columns","reorder-inner-joins","remove-identity-project","collapse-project","push-filter","prune-project",
                 "reassociate-join","project-join-keys","top-k","range-sort","projection-normalization","hash-satisfaction",
                 "single-satisfaction","semi-hash-propagation","aggregate-hash-propagation","exchange-reuse",
@@ -811,7 +811,7 @@ int main(int argc, char **argv) {
             std::set<std::string> registered;
             for(const auto &entry:settings)require(registered.insert(entry.first).second,"duplicate optimizer rule");
             require(registered==expected_rules,"optimizer rule registry incomplete");
-            require(!defaults.remove_redundant_sort && !defaults.cost_based_join,"new optimizer rules must remain opt-in");
+            require(!defaults.remove_redundant_sort && !defaults.cost_based_join && !defaults.cost_based_reorder,"new optimizer rules must remain opt-in");
             for(const auto &entry:settings) {
                 auto changed=defaults;set_optimizer_rule(changed,entry.first,!entry.second);
                 const auto actual=optimizer_rule_settings(changed);

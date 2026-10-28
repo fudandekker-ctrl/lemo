@@ -10,6 +10,7 @@
 - [首片五项既有失败修复](existing-five-failures.md)
 - [来源统计与 Project/Filter 估计](source-statistics.md)
 - [RBO/CBO/AQE 优化器推进](optimizer-rbo-cbo-aqe.md)
+- [NULL/范围/外连接估计与有界Join顺序](optimizer-estimates-order.md)
 - [P01：PG 前端接入最小实验](P01-pg-frontend.md)
 - [P01 实现结果](P01-result.md)
 - [P02：最小公共计划契约与 PG 执行桥接](P02-result.md)

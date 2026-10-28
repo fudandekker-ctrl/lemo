@@ -44,7 +44,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['optimizer-next','optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -197,8 +197,15 @@ def main():
             for name in ('using_left','using_right','using_third'):
                 using_files[name]=root/(name+'.parquet')
                 db.execute('COPY '+name+' TO '+literal(using_files[name])+' (FORMAT PARQUET)')
+        optimizer_tables=[]
+        if args.case in (None,'optimizer-next'):
+            for index,rows in enumerate((1000,10,100,20),1):
+                name='join_order_'+str(index);path=root/(name+'.parquet')
+                db.execute('COPY (SELECT (i%10)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE (i%3)::BIGINT END v FROM range('+str(rows)+') t(i)) TO '+literal(path)+' (FORMAT PARQUET)')
+                optimizer_tables.append((name,path))
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
+        for name,path in optimizer_tables:master_args.extend(['--table',name+'='+str(path)])
         if args.case=='integer-types':
             for name,path in integer_files.items():master_args.extend(['--table',name+'='+str(path)])
         if args.case=='temporal':
@@ -210,8 +217,9 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
-        if args.case in ('source-statistics','optimizer'):master_args.extend(['--analyze-statistics','on'])
+        if args.case in ('source-statistics','optimizer','optimizer-next'):master_args.extend(['--analyze-statistics','on'])
         if args.case=='optimizer':master_args.extend(['--optimizer-rule','cost-based-join=on','--optimizer-rule','redundant-sort=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
+        if args.case=='optimizer-next':master_args.extend(['--optimizer-rule','cost-based-reorder=on'])
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
@@ -229,6 +237,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
+        for name,path in optimizer_tables:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
         if args.case=='integer-types':
             for name in integer_files:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
@@ -291,6 +300,53 @@ def main():
 
             print('PASS optimizer CBO both build sides, explicit override, AQE policies and native rows',root)
             if args.case=='optimizer':return
+        if args.case in (None,'optimizer-next'):
+            query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
+            sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
+            bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            command=[binary,'explain','--bound-plan',bound,'--partitions','3','--analyze-statistics','on']
+            for name,path in optimizer_tables:command.extend(['--table',name+'='+str(path)])
+            described=run(command+['--optimizer-rule','cost-based-reorder=on'])
+            (root/'join-order-explain.txt').write_text(described)
+            assert 'CBO left-deep DP' in described and 'intermediate_bytes=' in described,described
+            forced=run(command+['--optimizer-rule','cost-based-reorder=on','--join-strategy','shuffle'])
+            assert 'CBO left-deep DP' not in forced,forced
+            oracle=sql
+            for name,path in optimizer_tables:oracle=oracle.replace('business.'+name,'read_parquet('+literal(path)+')')
+            expected=db.execute(oracle).fetchall()
+            assert query(sql)==[[None if value is None else str(value) for value in row] for row in expected]
+            from test_worker_resources import Worker
+            replay_worker=Worker(binary,root/'join-order-worker','512000000','2').ready()
+            try:
+                for enabled in ('off','on'):
+                    job=root/('join-order-'+enabled)
+                    output=run([binary,'sql',job]+command[2:]+['--optimizer-rule','cost-based-reorder='+enabled,'--worker',replay_worker.endpoint])
+                    (root/('join-order-'+enabled+'.txt')).write_text(output)
+                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                    assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(enabled,output)
+                    if enabled=='on':
+                        saved_plan=(job/'execution.plan').read_bytes()
+                        query_id=shlex.split((job/'execution.context').read_text().splitlines()[1])[0]
+                        replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,replay_worker.endpoint])),capture_output=True,text=True,timeout=30)
+                        (root/'join-order-resume.txt').write_text(replay.stdout+replay.stderr)
+                        assert replay.returncode and 'query is terminal' in replay.stderr,replay
+                        assert (job/'execution.plan').read_bytes()==saved_plan,'resume recompiled CBO graph'
+
+            finally:replay_worker.stop()
+            comparisons=[
+                ("SELECT id FROM business.items WHERE id>=3 AND id<=7",'range'),
+                ("SELECT id FROM business.items WHERE id>100",'empty'),
+                ("SELECT id FROM business.items WHERE day>=DATE '2026-10-23' AND day<DATE '2026-10-24'",'date'),
+                ("SELECT a.id,b.id FROM business.money a LEFT JOIN business.money b ON a.id=b.id+100",'outer'),
+                ("SELECT a.id,b.id FROM business.money a FULL JOIN business.money b ON a.id=b.id+100",'full'),
+                ("SELECT a.id,b.id FROM business.items a JOIN business.items b ON a.label IS NOT DISTINCT FROM b.label WHERE a.id<3",'null-safe')]
+            for sql,name in comparisons:
+                expected_sql=sql.replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','read_parquet('+literal(money)+')')
+                expected_rows=[[None if v is None else str(v) for v in row] for row in db.execute(expected_sql).fetchall()]
+                assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected_rows)),(name,sql)
+            query('RESET join_collapse_limit');query('RESET from_collapse_limit')
+            print('PASS optimizer-next NULL/range/outer and CBO DP on/off/override with native bags',root)
+            if args.case=='optimizer-next':return
         if args.case=='physical-properties':
             assert query('SELECT s.id FROM (SELECT id FROM business.money ORDER BY id DESC) s ORDER BY s.id DESC')==[['3'],['2'],['1']]
             assert query('SELECT s.id FROM (SELECT id FROM business.money ORDER BY id DESC) s LIMIT 1')==[['3']]

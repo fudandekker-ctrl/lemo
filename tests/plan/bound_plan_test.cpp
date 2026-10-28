@@ -862,6 +862,116 @@ void cbo_cardinality_and_choices() {
     const auto disabled=plan_bound_graph(plan,tables,3,JoinStrategy::Auto,options);
     check(std::none_of(disabled.bindings.begin(),disabled.bindings.end(),[](const auto &b){return b.decision.reason.find("CBO")!=std::string::npos;}));
 }
+void null_range_outer_estimates() {
+    auto plan=relational_join_fixture();plan.graph->operators.version=45;auto &join=plan.graph->operators.nodes[2];join.predicate=(*join.predicate)->children[0];
+    TableCatalog tables;
+    for(const auto &source:plan.graph->sources) {
+        const bool left=source.table=="left";TableDefinition table({"/tmp/outer-statistics"},source.definition.schema);
+        table.statistics=TableStatistics{uint64_t(left?100:10),100};
+        table.statistics->columns={{17,{{},uint64_t(left?10:8),uint64_t(left?20:2),{},1,left?10:8}},{18,{{},1,0,{}}}};
+        tables.emplace(source.table,table);
+    }
+    const auto ordinary=*join.predicate;
+    join.predicate=scalar_expression("not",{scalar_expression("distinct_from",ordinary->children)});
+    auto result=estimate_bound_graph(plan,tables).at(3);check(result.rows.value==104 && result.rows.kind==StatisticsKind::Estimated);
+    join.predicate=ordinary;
+    for(auto kind:{LocalNodeKind::LeftJoin,LocalNodeKind::RightJoin,LocalNodeKind::FullJoin}) {
+        join.kind=kind;result=estimate_bound_graph(plan,tables).at(3);
+        check(result.rows.value==(kind==LocalNodeKind::RightJoin?64:100) && result.rows.kind==StatisticsKind::Estimated);
+        check(!result.columns.at(71).null_count.value || kind==LocalNodeKind::RightJoin);
+    }
+    auto disjoint=tables;auto &right=disjoint.at("right").statistics->columns.at(17);right.minimum=20;right.maximum=27;
+    for(auto kind:{LocalNodeKind::InnerJoin,LocalNodeKind::LeftJoin,LocalNodeKind::RightJoin,LocalNodeKind::FullJoin}) {
+        join.kind=kind;result=estimate_bound_graph(plan,disjoint).at(3);
+        check(result.rows.kind==StatisticsKind::Exact && result.rows.value==(kind==LocalNodeKind::InnerJoin?0:kind==LocalNodeKind::LeftJoin?100:kind==LocalNodeKind::RightJoin?10:110));
+        if(kind==LocalNodeKind::LeftJoin)check(result.columns.at(71).distinct_count.value==0 && result.columns.at(71).null_count.value==100);
+    }
+    join.kind=LocalNodeKind::InnerJoin;join.predicate=scalar_expression("not",{scalar_expression("distinct_from",ordinary->children)});
+    result=estimate_bound_graph(plan,disjoint).at(3);check(result.rows.value==40 && result.rows.kind==StatisticsKind::Exact);check(result.columns.at(73).distinct_count.value==0 && result.columns.at(73).null_count.value==40);
+    auto all_null=tables;all_null.at("left").statistics->columns.at(17)=ColumnStatistics{{},0,100,{}};
+    result=estimate_bound_graph(plan,all_null).at(3);check(result.rows.value==200 && result.rows.kind==StatisticsKind::Exact && result.columns.at(73).null_count.value==200);
+    join.kind=LocalNodeKind::LeftJoin;auto empty=tables;empty.at("right").statistics=TableStatistics{0,0};
+    result=estimate_bound_graph(plan,empty).at(3);check(result.rows.value==100 && result.rows.kind==StatisticsKind::Exact && result.columns.at(71).null_count.value==100);
+    auto missing=tables;missing.at("left").statistics.reset();check(!estimate_bound_graph(plan,missing).at(3).rows.value);
+    auto filter_plan=relational_project_fixture();auto &graph=filter_plan.graph->operators;graph.version=45;
+    const auto &schema=graph.nodes.back().schema;const auto &field=schema[1];
+    auto key=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}});
+    LocalPlanNode filter;filter.id=4;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=schema;
+    graph.nodes.push_back(filter);graph.outputs={{0,4,true}};
+    const auto estimate=[&](Expression predicate, const TableCatalog &catalog) {
+        graph.nodes.back().predicate=std::move(predicate);return estimate_bound_graph(filter_plan,catalog).at(4);
+    };
+    result=estimate(comparison_expression("<",key,integer_expression(6)),tables);check(result.rows.value==40 && result.rows.kind==StatisticsKind::Estimated && result.columns.at(field.id).maximum==5);
+    result=estimate(boolean_expression(ExpressionKind::And,{comparison_expression(">=",key,integer_expression(3)),comparison_expression("<=",key,integer_expression(5))}),tables);
+    check(result.rows.value==24 && result.columns.at(field.id).minimum==3 && result.columns.at(field.id).maximum==5);
+    result=estimate(comparison_expression("=",key,integer_expression(20)),tables);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    result=estimate(comparison_expression("<=",integer_expression(20),key),tables);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    result=estimate(comparison_expression(">=",key,integer_expression(1)),tables);check(result.rows.value==80 && result.rows.kind==StatisticsKind::Exact);
+    result=estimate(comparison_expression("<",key,null_expression({})),tables);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    result=estimate(scalar_expression("distinct_from",{key,null_expression({})}),tables);check(result.rows.value==80 && result.rows.kind==StatisticsKind::Exact);
+    result=estimate(scalar_expression("distinct_from",{key,integer_expression(20)}),tables);check(result.rows.value==100 && result.rows.kind==StatisticsKind::Exact);
+    auto large=tables;auto &stats=*large.at("left").statistics;stats.rows=3;stats.columns.clear();stats.columns={{17,{{},3,0,{},INT64_MAX-2,INT64_MAX}}};
+    result=estimate(comparison_expression("<",key,integer_expression(INT64_MAX)),large);check(result.rows.value==2 && result.rows.kind==StatisticsKind::Estimated);
+    result=estimate(comparison_expression(">",key,integer_expression(INT64_MAX)),large);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    stats.rows=2;stats.columns.at(17)=ColumnStatistics{{},2,0,{},INT64_MIN,INT64_MAX};
+    result=estimate(comparison_expression(">",key,integer_expression(INT64_MAX-1)),large);check(result.rows.value==1 && result.rows.kind==StatisticsKind::Estimated);
+    auto invalid=tables;invalid.at("left").statistics->columns.at(17).maximum.reset();rejects([&]{estimate_bound_graph(filter_plan,invalid);});
+}
+void cost_join_order_search() {
+    const auto plan=relational_rbo_fixture();const auto original=encode_bound_plan(plan);TableCatalog tables;
+    const uint64_t sizes[]={100000,10,1000,20};
+    for(size_t i=0;i<plan.graph->sources.size();++i) {
+        const auto &source=plan.graph->sources[i];TableDefinition table({"/tmp/cost-order"},source.definition.schema);
+        table.statistics=TableStatistics{sizes[i],100};
+        table.statistics->columns={{17,{{},10,0,{}}},{18,{{},1,0,{}}},{99,{{},1,0,{}}}};
+        tables.emplace(source.table,std::move(table));
+    }
+    RelationalOptimizerOptions options;set_optimizer_rule(options,"cost-based-reorder",true);
+    const auto optimized=optimize_bound_graph(plan,options,&tables);
+    const auto rewrite=std::find_if(optimized.changes.begin(),optimized.changes.end(),[](const auto &r){return r.rule=="cost_reorder_inner_joins";});
+    check(rewrite!=optimized.changes.end() && rewrite->detail.find("intermediate_bytes=")!=std::string::npos);
+    BoundGraphView view(optimized.plan);bool small_pair=false;
+    std::function<std::string(uint32_t)> source_name=[&](uint32_t id) {
+        const auto &n=view.node(id);
+        if(n.kind==LocalNodeKind::Input)return view.source(n.input_port).table;
+        if(n.kind==LocalNodeKind::Project)return source_name(n.children[0]);return std::string{};
+    };
+    for(auto id:view.order()) if(view.node(id).kind==LocalNodeKind::InnerJoin) {
+        const auto &n=view.node(id);const auto a=source_name(n.children[0]),b=source_name(n.children[1]);
+        small_pair|=(a=="rbo2" && b=="rbo4") || (a=="rbo4" && b=="rbo2");
+    }
+    check(small_pair && encode_bound_plan(plan)==original && view.node(view.result()).schema==BoundGraphView(plan).node(BoundGraphView(plan).result()).schema);
+    const auto repeated=optimize_bound_graph(optimized.plan,options,&tables);
+    check(std::none_of(repeated.changes.begin(),repeated.changes.end(),[](const auto &r){return r.rule=="cost_reorder_inner_joins";}));
+    const auto kept=[&](BoundPlan candidate,RelationalOptimizerOptions policy,TableCatalog catalog) {
+        const auto result=optimize_bound_graph(candidate,policy,&catalog);
+        check(std::none_of(result.changes.begin(),result.changes.end(),[](const auto &r){return r.rule=="cost_reorder_inner_joins";}));
+    };
+    kept(plan,{},tables);auto missing=tables;missing.at("rbo3").statistics.reset();kept(plan,options,missing);
+    auto shared=plan;shared.format_version=5;shared.graph->shared_roots={1};kept(shared,options,tables);
+    auto outer=plan;outer.graph->operators.version=45;outer.graph->operators.nodes[4].kind=LocalNodeKind::LeftJoin;kept(outer,options,tables);
+    auto checked=plan;checked.graph->operators.version=45;
+    checked.graph->operators.nodes.back().expressions[1]=arithmetic_expression(ExpressionKind::Add,checked.graph->operators.nodes.back().expressions[1],integer_expression(INT64_MAX));
+    kept(checked,options,tables);
+    auto disabled=options;disabled.enabled=false;kept(plan,disabled,tables);
+    auto budget=options;budget.max_changes=1;kept(plan,budget,tables);
+    // A ninth relation exceeds the fixed search envelope, even with complete stats.
+    BoundPlan wide;wide.format_version=4;wide.graph=BoundOperatorGraph{};auto &g=wide.graph->operators;
+    TableCatalog catalog;Schema schema{{1,"key",{},true}};
+    for(uint32_t i=1;i<=9;++i) {
+        const auto name="t"+std::to_string(i);wide.graph->sources.push_back({i,name,"s",TableDefinition({},schema)});g.inputs.push_back({i,schema});
+        LocalPlanNode input;input.id=i;input.input_port=i;input.schema=schema;g.nodes.push_back(input);
+        TableDefinition table({"/tmp/large-order"},schema);table.statistics=TableStatistics{10,100};table.statistics->columns={{1,{{},10,0,{}}}};catalog.emplace(name,table);
+    }
+    uint32_t parent=1;ColumnField current=schema[0];
+    for(uint32_t i=2;i<=9;++i) {
+        const auto col=[](uint32_t side,const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+        LocalPlanNode join;join.id=9+i;join.kind=LocalNodeKind::InnerJoin;join.children={parent,i};
+        join.schema={{100+i,"key",{},true}};join.expressions={col(0,current)};join.predicate=comparison_expression("=",col(0,current),col(1,schema[0]));
+        parent=join.id;current=join.schema[0];g.nodes.push_back(join);
+    }
+    g.outputs={{0,parent,true}};kept(wide,options,catalog);
+}
 void analyzed_source_statistics() {
     namespace fs=std::filesystem;
     const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
@@ -873,6 +983,7 @@ void analyzed_source_statistics() {
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",NULL::BLOB AS payload FROM (VALUES (2,'ab'),(3,''),(NULL,NULL)) q(k,t)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto ordinary=discover_parquet_table({a,b,a});check(ordinary.statistics->columns.empty());
     const auto analyzed=discover_parquet_table({a,b,a},true);
+    check(analyzed.statistics->columns.at(1).minimum==1 && analyzed.statistics->columns.at(1).maximum==3);
     const auto &statistics=*analyzed.statistics;check(statistics.rows==9 && statistics.data_bytes==ordinary.statistics->data_bytes);
     check(statistics.columns.at(1).distinct_count==3 && statistics.columns.at(1).null_count==3);
     check(statistics.columns.at(2).distinct_count==3 && statistics.columns.at(2).null_count==3);
@@ -893,6 +1004,26 @@ void analyzed_source_statistics() {
     check(all_nulls.statistics->columns.at(1).distinct_count==0 && all_nulls.statistics->columns.at(1).null_count==4 &&
         !all_nulls.statistics->columns.at(1).average_width);
     TableStatistics merged=statistics;add_statistics(merged,statistics);check(merged.rows==18 && merged.columns.empty());
+    const auto dates=root/"dates.parquet";
+    db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE '2000-01-03'),(NULL)) t(d)) TO "+sql_string(dates.string())+" (FORMAT PARQUET)");
+    const auto date_stats=discover_parquet_table({dates},true).statistics->columns.at(1);
+    check(date_stats.minimum==10957 && date_stats.maximum==10959);
+    const auto date_source=discover_parquet_table({dates},true);
+    BoundPlan date_plan;date_plan.format_version=4;date_plan.graph=BoundOperatorGraph{};auto &date_graph=*date_plan.graph;
+    date_graph.sources={{1,"dates","s",TableDefinition({},date_source.schema)}};date_graph.operators.inputs={{1,date_source.schema}};
+    LocalPlanNode date_input;date_input.id=1;date_input.input_port=1;date_input.schema=date_source.schema;
+    const auto date_key=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{TypeKind::Date},true,0,1,{},"d",0,{}});
+    auto date_filter=date_input;date_filter.id=2;date_filter.kind=LocalNodeKind::Filter;date_filter.children={1};date_filter.input_port=0;
+    date_filter.predicate=comparison_expression(">=",date_key,date_expression("2000-01-01"));
+    date_graph.operators.nodes={date_input,date_filter};date_graph.operators.outputs={{0,2,true}};
+    const auto date_rows=estimate_bound_graph(date_plan,{{"dates",date_source}}).at(2);
+    check(date_rows.rows.value==2 && date_rows.rows.kind==StatisticsKind::Exact);
+    date_graph.operators.nodes.back().predicate=comparison_expression(">",date_key,date_expression("2000-01-03"));
+    check(estimate_bound_graph(date_plan,{{"dates",date_source}}).at(2).rows.value==0);
+
+    const auto infinite=root/"infinite.parquet";
+    db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE 'infinity')) t(d)) TO "+sql_string(infinite.string())+" (FORMAT PARQUET)");
+    check(!discover_parquet_table({infinite},true).statistics->columns.at(1).minimum);
     const auto empty=root/"empty.parquet";
     db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
     const auto no_rows=discover_parquet_table({empty},true);
@@ -1016,6 +1147,8 @@ int main() {
         complete_narrow_matching();
         relational_statistics_contract();
         analyzed_source_statistics();
+        null_range_outer_estimates();
+        cost_join_order_search();
         cbo_cardinality_and_choices();
         redundant_sort_rule();
         scan_grouping();

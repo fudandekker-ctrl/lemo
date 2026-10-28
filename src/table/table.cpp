@@ -210,6 +210,13 @@ void collect_parquet_column_statistics(TableDefinition &source) {
         else if (field.type.kind == TypeKind::Blob)
             sql += "CAST(AVG(CAST(octet_length(" + name + ") AS DOUBLE)) AS VARCHAR)";
         else sql += "CAST(NULL AS VARCHAR)";
+        for (const auto *aggregate : {"MIN", "MAX"}) {
+            if (field.type.kind == TypeKind::Date)
+                sql += ", CAST(CASE WHEN COUNT(*) FILTER (WHERE NOT isfinite(" + name + "))=0 THEN " + aggregate +
+                    std::string("(date_diff('day', DATE '1970-01-01', ") + name + ")) END AS VARCHAR)";
+            else if (statistics_range_type(field.type)) sql += ", CAST(" + std::string(aggregate) + "(" + name + ") AS VARCHAR)";
+            else sql += ", CAST(NULL AS VARCHAR)";
+        }
     }
     size_t records = 0;
     executor.query(sql + " FROM read_parquet(" + files + ")", [&](duckdb_data_chunk chunk) {
@@ -223,10 +230,10 @@ void collect_parquet_column_statistics(TableDefinition &source) {
         for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
             if (++records != 1 || count(0, row) != statistics.rows) throw std::runtime_error("analysis differs from fixed source row count");
             for (size_t i = 0; i < source.schema.size(); ++i) {
-                ColumnStatistics column{source.schema[i].type, count(1 + i * 3, row), count(2 + i * 3, row), {}};
+                ColumnStatistics column{source.schema[i].type, count(1 + i * 5, row), count(2 + i * 5, row), {}};
                 if (*column.null_count > statistics.rows || *column.distinct_count > statistics.rows - *column.null_count)
                     throw std::runtime_error("invalid analyzed column counts");
-                auto vector = duckdb_data_chunk_get_vector(chunk, 3 + i * 3);
+                auto vector = duckdb_data_chunk_get_vector(chunk, 3 + i * 5);
                 auto validity = duckdb_vector_get_validity(vector);
                 if (!validity || duckdb_validity_row_is_valid(validity, row)) {
                     const auto text = text_at(vector, row); char *end = nullptr;
@@ -234,6 +241,15 @@ void collect_parquet_column_statistics(TableDefinition &source) {
                     if (end != text.c_str() + text.size() || !std::isfinite(width) || width < 0)
                         throw std::runtime_error("invalid analyzed average width");
                     column.average_width = width;
+                }
+                for (unsigned endpoint = 0; endpoint < 2; ++endpoint) {
+                    auto values = duckdb_data_chunk_get_vector(chunk, 4 + i * 5 + endpoint);
+                    auto valid = duckdb_vector_get_validity(values);
+                    if (valid && !duckdb_validity_row_is_valid(valid,row)) continue;
+                    const auto text = text_at(values,row); int64_t value = 0;
+                    const auto parsed = std::from_chars(text.data(),text.data()+text.size(),value);
+                    if (parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size()) throw std::runtime_error("invalid analyzed range endpoint");
+                    (endpoint ? column.maximum : column.minimum) = value;
                 }
                 statistics.columns.emplace(source.schema[i].id, std::move(column));
             }

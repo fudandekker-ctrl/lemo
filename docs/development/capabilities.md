@@ -12,6 +12,7 @@
 
 | 能力 | Spark 源码入口 | 当前实现/边界 | 验证入口与限制 |
 |---|---|---|---|
+| NULL/范围/Outer估计与Join顺序 | statsEstimation/{Filter,Join}Estimation.scala；optimizer/CostBasedJoinReorder.scala | 整数/有限DATE域，NULL安全匹配，LEFT/RIGHT/FULL保留侧；opt-in 3～8关系左深子集DP | [契约](../design/data-description.md#estimation-and-join-order)与[记录](../work-items/optimizer-estimates-order.md)；不含直方图、一般非等值/semi/anti、bushy或CPU/I/O全成本搜索 |
 | RBO/CBO/AQE 后续切片 | optimizer/RemoveRedundantSorts.scala、plans/logical/statsEstimation/{Join,Aggregate}Estimation.scala；SparkStrategies.JoinSelection；DynamicJoinSelection.scala | opt-in 相邻相同字段 Sort 清理及传输成本 Join 选择；普通 InnerJoin/分组估计；AQE 子规则开关和稀疏广播抑制 | [契约](../design/data-description.md#optimizer-rbo-cbo-aqe)与[本轮记录](../work-items/optimizer-rbo-cbo-aqe.md)；有界能力不等于完整 Spark CBO/AQE |
 | 来源列统计与 Project/Filter 估计 | plans/logical/statsEstimation/ProjectEstimation.scala、FilterEstimation.scala、EstimationUtils.scala | 显式本地 Parquet 精确 NDV/NULL/变长宽度；别名与安全有界估计，缺失未知；默认仅 explain；opt-in 成本选择见上一行 | [契约](../design/data-description.md#来源统计与中间关系估计)与[验收](../work-items/source-statistics.md)；Join/Aggregate 增量见上一行；sketch 或统计持久化未实现 |
 | 首个 RBO 规则切片 | optimizer/Optimizer.scala（CombineFilters、PushPredicateThroughJoin、ColumnPruning）、optimizer/joins.scala（ReorderJoin） | 单消费者安全 Filter 合并、InnerJoin 谓词下推、列需求传播和最多16叶关系的规则重排；四项默认开启，求值/共享/算子边界见[设计](../design/data-description.md#首个-rbo-规则切片)；不增加 SQL 准入或 CBO/AQE 能力 | bound_plan、typed_execution 新反例及现有 SQL/分布式场景；实际制品结果见[RBO 首片记录](../work-items/rbo-first-slice.md) |

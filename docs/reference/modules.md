@@ -192,3 +192,5 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 `master/relational_statistics.hpp` / `master/planning/relational_statistics.cpp` 属于 master/planning，读取固定 TableCatalog 与 owned graph，提供中间关系统计及有界说明，不扫描或选择执行策略。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
 
 `master/adaptive_options.hpp` 仅维护规则提交策略，NetworkOptions 携带它；`master/planning/dataset.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。CBO 选择仍在 relational.cpp，来源统计层不决策。见[优化器边界](../design/data-description.md#optimizer-rbo-cbo-aqe)。
+
+关系优化器接受可选固定 TableCatalog，仅供 opt-in 有界 Join 顺序搜索使用；缺失时仍是原RBO。搜索与 `relational_statistics.cpp` 共用纯 Join 估计，不引入 Worker/执行器依赖。table 层 min/max 采集留在既有DuckDB来源适配；元信息不新增公共计划wire或Catalog持久化。见[估计与搜索边界](../design/data-description.md#estimation-and-join-order)。

@@ -15,6 +15,7 @@ struct RelationalOptimizerOptions {
     bool combine_filters = true, push_join_predicates = true;
     bool prune_columns = true, reorder_inner_joins = true;
     bool remove_redundant_sort = false; // Opt-in identical direct-column Sort cleanup.
+    bool cost_based_reorder = false; // Opt-in at most eight relations, bounded left-deep DP.
     bool cost_based_join = false; // Opt-in bounded Hash/Broadcast candidate costs.
 };
 std::vector<std::pair<std::string, bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options);
@@ -23,6 +24,7 @@ struct RelationalRewrite {
     std::string rule;
     uint32_t node = 0, replacement = 0;
     size_t removed_fields = 0;
+    std::string detail = {};
 };
 struct RelationalOptimization {
     BoundPlan plan;
@@ -36,5 +38,5 @@ struct RelationalOptimization {
 // Owns an optimized copy; preserves the source contract and result Schema.
 // This is a bounded master rule batch, not a second expression/type system.
 RelationalOptimization optimize_bound_graph(const BoundPlan &plan,
-    RelationalOptimizerOptions options = {});
+    RelationalOptimizerOptions options = {}, const TableCatalog *sources = nullptr);
 } // namespace cspark

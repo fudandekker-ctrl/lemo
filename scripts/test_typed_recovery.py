@@ -19,7 +19,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('binary',type=Path);p.add_argument('fixture',type=Path)
-    p.add_argument('--case',choices=('all','shared','shuffle'),default='all')
+    p.add_argument('--case',choices=('all','shared','shuffle','cbo'),default='all')
     p.add_argument('--aqe',choices=('on','off'),default='on')
     args=p.parse_args();binary=args.binary.resolve();fixture=args.fixture.resolve()
     root=Path(tempfile.mkdtemp(prefix='typed-recovery-',dir=ROOT/'runs'))
@@ -29,17 +29,19 @@ def main():
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
         modes=('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget',
-                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget','offset-selected','offset-restart-lineage','offset-budget')
+                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget','offset-selected','offset-restart-lineage','offset-budget','cbo-selected','cbo-restart-lineage','cbo-budget')
         for mode in modes:
+            cbo=mode.startswith('cbo-')
+            if args.case=='cbo' and not cbo:continue
             if args.case=='shared' and not mode.startswith('shared-'):continue
             shuffle=mode.startswith(('range-','window-','offset-'))
             if args.case=='shuffle' and not shuffle:continue
             range_sort=mode.startswith('range-');window=mode.startswith('window-');offset=mode.startswith('offset-')
             shared=mode.startswith('shared-');table=mode.startswith('table-');diamond=mode.startswith('diamond-');ordered=mode.startswith('ordered-');complete=mode.startswith('complete-')
-            base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared or shuffle else mode
+            base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared or shuffle or cbo else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else ['offset'] if offset else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else ['offset'] if offset else ['cbo'] if cbo else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -118,6 +120,10 @@ def main():
             if diamond or shared:
                 scan="read_parquet(['"+str(source)+"','"+str(source)+"'])"
                 expected="SELECT * FROM "+scan+" WHERE user_id>=1 UNION ALL SELECT * FROM "+scan+" WHERE user_id<=2"
+            if cbo:
+                inputs=["read_parquet('"+str((job.parent/(job.name+'-fixture'))/('rbo'+str(i)+'.parquet'))+"')" for i in range(1,5)]
+                expected='SELECT a.k,a.v,b.v,c.v,d.v FROM '+inputs[0]+' a,'+inputs[1]+' b,'+inputs[2]+' c,'+inputs[3]+' d WHERE a.k=c.k AND b.k=d.k AND c.k=d.k'
+                if 'CBO left-deep DP' not in saved.decode():raise AssertionError('saved CBO plan missing decision')
             if complete:expected="SELECT user_id,count(DISTINCT amount) ndv,stddev_samp(amount) sd,count(amount) n,sum(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
             if ordered:expected+=' ORDER BY user_id DESC NULLS FIRST LIMIT 2'
             if range_sort:expected="SELECT * FROM read_parquet('"+str(source)+"') ORDER BY user_id DESC NULLS FIRST,amount ASC NULLS LAST"

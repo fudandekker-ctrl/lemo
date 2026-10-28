@@ -13,7 +13,16 @@ struct ColumnStatistics {
     std::optional<uint64_t> distinct_count;
     std::optional<uint64_t> null_count;
     std::optional<double> average_width;
+    // Non-NULL domain; DATE uses days since 1970-01-01. No floating conversion.
+    std::optional<int64_t> minimum = {}, maximum = {};
 };
+inline bool statistics_range_type(DataType type) {
+    switch (type.kind) {
+    case TypeKind::TinyInt: case TypeKind::SmallInt: case TypeKind::Integer: case TypeKind::BigInt:
+    case TypeKind::UTinyInt: case TypeKind::USmallInt: case TypeKind::UInteger: case TypeKind::Date: return true;
+    default: return false;
+    }
+}
 struct TableStatistics {
     uint64_t rows = 0;
     uint64_t data_bytes = 0; // Stored Parquet bytes, not decoded or hash-table memory.

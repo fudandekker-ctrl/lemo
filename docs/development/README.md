@@ -12,7 +12,7 @@
 
 Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；新增三项规则默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。
 
-本轮按用户授权持续推进 RBO/CBO/AQE：已实现 opt-in 重复 Sort 清理、InnerJoin/Aggregate 等有界估计、初始 Hash/Broadcast 成本比较、AQE 子规则控制和 opt-in 稀疏广播抑制。工作基线、开关、源码对照与实际验收统一见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。完整 Join 顺序搜索、直方图/范围/outer 估计、通用 AQE 重规划和性能收益仍未宣称完成。
+本轮按用户授权持续推进 RBO/CBO/AQE：已实现 opt-in 重复 Sort 清理、InnerJoin/Aggregate 等有界估计、初始 Hash/Broadcast 成本比较、AQE 子规则控制和 opt-in 稀疏广播抑制。工作基线、开关、源码对照与实际验收统一见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。后续有界NULL/范围/outer估计和Join顺序搜索见[本轮记录](../work-items/optimizer-estimates-order.md)；完整Join搜索、直方图、通用AQE重规划和性能收益仍未宣称完成。
 
 ## 当前实现与主要缺口
 

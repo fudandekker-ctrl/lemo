@@ -203,3 +203,7 @@ explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 of
 新增编译开关 `--optimizer-rule redundant-sort=on`、`--optimizer-rule cost-based-join=on` 均默认关闭，分别清理相邻相同字段排序和启用有界 Hash/Broadcast 传输成本比较。来源分析与成本开关独立；没有列统计仍可利用固定宽度/行数，未知或溢出保留 Hash。显式 Join 策略优先于成本，可用取值以 CLI 原接口为准。
 
 sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coalesce=off`、`broadcast=off`、`skew=off` 可逐项关闭（默认均开启），`--aqe-rule avoid-sparse-broadcast=on` 启用非空桶比例低于20%时的广播抑制（默认关闭）。每项均需重复写完整 `--aqe-rule` 参数，未知名称/非 on-off 状态拒绝。总开关 off 时子规则 on 不生效。子规则仅控制新提交查询；已保存执行修订仍按原恢复契约验证和重放，不会被当前开关撤销。详见[机制和限制](../../design/data-description.md#optimizer-rbo-cbo-aqe)。
+
+### Join 顺序搜索开关
+
+`--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。要利用本地来源统计，可同时显式加 `--analyze-statistics on`；分析仍是完整扫描，不自动后台刷新。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
