@@ -39,7 +39,7 @@ struct TaskReport {
     std::optional<ResultManifest> selected;
 };
 
-// Stage execution identity is allocated durably by StageExecutionState and
+// Stage execution identity is allocated in memory by StageExecutionState and
 // carried unchanged through TaskSet events. Task Attempt IDs remain monotonic.
 struct StageExecutionIdentity {
     uint32_t stage_id = 0;

@@ -228,6 +228,9 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
     if(e.kind==ExpressionKind::Scalar && scalar_contract(e.name).requires_acceptance)return true;
     if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply || e.kind==ExpressionKind::Divide)return true;
     if(e.kind==ExpressionKind::Cast && e.children.size()==1 && e.children[0]) {
+        // DuckDB propagates a literal NULL without invoking the value cast.
+        // Nullable columns and expressions can still fail and retain acceptance.
+        if(e.children[0]->kind==ExpressionKind::Null)return false;
         const auto source=e.children[0]->type,target=e.type;
         bool widening=source==target || (widened_integer_type(source)!=source && target==widened_integer_type(source)) || (source.kind==TypeKind::Float && target.kind==TypeKind::Double) || (source.kind==TypeKind::SmallInt && (target.kind==TypeKind::Integer || target.kind==TypeKind::BigInt)) || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
         if(target.kind==TypeKind::Decimal) {

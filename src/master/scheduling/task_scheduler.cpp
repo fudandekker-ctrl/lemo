@@ -1,5 +1,4 @@
 #include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/attempt_checkpoint.hpp"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>

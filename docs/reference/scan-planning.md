@@ -63,3 +63,11 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 采集前核对各文件 footer 行数/存储字节、列名/顺序/类型及来源总量；发布前核对实测行数，全部成功才替换列统计，失败保留旧值。仍依赖固定文件不可变约定：同大小同 Schema 的并发改写无法由这些检查可靠检测，检查不等于内容摘要或事务快照。空来源列 NDV/NULL 数均为 0，空或全 NULL 变长列均值未知。C++ 估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。
 
 显式列分析还为支持的整数和有限 DATE 采集 min/max，DATE 以epoch天数表示；含无限日期时不提供日期域。空/全NULL列没有端点，UBIGINT/DECIMAL/浮点/字符串等仍无范围提示。端点按字段类型校验，并由规划层区分实测极值与包含范围；默认页脚也可提供受支持范围；不改变公共BoundPlan/Task编码。详见[范围估计契约](../design/data-description.md#estimation-and-join-order)。
+
+## 显式共享本地文件
+
+`coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数与同表的普通 `--table` 不可混用，且仅支持类型化前端。
+
+master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信息键转换为精确 `file:///absolute/path` 输入；Worker 直接读取本机路径，不从 master 下载。保留重复文件的袋重数、原行组范围和任务恢复身份。该输入沿现有 URI Task/Remote 编码，无版本变更；仅接受无 host、百分号转义、query 或 glob 的绝对路径。Worker 缺失文件或读取失败明确失败，不跳过文件、不回退到另一份来源；清理只移除任务输出，不删除共享源。既有不可变来源约定适用，当前没有新增逐任务 SHA 校验或运行时副本注册权威。
+
+普通 `--table` 保持 CoordinatorSource 文件传输；S3/HDFS 读取不变。共享本地是要求所有候选节点具有副本的部署模式，不提供仅部分节点持有副本时的 locality 调度。验证记录见[共享本地 Q2](../work-items/q2-shared-local-source-20261028.md)。

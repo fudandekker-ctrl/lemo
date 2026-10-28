@@ -1,5 +1,4 @@
 #include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/common/cancellation.hpp"
 #include <stdexcept>
@@ -9,6 +8,21 @@ namespace cspark {
 namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
+}
+void validate_memory_selection(const RemoteTask &request, const ResultManifest &result,
+    const std::string &publication, const std::vector<std::string> &hashes) {
+    check(result.identity == request.spec.identity && result.operation == request.spec.operation, "selection identity/operation mismatch");
+    validate_result_layout(request.spec, result);
+    const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
+    check(request.publication ? digest(publication) : publication.empty(), "selection publication digest mismatch");
+    check(hashes.size() == result.outputs.size(), "missing output hashes");
+    for (size_t i = 0; i < result.outputs.size(); ++i) {
+        const auto &file = result.outputs[i];
+        check(file.path == std::filesystem::path("/objects") / (remote_task_key(result.identity) +
+            output_suffix(request.spec.operation, file.port, file.partition)), "unexpected selected artifact");
+        check(digest(hashes[i]), "invalid output hash");
+    }
+    if (!publication.empty()) check(hashes.size() == 1 && hashes[0] == publication, "publication hash differs from output hash");
 }
 }
 TaskSetManager::TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> work)
@@ -124,7 +138,6 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
     auto &callbacks_ = scheduler.callbacks_;
     auto &next_attempt_ = scheduler.next_attempt_;
     auto &history_ = scheduler.history_;
-    auto &task_directory_ = scheduler.task_directory_;
     const auto control = scheduler.control_timings();
     auto record = [&](size_t index, const std::string &state, const std::string &detail = std::string{}) {
         scheduler.record(index, state, detail);
@@ -187,7 +200,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (state.preparing.valid()) {
             if (!reply_ready(state.preparing)) continue;
             scheduler.preparation_busy_ = false;
-            try { auto prepared = state.preparing.get(); requests[i] = std::move(prepared.request); state.checkpoint = std::move(prepared.checkpoint); }
+            try { auto prepared = state.preparing.get(); requests[i] = std::move(prepared.request); state.request_snapshot = std::make_shared<const RemoteTask>(requests[i]); }
             catch (const NetworkError &error) {
                 lose(i,error.what());
                 continue;
@@ -231,12 +244,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 continue;
             }
-            state.node = selected; state.prepared = false; state.checkpoint.reset(); state.reservation.reset(); state.next_status = {}; ++attempt;
+            state.node = selected; state.prepared = false; state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
-                { auto timer = control->measure(ControlTimings::TaskReserve);
-                    state.reservation = reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor()); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
@@ -249,7 +260,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 auto timer = control->measure(ControlTimings::TaskRequestSave);
-                state.checkpoint = state.reservation->save_request(request, control.get());
+                request = decode_remote_task(encode_remote_task(request));
+                state.request_snapshot = std::make_shared<const RemoteTask>(request);
             }
             state.active = true; ++occupied[selected];
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.admission_timeout_ms);
@@ -263,20 +275,15 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             const auto worker = nodes_[state.node].descriptor();
             auto prepare = callbacks_.prepare_attempt;
             auto validate = callbacks_.validate_worker;
-            auto directory = task_directory_;
-            auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare, validate, control]() mutable {
+            auto work = scheduler.transport_pool_->submit([request, worker, prepare, validate, control]() mutable {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
-                std::shared_ptr<const AttemptReservation> reservation;
-                { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reservation = reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (validate) validate(request,worker); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
                     if (prepare) prepare(request); }
-                std::shared_ptr<const SavedAttemptRequest> checkpoint;
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
-                    checkpoint = reservation->save_request(request, control.get()); }
-                return PreparedAttempt{std::move(request), std::move(checkpoint)};
+                    request = decode_remote_task(encode_remote_task(request)); }
+                return PreparedAttempt{std::move(request)};
             }, scheduler.wake_scheduler_);
             if (work) state.preparing = std::move(*work);
             continue;
@@ -396,9 +403,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(bool(prepared.selected), "missing result selection callback");
                     const auto publish = [&] {
                         { auto timer = control->measure(ControlTimings::ResultCheckpoint);
-                            check(bool(state.checkpoint), "missing durable request evidence");
-                            state.checkpoint->select(*status.result,
-                                prepared.publication_sha256, prepared.output_sha256, control.get()); }
+                            check(bool(state.request_snapshot), "missing owned request snapshot");
+                            validate_memory_selection(*state.request_snapshot, *status.result,
+                                prepared.publication_sha256, prepared.output_sha256); }
                         { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };

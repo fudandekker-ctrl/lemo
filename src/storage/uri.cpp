@@ -13,7 +13,12 @@ void validate_s3_uri(const std::string &uri) {
         throw std::invalid_argument("invalid S3 bucket name");
 }
 void validate_object_uri(const std::string &uri) {
-    if (uri.rfind("hdfs://", 0) == 0) validate_hdfs_uri(uri);
+    if (uri.rfind("file://", 0) == 0) {
+        if (uri.rfind("file:///", 0) != 0 || uri.size() <= 8 || uri.size() > 16384 ||
+            uri.find_first_of("%?#[*\\\r\n") != std::string::npos || uri.find('\0') != std::string::npos)
+            throw std::invalid_argument("expected exact file:///absolute/path without host, escapes or glob");
+    }
+    else if (uri.rfind("hdfs://", 0) == 0) validate_hdfs_uri(uri);
     else validate_s3_uri(uri);
 }
 } // namespace cspark

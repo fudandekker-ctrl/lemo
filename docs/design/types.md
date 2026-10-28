@@ -56,6 +56,8 @@ NULL、空文本、空BLOB、有Schema的零行关系是不同状态；未来空
 
 BLOB原生计算保留任意字节、NUL和高位字节；PG先解析bytea Datum，计划常量使用逐字节有检查转义。结果以`\x`加十六进制传输，空BLOB与NULL分开；不依赖bytea_output或UTF-8解释。常量/参数和结果有不同大小限制，见[BLOB边界](../work-items/blob-type.md)。异常、溢出、取消或超限不能伪装成NULL、空批次或EOF。
 
+直接 NULL 常量的 CAST 按固定 DuckDB 的 NULL 传播处理，不因目标精度缩小而建立额外错误验收物化；普通 nullable 列及可能失败的子表达式仍须验收。证据与执行测试见 [Q2 NULL 转换记录](../work-items/q2-null-cast-acceptance-20261028.md)。
+
 ### 时间、精度与方言
 
 TIMESTAMP与TIMESTAMPTZ使用不同逻辑合同：前者无时区，后者保存UTC时间点，不保留输入偏移量或命名时区。PG的2000纪元与DuckDB的1970纪元不能直接混用整数；适配器按历法字段和微秒规范化。BC标记的位置显式转换；TIMESTAMPTZ有限结果明确带+00，PG再按会话TimeZone/DateStyle显示。TIME保留24:00:00，与00:00:00不同。

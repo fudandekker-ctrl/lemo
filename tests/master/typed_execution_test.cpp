@@ -25,6 +25,11 @@ namespace {
 using namespace cspark;
 namespace fs = std::filesystem;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+struct LivePlanDiagnostics { ExecutionPlan plan; };
+LivePlanDiagnostics live_plan_diagnostics(const fs::path &job, const std::string &query) {
+    require(!fs::exists(job/"execution.context") && !fs::exists(job/"tasks"), "query wrote restart recovery state");
+    return {load_plan(job/"execution.plan",query)};
+}
 Expression column(uint32_t input, const ColumnField &field) {
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,input,field.id,{},field.name,0,{}});
 }
@@ -286,9 +291,9 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
             }
             require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
         }
-        const auto checkpoint=load_coordinator_checkpoint(job,query);
-        require(encode_plan(checkpoint.plan,"diamond")==wire && check_query_publication(job,checkpoint).artifact.has_value(),
-            "diamond repair changed the saved graph or lost publication");
+        require(encode_plan(load_plan(job/"execution.plan",query),"diamond")==wire &&
+            !fs::exists(job/"execution.context") && !fs::exists(job/"tasks"),
+            "live execution persisted recovery state or changed its diagnostic plan");
     }
 }
 
@@ -1074,16 +1079,14 @@ int main(int argc, char **argv) {
             const auto job=root/(label+"-persisted");std::string query;
             {NetworkCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();equivalent(db,coordinator.execute(restored),ua,ub,ur);}
             {
-                const auto checkpoint=load_coordinator_checkpoint(job,query);
+                const auto checkpoint=live_plan_diagnostics(job,query);
                 size_t uuid_fields=0;
                 for(const auto &stage:checkpoint.plan.stages)for(const auto &node:stage.local_plan->nodes)
                     for(const auto &field:node.schema)if(field.name=="k"){
                         require(field.type==DataType{key_type},"UUID checkpoint lost schema");++uuid_fields;
                     }
                 require(uuid_fields>0,"UUID checkpoint has no key fields");
-                const auto publication=resume_query_publication(job,checkpoint);
-                require(publication.artifact.has_value(),"UUID publication cannot be reconciled");
-                equivalent(db,publication.artifact->path,ua,ub,ur);
+                equivalent(db,job/"result.parquet",ua,ub,ur);
             }
         }
         for(auto kind:{TypeKind::SmallInt,TypeKind::Float,TypeKind::Boolean}){
@@ -1723,8 +1726,8 @@ int main(int argc, char **argv) {
                     }
                     require(original==files.size() && repaired==(loss?1u:0u) && removed==loss,"shared root duplicated or loss repair count changed");
                 }
-                const auto checkpoint=load_coordinator_checkpoint(job,query);
-                require(encode_plan(load_plan(job/"execution.plan",query),"shared-root")==wire && check_query_publication(job,checkpoint).artifact.has_value(),"shared root saved lineage/publication mismatch");
+                const auto checkpoint=live_plan_diagnostics(job,query);
+                require(encode_plan(load_plan(job/"execution.plan",query),"shared-root")==wire && fs::is_regular_file(job/"result.parquet"),"shared root saved lineage/publication mismatch");
                 const auto effective=std::find_if(checkpoint.plan.stages.begin(),checkpoint.plan.stages.end(),[&](const auto &stage){return stage.id==producer->id;});
                 require(effective!=checkpoint.plan.stages.end() && effective->tasks.size()==producer->tasks.size() && effective->exchanges.empty() &&
                     encode_local_plan(*effective->local_plan)==encode_local_plan(*producer->local_plan),"AQE rewrote shared producer layout");
@@ -1810,8 +1813,8 @@ int main(int argc, char **argv) {
                     }
                     require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
                 }
-                const auto checkpoint=load_coordinator_checkpoint(job,query);
-                require(encode_plan(checkpoint.plan,"diamond-no-satisfaction")==wire && check_query_publication(job,checkpoint).artifact.has_value(),
+                const auto checkpoint=live_plan_diagnostics(job,query);
+                require(encode_plan(checkpoint.plan,"diamond-no-satisfaction")==wire && fs::is_regular_file(job/"result.parquet"),
                     "diamond-no-satisfaction repair changed the saved graph or lost publication");
             }
         }
@@ -1899,15 +1902,7 @@ int main(int argc, char **argv) {
             }
             require(read_table_outputs(job/"table-output",target).size() == writing.stages.back().tasks.size(),
                 "typed table manifest restore failed");
-            {
-                auto checkpoint = load_coordinator_checkpoint(job,query);
-                require(checkpoint.plan.stages.back().table_output.has_value() &&
-                    check_query_publication(job,checkpoint).artifact.has_value(),"published table handoff not recoverable");
-            }
-            bool terminal = false;
-            try { NetworkCoordinator::resume_table(job,query,{server.endpoint()}); }
-            catch (const std::runtime_error &error) { terminal = std::string(error.what()).find("query is terminal") != std::string::npos; }
-            require(terminal,"published table handoff authorized task reexecution");
+            require(fs::is_regular_file(job/"table-output/selected.txt"),"table handoff not published");
         }
 
         for (bool loss:{false,true}) {
@@ -1932,10 +1927,8 @@ int main(int argc, char **argv) {
                     require(removed && repaired,"typed producer was not recomputed from the saved task graph");
                 }
             }
-            auto checkpoint=load_coordinator_checkpoint(job,query);
-            require(checkpoint.plan.result_port==7 && !checkpoint.input_attempts.empty(),"typed Coordinator recovery lost ports/lineage");
-            auto publication=check_query_publication(job,checkpoint);
-            require(publication.artifact.has_value(),"typed query publication not recoverable");
+            const auto diagnostics=live_plan_diagnostics(job,query);
+            require(diagnostics.plan.result_port==7 && fs::is_regular_file(job/"result.parquet"),"typed query lost ports or result");
         }
         auto graph=graph_fixture({a,b},r);
         auto automatic=compile_rdd_graph(graph);
@@ -2024,11 +2017,11 @@ int main(int argc, char **argv) {
                 NetworkCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();
                 equivalent(db,coordinator.execute(split->plan),a,b,r,both_sides);
             }
-            const auto checkpoint=load_coordinator_checkpoint(job,query);
+            const auto checkpoint=live_plan_diagnostics(job,query);
             require(encode_plan(checkpoint.plan,query)==encode_plan(split->plan,query),
                 "persisted execution graph lost split Join or aggregate inputs");
-            require(check_query_publication(job,checkpoint).artifact.has_value(),
-                "split Join aggregation publication is not recoverable");
+            require(fs::is_regular_file(job/"result.parquet"),
+                "split Join aggregation result is missing");
         }
         {
             NetworkCoordinator coordinator(root/"automatic",{server.endpoint()});
@@ -2187,7 +2180,7 @@ int main(int argc, char **argv) {
                 "row arithmetic did not fail at its independent acceptance Stage");
             require(failed && !fs::exists(root/"arithmetic-acceptance/result.parquet"),"aggregate cancellation masked a row arithmetic overflow");
         }
-        std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, loss repair and recovery\n";
+        std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, live loss handling and memory state\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<" root="<<root<<'\n';return 1;}
     fs::remove_all(root);
 }

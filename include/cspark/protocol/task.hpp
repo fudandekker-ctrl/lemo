@@ -35,7 +35,7 @@ inline bool operator==(const ParquetReadRange &a, const ParquetReadRange &b) {
 struct TaskInput {
     std::filesystem::path path;
     uint64_t bytes = 0;
-    std::string uri = {}; // Exact immutable S3/HDFS file; path empty and bytes zero.
+    std::string uri = {}; // Exact immutable S3/HDFS/shared-local file; path empty and bytes zero.
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
 };

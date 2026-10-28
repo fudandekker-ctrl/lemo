@@ -1294,6 +1294,26 @@ int main() {
         aggregate.children = {30}; aggregate.schema = {{92, "total", {TypeKind::Decimal, 38, 0}, true}};
         aggregate.aggregates = {{LocalAggregateKind::Sum, column(0, join.schema[0])}};
         plan.nodes = {aggregate, right, join, left}; plan.outputs = {{5, 30, true}, {9, 40, true}};
+        // A NULL-only narrowing cast must keep CASE -> SUM in one native query.
+        // A regular file at the temporary path makes any checked spill fail.
+        {
+            const auto source=directory/"null-cast-source.parquet",target=directory/"null-cast-result.parquet",blocked=directory/"no-intermediate-directory";
+            executor.query("COPY (SELECT v::DECIMAL(7,2) v FROM (VALUES (1.25),(NULL),(2.50)) t(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            {std::ofstream out(blocked);out<<"no temporary materialization";}
+            const Schema fields{{1,"v",{TypeKind::Decimal,7,2},true}};
+            LocalPlan fused;fused.inputs={{0,fields}};
+            LocalPlanNode scan;scan.schema=fields;
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema={{2,"v",fields[0].type,true}};
+            auto condition=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::IsNotNull,{TypeKind::Boolean},false,0,0,{}, {},0,{column(0,fields[0])}});
+            project.expressions={case_expression({condition,column(0,fields[0]),cast_expression(null_expression({TypeKind::Decimal,38,0}),fields[0].type)})};
+            LocalPlanNode sum;sum.id=2;sum.kind=LocalNodeKind::Aggregate;sum.children={1};sum.schema={{3,"total",{TypeKind::Decimal,38,2},true}};
+            sum.aggregates={{LocalAggregateKind::Sum,column(0,project.schema[0])}};
+            fused.nodes={scan,project,sum};fused.outputs={{0,2,true}};
+            ParquetOutputWriter writer(executor,sum.schema,{target});
+            execute_local_output(fused,{{0,{source.string()},false}},0,executor,blocked,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            require(executor.query("SELECT * FROM read_parquet("+sql_string(target.string())+") WHERE total=3.75").rows==1,"NULL CASE aggregate changed result");
+            require(fs::is_regular_file(blocked),"NULL CASE changed temporary sentinel");
+        }
         // A downstream false predicate cannot hide an invalid intermediate
         // aggregate. Acceptance happens inside the Task, without a Stage cut.
         {
@@ -1500,7 +1520,7 @@ int main() {
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
             const auto transfers_before=client.stats().files_sent;
-            for(uint32_t part=0;part<2;++part) {
+            for(uint32_t part=0;part<5;++part) {
                 LocalPlan range_plan;range_plan.inputs={{0,schema}};
                 LocalPlanNode input;input.schema=schema;
                 range_plan.nodes={input};range_plan.outputs={{0,0,true}};
@@ -1508,14 +1528,27 @@ int main() {
                 range.spec.operation=TaskOperation::LocalPlan;range.spec.local_plan=range_plan;
                 range.spec.output_directory="/network/range-output";
                 range.spec.inputs={{"/network/source",fs::file_size(left_file)}};
-                range.spec.inputs[0].range=ParquetReadRange{part*2,part*2+2};
+                range.spec.inputs[0].range=ParquetReadRange{(part%2)*2,(part%2)*2+2};
                 range.spec.input_ports={{0,{0}}};
                 range.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
                 range.files={{server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::CoordinatorSource}};
+                if(part>=2) {
+                    range.spec.inputs[0].path.clear();range.spec.inputs[0].bytes=0;
+                    range.spec.inputs[0].uri="file://"+(part==4 ? left_file+".missing" : left_file);
+                    range.files={{}};
+                    for(const auto &bad:{"file://other-host/data", "file:///tmp/a%20b", "file:///tmp/*.parquet"}) {
+                        auto invalid=range;invalid.spec.inputs[0].uri=bad;bool rejected=false;
+                        try{encode_remote_task(invalid);}catch(const std::invalid_argument &){rejected=true;}
+                        require(rejected,"invalid shared-local URI accepted");
+                    }
+                }
                 client.submit(server.incarnation(),range);
                 const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
                 for(;;) {
                     const auto state=client.status(server.incarnation(),range.spec.identity);
+                    if(part==4 && state.state=="failed") {
+                        require(state.detail.find("shared local input missing")!=std::string::npos,"missing local source failure was hidden");break;
+                    }
                     if(state.state=="succeeded") {
                         require(state.result && state.result->outputs[0].rows==2,"cached range read wrong row count");break;
                     }
@@ -1525,6 +1558,7 @@ int main() {
                 }
             }
             require(client.stats().files_sent==transfers_before+1,"range tasks downloaded their common source more than once");
+            require(fs::is_regular_file(left_file),"shared local source was removed");
             const auto close_until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             while(!client.close_query(server.incarnation(),"range-source-query")) {
                 require(std::chrono::steady_clock::now()<close_until,"range source cache did not drain");
@@ -1727,18 +1761,8 @@ int main() {
             }
             const auto query=selected.front().identity.query_id;
             require(read_remote_result(remote_directory,query).size()==selected.size(),"remote result marker lost files");
-            {
-                auto recovered=load_coordinator_checkpoint(remote_directory,query);
-                const auto publication=check_query_publication(remote_directory,recovered);
-                require(publication.artifact && publication.artifact->remote_result && !publication.artifact->table_handoff,
-                    "remote result receipt did not recover with explicit delivery mode");
-                auto saved=recovered.attempts;
-                recovered.attempts.clear();
-                require(!check_query_publication(remote_directory,recovered).artifact,"remote result recovered without selected proofs");
-                recovered.attempts=std::move(saved);
-                recovered.context->mode=QueryExecutionMode::PartitionedQuery;
-                require(!check_query_publication(remote_directory,recovered).artifact,"remote result context mismatch accepted");
-            }
+            require(!fs::exists(remote_directory/"execution.context") && !fs::exists(remote_directory/"tasks"),
+                "remote result execution persisted query recovery state");
             for(size_t i=0;i<selected.size();++i) {
                 const auto destination=directory/("remote-result-"+std::to_string(i)+".parquet");
                 client.download(selected[i].key,selected[i].bytes,destination);

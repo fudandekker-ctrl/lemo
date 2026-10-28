@@ -46,16 +46,6 @@ public:
         std::shared_ptr<TaskSchedulerImpl> scheduler = {},
         std::shared_ptr<const OptimizerFeedbackPlan> feedback = {});
     ~NetworkCoordinator();
-    // Same-host continuation of an unfinished ordinary query; keeps identity,
-    // retry budget and delivery mode. Partitioned modes return their local/remote manifest.
-    static std::filesystem::path resume(const std::filesystem::path &job, const std::string &query,
-                                        const std::vector<Endpoint> &workers);
-    // Resume only a local table handoff; does not commit Catalog metadata.
-    static std::vector<ResultManifest> resume_table(const std::filesystem::path &job, const std::string &query,
-                                                   const std::vector<Endpoint> &workers);
-    // Same-host remote handoff recovery. Rechecks original Catalog receipts; does not commit a table.
-    static std::vector<PublishedTableOutput> resume_table_remote(const std::filesystem::path &job,
-        const std::string &query, const std::vector<Endpoint> &workers, RestoreTablePublication restore);
     // Local inputs are streamed from the coordinator; object inputs are read directly by workers.
     // Empty map_sql uses the typed graph; custom SQL explicitly retains the old contract.
     std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
@@ -97,7 +87,6 @@ public:
     const std::vector<RemoteAttempt> &attempts() const;
 private:
     struct Impl;
-    explicit NetworkCoordinator(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 

@@ -11,7 +11,7 @@
 
 namespace cspark {
 // Prepared data has been validated but is not selected until the scheduler
-// publishes the checkpoint under the current registration fence.
+// selects the owned in-memory request under the current registration fence.
 struct PreparedTaskResult {
     std::string publication_sha256;
     std::vector<std::string> output_sha256;

@@ -7,12 +7,10 @@
 #include <set>
 
 namespace cspark {
-// Durable lifecycle guard for DAGScheduler decisions. Definitions remain in ExecutionPlan. Round marker
-// names consume identities even after a crash; existing Attempt checkpoints
-// remain the only evidence authorizing output reuse.
+// Query-local lifecycle guard. Counters and transitions live only in memory.
 class StageExecutionState {
 public:
-    StageExecutionState(const ExecutionPlan &plan, std::string query, std::filesystem::path directory);
+    StageExecutionState(const ExecutionPlan &plan, std::string query);
     StageExecutionIdentity begin(uint32_t stage, const std::vector<uint32_t> &tasks);
     void complete(StageExecutionIdentity identity);
     void fail(StageExecutionIdentity identity, bool cancelled, const std::string &detail);
@@ -29,7 +27,5 @@ private:
     void event(uint32_t stage, const std::string &detail = {});
     std::map<uint32_t, Stage> stages_;
     std::string query_;
-    std::filesystem::path directory_;
-    std::ofstream events_;
 };
 } // namespace cspark

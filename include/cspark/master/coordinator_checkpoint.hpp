@@ -41,6 +41,20 @@ private:
     uint64_t bytes_ = 0;
     uint32_t records_ = 0;
 };
+// Live query authority: validates adaptive revisions without recovery records.
+class AdaptivePlanState {
+public:
+    AdaptivePlanState(const ExecutionPlan &original, std::string query);
+    ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
+    bool append(const ExecutionPlan &current, const Materialization &source,
+        const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
+        AqeTelemetry *telemetry = nullptr, AdaptiveDiagnostics *diagnostics = nullptr);
+private:
+    std::string query_, original_sha256_;
+    ExecutionPlan current_state_;
+    uint64_t bytes_ = 0;
+    uint32_t revisions_ = 0;
+};
 // Cooperative local-filesystem ownership. Never unlink/replace the lock file.
 // create=true is only for a newly created query directory; recovery requires provenance.
 class QueryDirectoryLease {

@@ -230,3 +230,7 @@ sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coale
 ### Join 顺序搜索开关
 
 `--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。要利用本地来源统计，可同时显式加 `--analyze-statistics on`；分析仍是完整扫描，不自动后台刷新。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
+
+### 所有 Worker 均有本地副本
+
+常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。普通 `--table` 仍采用 master 文件传输。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。

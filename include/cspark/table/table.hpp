@@ -27,4 +27,7 @@ void collect_parquet_column_statistics(TableDefinition &source);
 // Reads each local Parquet file's schema, rejects unsupported/mixed structures.
 // Ordinal field IDs are query-local until a persistent catalog owns their identity.
 TableDefinition discover_parquet_table(const std::vector<std::filesystem::path> &files, bool analyze_columns = false);
+// Explicit deployment contract: identical immutable files exist at these absolute
+// paths on every eligible Worker. Keep footer/range facts; bypass master downloads.
+TableDefinition discover_shared_parquet_table(const std::vector<std::filesystem::path> &files, bool analyze_columns = false);
 } // namespace cspark

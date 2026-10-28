@@ -15,6 +15,8 @@
 
 ## 身份与发布
 
+当前 Task/Attempt 的请求快照、结果选择和 Stage 轮次只保存在 master 内存。正常执行不写恢复回执，也不从目录重建查询；编码与结果验收仍适用。[当前边界](../../design/master.md#45-aqe-的持续迁移与验证边界)。
+
 `query/stage/task/attempt` 标识执行，Worker incarnation 和注册关系区分进程实例。相同 Attempt 和规范描述重发幂等；不同描述不能复用身份。只有关闭完整文件并生成成功清单后才报告成功，调度器验收并选择一个完整 Attempt；失败/迟到输出不参与结果。
 
 数据端口、目标 Schema、分区编号、文件大小及摘要按相应格式校验。输出清单不授权表提交；表适配收到选中候选并确认原生提交后，才能报告写入成功。
@@ -59,7 +61,7 @@ LocalPlan payload 最多 8 MiB，单个列表最多 10000、累计计数最多 1
 
 ## Task 与 Result 字段顺序
 
-当前[Task codec](../../../src/protocol/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、引号 LocalPlan、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；v3 起每项再写 range 标志。v4 的 `table_output PORT` 自带目标 Schema；v5 则先写 table_output 0/1，可选 `table_port`/table_schema，再进入共同字段。
+当前[Task codec](../../../src/protocol/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、引号 LocalPlan、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；object URI 可为 S3/HDFS 或显式共享本地 file:///（[部署契约](../scan-planning.md#显式共享本地文件)），共享本地不携带网络源；v3 起每项再写 range 标志。v4 的 `table_output PORT` 自带目标 Schema；v5 则先写 table_output 0/1，可选 `table_port`/table_schema，再进入共同字段。
 
 Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
 

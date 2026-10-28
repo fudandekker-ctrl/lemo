@@ -1,7 +1,6 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
-#include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/stage_execution.hpp"
@@ -91,7 +90,7 @@ void stages(const fs::path &root) {
     const auto parent = order.front(), child = order.back();
     StageExecutionIdentity first;
     {
-        StageExecutionState state(plan, "query", root);
+        StageExecutionState state(plan, "query");
         rejects([&] { state.begin(child, {}); });
         rejects([&] { state.begin(parent, {999999}); });
         first = state.begin(parent, {});
@@ -109,11 +108,11 @@ void stages(const fs::path &root) {
         rejects([&] { state.complete(third); });
     }
     {
-        StageExecutionState restored(plan, "query", root);
-        // Persisted state does not authorize output reuse, but reserves round IDs.
+        StageExecutionState restored(plan, "query");
+        // Query lifetime owns the counters; a new owner does not restore old state.
         rejects([&] { restored.begin(child, {}); });
         const auto next = restored.begin(parent, {});
-        check(next.round > first.round + 2, "recovery reused stage identity");
+        check(next.round == 1 && !fs::exists(root / "stage-rounds"), "stage state was persisted or restored");
         restored.abort(true);
         rejects([&] { restored.complete(next); });
     }
@@ -276,7 +275,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return task;
     };
     unsigned repairs = 0, invalidations = 0;
-    StageExecutionState journal(plan, "dag", root);
+    StageExecutionState journal(plan, "dag");
     DAGScheduler dag(plan, outputs, journal);
     DAGScheduler::Callbacks hooks;
     std::map<uint32_t, unsigned> restores;
@@ -304,7 +303,6 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     };
     hooks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
         ++invalidations;
-        invalidate_attempt_selection(root / "tasks", identity);
         { std::lock_guard<std::mutex> lock(gate->mutex); gate->published.erase(identity.stage_id); }
         if (cancel_during_repair) cancel_requested = true;
     };
@@ -338,7 +336,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     }
     drive();
     check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
-    check(load_attempt_checkpoints(root / "tasks", "dag").size() == (shared_failure ? 8u : repair_failure ? 6u : restored ? 3u : 4u), "event pump lost durable selections");
+    check(!fs::exists(root / "tasks"), "memory scheduler wrote recovery records");
     check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");
     check(invalidations == (repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
     check(restores.size() == plan.stages.size(), "Stage restore hook skipped");
@@ -511,7 +509,6 @@ void selected_worker_loss(const fs::path &root) {
             check(worker.incarnation == "old", "loss crossed session identity at same address");
             ++losses;
             for (uint32_t task : {0u,1u}) {
-                invalidate_attempt_selection(root / "tasks",{"batch",1,task,0});
                 scheduler.invalidate({"batch",1,task,0},"test selected Worker lost");
             }
         }

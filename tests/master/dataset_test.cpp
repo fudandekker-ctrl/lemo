@@ -353,6 +353,9 @@ void adaptive_coalescing() {
     save_plan(incremental_directory/"execution.plan",plan,"adaptive");
     const auto original_bytes = fingerprint_local_file(incremental_directory/"execution.plan").sha256;
     AdaptivePlanWriter writer(incremental_directory,plan,"adaptive");
+    AdaptivePlanState live_state(plan,"adaptive");
+    check(live_state.append(plan,map_view,*chain));
+    rejects([&]{live_state.append(plan,map_view,*chain);});
     const auto independent = decode_plan(encode_plan(plan,"adaptive"),"adaptive");
     check(same_adaptive_plan(plan,independent));
     const auto changed_current = [&](auto mutate) {
@@ -525,7 +528,7 @@ void adaptive_coalescing() {
     fs::rename(chain_directory/"initial-removed",chain_directory/"result-coalescing.plan");
     {std::ofstream corrupt(revision,std::ios::app);corrupt << "trailing";}
     rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
-    StageExecutionState lifecycle(plan, "adaptive", chain_directory);
+    StageExecutionState lifecycle(plan, "adaptive");
     for (auto id : validate_plan(plan)) {
         if (id == consumer->id) break;
         lifecycle.complete(lifecycle.begin(id, {}));

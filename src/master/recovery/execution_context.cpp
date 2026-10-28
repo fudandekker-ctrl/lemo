@@ -133,7 +133,8 @@ constexpr uint64_t adaptive_file_limit = 32ULL*1024*1024;
 constexpr uint64_t adaptive_total_limit = 64ULL*1024*1024;
 std::string adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary,
-    std::string *plan_wire = nullptr, AqeTelemetry *telemetry = nullptr, ExecutionPlan *validated = nullptr) {
+    std::string *plan_wire = nullptr, AqeTelemetry *telemetry = nullptr, ExecutionPlan *validated = nullptr,
+    const std::string *memory_original_sha256 = nullptr) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
@@ -159,7 +160,7 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
         candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
     candidate_check.stop();
     AqeTelemetry::Scope base_digest(telemetry, AqeTelemetry::RecordBaseDigest);
-    require(fingerprint_local_file(directory / "execution.plan").sha256 == decision.original_plan_sha256,
+    require((memory_original_sha256 ? *memory_original_sha256 : fingerprint_local_file(directory / "execution.plan").sha256) == decision.original_plan_sha256,
         "adaptive original plan digest mismatch");
     base_digest.stop();
     AqeTelemetry::Scope payload_encode(telemetry, AqeTelemetry::RecordPayloadEncode);
@@ -424,6 +425,25 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     std::swap(current_state_, next_state);
     bytes_ += text.size(); ++records_;
     writer_scope.complete();record_scope.complete();
+    return true;
+}
+
+AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string query)
+    : query_(std::move(query)) {
+    const auto bytes = encode_plan(original, query_);
+    original_sha256_ = fingerprint_bytes(bytes).sha256;
+    current_state_ = decode_plan(bytes, query_);
+}
+bool AdaptivePlanState::append(const ExecutionPlan &current, const Materialization &source,
+    const CoalescedResultPlan &decision, const Materialization *secondary,
+    AqeTelemetry *telemetry, AdaptiveDiagnostics *) {
+    if (revisions_ >= 64) return false;
+    require(decision.query_id == query_ && same_adaptive_plan(current, current_state_), "adaptive current plan differs from live state");
+    ExecutionPlan next;
+    const auto payload = adaptive_text({}, current, source, decision, secondary, nullptr, telemetry, &next, &original_sha256_);
+    if (payload.size() > adaptive_file_limit || payload.size() > adaptive_total_limit - bytes_) return false;
+    current_state_ = std::move(next);
+    bytes_ += payload.size(); ++revisions_;
     return true;
 }
 

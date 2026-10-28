@@ -62,11 +62,12 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off] [--analyze-statistics on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off] [--analyze-statistics on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;
         cspark::RelationalOptimizerOptions optimizer;
         bool analyze_statistics = false;
+        std::set<std::string> shared_tables;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -112,10 +113,15 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else if(option=="--sql-compat"){require(value=="on","--sql-compat requires on");sql_compat=true;}
             else {
-                require(option=="--table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
+                require(option=="--table" || option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
                 const auto name=value.substr(0,equal),source=value.substr(equal+1);
-                if(option=="--table"){require(!catalog_tables.count(name),"duplicate source");tables[name].files.push_back(fs::absolute(source));}
+                if(option=="--table" || option=="--shared-table"){
+                    require(!catalog_tables.count(name),"duplicate source");
+                    require(!tables.count(name) || (shared_tables.count(name)!=0)==(option=="--shared-table"),"mixed local/shared table source");
+                    if(option=="--shared-table")shared_tables.insert(name);
+                    tables[name].files.push_back(fs::absolute(source));
+                }
                 else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
             }
         }
@@ -124,8 +130,11 @@ bool run_cluster_cli(int argc,char **argv) {
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         scan.validate();
+        require(!sql_compat || shared_tables.empty(),"shared tables require the typed frontend");
         require(!analyze_statistics || !tables.empty(),"--analyze-statistics on requires a local --table source");
-        for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files,analyze_statistics);
+        for(auto &entry:tables)entry.second=shared_tables.count(entry.first) ?
+            cspark::discover_shared_parquet_table(entry.second.files,analyze_statistics) :
+            cspark::discover_parquet_table(entry.second.files,analyze_statistics);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);

@@ -13,8 +13,8 @@ void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("stage execution: " + message);
 }
 }
-StageExecutionState::StageExecutionState(const ExecutionPlan &plan, std::string query, std::filesystem::path directory)
-    : query_(std::move(query)), directory_(std::move(directory)) {
+StageExecutionState::StageExecutionState(const ExecutionPlan &plan, std::string query)
+    : query_(std::move(query)) {
     validate_plan(plan);
     for (const auto &definition : plan.stages) {
         auto &stage = stages_[definition.id];
@@ -23,30 +23,8 @@ StageExecutionState::StageExecutionState(const ExecutionPlan &plan, std::string 
             for (const auto &input : task.inputs) if (input.producer) stage.parents.insert(input.producer->stage_id);
         }
     }
-    std::filesystem::create_directories(directory_ / "stage-rounds");
-    // The directory is protected by the QueryDirectoryLease. Markers hold no
-    // result claims, so even an empty crash leftover safely consumes a round.
-    for (const auto &entry : std::filesystem::directory_iterator(directory_ / "stage-rounds")) {
-        const auto name = entry.path().filename().string();
-        const auto separator = name.find('-');
-        uint32_t stage = 0; uint64_t round = 0;
-        require(separator != std::string::npos, "invalid round marker");
-        const auto a = std::from_chars(name.data(), name.data() + separator, stage);
-        const auto b = std::from_chars(name.data() + separator + 1, name.data() + name.size(), round);
-        require(a.ec == std::errc{} && a.ptr == name.data() + separator && b.ec == std::errc{} &&
-            b.ptr == name.data() + name.size() && round > 0 && stages_.count(stage) &&
-            std::filesystem::is_regular_file(entry.symlink_status()), "invalid round marker");
-        stages_.at(stage).round = std::max(stages_.at(stage).round, round);
-    }
-    events_.open(directory_ / "stages.log", std::ios::app);
-    require(bool(events_), "cannot open lifecycle log");
-    for (const auto &stage : stages_) event(stage.first, "execution admitted; saved output requires revalidation");
 }
-void StageExecutionState::event(uint32_t id, const std::string &detail) {
-    const auto &stage = stages_.at(id);
-    events_ << std::quoted(query_) << ' ' << id << ' ' << stage.round << ' ' << stage.state << ' ' << std::quoted(detail) << std::endl;
-    require(bool(events_), "cannot write lifecycle log");
-}
+void StageExecutionState::event(uint32_t, const std::string &) {}
 void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry) {
     AqeTelemetry::Scope lifecycle(telemetry, AqeTelemetry::LifecycleUpdate);
     std::map<uint32_t, std::set<uint32_t>> replacements;
@@ -74,10 +52,6 @@ StageExecutionIdentity StageExecutionState::begin(uint32_t id, const std::vector
     for (auto task : tasks) require(stage.tasks.count(task) && unique.insert(task).second, "invalid task subset");
     require(stage.round < std::numeric_limits<uint64_t>::max(), "round exhausted");
     const auto next = stage.round + 1;
-    const auto marker = directory_ / "stage-rounds" / (std::to_string(id) + "-" + std::to_string(next));
-    const int fd = ::open(marker.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
-    require(fd >= 0, "cannot reserve round");
-    ::close(fd);
     stage.round = next; stage.state = "ready";
     std::string detail = "tasks";
     for (auto task : tasks) detail += " " + std::to_string(task);

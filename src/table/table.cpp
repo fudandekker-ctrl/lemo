@@ -1,5 +1,6 @@
 #include "cspark/table/table.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/storage/uri.hpp"
 #include <charconv>
 #include <cstdlib>
 #include <unistd.h>
@@ -530,6 +531,23 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files, bool 
     }
     collect_parquet_footer_statistics(result);
     if (analyze_columns) collect_parquet_column_statistics(result);
+    return result;
+}
+TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files, bool analyze_columns) {
+    auto result = discover_parquet_table(files, analyze_columns);
+    std::map<std::string, TableStatistics> statistics;
+    std::map<std::string, std::vector<ParquetRowGroup>> groups;
+    for (const auto &file : result.files) {
+        const auto uri = "file://" + file.string();
+        validate_object_uri(uri);
+        result.object_uris.push_back(uri);
+        statistics.emplace(uri, result.file_statistics.at(file.string()));
+        const auto found = result.file_row_groups.find(file.string());
+        if (found != result.file_row_groups.end()) groups.emplace(uri, found->second);
+    }
+    result.files.clear();
+    result.file_statistics = std::move(statistics);
+    result.file_row_groups = std::move(groups);
     return result;
 }
 } // namespace cspark

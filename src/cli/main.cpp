@@ -483,35 +483,6 @@ int main(int argc, char **argv) {
                       << ",\"exchange_bytes\":" << timings.exchange_bytes << ",\"unknown_bytes\":" << timings.unknown_bytes
                       << ",\"process_user_ns\":" << timings.process_user_ns << ",\"process_system_ns\":" << timings.process_system_ns
                       << ",\"process_cpu_available\":" << (timings.process_cpu_available ? "true" : "false") << "}\n";
-        } else if (argc >= 5 && (std::string(argv[1]) == "resume-query" || std::string(argv[1]) == "resume-table-handoff" || std::string(argv[1]) == "resume-remote-handoff")) {
-            std::vector<cspark::Endpoint> workers;
-            for (int i = 4; i < argc; ++i) workers.push_back(cspark::Endpoint::parse(argv[i]));
-            if (std::string(argv[1]) == "resume-remote-handoff") {
-                const auto directory = fs::absolute(argv[2]).lexically_normal();
-                const auto outputs = cspark::NetworkCoordinator::resume_table_remote(directory, argv[3], workers,
-                    [&](const cspark::ExecutionPlan &plan) {
-                        return cspark::insert_publication_callbacks(cspark::read_insert_context(directory, argv[3], plan), plan);
-                    });
-                std::cout << "handoff-published=" << directory / "table-output/selected-remote.txt"
-                          << " files=" << outputs.size() << '\n';
-            } else if (std::string(argv[1]) == "resume-table-handoff") {
-                const auto outputs = cspark::NetworkCoordinator::resume_table(argv[2], argv[3], workers);
-                std::cout << "handoff-published=" << fs::absolute(argv[2]).lexically_normal() / "table-output/selected.txt"
-                          << " files=" << outputs.size() << '\n';
-            } else {
-                const auto result = cspark::NetworkCoordinator::resume(argv[2], argv[3], workers);
-                std::cout << "result=" << result << '\n';
-            }
-        } else if (argc == 4 && std::string(argv[1]) == "commit-recovered-insert") {
-            const auto result = cspark::commit_recovered_insert(fs::absolute(argv[2]).lexically_normal(), argv[3]);
-            std::cout << "committed table=" << result.name << " revision=" << result.revision << '\n';
-        } else if (argc == 4 && std::string(argv[1]) == "recover-publication") {
-            const auto directory = fs::absolute(argv[2]).lexically_normal();
-            auto checkpoint = cspark::load_coordinator_checkpoint(directory, argv[3]);
-            const auto outcome = cspark::resume_query_publication(directory, checkpoint);
-            if (!outcome.artifact) throw std::runtime_error(outcome.reason);
-            std::cout << (outcome.artifact->table_handoff ? "handoff-published=" : "result-published=")
-                      << outcome.artifact->path << '\n';
         } else if (argc >= 2 && std::string(argv[1]) == "explain") {
             run_sql_cli(argc, argv);
         } else if (argc >= 3 && (std::string(argv[1]) == "sql" || std::string(argv[1]) == "insert")) {
@@ -705,11 +676,6 @@ int main(int argc, char **argv) {
                       << "  cspark release-previous-publication WORKER CURRENT_INCARNATION PREVIOUS_INCARNATION QUERY STAGE TASK ATTEMPT\n"
                       << "  cspark worker-resources HOST:PORT [REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYTES SPILL_BYTES|default PARTIAL_0_OR_1]\n"
                       << "  cspark worker-stats HOST:PORT\n"
-                      << "  cspark commit-recovered-insert JOB QUERY\n"
-                      << "  cspark resume-remote-handoff JOB QUERY WORKER [WORKER ...]\n"
-                      << "  cspark resume-table-handoff JOB QUERY WORKER [WORKER ...]\n"
-                      << "  cspark resume-query JOB QUERY WORKER [WORKER ...]\n"
-                      << "  cspark recover-publication JOB QUERY\n"
                       << "  cspark reconcile-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT\n"
                       << "  cspark reconcile-previous-publication WORKER CURRENT_INCARNATION PREVIOUS_INCARNATION QUERY STAGE TASK ATTEMPT\n"
                       << "  cspark release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT\n"

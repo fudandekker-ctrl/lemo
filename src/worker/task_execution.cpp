@@ -29,6 +29,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
         DuckDBExecutor::version() != "v2.0.0")
         throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
     for (const auto &input : spec.inputs) {
+        if (input.uri.rfind("file://", 0) == 0 && !fs::is_regular_file(input.uri.substr(7)))
+            throw std::runtime_error("shared local input missing: " + input.uri.substr(7));
         if (pipeline || !input.uri.empty() || input.empty) continue;
         if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes) {
             throw std::runtime_error("task input missing or resized: " + input.path.string());
@@ -83,7 +85,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
         std::vector<std::string> locations;
         for (const auto &input : spec.inputs) {
             locations.push_back(input.uri.rfind("hdfs://", 0) == 0 ? hdfs->location(input.uri) :
-                (input.uri.empty() ? input.path.string() : input.uri));
+                (input.uri.rfind("file://", 0) == 0 ? input.uri.substr(7) :
+                (input.uri.empty() ? input.path.string() : input.uri)));
         }
         if (spec.operation == TaskOperation::LocalPlan) {
             std::vector<LocalInputBinding> bindings;

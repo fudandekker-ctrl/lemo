@@ -4,7 +4,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/stage_execution.hpp"
-#include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
@@ -57,8 +56,6 @@ struct NetworkCoordinator::Impl {
     std::string query = query_token();
     NetworkOptions options;
     std::shared_ptr<const OptimizerFeedbackPlan> optimizer_feedback;
-    std::unique_ptr<QueryDirectoryLease> directory_lease;
-    std::optional<CoordinatorCheckpoint> recovery;
     std::unique_ptr<NetworkServer> depot;
     std::ofstream events;
     bool used = false;
@@ -69,7 +66,6 @@ struct NetworkCoordinator::Impl {
     bool table_mode = false, partitioned_result = false;
     std::function<void(uint64_t)> admit_result_bytes;
     // Populated only after this execution publishes its validated local files.
-    // Recovery continues to derive its authority from the durable marker.
     std::vector<fs::path> partitioned_files;
     bool remote_result = false;
     std::vector<RemoteResultFile> remote_result_files;
@@ -113,7 +109,7 @@ struct NetworkCoordinator::Impl {
         if(adaptive_diagnostics.enabled())try {
             auto directory=job;
             if(const auto *sink=std::getenv("CSPARK_AQE_DIAGNOSTICS_DIR"))if(*sink){directory=fs::path(sink)/job.filename();fs::create_directories(directory);}
-            std::ofstream out(directory/(recovery?"aqe-diagnostics.resume.json":"aqe-diagnostics.json"));adaptive_diagnostics.write(out);out.close();
+            std::ofstream out(directory/"aqe-diagnostics.json");adaptive_diagnostics.write(out);out.close();
             if(!out)throw std::runtime_error("cannot export AQE diagnostics");
         }catch(...){std::cerr<<"AQE diagnostics export unavailable\n";}
         if (aqe_telemetry.enabled()) {
@@ -173,102 +169,26 @@ struct NetworkCoordinator::Impl {
         std::lock_guard<std::mutex> lock(terminal_mutex);
         if (cancelled.load()) return true;
         if (terminal) return before_table_commit && table_handoff_published;
-        write_query_fence(job, query, QueryFence::Cancelled);
+        if (table_mode) write_query_fence(job, query, QueryFence::Cancelled);
         cancelled.store(true);
         if (final_executor) final_executor->request_stop();
         return true;
     }
 
-    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, const std::string &resume_query = {}, bool resume_local_table = false, RestoreTablePublication restore_publication = {}, SchedulingHooks hooks = {}, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
+    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, SchedulingHooks hooks = {}, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
         : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
-        std::vector<RemoteAttempt> restored_history;
         check(!scheduling.discover || (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
-        if (!resume_query.empty()) {
-            recovery = load_coordinator_checkpoint(job, resume_query);
-            check(recovery->context.has_value(), "resume requires saved execution context");
-            check(recovery->fence == QueryFence::None, "query is terminal; reconcile publication instead of resuming tasks");
-            const auto expected_mode = restore_publication ? QueryExecutionMode::RemoteTable :
-                (resume_local_table ? QueryExecutionMode::LocalTable : QueryExecutionMode::Query);
-            partitioned_result = !resume_local_table && !restore_publication &&
-                (recovery->context->mode == QueryExecutionMode::PartitionedQuery ||
-                 recovery->context->mode == QueryExecutionMode::RemotePartitionedQuery);
-            remote_result = partitioned_result && recovery->context->mode == QueryExecutionMode::RemotePartitionedQuery;
-            check(recovery->context->mode == expected_mode || partitioned_result, "resume mode differs from saved execution mode; remote writes require Catalog recovery");
-            table_mode = resume_local_table || bool(restore_publication);
-            if (restore_publication) {
-                auto callbacks = restore_publication(recovery->plan);
-                check(bool(callbacks.prepare) && bool(callbacks.confirm), "restored publication callbacks required");
-                prepare_publication = std::move(callbacks.prepare);
-                confirm_publication = std::move(callbacks.confirm);
-                for (const auto &saved : recovery->attempts)
-                    if (saved.request && saved.request->publication)
-                        check(publication_uris.insert(saved.request->publication->uri).second,
-                              "historical publication target reused across attempts");
-            }
-            // Diagnostics never authorize reuse. Remove crash leftovers before validating outputs.
-            fs::remove(job / "stage-statistics.txt");
-            fs::remove(job / "optimizer-feedback.txt");
-            fs::remove(job / "stage-statistics.tmp");
-            fs::remove(job / "optimizer-feedback.tmp");
-            verify_execution_inputs(*recovery->context);
-            // A crash can leave an unpublished reservation/request/selection staging file.
-            // No RPC can precede publication of its reservation and request. Preserve these
-            // leftovers out of the active namespace, so they cannot block a fresh attempt.
-            if (fs::exists(job / "tasks")) {
-                fs::path quarantine;
-                for (const auto &entry : fs::directory_iterator(job / "tasks")) {
-                    if (!is_attempt_checkpoint_staging(entry.path())) continue;
-                    check(fs::is_regular_file(entry.symlink_status()), "unexpected attempt staging file type");
-                    if (quarantine.empty()) {
-                        quarantine = job / ("recovery-staging-" + query_token());
-                        check(fs::create_directory(quarantine), "cannot create recovery staging quarantine");
-                    }
-                    fs::rename(entry.path(), quarantine / entry.path().filename());
-                }
-            }
-            if (table_mode) {
-                const auto output = job / "table-output";
-                check(!fs::exists(output / "selected.txt") && !fs::exists(output / "selected-remote.txt"),
-                      "handoff marker exists without publication fence; reconcile instead");
-                std::vector<fs::path> leftovers;
-                if (fs::exists(output)) {
-                    check(fs::is_directory(fs::symlink_status(output)), "invalid partial handoff directory");
-                    leftovers.push_back(output);
-                }
-                if (fs::exists(job / "remote-table-selected.tmp")) leftovers.push_back(job / "remote-table-selected.tmp");
-                if (fs::exists(job / "table-selected.tmp")) leftovers.push_back(job / "table-selected.tmp");
-                for (const auto &saved : recovery->attempts) {
-                    const auto temporary = job / (task_name(saved.identity) + ".manifest.tmp");
-                    if (fs::exists(temporary)) leftovers.push_back(temporary);
-                }
-                if (!leftovers.empty()) {
-                    const auto quarantine = job / ("recovery-handoff-" + query_token());
-                    check(fs::create_directory(quarantine), "cannot preserve partial handoff");
-                    for (const auto &path : leftovers) fs::rename(path, quarantine / path.filename());
-                }
-            }
-            query = resume_query; options = recovery->context->options;
-            for (const auto &saved : recovery->attempts) {
-                restored_history.push_back({saved.identity, saved.worker,
-                    saved.invalidated ? "invalidated" : (saved.selected ? "selected" : "unconfirmed"), "restored from checkpoint"});
-                if (std::none_of(workers.begin(), workers.end(), [&](const auto &endpoint) { return endpoint.str() == saved.worker.str(); }))
-                    workers.push_back(saved.worker);
-            }
-        }
         check((!workers.empty() || scheduling.discover) && options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
               options.task_timeout_ms > 0 && options.task_timeout_ms <= 3600000 &&
               options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000, "invalid workers/retry/timeout settings");
         std::set<std::string> endpoints;
         for (const auto &worker : workers) check(endpoints.insert(worker.str()).second, "duplicate worker endpoint");
-        if (!recovery) {
-            fs::create_directories(job.parent_path());
-            check(fs::create_directory(job), "job directory already exists");
-            directory_lease = std::make_unique<QueryDirectoryLease>(job, query, true);
-        }
-        events.open(job / "events.log", recovery ? std::ios::app : std::ios::out);
+        fs::create_directories(job.parent_path());
+        check(fs::create_directory(job), "job directory already exists");
+        events.open(job / "events.log", std::ios::out);
         check(bool(events), "cannot create event log");
-        depot = std::make_unique<NetworkServer>(Endpoint{"0.0.0.0", recovery ? recovery->context->depot.port : static_cast<uint16_t>(0)}, options.advertise_host, job / "depot");
+        depot = std::make_unique<NetworkServer>(Endpoint{"0.0.0.0", static_cast<uint16_t>(0)}, options.advertise_host, job / "depot");
         depot->start();
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
@@ -334,9 +254,7 @@ struct NetworkCoordinator::Impl {
         task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, job / "tasks", options, scheduling, std::move(callbacks)) :
             std::make_shared<TaskSchedulerQuery>(query, job / "tasks", options, scheduling, std::move(callbacks));
         try {
-            if (recovery) task_scheduler->restore(recovery->next_attempt, std::move(restored_history));
-            task_scheduler->initialize(workers, recovery.has_value());
-            if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
+            task_scheduler->initialize(workers, false);
         } catch (...) {
             // A shared control turn may already hold this context. Fence it
             // before constructor unwinding destroys the callback owner.
@@ -451,21 +369,13 @@ struct NetworkCoordinator::Impl {
         check_cancelled();
         check(!used, "coordinator instances run one query only");
         validate_output_action(plan, table_mode);
-        stage_executions = std::make_unique<StageExecutionState>(plan, query, job);
+        stage_executions = std::make_unique<StageExecutionState>(plan, query);
         if (partitioned_result) {
             check(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity final projection");
             for (const auto &stage : plan.stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
-            if (recovery) {
-                check(!fs::exists(job / "result-files.txt"), "result marker exists without publication fence");
-                check(!fs::exists(job / "result-remote.txt"), "remote result marker exists without publication fence");
-                // A crash between adoption link/unlink can leave final-input
-                // aliased to an abandoned payload. Obtain fresh private files.
-                for (const auto &name : {"result-data", "result-files.tmp", "final-input"}) {
-                    if (fs::exists(job / name)) fs::rename(job / name, job / (std::string(name) + "-abandoned-" + query_token()));
-                }
-            }
         }
+
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
             check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
@@ -492,15 +402,8 @@ struct NetworkCoordinator::Impl {
         }
         intervals.record("setup_sources",detail_started);detail_started=std::chrono::steady_clock::now();
         used = true;
-        if (!recovery) {
-            save_plan(job / "execution.plan", plan, query);
-            save_execution_context(job, query, plan, options,
-                prepare_publication ? QueryExecutionMode::RemoteTable : (table_mode ? QueryExecutionMode::LocalTable :
-                    (remote_result ? QueryExecutionMode::RemotePartitionedQuery :
-                        (partitioned_result ? QueryExecutionMode::PartitionedQuery : QueryExecutionMode::Query))),
-                depot->endpoint());
-            { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
-        } else check(encode_plan(plan, query) == encode_plan(recovery->plan, query), "resume plan differs from original");
+        save_plan(job / "execution.plan", plan, query);
+        { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
         intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
         for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
         intervals.record("setup_publish",detail_started);
@@ -547,14 +450,13 @@ struct NetworkCoordinator::Impl {
         DAGScheduler::Callbacks dag_callbacks;
         std::set<uint32_t> checked_stages;
         // Historical proof copies only. Tracker remains the sole authority for
-        // dispatch/reuse; recovery obtains these facts from durable receipts.
+        // dispatch using the current query state.
         std::map<std::string, AttemptCheckpoint> adaptive_proofs;
         uint64_t adaptive_proof_bytes = 0;
-        std::optional<AdaptivePlanWriter> adaptive_writer;
+        std::optional<AdaptivePlanState> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
             adaptive_diagnostics.context(id,0);
             if(!options.aqe_enabled){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);return;}
-            if(recovery){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::RecoveryBypass);return;}
             if(table_mode){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::TableBypass);return;}
             if(!checked_stages.insert(id).second){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::AlreadyChecked);return;}
             adaptive_diagnostics.context(id,activated_revision+1);
@@ -623,7 +525,7 @@ struct NetworkCoordinator::Impl {
             }
             proof_timer.stop();proof_scope.complete();
             AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
-            if (!adaptive_writer) adaptive_writer.emplace(job, plan, query);
+            if (!adaptive_writer) adaptive_writer.emplace(plan, query);
             writer_init.stop();
             if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry,&adaptive_diagnostics)) return;
             record_trace.stop();
@@ -645,7 +547,7 @@ struct NetworkCoordinator::Impl {
         };
         dag_callbacks.make_task = make_request;
         dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
-            invalidate_attempt_selection(job / "tasks", identity);
+
         };
         dag_callbacks.worker_lost = [&](const SchedulingWorker &worker) {
             check_cancelled();
@@ -656,59 +558,7 @@ struct NetworkCoordinator::Impl {
             }
             return std::vector<uint32_t>(affected.begin(), affected.end());
         };
-        dag_callbacks.restore = [&](uint32_t id) {
-            check_cancelled();
-            const auto &planned = find_stage(id);
-            for (const auto &task : planned.tasks) {
-                const AttemptCheckpoint *candidate = nullptr;
-                if (recovery) for (const auto &saved : recovery->attempts)
-                    if (saved.identity.stage_id == id && saved.identity.task_id == task.id && saved.selected && !saved.invalidated &&
-                        (!candidate || candidate->identity.attempt_id < saved.identity.attempt_id)) candidate = &saved;
-                if (candidate && candidate->request && candidate->request->publication) {
-                    check(bool(prepare_publication) && bool(confirm_publication), "publication recovery requires Catalog callbacks");
-                    const auto expected = prepare_publication(candidate->identity);
-                    const auto &original = *candidate->request->publication;
-                    check(expected.catalog.str() == original.catalog.str() && expected.request_id == original.request_id &&
-                          expected.uri == original.uri, "restored publication target differs from original");
-                    check(candidate->selected->outputs.size() == 1, "invalid restored publication output");
-                    const auto &file = candidate->selected->outputs.front();
-                    check(!candidate->publication_sha256.empty() &&
-                          confirm_publication(original, file) == candidate->publication_sha256,
-                          "restored publication receipt differs from original");
-                    outputs->restore(Selected{*candidate->selected, {}, PublishedTableOutput{candidate->identity, original,
-                        file.rows, file.bytes, candidate->publication_sha256, candidate->worker, candidate->incarnation},
-                        {candidate->worker, candidate->incarnation, candidate->request->registration, 0}, {candidate->publication_sha256}});
-                    collect_profile(candidate->identity, candidate->worker, candidate->incarnation);
-                    continue;
-                }
-                if (candidate) {
-                    bool available = false;
-                    try {
-                        const SchedulingWorker owner{candidate->worker, candidate->incarnation,
-                            candidate->request ? candidate->request->registration : "", 0};
-                        available = (!scheduling.valid || scheduling.valid(owner)) &&
-                            NetworkClient(candidate->worker, std::max(3000, options.rpc_timeout_ms))
-                                .output_hashes(candidate->incarnation, *candidate->selected) == candidate->output_sha256;
-                    } catch (const NetworkError &) {
-                        // Lost Worker/output: retain lineage and resubmit this producer.
-                    }
-                    if (available) {
-                        Selected selected{*candidate->selected, {}, {},
-                            {candidate->worker, candidate->incarnation, candidate->request ? candidate->request->registration : "", 0},
-                            candidate->output_sha256};
-                        for (const auto &file : selected.local.outputs) {
-                            selected.sources.push_back({candidate->worker, file.path.filename().string(), file.bytes,
-                                {}, "", InputOrigin::ExchangeOutput});
-                        }
-                        outputs->restore(std::move(selected));
-                        collect_profile(candidate->identity, candidate->worker, candidate->incarnation);
-                        continue;
-                    }
-                    invalidate_attempt_selection(job / "tasks", candidate->identity);
-                    task_scheduler->invalidate(candidate->identity, "saved result unavailable during resume");
-                }
-            }
-        };
+        dag_callbacks.restore = [](uint32_t) {};
         dag.run(*task_scheduler, dag_callbacks);
         control_end_ns = task_scheduler->control_timings()->now();
         stages_ns = elapsed(phase_start);
@@ -1042,9 +892,7 @@ struct NetworkCoordinator::Impl {
         const auto staged=job/"result-remote.tmp";
         {std::ofstream out(staged);out<<text;out.close();check(bool(out),"cannot stage remote result");}
         std::lock_guard<std::mutex> lock(terminal_mutex);check_cancelled();
-        write_query_fence(job,query,QueryFence::Publishing);
-        save_query_publication(job,query,"result-remote.txt",staged);
-        publish_local_file(staged,job/"result-remote.txt");
+        fs::rename(staged, job / "result-remote.txt");
         terminal=true;
         return job/"result-remote.txt";
     }
@@ -1074,9 +922,7 @@ struct NetworkCoordinator::Impl {
         { std::ofstream out(staged); out << marker.str(); out.close(); check(bool(out), "cannot stage partitioned result"); }
         std::lock_guard<std::mutex> lock(terminal_mutex);
         check_cancelled();
-        write_query_fence(job, query, QueryFence::Publishing);
-        save_query_publication(job, query, "result-files.txt", staged);
-        publish_local_file(staged, job / "result-files.txt");
+        fs::rename(staged, job / "result-files.txt");
         partitioned_files = std::move(files);
         terminal = true;
         return job / "result-files.txt";
@@ -1122,39 +968,15 @@ struct NetworkCoordinator::Impl {
         // Cancel acceptance and publication share one linearization point.
         std::lock_guard<std::mutex> lock(terminal_mutex);
         check_cancelled();
-        write_query_fence(job, query, QueryFence::Publishing);
-        save_query_publication(job, query, "result.parquet", temporary);
-        publish_local_file(temporary, result);
+        fs::rename(temporary, result);
         terminal = true;
         return result;
     }
 };
 
 NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, std::shared_ptr<const OptimizerFeedbackPlan> feedback)
-    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::string{}, false, RestoreTablePublication{}, std::move(scheduling), std::move(scheduler))) { impl_->optimizer_feedback = std::move(feedback); }
-NetworkCoordinator::NetworkCoordinator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::move(scheduling), std::move(scheduler))) { impl_->optimizer_feedback = std::move(feedback); }
 NetworkCoordinator::~NetworkCoordinator() = default;
-fs::path NetworkCoordinator::resume(const fs::path &job, const std::string &query, const std::vector<Endpoint> &workers) {
-    check(!query.empty(), "resume query identity required");
-    NetworkCoordinator coordinator(std::make_unique<Impl>(job, workers, NetworkOptions{}, query));
-    const auto plan = coordinator.impl_->recovery->plan;
-    return coordinator.execute(plan);
-}
-std::vector<ResultManifest> NetworkCoordinator::resume_table(const fs::path &job, const std::string &query,
-                                                            const std::vector<Endpoint> &workers) {
-    check(!query.empty(), "resume query identity required");
-    NetworkCoordinator coordinator(std::make_unique<Impl>(job, workers, NetworkOptions{}, query, true));
-    const auto plan = coordinator.impl_->recovery->plan;
-    return coordinator.execute_table(plan);
-}
-std::vector<PublishedTableOutput> NetworkCoordinator::resume_table_remote(const fs::path &job,
-    const std::string &query, const std::vector<Endpoint> &workers, RestoreTablePublication restore) {
-    check(!query.empty() && bool(restore), "remote resume requires query and Catalog restoration");
-    NetworkCoordinator coordinator(std::make_unique<Impl>(job, workers, NetworkOptions{}, query, false, std::move(restore)));
-    const auto plan = coordinator.impl_->recovery->plan;
-    coordinator.execute(plan);
-    return coordinator.impl_->published_outputs;
-}
 fs::path NetworkCoordinator::aggregate(const std::vector<fs::path> &inputs, const std::string &sql, uint32_t partitions) {
     return execute(aggregate_plan(inputs, partitions, sql));
 }
@@ -1185,9 +1007,12 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
             impl_->terminal = true;
             impl_->preserve_publication_staging = true;
             try {
+                if (!impl_->table_mode) impl_->preserve_publication_staging = false;
+                else {
                 if (read_query_fence(impl_->job, impl_->query) == QueryFence::None)
                     write_query_fence(impl_->job, impl_->query, QueryFence::Failed);
                 impl_->preserve_publication_staging = read_query_fence(impl_->job, impl_->query) == QueryFence::Publishing;
+                }
             } catch (const std::exception &error) {
                 std::cerr << "query terminal intent unresolved: " << error.what() << '\n';
             }

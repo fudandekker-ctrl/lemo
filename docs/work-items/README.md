@@ -121,6 +121,14 @@
 
 ## 性能与观测
 
+- [查询执行态统一驻留内存](query-state-memory-only-20261028.md)
+
+- [Q2 共享本地源读取与复测](q2-shared-local-source-20261028.md)
+
+- [TPC-DS SF10 前 20 条 / Spark SQL 三机比较（2026-10-28）](tpcds99-sf10-three-host-20261028.md)
+
+- [main 与 Spark SQL 三机实测（2026-10-28）](main-spark-three-host-comparison-20261028.md)
+
 - [任务准备、结果选择与重复 RemoteTask 编码](framework-attempt-overhead.md)
 - [查询全周期观测与 PG adapter 重复编码优化](framework-cycle-optimization.md)
 - [旧版来源绑定减少逐列 Schema 重查](framework-legacy-binding.md)
@@ -165,3 +173,7 @@
 - [Worker 输入预扫描移除：main 接入验证](worker-input-prescan-integration.md)
 
 - [2026-10-28 优化器与 SQL main 整合](main-work-integration-20261028.md)：冲突组合、远端完整回归及本地合并记录。
+
+- [Q2 NULL 转换验收误触发](q2-null-cast-acceptance-20261028.md)
+
+- [Q2 MIN/MAX 小阶段合并](q2-minmax-coalescing-20261028.md)

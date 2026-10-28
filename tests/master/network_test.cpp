@@ -328,10 +328,6 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         rejects([&] { client.profile(client.health(), {interrupted_query, 0, 0, 999}); }, "profile for unknown attempt");
         check(!client.profile(client.health(), identity).empty(), "successful original attempt profile missing");
     }
-    if (recovery_source == 5)
-        rejects([&] { cspark::NetworkCoordinator::resume(interrupted_job, interrupted_query, {first.endpoint}); }, "table handoff resumed as ordinary query");
-    else
-        rejects([&] { cspark::NetworkCoordinator::resume_table(interrupted_job, interrupted_query, {first.endpoint}); }, "ordinary query resumed as table handoff");
     const auto interrupted_staging = interrupted_job / "tasks/stage-1-task-1-attempt-0.reservation.tmp";
     if (!fs::exists(interrupted_staging)) { std::ofstream unfinished(interrupted_staging); }
     if (recovery_source > 0) {
@@ -416,7 +412,6 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         }
     }
     verify_statistics(interrupted_job, interrupted_query, recovery_source != 4);
-    rejects([&] { cspark::NetworkCoordinator::resume(interrupted_job, interrupted_query, {first.endpoint}); }, "resuming already published query");
     check(!fs::exists(interrupted_job / "recovered"), "completed resumed query retained fetched cache");
     if (profile_recovery) {
         check(fs::is_regular_file(producer_profile) && fs::file_size(producer_profile) > 0,
@@ -1978,9 +1973,28 @@ void run_lifecycle(const fs::path &root) {
 
 }
 
+void run_memory_state(const fs::path &root) {
+    cspark::DuckDBExecutor db((root/"fixture-spill").string());
+    const auto source=root/"input.parquet";
+    db.query("COPY (SELECT i::BIGINT user_id, i::BIGINT amount FROM range(100) t(i)) TO "+cspark::sql_string(source.string())+" (FORMAT PARQUET)");
+    cspark::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
+    cspark::NetworkCoordinator query(root/"query",{server.endpoint()});
+    const auto output=query.aggregate({source},"",4);
+    int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
+    check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
+    for(const auto &entry:fs::recursive_directory_iterator(root/"query")) {
+        const auto name=entry.path().filename().string(),ext=entry.path().extension().string();
+        check(ext!=".reservation" && ext!=".remote" && ext!=".selected" && name!="execution.context" && name!="stage-rounds" && name!="coordinator.lock","memory query persisted recovery state");
+    }
+    cspark::NetworkCoordinator failed(root/"failed",{server.endpoint()});
+    rejects([&]{failed.aggregate({root/"missing.parquet"});},"missing input");
+    check(!fs::exists(root/"failed/query.failed") && !fs::exists(root/"failed/tasks"),"failed query wrote recovery authority");
+    std::cout<<"PASS memory-only success/failure, validated results and no restart state\n";
+}
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--memory") {check(fs::create_directory(root),"fresh memory directory required");run_memory_state(root);fs::remove_all(root);return 0;}
         if (argc == 3 && std::string(argv[1]) == "--lifecycle") {
             check(fs::create_directory(root), "fresh lifecycle test directory required");
             run_lifecycle(root); fs::remove_all(root); return 0;

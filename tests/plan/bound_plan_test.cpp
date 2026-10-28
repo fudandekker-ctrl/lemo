@@ -1198,6 +1198,15 @@ void analyzed_source_statistics() {
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",from_hex('00ff') AS payload FROM (VALUES (1,'汉'),(2,'ab'),(NULL,NULL)) q(k,t)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",NULL::BLOB AS payload FROM (VALUES (2,'ab'),(3,''),(NULL,NULL)) q(k,t)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto ordinary=discover_parquet_table({a,b,a});
+    const auto shared=discover_shared_parquet_table({a,b,a});
+    check(shared.files.empty() && shared.object_uris.size()==3 && shared.object_uris[0]==shared.object_uris[2]);
+    check(shared.schema==ordinary.schema && shared.statistics->rows==ordinary.statistics->rows);
+    for(const auto &file:ordinary.files) {
+        const auto uri="file://"+file.string();
+        check(shared.file_statistics.at(uri).data_bytes==ordinary.file_statistics.at(file.string()).data_bytes);
+        const auto groups=ordinary.file_row_groups.find(file.string());
+        if(groups!=ordinary.file_row_groups.end())check(shared.file_row_groups.at(uri).size()==groups->second.size());
+    }
     check(ordinary.statistics->columns.at(1).null_count==3 && ordinary.statistics->columns.at(1).minimum==1 && ordinary.statistics->columns.at(1).maximum==3);
     check(!ordinary.statistics->columns.at(1).distinct_count && !ordinary.statistics->columns.at(2).average_width);
     check(ordinary.statistics->columns.at(1).null_evidence.origin==StatisticsOrigin::Derived);

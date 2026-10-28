@@ -13,6 +13,15 @@ int main() {
     using namespace cspark;
     try {
         {
+            const DataType wide{TypeKind::Decimal,38,0},narrow{TypeKind::Decimal,7,2};
+            const auto null_cast=cast_expression(null_expression(wide),narrow);
+            require(!expression_requires_acceptance(null_cast),"literal NULL cast requires acceptance");
+            require(!expression_requires_acceptance(case_expression({comparison_expression("=",integer_expression(1),integer_expression(1)),decimal_expression("12.34"),null_cast})),"CASE NULL fallback requires acceptance");
+            require(expression_requires_acceptance(cast_expression(column(0,{1,"v",wide,true}),narrow)),"nullable column narrowing lost acceptance");
+            require(expression_requires_acceptance(cast_expression(decimal_expression("999999.99"),narrow)),"non-NULL narrowing lost acceptance");
+            require(expression_requires_acceptance(cast_expression(arithmetic_expression(ExpressionKind::Divide,integer_expression(1),integer_expression(0)),narrow)),"failing child lost acceptance");
+        }
+        {
             LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
             values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
             values.expressions={integer_expression(1),cast_expression(decimal_expression("12.34"),values.schema[1].type),null_expression(),null_expression(values.schema[1].type)};
