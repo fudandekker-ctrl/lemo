@@ -1389,3 +1389,24 @@ mixed-having-registration.log预览pg_adapter/module_boundaries；mixed-having-c
 另8项为缺失生产谓词证明拒绝、旧FALSE HAVING owned wire、易变函数拒绝且未调用、可失败除法拒绝、行相关CASE拒绝、独立HAVING cached撤权、mixed CASE literal negative bounds owned wire（v68且不含私有调用/PG Query）、mixed CASE custom FALSE消去输入后的cached money.price撤权42501。所有围栏按实际类别披露，没有把拒绝项记作能力完成。
 
 最终同一制品回归：having-control-or-regression.log / runs/pg-resident-f62ujaw0/mixed-aggregate-having-acceptance.json为原参数OR 102结果/138错误及6围栏；having-control-multiple-regression.log / runs/pg-resident-dtcq_q3c/multi-aggregate-acceptance.json为70结果/72错误，多个transition按原行及实际顺序选首错通过。having-control-registration.log预览注册，having-control-core.log的pg_adapter/module_boundaries实际2/2通过（0.24秒）。Python语法、五份变更文档本地链接及diff检查通过。原独立HAVING420项、结果控制252项及原单聚合108项+25扩展为历史复用，本批不冒称重跑；仅本地双Worker及独立原生PG，不代表物理多机、最新main联合或全仓测试。未变Worker/v68、窗口/VALUES/类型、排序、深层、恢复与性能路径不重复运行。未推送，总目标active。
+
+
+## 纯外层行HAVING：每个关联域的输入需求
+
+基线bcdceae。按固定PG17.4 planner.c 1009—1067的输入移动规则，接通仅引用直接外层行、无聚合/子链接/子计划/易变函数且通过现有总性白名单的独立HAVING合取项。只对现有标量聚合EXPR_SUBLINK路径处理；GROUPING SETS、窗口、排序、DISTINCT、集合、目标SRF及根LIMIT/OFFSET不由该转换直接跨越。它不是把所有行相关HAVING宣布支持：含聚合的混合行条件、局部分组行条件与一般可失败谓词继续是普通实现事项。
+
+correlation_operand_side==2证明表达式只有直接外层Var，可含已证明总性的常量/参数/布尔条件；保留整个合取项，不拆OR。将其从内层HAVING取出，普通关联标量转换成功后，以原条件IS TRUE的既有CASE包住候选和最终延迟错误守卫。FALSE/NULL时没有结果行，也不消费该域聚合输入错误；TRUE时完整消费；剩余聚合HAVING仍不能隐藏已消费输入错误。不同外层行即使关联键相同，其标志也不按键合并。NULL/缺组保留全局COUNT0与固定键空组标量NULL。原条件的列/函数引用仍留在外层，RTE/权限完整校验，无新协议、枚举、Worker或bootstrap变化。
+
+首次row-having-build.log构建成功（仅两处既有copyObject指针告警）；row-having-first.log / runs/pg-resident-oy_iabm7/row-having-input-acceptance.json的420项为336条独立PG结果/84条需求错误及6围栏。扩展验收row-having-final.log / runs/pg-resident-0dciflvb运行到150项时，源码复核发现移除最后HAVING可能绕过旧路径由HAVING触发的整体RHS总性检查。确认本轮测试PID61619后SIGINT停止，退出130；这是修正准入证明前主动停止的未完成验证，不是通过或环境故障，不使用其部分输出充当最终矩阵。
+
+新增仅本转换设置的require_pure_rhs上下文：嵌套错误状态提升后、普通关系转换构造连接前，候选生产关系及状态必须整体通过既有纯RHS校验。默认路径不改变，也不靠未选条件豁免。保留参数除零、过滤除零及外层HAVING除零的显式拒绝断言；未知/易变函数不消失。row-having-checked-build.log重新构建后，最终扩展480项和组合/权限围栏在同一运行制品执行；原停止矩阵不重命名为最终证据。
+
+row-having-checked-final.log / runs/pg-resident-a29x9lx2实际完成16组×30=480项PG结果/错误对照，随后在新增failable_producer_argument围栏失败：测试错误地要求PREPARE立即拒绝，实际PREPARE成功。该进程退出1，不声称整入口通过。以新聚焦入口row-having-witness诊断EXECUTE：argument及filter两条均在EXECUTE以0A000 unsupported predicate SubPlan contract拒绝，未计算除零；改为检查实际拒绝阶段，运行源码/二进制不变，矩阵SQL与断言不变。
+
+row-having-producer-proof.log / runs/pg-resident-u58w5x5q/row-having-witness.json实际0项基础矩阵、24项附加检查全部通过。包含不同外层标志/重复键与NULL的owned wire、普通/共享MATERIALIZED CTE、ROLLUP后消费、空外层、外层CASE，纯COUNT根LIMIT的custom/generic负/零/正/NULL初始化（PG负LIMIT为2201W，C++按消息核对，远端SQLSTATE仍可能XX000），可失败外层条件与参数/过滤生产者拒绝，以及mapped active为FALSE/NULL时money.price和active两处缓存列撤权42501。根LIMIT检查使用纯COUNT，不能外推为可失败聚合自身动态切片已全部支持。
+
+最终矩阵日志的16次逐组完成计数、24项围栏、实际退出状态及制品SHA256分别核对并写入runs/sql-foundations/row-having-checked-evidence.json。复用上述已完成480项，不因围栏阶段断言修正重跑未变矩阵；这份组合证据明确保留原进程退出1及后续聚焦入口退出0，不把后者称为480项重验或原完整入口通过。
+
+row-having-checked-correlated-regression.log / runs/pg-resident-j706z30g/correlated-subquery-acceptance.json通过既有关联标量/EXISTS的80项结果对照、7项准入围栏、3项分组域错误及参数/固定Q32/Q92检查；该既有入口还执行了共享绑定计划的selected、restart-lineage和budget三种恢复检查，均通过。这是该旧共享计划的恢复证据，不外推为新row-having.bound路径已单独恢复。该入口使用原有DuckDB/固定PG差异预期，不能称作80条新独立PG oracle；新行HAVING矩阵才使用独立原生PG。
+
+row-having-checked-registration.log预览pg_adapter/module_boundaries，row-having-checked-core.log实际2/2通过（0.24秒）。最终Python语法、五份变更文档本地链接及diff检查通过；未变Worker/v68、窗口/VALUES/类型、排序和深层证据复用，不重跑全仓、性能或物理多机。实际支持限于能够沿既有等值关联聚合路径完成转换且生产者总性的范围，只有HAVING建立关联、含聚合的混合行条件、局部分组行条件及一般可失败RHS继续按实际缺口推进，不把它们称作架构阻塞。提交后未推送，总目标active。

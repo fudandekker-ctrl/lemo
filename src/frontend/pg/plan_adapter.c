@@ -1901,7 +1901,7 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,bind_sort_demand,opaque);
 }
-typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;} DecorrelateContext;
+typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;bool require_pure_rhs;} DecorrelateContext;
 /* EXISTS over a pure comparison can use the existing quantified mark path:
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
@@ -2707,6 +2707,31 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;sort_demand=query_sort_demand(sub,conversion->sort_demands);exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
+    /* PG moves independent HAVING conjuncts into the input. An outer-only
+     * total predicate is constant within each correlated domain: when it is
+     * not TRUE, neither an output row nor aggregate input errors are consumed.
+     * Keep the deferred guard inside that domain, after ordinary conversion.
+     * Root slicing is excluded because its initialization may fail even when
+     * HAVING closes the aggregate input. */
+    if(link->subLinkType==EXPR_SUBLINK && sub->hasAggs && sub->havingQual &&
+       !sub->groupingSets && !sub->windowClause && !sub->sortClause && !sub->distinctClause &&
+       !sub->setOperations && !sub->limitCount && !sub->limitOffset && !sub->hasTargetSRFs){
+        List *input_conditions=NIL,*retained=NIL;CorrelationScope proof={sub,conversion->scope,conversion->scope->depth+1};
+        foreach(cell,make_ands_implicit((Expr *)sub->havingQual)){Node *clause=lfirst(cell);
+            if(correlation_operand_side(clause)==2 && !volatile_computation(clause) && !unsafe_grouped_rhs(clause,&proof))input_conditions=lappend(input_conditions,clause);
+            else retained=lappend(retained,clause);
+        }
+        if(input_conditions){
+            SubLink *prepared=copyObject(link);Query *body=(Query *)prepared->subselect;body->havingQual=(Node *)make_ands_explicit(copyObject(retained));
+            DecorrelateContext guarded=*conversion;guarded.require_pure_rhs=true;
+            Node *converted=decorrelate_scalar((Node *)prepared,&guarded);
+            if(converted!=(Node *)prepared && !IsA(converted,SubLink)){
+                Node *condition=(Node *)make_ands_explicit(copyObject(input_conditions));IncrementVarSublevelsUp(condition,-1,1);
+                return correlated_condition(having_is_true(condition),converted,(Node *)makeNullConst(exprType(converted),exprTypmod(converted),exprCollation(converted)));
+            }
+            return node;
+        }
+    }
     if((exists || link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
         int64 skip,take;bool finite;
         if(!fixed_slice_bounds(sub,&skip,&finite,&take) && (!sub->limitCount || integer_series_fixed_argument(sub->limitCount)) && (!sub->limitOffset || integer_series_fixed_argument(sub->limitOffset))){
@@ -2761,6 +2786,13 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
                 nested_error=rewrite.error;
             }
         }
+    }
+    if(conversion->require_pure_rhs){
+        /* Removing the last HAVING must not bypass its producer proof. Only
+         * total candidates and lifted error states can run before the outer
+         * row's input gate without exposing an unrequested failure. */
+        CorrelationScope proof={sub,conversion->scope,conversion->scope->depth+1};
+        if(unsafe_grouped_rhs((Node *)sub,&proof) || (nested_error && unsafe_grouped_rhs(nested_error,&proof)))return node;
     }
     /* Keep the original relation tree/permission metadata for LIMIT 0.
      * Only an undemanded pure WHERE correlation is removed; the retained
@@ -3046,7 +3078,7 @@ static bool contains_scalar_guard(Node *node,void *unused) {
     return expression_tree_walker(node,contains_scalar_guard,NULL);
 }
 static void decorrelate_query(Query *query,const CorrelationScope *scope,List **group_checks,List *sort_demands) {
-    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands};
+    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands,false};
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,&context);}
     context.after_group=true;query->havingQual=decorrelate_scalar(query->havingQual,&context);
     context.after_group=false;query->jointree->quals=decorrelate_scalar(query->jointree->quals,&context);
