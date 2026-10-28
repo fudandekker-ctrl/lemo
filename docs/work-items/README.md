@@ -10,6 +10,10 @@
 
 ## 前端与 SQL 接入
 
+- [普通COUNT/MIN/MAX关联标量的master迁移](adapter-aggregate-boundary.md)
+
+- [adapter 剩余职责清单与外层INNER JOIN标量迁移](adapter-join-boundary.md)
+
 - [adapter 到 master 的关系改写职责迁移：调用链与最小契约提案](adapter-master-boundary.md)
 
 - [预计/实际反馈关联](optimizer-estimate-actual-feedback.md)
@@ -173,3 +177,5 @@
 - [Worker 输入预扫描移除：main 接入验证](worker-input-prescan-integration.md)
 
 - [2026-10-28 优化器与 SQL main 整合](main-work-integration-20261028.md)：冲突组合、远端完整回归及本地合并记录。
+
+- [关联 COUNT DISTINCT 的 master 迁移](adapter-distinct-boundary.md)

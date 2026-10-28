@@ -94,7 +94,7 @@ subqueries N
 subquery ID ROOT PARAMETER_COUNT TYPE_KIND PRECISION SCALE ...
 ```
 
-`ID` 为本 owned 计划中的子查询身份，不是 PG plan_id 或 PARAM_EXEC；`ROOT` 指向 RHS 的单列关系根。最多 128 个子查询，每个最多 32 个参数；类型参数使用公共 DataType，未知/悬空/未使用绑定拒绝。RHS 当前只准入 Input/Filter/Project，不允许嵌套子查询标记。
+`ID` 为本 owned 计划中的子查询身份，不是 PG plan_id 或 PARAM_EXEC；`ROOT` 指向 RHS 的单列关系根。最多 128 个子查询，每个最多 32 个参数；类型参数使用公共 DataType，未知/悬空/未使用绑定拒绝。RHS 当前准入 Input/Filter/Project，以及单个无分组、无谓词、无 FILTER 的受限 Aggregate：COUNT(*)、COUNT(直接本地列，可带DISTINCT)、MIN/MAX(已支持类型直接列)。聚合结果以上只接受直接别名投影，复杂聚合输出/HAVING在必须降低时拒绝；不允许嵌套子查询标记。此增量不增加编码字段；此前仅支持纯RHS的v6 reader会明确拒绝Aggregate形状，不提供混合版本兼容承诺。
 
 主输出为 id=0/required=true；每个 RHS 以 id=子查询ID/node=ROOT/required=false 登记编译期作用域根，并按元数据顺序排列。这些辅助输出不是 Worker 输出端口，不可直接作为执行计划使用。
 
@@ -107,4 +107,8 @@ subquery ID ROOT PARAMETER_COUNT TYPE_KIND PRECISION SCALE ...
 
 master 必须先将它们降低为已有关系与基数守卫，再运行可选 RBO/CBO 和分布式规划。关闭优化不能跳过此步骤。空标量返回 NULL，多行计数包含重复与 NULL，CASE/COALESCE 保留按需错误；有限消费沿原保护限制执行。PG 消去消费者后允许前端结构性删除对应私有描述，不删除原始 ACL/函数依赖。
 
+普通全局聚合在空输入仍有一行。master按参数键分组后回接，利用非NULL的组存在标记恢复COUNT的0；MIN/MAX缺组及全NULL结果保持NULL。该默认值选择留在原消费表达式内，保持LEFT JOIN后的可空字段和CASE合同，不以修改nullable校验隐藏不一致。PG从同一本地键推导的参数间等式作为回接条件保留；不把它错误地当作本地键，也不丢弃条件。详细范围与证据见[普通聚合标量迁移](../../work-items/adapter-aggregate-boundary.md)。
+
 持久 Task/ExecutionPlan 只保存消解后的普通计划；没有运行时 Apply 或 PG 对象。保存的 v6 BoundPlan 可供 master 重新编译，输出选择和恢复仍以原持久执行图/回执为权威，不承诺 master 服务接续。
+
+关联 COUNT DISTINCT 单直接列沿同一v6 Aggregate保留distinct标记，master回接补0，见[去重计数迁移](../../work-items/adapter-distinct-boundary.md)。

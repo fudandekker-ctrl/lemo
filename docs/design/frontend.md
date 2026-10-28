@@ -53,7 +53,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 ### 3.1 PG 描述到 C++ 关系语义
 
-通用去关联的目标所有者为 master RBO。已迁移首片为根查询单一关系输入上的单层、纯 RHS、直接等值相关、非聚合单列标量：adapter 保留 PG 参数化 SubPlan 并导出 owned 绑定/消费表达式，master 生成候选、分组计数和回接；CASE/COALESCE 中的基数错误仍在消费点检查。该片当前参数/值类型限已接通的有符号整数、BOOLEAN、VARCHAR，RHS 仅普通单关系的总性 Filter/Project。其他类型、聚合/分组、CTE、窗口、切片、嵌套和复杂外层仍沿原转换，不因此缩减已有能力。公共表示见 [BoundPlan v6](../reference/protocols/bound-plan.md#v6-相关标量语义)，实际证据见[迁移工作项](../work-items/adapter-master-boundary.md)。
+通用去关联的目标所有者为 master RBO。已迁移范围为根查询单一关系输入，以及两个普通表显式 INNER JOIN 的投影消费上的单层、纯 RHS、直接等值相关的普通单列标量，以及无分组的单个 COUNT(*) / COUNT(直接列，含 DISTINCT) / MIN/MAX(直接列)：adapter 保留 PG 参数化 SubPlan 并导出 owned 绑定/消费表达式，master 生成候选、分组计数和回接；CASE/COALESCE 中的基数错误仍在消费点检查。该片当前参数/值类型限已接通的有符号整数、BOOLEAN、VARCHAR，RHS 仅普通单关系的总性 Filter/Project，以及上述全局聚合（COUNT单列可带DISTINCT；无FILTER/HAVING）；COUNT 输出 BIGINT，MIN/MAX 参数与结果沿前述类型范围。其余聚合/分组、CTE、窗口、切片、嵌套和复杂外层仍沿原转换，不因此缩减已有能力。公共表示见 [BoundPlan v6](../reference/protocols/bound-plan.md#v6-相关标量语义)，实际证据见[首片迁移](../work-items/adapter-master-boundary.md)、[外层Join迁移](../work-items/adapter-join-boundary.md)及[普通聚合标量迁移](../work-items/adapter-aggregate-boundary.md)。PG Join 的输出列表若含待消解标量，adapter 仅将原输出投影拆出并重映射两侧字段，不在这里生成去关联Join；master仍在可选优化前消解。
 
 类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。后续文字描述尚存的原转换，不代表这些通用改写应永久留在 adapter。
 
@@ -114,3 +114,5 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 ## 实现、操作与验证入口
 
 当前实现分层见[前端参考](../reference/frontend.md)，部署和升级见[前端指南](../guides/deployment/frontend.md)，支持范围只在[能力矩阵](../development/capabilities.md)维护。协议见[frontend–master](../reference/protocols/frontend-master.md)，历史接入与验收见[工作项](../work-items/README.md)。
+
+关联 COUNT DISTINCT 单直接列也由 master 降低；完整分组去重不以分区局部计数相加，缺组仍恢复0。范围与证据见[去重计数迁移](../work-items/adapter-distinct-boundary.md)。

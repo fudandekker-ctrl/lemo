@@ -46,32 +46,53 @@ class Lowering {
         uint32_t root;
         std::map<uint32_t, Expression> fields;
         std::vector<std::pair<uint32_t, Expression>> keys;
+        std::optional<LocalAggregateKind> aggregate;
+        Expression aggregate_input;
+        bool aggregate_distinct=false;
+        std::vector<std::pair<uint32_t,uint32_t>> outer_equalities;
     };
     Candidate candidate(uint32_t id) {
         const auto n = original_.at(id);
         if (n.kind == LocalNodeKind::Input) {
-            Candidate c{id,{}, {}};
+            Candidate c{id,{}, {}, {}, {}, false, {}};
             for (const auto &f : n.schema) c.fields.emplace(f.id,column(f));
             return c;
         }
-        require(n.children.size()==1 && (n.kind==LocalNodeKind::Project || n.kind==LocalNodeKind::Filter),"RHS requires pure unary relation");
+        require(n.children.size()==1 && (n.kind==LocalNodeKind::Project || n.kind==LocalNodeKind::Filter || is_bound_scalar_aggregate(n)),"RHS requires pure unary relation");
         auto c = candidate(n.children[0]);
+        if(n.kind==LocalNodeKind::Aggregate) {
+            require(!c.aggregate,"nested scalar aggregate");
+            const auto &a=n.aggregates[0];
+            auto value=a.kind==LocalAggregateKind::CountStar?integer_expression(1):replace(*a.argument,c.fields);
+            require(!contains_marker(value) && !expression_requires_acceptance(value),"non-total scalar aggregate input");
+            c.aggregate=a.kind;c.aggregate_input=value;c.aggregate_distinct=a.distinct;
+            // Keep post-aggregate aliases typed as the aggregate result, not
+            // its operand (COUNT(DATE), for example, returns BIGINT).
+            c.fields={{n.schema[0].id,(a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Count)?integer_expression(0):null_expression(n.schema[0].type)}};
+            return c;
+        }
         if (n.kind == LocalNodeKind::Project) {
             std::map<uint32_t,Expression> fields;
             for (size_t i=0;i<n.schema.size();++i) {
+                require(!c.aggregate || n.expressions[i]->kind==ExpressionKind::Column,"scalar aggregate output requires direct alias");
                 auto e=replace(n.expressions[i],c.fields);
                 require(!contains_marker(e) && !expression_requires_acceptance(e),"non-total scalar candidate");
                 fields.emplace(n.schema[i].id,std::move(e));
             }
             c.fields=std::move(fields); return c;
         }
+        require(!c.aggregate,"post-aggregate scalar filter");
         auto predicate=replace(*n.predicate,c.fields);
         std::vector<Expression> local;
         std::function<void(const Expression &)> split=[&](const Expression &e) {
             if(e->kind==ExpressionKind::And){for(const auto &child:e->children)split(child);return;}
             if(!contains_marker(e)){require(!expression_requires_acceptance(e),"non-total RHS filter");local.push_back(e);return;}
             require(e->kind==ExpressionKind::Compare && e->name=="=" && e->children.size()==2,"correlation requires strict equality");
-            auto a=e->children[0],b=e->children[1]; if(parameter(a))std::swap(a,b);
+            auto a=e->children[0],b=e->children[1];
+            if(parameter(a) && parameter(b)) {
+                c.outer_equalities.emplace_back(uint32_t(a->children[1]->integer),uint32_t(b->children[1]->integer));return;
+            }
+            if(parameter(a))std::swap(a,b);
             require(parameter(b) && !contains_marker(a) && !expression_requires_acceptance(a),"correlation operand");
             c.keys.emplace_back(uint32_t(b->children[1]->integer),a);
         };
@@ -89,7 +110,7 @@ class Lowering {
         auto c=candidate(q->root);require(!c.keys.empty(),"no equality bindings");
         const auto output=original_.at(q->root).schema[0].id;
         LocalPlanNode project;project.kind=LocalNodeKind::Project;project.children={c.root};
-        const auto value=c.fields.at(output);
+        const auto value=c.aggregate?c.aggregate_input:c.fields.at(output);
         project.schema.push_back({1,"__candidate",value->type,value->nullable});project.expressions.push_back(value);
         for(size_t i=0;i<c.keys.size();++i){const auto &key=c.keys[i].second;
             project.schema.push_back({uint32_t(i+2),"__key"+std::to_string(i),key->type,key->nullable});project.expressions.push_back(key);}
@@ -97,8 +118,10 @@ class Lowering {
         LocalPlanNode group;group.kind=LocalNodeKind::Aggregate;group.children={projected};
         for(size_t i=0;i<c.keys.size();++i){auto f=projected_schema[i+1];f.id=uint32_t(i+1);group.schema.push_back(f);group.expressions.push_back(column(projected_schema[i+1]));}
         const auto value_id=uint32_t(c.keys.size()+1),count_id=value_id+1;
-        group.schema.push_back({value_id,"__candidate",value->type,true});group.schema.push_back({count_id,"__rows",{},false});
-        group.aggregates={{LocalAggregateKind::Min,column(projected_schema[0])},{LocalAggregateKind::CountStar,{}}};
+        const bool count_star=c.aggregate==LocalAggregateKind::CountStar;
+        const bool count_value=count_star || c.aggregate==LocalAggregateKind::Count;
+        group.schema.push_back({value_id,"__candidate",original_.at(q->root).schema[0].type,!count_value});group.schema.push_back({count_id,"__rows",{},false});
+        group.aggregates={{c.aggregate.value_or(LocalAggregateKind::Min),count_star?std::optional<Expression>{}:std::optional<Expression>{column(projected_schema[0])},c.aggregate_distinct},{LocalAggregateKind::CountStar,{}}};
         const auto grouped=append(std::move(group));const auto right=at(grouped).schema,left=at(outer).schema;
         LocalPlanNode join;join.kind=LocalNodeKind::LeftJoin;join.children={outer,grouped};join.schema=left;
         uint32_t field=0;for(const auto &f:left){field=std::max(field,f.id);join.expressions.push_back(column(f));}
@@ -106,16 +129,28 @@ class Lowering {
         std::set<std::string> names;for(const auto &f:left)names.insert(f.name);
         const auto private_name=[&](const std::string &prefix){auto name=prefix;uint32_t i=0;while(names.count(name))name=prefix+"_"+std::to_string(++i);names.insert(name);return name;};
         std::vector<Expression> predicates;
-        for(size_t i=0;i<c.keys.size();++i){const auto arg=c.keys[i].first;
-            require(arg>0 && arg+2<=e->children.size(),"binding outside scope");
-            require(!contains_marker(e->children[arg+1]) && !expression_requires_acceptance(e->children[arg+1]),"non-total outer binding");
-            predicates.push_back(comparison_expression("=",e->children[arg+1],column(right[i],1)));}
+        const auto binding=[&](uint32_t position) {
+            require(position>0 && position+2<=e->children.size(),"binding outside scope");
+            const auto value=e->children[position+1];
+            require(!contains_marker(value) && !expression_requires_acceptance(value),"non-total outer binding");return value;
+        };
+        for(size_t i=0;i<c.keys.size();++i)predicates.push_back(comparison_expression("=",binding(c.keys[i].first),column(right[i],1)));
+        // PG may derive an equality between two input parameters from two
+        // bindings of the same local key. It still gates the scalar input bag.
+        for(const auto &[a,b]:c.outer_equalities)predicates.push_back(comparison_expression("=",binding(a),binding(b)));
         join.predicate=predicates.size()==1?predicates[0]:boolean_expression(ExpressionKind::And,predicates);
         auto f=right[c.keys.size()];f.id=++field;f.name=private_name("__scalar_value_"+std::to_string(next_));f.nullable=true;
-        join.schema.push_back(f);join.expressions.push_back(column(right[c.keys.size()],1));const auto result_field=f;
+        auto extended_value=right[c.keys.size()];extended_value.nullable=true;
+        join.schema.push_back(f);join.expressions.push_back(column(extended_value,1));const auto result_field=f;
         f=right.back();f.id=++field;f.name=private_name("__scalar_rows_"+std::to_string(next_));f.nullable=true;
         join.schema.push_back(f);auto extended_count=right.back();extended_count.nullable=true;join.expressions.push_back(column(extended_count,1));const auto count_field=f;
         outer=append(std::move(join));
+        if(c.aggregate) {
+            // A global aggregate has one output even on empty input. Missing
+            // grouped COUNT restores zero; MIN/MAX already have NULL defaults.
+            if(count_value)return case_expression({null_test_expression(column(count_field),false),integer_expression(0),column(result_field)});
+            return column(result_field);
+        }
         auto count=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{},false,0,0,{}, {},0,{column(count_field),integer_expression(0)}});
         return scalar_expression("__cspark_scalar_value",{column(result_field),count});
     }

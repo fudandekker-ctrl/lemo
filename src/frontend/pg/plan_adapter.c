@@ -1926,7 +1926,7 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,bind_sort_demand,opaque);
 }
-typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;bool require_pure_rhs;Query *domain_input;} DecorrelateContext;
+typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;bool require_pure_rhs;Query *domain_input;bool projection;} DecorrelateContext;
 /* EXISTS over a pure comparison can use the existing quantified mark path:
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
@@ -3509,25 +3509,66 @@ static Node *decorrelate_scalar_existing(Node *node,void *opaque) {
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
 }
+/* Only admission: joined outer bags remain PG-bound relations, not adapter
+ * generated decorrelation joins. Other outer shapes retain the existing path. */
+static bool master_scalar_outer(const DecorrelateContext *context) {
+    Query *outer=context->outer;ListCell *cell;
+    if(list_length(outer->rtable)==1 && linitial_node(RangeTblEntry,outer->rtable)->rtekind==RTE_RELATION)return true;
+    if(!context->projection || outer->distinctClause || outer->hasRowSecurity || outer->rowMarks ||
+       list_length(outer->jointree->fromlist)!=1 || list_length(outer->rtable)!=3)return false;
+    Node *from=linitial(outer->jointree->fromlist);
+    if(!IsA(from,JoinExpr))return false;
+    JoinExpr *join=(JoinExpr *)from;
+    if(join->jointype!=JOIN_INNER || !IsA(join->larg,RangeTblRef) || !IsA(join->rarg,RangeTblRef) || join->usingClause || join->alias)return false;
+    unsigned relations=0,joins=0;
+    foreach(cell,outer->rtable){RangeTblEntry *entry=lfirst(cell);
+        if(entry->rtekind==RTE_RELATION && !entry->lateral)++relations;
+        else if(entry->rtekind==RTE_JOIN && entry->jointype==JOIN_INNER)++joins;
+        else return false;
+    }
+    return relations==2 && joins==1 && !unsafe_grouped_rhs(join->quals,context->scope) &&
+        !unsafe_grouped_rhs(outer->jointree->quals,context->scope);
+}
 /* Admission only: preserve the original bound relation and correlation.
- * The master owns the equivalent relational rewrite for this first slice. */
+ * The master owns the equivalent relational rewrite for the admitted slices. */
+static bool master_scalar_value_type(Oid type) {
+    return type==INT2OID || type==INT4OID || type==INT8OID || type==TEXTOID || type==BOOLOID;
+}
+static bool master_scalar_target(Node *node,bool aggregate) {
+    if(!aggregate)return IsA(node,Var) && !((Var *)node)->varlevelsup && master_scalar_value_type(exprType(node));
+    if(!IsA(node,Aggref))return false;
+    Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);
+    if(a->agglevelsup || a->aggkind!='n' || a->aggsplit!=AGGSPLIT_SIMPLE || a->aggfilter || a->aggorder || a->aggdirectargs ||
+       get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name)return false;
+    if(!strcmp(name,"count")) {
+        if(a->aggtype!=INT8OID)return false;
+        if(a->aggstar)return !a->args;
+        if(list_length(a->args)!=1)return false;
+        TargetEntry *argument=linitial_node(TargetEntry,a->args);
+        return IsA(argument->expr,Var) && !((Var *)argument->expr)->varlevelsup;
+    }
+    if((strcmp(name,"min") && strcmp(name,"max")) || a->aggdistinct || a->aggstar || list_length(a->args)!=1)return false;
+    TargetEntry *argument=linitial_node(TargetEntry,a->args);
+    return IsA(argument->expr,Var) && !((Var *)argument->expr)->varlevelsup && master_scalar_value_type(a->aggtype) && exprType((Node *)argument->expr)==a->aggtype;
+}
 static bool master_scalar_shape(SubLink *link,const DecorrelateContext *context) {
     if(link->subLinkType!=EXPR_SUBLINK || !IsA(link->subselect,Query) || context->after_group || context->scope->parent)return false;
     Query *q=(Query *)link->subselect,*outer=context->outer;ListCell *cell;bool correlated=false;
-    if(list_length(outer->rtable)!=1 || ((RangeTblEntry *)linitial(outer->rtable))->rtekind!=RTE_RELATION)return false;
+    if(!master_scalar_outer(context))return false;
     if(outer->hasAggs || outer->groupClause || outer->havingQual || outer->groupingSets || outer->setOperations || outer->cteList || outer->windowClause || outer->hasTargetSRFs)return false;
-    if(q->hasAggs || q->groupClause || q->havingQual || q->groupingSets || q->windowClause || q->setOperations || q->distinctClause || q->sortClause || q->limitCount || q->limitOffset || q->hasSubLinks || q->hasTargetSRFs || q->cteList || q->hasRowSecurity || q->rowMarks)return false;
+    if(q->groupClause || q->havingQual || q->groupingSets || q->windowClause || q->setOperations || q->distinctClause || q->sortClause || q->limitCount || q->limitOffset || q->hasSubLinks || q->hasTargetSRFs || q->cteList || q->hasRowSecurity || q->rowMarks)return false;
     if(list_length(q->rtable)!=1 || list_length(q->jointree->fromlist)!=1 || !IsA(linitial(q->jointree->fromlist),RangeTblRef))return false;
     RangeTblEntry *source=linitial_node(RangeTblEntry,q->rtable);if(source->rtekind!=RTE_RELATION)return false;
     CorrelationScope scope={q,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)q,&scope))return false;
-    foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(!t->resjunk && (!IsA(t->expr,Var) || ((Var *)t->expr)->varlevelsup || (exprType((Node *)t->expr)!=INT2OID && exprType((Node *)t->expr)!=INT4OID && exprType((Node *)t->expr)!=INT8OID && exprType((Node *)t->expr)!=TEXTOID && exprType((Node *)t->expr)!=BOOLOID)))return false;}
+    unsigned visible=0;foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(!t->resjunk){++visible;if(!master_scalar_target((Node *)t->expr,q->hasAggs))return false;}}
+    if(visible!=1)return false;
     foreach(cell,make_ands_implicit((Expr *)q->jointree->quals)){
         Node *clause=lfirst(cell);if(!contain_vars_of_level(clause,1))continue;
         if(!IsA(clause,OpExpr))return false;OpExpr *op=(OpExpr *)clause;
         if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"=") || !func_strict(get_opcode(op->opno)))return false;
         Node *a=linitial(op->args),*b=lsecond(op->args);if(!IsA(a,Var) || !IsA(b,Var))return false;
         Var *x=(Var *)a,*y=(Var *)b;if(!((x->varlevelsup==0 && y->varlevelsup==1)||(x->varlevelsup==1 && y->varlevelsup==0)) || x->vartype!=y->vartype)return false;
-        if(x->vartype!=INT2OID && x->vartype!=INT4OID && x->vartype!=INT8OID && x->vartype!=TEXTOID && x->vartype!=BOOLOID)return false;
+        if(!master_scalar_value_type(x->vartype))return false;
         correlated=true;
     }
     return correlated;
@@ -3547,9 +3588,9 @@ static bool contains_scalar_guard(Node *node,void *unused) {
     return expression_tree_walker(node,contains_scalar_guard,NULL);
 }
 static void decorrelate_query(Query *query,const CorrelationScope *scope,List **group_checks,List *sort_demands) {
-    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands,false,copyObject(query)};
+    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands,false,copyObject(query),true};
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,&context);}
-    context.after_group=true;query->havingQual=decorrelate_scalar(query->havingQual,&context);
+    context.projection=false;context.after_group=true;query->havingQual=decorrelate_scalar(query->havingQual,&context);
     context.after_group=false;query->jointree->quals=decorrelate_scalar(query->jointree->quals,&context);
 }
 

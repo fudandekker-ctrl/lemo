@@ -31,7 +31,7 @@ void validate_bound_subqueries(const BoundPlan &plan) {
         std::function<void(uint32_t)> walk = [&](uint32_t id) {
             if (!seen.insert(id).second) return;
             const auto &n = *nodes.at(id);
-            if (scope) require(n.kind == LocalNodeKind::Input || n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::Filter, "unsupported RHS relation");
+            if (scope) require(n.kind == LocalNodeKind::Input || n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::Filter || is_bound_scalar_aggregate(n), "unsupported RHS relation");
             auto copy = n;
             visit_bound_expressions(copy, [&](Expression &e) {
                 std::function<void(const Expression &, unsigned)> expression = [&](const Expression &value, unsigned depth) {

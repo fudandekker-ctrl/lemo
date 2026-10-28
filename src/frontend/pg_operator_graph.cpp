@@ -250,6 +250,39 @@ class GraphAdapter {
             auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
             n.schema.push_back({id,name,e->type,e->nullable});n.expressions.push_back(e);fields.emplace(signature(op.target[i].expression),id);}
         if(op.final_output)unique_output_names(n.schema);
+        std::function<bool(const Expression &)> pending=[&](const Expression &e){
+            if(is_bound_marker(e))return true;
+            for(const auto &child:e->children)if(pending(child))return true;
+            return false;
+        };
+        if(kind==LocalNodeKind::InnerJoin && !correlated_.empty() && std::any_of(n.expressions.begin(),n.expressions.end(),pending)) {
+            // PG Join targetlists also perform projection. Export that
+            // projection separately so unresolved scalar consumption is unary;
+            // no subquery relation is rewritten here.
+            require(!n.predicate || !pending(*n.predicate),"unresolved scalar in Join predicate");
+            LocalPlanNode joined;joined.kind=n.kind;joined.children=n.children;joined.predicate=n.predicate;
+            std::map<std::pair<uint32_t,uint32_t>,uint32_t> positions;
+            std::set<std::pair<uint32_t,uint32_t>> required;
+            std::function<void(const Expression &)> references=[&](const Expression &e) {
+                if(e->kind==ExpressionKind::Column)required.emplace(e->relation_id,e->column_id);
+                for(const auto &child:e->children)references(child);
+            };
+            for(const auto &e:n.expressions)references(e);
+            for(uint32_t side=0;side<children.size();++side)for(const auto &field:children[side].schema)if(required.count({side,field.id})) {
+                auto output=field;output.id=joined.schema.size()+1;output.name="__join"+std::to_string(next_)+"_f"+std::to_string(output.id);
+                positions.emplace(std::make_pair(side,field.id),output.id);joined.schema.push_back(output);
+                joined.expressions.push_back(column(children[side],field.id,side));
+            }
+            if(joined.schema.empty()){joined.schema={{1,"__join_present",{},false}};joined.expressions={integer_expression(1)};}
+            const auto input=append(std::move(joined),{});
+            std::function<Expression(const Expression &)> rebind=[&](const Expression &e)->Expression {
+                if(e->kind==ExpressionKind::Column)return column(input,positions.at({e->relation_id,e->column_id}),0);
+                auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(rebind(child));
+                return std::make_shared<const BoundExpression>(std::move(value));
+            };
+            for(auto &e:n.expressions)e=rebind(e);
+            n.kind=LocalNodeKind::Project;n.children={input.node};n.predicate.reset();
+        }
         return append(std::move(n),std::move(fields));
     }
     View outer_join(const CsparkPgOperator &op,std::vector<View> children,LocalNodeKind kind) {

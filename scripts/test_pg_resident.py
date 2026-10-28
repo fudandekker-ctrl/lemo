@@ -1067,9 +1067,71 @@ def main():
                     'SELECT a.id FROM business.items a WHERE (SELECT b.amount FROM business.items b WHERE b.id=a.id)=a.amount ORDER BY a.id',
                 ]
                 for sql in queries:check(sql,ordered=('ORDER BY' in sql or 'WHERE a.id=' in sql or 'WHERE false' in sql))
+                joined_base='SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a INNER JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id'
+                joined_wire=query('SELECT pg_catalog.cspark_compile('+literal(joined_base)+')')[0][0]
+                assert joined_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in joined_wire and '__cspark_bound_parameter' in joined_wire and '__cspark_scalar_value' not in joined_wire,joined_wire
+                joined_bound=root/'scalar-joined-boundary.bound';joined_bound.write_text(joined_wire)
+                joined_queries=[joined_base,
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value,(SELECT COUNT(DISTINCT d.amount) FROM business.items d WHERE d.id=c.id) AS n FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
+                    joined_base.replace(' ORDER BY',' WHERE false ORDER BY'),
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.label FROM business.items b WHERE b.id=c.id) AS value FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS x,(SELECT d.amount FROM business.items d WHERE d.id=c.id) AS y FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=c.id) AS value FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT b.amount FROM business.items b WHERE b.active=c.active) END FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1',
+                    'SELECT a.id,COALESCE(a.amount,(SELECT b.amount FROM business.items b WHERE b.active=c.active)) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id LIMIT 1',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id LIMIT 0',
+                ]
+                for sql in joined_queries:check(sql)
+                aggregate_queries=[]
+                for aggregate in ['COUNT(*)','COUNT(b.label)','COUNT(b.id)','COUNT(b.day)','COUNT(b.active)','COUNT(DISTINCT b.label)','COUNT(DISTINCT b.id)','COUNT(DISTINCT b.day)','COUNT(DISTINCT b.active)','MIN(b.amount)','MAX(b.amount)','MIN(b.label)','MAX(b.label)']:
+                    for suffix in ['', ' AND b.id<0', ' AND b.id<3']:
+                        aggregate_queries.append('SELECT a.id,(SELECT '+aggregate+' FROM business.items b WHERE b.id=a.id'+suffix+') AS value FROM business.items a ORDER BY a.id')
+                aggregate_queries.extend([
+                    'SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
+                    'SELECT a.active,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
+                    'SELECT a.active,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
+                    'SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.id=a.id AND b.id=0) AS n FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,c.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active AND b.active=c.active) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.active,(SELECT MIN(b.amount) FROM business.items b WHERE b.active=a.active AND b.id<0) AS value FROM business.items a',
+                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) END FROM business.items a WHERE a.id=1',
+                    'SELECT a.id,COALESCE(a.amount,(SELECT MIN(b.amount) FROM business.items b WHERE b.active=a.active)) FROM business.items a WHERE a.id=1',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id=c.id) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
+                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id) AS n,(SELECT MIN(d.amount) FROM business.items d WHERE d.id=a.id) AS value FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0) AS n FROM business.items a WHERE (SELECT COUNT(*) FROM business.items d WHERE d.id=a.id AND d.id<0)=0 ORDER BY a.id',
+                ])
+                for index,sql in enumerate(aggregate_queries):
+                    aggregate_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert aggregate_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in aggregate_wire,aggregate_wire
+                    (root/('scalar-aggregate-'+str(index)+'.bound')).write_text(aggregate_wire)
+                    check(sql,ordered='ORDER BY' in sql or 'WHERE a.id=1' in sql)
+                aggregate_base=aggregate_queries[2];aggregate_bound=root/'scalar-aggregate-2.bound'
+                distinct_sql='SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a ORDER BY a.id'
+                distinct_wire=query('SELECT pg_catalog.cspark_compile('+literal(distinct_sql)+')')[0][0]
+                assert distinct_wire.startswith('CSPARK_BOUND_PLAN 6') and '__cspark_bound_subquery' in distinct_wire,distinct_wire
+                distinct_bound=root/'scalar-distinct.bound';distinct_bound.write_text(distinct_wire)
+                check(distinct_sql)
+                fallback_queries=[
+                    'SELECT a.id FROM business.items a JOIN business.items c ON c.id=a.id WHERE (SELECT b.amount FROM business.items b WHERE b.id=c.id)=a.amount ORDER BY a.id',
+                    'SELECT a.id,(SELECT COUNT(DISTINCT b.amount+1) FROM business.items b WHERE b.id=a.id) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a LEFT JOIN business.items c ON c.id=a.id ORDER BY a.id',
+                ]
+                for sql in fallback_queries:
+                    fallback_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert not fallback_wire.startswith('CSPARK_BOUND_PLAN 6'),fallback_wire
+                    check(sql)
                 failures=[]
                 for output in ['amount','label']:
                     sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=a.active) FROM business.items a WHERE a.id=1'
+                    rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
+                    assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
+                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                for output in ['amount','label']:
+                    sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1'
+                    failure_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert failure_wire.startswith('CSPARK_BOUND_PLAN 6'),failure_wire
                     rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
                     assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
                     failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
@@ -1079,8 +1141,24 @@ def main():
                     query('PREPARE scalar_binding(integer) AS '+body);oracle('PREPARE scalar_binding(integer) AS '+body.replace('business.items','items'))
                     for value in ['0','3','NULL']:check('EXECUTE scalar_binding('+value+')')
                     query('DEALLOCATE scalar_binding');oracle('DEALLOCATE scalar_binding')
+                joined_body=joined_base.replace('b.amount=c.amount','b.amount=c.amount AND b.id>=$1')
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                    query('PREPARE joined_scalar_binding(integer) AS '+joined_body);oracle('PREPARE joined_scalar_binding(integer) AS '+joined_body.replace('business.items','items'))
+                    for value in ['0','3','NULL']:check('EXECUTE joined_scalar_binding('+value+')')
+                    query('DEALLOCATE joined_scalar_binding');oracle('DEALLOCATE joined_scalar_binding')
+                aggregate_body='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id>=$1) AS n FROM business.items a ORDER BY a.id'
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                    query('PREPARE aggregate_scalar_binding(integer) AS '+aggregate_body);oracle('PREPARE aggregate_scalar_binding(integer) AS '+aggregate_body.replace('business.items','items'))
+                    for value in ['0','3','NULL']:check('EXECUTE aggregate_scalar_binding('+value+')')
+                    query('DEALLOCATE aggregate_scalar_binding');oracle('DEALLOCATE aggregate_scalar_binding')
                 query('CREATE ROLE scalar_reader; GRANT USAGE ON SCHEMA business TO scalar_reader; GRANT SELECT(id) ON business.items TO scalar_reader; SET ROLE scalar_reader')
                 rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT b.amount FROM business.items b WHERE b.id=a.id) END FROM business.items a')
+                assert errors and errors[0]['C']=='42501',(rows,errors)
+                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id=c.id) END FROM business.items a JOIN business.items c ON c.id=a.id')
+                assert errors and errors[0]['C']=='42501',(rows,errors)
+                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT MIN(b.amount) FROM business.items b WHERE b.id=a.id) END FROM business.items a')
                 assert errors and errors[0]['C']=='42501',(rows,errors)
                 query('RESET ROLE')
                 # Explain with optional optimizations disabled must still lower
@@ -1088,9 +1166,21 @@ def main():
                 physical=run([binary,'explain','--bound-plan',bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
                 assert 'CSPARK_PLAN 1' in physical and '__cspark_bound_' not in physical.split('CSPARK_PLAN 1',1)[1],physical
                 (root/'scalar-boundary-physical.txt').write_text(physical)
+                joined_physical=run([binary,'explain','--bound-plan',joined_bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
+                assert '__cspark_bound_' not in joined_physical.split('CSPARK_PLAN 1',1)[1],joined_physical
+                (root/'scalar-joined-boundary-physical.txt').write_text(joined_physical)
+                aggregate_physical=run([binary,'explain','--bound-plan',aggregate_bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
+                assert '__cspark_bound_' not in aggregate_physical.split('CSPARK_PLAN 1',1)[1],aggregate_physical
+                (root/'scalar-aggregate-boundary-physical.txt').write_text(aggregate_physical)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
                 from test_bound_recovery import check_bound_recovery
                 recovery=check_bound_recovery(binary,root,bound,typed,db,[(i,i*10) for i in range(23)],prefix='scalar-boundary-recovery',kind='bound-scalar')
+                joined_recovery=check_bound_recovery(binary,root,joined_bound,typed,db,[(i,i,i*10) for i in range(23)],prefix='scalar-joined-boundary-recovery',kind='bound-scalar')
+                (root/'scalar-joined-boundary-acceptance.json').write_text(json.dumps({'queries':joined_queries,'fallback':fallback_queries,'recovery':joined_recovery,'workers':[endpoint,peer_endpoint]},indent=2))
+                distinct_recovery=check_bound_recovery(binary,root,distinct_bound,typed,db,[(i,0 if i%7==0 else 1) for i in range(23)],prefix='scalar-distinct-boundary-recovery',kind='bound-scalar')
+                (root/'scalar-distinct-boundary-acceptance.json').write_text(json.dumps({'sql':distinct_sql,'recovery':distinct_recovery},indent=2))
+                aggregate_recovery=check_bound_recovery(binary,root,aggregate_bound,typed,db,[(i,int(i<3)) for i in range(23)],prefix='scalar-aggregate-boundary-recovery',kind='bound-scalar')
+                (root/'scalar-aggregate-boundary-acceptance.json').write_text(json.dumps({'queries':aggregate_queries,'recovery':aggregate_recovery},indent=2))
                 (root/'scalar-boundary-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'permission_guard':True,'optional_optimizer_off':True},indent=2)+'\n')
                 print('PASS scalar boundary PG/oracle, conditional cardinality, parameter/ACL and PG-stopped recovery',root,flush=True)
                 return
