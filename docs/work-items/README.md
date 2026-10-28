@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [优化器框架审计与估计对照](optimizer-framework-audit.md)
+
 - [首个 RBO 切片：Filter、列需求与 InnerJoin 规则重排](rbo-first-slice.md)
 - [首片五项既有失败修复](existing-five-failures.md)
 - [统计信息清单、低成本采集及未知回退](statistics-information-policy.md)

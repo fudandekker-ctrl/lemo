@@ -44,7 +44,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -211,6 +211,10 @@ def main():
                 name='join_order_'+str(index);path=root/(name+'.parquet')
                 db.execute('COPY (SELECT (i%10)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE (i%3)::BIGINT END v FROM range('+str(rows)+') t(i)) TO '+literal(path)+' (FORMAT PARQUET)')
                 optimizer_tables.append((name,path))
+        if args.case=='optimizer-audit':
+            path=root/'audit_values.parquet'
+            db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
+            optimizer_tables.append(('audit_values',path))
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--table',name+'='+str(path)])
@@ -257,6 +261,27 @@ def main():
         if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='optimizer-audit':
+            from optimizer_calibration import calibrate
+            cases=[
+                ('uniform-equality','SELECT user_id FROM business.orders WHERE user_id=CAST(17 AS BIGINT)'),
+                ('integer-range','SELECT user_id FROM business.orders WHERE amount>=CAST(10 AS BIGINT) AND amount<=CAST(29 AS BIGINT)'),
+                ('hot-key','SELECT id FROM business.audit_values WHERE k=CAST(0 AS BIGINT)'),
+                ('rare-key','SELECT id FROM business.audit_values WHERE k=CAST(7 AS BIGINT)'),
+                ('correlated-and','SELECT id FROM business.audit_values WHERE k=CAST(1 AS BIGINT) AND g=CAST(1 AS BIGINT)'),
+                ('contradictory-correlated','SELECT id FROM business.audit_values WHERE k=CAST(1 AS BIGINT) AND g=CAST(2 AS BIGINT)'),
+                ('outside-range','SELECT id FROM business.audit_values WHERE k>CAST(100 AS BIGINT)'),
+                ('null-count','SELECT id FROM business.audit_values WHERE nullable IS NULL'),
+                ('unsupported-like',"SELECT id FROM business.audit_values WHERE label LIKE '%x%'"),
+                ('single-group','SELECT k FROM business.audit_values GROUP BY k'),
+                ('limit-offset','SELECT id FROM business.audit_values LIMIT 7 OFFSET 3'),
+                ('uniform-join','SELECT a.id,b.id FROM business.items a JOIN business.items b ON a.id=b.id'),
+                ('disjoint-outer','SELECT a.id,b.id FROM business.items a LEFT JOIN business.items b ON a.id=b.id+100'),
+            ]
+            tables=[('orders',file),('items',typed),('audit_values',optimizer_tables[0][1])]
+            report=calibrate(binary,root,cases,tables,query,db,run,literal)
+            print('PASS optimizer audit',len(report['measurements']),'measurements;',report['summary'],root)
+            return
         if args.case in (None,'statistics-contract'):
             for name,path in statistics_tables:
                 sql='SELECT k FROM business.'+name+' WHERE k IS NULL'

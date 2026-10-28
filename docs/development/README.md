@@ -44,3 +44,5 @@ Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立�
 所有更早的逐版本状态、反例、未合入实验和收尾过程保留在[开发历史快照](../history/development-snapshot-2026-10-27.md)及[工作项索引](../work-items/README.md)。
 
 统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。
+
+优化器框架与策略分开推进：本轮完成[RBO/CBO/AQE源码审计与13条代表查询估计对照](../work-items/optimizer-framework-audit.md)，未新增生产策略；框架优先级和后续验收见[框架参考](../reference/optimizer-framework.md)。

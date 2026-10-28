@@ -39,7 +39,7 @@
 
 本轮用户已授权在 RBO/CBO/AQE 边界内持续推进，实施证据见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。现有有界 RBO → 固定来源列统计 → Project/Filter → InnerJoin/Aggregate 估计及 opt-in 成本选择已接通；AQE 仍基于已选物化输出，子规则和稀疏广播门禁可单独控制。
 
-NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左深Join顺序搜索已在[本轮切片](../work-items/optimizer-estimates-order.md)接入。后续优先级为：扩大估计覆盖与误差校准 → 明确 CPU/I/O 与内存资源模型 → 完善Join搜索候选/剪枝与属性成本 → 带实际收益证据的AQE候选比较及反馈校准。统计 sketch/持久化、直方图和刷新需来源快照/字段身份先行。每步继续保留未知回退、独立关闭、持久修订和恢复验证；不以实验模型直接宣称性能收益或完整优化器成熟。
+NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左深Join顺序搜索已接入，统计基础见[统计信息策略](../reference/optimizer-statistics.md)。后续按用户明确原则：**先做扎实框架，具体可插拔规则/策略按需求低成本增加**。顺序为规则/阶段生命周期、预算及结构化诊断 → CBO候选资格/统计/成本单位交接 → AQE候选/核验/持久激活及反馈映射 → 有查询收益依据的具体规则和策略。沿现有内置C++扩展，不提前冻结动态插件ABI；默认算法/优先级的替换与框架收敛分开验收。详见[框架审计及验收](../reference/optimizer-framework.md)和[代表查询对照](../work-items/optimizer-framework-audit.md)。
 
 ## 从路线图到交付
 
