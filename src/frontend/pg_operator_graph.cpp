@@ -1034,9 +1034,14 @@ public:
                             if(a.descending!=b.descending || a.nulls_first!=b.nulls_first || a.expression->kind!=ExpressionKind::Column || b.expression->kind!=ExpressionKind::Column || a.expression->column_id!=b.expression->column_id)return false;
                         }
                     }
-                    const auto &schema=nodes.at(current->children[0])->schema;
+                    const auto &schema=current->schema;
+                    const auto &raw_schema=nodes.at(current->children[0])->schema;
+                    bool output_filter=false;
+                    std::function<void(const Expression &)> dependency=[&](const Expression &value){if(value->kind==ExpressionKind::Column && std::none_of(raw_schema.begin(),raw_schema.end(),[&](const auto &field){return field.id==value->column_id;}))output_filter=true;for(const auto &child:value->children)dependency(child);};
+                    for(const auto &predicate:predicates)dependency(predicate);
                     std::function<bool(const Expression &)> raw=[&](const Expression &value){if(value->kind==ExpressionKind::Column)return std::any_of(schema.begin(),schema.end(),[&](const auto &field){return field.id==value->column_id;});for(const auto &child:value->children)if(!raw(child))return false;return true;};
                     for(const auto &predicate:predicates)if(expression_requires_acceptance(predicate) || !raw(predicate))return false;
+                    if(output_filter)graph().version=std::max<uint32_t>(graph().version,69);
                     return true;
                 }
                 if(current->children.size()!=1)return false;

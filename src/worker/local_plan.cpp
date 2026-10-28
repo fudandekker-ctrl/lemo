@@ -25,6 +25,9 @@
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
+#include <duckdb/planner/operator/logical_extension_operator.hpp>
+#include <duckdb/execution/physical_plan_generator.hpp>
+#include <duckdb/execution/execution_context.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
@@ -399,12 +402,78 @@ bool has_demand_window(const d::Expression &expression) {
     if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_nth_value"))return true;
     bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_demand_window(child);}));return found;
 }
+// Native task-local Filter + StreamingLimit adaptation. Raw complete window
+// partitions are already available, but deferred arguments must be evaluated
+// one requested row at a time when the predicate depends on window outputs.
+// Like DuckDB 1.4.3 PhysicalStreamingLimit this operator preserves order and
+// stops consumption; unlike a vector-wide projection it cannot evaluate a
+// failing argument beyond the requested matching prefix.
+class WindowConsumerState : public d::OperatorState {
+public:
+    WindowConsumerState(d::ExecutionContext &context,const d::vector<d::unique_ptr<d::Expression>> &expressions,
+        const d::vector<d::LogicalType> &types):predicate(context.client,*expressions[0]),dependencies(context.client) {
+        for(size_t i=1;i<expressions.size();++i)dependencies.AddExpression(*expressions[i]);
+        row.Initialize(d::Allocator::DefaultAllocator(),types);
+        computed.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+        d::vector<d::LogicalType> results;for(size_t i=1;i<expressions.size();++i)results.push_back(expressions[i]->return_type);
+        if(!results.empty())evaluated.Initialize(d::Allocator::DefaultAllocator(),results);
+    }
+    d::ExpressionExecutor predicate,dependencies;
+    d::DataChunk row,computed,evaluated;
+    d::idx_t matched=0;
+};
+class PhysicalWindowConsumer : public d::PhysicalOperator {
+public:
+    PhysicalWindowConsumer(d::PhysicalPlan &plan,d::vector<d::LogicalType> types,
+        d::vector<d::unique_ptr<d::Expression>> expressions,d::idx_t count,d::idx_t estimate)
+        :d::PhysicalOperator(plan,d::PhysicalOperatorType::EXTENSION,std::move(types),estimate),expressions_(std::move(expressions)),count_(count) {}
+    d::unique_ptr<d::OperatorState> GetOperatorState(d::ExecutionContext &context) const override {
+        return d::make_uniq<WindowConsumerState>(context,expressions_,types);
+    }
+    d::OrderPreservationType OperatorOrder() const override {return d::OrderPreservationType::FIXED_ORDER;}
+    d::OperatorResultType Execute(d::ExecutionContext &context,d::DataChunk &input,d::DataChunk &output,
+        d::GlobalOperatorState &,d::OperatorState &state) const override {
+        auto &local=state.Cast<WindowConsumerState>();
+        if(local.matched>=count_)return d::OperatorResultType::FINISHED;
+        d::SelectionVector selected(input.size()),one(1);d::idx_t emitted=0;
+        for(d::idx_t i=0;i<input.size() && local.matched<count_;++i){
+            if(context.client.interrupted)throw d::InterruptException();
+            one.set_index(0,i);local.row.Reference(input);local.row.Slice(one,1);
+            // Window outputs are consumed before their result filter, including
+            // rows discarded by that filter. Existing argument CASE/FILTER
+            // protection remains inside each deferred expression.
+            if(expressions_.size()>1){local.evaluated.Reset();local.dependencies.Execute(local.row,local.evaluated);}
+            local.computed.Reset();local.predicate.Execute(local.row,local.computed);const auto value=local.computed.GetValue(0,0);
+            if(!value.IsNull() && value.GetValue<bool>()){selected.set_index(emitted++,i);++local.matched;}
+        }
+        output.Slice(input,selected,emitted);return d::OperatorResultType::NEED_MORE_INPUT;
+    }
+private:
+    d::vector<d::unique_ptr<d::Expression>> expressions_;
+    d::idx_t count_;
+};
+class LogicalWindowConsumer : public d::LogicalExtensionOperator {
+public:
+    LogicalWindowConsumer(d::vector<d::unique_ptr<d::Expression>> expressions,d::idx_t count)
+        :d::LogicalExtensionOperator(std::move(expressions)),count_(count) {}
+    d::vector<d::ColumnBinding> GetColumnBindings() override {return children[0]->GetColumnBindings();}
+    d::string GetExtensionName() const override {return "cspark_task_window_consumer";}
+    d::PhysicalOperator &CreatePlan(d::ClientContext &,d::PhysicalPlanGenerator &planner) override {
+        auto &child=planner.CreatePlan(*children[0]);auto &result=planner.Make<PhysicalWindowConsumer>(types,std::move(expressions),count_,estimated_cardinality);
+        result.children.push_back(child);return result;
+    }
+protected:
+    void ResolveTypes() override {types=children[0]->types;}
+private:
+    d::idx_t count_;
+};
+
 // Keep the complete partition below its window. For a finite consumer demand,
 // evaluate deferred window arguments only on the selected prefix in a
 // matching order, including an explicit ASC NULLS LAST partition-key prefix.
 // An unrelated sort requires all results.
 // This is task-private expression lowering; the owned relational DAG is intact.
-void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count,d::ClientContext &context,d::Binder &binder) {
+void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count,uint32_t version,d::ClientContext &context,d::Binder &binder) {
     auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;d::vector<d::unique_ptr<d::Expression>> predicates;bool ordered=false;
     while((*cursor)->children.size()==1){
         if((*cursor)->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){
@@ -447,7 +516,18 @@ void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t co
                     }
                 }
                 if(!predicates.empty()){
-                    for(const auto &predicate:predicates)require(!has_demand_window(*predicate) && !predicate->CanThrow() && !predicate->IsVolatile(),"filtered window predicate differs from its owned purity proof");
+                    const bool output_filter=std::any_of(predicates.begin(),predicates.end(),[](const auto &predicate){return has_demand_window(*predicate);});
+                    if(output_filter){
+                        require(version>=69,"window output-dependent finite consumer requires LocalPlan v69");
+                        d::vector<d::unique_ptr<d::Expression>> expressions;
+                        auto predicate=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND);predicate->children=std::move(predicates);expressions.push_back(std::move(predicate));
+                        for(const auto &value:projection.expressions)if(has_demand_window(*value))expressions.push_back(value->Copy());
+                        if(!ordered)for(const auto &key:input.Cast<d::LogicalWindow>().expressions[0]->Cast<d::BoundWindowExpression>().orders)orders.push_back(key.Copy());
+                        auto child=std::move(projection.children[0]);
+                        if(!orders.empty()){auto sorted=d::make_uniq<d::LogicalOrder>(std::move(orders));sorted->children.push_back(std::move(child));child=std::move(sorted);}
+                        auto consumer=d::make_uniq<LogicalWindowConsumer>(std::move(expressions),count);consumer->children.push_back(std::move(child));projection.children[0]=std::move(consumer);return;
+                    }
+                    for(const auto &predicate:predicates)require(!predicate->CanThrow() && !predicate->IsVolatile(),"filtered window predicate differs from its owned purity proof");
                     if(!ordered)for(const auto &key:input.Cast<d::LogicalWindow>().expressions[0]->Cast<d::BoundWindowExpression>().orders)orders.push_back(key.Copy());
                     auto predicate=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND);predicate->children=std::move(predicates);
                     d::unique_ptr<d::BoundAggregateExpression> aggregate;
@@ -1160,7 +1240,7 @@ private:
                 limited->children.push_back(std::move(root));root=std::move(limited);
             }
         } else if(node.kind==LocalNodeKind::Limit) {
-            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_window_evaluation(children[0].root,node.offset+*node.limit,*connection_.context,*binder_);
+            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_window_evaluation(children[0].root,node.offset+*node.limit,plan_.version,*connection_.context,*binder_);
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));

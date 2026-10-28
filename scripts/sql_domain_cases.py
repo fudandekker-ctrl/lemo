@@ -1,0 +1,117 @@
+"""Fixed parameter-domain acceptance inputs; uses an isolated PG oracle."""
+import json
+from collections import Counter
+
+
+def run(client, oracle, root):
+    prefix = """WITH o(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL::integer),(5,9)),
+        r(k,g,v) AS (VALUES (1,10,7),(1,10,7),(1,20,NULL::integer),
+                           (2,10,8),(NULL::integer,30,9)) """
+    cases = [
+        ('non_equi_count', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k) FROM o'),
+        ('non_equi_min', 'SELECT id,(SELECT min(v) FROM r WHERE r.k<o.k) FROM o'),
+        ('non_equi_having', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k HAVING count(*)>0) FROM o'),
+        ('grouped_one', 'SELECT id,(SELECT min(v) FROM r WHERE r.k<o.k GROUP BY g HAVING g=10) FROM o'),
+        ('empty_group', 'SELECT id,(SELECT count(*) FROM r WHERE r.k=o.k GROUP BY g) FROM o WHERE id=5'),
+        ('any_null', 'SELECT id,7=ANY(SELECT v FROM r WHERE r.k<o.k),NULL::integer=ANY(SELECT v FROM r WHERE r.k<o.k) FROM o'),
+        ('all_null', 'SELECT id,7<>ALL(SELECT v FROM r WHERE r.k<o.k) FROM o'),
+        ('union_all', 'SELECT id,(SELECT count(*) FROM (SELECT v FROM r WHERE r.k=o.k UNION ALL SELECT v FROM r WHERE r.k=o.id) s) FROM o'),
+        ('union', 'SELECT id,(SELECT count(*) FROM (SELECT v FROM r WHERE r.k=o.k UNION SELECT v FROM r WHERE r.k=o.id) s) FROM o'),
+        ('intersect_all', 'SELECT id,(SELECT count(*) FROM (SELECT v FROM r WHERE r.k=o.k INTERSECT ALL SELECT v FROM r WHERE r.k=o.id) s) FROM o'),
+        ('except_all', 'SELECT id,(SELECT count(*) FROM (SELECT v FROM r WHERE r.k=o.k EXCEPT ALL SELECT v FROM r WHERE r.k=o.id) s) FROM o'),
+        ('window', 'SELECT id,(SELECT rn FROM (SELECT row_number() OVER (ORDER BY g,v NULLS LAST) rn FROM r WHERE r.k=o.k) s WHERE rn=1) FROM o'),
+        ('top_one', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST LIMIT 1) FROM o'),
+        ('offset', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST LIMIT 1 OFFSET 2) FROM o'),
+        ('case_undemanded', 'SELECT id,CASE WHEN id=5 THEN (SELECT v FROM r WHERE r.k<o.k) ELSE 0 END FROM o WHERE id<>5'),
+        ('join_input', 'SELECT id,(SELECT count(*) FROM r a JOIN r b ON a.g=b.g WHERE a.k<o.k) FROM o'),
+        ('left_join_input', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN r b ON a.g=b.g WHERE a.k<o.k) FROM o'),
+        ('left_join_outer_on', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN r b ON a.g=b.g AND b.k<o.k) FROM o'),
+        ('left_join_derived', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN (SELECT * FROM r b WHERE b.k<o.k) b ON a.g=b.g) FROM o'),
+        ('right_join_derived', 'SELECT id,(SELECT count(*) FROM (SELECT * FROM r a WHERE a.k<o.k) a RIGHT JOIN r b ON a.g=b.g) FROM o'),
+        ('full_join_derived', 'SELECT id,(SELECT count(*) FROM (SELECT * FROM r a WHERE a.k<o.k) a FULL JOIN r b ON a.g=b.g) FROM o'),
+        ('set_quantified', 'SELECT id,7=ANY(SELECT v FROM r WHERE r.k=o.k UNION ALL SELECT v FROM r WHERE r.k=o.id),7<>ALL(SELECT v FROM r WHERE r.k=o.k UNION SELECT v FROM r WHERE r.k=o.id) FROM o'),
+        ('window_count', 'SELECT id,(SELECT n FROM (SELECT count(*) OVER () n,row_number() OVER (ORDER BY g,v NULLS LAST) rn FROM r WHERE r.k<o.k) s WHERE rn=1) FROM o'),
+        ('outer_group', 'SELECT k,(SELECT count(*) FROM r WHERE r.k<o.k) FROM o GROUP BY k'),
+        ('aggregate_input', 'SELECT k,max((SELECT count(*) FROM r WHERE r.k<o.k)) FROM o GROUP BY k'),
+        ('outer_having', 'SELECT k FROM o GROUP BY k HAVING (SELECT count(*) FROM r WHERE r.k<o.k)>0'),
+        ('shared_outer_cte', 'SELECT * FROM (WITH c AS MATERIALIZED (SELECT * FROM r) SELECT id,(SELECT count(*) FROM c WHERE c.k<o.k),EXISTS(SELECT 1 FROM c WHERE c.k=o.k) FROM o) s'),
+        ('shared_inner_cte', 'SELECT id,(WITH c AS MATERIALIZED (SELECT * FROM r) SELECT count(*) FROM c WHERE c.k<o.k) FROM o'),
+        ('set_branch_slice', 'SELECT id,(SELECT count(*) FROM ((SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST LIMIT 1) UNION ALL (SELECT v FROM r WHERE r.k=o.k ORDER BY g,v NULLS LAST LIMIT 1)) s) FROM o'),
+        ('distinct_on_slice', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k GROUP BY g,v ORDER BY g,v NULLS LAST LIMIT 1) FROM o'),
+        ('group_count_sort', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k ORDER BY count(*) LIMIT 1) FROM o'),
+        ('empty_outer_expression', 'SELECT id,(SELECT CASE WHEN count(*)=0 AND o.k IS NULL THEN 42 ELSE count(*) END FROM r WHERE r.k<o.k) FROM o'),
+        ('empty_having_domain', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k HAVING count(*)=0 OR o.k IS NULL) FROM o'),
+        ('exact_decimal', "SELECT id,(SELECT t.v FROM (VALUES (1,1234567890123456789012345678.1234567890::numeric(38,10))) t(k,v) WHERE t.k<o.k) FROM o"),
+        ('uuid_candidate', "SELECT id,(SELECT t.v FROM (VALUES (1,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)) t(k,v) WHERE t.k<o.k) FROM o"),
+        ('blob_candidate', "SELECT id,(SELECT t.v FROM (VALUES (1,'\\x0080ff'::bytea)) t(k,v) WHERE t.k<o.k) FROM o"),
+
+
+
+    ]
+    errors = [
+        ('grouped_many', 'SELECT id,(SELECT min(v) FROM r WHERE r.k=o.k GROUP BY g) FROM o'),
+        ('duplicate_values', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k) FROM o'),
+        ('ties_cardinality', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST FETCH FIRST 1 ROW WITH TIES) FROM o'),
+    ]
+    value = "abs(CASE WHEN id=3 THEN '-2147483648'::integer ELSE id END)"
+    window = f"(SELECT id,lag({value}) OVER (ORDER BY id) e FROM o) w"
+    cases.extend([
+        ('output_filter_prefix', f'SELECT id,e FROM {window} WHERE e IS NOT NULL ORDER BY id LIMIT 1'),
+        ('output_filter_second', f'SELECT id,e FROM {window} WHERE e>1 ORDER BY id LIMIT 1'),
+    ])
+    runtime_errors = [
+        ('output_filter_requested', f'SELECT id,e FROM {window} WHERE e>1 ORDER BY id LIMIT 1 OFFSET 1'),
+        ('output_filter_discarded', f'SELECT id,e FROM {window} WHERE e>100 ORDER BY id LIMIT 1'),
+        ('shared_window', f'WITH w AS MATERIALIZED (SELECT id,lag({value}) OVER (ORDER BY id) e FROM o) SELECT e FROM (SELECT e FROM w ORDER BY id LIMIT 1) a UNION ALL SELECT e FROM (SELECT e FROM w ORDER BY id DESC LIMIT 1) b'),
+    ]
+    evidence, failures = [], []
+    for name, body in cases:
+        sql = prefix + body
+        expected = oracle(sql)
+        rows, issues, _, _ = client.query(sql)
+        entry = {'name': name, 'sql': sql, 'expected': expected, 'actual': rows, 'errors': issues}
+        evidence.append(entry)
+        if issues or Counter(map(tuple, rows)) != Counter(map(tuple, expected)):
+            failures.append(name)
+    for name, body in errors:
+        sql = prefix + body
+        _, issues, _, _ = client.query(sql)
+        evidence.append({'name': name, 'sql': sql, 'errors': issues})
+        if not issues or not any('more than one row' in str(issue) for issue in issues):
+            failures.append(name)
+    for name, body in runtime_errors:
+        sql = prefix + ('SELECT * FROM (' + body + ') checked' if body.startswith('WITH') else body)
+        _, issues, _, _ = client.query(sql)
+        evidence.append({'name': name, 'sql': sql, 'errors': issues})
+        if not issues or not any('out of range' in str(issue).lower() or 'overflow' in str(issue).lower() for issue in issues):
+            failures.append(name)
+    for mode in ('force_custom_plan', 'force_generic_plan'):
+        assert not client.query('SET plan_cache_mode=' + mode)[1]
+        oracle('SET plan_cache_mode=' + mode)
+        for kind, expression in [('scalar', '(SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST LIMIT $1 OFFSET $2)'),
+                                 ('aggregate', '(SELECT count(*) FROM r WHERE r.k<o.k LIMIT $1 OFFSET $2)')]:
+            prepared = 'PREPARE domain_slice(bigint,bigint) AS ' + prefix + 'SELECT id,' + expression + ' FROM o ORDER BY id'
+            oracle(prepared)
+            _, issues, _, _ = client.query(prepared)
+            if issues:
+                failures.append(mode + '_' + kind + '_prepare')
+                evidence.append({'sql': prepared, 'errors': issues})
+            else:
+                for bounds in [('1','0'), ('1','2'), ('0','0'), ('NULL','3'), ('-1','0'), ('1','-1')]:
+                    sql = 'EXECUTE domain_slice(' + ','.join(bounds) + ')'
+                    rows, issues, _, _ = client.query(sql)
+                    if '-1' in bounds:
+                        valid = bool(issues) and any('must not be negative' in str(issue) for issue in issues)
+                    else:
+                        expected = oracle(sql)
+                        valid = not issues and rows == expected
+                    name = mode + '_' + kind + '_' + '_'.join(bounds)
+                    evidence.append({'name': name, 'sql': sql, 'rows': rows, 'errors': issues})
+                    if not valid:
+                        failures.append(name)
+            client.query('DEALLOCATE domain_slice')
+            oracle('DEALLOCATE domain_slice')
+    client.query('RESET plan_cache_mode')
+    (root / 'domain-adoption.json').write_text(json.dumps({'cases': evidence, 'failures': failures}, indent=2) + '\n')
+    assert not failures, ('parameter-domain acceptance failures', failures, str(root))
+    print('PASS parameter-domain result bags and cardinality boundaries', flush=True)

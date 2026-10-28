@@ -384,13 +384,25 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(!broadcast_required,"null-aware/non-equi join requires complete right Broadcast");
             }
             const auto ports=local_input_ports(fragment,node.id);
-            if(std::all_of(ports.begin(),ports.end(),[&](auto port){return read_kind(port)==PartitionReadKind::Gather;})){
+            auto complete_port=[&](uint32_t id){
+                const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==id;});
+                if(port->kind==PartitionReadKind::Gather || port->kind==PartitionReadKind::Broadcast)return true;
+                if(port->kind!=PartitionReadKind::Narrow || port->inputs.empty())return false;
+                const auto &first=task.inputs.at(port->inputs.front()).producer;if(!first)return false;
+                std::set<Block> actual;
+                for(auto index:port->inputs){const auto &ref=task.inputs.at(index).producer;
+                    if(!ref || ref->stage_id!=first->stage_id || ref->port!=first->port || !actual.emplace(ref->task_id,ref->port,ref->partition).second)return false;}
+                return actual==blocks(*stages.at(first->stage_id),first->port);
+            };
+            if(std::all_of(ports.begin(),ports.end(),complete_port)){
                 require(stage.tasks.size()==1,"complete matching domain needs one Task");continue;
             }
             std::vector<const Schema *> schemas;
             for(auto child:node.children)schemas.push_back(&std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==child;})->schema);
             const auto keys=matching_partition_keys(node,schemas);
-            require(!keys.empty(),"matching operator lacks a proven partition key");
+            std::string detail=std::string("matching operator lacks a proven partition key: ")+operator_contract(node.kind).name+" stage="+std::to_string(stage.id)+" node="+std::to_string(node.id);
+            for(auto port:ports){const auto p=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});detail+=" input="+std::to_string(port)+":"+std::to_string(unsigned(p->kind))+":"+std::to_string(p->inputs.size());}
+            require(!keys.empty(),detail.c_str());
             std::optional<KeyLayout> layout;
             for(size_t side=0;side<keys.size();++side){
                 auto actual=key_layout(stage,task,node.children[side],keys[side]->column_id,0);

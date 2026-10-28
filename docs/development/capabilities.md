@@ -4,7 +4,7 @@
 
 本页是当前 SQL 支持范围和剩余缺口的唯一完整清单。未列出的签名、类型组合或语法不由相似能力自动开放；详细语义见[语义参考](../reference/sql-semantics.md)。验证结果按制品区分，累计正确性与完整回归边界见[开发进展](README.md#验证边界)。
 
-当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v68、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
+当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
 ## 支持范围与源码坐标
 
@@ -91,7 +91,7 @@
 
 当前暂缓：HUGEINT/UHUGEINT、BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS及独立TIMESTAMP_SEC/MS，LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM；CHAR不作为独立bpchar能力开放。逐项“为什么暂缓、重新启动前须补什么”统一见[类型设计中的暂缓决策](../design/types.md#4-为什么剩余类型暂不实现)。SQLNULL等绑定/内部类型不作为待补业务列。
 
-当前类型结论：5种窄/无符号整数已接通，公共类型19种，整数准入最低v44、当前LocalPlan最高v68。TIMESTAMP_SEC/MS可按已有TIMESTAMP读取，不等于独立精度类型；其他类型依赖按[类型设计](../design/types.md)逐项核对。
+当前类型结论：5种窄/无符号整数已接通，公共类型19种，整数准入最低v44、当前LocalPlan最高v69。TIMESTAMP_SEC/MS可按已有TIMESTAMP读取，不等于独立精度类型；其他类型依赖按[类型设计](../design/types.md)逐项核对。
 
 SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单个无表SELECT，之后沿自有表达式与C++执行；已验STRICT/NULL、COALESCE、嵌套、缓存内层替换及撤权。默认/命名参数已接并验反序、混合调用与嵌套默认表达式；复杂实参求值次数和重放未验证；非SQL/易变/非可内联仍拒绝。见[契约](../reference/sql-foundations.md#sql-expression-udf)与[证据](../work-items/sql-foundations.md#sql-udf-h3)。
 
@@ -140,3 +140,10 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；受控纯等值相关参数化切片已接入，custom/generic下106条PG结果及34条错误检查通过，另有精度/缓存撤权检查。其余边界不外推为支持，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。
 
 LocalPlan v68消费守卫已接入受控嵌套参数切片：保持基数、负OFFSET、负LIMIT类别，普通标量中间关系按前两条生产结果选择首错，条件需求与空域保留；受控Sort按实际PG custom/generic计划区分全输入、前缀及无需求；普通DISTINCT已接HashAggregate/完整Sort输入的多类别提升，候选去重基数独立含NULL；受控等值相关全局COUNT/MIN/MAX及相关键固定的GROUP BY已接可失败聚合的参数/FILTER及HAVING，多个聚合在能恢复实际PG transition身份时按原生产位置及transition位置选首错，保持全局COUNT0与空分组标量NULL的区别；结果CASE/常量COALESCE/严格NULL在同次PG消去证明与实际计划共同确认后可不消费聚合；独立总性HAVING合取项已按PG规则复制到原生产输入并保留结果过滤，FALSE/NULL避免消费输入且不造全局空聚合结果行；外部BOOLEAN参数与无独立控制的总性聚合谓词OR已保留聚合后需求及同次原生transition证明；总性CASE/COALESCE/严格NULL混合HAVING已接同次常量化与实际恒假输入Result证明，保留generic消费及仅输出恒假的输入错误；纯外层行的独立总性HAVING已按关联域控制候选与最终错误守卫，保留FALSE/NULL不消费输入及空组区别，候选生产关系与状态仍整体校验总性；只有HAVING关联的封闭总性全局聚合候选已接既有InitPlan零/一行结果，外部非递归CTE按声明域递归证明无行依赖且整体验证总性后也可作候选来源，保留物化与共享关系，整数字段/外部参数到NUMERIC的完整值域扩宽也进入总性证明；普通GROUP BY的总性本层HAVING合取项已在原始生产赋号前移入输入WHERE，保留分组集及剩余聚合HAVING的需求边界；固定关联分组的完整键表达式已接聚合外结果CASE及混合HAVING控制，保持输入错误与custom/generic需求绑定，显式分组WHERE恒假/NULL的零组需求已接同次原生证明；未证明消去的缺失身份、不一致transition、未证明的混合HAVING需求域、含聚合的混合外层行HAVING/未证明的分组域/非总性谓词、非固定分组/分组集/窗口/集合、流式去重及未证明的需求域仍待补。见[有序状态契约](../reference/sql-foundations.md#嵌套参数切片的有序错误状态)、[协议契约](../reference/protocols/task.md#localplan-v68-延迟错误状态消费)和[验证记录](../work-items/sql-foundations.md)。
+
+
+## 公共关联域与窗口消费（2026-10-28源码增量）
+
+纯候选新增统一参数域转换：非等值关联COUNT/MIN/MAX、非固定分组标量、JOIN/外连接、DISTINCT及集合分支、排名/受控聚合窗口、每域排序切片和普通外层分组后的消费。域按外字段身份去重，使用查询内共享CTE，NULL-safe回接原外袋；标量多行仍在原消费点报错，空全局聚合和显式缺组分别恢复。原等值、生成错误状态及可失败生产者路径继续复用，不将它们替换为提前计算的纯域路径。具体算法、限制及采用语义见[公共参数域契约](../reference/sql-foundations.md#公共参数域转换)。
+
+v69新增同序有限窗口消费者的纯输出依赖Filter，保留逐行扫描错误和停止后的未请求行保护；共享MATERIALIZED窗口不缩减生产域。原生任务适配不改变公共节点或恢复权威，协议门禁见[LocalPlan v69](../reference/protocols/task.md#localplan-v69-窗口输出过滤的有限消费)。源码实现与运行验证分别记录在[工作项](../work-items/sql-domain-adoption.md)，不以本段代替最终制品验收。

@@ -124,6 +124,23 @@ int main(int argc, char **argv) {
     try {
         fs::create_directories(root);
         {
+            Schema schema{{1,"v",{},false}};LocalPlan source;source.version=52;
+            LocalPlanNode values;values.id=1;values.schema=schema;source.inputs={{0,schema}};
+            source.nodes={values};source.outputs={{0,1,true}};auto producer=typed(0,source);
+            for(uint32_t i=0;i<2;++i){PlanTask task;task.id=i;task.inputs={{{root/("coverage-"+std::to_string(i)+".parquet")},{}}};task.input_ports={{0,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};producer.tasks.push_back(task);}
+            LocalPlan window;window.version=52;window.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode count;count.id=2;count.kind=LocalNodeKind::WindowAggregate;count.children={1};count.schema=schema;count.schema.push_back({2,"n",{},false});count.aggregates={{LocalAggregateKind::CountStar,{}}};
+            window.nodes={input,count};window.outputs={{0,2,true}};auto consumer=typed(1,window);PlanTask task;
+            task.inputs={{{},ProducerPartition{0,0,0,0}},{{},ProducerPartition{0,1,0,0}}};task.input_ports={{0,{0,1},PartitionReadKind::Narrow,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
+            ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);
+            for(unsigned fault=0;fault<3;++fault){auto bad=plan;auto &read=bad.stages.back().tasks[0];
+                if(fault==0)read.input_ports[0].inputs.pop_back();
+                else if(fault==1)read.input_ports[0].inputs.push_back(0);
+                else read.inputs[1].producer->port=1;
+                bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"complete Narrow matching proof accepted missing/duplicate/foreign output");
+            }
+        }
+        {
             LocalPlanNode node;node.window_offsets={{false,integer_expression(1),cast_expression(integer_expression(1),{TypeKind::Integer}),integer_expression(0)}};
             using adaptive_comparison_detail::Comparison;
             auto copy=node;require(Comparison::same(node,copy),"offset contract copy differs");
@@ -882,13 +899,15 @@ int main(int argc, char **argv) {
                 for(bool optimized:{false,true}){
                     RelationalOptimizerOptions options;options.top_k_threshold=optimized?2147483632ULL:0;
                     const auto planned=compile_bound_graph(bound,catalog,3,JoinStrategy::Auto,{},options);
-                    require(planned.bindings.back().decision.implementation==(optimized?RelationalImplementation::GlobalTopK:RelationalImplementation::GlobalLimit),"TopK physical selection");
+                    const bool zero=*limit.limit==0;
+                    require(planned.bindings.back().decision.implementation==(zero?RelationalImplementation::Partition:optimized?RelationalImplementation::GlobalTopK:RelationalImplementation::GlobalLimit),"TopK physical selection");
                     unsigned local_nodes=0,global_nodes=0;
                     for(const auto &stage:planned.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes){
                         if(node.kind==LocalNodeKind::LocalTopK){++local_nodes;require(node.limit==std::optional<uint64_t>(*limit.limit+limit.offset) && !node.offset && stage.local_plan->version>=24,"wrong candidate bound/version");}
                         if(node.kind==LocalNodeKind::Sort){++global_nodes;require(stage.tasks.size()==1,"global sort lost one Task");}
                     }
-                    require(bool(local_nodes)==optimized && global_nodes==1,"TopK omitted final sort or claimed global candidate order");
+                    require(bool(local_nodes)==(optimized && !zero) && global_nodes==(zero?0u:1u),"TopK omitted final sort or claimed global candidate order");
+                    if(zero)require(planned.bindings.size()==1 && planned.plan.stages.size()==1 && planned.plan.stages[0].tasks[0].inputs.empty(),"zero LIMIT initialized its source/sort");
                     if(optimized)require(std::none_of(planned.bindings.begin(),planned.bindings.end(),[](const auto &binding){return binding.node==2;}),"candidate bag claimed complete logical Sort binding");
                     const auto wire=encode_plan(planned.plan,"topk");require(encode_plan(decode_plan(wire,"topk"),"topk")==wire,"TopK saved plan");
                     NetworkCoordinator coordinator(root/("topk-"+std::to_string(mode)+(optimized?"-on":"-off")),{server.endpoint()});const auto result=coordinator.execute(planned.plan);
@@ -908,7 +927,7 @@ int main(int argc, char **argv) {
                     if(fallback==1){l.limit=INT64_MAX;l.offset=INT64_MAX;}
                     if(fallback==2)options.top_k_threshold=*l.limit+l.offset;
                     auto planned=plan_bound_graph(plain,catalog,3,JoinStrategy::Auto,options);
-                    require(planned.bindings.back().decision.implementation==RelationalImplementation::GlobalLimit,"TopK fallback boundary ignored");
+                    require(planned.bindings.back().decision.implementation==((l.limit && !*l.limit)?RelationalImplementation::Partition:RelationalImplementation::GlobalLimit),"TopK fallback boundary ignored");
                 }
             }
         }
@@ -992,7 +1011,7 @@ int main(int argc, char **argv) {
                 const auto wire=encode_plan(compiled.plan,"sets");require(encode_plan(decode_plan(wire,"sets"),"sets")==wire,"set saved plan roundtrip");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
-                    if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                    if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"set operation accepted incomplete input bag");
                 NetworkCoordinator coordinator(root/("set-"+std::to_string(unsigned(kind))+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1010,7 +1029,7 @@ int main(int argc, char **argv) {
                 const auto l=root/((empty&1)?"set-empty.parquet":"set-left.parquet"),r=root/((empty&2)?"set-empty.parquet":"set-right.parquet");ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
                 auto wire=encode_plan(compiled.plan,"mark");require(encode_plan(decode_plan(wire,"mark"),"mark")==wire,"mark persistence");
-                auto malformed=compiled.plan;bool changed=false,rejected=false;for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Broadcast){port.kind=PartitionReadKind::Narrow;changed=true;}
+                auto malformed=compiled.plan;bool changed=false,rejected=false;for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Broadcast){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"mark accepted incomplete RHS");
                 NetworkCoordinator coordinator(root/("mark-"+std::to_string(empty)),{server.endpoint()});const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto expected="SELECT a.*,a.v IN (SELECT v FROM read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"])) FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a";
@@ -1078,7 +1097,7 @@ int main(int argc, char **argv) {
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},source)}},3,JoinStrategy::Auto,scan);
                 auto wire=encode_plan(compiled.plan,"grouping");require(encode_plan(decode_plan(wire,"grouping"),"grouping")==wire,"grouping saved plan");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"grouping accepted incomplete domain");
                 NetworkCoordinator coordinator(root/(empty?"grouping-empty":"grouping-data"),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1153,7 +1172,7 @@ int main(int argc, char **argv) {
                 require(compiled.bindings.back().decision.implementation==(partition==0?RelationalImplementation::GatherWindowAggregate:RelationalImplementation::HashWindow) && compiled.bindings.back().input_fields.size()==3,"window distribution/direct field mapping");
                 const auto wire=encode_plan(compiled.plan,"window");require(encode_plan(decode_plan(wire,"window"),"window")==wire,"window saved plan");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"window accepted incomplete partitions");
                 NetworkCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(mode)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1173,7 +1192,7 @@ int main(int argc, char **argv) {
                 require(compiled.bindings.back().input_fields.size()==3,"rank lost retained fields");
                 auto wire=encode_plan(compiled.plan,"rank");require(encode_plan(decode_plan(wire,"rank"),"rank")==wire,"rank persistence");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"rank accepted incomplete peer domain");
                 NetworkCoordinator coordinator(root/("rank-"+std::to_string(partition)+"-"+std::to_string(order)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(kind))),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1195,7 +1214,7 @@ int main(int argc, char **argv) {
                 require(compiled.bindings.back().input_fields.size()==3,"cumulative window field origins");
                 auto wire=encode_plan(compiled.plan,"cumulative");require(encode_plan(decode_plan(wire,"cumulative"),"cumulative")==wire,"cumulative persistence");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"cumulative accepted partial window");
                 NetworkCoordinator coordinator(root/("cumulative-"+std::to_string(partition)+"-"+std::to_string(frame)+"-"+std::to_string(no_rows)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1219,7 +1238,7 @@ int main(int argc, char **argv) {
                 auto wire=encode_plan(compiled.plan,"outer");require(encode_plan(decode_plan(wire,"outer"),"outer")==wire,"outer saved plan");
                 auto malformed=compiled.plan;bool changed=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
-                    if(!changed && (port.kind==PartitionReadKind::Broadcast || port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                    if(!changed && (port.kind==PartitionReadKind::Broadcast || port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 require(changed,"outer test lacks distribution boundary");bool rejected=false;try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
                 require(rejected,"outer Join accepted incomplete matching domain");
                 NetworkCoordinator coordinator(root/("outer-"+std::to_string(unsigned(kind))+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
@@ -1478,14 +1497,16 @@ int main(int argc, char **argv) {
                 "multi-file local UnionAll lost an input");
             ScanPlanningOptions scan;scan.max_partition_bytes=1;
             const auto rdds=plan_rdds(data,3,scan);
-            require(rdds.exchanges.size()==3 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange,
+            require(rdds.exchanges.size()==1 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange &&
+                std::all_of(rdds.operators.back().inputs.begin(),rdds.operators.back().inputs.end(),
+                    [](const auto &input){return input.kind==DependencyKind::Narrow;}),
                 "identical Dataset distribution requirements duplicated a shared Exchange");
             for(bool other_source:{false,true}) {
                 auto distinct=data;
                 if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
                 else distinct.operators[2].inputs[0].key_field=18;
                 const auto separate=plan_rdds(distinct,3,scan);
-                require(separate.exchanges.size()==4 && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
+                require(separate.exchanges.size()==(other_source?2u:3u) && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
                     "different RDD output or Hash key shared an Exchange");
             }
             for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
@@ -1509,7 +1530,9 @@ int main(int argc, char **argv) {
                     "two reads of one Exchange in a fused Stage lost multiplicity");
             }
             const auto diamond=compile_rdd_graph(rdds);
-            require(diamond.stages.size()==4,"diamond did not share its Exchange producer");
+            auto unsatisfied=data;unsatisfied.optimizations.hash_satisfaction=false;
+            const auto baseline=compile_rdd_graph(plan_rdds(unsatisfied,3,scan));
+            require(diamond.stages.size()==2 && baseline.stages.size()==4,"diamond did not reuse its proven Hash layout");
             const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
             require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
             const auto wire=encode_plan(diamond,"diamond");

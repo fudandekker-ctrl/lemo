@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [SQL 公共关联域与窗口消费](sql-domain-adoption.md)
+
 - [P01：PG 前端接入最小实验](P01-pg-frontend.md)
 - [P01 实现结果](P01-result.md)
 - [P02：最小公共计划契约与 PG 执行桥接](P02-result.md)
