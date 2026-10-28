@@ -145,7 +145,7 @@ BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
     seed.nodes={scan,project};validate_bound_plan(seed);return seed;
 }
 void validate_bound_plan(const BoundPlan &p) {
-    if(p.format_version==4 || p.format_version==5){validate_graph_bound_plan(p);return;}
+    if(p.format_version==4 || p.format_version==5 || p.format_version==6){validate_graph_bound_plan(p);return;}
     require(!p.graph,"operator graph on legacy plan");
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
     require(!p.relational,"relational query on legacy bound plan");
@@ -194,7 +194,7 @@ void validate_bound_plan(const BoundPlan &p) {
     }
 }
 std::string encode_bound_plan(const BoundPlan &p) {
-    if(p.format_version==4 || p.format_version==5)return encode_graph_bound_plan(p);
+    if(p.format_version==4 || p.format_version==5 || p.format_version==6)return encode_graph_bound_plan(p);
     if(p.format_version==3)return encode_relational_bound_plan(p);
     validate_bound_plan(p); std::ostringstream out;
     out << "CSPARK_BOUND_PLAN " << p.format_version << "\nsemantics " << p.semantic_version << "\nsource " << std::quoted(p.source_name)
@@ -227,7 +227,7 @@ std::string encode_bound_plan(const BoundPlan &p) {
 BoundPlan decode_bound_plan(const std::string &text) {
     require(text.size() <= 4 * 1024 * 1024, "protocol exceeds 4 MiB"); Reader r(text); BoundPlan p;
     r.tag("CSPARK_BOUND_PLAN"); p.format_version = r.number(); if(p.format_version==3)return decode_relational_bound_plan(text);
-    if(p.format_version==4 || p.format_version==5)return decode_graph_bound_plan(text);
+    if(p.format_version==4 || p.format_version==5 || p.format_version==6)return decode_graph_bound_plan(text);
     r.tag("semantics"); p.semantic_version = r.number();
     require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantics");
     r.tag("source"); p.source_name = r.text(); r.tag("snapshot");

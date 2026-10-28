@@ -1,3 +1,4 @@
+#include "subquery_lowering.hpp"
 #include "cspark/master/relational_planning.hpp"
 #include "bound_aggregation.hpp"
 #include "graph_builder.hpp"
@@ -424,7 +425,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     require(partitions > 0 && partitions <= 10000, "partition count");
     auto effective_optimizer=optimizer;
     if(strategy!=JoinStrategy::Auto) effective_optimizer.cost_based_reorder=false;
-    auto optimized = optimize_bound_graph(lower_zero_limit_inputs(plan),effective_optimizer,&sources);
+    auto optimized = optimize_bound_graph(lower_zero_limit_inputs(lower_bound_subqueries(plan)),effective_optimizer,&sources);
     BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     const auto statistics = estimate_bound_graph(optimized.plan, sources);
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;

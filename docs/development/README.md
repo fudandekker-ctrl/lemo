@@ -4,6 +4,8 @@
 
 ## 当前工作
 
+adapter/master 边界迁移按单一切片推进：首个纯等值非聚合标量子集导出 BoundPlan v6，由 master 做必须的语义降低；其他旧转换仍保留。当前实施和实际验证状态见[迁移记录](../work-items/adapter-master-boundary.md)，不宣称第一项整体完成。
+
 SQL 基础能力已按 `2729db7` 阶段性合入，原持续目标已暂停；当前 LocalPlan 最高 v69。窗口需求域、子查询/CTE、表达式类型和受控扩展的进度见[任务清单](sql-foundations.md)、[八项收口审计](sql-foundations-closeout.md)、[能力矩阵](capabilities.md)与[固定制品证据](../work-items/sql-foundations.md)；阶段性提交不表示总目标完成。
 
 文档职责与目录整理已完成，只修改文档和引用；检查与证据保留见[整理记录](../work-items/documentation-reorganization.md)，没有新增运行能力或新引擎验收。随后补齐了四条阅读路径、当前协议说明与部署排查入口，见[阅读路径整理记录](../work-items/documentation-reading-paths.md)。既有 Exchange/框架优化批次已分别收尾；SQL 基础能力保留上述清单中的剩余缺口；本轮公共关联域/窗口消费已单独授权，原持续目标不恢复。

@@ -4,7 +4,7 @@ BoundPlan 是 frontend/adapter 与 C++ master 的 owned 计划契约。源码为
 
 ## 当前格式与交接
 
-普通 PG 关系图使用 BoundPlan v4；显式查询内共享根使用 v5。内嵌 LocalPlan 的版本独立于 BoundPlan 外层版本，不得将 BoundPlan v5 与 LocalPlan v5 混为一谈。生产编译通过 resident PG，不逐查询启动 Python/私有 PG。
+普通 PG 关系图使用 BoundPlan v4；显式查询内共享根使用 v5；首个保留相关标量语义的子集使用 v6。内嵌 LocalPlan 的版本独立于 BoundPlan 外层版本，不得将 BoundPlan v5 与 LocalPlan v5 混为一谈。生产编译通过 resident PG，不逐查询启动 Python/私有 PG。
 
 | 内容 | 契约 |
 |---|---|
@@ -84,3 +84,27 @@ v1/v2 的 `field` 行为 `ID "name" kind precision scale nullable`，递归表�
 ## 开发与验证入口
 
 扩展路径见[算子开发指南](../../development/extending-operators.md)，测试选择见[验证规则](../../testing/README.md)。真实 PG/Worker、类型、权限、NULL/空输入和保存计划恢复的历史证据见[工作项](../../work-items/README.md)，不从 codec 往返推断完整 SQL 支持。
+
+## v6 相关标量语义
+
+v6 沿 v5 的来源、共享根及类型化表达式存储，在 `operators` 之前增加：
+
+```text
+subqueries N
+subquery ID ROOT PARAMETER_COUNT TYPE_KIND PRECISION SCALE ...
+```
+
+`ID` 为本 owned 计划中的子查询身份，不是 PG plan_id 或 PARAM_EXEC；`ROOT` 指向 RHS 的单列关系根。最多 128 个子查询，每个最多 32 个参数；类型参数使用公共 DataType，未知/悬空/未使用绑定拒绝。RHS 当前只准入 Input/Filter/Project，不允许嵌套子查询标记。
+
+主输出为 id=0/required=true；每个 RHS 以 id=子查询ID/node=ROOT/required=false 登记编译期作用域根，并按元数据顺序排列。这些辅助输出不是 Worker 输出端口，不可直接作为执行计划使用。
+
+编译期标量描述使用保留表达式身份：
+
+- `__cspark_bound_subquery(typed_NULL, ID, outer_argument...)`：保留单列结果类型、外层绑定及原消费位置。
+- `__cspark_bound_parameter(typed_NULL, position)`：在所属 RHS 内引用参数，position 从 1 开始。相同位置在不同 RHS 中是不同绑定。
+
+二者仅承载未执行语义，沿现有标量表达式编码；它们没有 DuckDB 实现，SQL 输出与 Worker 原生绑定均明确拒绝未消解描述。旧 v4/v5 不允许携带这些描述；旧 reader 遇到外层 v6 应拒绝。LocalPlan 不新增执行节点或版本，不支持通过修改外层版本规避拒绝。
+
+master 必须先将它们降低为已有关系与基数守卫，再运行可选 RBO/CBO 和分布式规划。关闭优化不能跳过此步骤。空标量返回 NULL，多行计数包含重复与 NULL，CASE/COALESCE 保留按需错误；有限消费沿原保护限制执行。PG 消去消费者后允许前端结构性删除对应私有描述，不删除原始 ACL/函数依赖。
+
+持久 Task/ExecutionPlan 只保存消解后的普通计划；没有运行时 Apply 或 PG 对象。保存的 v6 BoundPlan 可供 master 重新编译，输出选择和恢复仍以原持久执行图/回执为权威，不承诺 master 服务接续。

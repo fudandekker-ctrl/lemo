@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [adapter 到 master 的关系改写职责迁移：调用链与最小契约提案](adapter-master-boundary.md)
+
 - [预计/实际反馈关联](optimizer-estimate-actual-feedback.md)
 
 - [RPC 超时修复与优化器策略审计](transport-reuse-and-strategies.md)

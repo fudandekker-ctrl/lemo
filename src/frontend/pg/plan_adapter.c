@@ -213,7 +213,7 @@ typedef struct PlanContext {
     int relation_ids[257],sources,entries;
     QueryScope *scope;
     GraphBuild *build;
-    List *mark_params;
+    List *mark_params,*correlated_params;
     ParamListInfo params;
     bool validating,mark_true_only;
     bool child_refs;
@@ -239,6 +239,7 @@ static bool empty_result(Plan *plan) {
     }
     return false;
 }
+static uint32 register_correlated_scalar(SubPlan *sub,Plan *owner,PlanContext *context,int depth);
 static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *context,int depth);
 static void query_bindings(Query *query,PlanContext *context);
 static QueryScope *query_scope(Query *query,QueryScope *parent,int depth);
@@ -306,6 +307,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
     if(IsA(node,SubPlan)){
         SubPlan *sub=(SubPlan *)node;
+        if(sub->subLinkType==EXPR_SUBLINK && sub->parParam){
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=owned_type(sub->firstColType);out->slot=register_correlated_scalar(sub,owner,context,depth);return out;
+        }
         if(empty_null_any(sub,context)){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_BOOLEAN;out->type=2;out->value=sub->subLinkType==ALL_SUBLINK?"t":"f";return out;}
         out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=2;out->slot=register_mark_subplan(sub,owner,context,depth);
         if(sub->subLinkType==ALL_SUBLINK){CsparkPgExpr *negated=palloc0(sizeof(*negated));const CsparkPgExpr **args=palloc(sizeof(*args));args[0]=out;negated->kind=CSPARK_PG_SCALAR;negated->type=2;negated->value="not";negated->children=1;negated->args=args;return negated;}
@@ -326,6 +330,12 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }
     if(IsA(node,Param)){
         Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
+        if(param->paramkind==PARAM_EXEC && list_member_int(context->correlated_params,param->paramid)){
+            int position=1;ListCell *cell;foreach(cell,context->correlated_params){if(lfirst_int(cell)==param->paramid)break;++position;}
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=owned_type(param->paramtype);out->value="__cspark_bound_parameter";out->children=2;
+            const CsparkPgExpr **args=palloc0(2*sizeof(*args));CsparkPgExpr *typed=palloc0(sizeof(*typed)),*identity=palloc0(sizeof(*identity));
+            typed->kind=CSPARK_PG_NULL;typed->type=out->type;identity->kind=CSPARK_PG_INTEGER;identity->type=0;identity->value=psprintf("%d",position);args[0]=typed;args[1]=identity;out->args=args;return out;
+        }
         if(param->paramkind==PARAM_EXEC && list_member_int(context->mark_params,param->paramid)){ListCell *cell;unsigned slot=1;out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);
             foreach(cell,context->mark_params){if(lfirst_int(cell)==param->paramid){out->slot=slot;break;}++slot;}return out;}
         if(param->paramkind==PARAM_SUBLINK && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);out->slot=param->paramid;return out;}
@@ -3499,7 +3509,31 @@ static Node *decorrelate_scalar_existing(Node *node,void *opaque) {
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
 }
+/* Admission only: preserve the original bound relation and correlation.
+ * The master owns the equivalent relational rewrite for this first slice. */
+static bool master_scalar_shape(SubLink *link,const DecorrelateContext *context) {
+    if(link->subLinkType!=EXPR_SUBLINK || !IsA(link->subselect,Query) || context->after_group || context->scope->parent)return false;
+    Query *q=(Query *)link->subselect,*outer=context->outer;ListCell *cell;bool correlated=false;
+    if(list_length(outer->rtable)!=1 || ((RangeTblEntry *)linitial(outer->rtable))->rtekind!=RTE_RELATION)return false;
+    if(outer->hasAggs || outer->groupClause || outer->havingQual || outer->groupingSets || outer->setOperations || outer->cteList || outer->windowClause || outer->hasTargetSRFs)return false;
+    if(q->hasAggs || q->groupClause || q->havingQual || q->groupingSets || q->windowClause || q->setOperations || q->distinctClause || q->sortClause || q->limitCount || q->limitOffset || q->hasSubLinks || q->hasTargetSRFs || q->cteList || q->hasRowSecurity || q->rowMarks)return false;
+    if(list_length(q->rtable)!=1 || list_length(q->jointree->fromlist)!=1 || !IsA(linitial(q->jointree->fromlist),RangeTblRef))return false;
+    RangeTblEntry *source=linitial_node(RangeTblEntry,q->rtable);if(source->rtekind!=RTE_RELATION)return false;
+    CorrelationScope scope={q,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)q,&scope))return false;
+    foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(!t->resjunk && (!IsA(t->expr,Var) || ((Var *)t->expr)->varlevelsup || (exprType((Node *)t->expr)!=INT2OID && exprType((Node *)t->expr)!=INT4OID && exprType((Node *)t->expr)!=INT8OID && exprType((Node *)t->expr)!=TEXTOID && exprType((Node *)t->expr)!=BOOLOID)))return false;}
+    foreach(cell,make_ands_implicit((Expr *)q->jointree->quals)){
+        Node *clause=lfirst(cell);if(!contain_vars_of_level(clause,1))continue;
+        if(!IsA(clause,OpExpr))return false;OpExpr *op=(OpExpr *)clause;
+        if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"=") || !func_strict(get_opcode(op->opno)))return false;
+        Node *a=linitial(op->args),*b=lsecond(op->args);if(!IsA(a,Var) || !IsA(b,Var))return false;
+        Var *x=(Var *)a,*y=(Var *)b;if(!((x->varlevelsup==0 && y->varlevelsup==1)||(x->varlevelsup==1 && y->varlevelsup==0)) || x->vartype!=y->vartype)return false;
+        if(x->vartype!=INT2OID && x->vartype!=INT4OID && x->vartype!=INT8OID && x->vartype!=TEXTOID && x->vartype!=BOOLOID)return false;
+        correlated=true;
+    }
+    return correlated;
+}
 static Node *decorrelate_scalar(Node *node,void *opaque) {
+    if(node && IsA(node,SubLink) && master_scalar_shape((SubLink *)node,opaque))return node;
     Node *converted=decorrelate_scalar_existing(node,opaque);
     if(converted && IsA(converted,SubLink) && IsA(((SubLink *)converted)->subselect,Query))
         return decorrelate_domain((SubLink *)converted,opaque);
@@ -4455,6 +4489,22 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         else if(!IsA(plan,HashJoin) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
         return result;
     }
+}
+static uint32 register_correlated_scalar(SubPlan *sub,Plan *owner,PlanContext *context,int depth) {
+    GraphBuild *build=context->build;CsparkPgOperator scalar={0};ListCell *cell;uint32 *input;
+    if(!build || !owner || context->correlated_params || depth>=64 || sub->subLinkType!=EXPR_SUBLINK || !sub->parParam || list_length(sub->parParam)!=list_length(sub->args) || list_length(sub->args)>32 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("correlated scalar descriptor");
+    const uint32 identity=200000u+sub->plan_id;
+    for(uint32 i=0;i<build->count;++i)if(build->nodes[i].kind==CSPARK_PG_OP_CORRELATED_SCALAR && build->nodes[i].exec_param==identity)return identity;
+    scalar.kind=CSPARK_PG_OP_CORRELATED_SCALAR;scalar.exec_param=identity;scalar.parameters=list_length(sub->args);scalar.parameter_args=palloc0(scalar.parameters*sizeof(*scalar.parameter_args));
+    unsigned i=0;foreach(cell,sub->args)scalar.parameter_args[i++]=owned_expr(lfirst(cell),owner,context,depth+1);
+    Plan *rhs=list_nth(build->planned->subplans,sub->plan_id-1);List *saved=context->correlated_params;context->correlated_params=sub->parParam;
+    uint32 root=graph_plan(rhs,build,depth+1).id;context->correlated_params=saved;
+    CsparkPgOperator visible={0};visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;visible.child_ids=palloc(sizeof(uint32));((uint32 *)visible.child_ids)[0]=root;
+    foreach(cell,rhs->targetlist){TargetEntry *t=lfirst(cell);if(!t->resjunk)++visible.outputs;}
+    if(visible.outputs!=1)cspark_pg_unsupported("correlated scalar output width");
+    CsparkPgOutput *target=palloc0(sizeof(*target));foreach(cell,rhs->targetlist){TargetEntry *t=lfirst(cell);if(!t->resjunk){target->name="scalar";target->expression=child_slot(rhs,t->resno);}}
+    visible.target=target;root=graph_append(build,&visible);input=palloc(sizeof(uint32));input[0]=root;scalar.children=1;scalar.child_ids=input;
+    graph_append(build,&scalar);return identity;
 }
 static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *context,int depth){
     GraphBuild *build=context->build;Plan *plan;CsparkPgOperator visible,mark;CsparkPgOutput *target;ListCell *cell;uint32 *input;

@@ -705,6 +705,17 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            LocalPlan plan;plan.version=52;
+            LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"value",{},false}};values.expressions={integer_expression(1)};
+            LocalPlanNode projection;projection.id=2;projection.kind=LocalNodeKind::Project;projection.children={1};projection.schema={{1,"pending",{},true}};
+            projection.expressions={scalar_expression("__cspark_bound_parameter",{null_expression(),integer_expression(1)})};
+            plan.nodes={values,projection};plan.outputs={{0,2,true}};
+            bool rejected=false;
+            try { (void)executor.query(bind_local_output(plan,{},0)); }
+            catch(const std::exception &error){rejected=std::string(error.what()).find("unlowered bound semantics")!=std::string::npos;}
+            require(rejected,"Worker accepted unresolved frontend/master semantic binding");
+        }
+        {
             const Schema schema{{1,"d",{TypeKind::Date},true},{2,"ts",{TypeKind::Timestamp},true}};
             const auto source=directory/"temporal-input.parquet",output=directory/"temporal-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE DATE '1969-12-31'+(i%31)::INTEGER END d, CASE WHEN i%17=0 THEN NULL ELSE make_timestamp((i-3000)::BIGINT) END ts FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");

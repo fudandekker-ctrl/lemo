@@ -53,6 +53,10 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 ### 3.1 PG 描述到 C++ 关系语义
 
+通用去关联的目标所有者为 master RBO。已迁移首片为根查询单一关系输入上的单层、纯 RHS、直接等值相关、非聚合单列标量：adapter 保留 PG 参数化 SubPlan 并导出 owned 绑定/消费表达式，master 生成候选、分组计数和回接；CASE/COALESCE 中的基数错误仍在消费点检查。该片当前参数/值类型限已接通的有符号整数、BOOLEAN、VARCHAR，RHS 仅普通单关系的总性 Filter/Project。其他类型、聚合/分组、CTE、窗口、切片、嵌套和复杂外层仍沿原转换，不因此缩减已有能力。公共表示见 [BoundPlan v6](../reference/protocols/bound-plan.md#v6-相关标量语义)，实际证据见[迁移工作项](../work-items/adapter-master-boundary.md)。
+
+类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。后续文字描述尚存的原转换，不代表这些通用改写应永久留在 adapter。
+
 当前正常入口从 PlannedStmt/Plan 导出纯 C 算子图，分析 hook 复用 C++ 推导固定 Describe。PG 按自己的机制规划，adapter 负责翻译，cspark 在接收自有关系图后独立优化与规划；该路径符合确认的职责边界，直接 Query 导出不作为既定目标。Query 的绑定和查询层级可以辅助语义转换；adapter 不替后端选择 Join 顺序或分布策略。PG 的物理算法不冻结 cspark 的实现选择，SQL 的类型/NULL、重复行及排序/LIMIT 等语义必须保留。具体边界见[总体设计](README.md#计划分层与执行主链路)和[数据分层](data-description.md)。
 
 转换基础围绕现有 PlanContext、GraphBuild、View/GraphAdapter 提取：查询作用域、真实来源及引用绑定、CTE/InitPlan/SubPlan 解析、带 Schema 的子图结果、稳定输出属性映射及共享图构建/校验。显示名称不替代属性身份；内层排序/LIMIT、外层引用、NULL、基数和求值时机必须明确。基础类用于实际语义转换，不重新承担全局优化，也不在 frontend 内访问 Worker/Attempt。
