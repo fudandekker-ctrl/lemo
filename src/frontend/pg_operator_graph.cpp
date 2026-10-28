@@ -459,6 +459,17 @@ class GraphAdapter {
         if(op.post_predicate)result=filter(result,op.post_predicate);
         return project(op,{result});
     }
+    bool demand_safe_aggregate(const LocalAggregate &aggregate) {
+        if(aggregate.kind==LocalAggregateKind::Count || aggregate.kind==LocalAggregateKind::CountStar ||
+           aggregate.kind==LocalAggregateKind::Min || aggregate.kind==LocalAggregateKind::Max)return true;
+        if(aggregate.kind!=LocalAggregateKind::Average || !aggregate.argument)return false;
+        const auto &type=(*aggregate.argument)->type;
+        // DuckDB 2.0.0 BindDecimalAvg uses a HUGEINT sum for INT32/INT64
+        // decimals. Even UINT64_MAX inputs of magnitude < 10^18 fit in it.
+        // INT16 decimals use an INT64 sum; wider decimals can overflow HUGEINT.
+        // Argument expressions and the input relation are checked separately.
+        return type.kind==TypeKind::Decimal && type.precision>=5 && type.precision<=18;
+    }
     bool fallible_subgraph(uint32_t root,std::set<uint32_t> &seen){
         if(!seen.insert(root).second)return false;
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"EXISTS input root");
@@ -469,7 +480,7 @@ class GraphAdapter {
         for(const auto &value:node.expressions)if(expression_requires_acceptance(value))return true;
         for(const auto &key:node.sort_keys)if(expression_requires_acceptance(key.expression))return true;
         for(const auto &aggregate:node.aggregates){
-            if(aggregate.kind!=LocalAggregateKind::Count && aggregate.kind!=LocalAggregateKind::CountStar && aggregate.kind!=LocalAggregateKind::Min && aggregate.kind!=LocalAggregateKind::Max)return true;
+            if(!demand_safe_aggregate(aggregate))return true;
             if(aggregate.argument && expression_requires_acceptance(*aggregate.argument))return true;
             for(const auto &arg:aggregate.arguments)if(expression_requires_acceptance(arg))return true;
         }
@@ -673,7 +684,7 @@ class GraphAdapter {
         case LocalNodeKind::LeftSemiJoin:case LocalNodeKind::LeftAntiJoin:case LocalNodeKind::RightAntiJoin:case LocalNodeKind::UnionAll:case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:break;
         case LocalNodeKind::ScalarSubquery:if(n.children.size()!=1 || !at_most_one(n.children[0]))return false;break;
         case LocalNodeKind::Aggregate:case LocalNodeKind::GroupingSets:
-            for(const auto &aggregate:n.aggregates)if(aggregate.kind!=LocalAggregateKind::CountStar && aggregate.kind!=LocalAggregateKind::Count && aggregate.kind!=LocalAggregateKind::Min && aggregate.kind!=LocalAggregateKind::Max)return false;
+            for(const auto &aggregate:n.aggregates)if(!demand_safe_aggregate(aggregate))return false;
             break;
         default:return false;
         }

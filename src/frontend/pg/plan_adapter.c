@@ -3047,6 +3047,12 @@ static Node *decorrelate_domain(SubLink *link,const DecorrelateContext *context)
     Query *outer=context->outer,*original=(Query *)link->subselect;
     if(!outer->jointree->fromlist || outer->groupingSets || outer->setOperations)return (Node *)link;
     if(link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK)return (Node *)link;
+    /* The comparison's outer value does not make an independent RHS lateral.
+     * PG17 convert_ANY_sublink_to_join distinguishes these references, as does
+     * Spark 4.0.1 RewritePredicateSubquery. Preserve the native SEMI/SubPlan
+     * handoff (and our nullable Mark consumer), without an outer domain scan. */
+    if((link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) &&
+       !contain_vars_of_level((Node *)original,1))return (Node *)link;
     DomainReferences refs={NIL,0,false};domain_references((Node *)original,&refs);
     Node *comparison_left=NULL;Oid comparison_operation=InvalidOid;
     if(link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK){
