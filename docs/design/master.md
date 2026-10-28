@@ -175,4 +175,10 @@ publication.completed记录原不可变修订发布调用已经成功返回；wr
 
 默认在成功或受控失败的已有收尾路径写`aqe-diagnostics.json`，恢复进程写`aqe-diagnostics.resume.json`，保留首次执行文件；后续resume覆盖最近一次resume的advisory快照。这些是诊断快照，不是追加日志。JSON version=1、advisory=true，包含有界events、固定维度counts和omitted。`CSPARK_AQE_DIAGNOSTICS=0`关闭新观察器及导出，仍照常AQE；`CSPARK_AQE_DIAGNOSTICS_DIR`可指定独立诊断根目录，按job basename组织，避免QueryService结果释放时随job清理。该目录不接管数据/检查点所有权。既有CSPARK_AQE_TELEMETRY计时及其目录独立不变。
 
+QueryService 在正常释放 failed 查询时（显式 release 或租约清理），默认先在本服务 `session-*/.failure-diagnostics/<query-id>/` 尽力留存摘要，再继续原结果/目录清理。`failure.txt`（私有文本格式 `CSPARK_QUERY_FAILURE 1`、advisory）含查询ID、SQLSTATE、阶段、时间及原异常最多4096字节；不附加SQL或执行计划正文。可用的原AQE快照完整复制为 `aqe-diagnostics.json`（最多256KiB），记录retained/missing/unavailable/oversized；不截断JSON。存在外部诊断目录配置时从原导出位置读取。原事件日志仅保留最后32KiB为 `events-tail.log`。缺失可来自未进入执行、关闭观察或导出失败，不推断优化没发生。
+
+每个服务会话正常情况下最多保留16个失败目录，按归档目录时间淘汰；不同于Spark按SQL完成时间的状态库淘汰。先在隐藏临时目录写完整摘要，再重命名公开，失败尽力清理临时目录。专用归档锁仅串行诊断操作，在原服务状态锁外使用；不改变取消、Attempt选择、发布围栏或释放条件。成功/取消查询不新增失败摘要。归档失败只在服务日志提示query ID，不能阻止清理或替换原SQL错误。旧服务会话按原手动管理规则保留，不承诺跨会话全局16条预算。
+
+这是正常释放时的有界人工排查材料，不是审计日志或崩溃恢复保证。硬崩溃、磁盘故障、摘要淘汰仍可能缺失，摘要存在也不证明远端资源全部回收或业务写入未提交；当前不做master HA、自动SQL接续或失败重跑。验证范围见[失败诊断留存工作项](../work-items/aqe-failure-retention.md)。
+
 诊断记录、导出或读取失败都不是恢复证据，运行时不读取这些文件；篡改/缺失文件不能影响持久计划重放。事件缺失可能来自截断、分配失败、写入失败或硬崩溃，不能据此断定某步没发生；publication.failed也不证明磁盘未发布，仍须核对持久链。诊断不包含SQL、路径、Manifest正文或新的公共wire/恢复字段，不改变锁、持久化、安装、取消和故障处理顺序。实际验证与限制见[本轮交付](../work-items/aqe-candidate-lifecycle.md)。

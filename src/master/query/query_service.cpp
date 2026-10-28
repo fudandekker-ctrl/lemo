@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <iostream>
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -72,6 +73,7 @@ struct ClusterQueryService::Impl {
     std::ofstream scheduling_events;
     FifoTaskQueue scheduling_queue;
     std::mutex mutex;
+    std::mutex failure_diagnostics_mutex; // advisory archive only; never the scheduler lock
     std::condition_variable wake;
     bool stopping=false;
     std::map<std::string,std::shared_ptr<Query>> queries;
@@ -225,6 +227,54 @@ struct ClusterQueryService::Impl {
             << ' ' << std::quoted(diagnostic(root/q.id/"task-timings.log",32768));
         return out.str();
     }
+    void retain_failure_diagnostics(const Query &q) noexcept {
+        if(q.state!="failed")return;
+        try {
+            std::lock_guard<std::mutex> archive_guard(failure_diagnostics_mutex);
+            const auto archive=root/".failure-diagnostics",temporary=archive/("."+q.id+".tmp"),target=archive/q.id;
+            fs::create_directories(archive);
+            // A retry cannot replace a previously completed failure record.
+            if(fs::exists(target))return;
+            fs::create_directories(temporary);
+            const auto write=[&](const fs::path &name,const std::string &text) {
+                std::ofstream out(temporary/name,std::ios::binary);out<<text;out.close();
+                require(bool(out),"cannot retain failure diagnostics");
+            };
+            std::string aqe_status="missing";
+            auto aqe=root/q.id/"aqe-diagnostics.json";
+            if(const auto *sink=std::getenv("CSPARK_AQE_DIAGNOSTICS_DIR"))if(*sink)aqe=fs::path(sink)/q.id/"aqe-diagnostics.json";
+            std::error_code error;
+            if(fs::exists(aqe,error)) {
+                const auto bytes=fs::file_size(aqe,error);
+                if(error)aqe_status="unavailable";
+                else if(bytes>256*1024)aqe_status="oversized";
+                else {
+                    const auto text=diagnostic(aqe,256*1024);
+                    if(text.empty() || text.size()!=bytes)aqe_status="unavailable";
+                    else {write("aqe-diagnostics.json",text);aqe_status="retained";}
+                }
+            } else if(error)aqe_status="unavailable";
+            const auto events=diagnostic(root/q.id/"events.log",32768);
+            if(!events.empty())write("events-tail.log",events);
+            std::ostringstream record;
+            record<<"CSPARK_QUERY_FAILURE 1\nadvisory 1\nquery "<<std::quoted(q.id)
+                <<"\nstate "<<std::quoted(q.state)<<"\nsqlstate "<<std::quoted(q.sqlstate)
+                <<"\nphase "<<std::quoted(q.phase)<<"\ncreated_ms "<<q.created_ms<<"\nstarted_ms "<<q.started_ms
+                <<"\nfinished_ms "<<q.finished_ms<<"\nerror "<<std::quoted(q.detail.substr(0,4096))
+                <<"\naqe_snapshot "<<aqe_status<<"\nevents_tail_bytes "<<events.size()<<'\n';
+            write("failure.txt",record.str());
+            std::vector<std::pair<fs::file_time_type,fs::path>> records;
+            for(const auto &entry:fs::directory_iterator(archive))if(entry.is_directory() && entry.path().filename().string().front()!='.')
+                records.emplace_back(fs::last_write_time(entry.path()),entry.path());
+            std::sort(records.begin(),records.end());
+            for(size_t i=0;i+15<records.size();++i)fs::remove_all(records[i].second);
+            fs::rename(temporary,target);
+        } catch(...) {
+            try {std::error_code ignored;fs::remove_all(root/".failure-diagnostics"/("."+q.id+".tmp"),ignored);}catch(...) {}
+            // Diagnostics never prevent result release or change the original error.
+            try {std::cerr<<"query failure diagnostics unavailable query="<<q.id<<'\n';}catch(...) {}
+        }
+    }
     void release(std::map<std::string,std::shared_ptr<Query>>::iterator found, std::unique_lock<std::mutex> &guard) {
         auto retained=found->second;auto &q=*retained;
         require(!q.releasing,"query cleanup already in progress");
@@ -243,6 +293,7 @@ struct ClusterQueryService::Impl {
                 marker.close();require(bool(marker),"cannot mark released query");}
             // Diagnostics are advisory and cannot prevent payload cleanup.
             try {observed=observation(snapshot);} catch (...) {}
+            retain_failure_diagnostics(snapshot);
             // Retain existing per-attempt evidence before ordinary release.
             // This sink is diagnostic only and never participates in recovery.
             if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {

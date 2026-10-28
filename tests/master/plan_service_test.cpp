@@ -39,7 +39,13 @@ int main() {
         const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolutions{0};
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal) {
-                ++resolutions;check(principal=="reader","unrecognized frontend principal");
+                ++resolutions;
+                if(principal=="reject")throw std::runtime_error("fixture planning failure \"quoted\"\nsecond line");
+                if(principal=="broken") {
+                    const auto broken=source_binding("orders",TableDefinition({root/"broken.parquet"},raw_schema()));
+                    return lower_bound_plan(broken,{{"orders",TableDefinition({root/"broken.parquet"},raw_schema())}},partitions);
+                }
+                check(principal=="reader","unrecognized frontend principal");
                 const std::vector<fs::path> files=bound.nodes.back().kind==BoundNodeKind::Project?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
                 return lower_bound_plan(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
             },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
@@ -233,6 +239,66 @@ int main() {
         call("close_result 1 \"async-result\" \"async\"");
         rejects([&]{decode_result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
         call("release \"async-result\"");
+        // Fail a real Worker read, then release the QueryService payload. The
+        // separate archive must retain its original error and advisory snapshot.
+        {std::ofstream corrupt(root/"broken.parquet");corrupt<<"invalid parquet fixture";}
+        call("submit_plan 1 \"worker-failure\" 3 \"broken\" "+quote(wire));
+        const auto failure=await_terminal("worker-failure");
+        check(failure.state=="failed" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
+        const auto archive=session/".failure-diagnostics";
+        auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
+        const auto original_aqe=read_file(session/"worker-failure"/"aqe-diagnostics.json");
+        check(!original_aqe.empty(),"controlled execution failure lacks AQE snapshot");
+        check(call("release \"worker-failure\"")=="released" && !fs::exists(session/"worker-failure"),"failed query payload not released");
+        const auto record=read_file(archive/"worker-failure"/"failure.txt");
+        check(record.find("query \"worker-failure\"")!=std::string::npos && record.find(quote(failure.message))!=std::string::npos &&
+            record.find("sqlstate "+quote(failure.sqlstate))!=std::string::npos && record.find("aqe_snapshot retained")!=std::string::npos,"failure archive lost original error or snapshot status");
+        check(read_file(archive/"worker-failure"/"aqe-diagnostics.json")==original_aqe,"failure archive changed AQE snapshot");
+        check(!fs::exists(archive/"async-result"),"success archived as failure");
+        // A planning failure has no AQE file; this is explicit rather than a
+        // successful/empty adaptive execution claim. Old records are bounded.
+        for(unsigned i=0;i<17;++i) {
+            const auto id="planning-failure-"+std::to_string(i);
+            call("submit_plan 1 "+quote(id)+" 3 \"reject\" "+quote(wire));
+            check(await_terminal(id).state=="failed","planning fixture did not fail");
+            if(i==0) {
+                fs::create_directories(session/id);
+                std::ofstream oversized(session/id/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
+                std::ofstream events(session/id/"events.log");events<<std::string(40000,'e');events.close();
+            }
+            check(call("release "+quote(id))=="released","planning failure release");
+            if(i==0)check(read_file(archive/id/"failure.txt").find("aqe_snapshot oversized")!=std::string::npos &&
+                !fs::exists(archive/id/"aqe-diagnostics.json") && fs::file_size(archive/id/"events-tail.log")==32768,"failure archive byte budgets not enforced");
+        }
+        size_t records=0;for(const auto &entry:fs::directory_iterator(archive))if(entry.is_directory())++records;
+        check(records==16 && !fs::exists(archive/"worker-failure"),"failure archive retention exceeded 16 records");
+        check(read_file(archive/"planning-failure-16"/"failure.txt").find("aqe_snapshot missing")!=std::string::npos,"missing AQE snapshot not explicit");
+        // Failure in advisory retention cannot stop release or change terminal status.
+        const auto saved_archive=session/"saved-failure-diagnostics";fs::rename(archive,saved_archive);
+        {std::ofstream blocker(archive);blocker<<"blocked diagnostic directory";}
+        call("submit_plan 1 \"archive-unavailable\" 3 \"reject\" "+quote(wire));
+        const auto before=await_terminal("archive-unavailable");
+        check(call("release \"archive-unavailable\"")=="released" && !fs::exists(session/"archive-unavailable"),"diagnostic write failure blocked payload release");
+        check(call("observe").find(quote(before.message))!=std::string::npos,"diagnostic failure replaced SQL error");
+        fs::remove(archive);fs::rename(saved_archive,archive);
+        // The lease sweeper uses the same release path without a client RPC.
+        fs::path expired_record;
+        {
+            ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{}, {},5000,
+                [](const BoundPlan &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
+                QueryConsumptionOptions{100,10,4096});
+            RpcClient expiring_client(expiring.endpoint(),1000);
+            expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));
+            fs::path expired_session;for(const auto &entry:fs::directory_iterator(root/"expiring-master"))
+                if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)expired_session=entry.path();
+            expired_record=expired_session/".failure-diagnostics"/"expired-failure"/"failure.txt";
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!fs::exists(expired_record) || fs::exists(expired_session/"expired-failure")) {
+                check(std::chrono::steady_clock::now()<deadline,"expired failed query did not archive and clean up");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+        check(read_file(expired_record).find("expired failure fixture")!=std::string::npos,"failure diagnostics did not survive service shutdown");
         std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

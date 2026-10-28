@@ -16,6 +16,8 @@
 
 - [RPC 超时修复与优化器策略审计](transport-reuse-and-strategies.md)
 
+- [查询失败与AQE诊断在清理后的有界留存](aqe-failure-retention.md)
+
 - [AQE候选、核验和激活诊断](aqe-candidate-lifecycle.md)
 
 - [CBO候选决策与诊断](cbo-candidate-decisions.md)
