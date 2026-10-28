@@ -200,3 +200,5 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 规则执行器与编译期OptimizerDiagnostics同属master/planning；内置描述共用于逻辑规则设置与三阶段执行，强制契约不属于策略开关。RelationalPlanningResult/RelationalCompilation携带诊断，未增加公共wire或执行状态。见[执行契约](optimizer-framework.md#规则执行与诊断契约)。
 
 `master/cost_diagnostics.hpp`与纯evaluate_join_candidates同属master/planning编译期候选决策边界，复用已有统计类型；不拥有来源采集、物理有效性、AQE激活或持久恢复。诊断通过现有规划/编译结果传递，未改模块依赖。见[CBO契约](optimizer-framework.md#cbo候选决策与诊断契约)。
+
+`master/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator和AdaptivePlanWriter在原核验/发布/安装位置记录结果，仍各自拥有原状态。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。

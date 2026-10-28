@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [AQE候选、核验和激活诊断](aqe-candidate-lifecycle.md)
+
 - [CBO候选决策与诊断](cbo-candidate-decisions.md)
 
 - [规则执行与诊断框架](optimizer-rule-execution.md)

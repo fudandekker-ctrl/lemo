@@ -756,10 +756,23 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
     return groups;
 }
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options) {
-    if (!right) return options.coalesce ? coalesce_stage_partitions(plan, stage, left) : std::nullopt;
-    if (options.skew) if (auto decision = split_skew_join_with_consumers(plan, stage, left, *right)) return decision;
-    if (options.broadcast) if (auto decision = broadcast_join_partitions(plan, stage, left, *right)) {
+    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options, AdaptiveDecisionDiagnostic *diagnostic) {
+    AdaptiveDecisionDiagnostic local;auto &trace=diagnostic?*diagnostic:local;trace={};trace.stage=stage;trace.paired=right;
+    trace.candidates={{options.skew?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled,
+        options.broadcast?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled,
+        options.coalesce?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled}};
+    if(!right) {
+        trace.candidates[0]=trace.candidates[1]=AdaptiveCandidateResult::NotApplicable;
+        if(!options.coalesce)return std::nullopt;
+        auto decision=coalesce_stage_partitions(plan,stage,left);
+        trace.candidates[2]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;return decision;
+    }
+    if(options.skew) {
+        auto decision=split_skew_join_with_consumers(plan,stage,left,*right);
+        trace.candidates[0]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;
+        if(decision)return decision;
+    }
+    if (options.broadcast) {if (auto decision = broadcast_join_partitions(plan, stage, left, *right)) {
         bool sparse = false;
         if (options.avoid_sparse_broadcast) {
             const auto &consumer = *std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
@@ -776,8 +789,12 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
             // Use validated selected row counts; all-empty is not a sparse bag.
             sparse = total && nonempty && static_cast<long double>(nonempty) / total < 0.2L;
         }
+        trace.candidates[1]=sparse?AdaptiveCandidateResult::SparseRejected:AdaptiveCandidateResult::Selected;
         if (!sparse) return decision;
-    }
-    return options.coalesce ? coalesce_join_partitions(plan, stage, left, *right) : std::nullopt;
+    } else trace.candidates[1]=AdaptiveCandidateResult::NoCandidate;}
+    if(!options.coalesce)return std::nullopt;
+    auto decision=coalesce_join_partitions(plan,stage,left,*right);
+    trace.candidates[2]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;
+    return decision;
 }
 } // namespace cspark

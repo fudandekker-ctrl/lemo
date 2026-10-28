@@ -16,9 +16,9 @@
 | 图 → 统计 | `plan_bound_graph`先RBO/CBO改写，再在最终owned图上重新估计；绑定到每个RelationalBinding，不维护跨修订统计缓存 | 保持统计绑定图节点、来源快照和字段身份；后续缓存必须有修订键，不能只按显示名/旧node ID复用 |
 | CBO候选 | Join顺序复用纯Join估计；`relational.cpp`明确Hash/Broadcast选择；显式策略优先，缺失/溢出保守回退 | Hash/Broadcast已抽出纯候选评估，区分合法性、成本资格、输入统计质量、单位和最终选择；Join顺序补充区域/搜索汇总与回退原因，算法及阈值不变。详见下文CBO契约 |
 | 物理要求 | Dataset推导分布、落实Exchange，RDD核对实际分区域；统计不证明分布满足 | 所有新策略须经过同一物理准备及RDD校验，不能靠新策略旁路强制契约 |
-| AQE候选 | `dataset.cpp::select_adaptive_plan`组合纯候选，目前按skew→broadcast→coalesce顺序首个可用；选中物化输出提供实际规模 | 优先级是当前策略，不等于通用成本最优。可先统一候选接受/拒绝原因，再按需求换比较策略 |
-| AQE激活/恢复 | `query/coordinator.cpp`依赖有效输出、保存证明及持久修订后激活；恢复核对修订链，规则不在恢复时重跑 | 保持“提案→核验→持久化→安装→激活”状态边界；多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
-| 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。CBO已补候选/搜索汇总；后续仍需AQE候选拒绝原因及关联实际输出；文本explain不是长期机器API |
+| AQE候选 | `dataset.cpp::select_adaptive_plan`组合纯候选，目前按skew→broadcast→coalesce顺序首个可用；选中物化输出提供实际规模 | 已补固定三项候选结果及跳过/稀疏/优先覆盖诊断，原优先级不变，不等于通用成本最优。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断) |
+| AQE激活/恢复 | `query/coordinator.cpp`依赖有效输出、保存证明及持久修订后激活；恢复核对修订链，规则不在恢复时重跑 | 已在原提案、证明核验、writer发布和各owner安装边界加入有界诊断；completed/failed/stopped分开，诊断不授权恢复。多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
+| 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。CBO已补候选/搜索汇总；AQE已补候选/核验/激活结果；更细规则内部原因及预计/实际校准仍待按需推进；文本explain不是长期机器API |
 
 现有开关表共26项，混合逻辑规则、成本策略及物理准备策略；独立开关已存在，不能据此宣称统一插件框架完成。执行器的强制图/类型/输出检查和持久恢复核验不属于这26项可关闭策略。
 
@@ -36,7 +36,7 @@
 
 1. **规则生命周期和诊断已实施。** 内置描述、三阶段及预算/停止状态、强制改写契约、有界事件与截断计数已交付；根映射和rewrite区间连接既有编译期别名/字段链路。规则内无改写原因及估计假设的统一结构化表达尚待后续，详见下节。
 2. **CBO候选决策与诊断已实施。** 纯Hash/Broadcast候选评估和原左深搜索区域汇总共用CostDiagnostics；不增加候选策略或改变成本模型。实际验证见[候选框架记录](../work-items/cbo-candidate-decisions.md)，更复杂成本模型仍按需。
-3. **AQE交接。** 统一候选及接受原因，沿现有Coordinator核验/持久安装职责；连接同一诊断上下文与有效输出修订。验收旧输出失效、安装异常、崩溃窗口、恢复重放及预算。保留原优先级，收益评价按实际需求再换。
+3. **AQE候选与生命周期诊断已实施。** 原优先级不变，区分候选结果、输入物化观察、核验、持久发布、writer与各owner安装及激活。遵守原异常围栏，不把诊断当权威；契约见[master参考](../design/master.md#aqe-候选核验和激活诊断)，结果见[交付记录](../work-items/aqe-candidate-lifecycle.md)。
 4. **逐项策略与反馈。** 用代表查询对照预计/实际，确定最有价值的规则；再选外连接简化、倾斜修正、频繁值或新成本项。采集昂贵信息仍需成本依据。结果正确性、估计误差和实际性能分别验收。
 
 ## Spark 4.0.1对照

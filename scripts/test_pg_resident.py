@@ -351,10 +351,31 @@ def main():
                     output=run(arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                     assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
+                    diagnostic=json.loads((job/'aqe-diagnostics.json').read_text());assert diagnostic['advisory'] and diagnostic['version']==1,diagnostic
+                    events=diagnostic['events']
+                    activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
+                    published=[i for i,e in enumerate(events) if e['phase']=='publication' and e['outcome']=='completed']
+                    if mode in ('broadcast','coalesce'):
+                        assert activated and published and published[0]<activated[0],diagnostic
+                        assert any(e['phase']=='candidate' and e['rule']==mode and e['outcome']=='selected' for e in events),diagnostic
+                        for index in activated:
+                            revision_id=events[index]['revision'];stage_id=events[index]['stage']
+                            for phase in ('candidate-validation','publication','writer-install','output-install','stage-install','coordinator-install'):
+                                assert any(e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id for e in events[:index]),(phase,diagnostic)
+                    else:assert not activated and not published,diagnostic
                     revision=job/'result-coalescing.plan'
                     assert revision.exists()==(mode not in ('off','master-off')),(mode,output)
                     if mode=='broadcast':assert 'broadcast_right' in revision.read_text(),revision.read_text()
                     if mode=='coalesce':assert 'broadcast_right' not in revision.read_text(),revision.read_text()
+                observer_off=root/'aqe-observer-off';observer_arguments=list(arguments);observer_arguments[2]=observer_off
+                previous=os.environ.get('CSPARK_AQE_DIAGNOSTICS');os.environ['CSPARK_AQE_DIAGNOSTICS']='0'
+                try:output=run(observer_arguments)
+                finally:
+                    if previous is None:os.environ.pop('CSPARK_AQE_DIAGNOSTICS',None)
+                    else:os.environ['CSPARK_AQE_DIAGNOSTICS']=previous
+                assert not (observer_off/'aqe-diagnostics.json').exists() and (observer_off/'result-coalescing.plan').exists(),output
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
             finally:replay_worker.stop()
 
             print('PASS optimizer CBO both build sides, explicit override, AQE policies and native rows',root)

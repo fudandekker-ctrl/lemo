@@ -55,3 +55,5 @@ NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左�
 规则阶段生命周期/预算/停止状态和编译期诊断已按[本轮执行框架](../work-items/optimizer-rule-execution.md)实施；下一步仍按框架参考收敛CBO候选交接与AQE诊断，具体策略保持按需开发。
 
 CBO候选决策与诊断已按[本轮切片](../work-items/cbo-candidate-decisions.md)收敛，未扩展具体策略；后续框架重点为AQE候选/核验/激活诊断及反馈关联。
+
+AQE候选/核验/激活诊断已按[本轮切片](../work-items/aqe-candidate-lifecycle.md)落地；框架后续仍需依据真实需求完善规则内部原因和预计/实际反馈，不据阶段诊断宣称完整优化器或原子安装。

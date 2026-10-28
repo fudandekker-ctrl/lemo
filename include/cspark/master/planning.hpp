@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/master/materialization.hpp"
@@ -66,7 +67,8 @@ std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const Executio
 // Pure ordered policy over existing validated transforms. A null right input
 // denotes a unary consumer; the caller still fences unstarted tasks and persists.
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {});
+    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

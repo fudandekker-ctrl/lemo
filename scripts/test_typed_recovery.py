@@ -104,17 +104,26 @@ def main():
                 worker=Worker(binary,root/'worker','512000000','2',existing=True).ready();workers.append(worker)
                 if worker.session==old_session or (worker.root/'worker.id').read_text()!=old_id:
                     raise AssertionError('Worker persistent identity/incarnation contract failed')
+            advisory=job/'aqe-diagnostics.json'
+            if advisory.exists():(job/'aqe-diagnostics.before-corruption.json').write_bytes(advisory.read_bytes())
+            advisory.write_text('deliberately invalid advisory data; never recovery evidence\n')
             resumed=subprocess.run([str(binary),'resume-table-handoff' if table else 'resume-query',str(job),query,worker.endpoint],text=True,capture_output=True,timeout=20)
             (root/(mode+'-resume.log')).write_text(resumed.stdout+resumed.stderr)
+            def check_resume_diagnostics():
+                diagnostic=json.loads((job/'aqe-diagnostics.resume.json').read_text())
+                if not diagnostic['advisory']:raise AssertionError('diagnostic became recovery authority')
+                if any(e['phase'] in ('candidate','publication','activation') for e in diagnostic['events']):raise AssertionError('resume reran AQE candidates or activation')
             if (job/'execution.plan').read_bytes()!=saved:raise AssertionError('resume replanned original graph')
             if base_mode=='budget':
                 if resumed.returncode==0 or (job/('table-output/selected.txt' if table else 'result.parquet')).exists():raise AssertionError('exhausted producer budget published result')
                 if 'attempt limit reached during lineage recovery' not in resumed.stderr or 'failed' not in (job/'terminal.intent').read_text():
                     raise AssertionError('budget case did not fail for the saved attempt limit')
                 if list((job/'tasks').glob('*attempt-1.reservation')):raise AssertionError('budget allocated an unauthorized attempt')
+                check_resume_diagnostics()
                 evidence.append({'mode':mode,'saved_graph_unchanged':True,'budget_rejection':True,'unauthorized_attempts':0})
                 continue
             if resumed.returncode:raise RuntimeError(mode+': '+resumed.stderr)
+            check_resume_diagnostics()
             actual="SELECT * FROM read_parquet('"+str(job/('table-output/*.parquet' if table else 'result.parquet'))+"')"
             expected="SELECT user_id,SUM(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
             if diamond or shared:
