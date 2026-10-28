@@ -5,8 +5,9 @@ import hashlib
 import os
 import json
 import platform
+import posixpath
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
@@ -17,11 +18,43 @@ SHA256 = "cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68"
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def extract_source(archive, staging, prefix):
+    """Materialize internal regular-file links; never create filesystem links."""
+    with tarfile.open(archive) as bundle:
+        for member in bundle.getmembers():
+            name = PurePosixPath(member.name)
+            if name.is_absolute() or '..' in name.parts or not name.parts or name.parts[0] != prefix:
+                raise RuntimeError('unsafe source archive member')
+            relative = Path(*name.parts[1:])
+            if len(name.parts) == 1:
+                continue
+            target = staging / relative
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            source = member
+            if member.issym() or member.islnk():
+                link = PurePosixPath(member.linkname)
+                if link.is_absolute():
+                    raise RuntimeError('unsafe source archive link')
+                resolved = PurePosixPath(posixpath.normpath(str(name.parent / link) if member.issym() else str(link)))
+                if not resolved.parts or resolved.parts[0] != prefix or '..' in resolved.parts:
+                    raise RuntimeError('unsafe source archive link')
+                source = bundle.getmember(str(resolved))
+            if not source.isfile():
+                raise RuntimeError('source archive link must refer directly to a regular file')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.extractfile(source) as input_file, target.open('wb') as output:
+                shutil.copyfileobj(input_file, output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default=os.environ.get("CXX", "clang++"))
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--configure-only", action="store_true")
+    parser.add_argument("--build-dir", type=Path, help="Independent metadata build directory")
+    parser.add_argument("--hudi-bridge", type=Path, help="Hudi launcher for this metadata build")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -61,6 +94,21 @@ def main():
         return destination
     download("avro-source.tar.gz", "https://codeload.github.com/apache/avro/tar.gz/3a207fa6e87c535b95eafca4cf5a6ef524d77df2",
              "058f3ba014be8cc4823b5e3e96a9309628a3f27548181bcea2a2f137ae67ddcd")
+    # Use the pinned upstream's URL overrides. CRoaring's FetchContent omits
+    # URL_HASH; freeze the same 4.7.1 archive used by the existing project build.
+    # Nanoarrow/utf8proc digests also match IcebergThirdpartyToolchain.cmake.
+    thirdparty = [
+        ('croaring-v4.7.1.tar.gz', 'https://github.com/RoaringBitmap/CRoaring/archive/refs/tags/v4.7.1.tar.gz',
+         '56657dab885c3dd1d3ff3b4a795a5ae05cb0a70c0f53d0093b0c281af30aa8ac', 'ICEBERG_CROARING_URL'),
+        ('apache-arrow-nanoarrow-0.9.0.tar.gz', 'https://archive.apache.org/dist/arrow/apache-arrow-nanoarrow-0.9.0/apache-arrow-nanoarrow-0.9.0.tar.gz',
+         '801200a0e95e869d5c4bdeb5b535dba58551482bb782b7dc8bd599c8b6e8cacf', 'ICEBERG_NANOARROW_URL'),
+        ('utf8proc-2.10.0.tar.gz', 'https://github.com/JuliaStrings/utf8proc/releases/download/v2.10.0/utf8proc-2.10.0.tar.gz',
+         '276a37dc4d1dd24d7896826a579f4439d1e5fe33603add786bb083cab802e23e', 'ICEBERG_UTF8PROC_URL'),
+        ('nlohmann-json-3.11.3.tar.xz', 'https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz',
+         'd6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d', 'ICEBERG_NLOHMANN_JSON_URL'),
+    ]
+    for name, url, checksum, variable in thirdparty:
+        os.environ[variable] = download(name, url, checksum).resolve().as_uri()
     wheels = json.loads((ROOT / "services/catalog/arrow-wheels.json").read_text())
     machine = platform.machine()
     if machine == "arm64" and platform.system() == "Linux": machine = "aarch64"
@@ -89,28 +137,16 @@ def main():
         staging = deps / "iceberg-extract"
         staging.mkdir(exist_ok=False)
         try:
-            with tarfile.open(archive) as bundle:
-                for member in bundle.getmembers():
-                    relative = Path(*Path(member.name).parts[1:])
-                    if relative.is_absolute() or ".." in relative.parts or member.issym() or member.islnk():
-                        raise RuntimeError("unsafe source archive member")
-                    if not relative.parts:
-                        continue
-                    target = staging / relative
-                    if member.isdir():
-                        target.mkdir(parents=True, exist_ok=True)
-                    elif member.isfile():
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with bundle.extractfile(member) as input_file, target.open("wb") as output:
-                            shutil.copyfileobj(input_file, output)
+            extract_source(archive, staging, 'iceberg-cpp-' + REVISION)
             (staging / ".cspark-source-sha256").write_text(SHA256 + "\n")
             staging.rename(source)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
-    build = deps / "metadata-build"
+    build = (args.build_dir or deps / "metadata-build").resolve()
     subprocess.run(["cmake", "-S", str(ROOT / "services/catalog"), "-B", str(build), "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_COMPILER=" + compiler], check=True)
+                    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_COMPILER=" + compiler,
+                    *(["-DCSPARK_HUDI_BRIDGE=" + str(args.hudi_bridge.resolve())] if args.hudi_bridge else [])], check=True)
     if not args.configure_only:
         subprocess.run(["cmake", "--build", str(build), "-j", str(args.jobs)], check=True)
     print(f"Pinned iceberg-cpp {REVISION}; metadata build: {build}")

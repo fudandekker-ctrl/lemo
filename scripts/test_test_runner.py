@@ -1,0 +1,381 @@
+"""Runner contracts, including real isolated CMake/CTest fixtures; no engine needed."""
+import contextlib
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from bootstrap_provenance import fingerprint, verify_receipt, write_receipt
+import run_tests as runner
+import test_environment as environment
+from bootstrap_iceberg import extract_source
+
+
+class Contracts(unittest.TestCase):
+    def test_archive_internal_link_is_materialized_without_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); archive = root / 'source.tar'; staging = root / 'staging'; staging.mkdir()
+            with tarfile.open(archive, 'w') as bundle:
+                member = tarfile.TarInfo('source/AGENTS.md'); member.size = 4
+                bundle.addfile(member, io.BytesIO(b'data'))
+                member = tarfile.TarInfo('source/CLAUDE.md'); member.type = tarfile.SYMTYPE; member.linkname = 'AGENTS.md'
+                bundle.addfile(member)
+            extract_source(archive, staging, 'source')
+            self.assertEqual((staging / 'CLAUDE.md').read_bytes(), b'data')
+            self.assertFalse((staging / 'CLAUDE.md').is_symlink())
+
+    def test_archive_path_and_link_escape_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index, (name, link) in enumerate([('../outside', None), ('source/../outside', None),
+                                                 ('source/alias', '../../outside'), ('source/alias', '/outside')]):
+                archive = root / ('source%d.tar' % index); staging = root / str(index); staging.mkdir()
+                with tarfile.open(archive, 'w') as bundle:
+                    member = tarfile.TarInfo(name)
+                    if link:
+                        member.type = tarfile.SYMTYPE; member.linkname = link
+                        bundle.addfile(member)
+                    else:
+                        member.size = 4; bundle.addfile(member, io.BytesIO(b'data'))
+                with self.assertRaises(RuntimeError):
+                    extract_source(archive, staging, 'source')
+            self.assertFalse((root / 'outside').exists())
+
+    def test_defaults_are_resource_bounded(self):
+        self.assertEqual(environment.default_jobs(16, 32 * 1024**3), (8, 12))
+        self.assertEqual(environment.default_jobs(16, 4 * 1024**3), (2, 2))
+        self.assertEqual(environment.default_jobs(1, 512 * 1024**2), (1, 1))
+
+    def test_source_selection_is_complete(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        selected = runner.select_tests(commands, tiers, 'all', [])
+        self.assertEqual(set(selected['main']), set(commands))
+        self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY))
+        selected = runner.select_tests(commands, tiers, 'ut', ['pg_adapter'])
+        self.assertEqual(selected['main'], ['pg_adapter'])
+        self.assertEqual(runner.features_for(selected, commands), {'native'})
+
+    def test_typo_and_wrong_tier_do_not_silently_pass(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for suite, names in [('ut', ['typo']), ('ut', ['hudi_cow'])]:
+            with self.assertRaises(environment.EnvironmentError):
+                runner.select_tests(commands, tiers, suite, names)
+
+    def test_optional_dependencies_cannot_hide_expected_tests(self):
+        with self.assertRaisesRegex(environment.EnvironmentError, 'hudi_cow'):
+            runner.validate_registration([], ['hudi_cow'], 4)
+
+    def test_full_registration_does_not_silently_omit_new_tests(self):
+        tests = [{'name': 'new_test', 'command': [sys.executable]}]
+        with self.assertRaisesRegex(environment.EnvironmentError, 'source selection manifest'):
+            runner.validate_registration(tests, [], 4, complete=True)
+
+    def test_bad_case_and_parallel_arguments_fail_early(self):
+        args = runner.parser().parse_args(['--tests', 'pg_resident', '--case', 'case_that_does_not_exist'])
+        with self.assertRaisesRegex(environment.EnvironmentError, 'Unknown pg_resident case'):
+            runner.Runner(runner.ROOT, args).selection()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            runner.parser().parse_args(['--jobs', '0'])
+
+    def test_read_only_dependency_never_calls_bootstrap(self):
+        args = runner.parser().parse_args(['--duckdb-root', '/some/existing/installation'])
+        calls = []
+        env = environment.Environment(runner.ROOT, args, lambda command: calls.append(command))
+        with self.assertRaisesRegex(environment.EnvironmentError, 'read-only'):
+            env.provision('duckdb_root', 'bootstrap_duckdb.py', ['--destination', env.duckdb])
+        self.assertEqual(calls, [])
+
+    def test_archive_cache_is_read_only_and_preserves_partial_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / '.deps').mkdir()
+            cache = root / 'cache'
+            source = cache / 'metadata-build/_deps/croaring-subbuild/croaring-populate-prefix/src/v4.7.1.tar.gz'
+            source.parent.mkdir(parents=True); source.write_bytes(b'reusable archive')
+            target = root / '.deps/croaring-v4.7.1.tar.gz'; target.write_bytes(b'partial evidence')
+            env = environment.Environment.__new__(environment.Environment)
+            env.root = root; env.deps = root / '.deps'; env.metadata = root / '.deps/test-runner/metadata-build'
+            env.duckdb = root / '.deps/test-runner/duckdb'; env.pg = root / '.deps/test-runner/pg'
+            env.extensions = root / '.deps/test-runner/extensions'; env.args = runner.parser().parse_args([])
+            env.cache_archives(cache)
+            self.assertEqual(source.read_bytes(), b'reusable archive')
+            self.assertEqual(target.read_bytes(), b'reusable archive')
+            retained = list(target.parent.glob(target.name + '.retained-*'))
+            self.assertEqual(len(retained), 1)
+            self.assertEqual(retained[0].read_bytes(), b'partial evidence')
+
+    def test_missing_binary_and_labels_fail_preflight(self):
+        for test in [{'name': 'a', 'properties': []},
+                     {'name': 'a', 'properties': [{'name': 'LABELS', 'value': ['core', 'worker']}]}]:
+            with self.assertRaises(environment.EnvironmentError):
+                runner.validate_registration([test], ['a'], 4)
+
+    def test_test_proxy_cleanup_does_not_change_download_environment(self):
+        original = {'HTTP_PROXY': 'http://example.invalid', 'all_proxy': 'x',
+                    'CSPARK_PRIVATE_PG_DEBUG': '1', 'KEEP': 'yes'}
+        actual = runner.test_environment(original, Path('/extensions'))
+        self.assertNotIn('HTTP_PROXY', actual)
+        self.assertNotIn('all_proxy', actual)
+        self.assertNotIn('CSPARK_PRIVATE_PG_DEBUG', actual)
+        self.assertEqual(actual['KEEP'], 'yes')
+        self.assertIn('HTTP_PROXY', original)
+
+    def test_foreign_path_and_symlink_are_never_mutated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'checkout'; root.mkdir()
+            foreign = Path(tmp) / 'active-main'; foreign.mkdir()
+            sentinel = foreign / 'sentinel'; sentinel.write_text('preserve')
+            (root / '.deps').symlink_to(foreign, target_is_directory=True)
+            with self.assertRaises(environment.EnvironmentError):
+                environment.local_path(root, root / '.deps/new')
+            self.assertEqual(sentinel.read_text(), 'preserve')
+            self.assertFalse((foreign / 'new').exists())
+
+    def test_oracle_receipt_detects_source_and_class_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / 'source').write_text('session support')
+            out = root / 'installation'; out.mkdir(); (out / 'Oracle.class').write_bytes(b'new')
+            write_receipt(root, out, ['source'], ['Oracle.class'])
+            self.assertTrue(verify_receipt(root, out, ['source'], ['Oracle.class']))
+            (root / 'source').write_text('changed session support')
+            self.assertFalse(verify_receipt(root, out, ['source'], ['Oracle.class']))
+            (root / 'source').write_text('session support'); (out / 'Oracle.class').write_bytes(b'old')
+            self.assertFalse(verify_receipt(root, out, ['source'], ['Oracle.class']))
+
+    def test_python_mismatch_is_not_accepted_as_present(self):
+        result = subprocess.CompletedProcess([], 0, json.dumps({**environment.PYTHON_PACKAGES, 'duckdb': '1.4.3'}))
+        with patch('test_environment.subprocess.run', return_value=result):
+            self.assertNotEqual(environment.python_versions('/existing/python'), environment.PYTHON_PACKAGES)
+
+    def test_venv_requires_a_runtime_supported_by_pinned_packages(self):
+        with patch('test_environment.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '[3,10]')):
+            self.assertEqual(environment.venv_python('/old/python'), (None, 'unavailable'))
+        with patch('test_environment.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '[3,12]')):
+            self.assertEqual(environment.venv_python('/new/python'), ('/new/python', '3.12'))
+
+    def test_pg_patch_mismatch_is_not_accepted_as_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); deps = root / 'pg'; deps.mkdir()
+            (root / 'patches/postgresql').mkdir(parents=True)
+            (root / 'patches/postgresql/0001-portal-engine.patch').write_text('new patch')
+            (deps / 'portal-build.json').write_text(json.dumps({'archive_sha256': 'archive', 'patch_sha256': 'old'}))
+            class Pin:
+                VERSION = '17.4'
+                SHA256 = 'archive'
+            with patch('test_environment.load_module', return_value=Pin), patch('test_environment.subprocess.check_output', return_value='PostgreSQL 17.4'):
+                self.assertFalse(environment.verify_pg(root, deps))
+
+    def test_extension_payload_is_verified_against_signed_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp); archive = gzip.compress(b'version 2.0.0 extension')
+            (directory / 'httpfs.gz').write_bytes(archive)
+            (directory / 'httpfs.duckdb_extension').write_bytes(b'version 1.4.3 extension')
+            class Pin:
+                PLATFORM_PINS = {'host': {'httpfs': hashlib.sha256(archive).hexdigest()}}
+                @staticmethod
+                def native_platform():
+                    return 'host'
+            with patch('test_environment.load_module', return_value=Pin):
+                self.assertFalse(environment.verify_extensions(directory, directory))
+                (directory / 'httpfs.duckdb_extension').write_bytes(gzip.decompress(archive))
+                self.assertTrue(environment.verify_extensions(directory, directory))
+
+    def test_skipped_and_missing_are_not_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'results.xml'
+            path.write_text('<testsuite><testcase name="skip"><skipped/></testcase><testcase name="bad"><failure/></testcase></testsuite>')
+            actual = runner.junit_results(path, 'main', ['skip', 'bad', 'missing'])
+            self.assertEqual([r['status'] for r in actual], ['skipped', 'failed', 'not-run'])
+            path.write_text('<truncated')
+            self.assertEqual(runner.junit_results(path, 'main', ['missing'])[0]['status'], 'not-run')
+
+
+@unittest.skipUnless(shutil.which('cmake') and shutil.which('ctest') and shutil.which('ninja'), 'CMake/CTest/Ninja required')
+class RealDriver(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='cspark-runner-contract-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / 'cmake').mkdir(); (self.root / 'scripts').mkdir()
+        self.marker = self.root / 'executions.txt'
+        fixture = self.root / 'fixture.py'
+        fixture.write_text('import pathlib,sys\np=pathlib.Path(sys.argv[1]); p.open("a").write(sys.argv[2]+"\\n")\nsys.exit(1 if sys.argv[2]=="bad" else 0)\n')
+        (self.root / 'CMakeLists.txt').write_text(
+            'cmake_minimum_required(VERSION 3.20)\nproject(runner_fixture NONE)\nenable_testing()\n'
+            + ''.join('add_test(NAME %s COMMAND "%s" "%s" "%s" %s)\n' % (n, sys.executable, fixture, self.marker, n) for n in ('ok', 'bad'))
+            + 'include(cmake/TestLabels.cmake)\n')
+        (self.root / 'cmake/TestLabels.cmake').write_text('''function(cspark_label_tests label)
+foreach(name IN LISTS ARGN)
+set_property(TEST ${name} APPEND PROPERTY LABELS ${label})
+endforeach()
+endfunction()
+cspark_label_tests(core ok bad)
+cspark_label_tests(integration absent_it)
+cspark_label_tests(system absent_system)
+cspark_label_tests(tooling ok bad)
+'''.replace('cspark_label_tests(integration absent_it)', '# cspark_label_tests(integration absent_it)').replace('cspark_label_tests(system absent_system)', '# cspark_label_tests(system absent_system)'))
+        # A real CTest process is used, while dependency downloads/builds are
+        # replaced by an explicit empty environment owned by this fixture.
+        class EmptyEnvironment:
+            def __init__(self, root, args, command):
+                self.python = Path(sys.executable)
+                self.extensions = root / 'extensions'
+                self.metadata = root / 'metadata'
+            def ensure(self, features, prepare):
+                pass
+            def cmake_arguments(self, features):
+                return []
+            def identity(self, features):
+                return {}
+        self.environment = patch('run_tests.Environment', EmptyEnvironment)
+        self.environment.start(); self.addCleanup(self.environment.stop)
+
+    def invoke(self, *arguments):
+        args = runner.parser().parse_args(['--suite', 'ut', '--jobs', '2', *arguments])
+        with contextlib.redirect_stdout(io.StringIO()):
+            instance = runner.Runner(self.root, args)
+            result = instance.run()
+        return result, instance
+
+    def test_real_failure_report_and_only_failed_rerun(self):
+        result, first = self.invoke('--tests', 'ok', 'bad')
+        self.assertEqual(result, 1)
+        report = first.output / 'report.json'
+        self.assertEqual(json.loads(report.read_text())['status'], 'test-failure')
+        result, second = self.invoke('--rerun-failed', str(report))
+        self.assertEqual(result, 1)
+        self.assertEqual(second.report['selection']['main'], ['bad'])
+        executions = self.marker.read_text().splitlines()
+        self.assertCountEqual(executions[:2], ['bad', 'ok'])
+        self.assertEqual(executions[2:], ['bad'])
+
+    def test_list_and_check_only_do_not_execute_or_create_runs(self):
+        result, _ = self.invoke('--list', '--tests', 'ok')
+        self.assertEqual(result, 0); self.assertFalse((self.root / 'runs').exists())
+        self.invoke('--prepare-only', '--tests', 'ok')
+        before = {str(p.relative_to(self.root)) for p in self.root.rglob('*')}
+        result, _ = self.invoke('--check-only', '--tests', 'ok')
+        self.assertEqual(result, 0)
+        self.assertEqual(before, {str(p.relative_to(self.root)) for p in self.root.rglob('*')})
+        self.assertFalse(self.marker.exists())
+        with (self.root / 'CMakeLists.txt').open('a') as stream:
+            stream.write('\n# registration changed\n')
+        with self.assertRaisesRegex(environment.EnvironmentError, 'stale'):
+            self.invoke('--check-only', '--tests', 'ok')
+
+    def test_environment_failure_stops_before_ctest(self):
+        with patch.object(runner.Environment, 'ensure', side_effect=environment.EnvironmentError('wrong DuckDB')):
+            with self.assertRaises(environment.EnvironmentError):
+                self.invoke('--tests', 'ok')
+        reports = list((self.root / 'runs/test-runner').glob('*/report.json'))
+        self.assertEqual(json.loads(reports[0].read_text())['status'], 'environment-failure')
+        self.assertFalse(self.marker.exists())
+
+    def test_existing_unmanaged_build_is_preserved(self):
+        build = self.root / 'active-build'; build.mkdir()
+        marker = build / 'CMakeCache.txt'; marker.write_text('active main terminal')
+        with self.assertRaisesRegex(environment.EnvironmentError, 'unmanaged'):
+            self.invoke('--build-dir', str(build), '--tests', 'ok')
+        self.assertEqual(marker.read_text(), 'active main terminal')
+
+    def test_check_only_rejects_replaced_binary(self):
+        cmake = self.root / 'CMakeLists.txt'
+        executable = self.root / 'build/test-runner/local'
+        snippet = ('file(WRITE "${CMAKE_BINARY_DIR}/local" "#!%s\\nprint(1)\\n")\n' % sys.executable
+                   + 'file(CHMOD "${CMAKE_BINARY_DIR}/local" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)\n'
+                   + 'add_test(NAME local COMMAND "${CMAKE_BINARY_DIR}/local")\n')
+        cmake.write_text(cmake.read_text().replace('include(cmake/TestLabels.cmake)', snippet + 'include(cmake/TestLabels.cmake)'))
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text().replace('cspark_label_tests(core ok bad)', 'cspark_label_tests(core ok bad local)')
+                          .replace('cspark_label_tests(tooling ok bad)', 'cspark_label_tests(tooling ok bad local)'))
+        self.invoke('--prepare-only', '--tests', 'local')
+        executable.write_text('#!%s\nprint(2)\n' % sys.executable)
+        with self.assertRaisesRegex(environment.EnvironmentError, 'Prepared binary changed'):
+            self.invoke('--check-only', '--tests', 'local')
+
+    def test_timeout_stops_only_the_owned_process_group(self):
+        other = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(20)'])
+        try:
+            args = runner.parser().parse_args(['--suite', 'ut', '--tests', 'ok'])
+            instance = runner.Runner(self.root, args)
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = instance.command([sys.executable, '-c', 'import time;time.sleep(20)'],
+                                          allow_failure=True, timeout=.2)
+            self.assertEqual(result.returncode, 124)
+            self.assertTrue(instance.report['commands'][0]['timed_out'])
+            self.assertIsNone(other.poll())
+        finally:
+            other.terminate(); other.wait(timeout=5)
+
+    def test_metadata_only_check_rejects_replaced_binary(self):
+        source = self.root / 'services/catalog'; source.mkdir(parents=True)
+        (source / 'CMakeLists.txt').write_text(
+            'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture NONE)\nenable_testing()\n'
+            + 'file(WRITE "${CMAKE_BINARY_DIR}/iceberg_store" "#!%s\\nprint(1)\\n")\n' % sys.executable
+            + 'file(CHMOD "${CMAKE_BINARY_DIR}/iceberg_store" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)\n'
+            + 'add_test(NAME iceberg_store COMMAND "${CMAKE_BINARY_DIR}/iceberg_store")\n')
+        subprocess.run(['cmake', '-S', str(source), '-B', str(self.root / 'metadata'), '-G', 'Ninja'],
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.invoke('--prepare-only', '--tests', 'iceberg_store')
+        result, _ = self.invoke('--check-only', '--tests', 'iceberg_store')
+        self.assertEqual(result, 0)
+        (self.root / 'metadata/iceberg_store').write_text('#!%s\nprint(2)\n' % sys.executable)
+        with self.assertRaisesRegex(environment.EnvironmentError, 'Prepared metadata binary changed'):
+            self.invoke('--check-only', '--tests', 'iceberg_store')
+
+    def test_case_is_recorded_as_only_that_scenario(self):
+        with (self.root / 'CMakeLists.txt').open('a') as stream:
+            stream.write('add_test(NAME pg_resident COMMAND "%s" "%s" "%s" pg_resident)\n' %
+                         (sys.executable, self.root / 'fixture.py', self.marker))
+            stream.write('set_tests_properties(pg_resident PROPERTIES LABELS "integration;frontend" TIMEOUT 3)\n')
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text().replace('cspark_label_tests(integration absent_it)',
+                                                     'cspark_label_tests(integration pg_resident)'))
+        (self.root / 'scripts/test_pg_resident.py').write_text("parser.add_argument('--case', choices=['tiny'])\n")
+        result, instance = self.invoke('--suite', 'it', '--tests', 'pg_resident', '--case', 'tiny')
+        self.assertEqual(result, 0)
+        self.assertEqual(instance.report['results'][0]['case'], 'tiny')
+        self.assertEqual(instance.report['commands'][-1]['argv'][-2:], ['--case', 'tiny'])
+
+    def test_parallel_slots_and_run_serial_with_real_ctest(self):
+        root = self.root / 'parallel'; (root / 'cmake').mkdir(parents=True)
+        shutil.copyfile(runner.ROOT / 'cmake/TestLabels.cmake', root / 'cmake/TestLabels.cmake')
+        script = root / 'overlap.py'; events = root / 'events.jsonl'
+        script.write_text('''import json,os,sys,time
+def emit(phase):
+    data=(json.dumps([sys.argv[2],phase,time.monotonic()])+"\\n").encode()
+    fd=os.open(sys.argv[1],os.O_WRONLY|os.O_APPEND|os.O_CREAT,0o600)
+    os.write(fd,data);os.close(fd)
+emit('start');time.sleep(.3);emit('end')
+''')
+        names = ['module_boundaries', 'transport_rpc', 'network_cluster']
+        (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\nproject(slots NONE)\nenable_testing()\n'
+            + ''.join('add_test(NAME %s COMMAND "%s" "%s" "%s" %s)\n' % (n, sys.executable, script, events, n) for n in names)
+            + 'set_tests_properties(network_cluster PROPERTIES RUN_SERIAL TRUE)\ninclude(cmake/TestLabels.cmake)\n')
+        for command in [['cmake', '-S', root, '-B', root / 'build', '-G', 'Ninja', '-DCSPARK_TEST_PARALLEL_JOBS=4'],
+                        ['ctest', '--test-dir', root / 'build', '-j', '4', '--output-on-failure']]:
+            subprocess.run(list(map(str, command)), check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        intervals = {}
+        for line in events.read_text().splitlines():
+            name, phase, stamp = json.loads(line); intervals.setdefault(name, {})[phase] = stamp
+        a, b, serial = [intervals[n] for n in names]
+        self.assertLess(max(a['start'], b['start']), min(a['end'], b['end']))
+        for other in (a, b):
+            self.assertTrue(serial['end'] <= other['start'] or other['end'] <= serial['start'])
+        raw = subprocess.check_output(['ctest', '--test-dir', str(root / 'build'), '--show-only=json-v1'], text=True)
+        test = next(t for t in json.loads(raw)['tests'] if t['name'] == 'network_cluster')
+        properties = {p['name']: p['value'] for p in test['properties']}
+        self.assertEqual(properties['PROCESSORS'], 4)
+        self.assertTrue(properties['RUN_SERIAL'])
+
+
+if __name__ == '__main__':
+    unittest.main()

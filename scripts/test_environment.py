@@ -1,0 +1,344 @@
+"""Pinned test environment preparation; all writes stay in the owning checkout."""
+import gzip
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import uuid
+
+from bootstrap_provenance import (HUDI_SOURCES, HUDI_OUTPUTS, ORACLE_SOURCES,
+                                  ORACLE_OUTPUTS, fingerprint, verify_receipt)
+
+PYTHON_PACKAGES = {'duckdb': '2.0.0', 'pyiceberg': '0.10.0',
+                   'pyarrow': '26.0.0', 'moto': '5.2.4'}
+
+
+class EnvironmentError(RuntimeError):
+    pass
+
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def local_path(root, path):
+    """Reject symlinks/paths escaping the checkout before any mutation."""
+    root, path = Path(root).resolve(), Path(path).absolute()
+    if not path.resolve().is_relative_to(root):
+        raise EnvironmentError('Refusing to write outside this checkout: ' + str(path))
+    return path
+
+
+def load_module(root, name):
+    spec = importlib.util.spec_from_file_location(name, Path(root) / 'scripts' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def default_jobs(cpus=None, memory=None):
+    cpus = cpus or os.cpu_count() or 2
+    if memory is None:
+        try:
+            memory = (int(subprocess.check_output(['sysctl', '-n', 'hw.memsize'], text=True))
+                      if platform.system() == 'Darwin' else
+                      os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'))
+        except (OSError, ValueError):
+            memory = 4 * 1024**3
+    slots = max(1, memory // (2 * 1024**3))
+    return min(8, cpus, slots), min(12, cpus, slots)
+
+
+def python_versions(python):
+    code = ('import importlib.metadata,json,duckdb; v={'
+            + ','.join(repr(k) + ':importlib.metadata.version(' + repr(k) + ')'
+                       for k in PYTHON_PACKAGES) + '}; '
+            'assert duckdb.__version__==v["duckdb"]; print(json.dumps(v))')
+    try:
+        result = subprocess.run([str(python), '-c', code], text=True, capture_output=True, timeout=30,
+                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        return json.loads(result.stdout) if result.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def venv_python(explicit=None):
+    candidates = ([str(explicit)] if explicit else [sys.executable] +
+                  [shutil.which(name) for name in ('python3.12', 'python3.11', 'python3.13', 'python3')])
+    for candidate in dict.fromkeys(filter(None, candidates)):
+        try:
+            result = subprocess.run([candidate, '-c', 'import json,sys;print(json.dumps(list(sys.version_info[:2])))'],
+                                    capture_output=True, text=True, timeout=10,
+                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+            version = json.loads(result.stdout)
+            if result.returncode == 0 and tuple(version) >= (3, 11):
+                return candidate, '.'.join(map(str, version))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+    return None, 'unavailable'
+
+
+def verify_duckdb(root, directory):
+    try:
+        pin = load_module(root, 'bootstrap_duckdb')
+        target = pin.native_target()
+        if target is None:
+            return False
+        checksum, _, library = pin.ARTIFACTS[target]
+        archive = directory / ('duckdb-shared-libs-' + target + '.tar.gz')
+        if digest(archive) != checksum or digest(directory / ('v' + pin.VERSION + '-source.tar.gz')) != pin.SOURCE_SHA256:
+            return False
+        with tarfile.open(archive) as bundle:
+            for name in ('duckdb.h', library):
+                member = next(m for m in bundle if m.isfile() and Path(m.name).name == name)
+                if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(directory / name):
+                    return False
+        with tarfile.open(directory / ('v' + pin.VERSION + '-source.tar.gz')) as bundle:
+            prefix = 'duckdb-' + pin.VERSION + '/src/include/'
+            count = 0
+            for member in bundle:
+                if member.isfile() and member.name.startswith(prefix):
+                    count += 1
+                    path = directory / 'source/src/include' / member.name[len(prefix):]
+                    if hashlib.sha256(bundle.extractfile(member).read()).hexdigest() != digest(path):
+                        return False
+            return count > 0
+    except (OSError, ValueError, KeyError, StopIteration, tarfile.TarError):
+        return False
+
+
+def verify_pg(root, directory):
+    try:
+        pin = load_module(root, 'bootstrap_pg')
+        receipt = json.loads((directory / 'portal-build.json').read_text())
+        version = subprocess.check_output([str(directory / 'install/bin/pg_config'), '--version'], text=True, timeout=10).strip()
+        return (version == 'PostgreSQL ' + pin.VERSION
+                and receipt.get('archive_sha256') == pin.SHA256
+                and receipt.get('patch_sha256') == digest(Path(root) / 'patches/postgresql/0001-portal-engine.patch')
+                and (directory / 'install/include/postgresql/server/tcop/portal_engine.h').is_file())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def verify_extensions(root, directory):
+    try:
+        pin = load_module(root, 'bootstrap_duckdb_extensions')
+        for name, checksum in pin.PLATFORM_PINS[pin.native_platform()].items():
+            archive = directory / (name + '.gz')
+            if digest(archive) != checksum:
+                return False
+            if hashlib.sha256(gzip.decompress(archive.read_bytes())).hexdigest() != digest(directory / (name + '.duckdb_extension')):
+                return False
+        return True
+    except (OSError, ValueError, KeyError, EOFError):
+        return False
+
+
+def java_home(explicit):
+    candidates = [explicit, os.environ.get('JAVA_HOME')]
+    if platform.system() == 'Darwin':
+        result = subprocess.run(['/usr/libexec/java_home', '-v', '17'], capture_output=True, text=True)
+        if result.returncode == 0:
+            candidates.append(result.stdout.strip())
+    java = shutil.which('java')
+    if java:
+        candidates.append(str(Path(java).resolve().parent.parent))
+    for home in filter(None, candidates):
+        result = subprocess.run([str(Path(home) / 'bin/java'), '-version'], capture_output=True, text=True)
+        if result.returncode == 0 and 'version "17.' in result.stderr:
+            return str(Path(home).resolve())
+    raise EnvironmentError('JDK 17 required; pass --java-home PATH')
+
+
+class Environment:
+    def __init__(self, root, args, command):
+        self.root, self.args, self.command = Path(root), args, command
+        self.deps = self.root / '.deps'
+        self.base = local_path(root, self.deps / 'test-runner')
+        self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'
+        self.pg = Path(args.pg_deps).absolute() if args.pg_deps else self.base / ('pg-' + digest(self.root / 'patches/postgresql/0001-portal-engine.patch')[:12])
+        self.python_builder, builder_version = ((None, 'external') if args.test_python else venv_python(args.venv_python))
+        python_key = hashlib.sha256((json.dumps(PYTHON_PACKAGES, sort_keys=True) + builder_version).encode()).hexdigest()[:12]
+        # Preserve argv[0]'s venv path: resolving its symlink selects base Python.
+        self.python = Path(args.test_python).absolute() if args.test_python else self.base / ('python-' + python_key) / 'bin/python'
+        if not args.test_python:
+            for candidate in sorted(self.base.glob('python-' + python_key + '*')):
+                if python_versions(candidate / 'bin/python') == PYTHON_PACKAGES:
+                    self.python = candidate / 'bin/python'
+                    break
+        self.extensions = Path(args.extensions_dir).absolute() if args.extensions_dir else self.base / 'extensions-2.0.0'
+        self.hudi = self.base / ('hudi-' + fingerprint(root, HUDI_SOURCES)[:12])
+        self.oracle = self.base / ('metadata-oracle-' + fingerprint(root, ORACLE_SOURCES)[:12])
+        self.metadata = self.base / 'metadata-build'
+        self.fixture_sources = ['scripts/create_iceberg_fixture.py']
+        self.fixture_outputs = ['fixture.txt', 'wrong-field.metadata.json', 'test']
+        fixture_key = 'iceberg-fixture-' + fingerprint(root, self.fixture_sources)[:12]
+        self.fixture = self.base / fixture_key
+        for candidate in sorted(self.base.glob(fixture_key + '*')):
+            if verify_receipt(root, candidate, self.fixture_sources, self.fixture_outputs):
+                self.fixture = candidate
+                break
+
+    def bootstrap(self, name, arguments):
+        for option in ('--destination', '--deps', '--build-dir'):
+            if option in arguments:
+                local_path(self.root, arguments[arguments.index(option) + 1])
+        self.command([sys.executable, self.root / 'scripts' / name, *arguments])
+
+    def provision(self, option, name, arguments):
+        if getattr(self.args, option):
+            raise EnvironmentError('--' + option.replace('_', '-') + ' is read-only and failed verification; omit it to prepare an isolated dependency')
+        self.bootstrap(name, arguments)
+
+    def cache_archives(self, cache):
+        """Copy only immutable downloads; bootstrap still validates their pins."""
+        if not cache:
+            return
+        cache = Path(cache).resolve()
+        targets = [(self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
+                   (self.pg, cache, ('postgresql-*.tar.bz2',)),
+                   (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),
+                   (self.deps, cache, ('avro-source.tar.gz', 'iceberg-cpp-source.tar.gz', 'pyarrow-25*.whl')),
+                   (self.extensions, cache / 'duckdb_extensions', ('*.gz',))]
+        for destination, origin, patterns in targets:
+            if ((destination == self.duckdb and self.args.duckdb_root)
+                    or (destination == self.pg and self.args.pg_deps)
+                    or (destination == self.extensions and self.args.extensions_dir)):
+                continue
+            for pattern in patterns:
+                for source in origin.glob(pattern):
+                    target = local_path(self.root, destination / source.name)
+                    if not target.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, target)
+        # Bootstrap checks the explicit pins before supplying file URLs. Copy
+        # archives only, never generated CMake, sources, libraries or objects.
+        cached_names = {'v4.7.1.tar.gz': 'croaring-v4.7.1.tar.gz',
+                        'apache-arrow-nanoarrow-0.9.0.tar.gz': 'apache-arrow-nanoarrow-0.9.0.tar.gz',
+                        'utf8proc-2.10.0.tar.gz': 'utf8proc-2.10.0.tar.gz',
+                        'json.tar.xz': 'nlohmann-json-3.11.3.tar.xz'}
+        for build in (cache / 'metadata-build', cache / 'test-runner/metadata-build'):
+            for source in build.glob('_deps/*-subbuild/*-populate-prefix/src/*'):
+                if source.is_file() and source.name in cached_names:
+                    target = local_path(self.root, self.deps / cached_names[source.name])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists():
+                        if digest(target) == digest(source):
+                            continue
+                        target.rename(target.with_name(target.name + '.retained-' + uuid.uuid4().hex[:8]))
+                    shutil.copyfile(source, target)
+
+    def ensure(self, features, prepare):
+        errors = []
+
+        def require(ok, message, action):
+            if not ok():
+                if prepare:
+                    action()
+                    if not ok():
+                        raise EnvironmentError('Preparation verification failed: ' + message)
+                else:
+                    errors.append(message)
+
+        if prepare:
+            local_path(self.root, self.deps).mkdir(exist_ok=True)
+            self.base.mkdir(exist_ok=True)
+            self.cache_archives(self.args.cache_from)
+        if 'native' in features:
+            require(lambda: verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
+                    lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--destination', self.duckdb]))
+            require(lambda: verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
+                    lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
+        if 'python' in features:
+            def prepare_python():
+                if self.args.test_python:
+                    raise EnvironmentError('--test-python is read-only and does not match pinned packages')
+                if self.python_builder is None:
+                    raise EnvironmentError('Pinned DuckDB/PyArrow need Python >=3.11; install it or pass --venv-python PATH')
+                destination = self.python.parent.parent
+                if destination.exists():
+                    # Preserve interrupted/old environments instead of repairing
+                    # a directory that another process might already be using.
+                    destination = destination.with_name(destination.name + '-' + uuid.uuid4().hex[:8])
+                    self.python = destination / 'bin/python'
+                local_path(self.root, destination)
+                self.command([self.python_builder, '-m', 'venv', destination])
+                self.command([self.python, '-m', 'pip', 'install', 'duckdb==2.0.0',
+                              'pyiceberg[sql-sqlite,pyarrow]==0.10.0', 'pyarrow==26.0.0', 'moto[server]==5.2.4'])
+            require(lambda: python_versions(self.python) == PYTHON_PACKAGES, 'Python package versions mismatch', prepare_python)
+        if 'extensions' in features:
+            require(lambda: verify_extensions(self.root, self.extensions), 'DuckDB extension checksums mismatch',
+                    lambda: self.provision('extensions_dir', 'bootstrap_duckdb_extensions.py', ['--destination', self.extensions]))
+            if not errors:
+                self.command([self.python, '-c',
+                              'import duckdb,sys; c=duckdb.connect(); '
+                              '[c.execute("LOAD "+chr(39)+p.replace(chr(39),chr(39)*2)+chr(39)) for p in sys.argv[1:]]',
+                              *[self.extensions / (name + '.duckdb_extension') for name in ('avro', 'httpfs', 'iceberg')]])
+        if features & {'hudi', 'oracle'}:
+            home = java_home(self.args.java_home)
+            if 'hudi' in features:
+                require(lambda: verify_receipt(self.root, self.hudi, HUDI_SOURCES, HUDI_OUTPUTS), 'Hudi/oracle source or build receipt mismatch',
+                        lambda: self.bootstrap('bootstrap_hudi.py', ['--java-home', home, '--with-oracle', '--destination', self.hudi]))
+            if 'oracle' in features:
+                require(lambda: verify_receipt(self.root, self.oracle, ORACLE_SOURCES, ORACLE_OUTPUTS), 'Metadata oracle source/build receipt mismatch',
+                        lambda: self.bootstrap('bootstrap_metadata_oracle.py', ['--java-home', home, '--destination', self.oracle]))
+        if 'metadata' in features:
+            if prepare:
+                # Immutable sources/archives use the existing bootstrap; the build
+                # is separate from .deps/metadata-build used by other terminals.
+                compiler = self.args.metadata_compiler or os.environ.get('CXX') or ('/opt/homebrew/opt/llvm/bin/clang++'
+                    if Path('/opt/homebrew/opt/llvm/bin/clang++').exists() else 'clang++')
+                for name in ('iceberg-pinned', 'arrow25'):
+                    local_path(self.root, self.deps / name)
+                self.bootstrap('bootstrap_iceberg.py', ['--compiler', compiler, '--jobs', str(self.args.build_jobs),
+                                                       '--configure-only', '--build-dir', self.metadata,
+                                                       '--hudi-bridge', self.hudi / 'run'])
+                self.command(['cmake', '--build', self.metadata, '-j', str(self.args.build_jobs)])
+            elif not (self.metadata / 'cspark-metadata').is_file():
+                errors.append('Independent metadata build missing')
+        if 'fixture' in features:
+            def prepare_fixture():
+                from bootstrap_provenance import write_receipt
+                if self.fixture.exists():
+                    self.fixture = self.fixture.with_name(self.fixture.name + '-' + uuid.uuid4().hex[:8])
+                local_path(self.root, self.fixture)
+                self.command([self.python, self.root / 'scripts/create_iceberg_fixture.py', self.fixture])
+                write_receipt(self.root, self.fixture, self.fixture_sources, self.fixture_outputs)
+            require(lambda: verify_receipt(self.root, self.fixture, self.fixture_sources, self.fixture_outputs),
+                    'Iceberg fixture/source receipt mismatch', prepare_fixture)
+        if errors:
+            raise EnvironmentError('; '.join(errors) + '; run with --prepare-only first')
+        # Verify the actual native library, not just a copied manifest.
+        if 'native' in features:
+            library = self.duckdb / ('libduckdb.dylib' if platform.system() == 'Darwin' else 'libduckdb.so')
+            self.command([sys.executable, '-c',
+                          'import ctypes,sys; d=ctypes.CDLL(sys.argv[1]); d.duckdb_library_version.restype=ctypes.c_char_p; '
+                          'assert d.duckdb_library_version().decode().removeprefix("v")=="2.0.0"', library])
+
+    def cmake_arguments(self, features):
+        return ['-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
+                '-UCSPARK_PQ_LIBRARY', '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
+                '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
+                '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
+                '-DCSPARK_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),
+                '-DCSPARK_METADATA_ORACLE=' + str(self.oracle / 'run'),
+                '-DCSPARK_METADATA_BINARY=' + str(self.metadata / 'cspark-metadata'),
+                '-DCSPARK_S3_TEST_PYTHON=' + (str(self.python) if 'python' in features else ''),
+                '-DCSPARK_ICEBERG_FIXTURE=' + (str(self.fixture) if 'fixture' in features else ''),
+                '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
+
+    def identity(self, features):
+        paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg)} if 'native' in features else {}
+        for feature, value in [('python', self.python), ('extensions', self.extensions),
+                               ('hudi', self.hudi), ('oracle', self.oracle), ('metadata', self.metadata)]:
+            if feature in features:
+                paths[feature] = str(value)
+        if 'python' in features:
+            paths['python_versions'] = python_versions(self.python)
+        return paths

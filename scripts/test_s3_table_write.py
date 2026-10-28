@@ -547,7 +547,7 @@ try:
             assert released_table.scan().to_arrow().num_rows == 3
         finally:
             child.kill(); child.wait(); child.stderr.close()
-        # Kill a real Coordinator after one selected S3 sink, while the other runs.
+        # Complete the physical handoff before testing native commit crash/replay.
         for name, amount in [('fast', 1000), ('slow', 100000000)]:
             source = root / f'resume-{name}.parquet'
             pq.write_table(pa.table({'user_id': [0 if name == 'fast' else 1], 'amount': [amount]}), source)
@@ -567,41 +567,26 @@ try:
                 time.sleep(.01)
             worker_endpoint = (work / 'endpoint').read_text().split()[0]
             job = root / 'resume-job'
-            coordinator = subprocess.Popen([sys.argv[1], 'recovery-fixture', recovery_proxy.endpoint, str(job), worker_endpoint,
+            coordinator = subprocess.Popen([sys.argv[1], 'handoff-fixture', recovery_proxy.endpoint, str(job), worker_endpoint,
                 str(root / 'resume-write'), sys.argv[3], str(now + 16)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                if coordinator.poll() is not None:
-                    raise RuntimeError('fixture exited before kill: ' + coordinator.stderr.read().decode())
-                selected = list((job / 'tasks').glob('*.selected'))
-                if len(selected) == 1:
-                    break
-                time.sleep(.005)
-            else:
-                raise RuntimeError('no selected sink before deadline')
-            coordinator.kill(); coordinator.wait(); coordinator.stderr.close(); coordinator = None
-            assert not (job / 'terminal.intent').exists()
-            context_path = job / 'insert.context'
-            context = context_path.read_text()
+            _, stderr = coordinator.communicate(timeout=30)
+            assert coordinator.returncode == 0, stderr.decode()
+            coordinator.stderr.close(); coordinator = None
+            assert not (job / 'execution.context').exists() and not (job / 'tasks').exists()
+            context = (job / 'insert.context').read_text()
             query = shlex.split(context.splitlines()[1])[0]
-            selected_before = {p.name: p.read_bytes() for p in (job / 'tasks').glob('*.selected')}
-            assert len(selected_before) == 1
-            # Invalid transaction identity must fail before quarantine or dispatch.
-            context_path.unlink(); context_path.write_text(context.replace('"remote-resume"', '"missing-request"'))
-            resume = [sys.argv[2], 'resume-remote-handoff', str(job), query, worker_endpoint]
-            assert 'existing Prepared request' in run(resume, False).stderr
-            assert not (job / 'terminal.intent').exists()
-            context_path.unlink(); context_path.write_text(context)
-            commit_recovered = [sys.argv[2], 'commit-recovered-insert', str(job), query]
-            assert 'publishing remote handoff' in run(commit_recovered, False).stderr
+            commit_recovered = [sys.argv[1], 'commit-published-fixture', str(job), query]
             assert not (root / 'resume-write').exists()
-            assert 'handoff-published=' in run(resume).stdout
-            for name, content in selected_before.items():
-                assert (job / 'tasks' / name).read_bytes() == content
+            context_path = job / 'insert.context'
+            context_path.unlink(); context_path.write_text(context.replace('"remote-resume"', '"missing-request"'))
+            assert 'existing Prepared request' in run(commit_recovered, False).stderr
+            assert not (root / 'resume-write').exists()
+            context_path.unlink(); context_path.write_text(context)
             marker = (job / 'table-output/selected-remote.txt').read_text().splitlines()
             outputs = [shlex.split(line) for line in marker if line.startswith('task ')]
             assert len(outputs) == 2
-            assert sorted(int(row[3]) for row in outputs) == [0, 1]
+            assert sorted(int(row[2]) for row in outputs) == [0, 1]
+            assert all(int(row[3]) == 0 for row in outputs)
             assert not list(job.rglob('*.parquet'))
             import duckdb
             # Read actual remote Parquet and compare each partition with single-node SQL.
@@ -611,10 +596,8 @@ try:
                 value = duckdb.sql(f'SELECT CAST(SUM(sin(i)) AS BIGINT) FROM range({amount}) r(i)').fetchall()[0][0]
                 expected.append({'user_id': user_id, 'amount': value})
             assert sorted(rows, key=lambda row: row['user_id']) == expected
-            assert 'terminal' in run(resume, False).stderr
             with sqlite3.connect(database) as db:
                 assert db.execute("SELECT COUNT(*) FROM commits WHERE request_id='remote-resume'").fetchone()[0] == 0
-            task_records = {p.name: p.read_bytes() for p in (job / 'tasks').iterdir() if p.is_file()}
             marker_path = job / 'table-output/selected-remote.txt'
             original_marker = marker_path.read_bytes()
             marker_path.unlink(); marker_path.write_bytes(original_marker + b'corrupt')
@@ -636,7 +619,7 @@ try:
                 try:
                     assert recovery_proxy.reply_ready.wait(10), repr(recovery_proxy.errors)
                     assert writer.poll() is None
-                    assert 'owned by another coordinator' in run(commit_recovered, False).stderr
+                    assert 'operation already running' in run(commit_recovered, False).stderr
                     writer.kill()
                     stdout, stderr = writer.communicate(timeout=5)
                     assert writer.returncode == -signal.SIGKILL, (stdout, stderr)
@@ -733,7 +716,7 @@ try:
             child.kill(); child.wait()
             pending = run(commit_recovered)
             assert 'revision=12' in pending.stdout and 'cleanup pending' in pending.stderr
-            assert task_records == {p.name: p.read_bytes() for p in (job / 'tasks').iterdir() if p.is_file()}
+            assert not (job / 'tasks').exists() and not (job / 'execution.context').exists()
             recovered_table = StaticTable.from_metadata('s3://cspark-test/remote-resume/table.metadata.json', properties)
             assert recovered_table.scan().to_arrow().num_rows == 5
             assert released_table.scan().to_arrow().num_rows == 3

@@ -129,9 +129,12 @@ try:
     grants=[shlex.split(line) for line in (first_job.parent/'scheduling.log').read_text().splitlines()]
     fifo_grants=[row[3] for row in grants if row[3] in ('fifo-first','fifo-second')]
     assert fifo_grants==['fifo-first']*8+['fifo-second']*2,fifo_grants
-    for job in (first_job,second_job):
-        transitions=[shlex.split(line) for line in (job/'stages.log').read_text().splitlines()]
-        assert any(row[3]=='completed' and int(row[2])>0 for row in transitions),transitions
+    for job,count in ((first_job,8),(second_job,2)):
+        events=[shlex.split(line) for line in (job/'events.log').read_text().splitlines()]
+        selected=[row for row in events if row[3]=='selected']
+        assert len(selected)==count and len({row[1] for row in selected})==count,selected
+        assert all(any(field.startswith('round=') and int(field.split('=')[1])>0 for field in row) for row in selected),selected
+        assert not (job/'stages.log').exists() and not (job/'stage-rounds').exists()
     wait(lambda: all(m['reserved']==0 for m in members(address)))
     # Cancel a waiting query and verify the next query can use the released queue.
     cli('cluster-submit',address,'queue-head','--sql','slow-many')
@@ -211,7 +214,7 @@ try:
         list(executor.map(query,range(len(queries))))
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
-    evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','stage lifecycle logs','scheduler diagnostics','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
+    evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','live task selection and stage rounds','scheduler diagnostics','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
                         'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,

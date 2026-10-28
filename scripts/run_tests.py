@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""The supported entry point for cspark test preparation, selection and execution."""
+import sys
+sys.dont_write_bytecode = True
+
+import argparse
+import ast
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import uuid
+import xml.etree.ElementTree as ET
+
+from bootstrap_provenance import fingerprint
+from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
+
+ROOT = Path(__file__).resolve().parents[1]
+TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
+AUXILIARY = {
+    'runner': ('ut', 'test_test_runner.py'),
+    'http_observer': ('ut', 'test_http_observer.py'),
+    'profile_summary': ('ut', 'test_profile_summary.py'),
+    'hudi_oracle_session': ('ut', 'test_hudi_oracle_session.py'),
+    'resident_binding': ('it', 'test_resident_binding.py'),
+}
+
+
+def source_tests(root):
+    """The CMake source owns expected names; optional dependencies cannot hide them."""
+    text = (root / 'CMakeLists.txt').read_text()
+    labels = (root / 'cmake/TestLabels.cmake').read_text()
+    tiers = {}
+    for tier in TIERS.values():
+        match = re.search(r'cspark_label_tests\(' + tier + r'\s+(.*?)\)', labels, re.S)
+        if not match:
+            raise EnvironmentError('Missing CMake tier declaration: ' + tier)
+        for name in match[1].split():
+            if name in tiers:
+                raise EnvironmentError('Duplicate tier for ' + name)
+            tiers[name] = tier
+    commands = dict(re.findall(r'add_test\(NAME\s+(\w+)\s+COMMAND\s+(.*?)\)\s*', text, re.S))
+    for name in commands:
+        if name not in tiers:
+            raise EnvironmentError('Unclassified source test: ' + name)
+    return commands, tiers
+
+
+def select_tests(commands, tiers, suite, names, metadata_names=None):
+    metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
+    main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
+    auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
+    if suite == 'tooling':
+        main, auxiliary = set(), {'runner'}
+    metadata = set(metadata_names) if suite == 'all' else set()
+    if names:
+        allowed = set(commands) | set(AUXILIARY) | metadata_names
+        unknown = set(names) - allowed
+        if unknown:
+            raise EnvironmentError('Unknown test names: ' + ', '.join(sorted(unknown)))
+        # Explicit metadata selection permits focused independent-service checks.
+        if suite != 'tooling':
+            metadata |= set(names) & metadata_names
+        main &= set(names)
+        auxiliary &= set(names)
+        metadata &= set(names)
+    if not (main or auxiliary or metadata):
+        raise EnvironmentError('Selection is empty; no tests were run')
+    return {'main': sorted(main), 'auxiliary': sorted(auxiliary), 'metadata': sorted(metadata)}
+
+
+def features_for(selection, commands):
+    features = {'native'} if selection['main'] or selection['metadata'] else set()
+    for name in selection['main']:
+        body = commands[name]
+        for marker, feature in [('CSPARK_S3_TEST_PYTHON', 'python'),
+                                ('CSPARK_DUCKDB_EXTENSIONS', 'extensions'),
+                                ('CSPARK_HUDI', 'hudi'), ('CSPARK_METADATA_ORACLE', 'oracle'),
+                                ('CSPARK_METADATA_BINARY', 'metadata'), ('CSPARK_ICEBERG_FIXTURE', 'fixture')]:
+            if marker in body:
+                features.add(feature)
+    if selection['metadata']:
+        features.add('metadata')
+    if 'resident_binding' in selection['auxiliary']:
+        features.add('python')
+    if features & {'extensions', 'fixture'}:
+        features.add('python')
+    return features
+
+
+def validate_registration(tests, expected, jobs, labelled=True, complete=False):
+    by_name = {test['name']: test for test in tests}
+    missing = set(expected) - set(by_name)
+    if missing:
+        raise EnvironmentError('Tests missing from CTest registration: ' + ', '.join(sorted(missing)))
+    if complete and set(by_name) - set(expected):
+        raise EnvironmentError('Registered tests missing from the source selection manifest: ' + ', '.join(sorted(set(by_name) - set(expected))))
+    if len(by_name) != len(tests):
+        raise EnvironmentError('Duplicate CTest registration')
+    for name in expected:
+        test = by_name[name]
+        properties = {p['name']: p['value'] for p in test.get('properties', [])}
+        if labelled:
+            labels = set(properties.get('LABELS', []))
+            if len(labels & set(TIERS.values())) != 1 or not labels - set(TIERS.values()):
+                raise EnvironmentError('Invalid test labels: ' + name)
+            if not 1 <= int(properties.get('PROCESSORS', 1)) <= jobs:
+                raise EnvironmentError('Invalid resource slots: ' + name)
+        # Executable presence is checked after the selected build targets finish.
+        command = test.get('command', [])
+        if not command or not Path(command[0]).is_file():
+            raise EnvironmentError('Unbuilt test executable: ' + name)
+    return [by_name[name] for name in expected]
+
+
+def selected_targets(root, commands, names):
+    text = (root / 'CMakeLists.txt').read_text()
+    executables = set(re.findall(r'add_executable\((\w+)', text))
+    targets = set()
+    for name in names:
+        body = commands[name]
+        targets.update(re.findall(r'\$<TARGET_FILE:(\w+)>', body))
+        first = body.split()[0].strip('"')
+        if first in executables:
+            targets.add(first)
+    return sorted(targets)
+
+
+def source_fingerprint(root):
+    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches']
+    return fingerprint(root, [name for name in names if (root / name).exists()])
+
+
+def require_tools(metadata=False):
+    tools = {}
+    for name in ('cmake', 'ctest', 'ninja'):
+        executable = shutil.which(name)
+        if executable is None:
+            raise EnvironmentError('Required tool missing: ' + name)
+        version = subprocess.check_output([executable, '--version'], text=True).splitlines()[0]
+        if name != 'ninja':
+            match = re.search(r'(\d+)\.(\d+)\.(\d+)', version)
+            minimum = (3, 25, 0) if metadata and name == 'cmake' else (3, 21, 0)
+            if not match or tuple(map(int, match.groups())) < minimum:
+                raise EnvironmentError(name + ' version is too old: ' + version)
+        tools[name] = {'path': executable, 'version': version}
+    return tools
+
+
+def test_environment(base, extensions):
+    env = dict(base)
+    for key in list(env):
+        if key.lower() in ('http_proxy', 'https_proxy', 'all_proxy'):
+            env.pop(key)
+    env.pop('CSPARK_PRIVATE_PG_DEBUG', None)
+    env['NO_PROXY'] = env['no_proxy'] = 'localhost,127.0.0.1,::1'
+    env['CSPARK_EXTENSION_DIRECTORY'] = str(extensions)
+    return env
+
+
+def junit_results(path, namespace, expected):
+    if not path.is_file():
+        return [{'name': name, 'namespace': namespace, 'status': 'not-run'} for name in expected]
+    try:
+        cases = {case.attrib['name']: case for case in ET.parse(path).iter('testcase')}
+    except ET.ParseError:
+        cases = {}
+    results = []
+    for name in expected:
+        case = cases.get(name)
+        status = ('not-run' if case is None or case.get('status') == 'notrun' else 'failed' if case.find('failure') is not None
+                  or case.find('error') is not None else 'skipped' if case.find('skipped') is not None else 'passed')
+        results.append({'name': name, 'namespace': namespace, 'status': status,
+                        'seconds': float(case.get('time', 0)) if case is not None else 0})
+    return results
+
+
+def positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError('must be positive')
+    return number
+
+
+def parser():
+    jobs, build_jobs = default_jobs()
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument('--suite', choices=['ut', 'it', 'system', 'all', 'tooling'], default='all')
+    result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
+    result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
+    result.add_argument('--jobs', type=positive, default=jobs, help='CTest resource slots (default %(default)s)')
+    result.add_argument('--build-jobs', type=positive, default=build_jobs, help='Build parallelism (default %(default)s)')
+    modes = result.add_mutually_exclusive_group()
+    modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
+    modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
+    modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
+    result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
+    result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
+    result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
+    result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
+    result.add_argument('--rerun-failed', type=Path, help='Rerun failed/not-run names from a prior report.json')
+    result.add_argument('--cache-from', type=Path, help='Read-only archive cache (.deps from another checkout)')
+    python_options = result.add_mutually_exclusive_group()
+    python_options.add_argument('--test-python', type=Path, help='Read-only pre-existing Python; pinned packages are required')
+    python_options.add_argument('--venv-python', type=Path, help='Python >=3.11 used to create an isolated test venv')
+    result.add_argument('--duckdb-root', type=Path, help='Read-only existing DuckDB, verified against pinned archives')
+    result.add_argument('--pg-deps', type=Path, help='Read-only existing PG, verified against version and patch provenance')
+    result.add_argument('--extensions-dir', type=Path, help='Read-only existing extensions, verified against pinned archives')
+    result.add_argument('--java-home', type=Path)
+    result.add_argument('--metadata-compiler')
+    return result
+
+
+class Runner:
+    def __init__(self, root, args):
+        self.root, self.args = Path(root).resolve(), args
+        self.build = local_path(self.root, self.root / args.build_dir)
+        self.output = None
+        self.report = {'version': 1, 'root': str(self.root), 'suite': args.suite,
+                       'jobs': args.jobs, 'build_jobs': args.build_jobs,
+                       'status': 'preparing', 'commands': [], 'results': []}
+
+    def save_report(self):
+        if self.output:
+            temporary = self.output / 'report.json.tmp'
+            temporary.write_text(json.dumps(self.report, indent=2) + '\n')
+            temporary.replace(self.output / 'report.json')
+
+    def command(self, args, env=None, capture=False, allow_failure=False, timeout=None):
+        args = list(map(str, args))
+        env = dict(os.environ if env is None else env, PYTHONDONTWRITEBYTECODE='1')
+        log = self.output / ('command-%03d.log' % (len(self.report['commands']) + 1)) if self.output else None
+        record = {'argv': args, 'log': str(log) if log else None}
+        self.report['commands'].append(record)
+        self.save_report()
+        if timeout is None and not allow_failure:
+            timeout = self.args.prepare_timeout
+        label = Path(args[1]).name if len(args) > 1 and args[1].endswith('.py') else ' '.join(args[:2])
+        print('Preparing/checking: ' + label + ('; log: ' + str(log) if log else ''), flush=True)
+        # A private process group lets interruption stop only this runner's children.
+        with (log.open('w') if log else open(os.devnull, 'w')) as stream:
+            process = subprocess.Popen(args, cwd=self.root, env=env, start_new_session=True,
+                                       stdout=subprocess.PIPE if capture else stream,
+                                       stderr=stream, text=True)
+            try:
+                stdout, _ = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    stdout, _ = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    stdout, _ = process.communicate()
+                record['timed_out'] = True
+                process.returncode = 124
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                raise
+        record['returncode'] = process.returncode
+        self.save_report()
+        if capture and log:
+            with log.open('a') as stream:
+                stream.write(stdout or '')
+        if process.returncode and not allow_failure:
+            reason = 'Preparation timed out; adjust --prepare-timeout' if record.get('timed_out') else 'Command failed (%s)' % process.returncode
+            raise EnvironmentError('%s; inspect %s' % (reason, log or args[0]))
+        return subprocess.CompletedProcess(args, process.returncode, stdout)
+
+    def selection(self):
+        commands, tiers = source_tests(self.root)
+        service = self.root / 'services/catalog/CMakeLists.txt'
+        metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', service.read_text())) if service.exists() else set()
+        names = self.args.tests
+        if self.args.rerun_failed:
+            if names:
+                raise EnvironmentError('--tests and --rerun-failed cannot be combined')
+            previous = json.loads(self.args.rerun_failed.read_text())
+            if Path(previous['root']).resolve() != self.root:
+                raise EnvironmentError('Failure report belongs to another checkout')
+            names = [r['name'] for r in previous['results'] if r['status'] in ('failed', 'not-run', 'skipped')]
+            if not self.args.case:
+                self.args.case = previous.get('case')
+            if not names:
+                raise EnvironmentError('No failed tests in the supplied report')
+        selection = select_tests(commands, tiers, self.args.suite, names, metadata_names)
+        for name in selection['auxiliary']:
+            if not (self.root / 'scripts' / AUXILIARY[name][1]).is_file():
+                raise EnvironmentError('Missing auxiliary test module: ' + name)
+        if self.args.case and selection != {'main': ['pg_resident'], 'auxiliary': [], 'metadata': []}:
+            raise EnvironmentError('--case requires exactly --tests pg_resident')
+        if self.args.case:
+            choices = []
+            for node in ast.walk(ast.parse((self.root / 'scripts/test_pg_resident.py').read_text())):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == 'add_argument' and node.args
+                        and isinstance(node.args[0], ast.Constant) and node.args[0].value == '--case'):
+                    choices = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'choices')
+            if self.args.case not in choices:
+                raise EnvironmentError('Unknown pg_resident case: ' + self.args.case)
+        self.report['selection'] = selection
+        self.report['case'] = self.args.case
+        return commands, selection
+
+    def prepare_build(self, environment, features, commands, selection, prepare):
+        if prepare:
+            if (self.build / 'CMakeCache.txt').exists() and not (self.build / 'test-runner.json').exists():
+                raise EnvironmentError('Preserving unmanaged build directory; choose another --build-dir')
+            cache = self.build / 'CMakeCache.txt'
+            if cache.exists() and ('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(self.root)) not in cache.read_text().splitlines():
+                raise EnvironmentError('Build directory belongs to another source checkout')
+            self.build.mkdir(parents=True, exist_ok=True)
+            (self.build / 'test-runner.json').write_text(json.dumps({'root': str(self.root), 'status': 'configuring'}))
+            self.command(['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
+                          '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
+                          '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *environment.cmake_arguments(features)])
+            targets = selected_targets(self.root, commands, selection['main'])
+            if targets:
+                self.command(['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets])
+            registrations = json.loads(self.command(['ctest', '--test-dir', self.build, '--show-only=json-v1'], capture=True).stdout)
+        else:
+            marker = self.build / 'test-runner.json'
+            if not marker.is_file():
+                raise EnvironmentError('Prepared build receipt missing; use --prepare-only')
+            saved = json.loads(marker.read_text())
+            desired = environment.identity(features)
+            if (saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
+                    or saved.get('build_type') != self.args.build_type
+                    or any(saved.get('dependencies', {}).get(k) != v for k, v in desired.items())):
+                raise EnvironmentError('Prepared build/configuration is stale; use --prepare-only')
+            registrations = saved['registration']
+        chosen = validate_registration(registrations['tests'], selection['main'], self.args.jobs,
+                                       complete=set(selection['main']) == set(commands))
+        self.report['main_registration'] = chosen
+        self.report['dependencies'] = environment.identity(features)
+        artifacts = {str(Path(arg).resolve()): digest(arg) for test in chosen for arg in test['command']
+                     if Path(arg).is_file() and any(Path(arg).resolve().is_relative_to(directory.resolve())
+                                                   for directory in (self.build, environment.metadata))}
+        self.report['artifacts_sha256'] = artifacts
+        if not prepare and any(saved.get('artifacts_sha256', {}).get(k) != v for k, v in artifacts.items()):
+            raise EnvironmentError('Prepared binary changed; use --prepare-only')
+        if prepare:
+            (self.build / 'test-runner.json').write_text(json.dumps({
+                'root': str(self.root),
+                'dependencies': environment.identity(features),
+                'artifacts_sha256': artifacts,
+                'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
+                'build_type': self.args.build_type, 'registration': registrations}, indent=2) + '\n')
+        if selection['metadata']:
+            if prepare:
+                registered = json.loads(self.command(['ctest', '--test-dir', environment.metadata,
+                                                     '--show-only=json-v1'], capture=True).stdout)
+                (environment.metadata / 'test-runner-registration.json').write_text(json.dumps(registered))
+            else:
+                registered = json.loads((environment.metadata / 'test-runner-registration.json').read_text())
+            source_names = set(re.findall(r'add_test\(NAME\s+(\w+)', (self.root / 'services/catalog/CMakeLists.txt').read_text()))
+            self.report['metadata_registration'] = validate_registration(registered['tests'], selection['metadata'], self.args.jobs,
+                labelled=False, complete=set(selection['metadata']) == source_names)
+            metadata_artifacts = {str(Path(arg).resolve()): digest(arg)
+                                  for test in self.report['metadata_registration'] for arg in test['command']
+                                  if Path(arg).is_file() and Path(arg).resolve().is_relative_to(environment.metadata.resolve())}
+            self.report['metadata_artifacts_sha256'] = metadata_artifacts
+            if prepare:
+                marker = self.build / 'test-runner.json'
+                saved = json.loads(marker.read_text())
+                saved['metadata_artifacts_sha256'] = metadata_artifacts
+                marker.write_text(json.dumps(saved, indent=2) + '\n')
+            elif any(saved.get('metadata_artifacts_sha256', {}).get(k) != v for k, v in metadata_artifacts.items()):
+                raise EnvironmentError('Prepared metadata binary changed; use --prepare-only')
+
+    def execute(self, environment, selection):
+        env = test_environment(os.environ, environment.extensions)
+        if 'hudi' in self.report['features']:
+            env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
+        for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
+            names = selection[namespace]
+            if not names:
+                continue
+            if namespace == 'main' and self.args.case:
+                test = self.report['main_registration'][0]
+                command = test['command'] + ['--case', self.args.case]
+                properties = {p['name']: p['value'] for p in test.get('properties', [])}
+                result = self.command(command, env=env, allow_failure=True, timeout=float(properties.get('TIMEOUT', 300)))
+                self.report['results'].append({'name': names[0], 'namespace': namespace, 'case': self.args.case,
+                                               'status': 'passed' if result.returncode == 0 else 'failed'})
+                continue
+            xml = self.output / (namespace + '-results.xml')
+            print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
+            pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
+            self.command(['ctest', '--test-dir', build, '-j', self.args.jobs, '--no-tests=error',
+                          '--output-on-failure', '--output-junit', xml, '-R', pattern],
+                         env=env, allow_failure=True)
+            self.report['results'].extend(junit_results(xml, namespace, names))
+        for name in selection['auxiliary']:
+            python = environment.python if name == 'resident_binding' else sys.executable
+            result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
+                                   '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=self.args.prepare_timeout)
+            output = Path(self.report['commands'][-1]['log']).read_text()
+            count = re.search(r'Ran (\d+) tests?', output)
+            skipped = re.search(r'skipped=(\d+)', output)
+            status = ('failed' if result.returncode else 'not-run' if count is None or int(count[1]) == 0
+                      else 'skipped' if skipped and int(skipped[1]) else 'passed')
+            self.report['results'].append({'namespace': 'auxiliary', 'name': name,
+                                           'status': status, 'cases': int(count[1]) if count else 0,
+                                           'skipped': int(skipped[1]) if skipped else 0})
+        return all(r['status'] == 'passed' for r in self.report['results'])
+
+    def run(self):
+        commands, selection = self.selection()
+        features = features_for(selection, commands)
+        self.report['features'] = sorted(features)
+        if self.args.list:
+            print(json.dumps(self.report, indent=2))
+            return 0
+        environment = Environment(self.root, self.args, self.command)
+        needs_engine = bool(selection['main'] or selection['metadata'])
+        if self.args.check_only:
+            if needs_engine or 'runner' in selection['auxiliary']:
+                self.report['tools'] = require_tools('metadata' in features)
+            if features:
+                environment.ensure(features, prepare=False)
+            if needs_engine:
+                self.prepare_build(environment, features, commands, selection, prepare=False)
+            print('Environment and selected registration: OK (tests not executed)')
+            return 0
+        local_path(self.root, self.root / 'runs').mkdir(exist_ok=True)
+        lock = (self.root / 'runs/.test-runner.lock').open('a')
+        try:
+            try:
+                if needs_engine or 'runner' in selection['auxiliary']:
+                    self.report['tools'] = require_tools('metadata' in features)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise EnvironmentError('Another test runner owns this checkout; use a separate worktree')
+            name = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
+            self.output = local_path(self.root, self.root / (self.args.report_dir or Path('runs/test-runner') / name))
+            self.output.mkdir(parents=True, exist_ok=False)
+            self.save_report()
+            print('Report: ' + str(self.output / 'report.json'), flush=True)
+            try:
+                if features:
+                    environment.ensure(features, prepare=True)
+                    self.report['dependencies'] = environment.identity(features)
+                if needs_engine:
+                    self.prepare_build(environment, features, commands, selection, prepare=True)
+                self.report['source_sha256'] = source_fingerprint(self.root)
+                if self.args.prepare_only:
+                    self.report['status'] = 'prepared'
+                    return 0
+                self.report['status'] = 'running'
+                success = self.execute(environment, selection)
+                self.report['status'] = 'passed' if success else 'test-failure'
+                return 0 if success else 1
+            except KeyboardInterrupt:
+                self.report['status'] = 'interrupted'
+                raise
+            except (EnvironmentError, OSError, ValueError) as error:
+                self.report['status'] = 'environment-failure'
+                self.report['error'] = str(error)
+                raise
+            finally:
+                self.save_report()
+                print('Result: ' + self.report['status'], flush=True)
+        finally:
+            lock.close()
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        return Runner(ROOT, args).run()
+    except (EnvironmentError, OSError, ValueError) as error:
+        print('Environment/selection error: ' + str(error), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print('Interrupted; only this runner\'s process group was stopped', file=sys.stderr)
+        return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main())

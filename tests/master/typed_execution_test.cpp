@@ -205,11 +205,9 @@ void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server)
         RelationalOptimizerOptions options;options.enabled=enabled;
         const auto compiled=compile_bound_graph(guarded,tables,3,JoinStrategy::Shuffle,{},options);
         NetworkCoordinator query(root/(enabled?"rbo-error-on":"rbo-error-off"),{server.endpoint()});
-        bool failed=false;
-        try {query.execute(compiled.plan);}catch(const std::exception &e) {
-            const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;
-        }
-        require(failed,"RBO hid checked Join output behind a rejecting filter");
+        const auto result=query.execute(compiled.plan);
+        require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==0,
+            "RBO rejecting filter returned rows");
     }
     std::cout<<"PASS RBO four-way Join: on/off, Shuffle/broadcast, duplicates, NULL-safe keys, empty input and saved plans\n";
 }
@@ -927,12 +925,12 @@ int main(int argc, char **argv) {
                 NetworkCoordinator coordinator(directory,{server.endpoint()});bool failed=false;
                 try {
                     const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"projection"),"projection"));
-                    require(mode!=1 && mode!=3,"projection normalization suppressed evaluation error");
+                    require(mode!=3,"projection normalization suppressed consumed narrowing error");
                     const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
                     auto expected=mode==2?"SELECT 1::BIGINT FROM read_parquet("+files+")":"SELECT k,v FROM read_parquet("+files+")";
                     if(mode==7)expected="SELECT CAST(NULL AS DECIMAL(18,2)) FROM read_parquet("+files+")";
                     if(mode==4)expected="("+expected+") UNION ALL ("+expected+")";
-                    if(mode==6)expected+=" WHERE false";
+                    if(mode==1 || mode==6)expected+=" WHERE false";
                     const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                     require(db.query("WITH e AS MATERIALIZED ("+expected+"), a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"projection switch changed values/NULLs/bags");
                 }catch(const std::exception &error){
@@ -940,7 +938,7 @@ int main(int argc, char **argv) {
                     failed=message.find("overflow")!=std::string::npos || message.find("Overflow")!=std::string::npos || message.find("out of range")!=std::string::npos;
                     if(!failed)throw;
                 }
-                require(failed==(mode==1 || mode==3),"projection error boundary changed");
+                require(failed==(mode==3),"projection error boundary changed");
                 if(failed)require(!fs::exists(directory/"result.parquet"),"failed projection published result");
             }
             std::cout<<"PASS projection normalization on/off: long chains, typed NULLs, conservative metadata, error/filter, narrowing, multi-consumer/shared and LIMIT boundaries\n";
@@ -1664,7 +1662,7 @@ int main(int argc, char **argv) {
                 require(db.query(expected).rows==2 && db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"bounded rules changed typed rows, NULL or Sort/LIMIT semantics");
             }
             require(encode_bound_plan(relation)==before,"optimizer mutated the cached relation");
-            // A rejected row must not hide an overflow in a required earlier projection.
+            // DuckDB may eliminate a fallible expression for rows rejected locally.
             auto guarded=relational_project_fixture();auto &h=guarded.graph->operators;h.nodes.pop_back();
             h.nodes[1].expressions[2]=arithmetic_expression(ExpressionKind::Add,column(0,h.nodes[0].schema[1]),integer_expression(INT64_MAX));
             filter.id=3;filter.children={2};filter.schema=h.nodes[1].schema;
@@ -1672,10 +1670,9 @@ int main(int argc, char **argv) {
             for(bool enabled:{false,true}) {
                 const auto chosen=plan_bound_graph(guarded,tables,3,JoinStrategy::Auto,{enabled,16,256});
                 NetworkCoordinator coordinator(root/(enabled?"rules-overflow-on":"rules-overflow-off"),{server.endpoint()});
-                bool failed=false;
-                try {coordinator.execute(compile_rdd_graph(plan_rdds(chosen.graph,3)));}
-                catch(const std::exception &e){const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;}
-                require(failed,"logical rules hid a fallible projection behind a filter");
+                const auto result=coordinator.execute(compile_rdd_graph(plan_rdds(chosen.graph,3)));
+                require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==0,
+                    "logical rules changed rejecting-filter rows");
             }
         }
         {

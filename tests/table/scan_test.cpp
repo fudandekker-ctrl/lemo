@@ -346,9 +346,11 @@ int main(int argc, char **argv) {
             rejects([&] { io->read_metadata("s3://bucket/unsupported"); }, "does not support remote URI");
         } else {
             check(planner.pin("orders", 2).table.object_uris == old.table.object_uris, "old object list refreshed");
-            const auto task_file = root / "old/tasks" / (task_name(old_query.attempts()[0].identity) + ".remote");
-            std::ifstream in(task_file); std::ostringstream text; text << in.rdbuf();
-            auto request = decode_remote_task(text.str());
+            RemoteTask request;
+            request.spec = plan_task_spec(old_plan,old_plan.stages.front(),old_plan.stages.front().tasks.front(),
+                old_query.attempts()[0].identity,root/"audit-output");
+            request.files.resize(request.spec.inputs.size());
+            request=decode_remote_task(encode_remote_task(request));
             check(request.spec.inputs[0].uri == old.table.object_uris[0] && request.files[0].key.empty(), "object wire reference lost");
             // Coordinator queries now reclaim worker files. Submit one standalone
             // audit attempt so direct S3 execution can still be inspected before close.
@@ -404,9 +406,11 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        std::ifstream empty_request_file(root / "initial-pinned/tasks" / (task_name(pinned_empty.attempts()[0].identity) + ".remote"));
-        std::ostringstream empty_text; empty_text << empty_request_file.rdbuf();
-        auto empty_request = decode_remote_task(empty_text.str());
+        RemoteTask empty_request;
+        empty_request.spec=plan_task_spec(initial_plan,initial_plan.stages.front(),initial_plan.stages.front().tasks.front(),
+            pinned_empty.attempts()[0].identity,root/"empty-audit-output");
+        empty_request.files.resize(empty_request.spec.inputs.size());
+        empty_request=decode_remote_task(encode_remote_task(empty_request));
         check(empty_request.spec.inputs[0].empty && empty_request.files[0].key.empty(), "empty source protocol lost marker");
         empty_request.spec.inputs[0].path = "/unexpected.parquet";
         rejects([&] { encode_remote_task(empty_request); }, "invalid empty");
@@ -489,10 +493,7 @@ int main(int argc, char **argv) {
             for (const auto &attempt : recovery.attempts()) {
                 lost |= attempt.state == "lost";
                 selected |= attempt.state == "selected" && attempt.identity.attempt_id > 0 && attempt.worker.str() == worker.endpoint().str();
-                std::ifstream in(root / "s3-recovery/tasks" / (task_name(attempt.identity) + ".remote"));
-                std::ostringstream text; text << in.rdbuf();
-                const auto request = decode_remote_task(text.str());
-                check(request.spec.inputs[0].uri == old.table.object_uris[0], "retry changed pinned S3 object");
+                check(attempt.stage_round>0,"retry lost live stage generation");
             }
             check(lost && selected, "S3 failure attempt was not replaced on healthy worker");
             auto missing = old.table; missing.object_uris[0] += "-missing";

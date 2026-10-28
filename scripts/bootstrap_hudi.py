@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+from bootstrap_provenance import HUDI_SOURCES, HUDI_OUTPUTS, write_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,17 +29,18 @@ def main():
     parser.add_argument('--java-home', type=Path, required=True)
     parser.add_argument('--maven', default='mvn')
     parser.add_argument('--with-oracle', action='store_true', help='Provision independent Spark 3.5.7/Hudi oracle')
+    parser.add_argument('--destination', type=Path, help='Independent installation/build directory')
     args = parser.parse_args()
     home = args.java_home.resolve()
     java = home / 'bin/java'
     version = subprocess.run([str(java), '-version'], capture_output=True, text=True, check=True)
     if 'version "17.' not in version.stderr:
         raise SystemExit('Hudi prototype requires JDK 17')
-    directory = ROOT / '.deps/hudi'
+    directory = (args.destination or ROOT / '.deps/hudi').resolve()
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, JAVA_HOME=str(home))
     subprocess.run([args.maven, '-B', '-s', str(ROOT / 'services/hudi/settings.xml'),
-                    '-f', str(ROOT / 'services/hudi/pom.xml'), 'compile', 'dependency:build-classpath',
+                    '-f', str(ROOT / 'services/hudi/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                     '-Dmdep.outputFile=' + str(directory / 'classpath')], env=env, check=True)
     classpath = str(directory / 'build/classes') + os.pathsep + (directory / 'classpath').read_text().strip()
     verify_hudi(classpath)
@@ -52,7 +54,7 @@ def main():
     print('Hudi bridge=' + str(launcher))
     if args.with_oracle:
         subprocess.run([args.maven, '-B', '-s', str(ROOT / 'services/hudi/settings.xml'),
-                        '-f', str(ROOT / 'services/hudi/oracle/pom.xml'), 'compile', 'dependency:build-classpath',
+                        '-f', str(ROOT / 'services/hudi/oracle/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                         '-Dmdep.outputFile=' + str(directory / 'oracle-classpath')], env=env, check=True)
         oracle_cp = str(directory / 'oracle-build/classes') + os.pathsep + (directory / 'oracle-classpath').read_text().strip()
         verify_hudi(oracle_cp)
@@ -74,6 +76,7 @@ def main():
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterSchedule.class',
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterWrite.class'], check=True)
         print('Native oracle=' + str(oracle))
+        write_receipt(ROOT, directory, HUDI_SOURCES, HUDI_OUTPUTS)
 
 
 if __name__ == '__main__':

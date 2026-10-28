@@ -17,7 +17,10 @@ URL = f'https://ftp.postgresql.org/pub/source/v{VERSION}/postgresql-{VERSION}.ta
 def execute(args, **kwargs):
     return subprocess.run([str(x) for x in args], check=True, text=True, **kwargs)
 
-def prepare(deps):
+def prepare(deps, jobs=None):
+    jobs = jobs if jobs is not None else min(os.cpu_count() or 2, 8)
+    if jobs < 1:
+        raise ValueError('jobs must be positive')
     deps.mkdir(parents=True, exist_ok=True)
     archive = deps / f'postgresql-{VERSION}.tar.bz2'
     if not archive.exists():
@@ -51,7 +54,7 @@ def prepare(deps):
         raise RuntimeError('PG source patch digest mismatch; use a fresh --deps directory')
     install = deps / 'install'
     if not (install / 'bin/pg_config').exists():
-        commands = [ ['./configure',f'--prefix={install}','--without-icu','--without-readline','--without-zlib'], ['make',f'-j{min(os.cpu_count() or 2,8)}'], ['make','install'] ]
+        commands = [ ['./configure',f'--prefix={install}','--without-icu','--without-readline','--without-zlib'], ['make',f'-j{jobs}'], ['make','install'] ]
         for name, cmd in zip(('configure','build','install'),commands):
             with (deps / f'{name}.log').open('w') as log:
                 execute(cmd,cwd=source,stdout=log,stderr=subprocess.STDOUT)
@@ -65,5 +68,6 @@ def prepare(deps):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deps', type=Path, default=Path(__file__).resolve().parents[1]/'.deps/pg-portal')
+    parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
     args = parser.parse_args()
-    print(prepare(args.deps.resolve()))
+    print(prepare(args.deps.resolve(), args.jobs))

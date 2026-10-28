@@ -2,6 +2,8 @@
 
 更新日期：2026-10-28。本文维护开发与集成的验证规则；测试标签以 `cmake/TestLabels.cmake` 为准。改变测试组织不改变产品架构、断言、故障强度或支持范围。
 
+环境准备、注册检查与测试执行统一通过[测试入口](runner.md) `python3 scripts/run_tests.py`。下文 CTest 命令解释内部选择语义，不作为调用者绕过统一预检的第二入口；并发和只读复用安装也必须通过脚本参数控制。
+
 ## 1. 选择规则
 
 ### 基本原则
@@ -100,26 +102,23 @@
 模块标签：`master`、`worker`、`frontend`、`table`、`storage`、`plan`、`protocol`、`console`、`tooling`；`recovery` 是跨模块恢复场景标签。模块标签可重叠，是选择入口，不是完整影响分析器。涉及通用 transport/common 但没有对应专用标签时，根据消费者选择双方测试；影响不清楚则全量。
 
 ```sh
-# 仅当影响确实覆盖这些模块/层级时才使用标签集合；先预览
-# -N 不执行测试，不是通过证据
-ctest --test-dir build -N -L '^master$' -L '^(core|integration)$'
-# 多个 -L 是 AND；同一正则中的 | 是 OR
-ctest --test-dir build --no-tests=error --output-on-failure -L '^master$' -L '^(core|integration)$'
-# 单一行为：DAG FetchFailed、兄弟继续执行
-ctest --test-dir build --no-tests=error --output-on-failure -R '^network_dag_recovery$'
-# 崩溃后重算和重试预算
-ctest --test-dir build --no-tests=error --output-on-failure -R '^network_resume_(recompute|budget)$'
-# 全部注册测试；无标签过滤，包含所有拆分场景
-ctest --test-dir build -j 1 --no-tests=error --output-on-failure
+# 先只读预览具名选择，再执行；ut 是现有 core 的入口别名
+python3 scripts/run_tests.py --suite ut --tests master_control cluster_registry --list
+python3 scripts/run_tests.py --suite ut --tests master_control cluster_registry
+# 按当前已注册的运行状态/重试行为选择，不调用已退役的查询重启命令
+python3 scripts/run_tests.py --tests network_cluster scheduler_retry
+# 无过滤完整集合，包含独立 metadata 与辅助检查；先准备再统一执行
+python3 scripts/run_tests.py --suite all --prepare-only
+python3 scripts/run_tests.py --suite all
 ```
 
 层级不是“quick 通过即可交付”的快捷规则。例：改变共享调度/输出选择，应包含 network_dag_recovery、相关 network_resume 场景及 network_cluster；改变 Hudi receipt/提交必须包含 hudi_cow/hudi_distributed。只有文档或局部独立组件改动才可据实际影响排除它们。
 
-测试提速优先删除重复准备或重复计算，并保留断言、异常检测与故障条件；不要用无依据的缩短等待、降低数据量或跳过相关慢场景换取通过。当前不调整测试并发、RUN_SERIAL、故障等待、数据规模或依赖复用策略。层级耗时仅用于选择与诊断，不承诺 1～2 分钟完成。
+测试提速优先删除重复准备或重复计算，并保留断言、异常检测与故障条件；不要用无依据的缩短等待、降低数据量或跳过相关慢场景换取通过。并发由统一入口的资源槽位和 `--jobs / --build-jobs` 控制，保留原 RUN_SERIAL、故障等待与数据规模；依赖复用必须通过版本/源码摘要预检。层级耗时仅用于选择与诊断，不承诺 1～2 分钟完成。
 
-## 3. 原 network_cluster 的完整覆盖对应
+## 3. 原 network_cluster 的历史拆分对应
 
-CTest 不再重复注册原全包；原 `network_test <cspark>` 手动入口仍保留全部历史场景。现在一次无过滤完整 CTest 会运行以下所有互不重复的历史部分：
+下表保存旧持久查询恢复阶段的拆分对应，不代表当前注册或支持能力。当前不支持 master 重启后的查询恢复，network_resume_* 与 network_dag_recovery 已退出注册；当前 network_cluster 使用 --memory。实际集合以统一入口对当前 CMake 源码和配置后注册的核对为准，不能按历史名单要求恢复已退役机制。
 
 | 新注册测试 | 原场景 |
 |---|---|
@@ -133,13 +132,13 @@ CTest 不再重复注册原全包；原 `network_test <cspark>` 手动入口仍�
 | `network_resume_table` | =5：表写输出交接恢复、拒绝普通查询错误入口 |
 | `network_cluster` | 原 run 的其余全部内容：表 sink/交接、去重、扫描/Join/聚合、输入丢失/级联修复、取消、Worker 失效、永久错误和预算 |
 
-六种恢复情形继续使用原断言和真实进程故障，每个入口新建自己的 fixture/Worker；额外启动可能增加全量耗时。这里降低的是局部修改的反馈成本，不声称全量变快。其余慢测试（Hudi、S3、Iceberg）保持原样。
+该历史拆分曾保留真实故障断言；源码遗留入口不构成继续支持的承诺。当前运行中重试/失效、内存状态和原生表提交仍按各自现行入口验证；统一脚本不重新启用查询重启恢复。
 
 ## 4. 环境预检与最终验证
 
 按改动需要完成配置/构建及模块边界检查，再确认所选测试已注册；已证明未变的环境/注册预检可复用。PG 安装的 `portal-build.json.patch_sha256` 必须匹配当前 `patches/postgresql/0001-portal-engine.patch`；不匹配时按[部署隔离](../guides/deployment/frontend.md#升级与部署隔离)准备新依赖目录，重新配置时同时清除旧 `CSPARK_PQ_LIBRARY` 缓存。`ctest -N` 不刷新注册，必须在配置成功后逐项比对预期名单；不能只检查总数。涉及完整集成时，核对 `ctest -N` 中 Hudi、S3、PG resident、metadata、console 及拆分网络矩阵；测试数会随可选依赖不同，不能固定一个总数或以退出码零掩盖测试缺失。可用 `ctest --test-dir build --show-only=json-v1` 检查 COMMAND、LABELS 与注册集合。
 
-主构建与独立元信息服务分别选择：修改 `services/catalog`、其共享实现或公共交接时，追加该独立构建内受影响测试及必要真实交接；仅因主工程合并/系统测试不追加未受影响的 metadata 测试。需要全项目完整回归时，两套构建均需覆盖，独立完整命令为 `ctest --test-dir .deps/metadata-build -j 1 --output-on-failure`。不把第二套构建遗漏为“全量通过”。
+主构建与独立元信息服务分别选择：修改 `services/catalog`、其共享实现或公共交接时，追加该独立构建内受影响测试及必要真实交接；仅因主工程合并/系统测试不追加未受影响的 metadata 测试。需要全项目完整回归时，两套构建均需覆盖，独立范围通过 `python3 scripts/run_tests.py --tests iceberg_store metadata_runtime` 选择，`--suite all` 自动包含该构建。不把第二套构建遗漏为“全量通过”。
 
 最终制品只补齐所选集合中缺少的有效证据，不按阶段重复运行已覆盖入口；需要完整回归时准备完成后统一运行一次。失败后先区分环境/bootstrap 与真实测试失败，修复后按实际变更重验；只有新增变化或未解决风险才扩大复验。纯文档收尾不触发引擎回归。历史运行记录保留，不追改为当前规则。
 

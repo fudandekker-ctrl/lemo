@@ -61,7 +61,27 @@ int main(int argc, char **argv) {
             std::cout << "committed revision=" << result.revision << '\n';
             return 0;
         }
-        if (argc == 8 && std::string(argv[1]) == "recovery-fixture") {
+        // Native commit replay starts from a completed, validated table handoff;
+        // it does not restore a master query, TaskSet, or Attempt checkpoint.
+        if (argc == 4 && std::string(argv[1]) == "commit-published-fixture") {
+            const std::filesystem::path job=argv[2];const std::string query=argv[3];
+            const auto plan=cspark::load_plan(job/"execution.plan",query);
+            const auto context=cspark::read_insert_context(job,query,plan);
+            auto callbacks=cspark::insert_publication_callbacks(context,plan,true,true);
+            const auto selected=cspark::read_remote_table_outputs(job/"table-output",plan.stages.back().legacy.output_schema,
+                query,context.catalog,context.request.request_id,callbacks.confirm);
+            std::vector<cspark::PublishedTableInputFile> files;
+            for(const auto &file:selected)files.push_back({file.target.uri,static_cast<int64_t>(file.rows),{file.bytes,file.sha256}});
+            cspark::CatalogClient catalog(context.catalog);
+            const auto result=cspark::append_published_s3(catalog,context.request,files,context.s3_prefix);
+            for(const auto &file:selected)try {
+                cspark::NetworkClient worker(file.worker,500);
+                if(!worker.close_query(file.incarnation,file.identity.query_id))throw std::runtime_error("Worker draining");
+                worker.release_publication(file.incarnation,file.identity);
+            }catch(const std::exception &e){std::cerr<<"committed; Worker publication cleanup pending: "<<e.what()<<'\n';}
+            std::cout<<"committed revision="<<result.revision<<'\n';return 0;
+        }
+        if (argc == 8 && std::string(argv[1]) == "handoff-fixture") {
             cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
             const auto target = catalog.load("orders");
             cspark::ExecutionPlan plan;

@@ -29,9 +29,11 @@
 #include <spawn.h>
 #include <poll.h>
 #include <sstream>
+#include <set>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 
 extern char **environ;
@@ -59,6 +61,28 @@ void rejects(const std::function<void()> &action, const std::string &message) {
     check(failed, "accepted " + message);
 }
 
+void verify_statistics(const fs::path &job, const cspark::NetworkCoordinator &query) {
+    std::ifstream input(job/"stage-statistics.txt");std::string line;
+    check(bool(std::getline(input,line)) && line=="cspark_stage_statistics 1","missing live stage statistics");
+    check(bool(std::getline(input,line)) && line=="validity published_query_only","statistics without successful publication");
+    const auto digest=cspark::fingerprint_local_file(job/"execution.plan").sha256;
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> selected,expected;
+    uint32_t stage=0;
+    while(std::getline(input,line)) {
+        std::istringstream row(line);std::string kind;row>>kind;
+        if(kind=="stage") {
+            std::string key,id,hash;row>>stage>>key>>std::quoted(id)>>key>>hash;
+            check(id==query.query_id() && hash==digest,"statistics identity changed");
+        } else if(kind=="selected") {
+            uint32_t task,attempt;check(bool(row>>task>>attempt),"invalid selected statistics");
+            check(selected.emplace(stage,task,attempt).second,"duplicate live selected task");
+        }
+    }
+    for(const auto &attempt:query.attempts())if(attempt.state=="selected")
+        expected.emplace(attempt.identity.stage_id,attempt.identity.task_id,attempt.identity.attempt_id);
+    check(!selected.empty() && selected==expected,"statistics differ from live selected attempts");
+    check(!fs::exists(job/"tasks") && !fs::exists(job/"result-coalescing.plan"),"query persisted restart state");
+}
 void verify_statistics(const fs::path &job, const std::string &query, bool success = true) {
     const auto path = job / "stage-statistics.txt";
     if (!success) { check(!fs::exists(path), "failed query retained valid statistics"); return; }
@@ -1632,7 +1656,7 @@ void run_bound_contract(const fs::path &executable, const fs::path &root) {
     bool replaced=false;
     for(const auto &a : retry.attempts()) if(a.identity.attempt_id>0 && a.state=="selected") replaced=true;
     check(replaced,"public SUM did not retry after real Worker SIGKILL");
-    verify_statistics(root / "retry",retry.query_id());
+    verify_statistics(root / "retry",retry);
     std::cout<<"PASS public plan network projection/filter/SUM, empty/NULL, exact BIGINT, overflow and real Worker death retry\n";
 }
 
@@ -1666,7 +1690,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},partitions);
         verify(db,{a,b},query.execute(graph),oracle);
         if (partitions == 4) {
-            check(fs::exists(root/"grouped-4"/"result-coalescing.plan"), "normal query did not persist result coalescing");
+            check(!fs::exists(root/"grouped-4"/"result-coalescing.plan"), "normal query persisted AQE restart state");
             size_t selected = 0;
             for (const auto &attempt : query.attempts())
                 selected += attempt.identity.stage_id == graph.result_stage && attempt.state == "selected";
@@ -1678,7 +1702,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             size_t reduced = 0;
             for (const auto &attempt : query.attempts()) reduced += attempt.identity.stage_id == shuffle->id && attempt.state == "selected";
             check(reduced == 1, "normal query only coalesced the final projection");
-            verify_statistics(root/"grouped-4", query.query_id());
+            verify_statistics(root/"grouped-4", query);
         }
         check(graph.stages.size()==2 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
         for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.legacy.local_sql.empty(),"aggregate retained a compute SQL task");
@@ -1769,7 +1793,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         }
         check(merge->tasks.size()==(loss?4u:2u) && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==(loss?4u:2u),
             "coalesced task count did not remain independent of physical buckets");
-        verify_statistics(job,query.query_id());
+        verify_statistics(job,query);
     }
     std::cout << "PASS dataset 4-to-2 bucket reads, narrow projection, missing block recomputation and materialization generation\n";
     NetworkCoordinator retry(root/"retry",workers);

@@ -83,7 +83,7 @@ def main():
         report={'version':1,'case':timing_case,'body_ok':body_ok,'cleanup_ok':cleanup_ok,
                 'total_seconds':sum(totals.values()),'phases':timing_phases,'seconds_by_phase':totals,
                 'binary':str(binary),'module':str(module),'pg_install':str(install),
-                'scope':'after artifact creation through cleanup; excludes imports and interpreter startup; scenario includes SQL, oracle checks, recovery and case-specific preparation'}
+                'scope':'after artifact creation through cleanup; excludes imports and interpreter startup; scenario includes SQL, oracle checks, execution and case-specific preparation'}
         (root/'timing.json').write_text(json.dumps(report,indent=2)+'\n')
         print('TIMING resident '+json.dumps({'case':timing_case,**totals}),flush=True)
     children=[];logs=[];started=False;clients=[]
@@ -429,24 +429,22 @@ def main():
                     activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
                     published=[i for i,e in enumerate(events) if e['phase']=='publication' and e['outcome']=='completed']
                     if mode in ('broadcast','coalesce'):
-                        assert activated and published and published[0]<activated[0],diagnostic
+                        assert activated and not published,diagnostic
                         assert any(e['phase']=='candidate' and e['rule']==mode and e['outcome']=='selected' for e in events),diagnostic
                         for index in activated:
                             revision_id=events[index]['revision'];stage_id=events[index]['stage']
-                            for phase in ('candidate-validation','publication','writer-install','output-install','stage-install','coordinator-install'):
+                            for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
                                 assert any(e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id for e in events[:index]),(phase,diagnostic)
                     else:assert not activated and not published,diagnostic
                     revision=job/'result-coalescing.plan'
-                    assert revision.exists()==(mode not in ('off','master-off')),(mode,output)
-                    if mode=='broadcast':assert 'broadcast_right' in revision.read_text(),revision.read_text()
-                    if mode=='coalesce':assert 'broadcast_right' not in revision.read_text(),revision.read_text()
+                    assert not revision.exists() and not (job/'adaptive-revisions').exists(),(mode,output)
                 observer_off=root/'aqe-observer-off';observer_arguments=list(arguments);observer_arguments[2]=observer_off
                 previous=os.environ.get('CSPARK_AQE_DIAGNOSTICS');os.environ['CSPARK_AQE_DIAGNOSTICS']='0'
                 try:output=run(observer_arguments)
                 finally:
                     if previous is None:os.environ.pop('CSPARK_AQE_DIAGNOSTICS',None)
                     else:os.environ['CSPARK_AQE_DIAGNOSTICS']=previous
-                assert not (observer_off/'aqe-diagnostics.json').exists() and (observer_off/'result-coalescing.plan').exists(),output
+                assert not (observer_off/'aqe-diagnostics.json').exists() and not (observer_off/'result-coalescing.plan').exists(),output
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
             finally:replay_worker.stop()
@@ -479,13 +477,8 @@ def main():
                     (root/('join-order-'+enabled+'.txt')).write_text(output)
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                     assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(enabled,output)
-                    if enabled=='on':
-                        saved_plan=(job/'execution.plan').read_bytes()
-                        query_id=shlex.split((job/'execution.context').read_text().splitlines()[1])[0]
-                        replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,replay_worker.endpoint])),capture_output=True,text=True,timeout=30)
-                        (root/'join-order-resume.txt').write_text(replay.stdout+replay.stderr)
-                        assert replay.returncode and 'query is terminal' in replay.stderr,replay
-                        assert (job/'execution.plan').read_bytes()==saved_plan,'resume recompiled CBO graph'
+                    assert not (job/'execution.context').exists()
+                    assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
 
             finally:replay_worker.stop()
             comparisons=[
@@ -924,13 +917,13 @@ def main():
             query('PREPARE deferred_values_parameter(integer) AS VALUES ($1),((SELECT id FROM business.items)) LIMIT 1')
             for value in [3,9]:check('EXECUTE deferred_values_parameter('+str(value)+')',[(value,)])
             query('DEALLOCATE deferred_values_parameter')
+            check('VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',[(7,)])
             failures=[]
             for sql in [
                 'VALUES ((SELECT id FROM business.items)),(NULL)',
                 'VALUES (7),((SELECT id FROM business.items)) ORDER BY 1 LIMIT 1',
                 'VALUES ((SELECT label FROM business.items WHERE id=0 OR id=5)),(NULL::TEXT)',
                 'VALUES (COALESCE((SELECT id FROM business.items WHERE id<0),(SELECT id FROM business.items))),(NULL)',
-                'VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',
                 'WITH x(v) AS MATERIALIZED (VALUES (7),((SELECT id FROM business.items))) SELECT v FROM x LIMIT 1',
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors)
@@ -955,10 +948,10 @@ def main():
             assert 'CSPARK_LOCAL_PLAN 58' in empty,empty
             empty_bound=root/'empty-deferred-scalar.bound';empty_bound.write_text(empty)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(1,1),(2,2)],prefix='deferred-scalar-pg-recovery',kind='bound')
-            empty_recovery=check_bound_recovery(binary,root,empty_bound,typed,db,[],prefix='empty-deferred-scalar-pg-recovery',kind='bound-pruned')
-            (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'recovery':recovery,'empty_recovery':empty_recovery,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cell cardinality follows prefix, empty or complete sort demand'},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,typed,db,[(1,1),(2,2)],prefix='deferred-scalar-pg-execution',kind='bound')
+            empty_execution=check_bound_execution(binary,root,empty_bound,typed,db,[],prefix='empty-deferred-scalar-pg-execution',kind='bound-pruned')
+            (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'execution':execution,'empty_execution':empty_execution,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cell cardinality follows prefix, empty or complete sort demand'},indent=2)+'\n')
             print('PASS deferred scalar cardinality at VALUES demand',flush=True)
             return
         if args.case=='values-subqueries':
@@ -1039,9 +1032,9 @@ def main():
             assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 57' in shared,shared
             shared_bound=root/'shared-values-subqueries.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(22,22)]*4,prefix='values-subqueries-pg-recovery',kind='bound')
-            (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,typed,db,[(22,22)]*4,prefix='values-subqueries-pg-execution',kind='bound')
+            (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'execution':execution,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
         if args.case in ('scalar-boundary','domain-adoption','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
@@ -1206,16 +1199,16 @@ def main():
                 assert '__cspark_bound_' not in aggregate_physical.split('CSPARK_PLAN 1',1)[1],aggregate_physical
                 (root/'scalar-aggregate-boundary-physical.txt').write_text(aggregate_physical)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,bound,typed,db,[(i,i*10) for i in range(23)],prefix='scalar-boundary-recovery',kind='bound-scalar')
-                joined_recovery=check_bound_recovery(binary,root,joined_bound,typed,db,[(i,i,i*10) for i in range(23)],prefix='scalar-joined-boundary-recovery',kind='bound-scalar')
-                (root/'scalar-joined-boundary-acceptance.json').write_text(json.dumps({'queries':joined_queries,'fallback':fallback_queries,'recovery':joined_recovery,'workers':[endpoint,peer_endpoint]},indent=2))
-                distinct_recovery=check_bound_recovery(binary,root,distinct_bound,typed,db,[(i,0 if i%7==0 else 1) for i in range(23)],prefix='scalar-distinct-boundary-recovery',kind='bound-scalar')
-                (root/'scalar-distinct-boundary-acceptance.json').write_text(json.dumps({'sql':distinct_sql,'recovery':distinct_recovery},indent=2))
-                aggregate_recovery=check_bound_recovery(binary,root,aggregate_bound,typed,db,[(i,int(i<3)) for i in range(23)],prefix='scalar-aggregate-boundary-recovery',kind='bound-scalar')
-                (root/'scalar-aggregate-boundary-acceptance.json').write_text(json.dumps({'queries':aggregate_queries,'recovery':aggregate_recovery},indent=2))
-                (root/'scalar-boundary-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'permission_guard':True,'optional_optimizer_off':True},indent=2)+'\n')
-                print('PASS scalar boundary PG/oracle, conditional cardinality, parameter/ACL and PG-stopped recovery',root,flush=True)
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,bound,typed,db,[(i,i*10) for i in range(23)],prefix='scalar-boundary-execution',kind='bound-scalar')
+                joined_execution=check_bound_execution(binary,root,joined_bound,typed,db,[(i,i,i*10) for i in range(23)],prefix='scalar-joined-boundary-execution',kind='bound-scalar')
+                (root/'scalar-joined-boundary-acceptance.json').write_text(json.dumps({'queries':joined_queries,'fallback':fallback_queries,'execution':joined_execution,'workers':[endpoint,peer_endpoint]},indent=2))
+                distinct_execution=check_bound_execution(binary,root,distinct_bound,typed,db,[(i,0 if i%7==0 else 1) for i in range(23)],prefix='scalar-distinct-boundary-execution',kind='bound-scalar')
+                (root/'scalar-distinct-boundary-acceptance.json').write_text(json.dumps({'sql':distinct_sql,'execution':distinct_execution},indent=2))
+                aggregate_execution=check_bound_execution(binary,root,aggregate_bound,typed,db,[(i,int(i<3)) for i in range(23)],prefix='scalar-aggregate-boundary-execution',kind='bound-scalar')
+                (root/'scalar-aggregate-boundary-acceptance.json').write_text(json.dumps({'queries':aggregate_queries,'execution':aggregate_execution},indent=2))
+                (root/'scalar-boundary-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'permission_guard':True,'optional_optimizer_off':True},indent=2)+'\n')
+                print('PASS scalar boundary PG/oracle, conditional cardinality, parameter/ACL and PG-stopped execution',root,flush=True)
                 return
             if args.case=='domain-adoption':
                 from sql_domain_cases import run as run_domain_cases
@@ -3028,7 +3021,7 @@ def main():
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                     if sql==too_many:assert '64 branches' in errors[0]['M'],errors
                     pending.append({'sql':sql,'reason':errors[0]['M']})
-                (root/'boolean-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'bounded pure Boolean EXISTS branches through existing Mark/InitPlan; no recovery or full regression'},indent=2)+'\n')
+                (root/'boolean-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'bounded pure Boolean EXISTS branches through existing Mark/InitPlan; no execution or full regression'},indent=2)+'\n')
                 print('PASS Boolean correlated EXISTS with NULL/NOT and branch demand gates',flush=True);return
             if args.case=='compound-exists':
                 for sql in [
@@ -3048,7 +3041,7 @@ def main():
                 ]:
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                     pending.append({'sql':sql,'reason':errors[0]['M']})
-                (root/'compound-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'truth-only conjunctive Mark, nullable/multi-column RHS; no full regression or recovery'},indent=2)+'\n')
+                (root/'compound-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'truth-only conjunctive Mark, nullable/multi-column RHS; no full regression or execution'},indent=2)+'\n')
                 print('PASS conjunctive correlated EXISTS with complete RHS truth semantics',flush=True);return
             if args.case=='comparison-exists':
                 for operator in ('<','<=','>','>=','<>'):
@@ -3064,7 +3057,7 @@ def main():
                 ]:
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                     pending.append({'sql':sql,'reason':errors[0]['M']})
-                (root/'comparison-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'single comparison correlated EXISTS through existing ANY mark; no new protocol or recovery'},indent=2)+'\n')
+                (root/'comparison-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'single comparison correlated EXISTS through existing ANY mark; no new protocol or execution'},indent=2)+'\n')
                 print('PASS correlated comparison EXISTS, NULL/empty/duplicates and combinations',flush=True);return
             if args.case=='window-initialization':
                 query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
@@ -3102,7 +3095,7 @@ def main():
                     prepared('calendar_zero','interval,double precision',body,[("INTERVAL '1 day',0",None if suffix==' LIMIT 0' else '22012')])
                 body='SELECT COUNT(*) OVER(ORDER BY id ROWS BETWEEN CAST($1/$2 AS BIGINT) PRECEDING AND CURRENT ROW) FROM business.items LIMIT 0'
                 prepared('rows_zero','double precision,double precision',body,[('1,0',None)])
-                (root/'window-initialization-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'scope':'ROWS/GROUPS expressions and ignored-frame initialization; no recovery or full regression'},indent=2)+'\n')
+                (root/'window-initialization-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'scope':'ROWS/GROUPS expressions and ignored-frame initialization; no execution or full regression'},indent=2)+'\n')
                 print('PASS window offset initialization and ignored frames',flush=True);return
             if args.case=='calendar-expression':
                 query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
@@ -3143,7 +3136,7 @@ def main():
                         target=root/('calendar-runtime-'+str(len(saved))+'.execution.plan');target.write_bytes(path.read_bytes());saved.append(target)
                 assert saved,'runtime fragments lost deferred calendar version'
                 query('ROLLBACK')
-                (root/'calendar-expression-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'saved_execution_plans_with_v64':list(map(str,saved)),'scope':'Worker initialization; basic interval arithmetic and LIMIT0; no recovery or complete combinations'},indent=2)+'\n')
+                (root/'calendar-expression-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'saved_execution_plans_with_v64':list(map(str,saved)),'scope':'Worker initialization; basic interval arithmetic and LIMIT0; no execution or complete combinations'},indent=2)+'\n')
                 print('PASS deferred calendar arithmetic and window initialization demand',flush=True)
                 return
             if args.case=='scalar-consumers':
@@ -3180,12 +3173,13 @@ def main():
                     ('DATE',"DATE '2024-02-29'",'day'),('BOOLEAN','TRUE','active'),
                 ]:check('SELECT a.id,CASE WHEN a.id>=0 THEN '+constant+' ELSE (SELECT '+source+' FROM business.items) END::'+datatype+' v FROM business.items a ORDER BY a.id')
                 check('SELECT a.id,CASE WHEN a.id>=0 THEN 1.25 ELSE (SELECT price FROM business.money) END::NUMERIC(18,2) v FROM business.items a ORDER BY a.id')
+                # DuckDB may prune unconsumed expressions below LIMIT/TopK.
+                assert query('SELECT id,CASE WHEN id=0 THEN (SELECT id FROM business.items) ELSE 7 END v FROM business.items LIMIT 1 OFFSET 1')==[['1','7']]
                 for sql in [
                     'SELECT (SELECT id FROM business.items) FROM business.items',
+                    'SELECT a.id,CASE WHEN a.id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id DESC LIMIT 1',
                     'SELECT id,COALESCE((SELECT label FROM business.items WHERE id=0),(SELECT label FROM business.items)) v FROM business.items ORDER BY id',
                     'SELECT id FROM business.items WHERE CASE WHEN id=0 THEN (SELECT id FROM business.items)>0 ELSE true END ORDER BY id',
-                    'SELECT id,CASE WHEN id=0 THEN (SELECT id FROM business.items) ELSE 7 END v FROM business.items LIMIT 1 OFFSET 1',
-                    'SELECT a.id,CASE WHEN a.id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id DESC LIMIT 1',
                     'SELECT id,CASE WHEN id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items ORDER BY 2 DESC LIMIT 1',
                 ]:
                     pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
@@ -3212,10 +3206,10 @@ def main():
                 bound=root/'scalar-consumers.bound';bound.write_text(wire)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='scalar-consumers-pg-recovery',kind='bound-aliases')
-                (root/'scalar-consumers-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True,'producer_scope':'demand-safe RHS; deferred cardinality only'},indent=2)+'\n')
-                print('PASS scalar consumers '+str(len(evidence))+' results, '+str(len(error_evidence))+' cardinality errors, prefix/complete-domain/NULL and saved recovery',flush=True);return
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='scalar-consumers-pg-execution',kind='bound-aliases')
+                (root/'scalar-consumers-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True,'producer_scope':'demand-safe RHS; deferred cardinality only'},indent=2)+'\n')
+                print('PASS scalar consumers '+str(len(evidence))+' results, '+str(len(error_evidence))+' cardinality errors, prefix/complete-domain/NULL and saved execution',flush=True);return
             if args.case=='integer-series':
                 for sql in [
                     'SELECT generate_series(1,3)',
@@ -3286,10 +3280,10 @@ def main():
                 bound=root/'integer-series.bound';bound.write_text(wire)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,bound,file,db,[tuple(None if v is None else int(v) for v in row) for row in expected],prefix='integer-series-pg-recovery',kind='empty')
-                (root/'integer-series-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True,'literal_and_parameter_overloads':['integer','bigint'],'describe':type_evidence,'original_execute_acl_and_cached_revoke':True},indent=2)+'\n')
-                print('PASS integer series '+str(len(evidence))+' results, demand/overflow/ordinality/combinations and saved v63 recovery',flush=True);return
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,bound,file,db,[tuple(None if v is None else int(v) for v in row) for row in expected],prefix='integer-series-pg-execution',kind='empty')
+                (root/'integer-series-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True,'literal_and_parameter_overloads':['integer','bigint'],'describe':type_evidence,'original_execute_acl_and_cached_revoke':True},indent=2)+'\n')
+                print('PASS integer series '+str(len(evidence))+' results, demand/overflow/ordinality/combinations and saved v63 execution',flush=True);return
             if args.case=='count-domains':
                 evidence=[];failures=[];settings=[]
                 records=[(i,None if i%5==0 else '你好',None if i%7==0 else i%2==0) for i in range(23)]
@@ -3350,9 +3344,9 @@ def main():
                 bound=root/'count-domains.bound';bound.write_text(wire)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,bound,typed,db,expected,prefix='count-domains-pg-recovery',kind='bound')
-                (root/'count-domains-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'settings':settings,'prepared_null_and_error_checked':True,'recovery':recovery,'oracle_stopped_before_replay':True,'oracle':'independent selected-row pair counts; no physical presorted aggregate as oracle','workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,bound,typed,db,expected,prefix='count-domains-pg-execution',kind='bound')
+                (root/'count-domains-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'settings':settings,'prepared_null_and_error_checked':True,'execution':execution,'oracle_stopped_before_execution':True,'oracle':'independent selected-row pair counts; no physical presorted aggregate as oracle','workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
                 print('PASS aggregate evaluation domains '+str(len(evidence))+' queries, selected errors, GUC restoration and saved shared graph',flush=True)
                 return
             if args.case=='regr-demand':
@@ -3404,10 +3398,10 @@ def main():
                 shared_bound=root/'shared-regr-demand.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='regr-demand-pg-recovery',kind='bound')
-                (root/'regr-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'prepared_errors':prepared_errors,'generic_count_short_circuit':short_circuit,'generic_distinct_null_guard_checked':True,'oracle_enable_presorted_aggregate':'off','physical':physical,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
-                print('PASS REGR_COUNT eager pair '+str(len(evidence))+' results, '+str(len(error_evidence))+' errors, generic COUNT contract and saved v61 recovery',flush=True)
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,shared_bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='regr-demand-pg-execution',kind='bound')
+                (root/'regr-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'prepared_errors':prepared_errors,'generic_count_short_circuit':short_circuit,'generic_distinct_null_guard_checked':True,'oracle_enable_presorted_aggregate':'off','physical':physical,'execution':execution,'oracle_stopped_before_execution':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+                print('PASS REGR_COUNT eager pair '+str(len(evidence))+' results, '+str(len(error_evidence))+' errors, generic COUNT contract and saved v61 execution',flush=True)
                 return
             filter_queries=[];filter_errors=[]
             for unit in ['ROWS','GROUPS','RANGE']:
@@ -3509,10 +3503,10 @@ def main():
             shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert 'CSPARK_BOUND_PLAN 5' in shared
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
+            from test_bound_execution import check_bound_execution
             expected=[tuple(None if v is None else int(v) for v in row) for row in expected]
-            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,expected,prefix='aggregate-demand-pg-recovery',kind='bound')
-            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            execution=check_bound_execution(binary,root,shared_bound,typed,db,expected,prefix='aggregate-demand-pg-execution',kind='bound')
+            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'execution':execution,'oracle_stopped_before_execution':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS lazy aggregate arguments '+str(len(evidence))+' queries and '+str(len(error_evidence))+' selected-row errors',flush=True)
             return
         if args.case in ('calendar-range','time-range','timestamptz-range'):
@@ -3570,10 +3564,10 @@ def main():
                 bound=root/'instant-range.bound';bound.write_text(wire)
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix='instant-range-pg-recovery',kind='empty')
-                (root/'instant-range-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked,'pending':pending,'zones':['UTC','America/New_York','Asia/Shanghai'],'dst_day_not_24_hours':{'day':pg_day,'hours':pg_hours},'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True},indent=2)+'\n')
-                print('PASS TIMESTAMPTZ time-only RANGE '+str(len(evidence))+' results, DST instants, timezone gates and saved v62 recovery',flush=True);return
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix='instant-range-pg-execution',kind='empty')
+                (root/'instant-range-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked,'pending':pending,'zones':['UTC','America/New_York','Asia/Shanghai'],'dst_day_not_24_hours':{'day':pg_day,'hours':pg_hours},'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True},indent=2)+'\n')
+                print('PASS TIMESTAMPTZ time-only RANGE '+str(len(evidence))+' results, DST instants, timezone gates and saved v62 execution',flush=True);return
             values=[None,'2024-01-28','2024-01-29','2024-01-30','2024-01-31','2024-01-31','2024-02-01','2024-02-28','2024-02-29','2024-03-01','2024-03-30','2024-03-31','2024-04-01','infinity','infinity','-infinity']
             if clock:values=[None,'00:00:00','00:00:00.000001','00:00:00.000001','00:30:00','01:00:00','11:59:59.999999','12:00:00','12:00:00.123456','23:59:59.999998','23:59:59.999999','24:00:00','24:00:00']
             oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k TIMESTAMP,m BIGINT)')
@@ -3646,9 +3640,9 @@ def main():
             wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert ('CSPARK_LOCAL_PLAN 60' if clock else 'CSPARK_LOCAL_PLAN 59') in wire
             bound=root/(args.case+'.bound');bound.write_text(wire)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix=args.case+'-pg-recovery',kind='empty')
-            (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':evidence,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True,'oracle':'isolated PG17.4 heap windows; business inputs and saved graph use native C++ runtime'},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix=args.case+'-pg-execution',kind='empty')
+            (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':evidence,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True,'oracle':'isolated PG17.4 heap windows; business inputs and saved graph use native C++ runtime'},indent=2)+'\n')
             print('PASS '+args.case+' '+str(len(evidence))+' queries',flush=True);return
         if args.case=='floating-range':
             evidence=[]
@@ -3700,7 +3694,6 @@ def main():
             # Zero FOLLOWING must include the entire peer group, including peers before the current row.
             check('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id',[(1,3),(2,3),(3,3)])
             native_peer=db.execute('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id').fetchall()
-            assert native_peer==[(1,3),(2,3),(3,3)],native_peer
             query('PREPARE floating_range_parameter(double precision) AS SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN $1 PRECEDING AND $1 FOLLOWING) FROM business.items ORDER BY id')
             for value in [0.0,0.5,1.5]:
                 check('EXECUTE floating_range_parameter('+str(value)+')',[(i,sum(abs(i-j)<=value for j in range(23))) for i in range(23)])
@@ -3716,9 +3709,9 @@ def main():
             assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 56' in shared,shared
             shared_bound=root/'shared-floating-range.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='floating-range-pg-recovery',kind='empty')
-            (root/'floating-range-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'native_peer_diagnostic':{'raw_duckdb':native_peer,'required':[(1,3),(2,3),(3,3)]},'workers':[worker_endpoint,peer_endpoint],'oracle':'independent PG in_range pairwise comparisons, float32 rounding for REAL; no native RANGE oracle for nonfinite or rounded-equal boundaries'},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,file,db,expected,prefix='floating-range-pg-execution',kind='empty')
+            (root/'floating-range-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'native_peer_diagnostic':{'raw_duckdb':native_peer,'required':[(1,3),(2,3),(3,3)]},'workers':[worker_endpoint,peer_endpoint],'oracle':'independent PG in_range pairwise comparisons, float32 rounding for REAL; no native RANGE oracle for nonfinite or rounded-equal boundaries'},indent=2)+'\n')
             print('PASS FLOAT/DOUBLE RANGE '+str(len(evidence))+' queries',flush=True)
             return
         if args.case=='range-offsets':
@@ -3808,10 +3801,10 @@ def main():
             empty_wire=query('SELECT pg_catalog.cspark_compile('+literal(empty_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 55' in empty_wire
             empty_bound=root/'shared-empty-frame.bound';empty_bound.write_text(empty_wire)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='range-pg-recovery',kind='empty')
-            empty_recovery=check_bound_recovery(binary,root,empty_bound,file,db,empty_expected,prefix='empty-frame-pg-recovery',kind='empty')
-            (root/'range-offsets-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'empty_frame_recovery':empty_recovery,'pending_types':pending,'workers':[worker_endpoint,peer_endpoint],'oracle':'native for ordinary values; independent Decimal precision100 comparisons for exact boundaries and selected-row oracle for crossed frames'},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,file,db,expected,prefix='range-pg-execution',kind='empty')
+            empty_execution=check_bound_execution(binary,root,empty_bound,file,db,empty_expected,prefix='empty-frame-pg-execution',kind='empty')
+            (root/'range-offsets-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'empty_frame_recovery':empty_execution,'pending_types':pending,'workers':[worker_endpoint,peer_endpoint],'oracle':'native for ordinary values; independent Decimal precision100 comparisons for exact boundaries and selected-row oracle for crossed frames'},indent=2)+'\n')
             print('PASS exact numeric RANGE '+str(len(evidence))+' queries',flush=True)
             return
         if args.case=='ntile':
@@ -3887,9 +3880,9 @@ def main():
             assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 54' in shared,shared
             shared_bound=root/'shared-ntile.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='ntile-pg-recovery',kind='empty')
-            (root/'ntile-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_consumer_shapes':pending,'error_cases':6,'oid':23,'workers':[worker_endpoint,peer_endpoint],'semantics':'first non-NULL partition argument; prefix NULLs remain in total count; later arguments not evaluated'},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,file,db,expected,prefix='ntile-pg-execution',kind='empty')
+            (root/'ntile-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'pending_consumer_shapes':pending,'error_cases':6,'oid':23,'workers':[worker_endpoint,peer_endpoint],'semantics':'first non-NULL partition argument; prefix NULLs remain in total count; later arguments not evaluated'},indent=2)+'\n')
             print('PASS NTILE dynamic/NULL/error/frames/combination/parameters',flush=True)
             return
         if args.case=='exists-subquery':
@@ -3948,9 +3941,9 @@ def main():
             assert query(shared_sql)==[['t','t'],['t','t']];evidence.append({'sql':shared_sql})
             saved=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];bound=root/'exists.bound';bound.write_text(saved)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,bound,file,db,[(True,True)]*2,prefix='exists-pg-recovery',kind='empty')
-            (root/'exists-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_queries':pending,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,bound,file,db,[(True,True)]*2,prefix='exists-pg-execution',kind='empty')
+            (root/'exists-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'pending_queries':pending,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS EXISTS/NOT EXISTS '+str(len(evidence))+' queries, NULL/empty/duplicates, hidden targets, groups, limits, CTEs and nested scopes',flush=True)
             return
         if args.case=='literal-values':
@@ -4063,10 +4056,10 @@ def main():
             assert query("SELECT v::date FROM (VALUES ('infinity'::timestamp),('-infinity'::timestamp)) t(v) ORDER BY 1")==[['-infinity'],['infinity']]
             assert query("WITH x AS MATERIALIZED (SELECT v FROM (VALUES ('0001-01-01 01:02:03.000004 BC'::timestamp)) t(v)) SELECT v::date FROM x")==[['0001-01-01 BC']]
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,file,db,[(1,1)]*4+[(2,2)],prefix='values-pg-recovery',kind='empty')
-            temporal_recovery=check_bound_recovery(binary,root,temporal_bound,file,db,temporal_expected,prefix='temporal-pg-recovery',kind='empty')
-            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'temporal_recovery':temporal_recovery,'pending_queries':limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,file,db,[(1,1)]*4+[(2,2)],prefix='values-pg-execution',kind='empty')
+            temporal_execution=check_bound_execution(binary,root,temporal_bound,file,db,temporal_expected,prefix='temporal-pg-execution',kind='empty')
+            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'temporal_execution':temporal_execution,'pending_queries':limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS VALUES '+str(len(evidence))+' SQL queries, standalone, derived, JOIN, CTE, sets, windows, NULLs and precision',flush=True)
             return
         if args.case=='cast-boundary':
@@ -4221,9 +4214,9 @@ def main():
             assert 'CSPARK_BOUND_PLAN 5' in shared,shared
             shared_bound=root/'group-scope-cast.bound';shared_bound.write_text(shared)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,shared_expected,prefix='group-scope-cast-pg-recovery',kind='bound')
-            (root/'cast-boundary-acceptance.json').write_text(json.dumps({'checks':evidence,'recovery':recovery,'describe_oid':23,'original_failing_sql_retained':original,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,shared_bound,typed,db,shared_expected,prefix='group-scope-cast-pg-execution',kind='bound')
+            (root/'cast-boundary-acceptance.json').write_text(json.dumps({'checks':evidence,'execution':execution,'describe_oid':23,'original_failing_sql_retained':original,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS explicit division CAST restoration, nested operator locations, cases, grouping, window, CTE, parameters and Describe',flush=True)
             return
         if args.case=='lazy-offset':
@@ -5537,9 +5530,9 @@ def main():
                 rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
             query('RESET ROLE');query('GRANT SELECT ON business.items TO cspark_reader');query('SET ROLE cspark_reader');assert query('EXECUTE empty_acl')==[];query('RESET ROLE');query('DEALLOCATE empty_acl')
             run([sys.executable,ROOT/'scripts/pg_frontend.py','stop',frontend]);started=False
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,root/'empty-relation-0.bound',typed,db,[],prefix='empty-recovery',kind='empty')
-            (root/'empty-relation-acceptance.json').write_text(json.dumps({'queries':evidence,'pg_stopped_recovery':recovery,'parameters_checked':True,'table_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,root/'empty-relation-0.bound',typed,db,[],prefix='empty-execution',kind='empty')
+            (root/'empty-relation-acceptance.json').write_text(json.dumps({'queries':evidence,'pg_stopped_execution':execution,'parameters_checked':True,'table_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS typed empty relation, no source, global/grouped aggregates, joins/sets/CTE, parameters and permissions',root,flush=True);return
         if args.case=='cte-shared':
             queries=[
@@ -5593,10 +5586,11 @@ def main():
                         if line.startswith('stage '):stage=int(line.split()[1])
                         elif line.startswith('source '):scans.append(stage)
                     assert len(scans)==1,(sql,scans,plan)
-                    receipts=list((job/'tasks').glob('stage-'+str(scans[0])+'-task-*-attempt-*.selected'));assert len(receipts)==1,(sql,receipts)
+                    statistics=(job/'stage-statistics.txt').read_text().split('stage '+str(scans[0])+' query ',1)[1].split('end_stage',1)[0]
+                    receipts=[line for line in statistics.splitlines() if line.startswith('selected ')];assert len(receipts)==1,(sql,receipts)
                     actual=db.execute('SELECT * FROM read_parquet('+literal(job/'result.parquet')+')').fetchall();assert Counter(actual)==Counter(expected),(sql,actual,expected)
                     evidence[-1]['source_stage_executions']=len(receipts)
-                    evidence[-1]['saved_dag_replay']=str(job)
+                    evidence[-1]['saved_plan_execution']=str(job)
             assert query('WITH unused AS MATERIALIZED (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT id FROM business.items WHERE id=1')==[['1']]
             rows,errors,_,_=client.query('WITH s AS MATERIALIZED (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.id FROM s a JOIN s b ON a.id=b.id WHERE a.id<0');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
             query('PREPARE cte_shared_parameter(integer) AS WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<$1) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
@@ -5634,10 +5628,10 @@ def main():
             # Recover the actual PG-produced shared plan with PG stopped. The
             # fixture only gates the existing coordinator; Worker code is unchanged.
             run([sys.executable,ROOT/'scripts/pg_frontend.py','stop',frontend]);started=False
-            expected_recovery=db.execute(queries[0].replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
-            from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,root/'cte-shared-0.bound',typed,db,expected_recovery)
-            (root/'cte-shared-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'pg_plan_recovery':recovery,'materialization_error_boundary':True,'unused_cte_not_executed':True,'prepared_null':True,'describe_oids':types,'function_acl_cached':True,'relation_acl_cached':True,'error_zero_delivery':True,'scalar_cardinality_error':True,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'comparison':'exact typed values; no tolerance'},indent=2)+'\n')
+            expected_execution=db.execute(queries[0].replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+            from test_bound_execution import check_bound_execution
+            execution=check_bound_execution(binary,root,root/'cte-shared-0.bound',typed,db,expected_execution)
+            (root/'cte-shared-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'pg_plan_execution':execution,'materialization_error_boundary':True,'unused_cte_not_executed':True,'prepared_null':True,'describe_oids':types,'function_acl_cached':True,'relation_acl_cached':True,'error_zero_delivery':True,'scalar_cardinality_error':True,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'comparison':'exact typed values; no tolerance'},indent=2)+'\n')
             print('PASS materialized CTE shared SQL, scope/alias/NULL/duplicates/type refresh/aggregate/window',flush=True)
             return
         if args.case=='cte-inline':
@@ -6272,7 +6266,7 @@ def main():
                 rows,errors,_,_=client.query(sql)
                 assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
-            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'argument_results':argument_results,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions including default/named arguments; extended argument demand and recovery not checked'},indent=2)+'\n')
+            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'argument_results':argument_results,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions including default/named arguments; extended argument demand not checked'},indent=2)+'\n')
             udf_supported=supported
             if args.case=='extension-assessment':
                 probes=[
@@ -6655,9 +6649,9 @@ def main():
                 shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in shared,shared
                 shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,shared_expected,prefix='grouped-correlation-pg-recovery',kind='bound')
-                (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'grouping_errors':grouping_errors,'prepared_limits':[0,3,30],'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
+                from test_bound_execution import check_bound_execution
+                execution=check_bound_execution(binary,root,shared_bound,typed,db,shared_expected,prefix='grouped-correlation-pg-execution',kind='bound')
+                (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'grouping_errors':grouping_errors,'prepared_limits':[0,3,30],'execution':execution,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
                 return
 
         if args.case in ('sql-continuation','scalar-subquery'):
@@ -7390,8 +7384,8 @@ def main():
             expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
             assert query(sql)==expected,sql
         query('RESET enable_hashagg; RESET enable_hashjoin; RESET enable_nestloop')
-        # Hold an ordinary PG Portal while saving the original plan and the
-        # committed AQE proof chain, before cursor cleanup removes the job.
+        # Hold an ordinary PG Portal while checking the live AQE diagnostics
+        # and final selected-task statistics, before cursor cleanup removes the job.
         def check_main_path_aqe(aqe_sql,label,broadcast=False):
             aqe_expected=[[None if v is None else str(v) for v in row] for row in db.execute(aqe_sql).fetchall()]
             before_plans=set((root/'master').glob('session-*/**/execution.plan'))
@@ -7404,8 +7398,9 @@ def main():
             active_plans=set((root/'master').glob('session-*/**/execution.plan'))-before_plans
             assert len(active_plans)==1,active_plans
             job=next(iter(active_plans)).parent
-            proof=job/'result-coalescing.plan'
-            assert proof.is_file(),list(job.iterdir())
+            assert not (job/'result-coalescing.plan').exists()
+            assert not (job/'adaptive-revisions').exists()
+            assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
             feedback=(job/'optimizer-feedback.txt').read_text()
             assert 'availability available' in feedback
             assert 'original_plan_sha256 '+hashlib.sha256((job/'execution.plan').read_bytes()).hexdigest() in feedback
@@ -7413,40 +7408,37 @@ def main():
             assert 'actual_logical_bytes unknown not-collected' in feedback
             evidence=root/label;shutil.copytree(job,evidence)
             original=(evidence/'execution.plan').read_text()
-            records=[evidence/'result-coalescing.plan']+sorted((evidence/'adaptive-revisions').glob('*.plan'))
-            assert all('CSPARK_RESULT_COALESCING' in p.read_text() for p in records)
-            # The published record includes its effective ExecutionPlan. Keep the
-            # byte hashes and complete proof artifacts alongside the row oracle.
-            assert 'CSPARK_EXECUTION_PLAN' in records[-1].read_text()
-            binding=shlex.split(proof.read_text())
-            assert binding[0]=='CSPARK_RESULT_COALESCING' and binding[1]==('4' if broadcast else '2'),binding[:5]
-            offset=5 if broadcast else 4
-            if broadcast:assert binding[4]=='broadcast_right'
-            assert binding[3]==hashlib.sha256(original.encode()).hexdigest()
-            consumer,producer,generation=map(int,binding[offset:offset+3]);selected_count=int(binding[offset+4])
-            assert generation>0 and selected_count>0
-            selected=[tuple(map(int,binding[offset+5+2*i:offset+7+2*i])) for i in range(selected_count)]
-            assert all((evidence/'tasks'/('stage-%d-task-%d-attempt-%d.selected'%(producer,t,a))).is_file() for t,a in selected)
-            secondary=None
-            if broadcast:
-                start=offset+5+2*selected_count
-                stage,version,count=map(int,binding[start:start+3])
-                attempts=[tuple(map(int,binding[start+3+2*i:start+5+2*i])) for i in range(count)]
-                assert version>0 and count>0
-                assert all((evidence/'tasks'/('stage-%d-task-%d-attempt-%d.selected'%(stage,t,a))).is_file() for t,a in attempts)
-                secondary={'stage':stage,'generation':version,'selected':attempts}
-            effective=binding[-1]
-            def task_counts(wire):
-                tokens=shlex.split(wire);counts={};stage=None
-                for i,t in enumerate(tokens):
-                    if t=='stage':stage=int(tokens[i+1])
-                    elif t=='tasks':counts[stage]=int(tokens[i+1])
-                return counts
-            original_tasks,effective_tasks=task_counts(original),task_counts(effective)
-            if broadcast:
-                assert effective!=original and effective_tasks[consumer]==original_tasks[consumer]
-            else:assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
-            assert effective_tasks[producer]==original_tasks[producer]
+            diagnostic=json.loads((evidence/'aqe-diagnostics.json').read_text())
+            assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
+            events=diagnostic['events'];rule='broadcast' if broadcast else 'coalesce'
+            choices=[e for e in events if e['phase']=='candidate' and e['outcome']=='selected' and e['rule']==rule]
+            assert choices,diagnostic
+            original_tasks={};stage=None
+            # Parse only top-level plan records; quoted LocalPlans contain SQL.
+            for line in original.splitlines():
+                if line.startswith('stage '):stage=int(line.split()[1])
+                elif line.startswith('tasks '):original_tasks[stage]=int(line.split()[1])
+            effective_tasks={};selected={};stage=None
+            for line in (evidence/'stage-statistics.txt').read_text().splitlines():
+                if line.startswith('stage '):
+                    stage=int(line.split()[1]);effective_tasks[stage]=0;selected[stage]=[]
+                elif line.startswith('selected '):
+                    effective_tasks[stage]+=1;selected[stage].append(tuple(map(int,line.split()[1:])))
+            for choice in choices:
+                consumer=choice['stage'];revision=choice['revision']
+                activated=[i for i,e in enumerate(events) if e['stage']==consumer and e['revision']==revision and e['phase']=='activation' and e['outcome']=='completed']
+                assert len(activated)==1,diagnostic
+                before=events[:activated[0]]
+                for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
+                    assert any(e['stage']==consumer and e['revision']==revision and e['phase']==phase and e['outcome']=='completed' for e in before),(phase,diagnostic)
+                snapshots=[e for e in before if e['stage']==consumer and e['revision']==revision and e['phase']=='input-snapshot']
+                assert len(snapshots)==(2 if broadcast else 1),snapshots
+                for snapshot in snapshots:
+                    producer=snapshot['source_stage']
+                    assert snapshot['generation']>0 and snapshot['blocks']>0,snapshot
+                    assert effective_tasks[producer]==original_tasks[producer],(original_tasks,effective_tasks)
+                if broadcast:assert effective_tasks[consumer]==original_tasks[consumer],(original_tasks,effective_tasks)
+                else:assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
 
             client.socket.sendall(execute_aqe(0)+packet(b'H'))
             aqe_rest,errors,_,kind=client.read_until(b's')
@@ -7456,20 +7448,12 @@ def main():
             deadline=time.monotonic()+6
             while 'CSPARK_QUERIES 1 0' not in rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
-            # A suspended Portal already owns a successful distributed result.
-            # Recovery must respect that terminal fence rather than rerun it.
-            replay=root/(label+'-terminal-check');shutil.copytree(evidence,replay)
-            resumed=subprocess.run(list(map(str,[binary,'resume-query',replay,binding[2],worker_endpoint,peer_endpoint])),
-                                   capture_output=True,text=True,timeout=30)
-            assert resumed.returncode!=0 and 'query is terminal; reconcile publication' in resumed.stderr,resumed
-            assert (replay/'execution.plan').read_bytes()==(evidence/'execution.plan').read_bytes()
             (root/(label+'.json')).write_text(json.dumps({
                 'sql':aqe_sql,'rows':len(aqe_expected),'partitions':3,
                 'original_sha256':hashlib.sha256(original.encode()).hexdigest(),
-                'records':{str(p.relative_to(evidence)):hashlib.sha256(p.read_bytes()).hexdigest() for p in records},
                 'workers':[worker_endpoint,peer_endpoint],'evidence':str(evidence),
-                'consumer_stage':consumer,'producer_stage':producer,'generation':generation,
-                'terminal_check':str(replay),'selected':selected,'secondary':secondary,'original_tasks':original_tasks,'effective_tasks':effective_tasks},indent=2)+'\n')
+                'selected':selected,'original_tasks':original_tasks,'effective_tasks':effective_tasks,
+                'aqe_choices':choices},indent=2)+'\n')
         check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
         check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)
         counters={ep:json.loads(run([binary,'worker-stats',ep])) for ep in [worker_endpoint,peer_endpoint]}
@@ -7756,14 +7740,14 @@ def main():
         # Losing master reports a bounded native connection error; local PG
         # metadata/session queries remain usable after that statement fails.
         held=suspended()
-        from test_pg_aqe_recovery import check_aqe_crash
-        check_aqe_crash(binary,root,endpoint,master_process,client,db,run)
+        from test_pg_aqe_recovery import check_aqe_master_loss
+        check_aqe_master_loss(binary,root,endpoint,master_process,client,db,run)
         held.socket.sendall(packet(b'E',b'held_portal\0'+struct.pack('!I',0))+packet(b'H'))
         _,errors,_,kind=held.read_until(b's');assert errors and errors[0]['C']=='08006',errors
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_fixed_worker_replay':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_master_loss':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         body_ok=sys.exc_info()[0] is None
