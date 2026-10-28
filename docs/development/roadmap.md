@@ -51,3 +51,5 @@ NULL 安全、整数/有限DATE范围、LEFT/RIGHT/FULL估计及有预算的左�
 完成记录不自动授权下一切片，不因开放项存在而无限扩展已结束批次。
 
 统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。
+
+规则阶段生命周期/预算/停止状态和编译期诊断已按[本轮执行框架](../work-items/optimizer-rule-execution.md)实施；下一步仍按框架参考收敛CBO候选交接与AQE诊断，具体策略保持按需开发。

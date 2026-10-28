@@ -957,20 +957,59 @@ bool project_join_keys(RelationalOptimization &result, std::set<uint32_t> &reser
 
 }
 namespace {
-const std::pair<const char *, bool RelationalOptimizerOptions::*> logical_rules[] = {
-    {"redundant-sort",&RelationalOptimizerOptions::remove_redundant_sort},
-    {"cost-based-reorder",&RelationalOptimizerOptions::cost_based_reorder},
-    {"cost-based-join",&RelationalOptimizerOptions::cost_based_join},
-    {"combine-filters",&RelationalOptimizerOptions::combine_filters},
-    {"push-join-predicates",&RelationalOptimizerOptions::push_join_predicates},
-    {"prune-columns",&RelationalOptimizerOptions::prune_columns},
-    {"reorder-inner-joins",&RelationalOptimizerOptions::reorder_inner_joins},
-    {"remove-identity-project",&RelationalOptimizerOptions::remove_identity_project},
-    {"collapse-project",&RelationalOptimizerOptions::collapse_project},
-    {"push-filter",&RelationalOptimizerOptions::push_filter},{"prune-project",&RelationalOptimizerOptions::prune_project},
-    {"reassociate-join",&RelationalOptimizerOptions::reassociate_join},{"project-join-keys",&RelationalOptimizerOptions::project_join_keys},
-    {"top-k",&RelationalOptimizerOptions::top_k},{"range-sort",&RelationalOptimizerOptions::range_sort},
-    {"projection-normalization",&RelationalOptimizerOptions::projection_normalization}};
+// A single built-in descriptor owns the configuration name, phase, execution
+// position and callback. Physical selection switches have no rewrite callback.
+enum class RulePhase { Normalize, Rewrite, Cost, Selection };
+using RuleApply = bool (*)(RelationalOptimization &, std::set<uint32_t> &, const TableCatalog *);
+struct RuleDescriptor {
+    const char *name;
+    bool RelationalOptimizerOptions::*enabled;
+    RulePhase phase;
+    uint32_t position;
+    RuleApply apply;
+};
+template<bool (*Apply)(RelationalOptimization &)>
+bool simple_rule(RelationalOptimization &result, std::set<uint32_t> &, const TableCatalog *) { return Apply(result); }
+template<bool (*Apply)(RelationalOptimization &, std::set<uint32_t> &)>
+bool reserved_rule(RelationalOptimization &result, std::set<uint32_t> &reserved, const TableCatalog *) { return Apply(result,reserved); }
+bool heuristic_order(RelationalOptimization &result, std::set<uint32_t> &reserved, const TableCatalog *) { return reorder_inner_joins(result,reserved); }
+const RuleDescriptor logical_rules[] = {
+    {"redundant-sort",&RelationalOptimizerOptions::remove_redundant_sort,RulePhase::Rewrite,0,simple_rule<remove_redundant_sort>},
+    {"cost-based-reorder",&RelationalOptimizerOptions::cost_based_reorder,RulePhase::Cost,0,reorder_inner_joins},
+    {"cost-based-join",&RelationalOptimizerOptions::cost_based_join,RulePhase::Selection,0,nullptr},
+    {"combine-filters",&RelationalOptimizerOptions::combine_filters,RulePhase::Rewrite,3,simple_rule<combine_filters>},
+    {"push-join-predicates",&RelationalOptimizerOptions::push_join_predicates,RulePhase::Rewrite,6,reserved_rule<push_join_predicates>},
+    {"prune-columns",&RelationalOptimizerOptions::prune_columns,RulePhase::Rewrite,9,reserved_rule<prune_columns>},
+    {"reorder-inner-joins",&RelationalOptimizerOptions::reorder_inner_joins,RulePhase::Rewrite,8,heuristic_order},
+    {"remove-identity-project",&RelationalOptimizerOptions::remove_identity_project,RulePhase::Rewrite,1,simple_rule<remove_identity>},
+    {"collapse-project",&RelationalOptimizerOptions::collapse_project,RulePhase::Rewrite,2,simple_rule<collapse_project>},
+    {"push-filter",&RelationalOptimizerOptions::push_filter,RulePhase::Rewrite,4,simple_rule<push_filter>},
+    {"prune-project",&RelationalOptimizerOptions::prune_project,RulePhase::Rewrite,5,simple_rule<prune_project>},
+    {"reassociate-join",&RelationalOptimizerOptions::reassociate_join,RulePhase::Rewrite,7,simple_rule<reassociate_join>},
+    {"project-join-keys",&RelationalOptimizerOptions::project_join_keys,RulePhase::Rewrite,10,reserved_rule<project_join_keys>},
+    {"top-k",&RelationalOptimizerOptions::top_k,RulePhase::Selection,0,nullptr},
+    {"range-sort",&RelationalOptimizerOptions::range_sort,RulePhase::Selection,0,nullptr},
+    {"projection-normalization",&RelationalOptimizerOptions::projection_normalization,RulePhase::Normalize,0,simple_rule<normalize_projection>}};
+void validate_rewrite_contract(const BoundPlan &original, const BoundGraphView &before, const BoundPlan &candidate) {
+    if(original.format_version!=candidate.format_version || original.semantic_version!=candidate.semantic_version ||
+        !candidate.graph || before.graph().operators.version!=candidate.graph->operators.version ||
+        before.graph().shared_roots!=candidate.graph->shared_roots)
+        throw std::logic_error("optimizer changed version/shared-root contract");
+    const BoundGraphView after(candidate);
+    if(before.node(before.result()).schema!=after.node(after.result()).schema)
+        throw std::logic_error("optimizer changed public result Schema");
+    const auto &left=before.graph().sources,&right=after.graph().sources;
+    if(left.size()!=right.size()) throw std::logic_error("optimizer changed fixed sources");
+    for(size_t i=0;i<left.size();++i) {
+        const auto &a=left[i],&b=right[i];const auto &x=a.definition,&y=b.definition;
+        if(a.id!=b.id || a.table!=b.table || a.alias!=b.alias || x.schema!=y.schema || x.files!=y.files ||
+            x.object_uris!=y.object_uris || x.empty_source!=y.empty_source || bool(x.snapshot)!=bool(y.snapshot))
+            throw std::logic_error("optimizer changed fixed sources");
+        if(x.snapshot && (x.snapshot->table_id!=y.snapshot->table_id || x.snapshot->catalog_revision!=y.snapshot->catalog_revision ||
+            x.snapshot->metadata_uri!=y.snapshot->metadata_uri || x.snapshot->snapshot_id!=y.snapshot->snapshot_id))
+            throw std::logic_error("optimizer changed fixed source snapshot");
+    }
+}
 const std::pair<const char *, bool PhysicalOptimizationOptions::*> physical_rules[] = {
     {"hash-satisfaction",&PhysicalOptimizationOptions::hash_satisfaction},{"single-satisfaction",&PhysicalOptimizationOptions::single_satisfaction},
     {"semi-hash-propagation",&PhysicalOptimizationOptions::semi_hash_propagation},
@@ -982,69 +1021,97 @@ const std::pair<const char *, bool PhysicalOptimizationOptions::*> physical_rule
 }
 std::vector<std::pair<std::string,bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options) {
     std::vector<std::pair<std::string,bool>> result;
-    for(const auto &rule:logical_rules)result.emplace_back(rule.first,options.*(rule.second));
+    for(const auto &rule:logical_rules)result.emplace_back(rule.name,options.*(rule.enabled));
     for(const auto &rule:physical_rules)result.emplace_back(rule.first,options.physical.*(rule.second));
     return result;
 }
 void set_optimizer_rule(RelationalOptimizerOptions &options,const std::string &name,bool enabled) {
-    for(const auto &rule:logical_rules)if(name==rule.first){options.*(rule.second)=enabled;return;}
+    for(const auto &rule:logical_rules)if(name==rule.name){options.*(rule.enabled)=enabled;return;}
     for(const auto &rule:physical_rules)if(name==rule.first){options.physical.*(rule.second)=enabled;return;}
     throw std::invalid_argument("unknown optimizer rule: "+name);
 }
-RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOptimizerOptions options,const TableCatalog *sources) {
-    BoundGraphView before(plan);
-    if (!options.max_passes || options.max_passes > 64 || !options.max_changes || options.max_changes > 10000)
-        throw std::invalid_argument("invalid relational optimizer limits");
-    RelationalOptimization result; result.plan = plan;
-    if (!options.enabled) return result;
-    std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
-    struct Rule { bool (*apply)(RelationalOptimization &); bool RelationalOptimizerOptions::*enabled; };
-    const Rule rules[] = {{remove_redundant_sort,&RelationalOptimizerOptions::remove_redundant_sort},{remove_identity,&RelationalOptimizerOptions::remove_identity_project},
-        {collapse_project,&RelationalOptimizerOptions::collapse_project},{combine_filters,&RelationalOptimizerOptions::combine_filters},
-        {push_filter,&RelationalOptimizerOptions::push_filter},
-        {prune_project,&RelationalOptimizerOptions::prune_project}};
-    if(options.projection_normalization)
-        while(result.changes.size()<options.max_changes && normalize_projection(result))validate_bound_plan(result.plan);
-    const bool normalization_limit=options.projection_normalization && result.changes.size()==options.max_changes;
-    bool changed = false;
-    do {
-        changed = false; ++result.passes;
-        for (auto rule : rules) {
-            if (result.changes.size() >= options.max_changes) break;
-            if (options.*(rule.enabled) && rule.apply(result)) { validate_bound_plan(result.plan); changed = true; }
-        }
-        // Each bounded round runs cleanup/pushdown, Join ordering, then demand
-        // pruning; the next round cleans up projections introduced by lowering.
-        for (const auto &n : result.plan.graph->operators.nodes) reserved.insert(n.id);
-        if(options.push_join_predicates && result.changes.size()<options.max_changes && push_join_predicates(result,reserved)) {
-            validate_bound_plan(result.plan);changed=true;
-        }
-        if(options.reassociate_join && result.changes.size()<options.max_changes && reassociate_join(result)) {
-            validate_bound_plan(result.plan);changed=true;
-            for (const auto &n : result.plan.graph->operators.nodes) reserved.insert(n.id);
-        }
-        if(options.reorder_inner_joins && result.changes.size()<options.max_changes && reorder_inner_joins(result,reserved)) {
-            validate_bound_plan(result.plan);changed=true;
-        }
-        if(options.prune_columns && result.changes.size()<options.max_changes && prune_columns(result,reserved)) {
-            validate_bound_plan(result.plan);changed=true;
-        }
-        if(options.project_join_keys && result.changes.size()<options.max_changes && project_join_keys(result,reserved)){
-            validate_bound_plan(result.plan);changed=true;
-        }
-    } while (changed && result.passes < options.max_passes && result.changes.size() < options.max_changes);
-    result.limit_reached = normalization_limit || (changed && (result.passes == options.max_passes || result.changes.size() == options.max_changes));
-    if(options.cost_based_reorder && sources) {
-        for(uint32_t pass=0;pass<options.max_passes && result.changes.size()<options.max_changes;++pass) {
-            for(const auto &n:result.plan.graph->operators.nodes) reserved.insert(n.id);
-            if(!reorder_inner_joins(result,reserved,sources)) break;
-            validate_bound_plan(result.plan);
-            if(pass+1==options.max_passes || result.changes.size()==options.max_changes) result.limit_reached=true;
-        }
+const char *optimizer_stop_name(OptimizerStop stop) {
+    switch(stop) {
+    case OptimizerStop::Disabled:return "disabled";
+    case OptimizerStop::MissingSources:return "missing-sources";
+    case OptimizerStop::Converged:return "converged";
+    case OptimizerStop::PassBudget:return "pass-budget";
+    case OptimizerStop::ChangeBudget:return "change-budget";
     }
-    BoundGraphView after(result.plan);
-    if (before.node(before.result()).schema != after.node(after.result()).schema)
-        throw std::logic_error("optimizer changed public result Schema");
+    throw std::logic_error("invalid optimizer stop");
+}
+std::string describe_optimizer_diagnostics(const OptimizerDiagnostics &diagnostics) {
+    std::ostringstream out;
+    out<<"optimizer_execution=v1 input_root="<<diagnostics.input_root<<" output_root="<<diagnostics.output_root;
+    for(const auto &phase:diagnostics.phases) {
+        uint32_t calls=0;for(const auto &rule:phase.rules)calls+=rule.calls;
+        out<<" phase="<<phase.phase<<"{stop="<<optimizer_stop_name(phase.stop)<<",passes="<<phase.passes
+            <<",calls="<<calls<<",changes="<<phase.changes<<"}";
+    }
+    out<<" events="<<diagnostics.events.size()<<" omitted_events="<<diagnostics.omitted_events;
+    return out.str();
+}
+void validate_relational_rewrite(const BoundPlan &before, const BoundPlan &after) {
+    validate_rewrite_contract(before,BoundGraphView(before),after);
+}
+RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOptimizerOptions options,const TableCatalog *sources) {
+    const BoundGraphView before(plan);
+    if (!options.max_passes || options.max_passes > 64 || !options.max_changes || options.max_changes > 10000 || options.max_diagnostic_events>10000)
+        throw std::invalid_argument("invalid relational optimizer limits");
+    RelationalOptimization result;result.plan=plan;
+    auto &diagnostics=result.diagnostics;diagnostics.input_root=diagnostics.output_root=before.result();
+    std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
+    const auto phase_rules=[](RulePhase phase) {
+        std::vector<const RuleDescriptor *> rules;
+        for(const auto &rule:logical_rules) if(rule.phase==phase)rules.push_back(&rule);
+        std::sort(rules.begin(),rules.end(),[](const auto *a,const auto *b){return a->position<b->position;});
+        return rules;
+    };
+    const auto run_phase=[&](RulePhase kind,const char *name) {
+        const auto rules=phase_rules(kind);OptimizerPhaseDiagnostic phase;phase.phase=name;
+        bool enabled=false;
+        for(const auto *rule:rules) {
+            const bool active=options.enabled && options.*(rule->enabled);
+            enabled|=active;phase.rules.push_back({rule->name,active});
+        }
+        const auto begin=result.changes.size();
+        if(!enabled) {diagnostics.phases.push_back(std::move(phase));return;}
+        if(kind==RulePhase::Cost && !sources) {phase.stop=OptimizerStop::MissingSources;diagnostics.phases.push_back(std::move(phase));return;}
+        if(begin>=options.max_changes) {phase.stop=OptimizerStop::ChangeBudget;diagnostics.phases.push_back(std::move(phase));return;}
+        // Normalization retains its existing change-only budget. Main and CBO
+        // retain independent max_passes and share the global change budget.
+        const auto max_passes=kind==RulePhase::Normalize?options.max_changes:options.max_passes;
+        for(uint32_t pass=1;pass<=max_passes;++pass) {
+            phase.passes=pass;bool changed=false;
+            for(size_t i=0;i<rules.size();++i) {
+                auto &metric=phase.rules[i];if(!metric.enabled)continue;
+                if(result.changes.size()>=options.max_changes)break;
+                for(const auto &n:result.plan.graph->operators.nodes)reserved.insert(n.id);
+                const auto previous=result.changes.size();++metric.calls;
+                const bool applied=rules[i]->apply(result,reserved,sources);
+                const auto count=result.changes.size()-previous;
+                if(count>options.max_changes || applied!=(count>0) || result.changes.size()>options.max_changes)
+                    throw std::logic_error("optimizer rule violated rewrite accounting");
+                if(applied) validate_rewrite_contract(plan,before,result.plan);
+                metric.changed_calls+=applied;metric.changes+=uint32_t(count);changed|=applied;
+                if(diagnostics.events.size()<options.max_diagnostic_events)
+                    diagnostics.events.push_back({name,metric.rule,pass,uint32_t(previous),uint32_t(result.changes.size()),applied});
+                else ++diagnostics.omitted_events;
+            }
+            if(result.changes.size()>=options.max_changes) {phase.stop=OptimizerStop::ChangeBudget;break;}
+            if(!changed) {phase.stop=OptimizerStop::Converged;break;}
+            phase.stop=OptimizerStop::PassBudget;
+        }
+        phase.changes=uint32_t(result.changes.size()-begin);
+        if(kind==RulePhase::Rewrite)result.passes=phase.passes;
+        result.limit_reached|=phase.stop==OptimizerStop::ChangeBudget || phase.stop==OptimizerStop::PassBudget;
+        diagnostics.phases.push_back(std::move(phase));
+    };
+    run_phase(RulePhase::Normalize,"normalization");
+    run_phase(RulePhase::Rewrite,"relational");
+    run_phase(RulePhase::Cost,"cost-reorder");
+    validate_rewrite_contract(plan,before,result.plan);
+    diagnostics.output_root=BoundGraphView(result.plan).result();
     return result;
 }
 } // namespace cspark

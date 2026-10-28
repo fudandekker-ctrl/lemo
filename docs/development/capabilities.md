@@ -73,3 +73,5 @@
 统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。
 
 优化器框架与策略分开推进：本轮完成[RBO/CBO/AQE源码审计与13条代表查询估计对照](../work-items/optimizer-framework-audit.md)，未新增生产策略；框架优先级和后续验收见[框架参考](../reference/optimizer-framework.md)。
+
+规则执行与诊断框架已推进：三阶段、统一内置逻辑描述、预算/停止原因、有界事件及强制校验，未扩展具体策略。契约见[框架参考](../reference/optimizer-framework.md#规则执行与诊断契约)，实际验证见[交付记录](../work-items/optimizer-rule-execution.md)。

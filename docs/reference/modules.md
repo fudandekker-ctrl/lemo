@@ -196,3 +196,5 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 关系优化器接受可选固定 TableCatalog，仅供 opt-in 有界 Join 顺序搜索使用；缺失时仍是原RBO。搜索与 `relational_statistics.cpp` 共用纯 Join 估计，不引入 Worker/执行器依赖。table 层 min/max 采集留在既有DuckDB来源适配；元信息不新增公共计划wire或Catalog持久化。见[估计与搜索边界](../design/data-description.md#estimation-and-join-order)。
 
 统计指标的可用性/来源及类型域校验放在无角色依赖的plan类型；table来源适配读取Parquet页脚，master关系统计负责证明、估计和未知回退。未改变模块依赖或公共wire。见[统计契约](optimizer-statistics.md)。
+
+规则执行器与编译期OptimizerDiagnostics同属master/planning；内置描述共用于逻辑规则设置与三阶段执行，强制契约不属于策略开关。RelationalPlanningResult/RelationalCompilation携带诊断，未增加公共wire或执行状态。见[执行契约](optimizer-framework.md#规则执行与诊断契约)。

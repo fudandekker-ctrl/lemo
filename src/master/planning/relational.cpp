@@ -372,6 +372,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     std::map<uint32_t,std::optional<TableStatistics>> size_hints;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
     result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
+    result.optimizer_diagnostics = std::move(optimized.diagnostics);
     // Fuse only an exclusively consumed immediate Sort+finite Limit. A Sort
     // that also feeds another consumer must still publish its complete bag.
     std::map<uint32_t,uint32_t> uses,top_k_sorts;
@@ -401,6 +402,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         << "; normalization_rewrites=" << std::count_if(result.rewrites.begin(),result.rewrites.end(),
             [](const auto &rewrite){return rewrite.rule=="normalize_projection";}) << "; ";
     for(const auto &rewrite:result.rewrites) if(!rewrite.detail.empty()) reasons<<rewrite.detail<<"; ";
+    reasons << describe_optimizer_diagnostics(result.optimizer_diagnostics) << "; ";
     reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
         const auto &node = view.node(id); std::vector<RelationalProperties> children;
@@ -601,12 +603,14 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         binding.statistics = statistics.at(id);
         if (reasons.tellp() < 16000) reasons << "n" << id << ": " << decision.reason << "; statistics "
             << describe_relational_statistics(binding.statistics) << "; ";
+        else ++result.omitted_statistics_nodes;
         binding.decision = std::move(decision); result.bindings.push_back(std::move(binding));
     }
     // An omitted complete Sort cannot remain an identity-alias boundary.
     for(auto alias=result.identity_aliases.begin();alias!=result.identity_aliases.end();){
         if(fused_sorts.count(alias->second))alias=result.identity_aliases.erase(alias);else ++alias;
     }
+    reasons << "statistics_omitted_nodes=" << result.omitted_statistics_nodes << "; ";
     result.graph = builder.finish(datasets.at(view.result())); result.graph.strategy_reason = reasons.str();
     for(auto root:optimized.plan.graph->shared_roots) {
         auto id=datasets.at(root);
@@ -626,6 +630,8 @@ RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCata
     result.bindings = std::move(relational.bindings);
     result.rewrites = std::move(relational.rewrites);
     result.identity_aliases = std::move(relational.identity_aliases);
+    result.optimizer_diagnostics = std::move(relational.optimizer_diagnostics);
+    result.omitted_statistics_nodes = relational.omitted_statistics_nodes;
     std::map<uint32_t, const RDD *> rdd_by_id;
     std::map<uint32_t, const RelationalBinding *> by_dataset;
     for (const auto &rdd : rdds.rdds) {

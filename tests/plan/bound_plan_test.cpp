@@ -941,6 +941,7 @@ void cost_join_order_search() {
         small_pair|=(a=="rbo2" && b=="rbo4") || (a=="rbo4" && b=="rbo2");
     }
     check(small_pair && encode_bound_plan(plan)==original && view.node(view.result()).schema==BoundGraphView(plan).node(BoundGraphView(plan).result()).schema);
+    check(optimized.diagnostics.phases[2].phase=="cost-reorder" && optimized.diagnostics.phases[2].changes>0 && optimized.diagnostics.phases[2].stop==OptimizerStop::Converged);
     const auto repeated=optimize_bound_graph(optimized.plan,options,&tables);
     check(std::none_of(repeated.changes.begin(),repeated.changes.end(),[](const auto &r){return r.rule=="cost_reorder_inner_joins";}));
     const auto kept=[&](BoundPlan candidate,RelationalOptimizerOptions policy,TableCatalog catalog) {
@@ -1022,6 +1023,83 @@ void partial_statistics_contract() {
     data.statistics->columns={{2,{{TypeKind::Varchar},{},3,{}}}};
     estimates=estimate_bound_graph(width,{{"mixed",data}});check(estimates.at(1).logical_bytes.value==30 && estimates.at(1).columns.at(2).distinct_count.value==0);
     data.statistics.reset();estimates=estimate_bound_graph(width,{{"mixed",data}});check(!estimates.at(1).rows.value && !estimates.at(2).logical_bytes.value);
+}
+void optimizer_execution_contract() {
+    const auto plan=relational_project_fixture();const auto original=encode_bound_plan(plan);
+    const auto full=optimize_bound_graph(plan);
+    const auto &trace=full.diagnostics;
+    check(trace.phases.size()==3 && trace.phases[0].phase=="normalization" && trace.phases[1].phase=="relational" && trace.phases[2].phase=="cost-reorder");
+    check(trace.phases[0].stop==OptimizerStop::Disabled && trace.phases[1].stop==OptimizerStop::Converged && trace.phases[2].stop==OptimizerStop::Disabled);
+    check(trace.input_root==BoundGraphView(plan).result() && trace.output_root==BoundGraphView(full.plan).result());
+    const std::vector<std::string> order={"redundant-sort","remove-identity-project","collapse-project","combine-filters","push-filter","prune-project","push-join-predicates","reassociate-join","reorder-inner-joins","prune-columns","project-join-keys"};
+    uint32_t calls=0,changes=0;
+    for(size_t i=0;i<order.size();++i) {
+        const auto &rule=trace.phases[1].rules.at(i);check(rule.rule==order[i]);
+        check(rule.changed_calls<=rule.calls && rule.changes>=rule.changed_calls);calls+=rule.calls;changes+=rule.changes;
+    }
+    check(calls==trace.events.size() && changes==full.changes.size() && trace.phases[1].changes==changes);
+    for(const auto &event:trace.events) {
+        check(event.change_begin<=event.change_end && event.change_end<=full.changes.size());
+        check(event.changed==(event.change_begin!=event.change_end));
+    }
+    RelationalOptimizerOptions options;options.max_diagnostic_events=0;
+    const auto silent=optimize_bound_graph(plan,options);
+    check(encode_bound_plan(silent.plan)==encode_bound_plan(full.plan) && silent.changes.size()==full.changes.size());
+    check(silent.diagnostics.events.empty() && silent.diagnostics.omitted_events==calls && !silent.limit_reached);
+    options.max_diagnostic_events=1;const auto capped=optimize_bound_graph(plan,options);
+    check(capped.diagnostics.events.size()==1 && capped.diagnostics.omitted_events+1==calls);
+    check(encode_bound_plan(capped.plan)==encode_bound_plan(full.plan));
+    const auto again=optimize_bound_graph(plan);
+    check(describe_optimizer_diagnostics(again.diagnostics)==describe_optimizer_diagnostics(trace));
+    options.max_diagnostic_events=10001;rejects([&]{optimize_bound_graph(plan,options);});
+    options={};options.enabled=false;const auto disabled=optimize_bound_graph(plan,options);
+    check(encode_bound_plan(disabled.plan)==original && disabled.diagnostics.events.empty());
+    for(const auto &phase:disabled.diagnostics.phases) {
+        check(phase.stop==OptimizerStop::Disabled && !phase.passes);
+        for(const auto &rule:phase.rules)check(!rule.enabled && !rule.calls);
+    }
+    auto invalid=plan;invalid.graph->operators.outputs[0].node=999;
+    rejects([&]{optimize_bound_graph(invalid,options);}); // Parent off cannot bypass validation.
+    options={};options.cost_based_reorder=true;
+    const auto unavailable=optimize_bound_graph(plan,options);
+    check(unavailable.diagnostics.phases[2].stop==OptimizerStop::MissingSources && !unavailable.diagnostics.phases[2].rules[0].calls);
+    options.max_changes=1;const auto limited=optimize_bound_graph(plan,options);
+    check(limited.limit_reached && limited.changes.size()==1 && limited.diagnostics.phases[1].stop==OptimizerStop::ChangeBudget);
+    validate_relational_rewrite(plan,full.plan);
+    options={};options.max_passes=1;
+    const auto one_pass=optimize_bound_graph(plan,options);
+    check(one_pass.limit_reached && one_pass.diagnostics.phases[1].stop==OptimizerStop::PassBudget);
+    options={};options.projection_normalization=true;options.max_changes=1;
+    const auto normalized=optimize_bound_graph(plan,options);
+    check(normalized.diagnostics.phases[0].changes==1 && normalized.diagnostics.phases[0].stop==OptimizerStop::ChangeBudget);
+    check(normalized.diagnostics.phases[1].stop==OptimizerStop::ChangeBudget && !normalized.diagnostics.phases[1].passes);
+    auto renamed=full.plan;renamed.graph->operators.nodes.back().schema[0].name+="_changed";
+    validate_bound_plan(renamed);
+    rejects([&]{validate_relational_rewrite(plan,renamed);});
+    auto source_changed=full.plan;source_changed.graph->sources[0].alias+="_changed";
+    validate_bound_plan(source_changed);
+    rejects([&]{validate_relational_rewrite(plan,source_changed);});
+    auto version_changed=full.plan;++version_changed.graph->operators.version;
+    validate_bound_plan(version_changed);
+    rejects([&]{validate_relational_rewrite(plan,version_changed);});
+    auto malformed=full.plan;malformed.graph->operators.nodes.back().children={999};
+    rejects([&]{validate_relational_rewrite(plan,malformed);});
+    // Typed statistics remain complete even when the human-readable reason is capped.
+    auto wide=plan;auto &g=wide.graph->operators;auto parent=g.outputs[0].node;
+    for(uint32_t id=100;id<140;++id) {
+        LocalPlanNode project;project.id=id;project.kind=LocalNodeKind::Project;project.children={parent};project.schema=g.nodes.back().schema;
+        for(const auto &f:project.schema)project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}}));
+        g.nodes.push_back(project);parent=id;
+    }
+    g.outputs[0].node=parent;options={};for(const auto &[name,enabled]:optimizer_rule_settings(options))set_optimizer_rule(options,name,false);
+    TableDefinition source({"/tmp/diagnostics"},wide.graph->sources[0].definition.schema);source.statistics=TableStatistics{100,800};
+    for(const auto &f:source.schema)source.statistics->columns.emplace(f.id,ColumnStatistics{f.type,10,0,{}});
+    const auto lowered=plan_bound_graph(wide,{{"left",source}},3,JoinStrategy::Auto,options);
+    check(lowered.omitted_statistics_nodes>0 && lowered.bindings.size()==g.nodes.size());
+    check(lowered.bindings.back().statistics.rows.value==100 && lowered.optimizer_diagnostics.output_root==parent);
+    check(lowered.graph.strategy_reason.find("statistics_omitted_nodes="+std::to_string(lowered.omitted_statistics_nodes))!=std::string::npos);
+    const auto compiled=compile_bound_graph(plan,{{"left",source}},3,JoinStrategy::Shuffle);
+    check(compiled.optimizer_diagnostics.input_root==trace.input_root && compiled.optimizer_diagnostics.output_root==trace.output_root);
 }
 void analyzed_source_statistics() {
     namespace fs=std::filesystem;
@@ -1221,6 +1299,7 @@ int main() {
         relational_statistics_contract();
         analyzed_source_statistics();
         partial_statistics_contract();
+        optimizer_execution_contract();
         null_range_outer_estimates();
         cost_join_order_search();
         cbo_cardinality_and_choices();

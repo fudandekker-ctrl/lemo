@@ -6,6 +6,8 @@
 
 ## 前端与 SQL 接入
 
+- [规则执行与诊断框架](optimizer-rule-execution.md)
+
 - [优化器框架审计与估计对照](optimizer-framework-audit.md)
 
 - [首个 RBO 切片：Filter、列需求与 InnerJoin 规则重排](rbo-first-slice.md)

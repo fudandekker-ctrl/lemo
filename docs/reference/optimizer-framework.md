@@ -1,6 +1,6 @@
 # 优化器框架审计与实施顺序
 
-基线 `70b03a0`。本页区分现有实现、框架缺口和按需策略；它是审计结论及后续验收契约，未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，本轮实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
+审计基线 `70b03a0`；后续规则执行与诊断已按下文落地，验收见[执行框架记录](../work-items/optimizer-rule-execution.md)。本页区分现有实现、框架缺口和按需策略；未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，本轮实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
 
 ## 优先原则
 
@@ -11,14 +11,14 @@
 | 交接 | 当前实现与有效边界 | 框架缺口或后续验收 |
 |---|---|---|
 | PG → owned关系语义 | adapter保留字段/类型/NULL/作用域；`BoundGraphView`校验已有图 | 继续保持语义交接，不让PG算法、DuckDB局部策略取得全局优化权 |
-| RBO执行 | `relational_optimizer.cpp::optimize_bound_graph`复制输入；逐次改写校验、最终公开Schema对比；共享/可失败表达式门禁；默认16轮/256变化及硬上限 | normalizing/main/CBO阶段虽有顺序，但轮数/停止原因未分别表达；规则描述、开关表、执行列表分散。需统一内置阶段描述与预算/结果类型，保持原顺序/默认值 |
-| 改写安全 | 规则内先判断可移动/求值域/共享消费者，部分候选在副本校验；仅图深度耗尽按回退处理，其他非法计划抛错 | 统一声明成功/无变化/前提不足/预算不足/非法候选；不能吞掉任意异常。图校验和公开输出不变量为框架强制门禁；语义等价仍须规则证明及反例测试 |
+| RBO执行 | `relational_optimizer.cpp::optimize_bound_graph`复制输入；逐次改写校验、最终公开Schema对比；共享/可失败表达式门禁；默认16轮/256变化及硬上限 | 已统一逻辑规则内置描述，区分normalization/relational/cost-reorder阶段、调用和改写计数及停止状态；保持原顺序、默认值与预算分配。物理选择不伪装成关系改写 |
+| 改写安全 | 规则内先判断可移动/求值域/共享消费者，部分候选在副本校验；仅图深度耗尽按回退处理，其他非法计划抛错 | 执行器统一校验成功改写的计数、合法图、公开Schema、版本/共享根和来源身份/快照，不受策略开关控制；非法候选抛错，不返回部分优化结果。现有规则内部false仅表示无改写，尚不细分前提/内部候选拒绝原因；语义等价仍须规则证明 |
 | 图 → 统计 | `plan_bound_graph`先RBO/CBO改写，再在最终owned图上重新估计；绑定到每个RelationalBinding，不维护跨修订统计缓存 | 保持统计绑定图节点、来源快照和字段身份；后续缓存必须有修订键，不能只按显示名/旧node ID复用 |
 | CBO候选 | Join顺序复用纯Join估计；`relational.cpp`明确Hash/Broadcast选择；显式策略优先，缺失/溢出保守回退 | 成本公式、资格判定和诊断部分交织；下一步分清候选合法性、统计假设、成本单位及选择结果。接口先于更复杂成本函数，但先保留现有算法/阈值 |
 | 物理要求 | Dataset推导分布、落实Exchange，RDD核对实际分区域；统计不证明分布满足 | 所有新策略须经过同一物理准备及RDD校验，不能靠新策略旁路强制契约 |
 | AQE候选 | `dataset.cpp::select_adaptive_plan`组合纯候选，目前按skew→broadcast→coalesce顺序首个可用；选中物化输出提供实际规模 | 优先级是当前策略，不等于通用成本最优。可先统一候选接受/拒绝原因，再按需求换比较策略 |
 | AQE激活/恢复 | `query/coordinator.cpp`依赖有效输出、保存证明及持久修订后激活；恢复核对修订链，规则不在恢复时重跑 | 保持“提案→核验→持久化→安装→激活”状态边界；多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
-| 诊断/反馈 | RBO有changes/aliases/passes/limit_reached；CBO有说明；AQE有阶段计时。Bindings保留统计，但用户explain拼接约16KB后停止追加节点 | 首要缺口：统一阶段/规则ID、终止原因、候选回退原因及有界结构化诊断；显式标注截断。需要变更前后节点映射，再关联实际输出；文本explain不能当长期机器API |
+| 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。后续仍需细分CBO/AQE候选拒绝原因及关联实际输出；文本explain不是长期机器API |
 
 现有开关表共26项，混合逻辑规则、成本策略及物理准备策略；独立开关已存在，不能据此宣称统一插件框架完成。执行器的强制图/类型/输出检查和持久恢复核验不属于这26项可关闭策略。
 
@@ -34,7 +34,7 @@
 
 ## 建议实施顺序与验收
 
-1. **框架生命周期和诊断。** 收敛内置规则/阶段描述、预算及停止状态；mandatory validation独立于开关；结构化有界诊断带截断状态、根/别名映射和统计假设。验收父关闭、逐项关闭、无变化、预算退出、非法候选、公开Schema/来源不变及确定性。先不改规则顺序和默认效果。
+1. **规则生命周期和诊断已实施。** 内置描述、三阶段及预算/停止状态、强制改写契约、有界事件与截断计数已交付；根映射和rewrite区间连接既有编译期别名/字段链路。规则内无改写原因及估计假设的统一结构化表达尚待后续，详见下节。
 2. **CBO交接。** 在现有关系/物理规划中区分候选资格、估计和成本比较，固定行/有效载荷/压缩字节/复制量单位，记录被拒候选原因。按当前信息选择模型，未知回退。验收同成本平局、显式覆盖、缺统计、全NULL、溢出及分布校验；沿用现有Hash/Broadcast/左深实现，不先上完整CPU/I/O或bushy。
 3. **AQE交接。** 统一候选及接受原因，沿现有Coordinator核验/持久安装职责；连接同一诊断上下文与有效输出修订。验收旧输出失效、安装异常、崩溃窗口、恢复重放及预算。保留原优先级，收益评价按实际需求再换。
 4. **逐项策略与反馈。** 用代表查询对照预计/实际，确定最有价值的规则；再选外连接简化、倾斜修正、频繁值或新成本项。采集昂贵信息仍需成本依据。结果正确性、估计误差和实际性能分别验收。
@@ -47,3 +47,15 @@
 - [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)：物化边界、剩余计划及分布要求；cspark保留自己的Attempt和持久恢复权威。
 
 上述是源码机制对照，不是Spark运行对照，也不引入JVM生产规划链路。
+
+## 规则执行与诊断契约
+
+`relational_optimizer.hpp`提供编译期`OptimizerDiagnostics`，固定三阶段：normalization（显式安全投影）、relational（原有规则迭代）、cost-reorder（原有opt-in搜索）。每个内置逻辑描述包含配置名、选项、阶段、执行顺序和回调；设置枚举与执行共用，不添加动态插件ABI。26个既有开关及默认值不变；top-k/range-sort/cost-based-join及物理准备选项继续在原选择阶段执行，不记为关系改写调用。
+
+停止状态为disabled、missing-sources（成本阶段未传来源Catalog）、converged（完整一轮没有改写）、pass-budget、change-budget。disabled按实际生效选项判断；主阶段和成本阶段分别保留原max_passes，规范化仅受原全局max_changes约束。预算命中是保守停止，未额外探测下一轮是否还可改写，不能把budget解释为已证明不收敛。`passes`兼容字段只计实际运行的关系阶段轮数；整个阶段未运行时为0，`limit_reached`汇总预算停止。
+
+每阶段记录passes/changes，每规则记录enabled/calls/changed_calls/changes。事件只记真实调用，包含阶段、配置规则名、轮数、changed及已有changes数组的半开区间；NoChange不冒充unsupported/missing-statistics等内部理由。规则内部多次候选尝试仍不是执行器事件。默认最多256事件，可通过C++选项`max_diagnostic_events`设0～10000；设0仅保留固定规模汇总，不禁用优化。超限增加omitted_events，不改变计划/预算/校验。没有时钟数据，便于确定性对照。
+
+每次成功改写强制检查图、公开结果Schema、BoundPlan/LocalPlan版本、共享根及固定来源ID/名称/别名/Schema/文件袋/URI/空标记/快照；验证接口`validate_relational_rewrite`可检查准备好的候选。它不声称证明表达式代数等价，也不建立统计缓存或替代来源读取验证。改写日志增量须与回调返回值一致且不得超过变化预算。非法候选/记账错误抛异常；输入始终为只读，候选异常不会返回半成品。父开关关闭仍校验输入。
+
+结构化诊断只存在C++编译期结果，不新增BoundPlan/Task/ExecutionPlan字段、调度状态或恢复权威。explain现有strategy含`optimizer_execution=v1`阶段摘要、输入/输出逻辑根、events/omitted_events；完整事件通过编译结果获取。节点统计文本仍有原有约16KB预算，但显式附`statistics_omitted_nodes=N`，对应typed bindings不丢失。现有rewrite/identity_aliases/fragment links继续负责字段/身份映射，诊断事件不是语义等价或运行时输出证明。

@@ -48,6 +48,8 @@ struct RelationalPlanningResult {
     std::vector<RelationalBinding> bindings;
     std::vector<RelationalRewrite> rewrites;
     std::map<uint32_t, uint32_t> identity_aliases;
+    OptimizerDiagnostics optimizer_diagnostics;
+    uint32_t omitted_statistics_nodes = 0;
 };
 // A relation may occur at several fused/partition-local boundaries. A missing
 // logical_node denotes an intermediate physical result, not a logical result.
@@ -67,6 +69,8 @@ struct RelationalCompilation {
     std::map<uint32_t, uint32_t> rdd_datasets;
     std::vector<RelationalRewrite> rewrites;
     std::map<uint32_t, uint32_t> identity_aliases;
+    OptimizerDiagnostics optimizer_diagnostics;
+    uint32_t omitted_statistics_nodes = 0;
     // Immutable compile-time proof input, only retained for aliased Exchange reads.
     std::shared_ptr<const RDDGraph> exchange_evidence;
 };

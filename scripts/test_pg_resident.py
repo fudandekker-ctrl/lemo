@@ -367,6 +367,8 @@ def main():
             described=run(command+['--optimizer-rule','cost-based-reorder=on'])
             (root/'join-order-explain.txt').write_text(described)
             assert 'CBO left-deep DP' in described and 'intermediate_bytes=' in described,described
+            assert 'optimizer_execution=v1' in described and 'phase=relational{stop=converged' in described and 'phase=cost-reorder{stop=converged' in described,described
+            assert 'statistics_omitted_nodes=' in described,described
             forced=run(command+['--optimizer-rule','cost-based-reorder=on','--join-strategy','shuffle'])
             assert 'CBO left-deep DP' not in forced,forced
             oracle=sql
