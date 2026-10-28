@@ -18,31 +18,39 @@ import pyarrow as pa
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.schema import Schema
 from pyiceberg.types import NestedField,IntegerType,LongType,StringType
+from catalog_fault_proxy import frame
 from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc,quote,receive
 ROOT=Path(__file__).resolve().parents[1]
 
 class Proxy:
     def __init__(self,target):
-        owner=self;self.target=tuple(target.rsplit(':',1));self.lock=threading.Lock();self.requests=[];self.drops={};self.callback=None;self.callback_kind="read_context";self.errors=[]
+        owner=self;self.target=tuple(target.rsplit(':',1));self.lock=threading.Lock();self.requests=[];self.drops={};self.callback=None;self.callback_kind="read_context";self.errors=[];self.clients=set()
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
+                with owner.lock:owner.clients.add(self.request)
                 try:
-                    header=receive(self.request,13);size=struct.unpack('!Q',header[5:])[0];assert size<=1024*1024
-                    body=receive(self.request,size);kind=body.split(b' ',3)[2].decode()
                     with socket.create_connection((owner.target[0],int(owner.target[1])),timeout=5) as upstream:
-                        upstream.sendall(header+body);reply=receive(upstream,13);payload=receive(upstream,struct.unpack('!Q',reply[5:])[0])
-                    with owner.lock:
-                        owner.requests.append((kind,body,payload))
-                        pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')
-                        drop=owner.drops.get(kind,0)>0 and not pending
-                        if drop:owner.drops[kind]-=1
-                        callback=owner.callback if kind==owner.callback_kind and not pending else None
-                        if callback:owner.callback=None
-                    if callback:callback()
-                    if not drop:self.request.sendall(reply+payload)
+                        while True:
+                            packet=frame(self.request,eof_ok=True)
+                            if packet is None:return
+                            header,body=packet;assert len(body)<=1024*1024
+                            kind=body.split(b' ',3)[2].decode()
+                            upstream.sendall(header+body);reply,payload=frame(upstream)
+                            with owner.lock:
+                                owner.requests.append((kind,body,payload))
+                                pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')
+                                drop=owner.drops.get(kind,0)>0 and not pending
+                                if drop:owner.drops[kind]-=1
+                                callback=owner.callback if kind==owner.callback_kind and not pending else None
+                                if callback:owner.callback=None
+                            if callback:callback()
+                            if drop:return
+                            self.request.sendall(reply+payload)
                 except (ConnectionError,OSError):pass
                 except BaseException as e:owner.errors.append(repr(e))
+                finally:
+                    with owner.lock:owner.clients.discard(self.request)
         class Server(socketserver.ThreadingMixIn,socketserver.TCPServer):daemon_threads=True;allow_reuse_address=True
         self.server=Server(('127.0.0.1',0),Handler);self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.endpoint='127.0.0.1:'+str(self.server.server_address[1])
@@ -50,7 +58,13 @@ class Proxy:
         with self.lock:self.drops[kind]=n;return len(self.requests)
     def matching(self,start,kind):
         with self.lock:return [entry for entry in self.requests[start:] if entry[0]==kind]
-    def close(self):self.server.shutdown();self.server.server_close();self.thread.join(timeout=2)
+    def close(self):
+        self.server.shutdown()
+        with self.lock:
+            for client in self.clients:
+                try:client.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
+        self.server.server_close();self.thread.join(timeout=2)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('binary',type=Path);p.add_argument('deps',type=Path);p.add_argument('module',type=Path);p.add_argument('extensions',type=Path)

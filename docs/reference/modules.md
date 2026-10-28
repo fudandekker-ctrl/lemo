@@ -32,7 +32,7 @@
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | BoundPlan、LogicalPlan、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
 | `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
-| `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient、RPC 服务与文件对象登记/传输；不执行任务 |
+| `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient及进程内有界连接池、就绪驱动的多帧RPC服务与文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
 | `executor/` | `cspark_executor` | DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |

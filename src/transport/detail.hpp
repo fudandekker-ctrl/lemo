@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <random>
 #include <set>
@@ -58,6 +59,9 @@ inline void configure(int fd, int timeout_ms) {
     timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    int no_delay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &no_delay, sizeof(no_delay));
 #ifdef SO_NOSIGPIPE
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
@@ -148,16 +152,7 @@ inline void request(int fd, uint8_t command, const std::string &value) {
     send_all(fd, value.data(), value.size());
 }
 
-inline std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value) {
-    auto socket = connect_to(endpoint, timeout_ms);
-    request(socket.fd, command, value);
-    auto response = read_header(socket.fd);
-    auto text = body(socket.fd, response.second);
-    if (response.first == 2) throw NetworkError(text);
-    if (response.first == 3) throw WorkerBusy(text);
-    require(response.first == 0, text);
-    return text;
-}
+std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value);
 
 inline std::string session_request(const std::string &session, const std::string &payload) {
     std::ostringstream out;

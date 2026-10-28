@@ -9,6 +9,10 @@ struct RpcResponse {
     uint8_t status = 0;
     std::string body;
 };
+struct ConnectionStats {
+    uint64_t accepted = 0, requests = 0;
+    size_t active = 0, idle = 0;
+};
 using RpcHandler = std::function<RpcResponse(uint8_t, const std::string &)>;
 // Bounded-thread transport and artifact hosting. Handlers must be installed before start().
 class NetworkServer {
@@ -20,6 +24,7 @@ public:
     NetworkServer &operator=(const NetworkServer &) = delete;
     Endpoint endpoint() const;
     std::string incarnation() const;
+    ConnectionStats connection_stats() const;
     void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
     void publish(const std::string &key, const std::filesystem::path &file);
     // Revoke new reads immediately. False retains registrations until existing

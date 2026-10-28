@@ -9,6 +9,7 @@ function(cspark_label_tests label)
 endfunction()
 
 cspark_label_tests(core
+  transport_rpc
   internal_transaction module_boundaries worker_node worker_local_plan master_control cluster_registry
   catalog_gc immutable_file console_diagnostics catalog_service catalog insert_context
   coordinator_checkpoint stage_statistics dataset result_batch result_stream pg_gateway
@@ -57,6 +58,7 @@ cspark_label_tests(plan
   dataset bound_plan typed_execution native_plan task_protocol local_plan
   bound_aggregation_network bound_plan_network)
 cspark_label_tests(protocol
+  transport_rpc
   pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
   task_protocol local_plan result_batch result_stream pg_gateway pg_adapter)
 cspark_label_tests(console console_diagnostics console_resident)
