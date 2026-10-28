@@ -15,6 +15,21 @@ namespace {
 void checked(bool b,int line) { if (!b) throw std::runtime_error("bound plan assertion failed at line "+std::to_string(line)); }
 #define check(...) checked((__VA_ARGS__),__LINE__)
 void rejects(const std::function<void()> &f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("bad bound plan accepted"); }
+void finite_partition_window_distribution() {
+    auto plan=relational_window_fixture(1);auto &graph=plan.graph->operators;graph.version=66;
+    auto &window=graph.nodes.back();const auto id=window.id;
+    window.aggregates[0].argument=scalar_expression("abs",{*window.aggregates[0].argument});
+    TableCatalog tables;for(const auto &source:plan.graph->sources)tables.emplace(source.table,TableDefinition({"/tmp/finite-window"},source.definition.schema));
+    auto implementation=[&](const BoundPlan &input){const auto physical=plan_bound_graph(input,tables,3,JoinStrategy::Auto);
+        const auto found=std::find_if(physical.bindings.begin(),physical.bindings.end(),[&](const auto &binding){return binding.node==id;});
+        check(found!=physical.bindings.end());return found->decision.implementation;};
+    check(implementation(plan)==RelationalImplementation::HashWindow);
+    LocalPlanNode sort;sort.id=id+1;sort.kind=LocalNodeKind::Sort;sort.children={id};sort.schema=window.schema;sort.sort_keys={{window.expressions[0],false,false}};
+    LocalPlanNode limit;limit.id=id+2;limit.kind=LocalNodeKind::Limit;limit.children={sort.id};limit.schema=window.schema;limit.limit=1;
+    graph.nodes.push_back(sort);graph.nodes.push_back(limit);graph.outputs={{0,limit.id,true}};
+    const auto before=encode_bound_plan(plan);check(implementation(plan)==RelationalImplementation::GatherWindowAggregate);check(encode_bound_plan(plan)==before);
+    plan.format_version=5;plan.graph->shared_roots={id};check(implementation(plan)==RelationalImplementation::HashWindow);
+}
 void legacy_source_binding_contract() {
     Schema schema;
     const DataType types[]={{},{TypeKind::SmallInt},{TypeKind::Integer},{TypeKind::Float},
@@ -604,6 +619,7 @@ void scan_grouping() {
 }
 int main() {
     try {
+        finite_partition_window_distribution();
         legacy_source_binding_contract();
         source_descriptor_contract();
         relational_boundaries();

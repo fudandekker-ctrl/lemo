@@ -7,7 +7,7 @@
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
 | Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
-| LocalPlan | v45 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
+| LocalPlan | v68 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
@@ -72,3 +72,64 @@ Result 前缀和相同执行身份后是 operation、可选 table_output 标志�
 ## 旧格式明细与证据
 
 历史 v1 文本示例、逐版本节点布局和验收入口保留在[协议历史快照](../../history/task-protocol-snapshot-2026-10-27.md)。其中旧 Task 4 准入、Gather 限制和“未验证”描述属于对应基线；当前门禁以上表和源码为准。验证选择见[测试规则](../../testing/README.md)。
+
+## SQL 基础能力格式兼容
+
+v46–v66增加分数排名、量化比较、窗口帧/按需参数、VALUES、时间范围、IntegerSeries、延迟初始化及truth-only Mark等门禁。具体字段以codec及[详细执行契约](../sql-foundations.md)为准；未知布局拒绝，不以Task外壳版本推断LocalPlan能力。v63序列仍保存三字面值，v64日历表达式、v65初始化表达式、v66 Mark真值模式必须贯通片段版本；旧reader不能忽略新字段。
+
+### LocalPlan v59 日历RANGE偏移
+
+v59在每个节点既有range_frame段之后追加两行`calendar_offset PRESENT [MONTHS DAYS MICROS INFINITY]`，依次表示start/end；无RANGE帧也写两个0。MONTHS/DAYS为有检查的有符号int32、MICROS为int64，INFINITY仅-1/0/+1且非零时有限分量必须全零。只有WindowRange、恰好一个DATE/TIMESTAMP排序键、PRECEDING/FOLLOWING对应有偏移的形状准入；与numeric offsets及ROWS/GROUPS互斥。v1–v58布局及类型枚举不变，旧版本不能携带日历偏移，新接收端继续按原版本解码。
+
+master新造片段保留最低59，AQE严格比较包括四分量和两端存在性；保存计划记录自有分量，任务内原生回调和窗口变体不进入wire。BoundPlan/Task/ExecutionPlan/Remote外层版本不变，须部署匹配frontend/master/Worker，未验证混合版本滚动升级。不是公共INTERVAL列存储能力，参见[标准设计](../sql-foundations.md#calendar-range-v59)。
+
+### LocalPlan v60 TIME RANGE
+
+v60复用v59的两条calendar_offset段，新增TIME排序键的INTERVAL偏移准入；字段数、符号范围、互斥与端点约束不变，TIME版本不足60拒绝。月/日保留原值供严格计划身份比较，但TIME边界只使用微秒/无穷分量；执行规则见[标准设计](../sql-foundations.md#time-range-v60)。master新片段、持久图及恢复保持最低60，旧接收端拒绝未知版本，不降级为普通TIME加法或静默改成按日回绕。公共19类型、BoundPlan/Task/ExecutionPlan/Remote版本不变，未验证混合部署。
+
+### LocalPlan v61 REGR_COUNT参数对守卫
+
+v61复用Scalar载荷和v59/v60的帧字节布局，准入私有`__cspark_regr_pair`：恰好两个DOUBLE参数、nullable BIGINT结果，完整递归校验原字段/类型及最小版本。前端将其置于Count向量首项，后两项为原DOUBLE值的非NULL填充；非NULL pair的计数和DISTINCT身份保持，NULL pair仅由守卫排除。执行及版本兼容见[标准设计](../sql-foundations.md#regr-count)。旧接收端拒绝未知v61，v60不得携带新函数；未携带守卫的旧Count保持旧含义，不从类型/参数个数猜测PG原始函数身份。master新造片段递归保留守卫版本，BoundPlan、Task及ExecutionPlan外层版本不变。
+
+### LocalPlan v62 TIMESTAMPTZ纯微秒RANGE
+
+v62沿v59–61原布局准入TIMESTAMPTZ排序键的calendar_offset；月份/天数必须均为0，微秒/无穷字段与互斥约束不变。旧版本不得携带该排序键/日历偏移组合；新decoder仍按旧版本原含义读取。图转换及master新片段保留最低62，接收端未知版本拒绝，Task/BoundPlan/ExecutionPlan外壳不变。执行只取时间点，不以Worker时区CAST；月/日偏移需要自有会话时区上下文，不能静默换成微秒，详见[标准设计](../sql-foundations.md#instant-range-v62)。
+
+### LocalPlan v63 IntegerSeries
+
+v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不增加帧或节点外壳字段。节点无输入，三个Integer/Null参数严格同INTEGER/BIGINT输出类型；第一输出NOT NULL，可选ordinality严格BIGINT NOT NULL。零步长不在解码/绑定时执行，NULL参数零行，完整原生域有INT64_MAX索引上限；其余字段按非聚合/非窗口节点严格拒绝。旧版本保留原节点取值上限，未知v63或篡改版本后携带新节点仍拒绝。master完整输入与单一输出、保存重放、PG原函数权限和零需求规则见[标准设计](../sql-foundations.md#integer-series-v63)，未验证混合二进制部署。
+
+### LocalPlan v58 标量基数守卫的普通消费者
+
+现有`__cspark_scalar_value`表示扩至普通SELECT等消费者，仍为v58最低版本，无新字段或版本。adapter对可证明不会抛表达式错误的多行RHS收集MIN/COUNT，在实际消费者检查基数；有限独占投影用既有Limit节点保存全局前缀。旧保存图中的ScalarSubquery仍保持原含义，不自动猜测改写；受影响SQL重新编译取得新需求域。整个可失败RHS与有限Filter掩码仍门禁，见[标准契约](../sql-foundations.md#deferred-scalar-v58)。
+
+### LocalPlan v64 日历帧算术树
+
+每个节点的旧calendar_offset段之后写两行calendar_expression PRESENT；存在时递归写calendar_tree OP MONTHS DAYS MICROS INFINITY CHILDREN FACTOR，再写可选typed因子及孩子。树根四分量须与旧头一致；空段必须与无calendar_offset相符。OP0字面量、1NULL、2加、3减、4负、5乘、6除，孩子0/0/2/2/1/1/1；仅乘除带DOUBLE因子。递归深度64、计数及字节结构按原Reader围栏。旧布局不变，旧版本拒绝新表达式；外层Task/BoundPlan/ExecutionPlan不变，混合版本部署未验证。Worker初始化计算后复用旧边界，[语义与限制](../sql-foundations.md#calendar-expression-v64)。
+
+### LocalPlan v65 窗口初始化状态
+
+在v64 calendar_expression段之后，每节点追加frame_initialization_only BOOL及两端row_offset_expression PRESENT/typed-expression。存在整数表达式须有ROWS/GROUPS帧及相应PRECEDING/FOLLOWING边界，固定偏移必须0，表达式不引用输入、结果为BIGINT/INTEGER/SMALLINT。初始化标记只准无聚合的WindowAggregate、LAG/LEAD/NTILE及可选排名，帧互斥；旧版本拒绝新状态，v1–v64布局不变。保存图保持表达式，Worker初始化后在本地副本解析偏移；RANGE仍维护检查。外层协议与19种公共行类型不变，须匹配部署；[契约](../sql-foundations.md#window-initialization-v65)。
+
+### LocalPlan v66 truth-only Mark
+
+每节点在v65 frame初始化/row_offset_expression段之后追加mark_true_only BOOL。true仅准LeftMarkJoin，右Schema非空、谓词为左右输入分离的比较AND，末列BOOLEAN NOT NULL；其他节点不能携带，v65以前拒绝。false仍为原单列/单比较、可空BOOLEAN的v15/v47 Mark。没有新的行类型或外层协议，v1–v65布局不变；保存图保留新模式，混合版本部署未验证。新模式只承诺TRUE匹配，不把复合UNKNOWN当作可空Mark结果暴露，见[契约](../sql-foundations.md#compound-exists-v66)。
+
+
+### LocalPlan v67 切片边界消费守卫
+
+v67新增标量函数`__cspark_slice_bounds(value, limit, offset)`，后两参数必须BIGINT、允许NULL；结果类型与NULL性仅来自value。消费该表达式时先检查OFFSET再检查LIMIT，负值分别报错；NULL边界不报错，value本身包括NULL原样透传。未消费CASE分支或空外层输入不得提前检查。它负责边界校验，不负责取行，也不把NULL LIMIT变成0。value生产者仍遵循原消费域；PG接入还须遮蔽无效边界造成的提前基数/算术错误，不能据此宣称任意value计算的错误优先级已解决。
+
+节点布局沿v66，新增表达式能力要求v67，v66及更早计划拒绝携带此函数。当前完成Worker、编解码与PG签名转换桥；直接守卫的Portal参数、custom/generic缓存及撤权已验证，受控的纯等值相关LIMIT $1/OFFSET $2改写已接入并验证空域、消费需求及generic/custom缓存；其余行相关/可失败边界仍受控，也不复用标量基数错误伪装切片错误。
+
+
+### LocalPlan v68 延迟错误状态消费
+
+v68新增`__cspark_deferred_error(value, state)`。state必须是非NULL BIGINT，枚举0为无错误、1为标量多行、2为负OFFSET、3为负LIMIT；未知状态（包括运行时NULL）报invalid deferred error state。0原样透传value，包括NULL；结果类型与NULL性仅来自value。此枚举是类别标识，不是错误优先级，不能按编号MAX/MIN选择错误。CASE未选分支及空输入不调用消费守卫。
+
+候选值与错误状态应由生产者分别构建，在实际消费域恢复错误。守卫本身不隔离任意可失败子表达式，也不选择多个生产者的首个错误；一般嵌套转换必须另外保留条件需求和顺序，不能据此放开。节点布局沿v67，函数要求v68，旧版本编码及伪装旧前缀解码均拒绝。外层Task/BoundPlan/ExecutionPlan与19种行类型不变，混合版本部署未验证。
+
+嵌套切片的受控Sort及普通DISTINCT完整输入需求由PG绑定期私有cspark_sort_demand元数据确定，并在owned转换前消去；Query快照不进入LocalPlan/BoundPlan/Task，v68布局与错误枚举不变。新bootstrap建立并撤销PUBLIC执行权限，旧部署不原地修改。见[有序错误状态](../sql-foundations.md#嵌套参数切片的有序错误状态)。
+
+
+PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函数体拒绝执行；新bootstrap目录建立签名，旧部署不自动迁移。Worker/编解码及PG签名桥已完成；受控嵌套参数切片通过既有ROW_NUMBER/CASE/MIN提升有序状态，范围与阻塞边界限制见[有序状态契约](../sql-foundations.md#嵌套参数切片的有序错误状态)。受控全局及固定键分组聚合沿既有Window/Project/Aggregate携带生成连接前的生产位置，并独立归并各类别最早位置；[聚合输入状态](../sql-foundations.md#聚合输入内的嵌套标量状态)不增加wire字段或版本。多个聚合的transition顺序也仅在PG绑定时提取并消去，实际首错按原行位置及该顺序合并，Worker仍只消费既有v68状态。结果控制的聚合无需求须由同次PG常量化及原生计划共同确认，编译需求0仅用于消去错误状态，不引入新错误枚举或PG执行路径。独立HAVING的输入谓词使用既有Filter置于原生产位置之前，结果谓词继续保留；输入证明不是按错误状态数值改变SQL语义。混合HAVING的参数OR/总性CASE/COALESCE/严格NULL复用同次PG transition需求掩码，不增协议字段。常量化消去但原生Aggregate仍保留时，仅实际直接输入Result的一次性恒假/NULL门控可补无需求证明；仅输出为假不改变输入消费。纯外层行的独立总性HAVING通过既有CASE在消费端包住候选与最终延迟守卫，FALSE/NULL不消费该关联域状态；错误枚举、生产位置及协议版本保持。只有HAVING关联的封闭总性全局候选复用既有ScalarSubquery零/一行契约；纯候选按所需特性编码（本批owned样例LocalPlan52），不为组合强制升至v68，也不携带PG绑定对象。外部非递归CTE按声明者作用域证明后仍使用既有共享输入/ScalarSubquery契约；Query/所属Query证明键仅在前端内存，不发给Worker。普通分组的总性本层HAVING合取项先沿既有Filter进入原始输入，再赋生产位置；不增状态类别或wire字段，分组集不使用该移动。固定关联域内的完整分组表达式控制结果/HAVING时，复用既有聚合值、HAVING值及错误列，同次PG需求绑定在owned前消去；不增加分组字段或状态编码。显式分组WHERE恒假/NULL的零组证明仅用于前端同次聚合需求消去，不把全局空聚合的一行结果当作零组。

@@ -58,6 +58,7 @@ public:
     uint32_t unary(uint32_t parent,LocalPlanNode node,std::optional<DatasetInput> dependency={}) {
         const auto schema=dataset(parent).schema;
         LocalPlan plan;plan.inputs={{0,schema}};
+        if(node.kind==LocalNodeKind::Values)plan.version=57;
         if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit)plan.version=2;
         for(const auto &a:node.aggregates)if(a.distinct || a.kind==LocalAggregateKind::StddevSamp)plan.version=3;
         if(node.kind==LocalNodeKind::NestedLoopJoin || std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Average;}))plan.version=4;
@@ -67,6 +68,7 @@ public:
         // the frontend graph version. Retain the minimum version of every nested registered scalar.
         std::function<void(const Expression &)> promote=[&](const Expression &e){
             if(!e)return;
+            if(e->kind==ExpressionKind::Cast && e->children.size()==1 && ((e->type.kind==TypeKind::Timestamp && e->children[0]->type.kind==TypeKind::Date) || (e->type.kind==TypeKind::Date && e->children[0]->type.kind==TypeKind::Timestamp)))plan.version=std::max<uint32_t>(plan.version,53);
             if(e->type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
             if(e->type.kind==TypeKind::Float)plan.version=std::max<uint32_t>(plan.version,22);
             if(e->type.kind==TypeKind::Uuid)plan.version=std::max<uint32_t>(plan.version,40);
@@ -82,8 +84,20 @@ public:
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
+        if(ranking_type(node.kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
+        for(auto kind:node.window_rankings)if(ranking_type(kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
+        if(node.range_frame){plan.version=std::max<uint32_t>(plan.version,(node.range_frame->start_calendar || node.range_frame->end_calendar)?59:55);if((node.range_frame->start_calendar || node.range_frame->end_calendar) && node.sort_keys.size()==1 && node.sort_keys[0].expression->type.kind==TypeKind::Time)plan.version=std::max<uint32_t>(plan.version,60);if((node.range_frame->start_calendar || node.range_frame->end_calendar) && node.sort_keys.size()==1 && node.sort_keys[0].expression->type.kind==TypeKind::TimestampTz)plan.version=std::max<uint32_t>(plan.version,62);if((node.range_frame->start_offset || node.range_frame->end_offset) && node.sort_keys.size()==1 && (node.sort_keys[0].expression->type.kind==TypeKind::Float || node.sort_keys[0].expression->type.kind==TypeKind::Double))plan.version=std::max<uint32_t>(plan.version,56);if(node.range_frame->start_offset)promote(*node.range_frame->start_offset);if(node.range_frame->end_offset)promote(*node.range_frame->end_offset);}
+        if(node.range_frame)for(const auto &offset:{node.range_frame->start_calendar,node.range_frame->end_calendar})if(offset){
+            std::function<void(const LocalCalendarOffset &)> calendar=[&](const LocalCalendarOffset &value){if(value.operation)plan.version=std::max<uint32_t>(plan.version,64);if(value.factor)promote(*value.factor);for(const auto &child:value.arguments)calendar(child);};calendar(*offset);
+        }
+        if(node.mark_true_only)plan.version=std::max<uint32_t>(plan.version,66);
+        if(node.frame_initialization_only)plan.version=std::max<uint32_t>(plan.version,65);
+        if(node.rows_frame)for(const auto &value:{node.rows_frame->start_expression,node.rows_frame->end_expression})if(value){plan.version=std::max<uint32_t>(plan.version,65);promote(*value);}
+        if((node.rows_frame && node.rows_frame->groups) || node.window_exclusion!=LocalWindowExclusion::NoOthers)plan.version=std::max<uint32_t>(plan.version,48);
+        if(!node.window_values.empty())plan.version=std::max<uint32_t>(plan.version,49);
+        for(const auto &w:node.window_values){if(w.kind==LocalValueWindowKind::Ntile)plan.version=std::max<uint32_t>(plan.version,54);promote(w.value);if(w.index)promote(*w.index);if(expression_requires_acceptance(w.value) || (w.index && expression_requires_acceptance(*w.index)))plan.version=std::max<uint32_t>(plan.version,51);}
         if(!node.window_offsets.empty())plan.version=std::max<uint32_t>(plan.version,45);
-        for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);}
+        for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);for(const auto &arg:{w.value,w.offset,w.default_value})if(expression_requires_acceptance(arg))plan.version=std::max<uint32_t>(plan.version,50);}
         for(const auto &e:node.expressions)promote(e);
         for(const auto &key:node.sort_keys)promote(key.expression);
         if(node.predicate)promote(*node.predicate);

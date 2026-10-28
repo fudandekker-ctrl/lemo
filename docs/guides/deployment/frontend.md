@@ -91,3 +91,7 @@ cmake --build build
 ```
 
 当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包含 CONCAT_WS 单参数和多参数 COUNT 兼容签名。旧部署不自动注册；升级通过新 frontend 目录完成，不修改旧安装。干净安装可以使用默认依赖目录。部署前核对 PG、模块与配置匹配；历史权限反例见[ABI 2 记录](../../work-items/architecture-evolution.md#function-acl-portal-v2)。
+
+## SQL 基础能力依赖与部署
+
+现有 PG 安装补丁摘要不同则保留旧目录，在新的依赖目录运行 `python3 scripts/bootstrap_pg.py --deps .deps/pg-sql-inline`，并配置 `-DCSPARK_PG_FRONTEND_DEPS=$PWD/.deps/pg-sql-inline`。使用新的 frontend 部署目录与匹配模块；当前补丁包括安全 SQL 表达式 UDF 的 inline-only API，Portal ABI 仍为 2，新部署还安装仅供转换的标量基数签名。不要覆盖旧安装或将缺失签名降级为 PG 业务执行。

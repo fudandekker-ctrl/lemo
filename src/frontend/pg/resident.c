@@ -20,6 +20,10 @@ PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_count_transition);
 PG_FUNCTION_INFO_V1(cspark_compile);
+PG_FUNCTION_INFO_V1(cspark_scalar_value);
+PG_FUNCTION_INFO_V1(cspark_slice_bounds);
+PG_FUNCTION_INFO_V1(cspark_deferred_error);
+PG_FUNCTION_INFO_V1(cspark_sort_demand);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
 void _PG_init(void);
@@ -54,10 +58,22 @@ const char *cspark_pg_mapped_source(Oid relid) {
     foreach(cell,table->options){DefElem *d=lfirst(cell);if(!strcmp(d->defname,"source")){if(name)cspark_pg_unsupported("duplicate source option");name=defGetString(d);}else cspark_pg_unsupported("unsupported foreign table option");}
     if(!name || !*name || strlen(name)>256)cspark_pg_unsupported("foreign table requires source option");return name;
 }
+typedef struct BusinessShape {bool mapped,values,relation;} BusinessShape;
+static bool business_shape(Node *node,void *opaque){
+    BusinessShape *shape=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){Query *q=(Query *)node;ListCell *cell;
+        foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
+            if(r->rtekind==RTE_RELATION){shape->relation=true;if(cspark_pg_mapped(r->relid))shape->mapped=true;}
+            if(r->rtekind==RTE_VALUES)shape->values=true;
+        }
+        return query_tree_walker(q,business_shape,opaque,0);
+    }
+    if(cspark_pg_generator(node) || (IsA(node,FuncExpr) && get_func_namespace(((FuncExpr *)node)->funcid)!=PG_CATALOG_NAMESPACE))shape->values=true;
+    return expression_tree_walker(node,business_shape,opaque);
+}
 bool cspark_pg_business(Query *q) {
-    ListCell *cell;
-    foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_RELATION && cspark_pg_mapped(r->relid))return true;if(r->rtekind==RTE_SUBQUERY && cspark_pg_business(r->subquery))return true;}
-    foreach(cell,q->cteList){CommonTableExpr *cte=lfirst(cell);if(IsA(cte->ctequery,Query) && cspark_pg_business((Query *)cte->ctequery))return true;}return false;
+    BusinessShape shape={false,false,false};business_shape((Node *)q,&shape);
+    return shape.mapped || (shape.values && !shape.relation);
 }
 /* Converter fixes result types before PG freezes cached Describe metadata.
  * Real PG coercion nodes preserve function signatures during PG optimization. */
@@ -187,4 +203,24 @@ Datum cspark_count_transition(PG_FUNCTION_ARGS) {
     (void)fcinfo;
     cspark_pg_unsupported("multi-argument COUNT requires the cspark business execution path");
     PG_RETURN_NULL();
+}
+
+/* Signature-only owned scalar cardinality guard; never execute business SQL here. */
+Datum cspark_scalar_value(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("scalar cardinality guard requires C++ execution");PG_RETURN_NULL();
+}
+
+/* Signature only: validation belongs to the owned C++ consumption scope. */
+Datum cspark_slice_bounds(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("slice bound guard requires C++ execution");PG_RETURN_NULL();
+}
+
+/* Signature only: candidates and error states are consumed by C++ workers. */
+Datum cspark_deferred_error(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("deferred error guard requires C++ execution");PG_RETURN_NULL();
+}
+
+/* Compiler metadata is bound before planning, never executed by PG. */
+Datum cspark_sort_demand(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("sort demand metadata requires adapter binding");PG_RETURN_NULL();
 }

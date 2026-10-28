@@ -360,6 +360,38 @@ int main(int argc, char **argv) {
             fs::remove(owned_root/(task_name(owned.spec.identity)+".selected"));
             rejects([&] { saved->select(result,{}, {std::string(64,'a')}); });
         }
+        {
+            const auto owned_root=root/"owned-window";
+            Schema fields{{1,"v",{},false}};
+            auto value=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"v",0,{}});
+            auto offset=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Integer,{},false,0,0,{},{},1,{}});
+            auto index=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},1,{}});
+            auto buckets=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},4,{}});
+            const auto floating=cast_expression(value,{TypeKind::Double});
+            LocalPlan local;local.version=61;local.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;
+            window.sort_keys={{value,false,false}};
+            window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,offset,integer_expression(2)};
+            window.aggregates={{LocalAggregateKind::Count,{},false,{scalar_expression("__cspark_regr_pair",{floating,floating}),floating,floating}}};
+            window.window_offsets={{false,value,index,integer_expression(0)}};
+            window.window_values={{LocalValueWindowKind::Ntile,buckets,{}},{LocalValueWindowKind::Nth,value,index}};
+            window.schema.push_back({2,"n",{},false});window.schema.push_back({3,"lag",{},true});
+            window.schema.push_back({4,"tile",{TypeKind::Integer},true});window.schema.push_back({5,"nth",{},true});
+            local.nodes={input,window};local.outputs={{0,1,true}};
+            RemoteTask request;request.spec.identity={"owned-window",0,0,0};request.spec.operation=TaskOperation::LocalPlan;
+            request.spec.inputs={{{},0,"s3://bucket/data.parquet",false}};request.spec.output_directory="/network/output";
+            request.spec.local_plan=local;request.spec.input_ports={{0,{0}}};request.spec.output_ports={{0,OutputLayout::Single,1,0,0}};request.files={{}};
+            const auto expected=encode_remote_task(request);
+            auto reservation=reserve_attempt(owned_root,request.spec.identity,{"127.0.0.1",1234},"worker-v1");
+            auto saved=reservation->save_request(request);
+            value->column_id=999;offset->integer=91;index->integer=71;buckets->integer=61;
+            rejects([&]{encode_remote_task(request);});
+            ResultManifest result{request.spec.identity,request.spec.operation,{{0,fs::path("/objects")/(remote_task_key(request.spec.identity)+output_suffix(request.spec.operation,0,0)),0,0}}};
+            saved->select(result,{}, {std::string(64,'a')});
+            const auto replay=load_attempt_checkpoints(owned_root,"owned-window");
+            check(replay.size()==1 && replay[0].selected && encode_remote_task(*replay[0].request)==expected,
+                "new SQL window/guard aliases changed the saved request");
+        }
         fs::remove_all(root);
         std::cout << "PASS exclusive recovery ownership, SIGKILL release, plan binding and attempt high-water marks\n";
     } catch (const std::exception &error) {

@@ -8,10 +8,32 @@
 #include <algorithm>
 #include <set>
 #include <tuple>
+#include <functional>
 
 namespace cspark {
 namespace {
 using namespace typed_lowering;
+// LIMIT 0 does not initialize its input. Enforce that demand before creating
+// Stage/Task dependencies, independently of optional relational rewrites.
+BoundPlan lower_zero_limit_inputs(const BoundPlan &input) {
+    validate_bound_plan(input);require(bool(input.graph),"relational planning requires an operator graph");auto result=input;auto &graph=*result.graph;bool changed=false;
+    for(auto &node:graph.operators.nodes)if(node.kind==LocalNodeKind::Limit && node.limit && !*node.limit){
+        node.kind=LocalNodeKind::Empty;node.children.clear();node.limit.reset();node.offset=0;changed=true;
+    }
+    if(!changed)return result;
+    graph.operators.version=std::max<uint32_t>(graph.operators.version,35);
+    std::map<uint32_t,const LocalPlanNode *> nodes;for(const auto &node:graph.operators.nodes)nodes.emplace(node.id,&node);
+    std::set<uint32_t> needed,ports;
+    std::function<void(uint32_t)> visit=[&](uint32_t id){if(!needed.insert(id).second)return;const auto &node=*nodes.at(id);
+        if(node.kind==LocalNodeKind::Input)ports.insert(node.input_port);for(auto child:node.children)visit(child);
+    };
+    for(const auto &output:graph.operators.outputs)visit(output.node);
+    graph.operators.nodes.erase(std::remove_if(graph.operators.nodes.begin(),graph.operators.nodes.end(),[&](const auto &node){return !needed.count(node.id);}),graph.operators.nodes.end());
+    graph.operators.inputs.erase(std::remove_if(graph.operators.inputs.begin(),graph.operators.inputs.end(),[&](const auto &port){return !ports.count(port.id);}),graph.operators.inputs.end());
+    graph.sources.erase(std::remove_if(graph.sources.begin(),graph.sources.end(),[&](const auto &source){return !ports.count(source.id);}),graph.sources.end());
+    graph.shared_roots.erase(std::remove_if(graph.shared_roots.begin(),graph.shared_roots.end(),[&](uint32_t id){return !needed.count(id);}),graph.shared_roots.end());
+    validate_bound_plan(result);return result;
+}
 bool single(const RelationalProperties &properties) {
     return properties.partitioning == OutputPartitioning::Single;
 }
@@ -194,9 +216,10 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     if (node.kind == LocalNodeKind::Input) {
         decision.implementation = RelationalImplementation::Source;
         decision.reason = "fixed relational source; splitting deferred to RDD planning";
-    } else if(node.kind==LocalNodeKind::Empty) {
+    } else if(node.kind==LocalNodeKind::Empty || node.kind==LocalNodeKind::Values || node.kind==LocalNodeKind::IntegerSeries) {
         decision.implementation=RelationalImplementation::Partition;decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="typed empty relation; no source dependency and one logical partition";
+        decision.reason=node.kind==LocalNodeKind::IntegerSeries?"typed integer generator; one logical partition":"typed literal relation; no source dependency and one logical partition";
+        if(!inputs.empty()){if(!single(inputs[0]))decision.inputs[0].distribution=DataDistribution::Gather;decision.reason="typed VALUES row expressions over the complete input domain";}
     } else if(node.kind==LocalNodeKind::ScalarSubquery){
         decision.implementation=RelationalImplementation::CompleteAggregate;
         decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;
@@ -300,7 +323,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer) {
     using namespace typed_lowering;
     require(partitions > 0 && partitions <= 10000, "partition count");
-    auto optimized = optimize_bound_graph(plan, optimizer);
+    auto optimized = optimize_bound_graph(lower_zero_limit_inputs(plan), optimizer);
     BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
     std::map<uint32_t,std::optional<TableStatistics>> size_hints;
@@ -317,6 +340,22 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         if(limit.kind!=LocalNodeKind::Limit || !limit.limit || *limit.limit>uint64_t(INT64_MAX)-limit.offset)continue;
         const auto &sort=view.node(limit.children[0]);const auto k=*limit.limit+limit.offset;
         if(sort.kind==LocalNodeKind::Sort && uses[sort.id]==1 && k<optimizer.top_k_threshold){top_k_sorts.emplace(sort.id,id);top_k_limits.emplace(id,k);}
+    }
+    // Deferred partition windows must share the global finite consumer's
+    // task. Eager Hash publication would evaluate undemanded partitions.
+    std::set<uint32_t> finite_partition_windows;
+    for(auto id:view.order()){
+        const auto &limit=view.node(id);if(limit.kind!=LocalNodeKind::Limit || !limit.limit || !*limit.limit)continue;
+        auto child=limit.children[0];
+        for(unsigned depth=0;depth<64 && uses[child]==1;++depth){const auto &node=view.node(child);
+            if(is_window_node(node.kind)){
+                bool deferred=!node.window_offsets.empty() || !node.window_values.empty();
+                for(const auto &aggregate:node.aggregates){if(aggregate.argument)deferred|=expression_requires_acceptance(*aggregate.argument);for(const auto &argument:aggregate.arguments)deferred|=expression_requires_acceptance(argument);}
+                if(deferred && !node.expressions.empty())finite_partition_windows.insert(child);break;
+            }
+            if(node.children.size()!=1 || (node.kind!=LocalNodeKind::Project && node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Filter))break;
+            child=node.children[0];
+        }
     }
     std::set<uint32_t> terminal_sorts;
     auto terminal=view.result();
@@ -453,6 +492,10 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             dataset=builder.apply(std::move(final),{{candidates,0,DataDistribution::Gather,0}}).front();
         } else if (decision.implementation == RelationalImplementation::PartialMergeAggregate) {
             dataset=partial_aggregate(builder,datasets.at(node.children[0]),node,partitions);
+        } else if(finite_partition_windows.count(id)) {
+            dataset=builder.apply(fragment(view,node),{{datasets.at(node.children[0]),0,DataDistribution::Gather,0}}).front();
+            decision.implementation=RelationalImplementation::GatherWindowAggregate;decision.inputs={{DataDistribution::Gather,0}};decision.output={};decision.output.partitioning=OutputPartitioning::Single;
+            decision.reason="complete partition windows with deferred finite-consumer evaluation";
         } else {
             auto physical=node;
             std::vector<uint32_t> parents;for(auto child:node.children)parents.push_back(datasets.at(child));

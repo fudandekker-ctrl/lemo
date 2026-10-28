@@ -55,6 +55,8 @@ python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation o
 psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'
 ```
 
+新增签名的兼容部署应使用新的 `pg_frontend.py init` 目录并保留旧目录；`start` 不迁移已标记 bootstrapped 的数据库。LocalPlan v67 的边界守卫签名由新部署建立，旧 Worker 不接受 v67 计划。
+
 PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查询启动 PG。结果经 PG 原生协议返回。Catalog 配置、只读事务和缓存 Schema 策略见[常驻 frontend](docs/guides/deployment/frontend.md)。不承诺完整 PostgreSQL/JDBC 兼容或 PG 本地事务与业务表事务一体化。旧 SQL 集群入口仅在显式兼容模式使用，见[集群说明](docs/guides/deployment/cluster.md)。回环示例不证明物理多机、HA 或性能。
 
 ## 表与元信息入口

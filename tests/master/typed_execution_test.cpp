@@ -131,6 +131,14 @@ int main(int argc, char **argv) {
             copy=node;copy.window_offsets[0].offset=cast_expression(integer_expression(2),{TypeKind::Integer});require(!Comparison::same(node,copy),"adaptive comparison ignores offset");
             copy=node;copy.window_offsets[0].default_value=integer_expression(9);require(!Comparison::same(node,copy),"adaptive comparison ignores default");
             copy=node;copy.window_offsets[0].value=integer_expression(2);require(!Comparison::same(node,copy),"adaptive comparison ignores value");
+            copy=node;copy.window_exclusion=LocalWindowExclusion::Group;require(!Comparison::same(node,copy),"adaptive comparison ignores exclusion");
+            node.rows_frame=LocalRowsFrame{};copy=node;copy.rows_frame->groups=true;require(!Comparison::same(node,copy),"adaptive comparison ignores frame units");
+            node.window_values={{LocalValueWindowKind::Nth,integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer})}};
+            copy=node;copy.window_values[0].kind=LocalValueWindowKind::First;require(!Comparison::same(node,copy),"adaptive comparison ignores frame value kind");
+            copy=node;copy.window_values[0].value=integer_expression(2);require(!Comparison::same(node,copy),"adaptive comparison ignores frame value input");
+            copy=node;copy.window_values[0].index.reset();require(!Comparison::same(node,copy),"adaptive comparison ignores frame value index");
+
+
         }
         DuckDBExecutor db((root/"fixture").string());
         const auto a=root/"a.parquet",b=root/"b.parquet",r=root/"r.parquet";
@@ -197,6 +205,59 @@ int main(int argc, char **argv) {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        for(unsigned mode=0;mode<4;++mode){
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=bound.graph->operators;graph.version=52;
+            Schema schema{{1,"k",{},true},{2,"v",{},true}};
+            LocalPlanNode left;left.id=1;left.kind=LocalNodeKind::Values;left.schema=schema;
+            left.expressions={integer_expression(1),integer_expression(10),integer_expression(1),integer_expression(20),null_expression(),integer_expression(30),integer_expression(2),null_expression()};
+            LocalPlanNode right=left;right.id=2;right.expressions={integer_expression(1),integer_expression(1),integer_expression(2),integer_expression(3),null_expression(),integer_expression(4)};
+            graph.nodes={left};uint32_t result=1;
+            const auto a="(VALUES (1::BIGINT,10::BIGINT),(1,20),(NULL,30),(2,NULL))";
+            const auto b="(VALUES (1::BIGINT,1::BIGINT),(2,3),(NULL,4))";std::string expected="SELECT * FROM "+std::string(a)+" t(k,v)";
+            if(mode==1 || mode==2){graph.nodes.push_back(right);LocalPlanNode node;node.id=3;node.children={1,2};node.schema=schema;
+                if(mode==1){node.kind=LocalNodeKind::UnionAll;expected+=" UNION ALL SELECT * FROM "+std::string(b)+" t(k,v)";}
+                else{node.kind=LocalNodeKind::InnerJoin;node.schema={{11,"k",{},true},{12,"v",{},true},{13,"other",{},true}};
+                    node.predicate=comparison_expression("=",column(0,schema[0]),column(1,schema[0]));node.expressions={column(0,schema[0]),column(0,schema[1]),column(1,schema[1])};
+                    expected="SELECT a.k,a.v,b.v FROM "+std::string(a)+" a(k,v) JOIN "+b+" b(k,v) ON a.k=b.k";
+                }
+                graph.nodes.push_back(node);result=3;
+            }
+            if(mode==3){LocalPlanNode node;node.id=3;node.kind=LocalNodeKind::Aggregate;node.children={1};node.expressions={column(0,schema[0])};
+                node.aggregates={{LocalAggregateKind::Sum,column(0,schema[1])},{LocalAggregateKind::CountStar,{}}};node.schema={{11,"k",{},true},{12,"total",{TypeKind::Decimal,38,0},true},{13,"n",{},false}};
+                graph.nodes.push_back(node);result=3;expected="SELECT k,SUM(v)::DECIMAL(38,0),COUNT(*) FROM "+std::string(a)+" t(k,v) GROUP BY k";
+            }
+            graph.outputs={{0,result,true}};const auto wire=encode_bound_plan(bound);bound=decode_bound_plan(wire);
+            auto compiled=compile_bound_graph(bound,{},7,JoinStrategy::Auto);
+            bool zero_input=false;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::Values){
+                require(stage.tasks.size()==1,"VALUES cloned into multiple task partitions");for(const auto &task:stage.tasks)zero_input|=task.inputs.empty();
+            }
+            require(zero_input,"VALUES lacks zero-input task");
+            const auto saved=encode_plan(compiled.plan,"values");auto persisted=decode_plan(saved,"values");
+            NetworkCoordinator coordinator(root/("values-"+std::to_string(mode)),{server.endpoint()});auto output=coordinator.execute(persisted);
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES master composition/NULL/duplicate mismatch");
+        }
+
+        for(bool empty_input:{false,true})for(bool constants:{false,true}){
+            const Schema schema{{1,"k",{},true},{2,"v",{},true}};const auto empty=root/"input-values-empty.parquet";
+            if(empty_input && !fs::exists(empty))db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;g.sources={{1,"values_source","s",TableDefinition({},schema)}};g.operators.version=57;g.operators.inputs={{1,schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            LocalPlanNode values;values.id=2;values.kind=LocalNodeKind::Values;values.children={1};values.schema={{31,"cell",{},true}};values.expressions={column(0,schema[1]),integer_expression(7)};
+            if(constants)values.expressions={integer_expression(7),integer_expression(8)};
+            g.operators.nodes={input,values};g.operators.outputs={{0,2,true}};
+            const auto restored=decode_bound_plan(encode_bound_plan(bound));const std::vector<fs::path> files=empty_input?std::vector<fs::path>{empty}:std::vector<fs::path>{a,b,a};
+            ScanPlanningOptions scan;scan.max_partition_bytes=1;const auto compiled=compile_bound_graph(restored,{{"values_source",TableDefinition(files,schema)}},7,JoinStrategy::Auto,scan);
+            bool found=false;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::Values && !node.children.empty()){
+                found=true;require(stage.tasks.size()==1 && stage.local_plan->version>=57,"input VALUES missing complete input/version");}
+            require(found,"input VALUES absent from physical plan");auto persisted=decode_plan(encode_plan(compiled.plan,"input-values"),"input-values");
+            NetworkCoordinator coordinator(root/(std::string("input-values-")+(empty_input?"empty-":"")+(constants?"constant-job":"column-job")),{server.endpoint()});const auto result=coordinator.execute(persisted);
+            std::string source="SELECT v FROM read_parquet("+sql_string(files[0].string())+")";for(size_t i=1;i<files.size();++i)source+=" UNION ALL SELECT v FROM read_parquet("+sql_string(files[i].string())+")";
+            const auto expected="WITH source AS MATERIALIZED ("+source+") "+(constants?"SELECT 7::BIGINT FROM source UNION ALL SELECT 8::BIGINT FROM source":"SELECT v FROM source UNION ALL SELECT 7::BIGINT FROM source");
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"input VALUES master Gather/bag/empty mismatch");
+        }
+
         {
             const Schema schema{{17,"k",{},true},{18,"v",{},true}};
             for(unsigned mode=0;mode<9;++mode){

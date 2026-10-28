@@ -229,9 +229,19 @@ private:
         fragment.plan.version=std::max(fragment.plan.version,op.local_plan.version);
         for(const auto &node:op.local_plan.nodes)nodes.emplace(node.id,&node);
         std::map<uint32_t,uint32_t> translated;
-        std::function<uint32_t(uint32_t)> clone=[&](uint32_t id)->uint32_t {
-            auto prior=translated.find(id);if(prior!=translated.end())return prior->second;
+        // Clone in the same child-first order without consuming a native
+        // stack frame for every node in a fused local fragment.
+        std::vector<std::pair<uint32_t,bool>> pending{{root->node,false}};
+        while(!pending.empty()) {
+            const auto current=pending.back();pending.pop_back();const auto id=current.first;
+            if(translated.count(id))continue;
             const auto &node=*nodes.at(id);
+            if(node.kind!=LocalNodeKind::Input && !current.second) {
+                pending.emplace_back(id,true);
+                for(auto child=node.children.rbegin();child!=node.children.rend();++child)
+                    if(!translated.count(*child))pending.emplace_back(*child,false);
+                continue;
+            }
             if(node.kind==LocalNodeKind::Input) {
                 auto dependency=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==node.input_port;});
                 const auto &parent=*datasets_.at(dependency->rdd_id);
@@ -278,14 +288,14 @@ private:
                         }
                     }
                 }
-                translated.emplace(id,result);return result;
+                translated.emplace(id,result);continue;
             }
             auto copy=node;
-            copy.children.clear();for(auto child:node.children)copy.children.push_back(clone(child));
+            copy.children.clear();for(auto child:node.children)copy.children.push_back(translated.at(child));
             copy.id=fragment.next_node++;copy.input_port=0;
-            fragment.plan.nodes.push_back(copy);translated.emplace(id,copy.id);return copy.id;
-        };
-        return clone(root->node);
+            fragment.plan.nodes.push_back(copy);translated.emplace(id,copy.id);
+        }
+        return translated.at(root->node);
     }
 };
 }

@@ -61,7 +61,7 @@
 | `docs/hdfs.md` | [guides/storage/hdfs.md](../guides/storage/hdfs.md) |
 | `docs/development/sql-capabilities.md` | [development/capabilities.md](../development/capabilities.md) |
 | `docs/development/operator-extension.md` | [development/extending-operators.md](../development/extending-operators.md) |
-| `docs/development/distributed-compute-plan.md` | [work-items/distributed-compute-plan.md](../work-items/distributed-compute-plan.md) |
+| `docs/development/distributed-compute-plan.md` | [work-items/distributed-compute-plan.md](distributed-compute-plan.md) |
 | `docs/testing.md` | [testing/README.md](../testing/README.md) |
 | `docs/benchmarking.md` | [testing/benchmarking.md](../testing/benchmarking.md) |
 | `docs/linux-validation.md` | [history/linux-validation.md](../history/linux-validation.md) |

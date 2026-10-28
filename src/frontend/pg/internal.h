@@ -55,6 +55,8 @@ void cspark_pg_phase_record(const char *phase,uint64 start);
 bool cspark_pg_mapped(Oid relid);
 const char *cspark_pg_mapped_source(Oid relid);
 bool cspark_pg_business(Query *query);
+bool cspark_pg_integer_series(Node *node);
+bool cspark_pg_generator(Node *node);
 bool cspark_pg_local_guard(Node *node, void *context);
 void cspark_pg_check_parameters(Query *query);
 Oid cspark_pg_output_type(uint32_t type);

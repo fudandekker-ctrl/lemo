@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=45) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=68) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -112,6 +112,7 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     }
     case ExpressionKind::Cast:
         arity(1); require((e->type==e->children[0]->type ||
+            (version>=53 && ((e->type.kind==TypeKind::Timestamp && e->children[0]->type.kind==TypeKind::Date) || (e->type.kind==TypeKind::Date && e->children[0]->type.kind==TypeKind::Timestamp))) ||
             (version>=44 && widened_integer_type(e->children[0]->type)!=e->children[0]->type && e->type==widened_integer_type(e->children[0]->type)) ||
             (version>=44 && widened_integer_type(e->type)!=e->type && e->children[0]->type==DataType{TypeKind::Varchar}) || (numeric(e->type) && numeric(e->children[0]->type)) ||
             (version>=40 && e->type==DataType{TypeKind::Uuid} && e->children[0]->type==DataType{TypeKind::Varchar}) ||
@@ -168,9 +169,12 @@ void validate_local_expression(const Expression &e, const std::vector<const Sche
 OperatorContract operator_contract(LocalNodeKind kind) {
     switch(kind) {
     case LocalNodeKind::WindowRows:case LocalNodeKind::WindowRange:return {"cumulative_window",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::WindowPercentRank:case LocalNodeKind::WindowCumeDist:
     case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::IntegerSeries:return {"integer_series",0,0,OperatorScope::Global};
+    case LocalNodeKind::Values:return {"values",0,1,OperatorScope::Global};
     case LocalNodeKind::Empty:return {"empty_relation",0,0,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Keyed};
@@ -242,8 +246,25 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     }
     return {};
 }
+std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
+    require(node.kind==LocalNodeKind::IntegerSeries && node.expressions.size()==3,"integer series argument dimensions");
+    for(const auto &value:node.expressions){
+        require(value && (value->kind==ExpressionKind::Integer || value->kind==ExpressionKind::Null),"integer series requires bound literal arguments");
+    }
+    for(const auto &value:node.expressions)if(value->kind==ExpressionKind::Null)return uint64_t(0);
+    const auto start=node.expressions[0]->integer,end=node.expressions[1]->integer,step=node.expressions[2]->integer;
+    if(!step)return {};
+    if((step>0 && start>end) || (step<0 && start<end))return uint64_t(0);
+    const uint64_t distance=step>0?uint64_t(end)-uint64_t(start):uint64_t(start)-uint64_t(end);
+    const uint64_t stride=step>0?uint64_t(step):uint64_t(0)-uint64_t(step);
+    const auto last=distance/stride;
+    // Fixed DuckDB 1.4.3 casts its generated-row index through signed int64.
+    // Reject an unrepresentable complete domain instead of silently truncating.
+    require(last<uint64_t(INT64_MAX),"integer series exceeds native signed row-index contract");
+    return last+1;
+}
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 45, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 68, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -291,14 +312,59 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
         require(node.kind!=LocalNodeKind::PartitionSort || plan.version>=39,"partition sort requires v39");
         const auto contract=operator_contract(node.kind);
+        require(ranking_type(node.kind).kind!=TypeKind::Double || plan.version>=46,"fractional rankings require v46");
         require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
         require(node.window_offsets.empty() || (plan.version>=45 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"offset windows require v45 aggregate window");
+        require(unsigned(node.window_exclusion)<=unsigned(LocalWindowExclusion::Ties),"invalid window exclusion");
+        require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
+        require(node.window_values.empty() || (plan.version>=49 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"frame value windows require v49 aggregate window");
+        require(!node.mark_true_only || (plan.version>=66 && node.kind==LocalNodeKind::LeftMarkJoin),"truth-only Mark requires v66 Mark node");
+        require(!node.frame_initialization_only || (plan.version>=65 && node.kind==LocalNodeKind::WindowAggregate &&
+            node.aggregates.empty() && (node.rows_frame || node.range_frame) && !(node.rows_frame && node.range_frame) &&
+            (!node.window_offsets.empty() || !node.window_values.empty()) &&
+            std::all_of(node.window_values.begin(),node.window_values.end(),[](const auto &value){return value.kind==LocalValueWindowKind::Ntile;})),"frame initialization-only requires v65 frameless functions");
+        if(node.range_frame){
+            const auto &f=*node.range_frame;using B=LocalWindowBoundary;
+            require(plan.version>=55 && (node.kind==LocalNodeKind::WindowRange || node.frame_initialization_only) && !node.rows_frame,"RANGE requires v55 and exclusive frame");
+            const bool calendar=f.start_calendar || f.end_calendar;
+            const bool offset=f.start_offset || f.end_offset || calendar;
+            require(!calendar || (plan.version>=59 && !f.start_offset && !f.end_offset),"calendar RANGE version/exclusivity");
+            require(!offset || node.sort_keys.size()==1,"RANGE offsets require one order key");
+            require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid RANGE boundaries");
+            auto exact=[](DataType t){return t.kind!=TypeKind::Double && t.kind!=TypeKind::Float && (numeric(t) || widened_integer_type(t)!=t);};
+            bool floating=false;
+            if(offset){expression(node.sort_keys[0].expression,inputs,0,plan.version);auto key=node.sort_keys[0].expression->type;floating=key.kind==TypeKind::Float || key.kind==TypeKind::Double;require(calendar?(key.kind==TypeKind::Date || key.kind==TypeKind::Timestamp || (plan.version>=60 && key.kind==TypeKind::Time) || (plan.version>=62 && key.kind==TypeKind::TimestampTz)):(exact(key) || (plan.version>=56 && floating)),"RANGE order type/version");}
+            for(const auto &item:{std::make_pair(f.start,&f.start_offset),std::make_pair(f.end,&f.end_offset)}){
+                require(calendar?!bool(*item.second):(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following)),"RANGE offset arity");
+                if(*item.second){expression(**item.second,{},0,plan.version);require(exact((**item.second)->type) || (plan.version>=56 && floating && numeric((**item.second)->type)),"RANGE offset type/version");}
+            }
+            for(const auto &item:{std::make_pair(f.start,&f.start_calendar),std::make_pair(f.end,&f.end_calendar)}){
+                if(calendar)require(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following),"calendar RANGE offset arity");
+                if(*item.second){const auto &value=**item.second;require(value.infinity>=-1 && value.infinity<=1 && (!value.infinity || (!value.months && !value.days && !value.micros)),"invalid calendar infinity");
+                    std::function<void(const LocalCalendarOffset &,unsigned)> calendar=[&](const LocalCalendarOffset &v,unsigned depth){
+                        require(depth<64 && v.operation<=6 && (!v.operation || plan.version>=64),"calendar expression version/depth/operation");
+                        require(v.operation==0 || (!v.months && !v.days && !v.micros && !v.infinity),"calendar expression literal metadata");
+                        const unsigned arity=v.operation==2 || v.operation==3?2:v.operation>=4?1:0;
+                        require(v.arguments.size()==arity && bool(v.factor)==(v.operation==5 || v.operation==6),"calendar expression arity/factor");
+                        require(v.infinity>=-1 && v.infinity<=1 && (!v.infinity || (!v.months && !v.days && !v.micros)),"calendar expression infinity");
+                        require(node.sort_keys[0].expression->type.kind!=TypeKind::TimestampTz || (!v.months && !v.days),"TIMESTAMPTZ calendar RANGE requires owned session timezone semantics");
+                        if(v.factor){expression(*v.factor,{},0,plan.version);require((*v.factor)->type.kind==TypeKind::Double,"calendar factor requires DOUBLE");}
+                        for(const auto &child:v.arguments)calendar(child,depth+1);
+                    };calendar(value,0);}
+            }
+        }
         if(node.rows_frame){
             const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
-            require(plan.version>=19 && node.kind==LocalNodeKind::WindowRows,"explicit ROWS frame requires v19 WindowRows");
+            require(!f.groups || plan.version>=48,"GROUPS requires v48");
+            require(plan.version>=19 && (node.kind==LocalNodeKind::WindowRows || node.frame_initialization_only),"explicit ROWS frame requires v19 WindowRows");
             require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid ROWS boundaries");
             require(f.start_offset<=INT64_MAX && f.end_offset<=INT64_MAX,"ROWS offset range");
             require((f.start==B::Preceding || f.start==B::Following || !f.start_offset) && (f.end==B::Preceding || f.end==B::Following || !f.end_offset),"unused ROWS offset");
+            for(const auto &item:{std::make_pair(f.start,std::make_pair(f.start_offset,&f.start_expression)),std::make_pair(f.end,std::make_pair(f.end_offset,&f.end_expression))})if(*item.second.second){
+                require(plan.version>=65 && !item.second.first && (item.first==B::Preceding || item.first==B::Following),"ROWS expression version/offset/boundary");
+                expression(**item.second.second,{},0,plan.version);const auto type=(**item.second.second)->type.kind;
+                require(type==TypeKind::BigInt || type==TypeKind::Integer || type==TypeKind::SmallInt,"ROWS expression requires signed integer");
+            }
         }
         const bool set_operation=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll;
         require(!set_operation || plan.version>=6,"set operation requires v6");
@@ -340,6 +406,20 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             }
             if (node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
+            case LocalNodeKind::IntegerSeries:
+                require(plan.version>=63 && !node.predicate && (node.schema.size()==1 || node.schema.size()==2) && node.expressions.size()==3,"integer series requires v63 and one value/optional ordinal");
+                require(!node.schema[0].nullable && (node.schema[0].type.kind==TypeKind::Integer || node.schema[0].type.kind==TypeKind::BigInt),"integer series output type/nullability");
+                if(node.schema.size()==2)require(node.schema[1].type==DataType{} && !node.schema[1].nullable,"integer series ordinality must be BIGINT NOT NULL");
+                for(const auto &value:node.expressions)require(value->type==node.schema[0].type,"integer series bound type mismatch");
+                (void)integer_series_cardinality(node);
+                break;
+            case LocalNodeKind::Values:
+                require((node.children.empty() || plan.version>=57) && plan.version>=52 && !node.predicate && !node.expressions.empty() && node.expressions.size()<=10000 && node.expressions.size()%node.schema.size()==0,"VALUES requires v52 and complete row-major expressions");
+                for(size_t i=0;i<node.expressions.size();++i){
+                    const auto &value=node.expressions[i];const auto &field=node.schema[i%node.schema.size()];
+                    require(value->type==field.type && (field.nullable || !value->nullable),"VALUES field type/nullability mismatch");
+                }
+                break;
             case LocalNodeKind::Empty:
                 require(plan.version>=35 && !node.predicate && node.expressions.empty(),"empty relation requires v35 and only Schema");break;
             case LocalNodeKind::LocalTopK: case LocalNodeKind::PartitionSort: case LocalNodeKind::Sort: case LocalNodeKind::Limit:
@@ -367,12 +447,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 require(inputs.size() >= 2 && !node.predicate && node.expressions.empty(), "union contract");
                 for (const auto *schema : inputs) require(*schema == node.schema, "union schema");
                 break;
+            case LocalNodeKind::WindowPercentRank:case LocalNodeKind::WindowCumeDist:
             case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:
                 require(plan.version>=11,"ranking family requires v11");
                 [[fallthrough]];
             case LocalNodeKind::WindowRank:
                 require(plan.version>=9 && !node.predicate && node.schema.size()==inputs[0]->size()+1,"rank window contract");
-                require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()) && node.schema.back().type==DataType{} && !node.schema.back().nullable,"rank output schema");
+                require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()) && node.schema.back().type==ranking_type(node.kind) && !node.schema.back().nullable,"rank output schema");
                 for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
                 break;
             case LocalNodeKind::WindowRows:case LocalNodeKind::WindowRange:
@@ -380,8 +461,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 [[fallthrough]];
             case LocalNodeKind::WindowAggregate:
                 for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
-                require(plan.version>=7 && !node.predicate && (!node.aggregates.empty() || !node.window_offsets.empty()) &&
-                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size(),"whole-partition window contract");
+                require(plan.version>=7 && !node.predicate && (!node.aggregates.empty() || !node.window_offsets.empty() || !node.window_values.empty()) &&
+                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size()+node.window_values.size(),"whole-partition window contract");
                 require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()),"window must retain child fields");
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
@@ -392,23 +473,42 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for(size_t i=0;i<node.window_rankings.size();++i){
                     require(is_ranking_node(node.window_rankings[i]),"invalid mixed ranking kind");
                     const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+i];
-                    require(field.type==DataType{} && !field.nullable,"mixed ranking output schema");
+                    require(ranking_type(node.window_rankings[i]).kind!=TypeKind::Double || plan.version>=46,"mixed fractional rankings require v46");
+                    require(field.type==ranking_type(node.window_rankings[i]) && !field.nullable,"mixed ranking output schema");
                 }
                 for(size_t i=0;i<node.window_offsets.size();++i){
                     const auto &w=node.window_offsets[i];
                     for(const auto &arg:{w.value,w.offset,w.default_value}){
                         expression(arg,inputs,0,plan.version);
-                        require(!expression_requires_acceptance(arg),"offset window fallible arguments need lazy evaluation");
+                        require(plan.version>=50 || !expression_requires_acceptance(arg),"offset window fallible arguments require v50 lazy evaluation");
                     }
                     require(w.offset->type==DataType{TypeKind::Integer} && w.value->type==w.default_value->type,"offset window argument types");
                     const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+i];
                     require(field.type==w.value->type && field.nullable,"offset window output schema");
                 }
+                for(size_t i=0;i<node.window_values.size();++i){
+                    const auto &w=node.window_values[i];require(unsigned(w.kind)<=unsigned(plan.version>=54?LocalValueWindowKind::Ntile:LocalValueWindowKind::Nth),"invalid frame value function");
+                    expression(w.value,inputs,0,plan.version);require(w.kind!=LocalValueWindowKind::Ntile || w.value->type==DataType{TypeKind::Integer},"NTILE requires INTEGER bucket expression");require(plan.version>=51 || !expression_requires_acceptance(w.value),"frame value fallible argument requires v51 lazy evaluation");
+                    require(bool(w.index)==(w.kind==LocalValueWindowKind::Nth),"frame value index arity");
+                    if(w.index){expression(*w.index,inputs,0,plan.version);require((*w.index)->type==DataType{TypeKind::Integer} && (plan.version>=51 || !expression_requires_acceptance(*w.index)),"frame value index type/evaluation");}
+                    const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size()+i];
+                    require(field.type==w.value->type && field.nullable,"frame value output schema");
+                }
                 break;
             case LocalNodeKind::LeftMarkJoin:
-                require(plan.version>=15 && inputs.size()==2 && inputs[1]->size()==1 && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate && (*node.predicate)->kind==ExpressionKind::Compare && (*node.predicate)->name=="=","mark Join contract");
+                require(plan.version>=15 && inputs.size()==2 && !inputs[1]->empty() && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate,"mark Join contract");
                 for(size_t i=0;i<inputs[0]->size();++i)require(node.schema[i]==(*inputs[0])[i],"mark Join left prefix");
-                require(node.schema.back().type==DataType{TypeKind::Boolean} && node.schema.back().nullable,"mark Join nullable BOOLEAN");
+                if(node.mark_true_only){
+                    std::function<bool(const Expression &,uint32_t)> side=[&](const Expression &e,uint32_t input){if(e->kind==ExpressionKind::Column && e->relation_id!=input)return false;for(const auto &child:e->children)if(!side(child,input))return false;return true;};
+                    std::function<void(const Expression &)> conjunct=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::And){for(const auto &child:e->children)conjunct(child);return;}
+                        require(e->kind==ExpressionKind::Compare && e->children.size()==2 && side(e->children[0],0) && side(e->children[1],1),"truth-only Mark requires conjunctive left/right comparisons");
+                    };conjunct(*node.predicate);
+                }else{
+                    require(inputs[1]->size()==1 && (*node.predicate)->kind==ExpressionKind::Compare,"nullable Mark requires single column/comparison");
+                    require((*node.predicate)->name=="=" || plan.version>=47,"ordered/unequal mark comparisons require v47");
+                }
+                require(node.schema.back().type==DataType{TypeKind::Boolean} && node.schema.back().nullable!=node.mark_true_only,"mark Join BOOLEAN nullability");
                 break;
             case LocalNodeKind::ScalarSubquery:
                 require(plan.version>=13 && inputs.size()==1 && inputs[0]->size()==1 && node.schema.size()==1 &&

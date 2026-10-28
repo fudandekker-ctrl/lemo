@@ -5,10 +5,16 @@
 #include <set>
 #include <functional>
 #include <duckdb/main/relation.hpp>
+#include <duckdb/common/types/interval.hpp>
+#include <duckdb/storage/arena_allocator.hpp>
+#include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/bound_statement.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/planner/operator/logical_empty_result.hpp>
+#include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
@@ -31,6 +37,10 @@
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/execution/expression_executor_state.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <algorithm>
 #include <map>
@@ -41,6 +51,437 @@ namespace {
 namespace d = duckdb;
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("worker local plan: ") + message);
+}
+// Exact RANGE arithmetic uses bounded decimal strings, never DOUBLE or a
+// potentially overflowing DECIMAL sum. +/-10^38 are task-private sentinels
+// strictly outside every public integer/DECIMAL order value after unscaling.
+std::string magnitude(std::string value) {
+    const auto first=value.find_first_not_of('0');return first==value.npos?"0":value.substr(first);
+}
+int compare_magnitude(const std::string &a,const std::string &b) {
+    if(a.size()!=b.size())return a.size()<b.size()?-1:1;return a==b?0:a<b?-1:1;
+}
+std::string add_magnitude(const std::string &a,const std::string &b) {
+    std::string result;int carry=0;size_t i=a.size(),j=b.size();
+    while(i || j || carry){int digit=carry+(i?a[--i]-'0':0)+(j?b[--j]-'0':0);result.push_back(char('0'+digit%10));carry=digit/10;}
+    std::reverse(result.begin(),result.end());return result;
+}
+std::string subtract_magnitude(const std::string &a,const std::string &b) {
+    std::string result;int borrow=0;size_t i=a.size(),j=b.size();
+    while(i){int digit=a[--i]-'0'-borrow-(j?b[--j]-'0':0);borrow=digit<0;if(borrow)digit+=10;result.push_back(char('0'+digit));}
+    std::reverse(result.begin(),result.end());return magnitude(result);
+}
+d::hugeint_t exact_integral(const d::Value &value) {
+    // DuckDB 1.4.3 IntegralValue::Get narrows UINT64 through int64_t.
+    // Preserve the full public UBIGINT domain explicitly.
+    if(value.type().InternalType()==d::PhysicalType::UINT64)return d::hugeint_t(0,value.GetValueUnsafe<uint64_t>());
+    return d::IntegralValue::Get(value);
+}
+void exact_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto value=args.GetValue(0,row);
+        result.SetValue(row,value.IsNull()?d::Value(d::LogicalType::HUGEINT):d::Value::HUGEINT(exact_integral(value)));}
+}
+void exact_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){
+        const auto value=args.GetValue(0,row),offset=args.GetValue(1,row);
+        if(value.IsNull()){result.SetValue(row,d::Value(d::LogicalType::HUGEINT));continue;}
+        if(exact_integral(offset)<d::hugeint_t(0))throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const auto scale=args.GetValue(2,row).GetValue<int32_t>();
+        const bool plus=args.GetValue(3,row).GetValue<bool>(),ceil=args.GetValue(4,row).GetValue<bool>();
+        auto digits=offset.ToString();const auto point=digits.find('.');
+        const int offset_scale=point==digits.npos?0:int(digits.size()-point-1);
+        if(point!=digits.npos)digits.erase(point,1);digits=magnitude(digits);
+        if(scale>=offset_scale)digits.append(size_t(scale-offset_scale),'0');
+        else {
+            const auto count=size_t(offset_scale-scale);bool fraction=false;
+            const auto first=count>=digits.size()?0:digits.size()-count;
+            for(size_t i=first;i<digits.size();++i)fraction|=digits[i]!='0';
+            digits=first?digits.substr(0,first):"0";
+            if(ceil && fraction)digits=add_magnitude(digits,"1");
+        }
+        digits=magnitude(digits);
+        auto base=d::Value::HUGEINT(exact_integral(value)).ToString();bool negative=base[0]=='-';if(negative)base.erase(0,1);
+        if(negative==!plus)base=add_magnitude(base,digits);
+        else {const auto compared=compare_magnitude(base,digits);if(compared>=0)base=subtract_magnitude(base,digits);else {base=subtract_magnitude(digits,base);negative=!negative;}}
+        if(base.size()>38)base="1"+std::string(38,'0');
+        if(negative && base!="0")base.insert(base.begin(),'-');
+        auto boundary=d::Value(base).DefaultCastAs(d::LogicalType::HUGEINT);
+        // DuckDB's FOLLOWING/PRECEDING search can otherwise truncate peers at
+        // the current row when an offset rounds to the same order value.
+        result.SetValue(row,boundary.GetValue<d::hugeint_t>()==exact_integral(value)?d::Value(d::LogicalType::HUGEINT):boundary);
+    }
+}
+void floating_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){
+        const auto key=args.GetValue(0,row);if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::DOUBLE));continue;}
+        const auto base=key.GetValue<double>(),offset=args.GetValue(1,row).GetValue<double>();
+        if(std::isnan(offset) || offset<0)throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const bool plus=args.GetValue(2,row).GetValue<bool>(),lower=args.GetValue(3,row).GetValue<bool>();
+        double boundary;
+        if(std::isnan(base))boundary=base;
+        else if(std::isinf(base) && std::isinf(offset) && (plus?base<0:base>0))boundary=lower?-std::numeric_limits<double>::infinity():std::numeric_limits<double>::infinity();
+        else boundary=plus?base+offset:base-offset;
+        const bool peer=boundary==base || (std::isnan(boundary) && std::isnan(base));
+        result.SetValue(row,peer?d::Value(d::LogicalType::DOUBLE):d::Value::DOUBLE(boundary));
+    }
+}
+// A task-private common key keeps compound inequality MARK on native Hash
+// Join. v1.4.3 nested-loop MARK ORs separate condition matches. The function
+// is an optimizer fence, not a nondeterministic business expression.
+void exists_common_key(d::DataChunk &,d::ExpressionState &,d::Vector &result) {
+    result.SetVectorType(d::VectorType::CONSTANT_VECTOR);result.SetValue(0,d::Value::INTEGER(1));
+}
+// The extra arguments carry PG's retained RANGE cursor checks even when the
+// public function reads its partition rather than the frame.
+void checked_window_result(d::DataChunk &arguments,d::ExpressionState &,d::Vector &result) {
+    result.Reference(arguments.data[0]);
+}
+// PG17.4 timestamp.c interval arithmetic, evaluated only while binding a
+// reachable window task. INTERVAL remains frame metadata, never a row type.
+LocalCalendarOffset checked_calendar(__int128 months,__int128 days,__int128 micros) {
+    if(months<INT32_MIN || months>INT32_MAX || days<INT32_MIN || days>INT32_MAX || micros<INT64_MIN || micros>INT64_MAX ||
+       (months==INT32_MIN && days==INT32_MIN && micros==INT64_MIN) ||
+       (months==INT32_MAX && days==INT32_MAX && micros==INT64_MAX))throw d::OutOfRangeException("interval out of range");
+    return {int32_t(months),int32_t(days),int64_t(micros),0};
+}
+std::optional<LocalCalendarOffset> evaluate_calendar(const LocalCalendarOffset &tree,const std::function<d::Value(const Expression &)> &factor_value) {
+    if(!tree.operation)return tree;
+    if(tree.operation==1)return {};
+    std::vector<std::optional<LocalCalendarOffset>> children;
+    for(const auto &child:tree.arguments)children.push_back(evaluate_calendar(child,factor_value));
+    std::optional<double> factor;
+    if(tree.factor){auto value=factor_value(*tree.factor);if(!value.IsNull())factor=value.GetValue<double>();}
+    for(const auto &child:children)if(!child)return {};
+    if(tree.factor && !factor)return {};
+    auto a=*children[0];
+    if(tree.operation==4){
+        if(a.infinity)return LocalCalendarOffset{0,0,0,-a.infinity};
+        return checked_calendar(-__int128(a.months),-__int128(a.days),-__int128(a.micros));
+    }
+    if(tree.operation==2 || tree.operation==3){
+        auto b=*children[1];const int sign=tree.operation==2?1:-1;
+        if(a.infinity || b.infinity){
+            if(a.infinity && b.infinity && a.infinity!=sign*b.infinity)throw d::OutOfRangeException("interval out of range");
+            return LocalCalendarOffset{0,0,0,a.infinity?a.infinity:sign*b.infinity};
+        }
+        return checked_calendar(__int128(a.months)+sign*__int128(b.months),__int128(a.days)+sign*__int128(b.days),__int128(a.micros)+sign*__int128(b.micros));
+    }
+    const double f=*factor;const bool divide=tree.operation==6;
+    if(divide && f==0)throw d::OutOfRangeException("division by zero");
+    if(std::isnan(f))throw d::OutOfRangeException("interval out of range");
+    if(a.infinity){
+        if((divide && std::isinf(f)) || (!divide && f==0))throw d::OutOfRangeException("interval out of range");
+        return LocalCalendarOffset{0,0,0,f<0?-a.infinity:a.infinity};
+    }
+    if(!divide && std::isinf(f)){
+        const auto sign=(__int128(a.months)*30+a.days)*86400000000LL+a.micros;
+        if(!sign)throw d::OutOfRangeException("interval out of range");
+        return LocalCalendarOffset{0,0,0,(sign<0)!=(f<0)?-1:1};
+    }
+    const auto scale=[&](double value){return divide?value/f:value*f;};
+    const double months=scale(a.months),days=scale(a.days);
+    if(!std::isfinite(months) || months<INT32_MIN || months>=2147483648.0 || !std::isfinite(days) || days<INT32_MIN || days>=2147483648.0)throw d::OutOfRangeException("interval out of range");
+    const auto round_seconds=[](double value){return std::rint(value*1000000.0)/1000000.0;};
+    double month_days=round_seconds((months-int32_t(months))*30);
+    double seconds=round_seconds((days-int32_t(days)+month_days-std::trunc(month_days))*86400);
+    const auto carry=std::trunc(seconds/86400);seconds-=carry*86400;
+    const double micros=std::rint(scale(double(a.micros))+seconds*1000000.0);
+    if(!std::isfinite(micros) || micros< -9223372036854775808.0 || micros>=9223372036854775808.0)throw d::OutOfRangeException("interval out of range");
+    return checked_calendar(int32_t(months),__int128(int32_t(days))+int64_t(carry)+int64_t(std::trunc(month_days)),int64_t(micros));
+}
+// Calendar components retain PG's month/day/microsecond order and its
+// 30-day-month sign comparison. A mixed-sign interval can reverse direction.
+void calendar_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){
+        const auto key=args.GetValue(0,row);if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::TIMESTAMP));continue;}
+        auto base=key.GetValue<d::timestamp_t>();
+        auto months=args.GetValue(1,row).GetValue<int32_t>(),days=args.GetValue(2,row).GetValue<int32_t>();
+        auto micros=args.GetValue(3,row).GetValue<int64_t>();auto infinity=args.GetValue(4,row).GetValue<int32_t>();
+        const auto span=d::hugeint_t(int64_t(months)*30+days)*d::hugeint_t(86400000000LL)+d::hugeint_t(micros);
+        if(infinity<0 || (!infinity && span<d::hugeint_t(0)))throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const bool plus=args.GetValue(5,row).GetValue<bool>(),lower=args.GetValue(6,row).GetValue<bool>();d::timestamp_t boundary;
+        if(infinity && (plus?base==d::timestamp_t::ninfinity():base==d::timestamp_t::infinity()))boundary=lower?d::timestamp_t::ninfinity():d::timestamp_t::infinity();
+        else if(!d::Timestamp::IsFinite(base))boundary=base;
+        else if(infinity)boundary=plus?d::timestamp_t::infinity():d::timestamp_t::ninfinity();
+        else {
+            if(!plus){if(months==INT32_MIN || days==INT32_MIN || micros==INT64_MIN)throw d::OutOfRangeException("interval out of range");months=-months;days=-days;micros=-micros;}
+            // PG's finite lower bound is Julian day zero, with the Unix epoch
+            // conversion applied. DuckDB's own upper timestamp overflow checks
+            // remain authoritative for its representable resident value range.
+            constexpr int64_t pg_min=-210866803200000000LL;
+            if(base.value<pg_min)throw d::OutOfRangeException("timestamp out of range");
+            boundary=base;
+            for(const auto &piece:{d::interval_t{months,0,0},d::interval_t{0,days,0},d::interval_t{0,0,micros}}){
+                boundary=d::Interval::Add(boundary,piece);
+                if(!d::Timestamp::IsFinite(boundary) || boundary.value<pg_min)throw d::OutOfRangeException("timestamp out of range");
+            }
+        }
+        result.SetValue(row,d::Value::TIMESTAMP(boundary));
+    }
+}
+// A TIMESTAMPTZ key is an instant. Never CAST it to TIMESTAMP here:
+// that cast applies the Worker's timezone and can collapse DST-fold peers.
+void instant_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto key=args.GetValue(0,row);
+        result.SetValue(row,key.IsNull()?d::Value(d::LogicalType::TIMESTAMP):
+            d::Value::TIMESTAMP(d::timestamp_t(key.GetValue<d::timestamp_tz_t>().value)));
+    }
+}
+// PG17.4 in_range_time_interval ignores months/days, tests only the time
+// component for negativity, and never wraps a boundary around midnight.
+void time_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto key=args.GetValue(0,row);
+        if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::HUGEINT));continue;}
+        const auto value=key.GetValue<d::dtime_t>().micros;
+        if(value<0 || value>86400000000LL)throw d::OutOfRangeException("time out of range");
+        result.SetValue(row,d::Value::HUGEINT(d::hugeint_t(value)));
+    }
+}
+void time_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto key=args.GetValue(0,row);
+        if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::HUGEINT));continue;}
+        const auto infinity=args.GetValue(4,row).GetValue<int32_t>();
+        const auto micros=infinity>0?INT64_MAX:args.GetValue(3,row).GetValue<int64_t>();
+        if(infinity<0 || micros<0)throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const auto base=key.GetValue<d::hugeint_t>(),offset=d::hugeint_t(micros);
+        result.SetValue(row,d::Value::HUGEINT(args.GetValue(5,row).GetValue<bool>()?base+offset:base-offset));
+    }
+}
+// Task-private evaluator: the wire carries only the owned bucket expression.
+// Raw partition rows are collected without evaluating it. Inspect at most the
+// current row, and stop at the first non-NULL argument, as PG window_ntile does.
+struct NtileData : d::FunctionData {
+    d::unique_ptr<d::Expression> bucket;
+    d::vector<d::LogicalType> columns;
+    NtileData(d::unique_ptr<d::Expression> value,d::vector<d::LogicalType> types)
+        :bucket(std::move(value)),columns(std::move(types)) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {return d::make_uniq<NtileData>(bucket->Copy(),columns);}
+    bool Equals(const d::FunctionData &other) const override {
+        const auto &value=other.Cast<NtileData>();return columns==value.columns && bucket->Equals(*value.bucket);
+    }
+};
+void ntile_partition(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<NtileData>();
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);
+    const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::DataChunk row,computed;row.Initialize(d::Allocator::DefaultAllocator(),data.columns);
+    computed.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});
+    d::ExpressionExecutor evaluator(state.GetContext(),*data.bucket);
+    for(d::idx_t output=0;output<args.size();++output){
+        const auto entry=entries[lists.sel->get_index(output)];
+        const auto position=args.data[1].GetValue(output).GetValue<int64_t>();
+        require(position>0 && uint64_t(position)<=entry.length,"NTILE partition position");
+        result.SetValue(output,d::Value(d::LogicalType::INTEGER));
+        for(int64_t first=0;first<position;++first){
+            if((first&1023)==0 && state.GetContext().interrupted)throw d::InterruptException();
+            row.Reset();row.SetCardinality(1);
+            for(d::idx_t column=0;column<fields.size();++column)row.SetValue(column,0,fields[column]->GetValue(entry.offset+first));
+            computed.Reset();evaluator.Execute(row,computed);const auto value=computed.GetValue(0,0);
+            if(value.IsNull())continue;
+            const int64_t buckets=value.GetValue<int32_t>();
+            if(buckets<=0)throw d::InvalidInputException("argument of ntile must be greater than zero");
+            const auto total=int64_t(entry.length),ordinal=position-first;
+            const auto base=total/buckets,remainder=total%buckets;
+            int64_t bucket;
+            if(!base)bucket=ordinal;
+            else if(ordinal<=remainder*(base+1))bucket=(ordinal-1)/(base+1)+1;
+            else bucket=remainder+(ordinal-1-remainder*(base+1))/base+1;
+            result.SetValue(output,d::Value::INTEGER(int32_t(bucket)));break;
+        }
+    }
+}
+struct FrameValueData : d::FunctionData {
+    d::unique_ptr<d::Expression> value;d::vector<d::LogicalType> columns;
+    FrameValueData(d::unique_ptr<d::Expression> expression,d::vector<d::LogicalType> types):value(std::move(expression)),columns(std::move(types)) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {return d::make_uniq<FrameValueData>(value->Copy(),columns);}
+    bool Equals(const d::FunctionData &other) const override {const auto &data=other.Cast<FrameValueData>();return columns==data.columns && value->Equals(*data.value);}
+};
+void nth_frame_value(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<FrameValueData>();
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);
+    const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::DataChunk row,computed;row.Initialize(d::Allocator::DefaultAllocator(),data.columns);computed.Initialize(d::Allocator::DefaultAllocator(),{data.value->return_type});
+    d::ExpressionExecutor evaluator(state.GetContext(),*data.value);
+    for(d::idx_t output=0;output<args.size();++output){
+        if(state.GetContext().interrupted)throw d::InterruptException();
+        result.SetValue(output,d::Value(result.GetType()));const auto index=args.GetValue(1,output);
+        if(index.IsNull())continue;const auto position=index.GetValue<int64_t>();
+        if(position<=0)throw d::InvalidInputException("argument of nth_value must be greater than zero");
+        const auto selected=lists.sel->get_index(output);if(!lists.validity.RowIsValid(selected))continue;
+        const auto entry=entries[selected];if(uint64_t(position)>entry.length)continue;
+        row.Reset();row.SetCardinality(1);for(d::idx_t column=0;column<fields.size();++column)row.SetValue(column,0,fields[column]->GetValue(entry.offset+position-1));
+        computed.Reset();evaluator.Execute(row,computed);result.SetValue(output,computed.GetValue(0,0));
+    }
+}
+// Keep current-row offset/default evaluation outside the complete partition.
+struct OffsetValueData : d::FunctionData {
+    d::unique_ptr<d::Expression> value,offset,fallback;d::vector<d::LogicalType> columns;bool lead;
+    OffsetValueData(d::unique_ptr<d::Expression> v,d::unique_ptr<d::Expression> o,d::unique_ptr<d::Expression> f,d::vector<d::LogicalType> t,bool l)
+        :value(std::move(v)),offset(std::move(o)),fallback(std::move(f)),columns(std::move(t)),lead(l) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {return d::make_uniq<OffsetValueData>(value->Copy(),offset->Copy(),fallback->Copy(),columns,lead);}
+    bool Equals(const d::FunctionData &other) const override {const auto &v=other.Cast<OffsetValueData>();return lead==v.lead && columns==v.columns && value->Equals(*v.value) && offset->Equals(*v.offset) && fallback->Equals(*v.fallback);}
+};
+void offset_partition_value(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<OffsetValueData>();
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::DataChunk row;row.Initialize(d::Allocator::DefaultAllocator(),data.columns);
+    auto load=[&](d::idx_t index){row.Reset();row.SetCardinality(1);for(d::idx_t c=0;c<fields.size();++c)row.SetValue(c,0,fields[c]->GetValue(index));};
+    auto evaluate=[&](const d::Expression &expression){d::DataChunk computed;computed.Initialize(d::Allocator::DefaultAllocator(),{expression.return_type});d::ExpressionExecutor executor(state.GetContext(),expression);executor.Execute(row,computed);return computed.GetValue(0,0);};
+    for(d::idx_t output=0;output<args.size();++output){
+        if(state.GetContext().interrupted)throw d::InterruptException();result.SetValue(output,d::Value(result.GetType()));
+        const auto selected=lists.sel->get_index(output);if(!lists.validity.RowIsValid(selected))continue;const auto entry=entries[selected];
+        const auto ordinal=args.GetValue(1,output).GetValue<int64_t>();load(entry.offset+ordinal-1);
+        const auto offset=evaluate(*data.offset);if(offset.IsNull())continue;
+        const auto distance=offset.GetValue<int64_t>();
+        const __int128 target=__int128(ordinal)-1+(data.lead?__int128(distance):-__int128(distance));
+        if(target<0 || target>=__int128(entry.length))result.SetValue(output,evaluate(*data.fallback));
+        else {load(entry.offset+d::idx_t(target));result.SetValue(output,evaluate(*data.value));}
+    }
+}
+// Frame membership is selected on raw fields. Native aggregate arguments
+// must run only for those rows, after EXCLUDE and empty-frame handling.
+struct FrameAggregateData : d::FunctionData {
+    d::unique_ptr<d::BoundAggregateExpression> aggregate;
+    d::vector<d::LogicalType> columns;
+    FrameAggregateData(d::unique_ptr<d::BoundAggregateExpression> value,d::vector<d::LogicalType> types)
+        :aggregate(std::move(value)),columns(std::move(types)) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {
+        return d::make_uniq<FrameAggregateData>(d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(aggregate->Copy()),columns);
+    }
+    bool Equals(const d::FunctionData &other) const override {
+        const auto &value=other.Cast<FrameAggregateData>();return columns==value.columns && aggregate->Equals(*value.aggregate);
+    }
+};
+void frame_aggregate(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<FrameAggregateData>();
+    const auto &aggregate=*data.aggregate;const auto &function=aggregate.function;
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);
+    const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::vector<d::LogicalType> argument_types;
+    d::ExpressionExecutor evaluator(state.GetContext());
+    for(const auto &argument:aggregate.children){argument_types.push_back(argument->return_type);evaluator.AddExpression(*argument);}
+    d::DataChunk rows,computed;rows.Initialize(d::Allocator::DefaultAllocator(),data.columns);
+    computed.Initialize(d::Allocator::DefaultAllocator(),argument_types);
+    for(d::idx_t output=0;output<args.size();++output){
+        d::ArenaAllocator arena(d::Allocator::DefaultAllocator());
+        d::AggregateInputData input(aggregate.bind_info.get(),arena);
+        auto memory=d::Allocator::DefaultAllocator().Allocate(function.state_size(function));
+        function.initialize(function,memory.get());
+        d::Vector pointers(d::Value::POINTER(reinterpret_cast<uintptr_t>(memory.get())));
+        struct Cleanup {
+            const d::AggregateFunction &function;d::Vector &pointers;d::AggregateInputData &input;
+            ~Cleanup(){if(function.destructor)function.destructor(pointers,input,1);}
+        } cleanup{function,pointers,input};
+        if(lists.validity.RowIsValid(lists.sel->get_index(output))){
+            const auto entry=entries[lists.sel->get_index(output)];
+            for(d::idx_t first=0;first<entry.length;){
+                if(state.GetContext().interrupted)throw d::InterruptException();
+                const auto count=std::min<d::idx_t>(STANDARD_VECTOR_SIZE,entry.length-first);
+                rows.Reset();rows.SetCardinality(count);
+                for(d::idx_t column=0;column<fields.size();++column)
+                    for(d::idx_t row=0;row<count;++row)rows.SetValue(column,row,fields[column]->GetValue(entry.offset+first+row));
+                computed.Reset();evaluator.Execute(rows,computed);
+                if(function.simple_update)function.simple_update(computed.data.data(),input,computed.ColumnCount(),memory.get(),count);
+                else function.update(computed.data.data(),input,computed.ColumnCount(),pointers,count);
+                first+=count;
+            }
+        }
+        d::Vector finalized(aggregate.return_type);function.finalize(pointers,input,finalized,1,0);
+        // Copy variable-width results before releasing the aggregate arena.
+        result.SetValue(output,finalized.GetValue(0));
+    }
+}
+bool has_demand_window(const d::Expression &expression) {
+    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_nth_value"))return true;
+    bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_demand_window(child);}));return found;
+}
+// Keep the complete partition below its window. For a finite consumer demand,
+// evaluate deferred window arguments only on the selected prefix in a
+// matching order, including an explicit ASC NULLS LAST partition-key prefix.
+// An unrelated sort requires all results.
+// This is task-private expression lowering; the owned relational DAG is intact.
+void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count,d::ClientContext &context,d::Binder &binder) {
+    auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;d::vector<d::unique_ptr<d::Expression>> predicates;bool ordered=false;
+    while((*cursor)->children.size()==1){
+        if((*cursor)->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){
+            auto &order=(*cursor)->Cast<d::LogicalOrder>();if(!order.projection_map.empty())return;
+            if(!ordered){for(const auto &key:order.orders)orders.push_back(key.Copy());ordered=true;}
+        }else if((*cursor)->type==d::LogicalOperatorType::LOGICAL_FILTER){
+            const auto &filter=(*cursor)->Cast<d::LogicalFilter>();if(!filter.projection_map.empty())return;
+            for(const auto &predicate:filter.expressions)predicates.push_back(predicate->Copy());
+        }else if((*cursor)->type==d::LogicalOperatorType::LOGICAL_PROJECTION){
+            auto &projection=(*cursor)->Cast<d::LogicalProjection>();
+            std::function<void(d::unique_ptr<d::Expression> &)> inline_fields=[&](d::unique_ptr<d::Expression> &e){
+                if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){
+                    const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                    if(binding.table_index==projection.table_index){e=projection.expressions.at(binding.column_index)->Copy();return;}
+                }
+                d::ExpressionIterator::EnumerateChildren(*e,inline_fields);
+            };
+            for(auto &key:orders)inline_fields(key.expression);for(auto &predicate:predicates)inline_fields(predicate);
+            bool deferred=false;for(const auto &e:projection.expressions)deferred|=has_demand_window(*e);
+            if(deferred){
+                auto proven=[&](bool condition){require(condition || predicates.empty(),"filtered window consumer lowering differs from its owned proof");return condition;};
+                for(const auto &key:orders)if(!proven(!has_demand_window(*key.expression)))return;
+                const auto &input=*projection.children[0];
+                if(!proven(input.type==d::LogicalOperatorType::LOGICAL_WINDOW))return;
+                if(!ordered){
+                    const auto &window=input.Cast<d::LogicalWindow>().expressions[0]->Cast<d::BoundWindowExpression>();
+                    if(!window.partitions.empty()){
+                        for(const auto &key:window.partitions)orders.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_LAST,key->Copy());
+                        for(const auto &key:window.orders)orders.push_back(key.Copy());ordered=true;
+                    }
+                }
+                for(const auto &e:input.Cast<d::LogicalWindow>().expressions){
+                    const auto &window=e->Cast<d::BoundWindowExpression>();
+                    if(!proven(window.partitions.empty() || ordered))return;
+                    if(ordered){
+                        const auto partitions=window.partitions.size();
+                        if(!proven(orders.size()==partitions+window.orders.size()))return;
+                        for(size_t i=0;i<partitions;++i)if(!proven(orders[i].type==d::OrderType::ASCENDING && orders[i].null_order==d::OrderByNullType::NULLS_LAST && orders[i].expression->Equals(*window.partitions[i])))return;
+                        for(size_t i=0;i<window.orders.size();++i)if(!proven(orders[partitions+i].type==window.orders[i].type && orders[partitions+i].null_order==window.orders[i].null_order && orders[partitions+i].expression->Equals(*window.orders[i].expression)))return;
+                    }
+                }
+                if(!predicates.empty()){
+                    for(const auto &predicate:predicates)require(!has_demand_window(*predicate) && !predicate->CanThrow() && !predicate->IsVolatile(),"filtered window predicate differs from its owned purity proof");
+                    if(!ordered)for(const auto &key:input.Cast<d::LogicalWindow>().expressions[0]->Cast<d::BoundWindowExpression>().orders)orders.push_back(key.Copy());
+                    auto predicate=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND);predicate->children=std::move(predicates);
+                    d::unique_ptr<d::BoundAggregateExpression> aggregate;
+                    context.RunFunctionInTransaction([&]{auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,"system","main","count_star");
+                        auto function=entry.functions.GetFunctionByArguments(context,{});d::vector<d::unique_ptr<d::Expression>> arguments;
+                        aggregate=d::FunctionBinder(context).BindAggregateFunction(function,std::move(arguments),nullptr,d::AggregateType::NON_DISTINCT);});
+                    auto prefix=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,aggregate->return_type,d::make_uniq<d::AggregateFunction>(aggregate->function),std::move(aggregate->bind_info));
+                    prefix->children=std::move(aggregate->children);prefix->filter_expr=std::move(predicate);
+                    prefix->start=d::WindowBoundary::UNBOUNDED_PRECEDING;prefix->end=d::WindowBoundary::EXPR_PRECEDING_ROWS;
+                    prefix->end_expr=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));for(const auto &key:orders)prefix->orders.push_back(key.Copy());
+                    const auto table=binder.GenerateTableIndex();auto numbered=d::make_uniq<d::LogicalWindow>(table);numbered->expressions.push_back(std::move(prefix));numbered->children.push_back(std::move(projection.children[0]));
+                    auto demanded=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHAN,
+                        d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(table,0)),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(int64_t(count))));
+                    auto mask=d::make_uniq<d::LogicalFilter>(std::move(demanded));mask->children.push_back(std::move(numbered));projection.children[0]=std::move(mask);
+                    // Every public field carries the deferred row's evaluation
+                    // dependency. Filter pushdown must not skip a scanned row's
+                    // window errors merely because its predicate uses raw id.
+                    d::vector<d::unique_ptr<d::Expression>> dependencies;
+                    for(const auto &value:projection.expressions)if(has_demand_window(*value))dependencies.push_back(value->Copy());
+                    for(auto &value:projection.expressions){const auto result_type=value->return_type;d::vector<d::LogicalType> types{result_type};d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(value));
+                        for(const auto &dependency:dependencies){types.push_back(dependency->return_type);arguments.push_back(dependency->Copy());}
+                        d::ScalarFunction fence("cspark_window_row",types,result_type,checked_window_result);fence.stability=d::FunctionStability::VOLATILE;fence.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;fence.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                        value=d::make_uniq<d::BoundFunctionExpression>(result_type,fence,std::move(arguments),nullptr);
+                    }
+                    return;
+                }
+                auto child=std::move(projection.children[0]);
+                if(ordered){auto sorted=d::make_uniq<d::LogicalOrder>(std::move(orders));sorted->children.push_back(std::move(child));child=std::move(sorted);}
+                auto demand=d::make_uniq<d::LogicalLimit>(d::BoundLimitNode::ConstantValue(count),d::BoundLimitNode::ConstantValue(0));
+                demand->children.push_back(std::move(child));projection.children[0]=std::move(demand);return;
+            }
+        }else return;
+        cursor=&(*cursor)->children[0];
+    }
 }
 d::LogicalType type(DataType t) {
     switch (t.kind) {
@@ -92,6 +533,13 @@ private:
     const LocalPlan &plan_;
     const std::vector<LocalInputBinding> &inputs_;
     d::shared_ptr<d::Binder> binder_;
+    const std::map<uint32_t,d::unique_ptr<d::Expression>> *column_overrides_=nullptr;
+    d::unique_ptr<d::Expression> shifted_expression(const Expression &e,const std::vector<Tree> &children,const std::map<uint32_t,d::unique_ptr<d::Expression>> &bindings) {
+        const auto prior=column_overrides_;column_overrides_=&bindings;
+        try{auto result=expression(e,children);column_overrides_=prior;return result;}
+        catch(...){column_overrides_=prior;throw;}
+    }
+
     d::unique_ptr<d::Expression> expression(const Expression &e, const std::vector<Tree> &children) {
         d::unique_ptr<d::Expression> result;
         connection_.context->RunFunctionInTransaction([&] { result = expression_internal(e, children); });
@@ -100,6 +548,11 @@ private:
     d::unique_ptr<d::Expression> expression_internal(const Expression &e, const std::vector<Tree> &children) {
         using K = ExpressionKind;
         if (e->kind == K::Column) {
+            if(column_overrides_ && e->relation_id==0){auto found=column_overrides_->find(e->column_id);
+                require(found!=column_overrides_->end(),"missing shifted value binding");
+                return found->second->Copy();
+            }
+
             const auto &child = children.at(e->relation_id);
             auto f = std::find_if(child.schema.begin(), child.schema.end(), [&](const auto &field) { return field.id == e->column_id; });
             auto index = static_cast<size_t>(f - child.schema.begin());
@@ -137,6 +590,52 @@ private:
             result->else_expr=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            if(contract.family==ScalarFamily::RegressionPair){
+                d::ScalarFunction function("__cspark_regr_pair",{d::LogicalType::DOUBLE,d::LogicalType::DOUBLE},d::LogicalType::BIGINT,
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row)
+                        result.SetValue(row,input.GetValue(0,row).IsNull() || input.GetValue(1,row).IsNull()?d::Value(d::LogicalType::BIGINT):d::Value::BIGINT(1));});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::BIGINT,function,std::move(args),nullptr);
+            }
+            if(contract.family==ScalarFamily::DeferredError){
+                d::ScalarFunction function("__cspark_deferred_error",{args[0]->return_type,d::LogicalType::BIGINT},type(e->type),
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
+                        const auto state=input.GetValue(1,row);
+                        if(state.IsNull())throw d::InvalidInputException("invalid deferred error state");
+                        switch(static_cast<DeferredErrorCode>(state.GetValue<int64_t>())){
+                        case DeferredErrorCode::None:break;
+                        case DeferredErrorCode::ScalarCardinality:throw d::InvalidInputException("scalar subquery returned more than one row");
+                        case DeferredErrorCode::NegativeOffset:throw d::InvalidInputException("OFFSET must not be negative");
+                        case DeferredErrorCode::NegativeLimit:throw d::InvalidInputException("LIMIT must not be negative");
+                        default:throw d::InvalidInputException("invalid deferred error state");
+                        }
+                        result.SetValue(row,input.GetValue(0,row));
+                    }});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),function,std::move(args),nullptr);
+            }
+            if(contract.family==ScalarFamily::SliceBounds){
+                d::ScalarFunction function("__cspark_slice_bounds",{args[0]->return_type,d::LogicalType::BIGINT,d::LogicalType::BIGINT},type(e->type),
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
+                        const auto offset=input.GetValue(2,row),limit=input.GetValue(1,row);
+                        if(!offset.IsNull() && offset.GetValue<int64_t>()<0)throw d::InvalidInputException("OFFSET must not be negative");
+                        if(!limit.IsNull() && limit.GetValue<int64_t>()<0)throw d::InvalidInputException("LIMIT must not be negative");
+                        result.SetValue(row,input.GetValue(0,row));
+                    }});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),function,std::move(args),nullptr);
+            }
+            if(contract.family==ScalarFamily::ScalarSubqueryValue){
+                d::ScalarFunction function("__cspark_scalar_value",{args[0]->return_type,d::LogicalType::BIGINT},type(e->type),
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
+                        const auto count=input.GetValue(1,row).GetValue<int64_t>();
+                        if(count<0)throw d::InvalidInputException("invalid scalar subquery row count");
+                        if(count>1)throw d::InvalidInputException("scalar subquery returned more than one row");
+                        result.SetValue(row,count?input.GetValue(0,row):d::Value(result.GetType()));
+                    }});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),function,std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::RangeBucket){
                 const auto buckets=e->children[3]->integer;
                 const bool descending=e->children[4]->integer,nulls_first=e->children[5]->integer;
@@ -378,11 +877,92 @@ private:
     }
     Tree build(uint32_t id) {
         const auto found = std::find_if(plan_.nodes.begin(), plan_.nodes.end(), [&](const auto &n) { return n.id == id; });
-        const auto &node = *found;
+        auto node = *found;
+        if(node.range_frame)for(auto *offset:{&node.range_frame->start_calendar,&node.range_frame->end_calendar})if(*offset && (*offset)->operation){
+            auto value=evaluate_calendar(**offset,[&](const Expression &factor){auto bound=expression(factor,{});return d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);});
+            if(!value)throw d::InvalidInputException("window frame offset must not be null");
+            *offset=std::move(value);
+        }
+        if(node.rows_frame){auto &frame=*node.rows_frame;
+            for(const auto &side:{std::make_pair(&frame.start_expression,&frame.start_offset),std::make_pair(&frame.end_expression,&frame.end_offset)})if(*side.first){
+                auto bound=expression(**side.first,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);
+                if(value.IsNull())throw d::InvalidInputException("window ROWS offset must not be null");
+                const auto offset=value.DefaultCastAs(d::LogicalType::BIGINT).GetValue<int64_t>();
+                if(offset<0)throw d::OutOfRangeException("window ROWS offset must not be negative");
+                *side.second=uint64_t(offset);side.first->reset();
+            }
+        }
+        if(node.frame_initialization_only){
+            if(node.range_frame)for(const auto &offset:{node.range_frame->start_offset,node.range_frame->end_offset})if(offset){
+                auto bound=expression(*offset,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);
+                if(value.IsNull())throw d::InvalidInputException("window RANGE offset must not be null");
+            }
+            node.rows_frame.reset(); // RANGE cursor checks remain part of execution.
+        }
         std::vector<Tree> children;
         for (auto child : node.children) children.push_back(build(child));
         d::unique_ptr<d::LogicalOperator> root;
-        if(node.kind==LocalNodeKind::Empty) {
+        if(node.kind==LocalNodeKind::IntegerSeries) {
+            d::vector<d::LogicalType> arguments(3,d::LogicalType::BIGINT);
+            d::vector<d::unique_ptr<d::Expression>> row;
+            for(const auto &value:node.expressions)row.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,expression(value,{}),d::LogicalType::BIGINT));
+            d::vector<d::vector<d::unique_ptr<d::Expression>>> rows;rows.push_back(std::move(row));
+            auto seed=d::make_uniq<d::LogicalExpressionGet>(binder_->GenerateTableIndex(),arguments,std::move(rows));
+            seed->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));
+            const auto index=binder_->GenerateTableIndex();
+            connection_.context->RunFunctionInTransaction([&]{
+                auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection_.context,"system","main","generate_series");
+                auto function=entry.functions.GetFunctionByArguments(*connection_.context,arguments);
+                require(function.in_out_function && function.init_local,"pinned integer series native contract");
+                // Arguments are an ordinary one-row native child. Do not bind
+                // constant parameters through RangeFunctionBindData: its
+                // cardinality estimate divides by zero even under LIMIT 0.
+                auto get=d::make_uniq<d::LogicalGet>(index,function,nullptr,d::vector<d::LogicalType>{d::LogicalType::BIGINT},d::vector<d::string>{"value"});
+                get->input_table_types=arguments;get->AddColumnId(0);get->children.push_back(std::move(seed));root=std::move(get);
+            });
+            d::vector<d::unique_ptr<d::Expression>> output;
+            output.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,0)),type(node.schema[0].type)));
+            if(node.schema.size()==2){
+                auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+                auto ordinal=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                ordinal->start=d::WindowBoundary::UNBOUNDED_PRECEDING;ordinal->end=d::WindowBoundary::CURRENT_ROW_ROWS;
+                window->expressions.push_back(std::move(ordinal));
+                output.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(window->window_index,0)));
+                window->children.push_back(std::move(root));root=std::move(window);
+            }
+            auto projection=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));projection->children.push_back(std::move(root));root=std::move(projection);
+        } else if(node.kind==LocalNodeKind::Values) {
+            d::vector<d::LogicalType> types;for(const auto &field:node.schema)types.push_back(type(field.type));
+            d::vector<d::vector<d::unique_ptr<d::Expression>>> rows;
+            for(size_t at=0;at<node.expressions.size();at+=node.schema.size()){
+                d::vector<d::unique_ptr<d::Expression>> row;
+                for(size_t column=0;column<node.schema.size();++column)row.push_back(expression(node.expressions[at+column],children));
+                rows.push_back(std::move(row));
+            }
+            if(children.empty()){
+                auto values=d::make_uniq<d::LogicalExpressionGet>(binder_->GenerateTableIndex(),std::move(types),std::move(rows));
+                values->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));root=std::move(values);
+            }else {
+                // A foldable ExpressionGet ignores its child cardinality in
+                // DuckDB 1.4.3. Keep the input dependency as a real product;
+                // CASE is task-private and does not inflate the saved wire.
+                const auto index=binder_->GenerateTableIndex();d::vector<d::vector<d::unique_ptr<d::Expression>>> indices;
+                for(size_t row=0;row<rows.size();++row){d::vector<d::unique_ptr<d::Expression>> value;value.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(row)));indices.push_back(std::move(value));}
+                auto templates=d::make_uniq<d::LogicalExpressionGet>(index,d::vector<d::LogicalType>{d::LogicalType::BIGINT},std::move(indices));
+                templates->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));
+                auto product=d::LogicalCrossProduct::Create(std::move(children[0].root),std::move(templates));
+                d::vector<d::unique_ptr<d::Expression>> output;
+                for(size_t column=0;column<types.size();++column){
+                    std::function<d::unique_ptr<d::Expression>(size_t,size_t)> select=[&](size_t begin,size_t end)->d::unique_ptr<d::Expression>{
+                        if(end-begin==1)return std::move(rows[begin][column]);const auto middle=begin+(end-begin)/2;
+                        auto condition=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHAN,
+                            d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,0)),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(middle)));
+                        auto value=d::make_uniq<d::BoundCaseExpression>(types[column]);value->case_checks.push_back({std::move(condition),select(begin,middle)});value->else_expr=select(middle,end);return std::move(value);
+                    };output.push_back(select(0,rows.size()));
+                }
+                root=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));root->children.push_back(std::move(product));
+            }
+        } else if(node.kind==LocalNodeKind::Empty) {
             d::vector<d::LogicalType> types;d::vector<d::ColumnBinding> bindings;
             const auto table=binder_->GenerateTableIndex();
             for(const auto &field:node.schema){types.push_back(type(field.type));bindings.emplace_back(table,bindings.size());}
@@ -441,10 +1021,55 @@ private:
             }
         } else if(node.kind==LocalNodeKind::LeftMarkJoin){
             auto predicate=expression(*node.predicate,children);
-            root=d::LogicalComparisonJoin::CreateJoin(*connection_.context,d::JoinType::MARK,d::JoinRefType::REGULAR,
+            const auto &comparison=**node.predicate;
+            auto single_side=[](const Expression &arg,uint32_t side){
+                std::function<bool(const Expression &)> check=[&](const Expression &e){
+                    if(e->kind==ExpressionKind::Column && e->relation_id!=side)return false;
+                    return std::all_of(e->children.begin(),e->children.end(),check);
+                };return check(arg);
+            };
+            if(node.mark_true_only){
+                auto join=d::make_uniq<d::LogicalComparisonJoin>(d::JoinType::MARK);
+                std::function<void(const Expression &)> condition=[&](const Expression &e){
+                    if(e->kind==ExpressionKind::And){for(const auto &child:e->children)condition(child);return;}
+                    auto bound=expression(e,children);auto &comparison=bound->Cast<d::BoundComparisonExpression>();d::JoinCondition item;
+                    item.comparison=comparison.GetExpressionType();item.left=std::move(comparison.left);item.right=std::move(comparison.right);join->conditions.push_back(std::move(item));
+                };condition(*node.predicate);
+                if(std::none_of(join->conditions.begin(),join->conditions.end(),[](const auto &item){return item.comparison==d::ExpressionType::COMPARE_EQUAL;})){
+                    auto common_key=[&](uint32_t side){
+                        const auto &field=children[side].schema.front();auto argument=d::make_uniq<d::BoundColumnRefExpression>(type(field.type),children[side].root->GetColumnBindings().front());
+                        d::ScalarFunction function("cspark_exists_common_key",{argument->return_type},d::LogicalType::INTEGER,exists_common_key);
+                        function.stability=d::FunctionStability::VOLATILE;function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(argument));
+                        return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::INTEGER,function,std::move(values),nullptr);
+                    };
+                    d::JoinCondition key;key.comparison=d::ExpressionType::COMPARE_EQUAL;key.left=common_key(0);key.right=common_key(1);join->conditions.push_back(std::move(key));
+                }
+                join->children.push_back(std::move(children[0].root));join->children.push_back(std::move(children[1].root));root=std::move(join);
+            }else if(single_side(comparison.children[0],0) && single_side(comparison.children[1],1)){
+                // Keep a constant UNKNOWN comparison as a Mark condition. The generic
+                // Join builder pushes single-sided conditions into an arbitrary join.
+                auto &bound=predicate->Cast<d::BoundComparisonExpression>();
+                auto join=d::make_uniq<d::LogicalComparisonJoin>(d::JoinType::MARK);
+                d::JoinCondition condition;condition.comparison=bound.GetExpressionType();
+                condition.left=std::move(bound.left);condition.right=std::move(bound.right);
+                join->conditions.push_back(std::move(condition));
+                join->children.push_back(std::move(children[0].root));join->children.push_back(std::move(children[1].root));root=std::move(join);
+            }else root=d::LogicalComparisonJoin::CreateJoin(*connection_.context,d::JoinType::MARK,d::JoinRefType::REGULAR,
                 std::move(children[0].root),std::move(children[1].root),std::move(predicate));
             require(root->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN,"mark Join must have comparison keys");
             root->Cast<d::LogicalComparisonJoin>().mark_index=binder_->GenerateTableIndex();
+            if(node.mark_true_only){
+                root->ResolveOperatorTypes();const auto bindings=root->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> values;
+                for(size_t i=0;i<node.schema.size();++i){
+                    d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[i].type),bindings.at(i));
+                    if(i+1==node.schema.size()){
+                        auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);absent->children.push_back(value->Copy());
+                        auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BOOLEAN);checked->case_checks.push_back({std::move(absent),d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false))});checked->else_expr=std::move(value);value=std::move(checked);
+                    }values.push_back(std::move(value));
+                }
+                auto projected=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(values));projected->children.push_back(std::move(root));root=std::move(projected);
+            }
         } else if (node.kind == LocalNodeKind::Filter) {
             root = d::make_uniq<d::LogicalFilter>(expression(*node.predicate, children));
             root->children.push_back(std::move(children[0].root));
@@ -535,13 +1160,16 @@ private:
                 limited->children.push_back(std::move(root));root=std::move(limited);
             }
         } else if(node.kind==LocalNodeKind::Limit) {
+            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_window_evaluation(children[0].root,node.offset+*node.limit,*connection_.context,*binder_);
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));
         } else if(is_ranking_node(node.kind)) {
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
             auto rank=d::make_uniq<d::BoundWindowExpression>(node.kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
-                node.kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+                node.kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:
+                node.kind==LocalNodeKind::WindowPercentRank?d::ExpressionType::WINDOW_PERCENT_RANK:
+                node.kind==LocalNodeKind::WindowCumeDist?d::ExpressionType::WINDOW_CUME_DIST:d::ExpressionType::WINDOW_RANK,type(ranking_type(node.kind)),nullptr,nullptr);
             rank->start=d::WindowBoundary::UNBOUNDED_PRECEDING;rank->end=d::WindowBoundary::CURRENT_ROW_ROWS;
             for(const auto &key:node.expressions)rank->partitions.push_back(expression(key,children));
             for(const auto &key:node.sort_keys)rank->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
@@ -574,40 +1202,306 @@ private:
                 checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_GREATERTHAN,count(),literal(INT64_MAX/2)),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(error),d::LogicalType::BIGINT)});
                 checked->else_expr=std::move(bounded);return std::move(checked);
             };
+            const bool calendar=node.range_frame && (node.range_frame->start_calendar || node.range_frame->end_calendar);
+            const bool clock=calendar && node.sort_keys[0].expression->type.kind==TypeKind::Time;
+            const auto calendar_type=clock?d::LogicalType::HUGEINT:d::LogicalType::TIMESTAMP;
+            auto calendar_key=[&](const Expression &key)->d::unique_ptr<d::Expression>{
+                auto value=expression(key,children);
+                if(key->type.kind==TypeKind::TimestampTz){
+                    d::ScalarFunction function("cspark_instant_range_key",{d::LogicalType::TIMESTAMP_TZ},calendar_type,instant_range_key);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                    d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));
+                    return d::make_uniq<d::BoundFunctionExpression>(calendar_type,function,std::move(args),nullptr);
+                }
+                if(!clock)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),calendar_type);
+                d::ScalarFunction function("cspark_time_range_key",{d::LogicalType::TIME},calendar_type,time_range_key);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));return d::make_uniq<d::BoundFunctionExpression>(calendar_type,function,std::move(args),nullptr);
+            };
+            auto raw_calendar_bound=[&](const LocalCalendarOffset &offset,bool start,bool following)->d::unique_ptr<d::Expression>{
+                d::vector<d::unique_ptr<d::Expression>> args;
+                args.push_back(calendar_key(node.sort_keys[0].expression));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.months)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.days)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(offset.micros)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.infinity)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following!=node.sort_keys[0].descending)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(start!=node.sort_keys[0].descending)));
+                d::ScalarFunction function(clock?"cspark_time_range_bound":"cspark_calendar_range_bound",{calendar_type,d::LogicalType::INTEGER,d::LogicalType::INTEGER,d::LogicalType::BIGINT,d::LogicalType::INTEGER,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},calendar_type,clock?time_range_bound:calendar_range_bound);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(calendar_type,function,std::move(args),nullptr);
+            };
+            std::optional<d::ColumnBinding> calendar_start,calendar_end;
+            if(calendar){
+                // PG17.4 advances frame head/tail pointers only forwards. For
+                // mixed components, calendar bounds can retreat at month ends;
+                // preserve that observed prefix clamp with native MIN/MAX.
+                auto prefix=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+                for(bool start:{true,false}){const auto &offset=start?node.range_frame->start_calendar:node.range_frame->end_calendar;if(!offset)continue;
+                    auto argument=raw_calendar_bound(*offset,start,(start?node.range_frame->start:node.range_frame->end)==LocalWindowBoundary::Following);
+                    d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main",node.sort_keys[0].descending?"min":"max");
+                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{calendar_type});
+                        d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(argument));
+                        auto aggregate=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(arguments),nullptr,d::AggregateType::NON_DISTINCT);
+                        bound=d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(std::move(aggregate));
+                    });
+                    auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                    value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::CURRENT_ROW_RANGE;
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    const auto &key=node.sort_keys[0];value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,calendar_key(key.expression));
+                    (start?calendar_start:calendar_end)=d::ColumnBinding(prefix->window_index,prefix->expressions.size());prefix->expressions.push_back(std::move(value));
+                }
+                prefix->children.push_back(std::move(children[0].root));prefix->ResolveOperatorTypes();children[0].root=std::move(prefix);
+            }
+            auto calendar_bound=[&](const LocalCalendarOffset &,bool start,bool)->d::unique_ptr<d::Expression>{
+                auto key=calendar_key(node.sort_keys[0].expression);
+                auto bound=d::make_uniq<d::BoundColumnRefExpression>(calendar_type,*(start?calendar_start:calendar_end));
+                auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);absent->children.push_back(key->Copy());
+                auto peer=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR);peer->children.push_back(std::move(absent));
+                peer->children.push_back(d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_EQUAL,bound->Copy(),std::move(key)));
+                auto result=d::make_uniq<d::BoundCaseExpression>(calendar_type);result->case_checks.push_back({std::move(peer),d::make_uniq<d::BoundConstantExpression>(d::Value(calendar_type))});result->else_expr=std::move(bound);return std::move(result);
+            };
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
-            for(const auto &aggregate:node.aggregates){
-                auto bound=bound_aggregate(aggregate,children);
-                auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
-                    d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
-                value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
+            bool lazy_arguments=calendar;
+            d::vector<d::unique_ptr<d::Expression>> public_results;
+            auto append_native=[&](d::unique_ptr<d::BoundWindowExpression> value)->d::unique_ptr<d::Expression>{
+                const auto binding=d::ColumnBinding(window->window_index,window->expressions.size());const auto result_type=value->return_type;
+                window->expressions.push_back(std::move(value));return d::make_uniq<d::BoundColumnRefExpression>(result_type,binding);
+            };
+            auto append_window=[&](d::unique_ptr<d::BoundWindowExpression> value)->d::unique_ptr<d::Expression>{
+                const bool start=calendar && value->start_expr && value->start_expr->return_type==calendar_type;
+                const bool end=calendar && value->end_expr && value->end_expr->return_type==calendar_type;
+                if(!start && !end)return append_native(std::move(value));
+                auto result=d::make_uniq<d::BoundCaseExpression>(value->return_type);
+                for(unsigned mask=0;mask<(1U<<(unsigned(start)+unsigned(end)));++mask){
+                    auto variant=d::unique_ptr_cast<d::Expression,d::BoundWindowExpression>(value->Copy());
+                    auto selected=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND);unsigned bit=0;
+                    for(bool first:{true,false}){if(first?!start:!end)continue;
+                        auto &bound=first?variant->start_expr:variant->end_expr;const bool following=(mask&(1U<<bit++))!=0;
+                        auto key=calendar_key(node.sort_keys[0].expression);
+                        auto actual=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BOOLEAN);
+                        actual->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(node.sort_keys[0].descending?d::ExpressionType::COMPARE_LESSTHAN:d::ExpressionType::COMPARE_GREATERTHAN,bound->Copy(),std::move(key)),d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true))});
+                        actual->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
+                        auto matches=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_EQUAL,std::move(actual),d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following)));
+                        selected->children.push_back(matches->Copy());
+                        auto guarded=d::make_uniq<d::BoundCaseExpression>(calendar_type);
+                        guarded->case_checks.push_back({std::move(matches),std::move(bound)});guarded->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(calendar_type));bound=std::move(guarded);
+                        (first?variant->start:variant->end)=following?d::WindowBoundary::EXPR_FOLLOWING_RANGE:d::WindowBoundary::EXPR_PRECEDING_RANGE;
+                    }
+                    result->case_checks.push_back({std::move(selected),append_native(std::move(variant))});
+                }
+                result->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(value->return_type));return std::move(result);
+            };
+            auto window_order=[&](const LocalSortKey &key)->d::unique_ptr<d::Expression>{
+                auto value=expression(key.expression,children);if(calendar)return calendar_key(key.expression);if(!node.range_frame || (!node.range_frame->start_offset && !node.range_frame->end_offset))return value;
+                if(key.expression->type.kind==TypeKind::Float || key.expression->type.kind==TypeKind::Double)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),d::LogicalType::DOUBLE);
+                d::ScalarFunction function("cspark_exact_range_key",{value->return_type},d::LogicalType::HUGEINT,exact_range_key);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::HUGEINT,function,std::move(args),nullptr);
+            };
+            auto range_bound=[&](const Expression &offset,bool start,bool following)->d::unique_ptr<d::Expression>{
+                auto key=expression(node.sort_keys[0].expression,children);
+                auto constant=expression(offset,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*constant);
+                if(value.IsNull())throw d::InvalidInputException("window RANGE offset must not be null");
+                const auto key_type=node.sort_keys[0].expression->type;
+                if(key_type.kind==TypeKind::Float || key_type.kind==TypeKind::Double){
+                    key=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(key),d::LogicalType::DOUBLE);
+                    value=value.DefaultCastAs(d::LogicalType::DOUBLE);
+                    d::ScalarFunction function("cspark_floating_range_bound",{d::LogicalType::DOUBLE,d::LogicalType::DOUBLE,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},d::LogicalType::DOUBLE,floating_range_bound);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(key));args.push_back(d::make_uniq<d::BoundConstantExpression>(std::move(value)));
+                    args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following!=node.sort_keys[0].descending)));
+                    args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(start!=node.sort_keys[0].descending)));
+                    return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::DOUBLE,function,std::move(args),nullptr);
+                }
+                const int scale=key_type.kind==TypeKind::Decimal?int(key_type.scale):0;
+                d::ScalarFunction function("cspark_exact_range_bound",{key->return_type,value.type(),d::LogicalType::INTEGER,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},d::LogicalType::HUGEINT,exact_range_bound);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(key));args.push_back(d::make_uniq<d::BoundConstantExpression>(std::move(value)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(scale)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following!=node.sort_keys[0].descending)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following==start)));
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::HUGEINT,function,std::move(args),nullptr);
+            };
+            auto configure_frame=[&](d::BoundWindowExpression &value){
+                value.start=d::WindowBoundary::UNBOUNDED_PRECEDING;value.end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
                     node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
                 if(node.rows_frame){
-                    auto boundary=[](LocalWindowBoundary b){switch(b){
+                    auto boundary=[&](LocalWindowBoundary b){switch(b){
                     case LocalWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
-                    case LocalWindowBoundary::Preceding:return d::WindowBoundary::EXPR_PRECEDING_ROWS;
-                    case LocalWindowBoundary::CurrentRow:return d::WindowBoundary::CURRENT_ROW_ROWS;
-                    case LocalWindowBoundary::Following:return d::WindowBoundary::EXPR_FOLLOWING_ROWS;
+                    case LocalWindowBoundary::Preceding:return node.rows_frame->groups?d::WindowBoundary::EXPR_PRECEDING_GROUPS:d::WindowBoundary::EXPR_PRECEDING_ROWS;
+                    case LocalWindowBoundary::CurrentRow:return node.rows_frame->groups?d::WindowBoundary::CURRENT_ROW_GROUPS:d::WindowBoundary::CURRENT_ROW_ROWS;
+                    case LocalWindowBoundary::Following:return node.rows_frame->groups?d::WindowBoundary::EXPR_FOLLOWING_GROUPS:d::WindowBoundary::EXPR_FOLLOWING_ROWS;
                     case LocalWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
                     }throw std::invalid_argument("unknown ROWS boundary");};
-                    const auto &frame=*node.rows_frame;value->start=boundary(frame.start);value->end=boundary(frame.end);
-                    if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value->start_expr=frame_offset(frame.start_offset);
-                    if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value->end_expr=frame_offset(frame.end_offset);
+                    const auto &frame=*node.rows_frame;value.start=boundary(frame.start);value.end=boundary(frame.end);
+                    if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value.start_expr=frame_offset(frame.start_offset);
+                    if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value.end_expr=frame_offset(frame.end_offset);
                 }
-                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
-                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                if(node.range_frame){
+                    const auto &f=*node.range_frame;
+                    auto boundary=[](LocalWindowBoundary b){switch(b){
+                        case LocalWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
+                        case LocalWindowBoundary::Preceding:return d::WindowBoundary::EXPR_PRECEDING_RANGE;
+                        case LocalWindowBoundary::CurrentRow:return d::WindowBoundary::CURRENT_ROW_RANGE;
+                        case LocalWindowBoundary::Following:return d::WindowBoundary::EXPR_FOLLOWING_RANGE;
+                        case LocalWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                    }throw std::invalid_argument("unknown RANGE boundary");};
+                    value.start=boundary(f.start);value.end=boundary(f.end);
+                    if(f.start_offset)value.start_expr=range_bound(*f.start_offset,true,f.start==LocalWindowBoundary::Following);
+                    if(f.end_offset)value.end_expr=range_bound(*f.end_offset,false,f.end==LocalWindowBoundary::Following);
+                    if(f.start_calendar)value.start_expr=calendar_bound(*f.start_calendar,true,f.start==LocalWindowBoundary::Following);
+                    if(f.end_calendar)value.end_expr=calendar_bound(*f.end_calendar,false,f.end==LocalWindowBoundary::Following);
+                }
+                value.exclude_clause=static_cast<d::WindowExcludeMode>(node.window_exclusion);
+            };
+            d::unique_ptr<d::Expression> empty_frame;
+            if(node.kind==LocalNodeKind::WindowRows || node.kind==LocalNodeKind::WindowRange){
+                // The pinned COUNT fast path exposes the signed endpoint
+                // difference before EXCLUDE. Crossed/identical endpoints mean
+                // an empty frame; EXCLUDE must never reintroduce any rows.
+                auto bound=bound_aggregate({LocalAggregateKind::CountStar,{}},children);
+                auto counted=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                counted->children=std::move(bound->children);configure_frame(*counted);counted->exclude_clause=static_cast<d::WindowExcludeMode>(0);
+                for(const auto &key:node.expressions)counted->partitions.push_back(expression(key,children));
+                for(const auto &key:node.sort_keys)counted->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                empty_frame=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,append_window(std::move(counted)),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0)));lazy_arguments=true;
+            }
+            for(const auto &aggregate:node.aggregates){
+                auto bound=bound_aggregate(aggregate,children);
+                bool deferred=aggregate.argument && expression_requires_acceptance(*aggregate.argument);
+                for(const auto &argument:aggregate.arguments)deferred|=expression_requires_acceptance(argument);
+                d::unique_ptr<d::Expression> result;
+                if(deferred){
+                    lazy_arguments=true;
+                    std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}
+                        for(const auto &argument:e->children)collect(argument);
+                    };
+                    if(aggregate.argument)collect(*aggregate.argument);
+                    for(const auto &argument:aggregate.arguments)collect(argument);
+                    d::vector<d::unique_ptr<d::Expression>> raw;d::vector<d::LogicalType> raw_types;
+                    std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){
+                        auto value=expression(column,children);const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());
+                        raw_types.push_back(value->return_type);raw.push_back(std::move(value));
+                    }
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){
+                        if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;}
+                        d::ExpressionIterator::EnumerateChildren(*e,resolve);
+                    };
+                    for(auto &argument:bound->children)resolve(argument);
+                    d::unique_ptr<d::BoundAggregateExpression> collected;
+                    connection_.context->RunFunctionInTransaction([&]{
+                        d::ErrorData error;auto tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);require(bool(tuple),"aggregate raw frame tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");
+                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(tuple));
+                        collected=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(values),nullptr,d::AggregateType::NON_DISTINCT);
+                    });
+                    auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,collected->return_type,d::make_uniq<d::AggregateFunction>(collected->function),std::move(collected->bind_info));
+                    value->children=std::move(collected->children);configure_frame(*value);
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    auto rows=append_window(std::move(value));
+                    d::ScalarFunction function("cspark_frame_aggregate",{rows->return_type},bound->return_type,frame_aggregate);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(rows));const auto return_type=bound->return_type;
+                    result=d::make_uniq<d::BoundFunctionExpression>(return_type,function,std::move(arguments),d::make_uniq<FrameAggregateData>(std::move(bound),std::move(raw_types)));
+                }else{
+                    auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
+                        d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                    value->children=std::move(bound->children);configure_frame(*value);
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                        key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    result=append_window(std::move(value));
+                }
+                if(empty_frame){
+                    const bool count=aggregate.kind==LocalAggregateKind::CountStar || aggregate.kind==LocalAggregateKind::Count;
+                    auto checked=d::make_uniq<d::BoundCaseExpression>(result->return_type);
+                    checked->case_checks.push_back({empty_frame->Copy(),d::make_uniq<d::BoundConstantExpression>(count?d::Value::BIGINT(0):d::Value(result->return_type))});checked->else_expr=std::move(result);result=std::move(checked);
+                }
+                public_results.push_back(std::move(result));
             }
             for(auto kind:node.window_rankings){
                 auto value=d::make_uniq<d::BoundWindowExpression>(kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
-                    kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+                    kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:
+                    kind==LocalNodeKind::WindowPercentRank?d::ExpressionType::WINDOW_PERCENT_RANK:
+                    kind==LocalNodeKind::WindowCumeDist?d::ExpressionType::WINDOW_CUME_DIST:d::ExpressionType::WINDOW_RANK,type(ranking_type(kind)),nullptr,nullptr);
                 value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::CURRENT_ROW_ROWS;
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_offsets){
+                if(expression_requires_acceptance(w.offset)){
+                    lazy_arguments=true;std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}for(const auto &child:e->children)collect(child);};collect(w.value);collect(w.offset);collect(w.default_value);
+                    d::vector<d::unique_ptr<d::Expression>> raw;d::vector<d::LogicalType> raw_types;std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){auto value=expression(column,children);const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());raw_types.push_back(value->return_type);raw.push_back(std::move(value));}
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    auto selected_value=expression(w.value,children);
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;}d::ExpressionIterator::EnumerateChildren(*e,resolve);};resolve(selected_value);auto selected_offset=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);resolve(selected_offset);auto selected_default=expression(w.default_value,children);resolve(selected_default);
+                    d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{d::ErrorData error;auto tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);require(bool(tuple),"offset raw tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(tuple));bound=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(args),nullptr,d::AggregateType::NON_DISTINCT);});
+                    auto partition=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));partition->children=std::move(bound->children);
+                    auto numbered=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                    for(auto *value:{partition.get(),numbered.get()}){
+                        value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                        for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                        for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    }
+                    auto rows=append_window(std::move(partition));auto ordinal=append_window(std::move(numbered));const auto list_type=rows->return_type;
+                    d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(rows));args.push_back(std::move(ordinal));
+                    d::ScalarFunction function("cspark_offset_value",{list_type,d::LogicalType::BIGINT},type(w.value->type),offset_partition_value);function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(type(w.value->type),function,std::move(args),d::make_uniq<OffsetValueData>(std::move(selected_value),std::move(selected_offset),std::move(selected_default),std::move(raw_types),w.lead)));continue;
+                }
+                if(expression_requires_acceptance(w.value) || expression_requires_acceptance(w.default_value)){
+                    lazy_arguments=true;
+                    auto shift=[&](d::unique_ptr<d::Expression> argument){
+                        const auto argument_type=argument->return_type;
+                        auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,argument_type,nullptr,nullptr);
+                        value->children.push_back(std::move(argument));value->ignore_nulls=false;
+                        value->offset_expr=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);
+                        value->default_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(argument_type));
+                        value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                        for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                        for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                        return append_window(std::move(value));
+                    };
+                    std::map<uint32_t,Expression> columns;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){columns.emplace(e->column_id,e);return;}
+                        for(const auto &child:e->children)collect(child);
+                    };collect(w.value);
+                    std::map<uint32_t,d::unique_ptr<d::Expression>> shifted;
+                    for(const auto &[id,column]:columns){
+                        shifted.emplace(id,shift(expression(column,children)));
+                    }
+                    auto presence=shift(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                    auto is_null=[](d::unique_ptr<d::Expression> argument){auto test=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);test->children.push_back(std::move(argument));return test;};
+                    auto selected=d::make_uniq<d::BoundCaseExpression>(type(w.value->type));
+                    selected->case_checks.push_back({is_null(expression(w.offset,children)),d::make_uniq<d::BoundConstantExpression>(d::Value(type(w.value->type)))});
+                    selected->case_checks.push_back({is_null(std::move(presence)),expression(w.default_value,children)});
+                    selected->else_expr=shifted_expression(w.value,children,shifted);
+                    // Retain the deferred projection's identity so a matching
+                    // finite consumer caps result evaluation, not the partition.
+                    const auto result_type=selected->return_type;d::vector<d::unique_ptr<d::Expression>> result_args;result_args.push_back(std::move(selected));
+                    d::ScalarFunction deferred("cspark_offset_value",{result_type},result_type,checked_window_result);
+                    deferred.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;deferred.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(result_type,deferred,std::move(result_args),nullptr));continue;
+                }
                 auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,type(w.value->type),nullptr,nullptr);
                 value->children.push_back(expression(w.value,children));
                 value->offset_expr=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);
@@ -615,15 +1509,158 @@ private:
                 value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                public_results.push_back(append_window(std::move(value)));
             }
-            if(frame_count){
-                // Strip the task-private count before exposing the declared schema.
+            for(const auto &w:node.window_values){
+                if(w.kind==LocalValueWindowKind::Ntile){
+                    lazy_arguments=true;
+                    std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}
+                        for(const auto &arg:e->children)collect(arg);
+                    };collect(w.value);
+                    d::vector<d::unique_ptr<d::Expression>> raw;
+                    d::vector<d::LogicalType> raw_types;
+                    std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){
+                        auto value=expression(column,children);
+                        const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());
+                        raw_types.push_back(value->return_type);raw.push_back(std::move(value));
+                    }
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    auto bucket=expression(w.value,children);
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){
+                        if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){
+                            const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;
+                        }
+                        d::ExpressionIterator::EnumerateChildren(*e,resolve);
+                    };resolve(bucket);
+                    d::unique_ptr<d::Expression> tuple;d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{
+                        d::ErrorData error;tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);
+                        require(bool(tuple),"NTILE raw tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");
+                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(tuple));
+                        auto aggregate=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(values),nullptr,d::AggregateType::NON_DISTINCT);
+                        bound=d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(std::move(aggregate));
+                    });
+                    auto partition=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
+                        d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                    partition->children=std::move(bound->children);
+                    auto numbered=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                    for(auto *value:{partition.get(),numbered.get()}){
+                        value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                        for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                        for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    }
+                    auto rows=append_window(std::move(partition));auto ordinal=append_window(std::move(numbered));
+                    d::ScalarFunction function("cspark_ntile",{rows->return_type,d::LogicalType::BIGINT},d::LogicalType::INTEGER,ntile_partition);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(rows));arguments.push_back(std::move(ordinal));
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::INTEGER,function,std::move(arguments),
+                        d::make_uniq<NtileData>(std::move(bucket),std::move(raw_types))));
+                    continue;
+                }
+                auto index=w.index?*w.index:Expression{};
+                if(index && index->kind==ExpressionKind::Cast && index->children.size()==1 && index->children[0]->kind==ExpressionKind::Integer && index->children[0]->integer>0 && index->children[0]->integer<=INT32_MAX)index=index->children[0];
+                const bool safe_index=!index || index->kind==ExpressionKind::Null || (index->kind==ExpressionKind::Integer && index->integer>0);
+                if(w.kind==LocalValueWindowKind::Nth && !safe_index){
+                    lazy_arguments=true;std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}for(const auto &child:e->children)collect(child);};collect(w.value);
+                    d::vector<d::unique_ptr<d::Expression>> raw;d::vector<d::LogicalType> raw_types;std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){auto value=expression(column,children);const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());raw_types.push_back(value->return_type);raw.push_back(std::move(value));}
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    auto selected_value=expression(w.value,children);
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;}d::ExpressionIterator::EnumerateChildren(*e,resolve);};resolve(selected_value);
+                    d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{d::ErrorData error;auto tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);require(bool(tuple),"NTH raw tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(tuple));bound=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(args),nullptr,d::AggregateType::NON_DISTINCT);});
+                    auto frame=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));frame->children=std::move(bound->children);configure_frame(*frame);
+                    for(const auto &key:node.expressions)frame->partitions.push_back(expression(key,children));for(const auto &key:node.sort_keys)frame->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    auto rows=append_window(std::move(frame));if(empty_frame){auto guarded=d::make_uniq<d::BoundCaseExpression>(rows->return_type);guarded->case_checks.push_back({empty_frame->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value(rows->return_type))});guarded->else_expr=std::move(rows);rows=std::move(guarded);}
+                    const auto list_type=rows->return_type;d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(rows));args.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,expression(*w.index,children),d::LogicalType::BIGINT));
+                    d::ScalarFunction function("cspark_nth_value",{list_type,d::LogicalType::BIGINT},type(w.value->type),nth_frame_value);function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(type(w.value->type),function,std::move(args),d::make_uniq<FrameValueData>(std::move(selected_value),std::move(raw_types))));continue;
+                }
+                auto select_value=[&](d::unique_ptr<d::Expression> argument){
+                    auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
+                        w.kind==LocalValueWindowKind::Last?d::ExpressionType::WINDOW_LAST_VALUE:d::ExpressionType::WINDOW_NTH_VALUE,argument->return_type,nullptr,nullptr);
+                    value->children.push_back(std::move(argument));value->ignore_nulls=false;configure_frame(*value);
+                    if(w.index){
+                        auto index=[&](){return d::BoundCastExpression::AddCastToType(*connection_.context,expression(*w.index,children),d::LogicalType::BIGINT);};
+                        d::unique_ptr<d::Expression> failure;
+                        connection_.context->RunFunctionInTransaction([&]{d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("argument of nth_value must be greater than zero")));d::ErrorData details;
+                            failure=d::FunctionBinder(*connection_.context).BindScalarFunction("main","error",std::move(args),details,true);require(bool(failure),"NTH_VALUE error binding");});
+                        auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
+                        checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,index(),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),d::LogicalType::BIGINT)});
+                        checked->else_expr=index();value->children.push_back(std::move(checked));
+                    }
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                        key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    auto result=append_window(std::move(value));
+                    if(empty_frame){auto checked=d::make_uniq<d::BoundCaseExpression>(result->return_type);checked->case_checks.push_back({empty_frame->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value(result->return_type))});checked->else_expr=std::move(result);result=std::move(checked);}
+                    return result;
+                };
+                if(expression_requires_acceptance(w.value)){
+                    lazy_arguments=true;
+                    std::map<uint32_t,Expression> columns;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){columns.emplace(e->column_id,e);return;}
+                        for(const auto &child:e->children)collect(child);
+                    };collect(w.value);
+                    std::map<uint32_t,d::unique_ptr<d::Expression>> selected_columns;
+                    for(const auto &[id,column]:columns){
+                        selected_columns.emplace(id,select_value(expression(column,children)));
+                    }
+                    auto presence=select_value(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                    auto missing=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+                    missing->children.push_back(std::move(presence));
+                    auto result=d::make_uniq<d::BoundCaseExpression>(type(w.value->type));
+                    result->case_checks.push_back({std::move(missing),d::make_uniq<d::BoundConstantExpression>(d::Value(type(w.value->type)))});
+                    result->else_expr=shifted_expression(w.value,children,selected_columns);
+                    const auto result_type=result->return_type;d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(result));
+                    d::ScalarFunction deferred("cspark_frame_value",{result_type},result_type,checked_window_result);
+                    deferred.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;deferred.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(result_type,deferred,std::move(arguments),nullptr));
+                }else public_results.push_back(select_value(expression(w.value,children)));
+            }
+            if(node.frame_initialization_only && node.range_frame){
+                // ExecWindowAgg updates frame cursors for RANGE even when all
+                // functions ignore the frame. Keep their per-key errors alive.
+                lazy_arguments=true;
+                for(auto &value:public_results){
+                    d::vector<d::unique_ptr<d::Expression>> arguments;d::vector<d::LogicalType> types;
+                    const auto result_type=value->return_type;types.push_back(result_type);arguments.push_back(std::move(value));
+                    const auto &frame=*node.range_frame;
+                    for(bool start:{true,false}){
+                        const auto &numeric=start?frame.start_offset:frame.end_offset;
+                        const auto &calendar_offset=start?frame.start_calendar:frame.end_calendar;
+                        const auto boundary=start?frame.start:frame.end;
+                        d::unique_ptr<d::Expression> checked;
+                        if(numeric)checked=range_bound(*numeric,start,boundary==LocalWindowBoundary::Following);
+                        else if(calendar_offset)checked=calendar_bound(*calendar_offset,start,boundary==LocalWindowBoundary::Following);
+                        if(checked){types.push_back(checked->return_type);arguments.push_back(std::move(checked));}
+                    }
+                    d::ScalarFunction function("cspark_checked_window_result",types,result_type,checked_window_result);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    value=d::make_uniq<d::BoundFunctionExpression>(result_type,function,std::move(arguments),nullptr);
+                }
+            }
+            if(frame_count || lazy_arguments){
+                // Strip task-private count and shifted operands before exposing the declared schema.
                 d::vector<d::unique_ptr<d::Expression>> output;
                 auto bindings=children[0].root->GetColumnBindings();
                 for(size_t i=0;i<children[0].schema.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(children[0].schema[i].type),bindings[i]));
-                for(size_t i=children[0].schema.size();i<node.schema.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[i].type),d::ColumnBinding(window->window_index,i-children[0].schema.size())));
+                for(auto &value:public_results)output.push_back(std::move(value));
                 window->children.push_back(std::move(children[0].root));auto projection=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));projection->children.push_back(std::move(window));root=std::move(projection);
             }else{window->children.push_back(std::move(children[0].root));root=std::move(window);}
         } else if(node.kind==LocalNodeKind::ScalarSubquery) {

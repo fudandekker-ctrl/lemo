@@ -13,6 +13,268 @@ int main() {
     using namespace cspark;
     try {
         {
+            LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
+            values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
+            values.expressions={integer_expression(1),cast_expression(decimal_expression("12.34"),values.schema[1].type),null_expression(),null_expression(values.schema[1].type)};
+            plan.nodes={values};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"VALUES roundtrip");
+            for(unsigned fault=0;fault<8;++fault){auto bad=plan;auto &node=bad.nodes[0];
+                if(fault==0)bad.version=51;else if(fault==1)node.expressions.pop_back();else if(fault==2)node.expressions.clear();
+                else if(fault==3)node.expressions[0]=null_expression({TypeKind::Varchar});
+                else if(fault==4)node.schema[0].nullable=false;
+                else if(fault==5)node.expressions[0]=column(0,node.schema[0]);
+                else if(fault==6)node.predicate=comparison_expression("=",integer_expression(1),integer_expression(1));
+                else node.input_port=1;
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid VALUES admitted");
+            }
+        }
+        {
+            Schema schema{{1,"bucket",{TypeKind::Integer},true}};
+            LocalPlan plan;plan.version=54;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowAggregate;window.children={0};window.schema=schema;
+            window.window_values={{LocalValueWindowKind::Ntile,column(0,schema[0]),{}}};
+            window.schema.push_back({2,"ntile",{TypeKind::Integer},true});plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"NTILE v54 roundtrip");
+            for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=53;
+                else if(fault==1)w.window_values[0].index=column(0,schema[0]);
+                else if(fault==2)w.window_values[0].value=integer_expression(4);
+                else if(fault==3)w.schema.back().nullable=false;
+                else if(fault==4)w.schema.back().type={TypeKind::BigInt};
+                else w.window_values[0].kind=static_cast<LocalValueWindowKind>(4);
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid NTILE contract admitted");
+            }
+        }
+        {
+            Schema schema{{1,"key",{TypeKind::Decimal,38,2},true}};
+            LocalPlan plan;plan.version=55;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};
+            window.schema.push_back({2,"count",{},false});window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,decimal_expression("0.005"),integer_expression(3)};
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"exact RANGE frame roundtrip");
+            for(unsigned fault=0;fault<7;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=54;else if(fault==1)w.range_frame->start_offset.reset();
+                else if(fault==2)w.sort_keys.push_back(w.sort_keys[0]);
+                else if(fault==3)w.range_frame->end_offset=column(0,schema[0]);
+                else if(fault==4)w.rows_frame=LocalRowsFrame{};
+                else if(fault==5)w.range_frame->start=LocalWindowBoundary::UnboundedFollowing;
+                else w.range_frame->start_offset=null_expression({TypeKind::Double});
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid exact RANGE frame admitted");
+            }
+        }
+        {
+            Schema schema{{1,"key",{TypeKind::Timestamp},true}};LocalPlan plan;plan.version=59;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"count",{},false});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=LocalCalendarOffset{1,-30,7,0};frame.end_calendar=LocalCalendarOffset{0,0,0,1};window.range_frame=frame;
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"calendar RANGE signed components roundtrip");
+            for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=58;else if(fault==1)w.range_frame->start_offset=integer_expression(1);
+                else if(fault==2)w.range_frame->start_calendar.reset();else if(fault==3)w.range_frame->end_calendar->infinity=2;
+                else if(fault==4)w.range_frame->end_calendar->days=1;else w.sort_keys.clear();
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid calendar RANGE contract admitted");
+            }
+            auto malformed=wire;const auto offset=malformed.find("calendar_offset 1 1 -30");require(offset!=std::string::npos,"calendar wire fixture");malformed.replace(offset,std::string("calendar_offset 1 1 -30").size(),"calendar_offset 1 2147483648 -30");
+            bool rejected=false;try{decode_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"oversized calendar component admitted");
+        }
+        {
+            Schema schema{{1,"key",{TypeKind::Time},true}};LocalPlan plan;plan.version=60;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;window.sort_keys={{column(0,schema[0]),false,true}};
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=LocalCalendarOffset{INT32_MIN,-3,1,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIME RANGE v60 exact offsets roundtrip");
+            plan.version=59;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"TIME RANGE accepted before v60");
+        }
+        {
+            Schema schema{{1,"key",{TypeKind::TimestampTz},true}};LocalPlan plan;plan.version=62;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;window.sort_keys={{column(0,schema[0]),false,true}};
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=LocalCalendarOffset{0,0,13,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIMESTAMPTZ time-only RANGE v62 roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;
+                if(!fault)bad.version=61;else if(fault==1)bad.nodes[1].range_frame->start_calendar->months=1;
+                else if(fault==2)bad.nodes[1].range_frame->start_calendar->days=1;
+                else {bad.nodes[1].range_frame->start_calendar->months=1;bad.nodes[1].range_frame->start_calendar->days=-30;}
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}
+                require(rejected,"TIMESTAMPTZ RANGE missing version/timezone contract admitted");
+            }
+        }
+        {
+            auto value=[](int64_t n){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},n,{}});};
+            LocalPlan plan;plan.version=63;LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;
+            series.schema={{1,"value",{TypeKind::Integer},false},{2,"ordinality",{},false}};
+            series.expressions={value(-3),value(3),value(2)};plan.nodes={series};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"integer series v63 roundtrip");
+            require(integer_series_cardinality(series)==std::optional<uint64_t>(4),"integer series inclusive cardinality");
+            for(unsigned fault=0;fault<5;++fault){auto bad=plan;
+                if(!fault)bad.version=62;else if(fault==1)bad.nodes[0].schema[0].nullable=true;
+                else if(fault==2)bad.nodes[0].schema[1].type={TypeKind::Integer};else if(fault==3)bad.nodes[0].expressions.pop_back();
+                else {bad.nodes[0].schema[0].type={};bad.nodes[0].expressions={integer_expression(INT64_MIN),integer_expression(INT64_MAX),integer_expression(1)};}
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid integer series admitted");
+            }
+            series.expressions[2]=value(0);require(!integer_series_cardinality(series),"zero step lost demanded error");
+            series.expressions[0]=null_expression({TypeKind::Integer});require(integer_series_cardinality(series)==std::optional<uint64_t>(0),"strict NULL did not protect zero step");
+        }
+        {
+            auto pair=scalar_expression("__cspark_regr_pair",{null_expression({TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double})});
+            LocalPlan plan;plan.version=61;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"pair",{},true}};values.expressions={pair};plan.nodes={values};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"REGR_COUNT pair guard v61 roundtrip");
+            plan.version=60;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"pair guard admitted before v61");
+            for(unsigned fault=0;fault<3;++fault){rejected=false;try{
+                if(fault==0)scalar_expression("__cspark_regr_pair",{integer_expression(1),integer_expression(2)});
+                else if(fault==1)scalar_expression("__cspark_regr_pair",{null_expression({TypeKind::Double})});
+                else {auto bad=decode_local_plan(wire);bad.nodes[0].schema[0].nullable=false;encode_local_plan(bad);}
+            }catch(const std::exception &){rejected=true;}require(rejected,"invalid regression pair guard admitted");}
+        }
+        {
+            Schema schema{{1,"key",{TypeKind::Date},true}};LocalPlan plan;plan.version=64;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalCalendarOffset tree;tree.operation=6;tree.arguments={{1,0,0,0}};tree.factor=cast_expression(integer_expression(12),{TypeKind::Double});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=tree;window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"calendar expression v64 roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;auto &value=*bad.nodes[1].range_frame->start_calendar;
+                if(!fault)bad.version=63;else if(fault==1)value.arguments.clear();else if(fault==2)value.factor=integer_expression(1);else value.factor=column(0,schema[0]);
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"malformed calendar expression admitted");
+            }
+        }
+        {
+            Schema schema{{1,"key",{TypeKind::Integer},false}};LocalPlan plan;plan.version=65;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRows;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalRowsFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));window.rows_frame=frame;
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"ROWS initialization expression v65 roundtrip");
+            for(unsigned fault=0;fault<3;++fault){auto bad=plan;if(!fault)bad.version=64;else if(fault==1)bad.nodes[1].rows_frame->start_offset=1;else bad.nodes[1].rows_frame->start_expression=column(0,schema[0]);
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"malformed ROWS initialization admitted");}
+            plan.nodes[1].kind=LocalNodeKind::WindowAggregate;plan.nodes[1].frame_initialization_only=true;plan.nodes[1].aggregates.clear();
+            plan.nodes[1].window_values={{LocalValueWindowKind::Ntile,cast_expression(integer_expression(2),{TypeKind::Integer}),{}}};plan.nodes[1].schema.back().type={TypeKind::Integer};plan.nodes[1].schema.back().nullable=true;
+            const auto ignored=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(ignored))==ignored,"ignored frame initialization v65 roundtrip");
+            plan.version=64;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted initialization-only frame");
+        }
+        {
+            Schema fields{{1,"k",{TypeKind::Integer},true},{2,"flag",{TypeKind::Boolean},true}};
+            LocalPlan plan;plan.version=66;plan.inputs={{0,fields},{1,fields}};LocalPlanNode left;left.schema=fields;LocalPlanNode right=left;right.id=1;right.input_port=1;
+            LocalPlanNode mark;mark.id=2;mark.kind=LocalNodeKind::LeftMarkJoin;mark.children={0,1};mark.mark_true_only=true;mark.schema=fields;mark.schema.push_back({3,"exists",{TypeKind::Boolean},false});
+            mark.predicate=boolean_expression(ExpressionKind::And,{comparison_expression("<",column(0,fields[0]),column(1,fields[0])),comparison_expression("=",column(0,fields[1]),column(1,fields[1]))});
+            plan.nodes={left,right,mark};plan.outputs={{0,2,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"truth-only compound Mark v66 roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;
+                if(!fault)bad.version=65;else if(fault==1)bad.nodes[2].mark_true_only=false;else if(fault==2)bad.nodes[2].schema.back().nullable=true;
+                else bad.nodes[2].predicate=comparison_expression("<",column(1,fields[0]),column(0,fields[0]));
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid truth-only Mark admitted");
+            }
+        }
+        for(auto kind:{TypeKind::Float,TypeKind::Double}){
+            Schema schema{{1,"key",{kind},true}};
+            LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"count",{},false});
+            auto infinity=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"Infinity",0,{}});
+            window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,infinity,infinity};
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"floating RANGE roundtrip");
+            plan.version=55;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted floating RANGE");
+            plan.version=56;plan.inputs[0].schema[0].type={TypeKind::Decimal,38,2};plan.nodes[0].schema=plan.inputs[0].schema;plan.nodes[1].schema[0]=plan.inputs[0].schema[0];plan.nodes[1].sort_keys[0].expression=column(0,plan.inputs[0].schema[0]);
+            rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"exact RANGE admitted floating offset");
+        }
+        {
+            Schema schema{{1,"v",{},true}};LocalPlan plan;plan.version=57;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.children={0};values.schema={{2,"cell",{},true}};values.expressions={column(0,schema[0]),integer_expression(7)};
+            plan.nodes={input,values};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"input VALUES roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;
+                if(fault==0)bad.version=56;else if(fault==1)bad.nodes[1].children.push_back(0);
+                else if(fault==2)bad.nodes[1].expressions[0]=column(1,schema[0]);
+                else bad.nodes[1].schema[0].nullable=false;
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid input VALUES admitted");
+            }
+        }
+        {
+            auto value=scalar_expression("__cspark_deferred_error",{integer_expression(7),integer_expression(0)});
+            require(value->type==DataType{TypeKind::BigInt} && !value->nullable && expression_requires_acceptance(value),"deferred error value/evaluation contract");
+            LocalPlan plan;plan.version=68;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},false}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"deferred error roundtrip");
+            plan.version=67;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"v67 admitted deferred error");
+            auto old_wire=wire;old_wire.replace(old_wire.find("CSPARK_LOCAL_PLAN 68"),std::string("CSPARK_LOCAL_PLAN 68").size(),"CSPARK_LOCAL_PLAN 67");rejected=false;try{decode_local_plan(old_wire);}catch(const std::exception &){rejected=true;}require(rejected,"v67 reader admitted deferred error");
+            for(auto state:{null_expression(),comparison_expression("=",integer_expression(1),integer_expression(1))}){
+                rejected=false;try{scalar_expression("__cspark_deferred_error",{integer_expression(7),state});}catch(const std::exception &){rejected=true;}require(rejected,"invalid deferred error state type admitted");
+            }
+            auto nullable=scalar_expression("__cspark_deferred_error",{null_expression({TypeKind::Varchar}),integer_expression(0)});
+            require(nullable->nullable && nullable->type==DataType{TypeKind::Varchar},"deferred error changed NULL/type");
+        }
+        {
+            auto value=scalar_expression("__cspark_slice_bounds",{integer_expression(7),null_expression(),integer_expression(0)});
+            require(value->type==DataType{TypeKind::BigInt} && !value->nullable && expression_requires_acceptance(value),"slice bound value/evaluation contract");
+            LocalPlan plan;plan.version=67;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},false}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"slice bound roundtrip");
+            plan.version=66;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"v66 admitted slice bounds");
+            auto old_wire=wire;old_wire.replace(old_wire.find("CSPARK_LOCAL_PLAN 67"),std::string("CSPARK_LOCAL_PLAN 67").size(),"CSPARK_LOCAL_PLAN 66");rejected=false;try{decode_local_plan(old_wire);}catch(const std::exception &){rejected=true;}require(rejected,"v66 reader admitted slice bounds");
+            rejected=false;try{scalar_expression("__cspark_slice_bounds",{integer_expression(7),comparison_expression("=",integer_expression(1),integer_expression(1)),integer_expression(0)});}catch(const std::exception &){rejected=true;}require(rejected,"BOOLEAN slice bound admitted");
+        }
+        {
+            auto value=scalar_expression("__cspark_scalar_value",{integer_expression(7),integer_expression(1)});
+            require(value->type==DataType{TypeKind::BigInt} && value->nullable && expression_requires_acceptance(value),"scalar result type/evaluation contract");
+            LocalPlan plan;plan.version=58;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},true}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"deferred scalar roundtrip");
+            plan.version=57;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted deferred scalar");
+            rejected=false;try{scalar_expression("__cspark_scalar_value",{integer_expression(7),null_expression()});}catch(const std::exception &){rejected=true;}require(rejected,"nullable scalar count admitted");
+        }
+        for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
+            LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
+            window.window_values={{kind,column(0,schema[0]),kind==LocalValueWindowKind::Nth?std::optional<Expression>(column(0,schema[1])):std::nullopt}};
+            window.schema.push_back({3,"value",{},true});plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"frame value roundtrip");
+            for(bool index:{false,true}){
+                if(index && kind!=LocalValueWindowKind::Nth)continue;
+                auto lazy=plan;lazy.version=51;auto &w=lazy.nodes[1].window_values[0];
+                if(index)w.index=cast_expression(arithmetic_expression(ExpressionKind::Add,column(0,schema[1]),integer_expression(1)),{TypeKind::Integer});
+                else w.value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                auto encoded=encode_local_plan(lazy);require(encode_local_plan(decode_local_plan(encoded))==encoded,"lazy frame value roundtrip");
+                for(auto version:{49u,50u}){lazy.version=version;bool rejected=false;try{validate_local_plan(lazy);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted lazy frame argument");}
+            }
+            for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=48;else if(fault==1)w.schema.back().nullable=false;
+                else if(fault==2)w.window_values[0].kind=static_cast<LocalValueWindowKind>(3);
+                else if(fault==3){if(kind==LocalValueWindowKind::Nth)w.window_values[0].index.reset();else w.window_values[0].index=column(0,schema[1]);}
+                else if(fault==4)w.window_values[0].value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                else w.window_values[0].value.reset();
+                bool rejected=false;try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid frame value admitted");
+            }
+        }
+        for(bool groups:{false,true})for(auto exclusion:{LocalWindowExclusion::NoOthers,LocalWindowExclusion::CurrentRow,LocalWindowExclusion::Group,LocalWindowExclusion::Ties}){
+            LocalPlan plan;plan.version=48;Schema schema{{1,"v",{},true}};plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,2,1,groups};window.window_exclusion=exclusion;
+            window.sort_keys={{column(0,schema[0]),false,true}};plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"GROUPS/exclusion roundtrip");
+            if(groups || exclusion!=LocalWindowExclusion::NoOthers){auto old=plan;old.version=47;bool rejected=false;
+                try{encode_local_plan(old);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted frame extension");}
+            auto invalid=plan;invalid.nodes[1].window_exclusion=static_cast<LocalWindowExclusion>(4);bool rejected=false;
+            try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"invalid exclusion admitted");
+        }
+        for(auto kind:{LocalNodeKind::WindowPercentRank,LocalNodeKind::WindowCumeDist}) {
+            LocalPlan plan;plan.version=46;Schema schema{{1,"v",{},true}};plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=kind;window.children={1};window.schema=schema;
+            window.schema.push_back({2,"fraction",{TypeKind::Double},false});
+            window.sort_keys={{column(0,schema[0]),false,true}};
+            plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"fractional ranking roundtrip");
+            for(unsigned fault=0;fault<3;++fault){auto bad=plan;
+                if(fault==0)bad.version=45;else if(fault==1)bad.nodes[1].schema.back().type={};else bad.nodes[1].schema.back().nullable=true;
+                bool rejected=false;try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}
+                require(rejected,"invalid fractional ranking admitted");
+            }
+        }
+        {
             const Schema schema{{1,"v",{},true},{2,"step",{TypeKind::Integer},true}};
             LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;
@@ -21,6 +283,14 @@ int main() {
             window.window_offsets={{false,column(0,schema[0]),column(0,schema[1]),null_expression({})}};
             plan.nodes={input,window};plan.outputs={{0,2,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"v45 LAG roundtrip");
+            for(unsigned parameter=0;parameter<3;++parameter){auto lazy=plan;lazy.version=50;auto &w=lazy.nodes[1].window_offsets[0];
+                if(parameter==0)w.value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                else if(parameter==1)w.offset=cast_expression(arithmetic_expression(ExpressionKind::Add,column(0,schema[1]),integer_expression(1)),{TypeKind::Integer});
+                else w.default_value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                const auto encoded=encode_local_plan(lazy);require(encode_local_plan(decode_local_plan(encoded))==encoded,"lazy offset roundtrip");
+                lazy.version=49;bool rejected=false;try{validate_local_plan(lazy);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted lazy offset");
+            }
+
             for(unsigned fault=0;fault<10;++fault){auto invalid=plan;auto &w=invalid.nodes[1];
                 if(fault==0)invalid.version=44;
                 else if(fault==1)w.window_offsets[0].offset=integer_expression(1);
@@ -97,6 +367,22 @@ int main() {
             require(encode_local_plan(decode_local_plan(encode_local_plan(plan)))==encode_local_plan(plan),"BLOB literal CAST persistence");
             auto bad=plan;bad.nodes[1].schema[0].type.precision=1;rejected=false;
             try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"BLOB precision accepted");
+        }
+        {
+            for(auto source : {TypeKind::Date,TypeKind::Timestamp}) {
+                const auto target=source==TypeKind::Date?TypeKind::Timestamp:TypeKind::Date;
+                Schema fields{{1,"value",{source},true}};
+                LocalPlan plan;plan.version=53;plan.inputs={{0,fields}};
+                LocalPlanNode input;input.schema=fields;plan.nodes={input};
+                LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+                project.schema={{2,"converted",{target},true}};
+                project.expressions={cast_expression(column(0,fields[0]),{target})};
+                plan.nodes.push_back(project);plan.outputs={{0,1,true}};
+                const auto wire=encode_local_plan(plan);
+                require(encode_local_plan(decode_local_plan(wire))==wire,"temporal CAST persistence");
+                plan.version=52;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}
+                require(rejected,"temporal CAST accepted before v53");
+            }
         }
         {
             Schema fields{{1,"id",{TypeKind::Timestamp},true}};
@@ -356,6 +642,13 @@ int main() {
         {
             auto mark=plan;mark.version=15;mark.outputs={{0,30,true}};mark.nodes.erase(mark.nodes.begin());auto &n=mark.nodes[1];n.kind=LocalNodeKind::LeftMarkJoin;n.expressions.clear();n.schema=schema;n.schema.push_back({18,"matched",{TypeKind::Boolean},true});
             auto wire=encode_local_plan(mark);require(encode_local_plan(decode_local_plan(wire))==wire,"mark Join codec");
+            for(const auto *op:{"<>","<","<=",">",">="}){
+                auto ordered=mark;ordered.version=47;ordered.nodes[1].predicate=comparison_expression(op,column(0,schema[0]),column(1,schema[0]));
+                const auto encoded=encode_local_plan(ordered);require(encode_local_plan(decode_local_plan(encoded))==encoded,"ordered mark roundtrip");
+                ordered.version=46;bool rejected=false;try{validate_local_plan(ordered);}catch(const std::exception &){rejected=true;}
+                require(rejected,"old version admitted ordered mark");
+            }
+
             for(unsigned bad=0;bad<4;++bad){auto invalid=mark;auto &node=invalid.nodes[1];if(bad==0)invalid.version=14;if(bad==1)node.schema.back().nullable=false;if(bad==2)node.schema.front().id=999;if(bad==3)node.predicate=comparison_expression(">",column(0,schema[0]),column(1,schema[0]));
                 bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"bad mark contract admitted");}
         }

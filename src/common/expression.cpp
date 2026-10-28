@@ -147,6 +147,21 @@ std::string expression_sql(const Expression &e) {
             std::string args;for(const auto &arg:e->children){if(!args.empty())args+=",";args+=expression_sql(arg);}
             return "CAST(hash("+args+") AS DECIMAL(20,0))";
         }
+        if(e->name=="__cspark_regr_pair"){
+            return "CASE WHEN list_count(list_value("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+"))=2 THEN CAST(1 AS BIGINT) ELSE CAST(NULL AS BIGINT) END";
+        }
+        if(e->name=="__cspark_deferred_error"){
+            const auto value=expression_sql(e->children[0]),state=expression_sql(e->children[1]),type=type_sql(e->type);
+            return "CASE WHEN "+state+"=0 THEN "+value+" WHEN "+state+"=1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+state+"=2 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+state+"=3 THEN CAST(error('LIMIT must not be negative') AS "+type+") ELSE CAST(error('invalid deferred error state') AS "+type+") END";
+        }
+        if(e->name=="__cspark_slice_bounds"){
+            const auto value=expression_sql(e->children[0]),limit=expression_sql(e->children[1]),offset=expression_sql(e->children[2]),type=type_sql(e->type);
+            return "CASE WHEN "+offset+"<0 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+limit+"<0 THEN CAST(error('LIMIT must not be negative') AS "+type+") ELSE "+value+" END";
+        }
+        if(e->name=="__cspark_scalar_value"){
+            const auto value=expression_sql(e->children[0]),count=expression_sql(e->children[1]),type=type_sql(e->type);
+            return "CASE WHEN "+count+"<0 THEN CAST(error('invalid scalar subquery row count') AS "+type+") WHEN "+count+">1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+count+"=0 THEN CAST(NULL AS "+type+") ELSE "+value+" END";
+        }
         if(e->name=="date_extract"){
             const auto field=expression_sql(e->children[0]),date=expression_sql(e->children[1]);
             auto part=e->children[0];while(part->kind==ExpressionKind::Cast)part=part->children[0];
@@ -230,6 +245,7 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
 namespace cspark {
 DataType common_numeric_type(DataType a,DataType b) {
     if(a==b)return a;
+    if((a.kind==TypeKind::Date && b.kind==TypeKind::Timestamp) || (b.kind==TypeKind::Date && a.kind==TypeKind::Timestamp))return {TypeKind::Timestamp};
     require(numeric(a) && numeric(b),"no common numeric type");
     if(a.kind==TypeKind::Double || b.kind==TypeKind::Double)return {TypeKind::Double};
     if(a.kind==TypeKind::Float || b.kind==TypeKind::Float)return (a.kind==TypeKind::Decimal || b.kind==TypeKind::Decimal)?DataType{TypeKind::Double}:DataType{TypeKind::Float};
@@ -280,6 +296,10 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"__cspark_regr_pair","",2,2,ScalarFamily::RegressionPair,false,61},
+        {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue,true,58},
+        {"__cspark_slice_bounds","",3,3,ScalarFamily::SliceBounds,true,67},
+        {"__cspark_deferred_error","",2,2,ScalarFamily::DeferredError,true,68},
         {"__cspark_range_bucket","",6,6,ScalarFamily::RangeBucket,false,39},
         {"__cspark_partition_hash","hash",1,10000,ScalarFamily::PartitionHash,false,38},
         {"repeat","repeat",2,2,ScalarFamily::TextRepeat,true,36},
@@ -316,7 +336,15 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::RangeBucket){
+    if(contract.family==ScalarFamily::RegressionPair){
+        require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
+    }else if(contract.family==ScalarFamily::DeferredError){
+        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"deferred error state requires non-null BIGINT");result=args[0]->type;nullable=args[0]->nullable;
+    }else if(contract.family==ScalarFamily::SliceBounds){
+        require(args[1]->type==DataType{TypeKind::BigInt} && args[2]->type==DataType{TypeKind::BigInt},"slice bounds require BIGINT");result=args[0]->type;nullable=args[0]->nullable;
+    }else if(contract.family==ScalarFamily::ScalarSubqueryValue){
+        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"scalar row count requires non-NULL BIGINT");result=args[0]->type;nullable=true;
+    }else if(contract.family==ScalarFamily::RangeBucket){
         require(args[0]->type==args[1]->type && args[0]->type==args[2]->type,"range bounds type mismatch");
         require(args[3]->kind==ExpressionKind::Integer && args[3]->integer>0 && args[3]->integer<=10000,"range bucket count must be fixed");
         require(args[4]->kind==ExpressionKind::BooleanLiteral && args[5]->kind==ExpressionKind::BooleanLiteral,"range sort flags must be fixed");

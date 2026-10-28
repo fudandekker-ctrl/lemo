@@ -18,7 +18,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('binary',type=Path);p.add_argument('fixture',type=Path)
-    p.add_argument('--case',choices=('all','shared','shuffle'),default='all')
+    p.add_argument('--case',choices=('all','shared','shuffle','fractional','quantified','frames','values','lazy','framevalue','literal'),default='all')
     p.add_argument('--aqe',choices=('on','off'),default='on')
     args=p.parse_args();binary=args.binary.resolve();fixture=args.fixture.resolve()
     root=Path(tempfile.mkdtemp(prefix='typed-recovery-',dir=ROOT/'runs'))
@@ -28,17 +28,24 @@ def main():
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
         modes=('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget',
-                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget','offset-selected','offset-restart-lineage','offset-budget')
+                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget','offset-selected','offset-restart-lineage','offset-budget','fractional-selected','fractional-restart-lineage','fractional-budget','quantified-selected','quantified-restart-lineage','quantified-budget','frames-selected','frames-restart-lineage','frames-budget','values-selected','values-restart-lineage','values-budget','lazy-selected','lazy-restart-lineage','lazy-budget','framevalue-selected','framevalue-restart-lineage','framevalue-budget','literal-selected','literal-restart-lineage','literal-budget')
         for mode in modes:
             if args.case=='shared' and not mode.startswith('shared-'):continue
-            shuffle=mode.startswith(('range-','window-','offset-'))
+            if args.case=='fractional' and not mode.startswith('fractional-'):continue
+            if args.case=='quantified' and not mode.startswith('quantified-'):continue
+            if args.case=='frames' and not mode.startswith('frames-'):continue
+            if args.case=='values' and not mode.startswith('values-'):continue
+            if args.case=='lazy' and not mode.startswith('lazy-'):continue
+            if args.case=='framevalue' and not mode.startswith('framevalue-'):continue
+            if args.case=='literal' and not mode.startswith('literal-'):continue
+            shuffle=mode.startswith(('range-','window-','offset-','fractional-','quantified-','frames-','values-','lazy-','framevalue-','literal-'))
             if args.case=='shuffle' and not shuffle:continue
-            range_sort=mode.startswith('range-');window=mode.startswith('window-');offset=mode.startswith('offset-')
+            range_sort=mode.startswith('range-');window=mode.startswith('window-');offset=mode.startswith('offset-');fractional=mode.startswith('fractional-');quantified=mode.startswith('quantified-');frames=mode.startswith('frames-');values=mode.startswith('values-');lazy=mode.startswith('lazy-');framevalue=mode.startswith('framevalue-');literal=mode.startswith('literal-')
             shared=mode.startswith('shared-');table=mode.startswith('table-');diamond=mode.startswith('diamond-');ordered=mode.startswith('ordered-');complete=mode.startswith('complete-')
             base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared or shuffle else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else ['offset'] if offset else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else ['offset'] if offset else ['fractional'] if fractional else ['quantified'] if quantified else ['frames'] if frames else ['values'] if values else ['lazy'] if lazy else ['framevalue'] if framevalue else ['literal'] if literal else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -96,6 +103,7 @@ def main():
             resumed=subprocess.run([str(binary),'resume-table-handoff' if table else 'resume-query',str(job),query,worker.endpoint],text=True,capture_output=True,timeout=20)
             (root/(mode+'-resume.log')).write_text(resumed.stdout+resumed.stderr)
             if (job/'execution.plan').read_bytes()!=saved:raise AssertionError('resume replanned original graph')
+            if literal and str(source).encode() in saved:raise AssertionError('literal graph retained external source')
             if base_mode=='budget':
                 if resumed.returncode==0 or (job/('table-output/selected.txt' if table else 'result.parquet')).exists():raise AssertionError('exhausted producer budget published result')
                 if 'attempt limit reached during lineage recovery' not in resumed.stderr or 'failed' not in (job/'terminal.intent').read_text():
@@ -114,6 +122,13 @@ def main():
             if range_sort:expected="SELECT * FROM read_parquet('"+str(source)+"') ORDER BY user_id DESC NULLS FIRST,amount ASC NULLS LAST"
             if window:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"')"
             if offset:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total,LAG(amount) OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) previous FROM read_parquet('"+str(source)+"')"
+            if fractional:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total,PERCENT_RANK() OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) p,CUME_DIST() OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) c FROM read_parquet('"+str(source)+"')"
+            if quantified:expected="SELECT *,amount<ANY(SELECT amount FROM read_parquet('"+str(source)+"')) AS matched FROM read_parquet('"+str(source)+"')"
+            if frames:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES)::DECIMAL(38,0) AS total,CUME_DIST() OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) AS c FROM read_parquet('"+str(source)+"')"
+            if values:expected="SELECT *,CAST(SUM(amount) OVER w AS DECIMAL(38,0)) AS total,FIRST_VALUE(amount) OVER w AS first_value,LAST_VALUE(amount) OVER w AS last_value,NTH_VALUE(amount,2) OVER w AS nth_value FROM read_parquet('"+str(source)+"') WINDOW w AS (PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES)"
+            if framevalue:expected="SELECT *,SUM(amount) OVER w::DECIMAL(38,0) AS total,CAST(FIRST_VALUE(100.0/amount) OVER w AS INTEGER) AS first_value,CAST(LAST_VALUE(100.0/amount) OVER w AS INTEGER) AS last_value,NTH_VALUE(amount,1) OVER w AS nth_value FROM read_parquet('"+str(source)+"') WINDOW w AS (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
+            if literal:expected="SELECT user_id,SUM(amount)::DECIMAL(38,0) total FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(2,5),(NULL,7),(2,5)) t(user_id,amount) GROUP BY user_id"
+            if lazy:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) AS total,1.0/amount AS previous FROM read_parquet('"+str(source)+"')"
             difference=('WITH actual AS MATERIALIZED ('+actual+'), expected AS MATERIALIZED ('+expected+') '
                         '(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL '
                         '(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)')

@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/master/relational_planning.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
@@ -865,6 +866,41 @@ void adaptive_join_coalescing() {
 }
 int main() {
     try {
+        {
+            BoundPlan plan;plan.format_version=5;plan.graph=BoundOperatorGraph{};auto &local=plan.graph->operators;local.version=63;
+            LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;series.schema={{1,"v",{},false}};series.expressions={integer_expression(1),integer_expression(3),integer_expression(0)};
+            LocalPlanNode limit;limit.id=2;limit.kind=LocalNodeKind::Limit;limit.schema=series.schema;limit.children={1};limit.limit=0;
+            local.nodes={series,limit};local.outputs={{0,2,true}};plan.graph->shared_roots={1};
+            const auto original=encode_bound_plan(plan);
+            for(bool enabled:{false,true}){
+                RelationalOptimizerOptions options;options.enabled=enabled;
+                const auto compiled=compile_bound_graph(plan,{},3,JoinStrategy::Auto,{},options);
+                validate_relational_compilation(compiled);bool empty=false,generated=false;
+                for(const auto &stage:compiled.plan.stages)for(const auto &task:stage.tasks){const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
+                    for(const auto &node:fragment.nodes){empty|=node.kind==LocalNodeKind::Empty;generated|=node.kind==LocalNodeKind::IntegerSeries;}}
+                check(empty && !generated && encode_bound_plan(plan)==original);
+            }
+            LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;united.schema=series.schema;united.children={2,1};local.nodes.push_back(united);local.outputs[0].node=3;
+            RelationalOptimizerOptions options;options.enabled=false;const auto selected=plan_bound_graph(plan,{},3,JoinStrategy::Auto,options);
+            bool generated=false;for(const auto &op:selected.graph.operators)for(const auto &node:op.computation.nodes)generated|=node.kind==LocalNodeKind::IntegerSeries;
+            check(generated); // A live second reference still demands the shared generator.
+        }
+        {
+            using adaptive_comparison_detail::Comparison;
+            LocalPlanNode node;node.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(2),decimal_expression("0.005")};
+            auto copy=node;check(Comparison::same(node,copy));
+            copy.range_frame.reset();check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start=LocalWindowBoundary::CurrentRow;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->end_offset=decimal_expression("0.006");check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_offset=integer_expression(3);check(!Comparison::same(node,copy));
+            node.range_frame->start_calendar=LocalCalendarOffset{1,-30,7,0};copy=node;check(Comparison::same(node,copy));
+            copy.range_frame->start_calendar->months=2;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_calendar->days=-29;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_calendar->micros=8;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_calendar->infinity=1;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->end_calendar=LocalCalendarOffset{};check(!Comparison::same(node,copy));
+        }
+
         tracker_ports();
         adaptive_coalescing();
         adaptive_join_coalescing();
@@ -938,6 +974,26 @@ int main() {
         check(rdds.rdds.back().dataset_id==3 && data.datasets[0].source->files.size()==2);
         const auto planned=compile_rdd_graph(rdds);
         check(planned.stages.size()==2 && planned.stages[0].tasks.size()==4);
+        {
+            // A deep fragment with a repeated child must retain one producer
+            // and two bag-union references, regardless of wire node order.
+            auto deep=identity;uint32_t previous=0;
+            for(uint32_t level=1;level<=64;++level) {
+                LocalPlanNode project;project.id=level;project.kind=LocalNodeKind::Project;project.children={previous};project.schema=schema;
+                for(const auto &field:schema)project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                    ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
+                deep.nodes.push_back(std::move(project));previous=level;
+            }
+            LocalPlanNode united;united.id=65;united.kind=LocalNodeKind::UnionAll;united.children={previous,previous};united.schema=schema;
+            deep.nodes.push_back(united);deep.outputs={{0,65,true}};std::reverse(deep.nodes.begin(),deep.nodes.end());
+            DatasetGraph graph;graph.datasets={data.datasets.front(),{2,schema,{}}};graph.result_dataset=2;
+            graph.operators={{1,deep,{{1,0,DataDistribution::Preserve,0}},{{0,2}}}};
+            const auto compiled=compile_rdd_graph(plan_rdds(graph,2));check(compiled.stages.size()==1);
+            const auto &fragment=*compiled.stages.front().local_plan;check(fragment.nodes.size()==66);
+            const auto output=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==fragment.outputs.front().node;});
+            check(output!=fragment.nodes.end() && output->kind==LocalNodeKind::UnionAll && output->children.size()==2 && output->children[0]==output->children[1]);
+            check(encode_plan(decode_plan(encode_plan(compiled,"deep"),"deep"),"deep")==encode_plan(compiled,"deep"));
+        }
         // Changing execution parallelism leaves the table-style data graph intact.
         check(plan_rdds(data,2).rdds.back().partitions.size()==2);
         auto bad_data=data;bad_data.operators[1].inputs[0].dataset_id=3;
