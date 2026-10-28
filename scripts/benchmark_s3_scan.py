@@ -54,8 +54,8 @@ def main():
     parser.add_argument('--files', type=positive, default=3)
     parser.add_argument('--repeats', type=positive, default=3)
     args = parser.parse_args()
-    if duckdb.__version__ != '1.4.3' or args.files > 100 or args.repeats > 100:
-        parser.error('requires DuckDB 1.4.3; files and repeats <=100')
+    if duckdb.__version__ != '2.0.0' or args.files > 100 or args.repeats > 100:
+        parser.error('requires DuckDB 2.0.0; files and repeats <=100')
     root = args.output.resolve(); root.mkdir(parents=True, exist_ok=False)
     binary = args.binary.resolve(strict=True); extensions = args.extensions.resolve(strict=True)
     children, logs = [], []
@@ -111,7 +111,7 @@ def main():
                 query = (f'SELECT CASE WHEN i%101=0 THEN NULL ELSE i%1000 END::BIGINT user_id, '
                          f'CASE WHEN i%97=0 THEN NULL ELSE i%97 END::BIGINT amount '
                          f'FROM range({begin},{begin + args.rows_per_file}) t(i)')
-                table.append(connection.execute(query).fetch_arrow_table())
+                table.append(connection.execute(query).to_arrow_table())
                 path = root / f'input-{i}.parquet'; inputs.append(path)
                 connection.execute(f'COPY ({query}) TO {quote(path)} (FORMAT PARQUET)')
             catalog = start(['catalog-serve', '127.0.0.1:0', root / 'catalog.sqlite', root / 'catalog'], root / 'catalog')

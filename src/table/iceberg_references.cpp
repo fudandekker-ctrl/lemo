@@ -27,7 +27,7 @@ struct Temporary {
 std::vector<std::string> collect_iceberg_references(const std::string &metadata_uri,
     const std::string &table_id, const fs::path &extension_directory, const FileIO &io) {
     Temporary temporary; DuckDBExecutor executor((temporary.path / "spill").string());
-    require(DuckDBExecutor::version() == "v1.4.3", "unvalidated DuckDB version");
+    require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
     executor.query("SET autoinstall_known_extensions=false"); executor.query("SET autoload_known_extensions=false");
     executor.query("LOAD " + sql_string((extension_directory / "avro.duckdb_extension").string()));
     io.configure(executor);

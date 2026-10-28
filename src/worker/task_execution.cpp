@@ -26,8 +26,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
     validate_task_spec(spec);
     if (pipeline && !supports_input_pipeline(spec)) throw std::invalid_argument("task does not support input pipeline");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
-        DuckDBExecutor::version() != "v1.4.3")
-        throw std::runtime_error("Parquet range protocol requires DuckDB v1.4.3");
+        DuckDBExecutor::version() != "v2.0.0")
+        throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
     for (const auto &input : spec.inputs) {
         if (pipeline || !input.uri.empty() || input.empty) continue;
         if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes) {

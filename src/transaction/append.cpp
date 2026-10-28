@@ -331,7 +331,7 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
     acknowledge(journal);
     DuckDBExecutor executor((staging / "spill").string());
     executor.query("SET autoinstall_known_extensions=false"); executor.query("SET autoload_known_extensions=false");
-    require(DuckDBExecutor::version() == "v1.4.3", "unvalidated DuckDB version");
+    require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
     for (const auto &name : {"avro", "httpfs", "iceberg"})
         executor.query("LOAD " + sql_string((request.extension_directory / (std::string(name) + ".duckdb_extension")).string()));
     io.configure(executor);

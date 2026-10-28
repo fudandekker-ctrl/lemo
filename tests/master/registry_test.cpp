@@ -25,7 +25,7 @@ int main() {
         {
             std::mutex wire_mutex;std::string inventory_wire;
             const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
-            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v1.4.3\" 5 7 \"duckdb_hash_1_4_3\" 2 4 512000000 0 1 1 "
+            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
                 << std::quoted(encode_worker_resources(WorkerResourceConfig{}));
             NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/"capability-worker");
             fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
@@ -43,6 +43,12 @@ int main() {
             auto old_task = prefix.str(); const auto capability = old_task.find(" 5 7 ");
             check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 7 ");
             set_wire(old_task+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
+            auto old_engine=prefix.str();
+            old_engine.replace(old_engine.find("v2.0.0"),6,"v1.4.3");
+            set_wire(old_engine+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
+            auto old_hash=prefix.str();
+            old_hash.replace(old_hash.find("duckdb_hash_2_0_0"),std::string("duckdb_hash_2_0_0").size(),"duckdb_hash_1_4_3");
+            set_wire(old_hash+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             set_wire(prefix.str()+" 1");
             const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
             set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});

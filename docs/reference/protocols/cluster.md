@@ -2,6 +2,8 @@
 
 本文维护集群接口和预算契约。部署见[指南](../../guides/deployment/cluster.md)，SQL 计划/结果接口见[frontend–master](frontend-master.md)。以下条目单独标注原记录的验收缺口，不能从接口实现推断已运行通过；完整原文见[历史快照](../../history/cluster-snapshot-2026-10-27.md)。
 
+当前准入固定 DuckDB `v2.0.0` 与 Hash 标识 `duckdb_hash_2_0_0`；旧版本 Worker 和旧 Hash 标识均拒绝。Hash 分区保存计划也使用新标识，旧 Hash 保存计划需由旧运行制品处理；未承诺跨版本恢复或滚动升级。
+
 ## 线协议
 
 复用现有 bounded TCP RPC 的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。

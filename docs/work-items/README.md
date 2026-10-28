@@ -32,6 +32,7 @@
 - [批处理 SQL 分布式执行主链路推进](distributed-batch-execution.md)
 - [分布式计算框架收敛切片记录](distributed-compute-plan.md)
 - [DuckDB 1.4.3 类型、计算与扩展机制源码梳理](duckdb-type-compute-source-review.md)
+- [DuckDB 1.4.3 → 2.0.0 升级源码审计](duckdb-2-upgrade-audit.md)（[验证摘要](duckdb-2-upgrade-validation.json)）
 - [已有 Exchange 的语义去重](exchange-semantic-reuse.md)
 - [Converter、DOUBLE、表达式与 AVG](expression-types.md)
 - [已有单键 Hash 分布满足](hash-distribution-satisfaction.md)

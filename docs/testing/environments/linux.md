@@ -10,7 +10,7 @@ Ubuntu 安装 `build-essential cmake ninja-build libsqlite3-dev libcurl4-openssl
 
 ```sh
 python3 -m venv .deps/iceberg-tools
-.deps/iceberg-tools/bin/pip install 'duckdb==1.4.3' \
+.deps/iceberg-tools/bin/pip install 'duckdb==2.0.0' \
   'pyiceberg[sql-sqlite,pyarrow]==0.10.0' 'pyarrow==26.0.0' 'moto[server]==5.2.4'
 .deps/iceberg-tools/bin/python scripts/create_iceberg_fixture.py .deps/iceberg-fixture
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \

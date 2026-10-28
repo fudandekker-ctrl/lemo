@@ -8,8 +8,8 @@ using namespace cluster_protocol;
 namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
-    require(inventory.worker_id==id && inventory.duckdb_version=="v1.4.3" && inventory.task_protocol==5 && inventory.remote_protocol==7 &&
-        inventory.hash_semantics=="duckdb_hash_1_4_3", "incompatible Worker identity/protocol/DuckDB/hash");
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol==5 && inventory.remote_protocol==7 &&
+        inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");

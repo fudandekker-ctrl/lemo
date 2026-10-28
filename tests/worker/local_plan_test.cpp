@@ -1292,7 +1292,7 @@ int main() {
             rejected.local_plan=checked;rejected.inputs={{huge_file,fs::file_size(huge_file)}};
             rejected.input_ports={{0,{0}}};rejected.output_ports={{0,OutputLayout::Single,1,0,0}};
             rejected.output_directory=directory/"checked-overflow-output";
-            bool failed=false;try {execute_task(rejected,&executor);}catch(const std::exception &error){failed=std::string(error.what()).find("exceeds declared DECIMAL precision")!=std::string::npos;}
+            bool failed=false;try {execute_task(rejected,&executor);}catch(const std::exception &error){const std::string detail=error.what();failed=detail.find("exceeds declared DECIMAL precision")!=std::string::npos || detail.find("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)")!=std::string::npos;}
             require(failed && !fs::exists(rejected.output_directory) && !fs::exists(rejected.output_directory.string()+".tmp"),"hidden intermediate overflow published output or leaked files");
             executor.query("SELECT 1");
         }

@@ -152,7 +152,7 @@ def main():
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
-    assert duckdb.__version__ == '1.4.3', 'pinned DuckDB required'
+    assert duckdb.__version__ == '2.0.0', 'pinned DuckDB required'
     assert args.scale > 0 and args.timeout > 0
     assert 0 < args.frontend_rpc_timeout_ms <= 3600000
     assert args.coordinator_timeout_ms is None or 0 < args.coordinator_timeout_ms <= 3600000
@@ -163,7 +163,7 @@ def main():
         prepare(dataset, args.scale)
     manifest = json.loads((dataset / 'manifest.json').read_text())
     pin = json.loads((ROOT / 'scripts/tpcds/query-manifest.json').read_text())
-    assert manifest['duckdb'] == '1.4.3' and manifest['scale'] == args.scale
+    assert manifest['duckdb'] == duckdb.__version__ and manifest['scale'] == args.scale
     assert len(manifest['tables']) == 24 and len(manifest['query_sha256']) == 99
     assert manifest['query_sha256'] == pin['query_sha256'], 'original query text changed'
     assert {t['name']: t['fields'] for t in manifest['tables']} == pin['schemas'], 'original source types changed'

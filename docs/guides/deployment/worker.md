@@ -4,9 +4,9 @@
 
 ## 资源策略与在线管理
 
-设计以[标准架构第 5.1—5.6 节](../../design/worker.md#51-资源管理的范围与状态归属)为准。Worker 当前支持 `shared`（默认原生共享）与 `fixed`（固定配额）：
+设计以[标准架构第 5.1—5.6 节](../../design/worker.md#51-资源管理的范围与状态归属)为准。当前默认 `shared` 为单实例原生共享。代码中的 `fixed` 是历史多实例配额实现，**不满足单 Worker 单实例的 Task 固定份额目标**；该目标另行设计，本次升级不新增或宣称完成它。以下表格描述现有运行代码：
 
-| 配置 | shared | fixed |
+| 配置 | shared | fixed（历史实现） |
 |---|---|---|
 | 实例 | 一个常驻实例，Task 独立连接 | 每槽位一个常驻实例，一个槽位同时只承担一个 Attempt |
 | 线程/内存/spill | 实例共享总预算 | 总预算按槽位向下整除；余数不用，闲置额度不借用 |
@@ -30,7 +30,8 @@
 
 后一个更新须等待前一个完成后提交；示例不表示两条更新可无等待连续执行。响应为 `CSPARK_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`；config 为有版本的 `CSPARK_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial`。`effective` 是最后核对的配置；unavailable 时不能据它推断当前实例仍可用。`confirmed_revision` 是 master 已确认的版本；独立 Worker 等于本地生效版本，托管 Worker 的配置整体确认需等心跳核对。历史幂等重放返回该请求回执，不冒充当前最新状态；读取当前状态用 get。
 
-- 参数在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。
+- 内存、spill 和分段调度参数等不改变实际实例线程数的在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。
+- 实际实例线程数变化报告 draining，停止新接纳，等已接收任务退出后对同一实例执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
 - 模式切换与 fixed 槽位增减报告 draining，拒绝新的本地接纳，等待已接收的排队/活动/取消中任务退出，再原地重建实例。保留 Worker incarnation、网络服务、已发布输出及恢复证据；不调用会取消业务任务的 stop。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
 - 多参数、多实例 SET 不构成原子事务；失败时尝试恢复全部实例。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。
@@ -73,7 +74,7 @@ WorkerServer（注册身份、队列、Attempt、输入准备、发布与清理�
 
 Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WORKER_MEMORY_BYTES` 默认 512000000，范围 `1..INT64_MAX`，均只接受无符号十进制整数，非法值在监听前拒绝。默认 shared 配置是整个 DuckDB 实例的线程/内存预算，槽位共享；fixed 按上节规则分配。一个任务可使用当前可用预算，多个任务在同一实例中竞争；不提供每任务最低资源保证。DuckDB 内存限制不等于整个 Worker 进程的 RSS 硬限制。
 
-可选 `CSPARK_WORKER_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v1.4.3 的默认 spill 限制，0 禁止磁盘 spill。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
+可选 `CSPARK_WORKER_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v2.0.0 的默认 spill 限制，0 禁止磁盘 spill。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
 
 v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。验收包含真实写盘限制，不能只检查 `current_setting`。
 
@@ -87,11 +88,11 @@ httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET 
 
 ## 错误与执行 API
 
-`DuckDBQueryError` 保留原始 `what()`，记录 prepare、pending、execute 或 fetch 阶段。DuckDB v1.4.3 的 prepare/pending C API 只有诊断文本，因此 `type()` 为空；execute/fetch 使用 `duckdb_result_error_type`，不按文本匹配推断类型。主动取消继续抛 `Cancelled`，上层任务状态和 RPC 格式保持原样。OOM 后可新建连接继续执行已由测试覆盖，不承诺 fatal/internal 错误后的实例自动恢复。
+`DuckDBQueryError` 保留原始 `what()`，记录 prepare、pending、execute 或 fetch 阶段。当前 prepare/pending C API 只有诊断文本，因此 `type()` 为空；execute/fetch 使用 `duckdb_result_error_type`，不按文本匹配推断类型。主动取消继续抛 `Cancelled`，上层任务状态和 RPC 格式保持原样。OOM 后可新建连接继续执行已由测试覆盖，不承诺 fatal/internal 错误后的实例自动恢复。
 
 类型化 Task v2 直接构造原生逻辑计划，经 `LogicalPlanStatement → PendingQuery` 执行。多输出根分别执行，批次追加到同一共享实例的另一个任务私有临时表连接；两条连接共享实例预算，取消会同时中断计算连接与已登记的输出连接。此处不提供缓存或共享执行。
 
-SQL 兼容入口内部仍使用 v1.4.3 中已弃用的 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
+SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为；原生 LocalPlan 和 Parquet 结果流使用 `Submit` + `QueryResultStream`。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
 
 ## 已验证与边界
 
@@ -110,3 +111,5 @@ Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `C
 正常 Worker 入口对多完整文件、单输入/输出端口、仅 Input/Filter/Project 的 LocalPlan 自动采用就绪文件消费。四个槽包含下载中、等待消费和消费中的文件；每个文件成功消费并删除后才重新使用该槽。输入按就绪顺序执行，查询无序结果的重复行和 NULL 语义保持；所有文件共用同一输出端口 writer，最后才发布完整任务清单。任何失败先回收读取线程，再由既有任务清理撤销临时输出和输入。
 
 聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。命令 14 的流水计时采用 v5，命令 17 的外层阶段格式不变；具体解释见 task-protocol.md。推进与验证见 work-items/input-compute-pipeline.md。
+
+2.0.0 的兼容计算 profile 显式启用 `legacy_metrics_format=true`，先选 JSON 再设置 `.json` 输出路径，保持现有摘要消费者字段。该上游格式开关已弃用；新格式迁移不在本次升级范围内。升级源码和验证边界见[审计记录](../../work-items/duckdb-2-upgrade-audit.md)。

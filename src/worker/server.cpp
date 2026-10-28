@@ -11,6 +11,14 @@ namespace fs = std::filesystem;
 using namespace transport_detail;
 using namespace worker_rpc;
 namespace {
+// DuckDB 2.0 rebuilds the thread pool even when increasing its size.
+// Wait outside the node/instance locks so status, heartbeat and cancellation
+// remain available while an existing PROCESS_ALL task finishes.
+bool resource_update_requires_drain(const WorkerResourceConfig &current,const WorkerResourceConfig &target) {
+    if(current.mode!=target.mode || (target.mode=="fixed" && current.slots!=target.slots))return true;
+    const auto divisor=target.mode=="fixed"?target.slots:1;
+    return current.threads/divisor!=target.threads/divisor;
+}
 uint64_t shuffle_staging_limit() {
     const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
     const auto limit = value ? integer(value, INT64_MAX) : 8ULL * 1024 * 1024 * 1024;
@@ -273,13 +281,13 @@ struct WorkerServer::Impl {
         Socket directory(::open(root.c_str(),O_RDONLY|O_CLOEXEC));
         require(directory.fd>=0 && ::fsync(directory.fd)==0,"cannot sync resource directory");
     }
-    void apply_resources(bool rebuild) {
+    void apply_resources(bool drain) {
         WorkerResourceConfig target, previous;
         uint64_t previous_revision=0;
         {
             std::unique_lock<std::mutex> lock(mutex);
             target=resource_status.target; previous=resource_status.effective;previous_revision=resource_status.revision;
-            if (rebuild) task_ready.wait(lock,[&] {
+            if (drain) task_ready.wait(lock,[&] {
                 if(stopping)return true;
                 if(cluster_managed && master_observed_request!=resource_status.request_id)return false;
                 for(const auto &item:entries)if(item.second->active || item.second->state=="queued")return false;
@@ -473,7 +481,7 @@ struct WorkerServer::Impl {
             std::ostringstream out;
             std::lock_guard<std::mutex> lock(mutex);
             out << "CSPARK_WORKER_INVENTORY 3 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 5 7 \"duckdb_hash_1_4_3\" "
+                << std::quoted(DuckDBExecutor::version()) << " 5 7 \"duckdb_hash_2_0_0\" "
                 << execution_slots << ' ' << resource_status.effective.threads << ' '
                 << resource_status.effective.memory_bytes;
             std::vector<std::string> active;
@@ -519,14 +527,13 @@ struct WorkerServer::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 require(!stopping,"Worker stopping");
-                const bool rebuild=target.mode!=resource_status.effective.mode ||
-                    (target.mode=="fixed" && target.slots!=execution_slots);
+                const bool drain=resource_update_requires_drain(resource_status.effective,target);
                 resource_status.target=target;resource_status.target_revision=expected+1;
                 resource_status.request_id=id;resource_status.error.clear();master_observed_request.clear();
-                resource_status.state=rebuild?"draining":"applying";
+                resource_status.state=drain?"draining":"applying";
                 try {
                     save_resources();
-                    resource_thread=std::thread([this,rebuild] { apply_resources(rebuild); });
+                    resource_thread=std::thread([this,drain] { apply_resources(drain); });
                 } catch(const std::exception &error) {
                     resource_status.state="failed";resource_status.error=std::string(error.what()).substr(0,8192);
                     try { save_resources(); } catch(...) { resource_status.state="unavailable"; }

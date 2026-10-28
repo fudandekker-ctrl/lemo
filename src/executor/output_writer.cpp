@@ -1,6 +1,7 @@
 #include "cspark/executor/output_writer.hpp"
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
+#include <duckdb/catalog/catalog.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/execution/execution_context.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -34,7 +35,7 @@ struct ParquetOutputWriter::Impl {
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
         validate_schema(schema);
-        if (DuckDBExecutor::version() != "v1.4.3") throw std::runtime_error("output writer requires DuckDB v1.4.3");
+        if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
         if (files.empty() || (direct && !key) || (!key && files.size() != 1) || (key && *key >= schema.size()))
             throw std::invalid_argument("invalid output writer layout");
         owner.check_stopped();
@@ -45,10 +46,10 @@ struct ParquetOutputWriter::Impl {
         if (!function.copy_to_bind || !function.copy_to_initialize_global || !function.copy_to_initialize_local ||
             !function.copy_to_sink || !function.copy_to_combine || !function.copy_to_finalize)
             throw std::runtime_error("incomplete Parquet copy callbacks");
-        d::vector<d::string> names;
+        d::vector<d::Identifier> names;
         d::vector<d::LogicalType> types;
         for (const auto &field : schema) {
-            names.push_back(field.name);
+            names.push_back(d::Identifier(field.name));
             switch (field.type.kind) {
             case TypeKind::BigInt: types.push_back(d::LogicalType::BIGINT); break;
             case TypeKind::Float: types.push_back(d::LogicalType::FLOAT); break;
@@ -128,7 +129,7 @@ struct ParquetOutputWriter::Impl {
         for (size_t index = 0; index < rows.size(); ++index) {
             owner.check_stopped();
             if (rows[index].empty()) continue;
-            d::SelectionVector selection(rows[index].data());
+            d::SelectionVector selection(rows[index].data(),rows[index].size());
             d::DataChunk selected;
             selected.InitializeEmpty(chunk.GetTypes());
             selected.Slice(chunk, selection, rows[index].size());

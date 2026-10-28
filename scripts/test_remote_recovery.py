@@ -31,7 +31,7 @@ def main():
     args = parser.parse_args()
     if args.lose_producer_mirror and not args.wait_for_worker_loss:
         parser.error('--lose-producer-mirror requires --wait-for-worker-loss')
-    assert duckdb.__version__ == '1.4.3'
+    assert duckdb.__version__ == '2.0.0'
     args.binary, args.helper, root = args.binary.resolve(), args.helper.resolve(), args.output.resolve()
     assert args.binary.is_file() and args.helper.is_file()
     root.mkdir(parents=True, exist_ok=False)

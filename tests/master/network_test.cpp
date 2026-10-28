@@ -1639,7 +1639,7 @@ void run_bound_contract(const fs::path &executable, const fs::path &root) {
     NetworkCoordinator decimal_failure(root / "decimal-overflow",workers);
     bool decimal_overflow=false;
     try {decimal_failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({edge_a,edge_b},wide.source_schema)}}));}
-    catch(const std::exception &e) {decimal_overflow=std::string(e.what()).find("exceeds declared DECIMAL precision")!=std::string::npos;}
+    catch(const std::exception &e) {const std::string detail=e.what();decimal_overflow=detail.find("exceeds declared DECIMAL precision")!=std::string::npos || detail.find("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)")!=std::string::npos;}
     check(decimal_overflow,"SUM did not enforce DECIMAL range across partial states");
     check(!fs::exists(root / "decimal-overflow/result.parquet"),"DECIMAL range overflow published result");
     NetworkCoordinator retry(root / "retry",workers);
@@ -1733,7 +1733,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         const auto files=kind?std::vector<fs::path>{local}:std::vector<fs::path>{edge_a,edge_b};
         bool overflow=false;
         try {query.execute(lower_bound_plan(wide,{{"orders",TableDefinition(files,wide.source_schema)}},4));}
-        catch(const std::exception &e){overflow=std::string(e.what()).find("exceeds declared DECIMAL precision")!=std::string::npos;}
+        catch(const std::exception &e){const std::string detail=e.what();overflow=detail.find("exceeds declared DECIMAL precision")!=std::string::npos || detail.find("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)")!=std::string::npos;}
         check(overflow && !fs::exists(job/"result.parquet"),"hidden aggregate overflow was masked/published");
     }
     // Exercise the same public graph builder with fixed 4-to-2 reads and a

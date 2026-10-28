@@ -606,7 +606,7 @@ try:
             rows = [item for row in outputs for item in pq.read_table(pa.BufferReader(body(row[6]))).to_pylist()]
             expected = []
             for user_id, amount in [(0, 1000), (1, 100000000)]:
-                value = duckdb.sql(f'SELECT CAST(SUM(sin(i)) AS BIGINT) FROM range({amount}) r(i)').fetchone()[0]
+                value = duckdb.sql(f'SELECT CAST(SUM(sin(i)) AS BIGINT) FROM range({amount}) r(i)').fetchall()[0][0]
                 expected.append({'user_id': user_id, 'amount': value})
             assert sorted(rows, key=lambda row: row['user_id']) == expected
             assert 'terminal' in run(resume, False).stderr

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install checksum-pinned, signed DuckDB v1.4.3 extensions for supported pinned platforms."""
+"""Install checksum-pinned, signed DuckDB v2.0.0 extensions for supported pinned platforms."""
 import argparse
 import gzip
 import hashlib
@@ -9,15 +9,15 @@ import subprocess
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / '.deps' / 'duckdb_extensions'
-PLATFORM_PINS = {'osx_arm64': {'avro': 'd303c0c81e9c66cfcef9fcb5c9d5660a74b20319954d2d13dd22b0d148c1eec2',
-               'iceberg': 'e1a509adfe0307a0241e3b5f5253daef2390325987ec875f336287039ba67569',
-               'httpfs': '0bfb6befcc4708d42cf6898e47fe5ea33e983f9490c7da1e9760e8c2a71b60eb'},
- 'linux_amd64': {'avro': 'a3ea3e3b2f281c5e69535f309e6cd813b1c554a7e5eb0b818292f6e6d88f736d',
-                 'iceberg': '3ada04dc853d106eb8fd2def056d31c6058dd2858810af43f7f05fae11f695e9',
-                 'httpfs': '786b8e1aea9b49bb3072dba9f553d84c1a9aa042e9351124bb3ec2753b221227'},
- 'linux_arm64': {'avro': 'e226c6ecbd890081ab15bfd3b665e35bcffafbd078fb3348b5ad4eb848d1a555',
-                 'iceberg': '014de40480fe171b1982bea409482cd59e6767dfa2dc15bd1972439dbd1dea40',
-                 'httpfs': '662e96fe6c39724be7977649314b92eadf3a9a0c6127c3a3e96611480d6ad04b'}}
+PLATFORM_PINS = {'osx_arm64': {'avro': '680ddca413fb5d17169907581a3ca47920fc67d413e9ee54ab3eb6380d3bd1b6',
+               'iceberg': '11db9cb14ca5391eb59838055a3c5c5a5d83c827f7b15a255ac5f6d3187bc414',
+               'httpfs': '6aea2d728cb7eedb978ca264ce190e31284271e9ea4f68b2424bf20806b46638'},
+ 'linux_amd64': {'avro': '35447cb42ade2f723f53416ee336dc9ee30ba3584f290e01165398c80f56fd92',
+                 'iceberg': 'ddc8e8f4af60e6e3accffa1b38043c328c810db91215d6299f29cc933655bf1a',
+                 'httpfs': 'ee6c7d7e60a5da1b6f6bf6156b4298b55ddce0496a5bfe628bd6ab6d47eb8e3e'},
+ 'linux_arm64': {'avro': '1d240802771737ae14695b9d544ecac170832f38dda9a3edcb674ee1d546c2ca',
+                 'iceberg': 'dc5fc010b24a044ec2dc34294d8d251f481560cfbd5819c22f1fb1b6cc0032ae',
+                 'httpfs': 'f524888fc7d74cc0c6c4a8f7ed5beedac5b12e71cb426503f882c72ce6afbd43'}}
 
 
 def native_platform():
@@ -50,7 +50,7 @@ def main():
             with tempfile.TemporaryDirectory(dir=root) as temp:
                 downloaded = pathlib.Path(temp) / 'extension.gz'
                 subprocess.run(['curl', '-fL', '--max-time', '120',
-                    f'https://extensions.duckdb.org/v1.4.3/{target}/{name}.duckdb_extension.gz',
+                    f'https://extensions.duckdb.org/v2.0.0/{target}/{name}.duckdb_extension.gz',
                     '-o', str(downloaded)], check=True)
                 if hashlib.sha256(downloaded.read_bytes()).hexdigest() != digest:
                     raise RuntimeError(f'{name} extension checksum mismatch')

@@ -43,12 +43,12 @@ cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggrega
             throw std::invalid_argument("expected BIGINT input schema");
         const auto bindings = root->GetColumnBindings();
         auto column = [&] { return make_uniq<BoundColumnRefExpression>(root->types[0], bindings[0]); };
-        auto filter = make_uniq<LogicalFilter>(make_uniq<BoundComparisonExpression>(ExpressionType::COMPARE_GREATERTHAN,
+        auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
             column(), make_uniq<BoundConstantExpression>(Value::BIGINT(threshold))));
         filter->children.push_back(std::move(root));
         vector<unique_ptr<Expression>> expressions;
         expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, bindings[0]));
-        root = make_uniq<LogicalProjection>(100, std::move(expressions));
+        root = make_uniq<LogicalProjection>(TableIndex(100), std::move(expressions));
         root->children.push_back(std::move(filter));
         root->ResolveOperatorTypes();
         if (aggregate) {
@@ -57,10 +57,10 @@ cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggrega
                 auto &entry = Catalog::GetEntry<AggregateFunctionCatalogEntry>(*connection.context, "system", "main", "sum");
                 auto function = entry.functions.GetFunctionByArguments(*connection.context, {LogicalType::BIGINT});
                 vector<unique_ptr<Expression>> args;
-                args.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(100, 0)));
+                args.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(100), ProjectionIndex(0))));
                 aggregates.push_back(FunctionBinder(*connection.context).BindAggregateFunction(function, std::move(args)));
             });
-            auto next = make_uniq<LogicalAggregate>(101, 102, std::move(aggregates));
+            auto next = make_uniq<LogicalAggregate>(TableIndex(101), TableIndex(102), std::move(aggregates));
             next->children.push_back(std::move(root)); root = std::move(next);
         }
         return root;

@@ -262,7 +262,7 @@ int main() {
         hash_task.legacy.partition_key = "missing";
         rejects([&] { encode_task_spec(hash_task); });
         auto wrong_rule = encoded;
-        const auto rule_pos = wrong_rule.find("duckdb_hash_1_4_3");
+        const auto rule_pos = wrong_rule.find("duckdb_hash_2_0_0");
         check(rule_pos != std::string::npos, "missing pinned hash rule");
         wrong_rule.replace(rule_pos, 17, "unrecognized_hash");
         rejects([&] { decode_task_spec(wrong_rule); });

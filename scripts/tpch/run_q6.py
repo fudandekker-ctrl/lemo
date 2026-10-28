@@ -21,8 +21,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--scale', choices=['0.01', '0.1', '1'], default='0.01')
     args = parser.parse_args()
-    if duckdb.__version__ != '1.4.3':
-        raise RuntimeError('Requires DuckDB 1.4.3')
+    if duckdb.__version__ != '2.0.0':
+        raise RuntimeError('Requires DuckDB 2.0.0')
     manifest = json.loads(Path(__file__).with_name('query-manifest.json').read_text())
     sql = args.query.read_text()
     if hashlib.sha256(args.query.read_bytes()).hexdigest() != manifest['queries']['q06.sql']['sha256']:

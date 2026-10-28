@@ -1,5 +1,6 @@
 #include "cspark/executor/result_stream.hpp"
 #include <duckdb.hpp>
+#include <duckdb/main/query_result_stream.hpp>
 #include <duckdb/common/types/value.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 
@@ -7,7 +8,7 @@ namespace cspark {
 struct ParquetResultStream::Impl {
     std::shared_ptr<DuckDBInstance> instance;
     duckdb_connection connection=nullptr;
-    duckdb::unique_ptr<duckdb::QueryResult> result;
+    duckdb::unique_ptr<duckdb::QueryResultStream<>> result;
     duckdb::unique_ptr<duckdb::DataChunk> chunk;
     Schema schema;
     std::string file;
@@ -29,12 +30,14 @@ void ParquetResultStream::initialize() {
     if(impl_->stopped.load())throw Cancelled();
     if(impl_->initialized)return;
     auto &connection=*reinterpret_cast<duckdb::Connection *>(impl_->connection);
-    impl_->result=connection.SendQuery("SELECT * FROM read_parquet("+sql_string(impl_->file)+")");
+    auto handle=connection.Submit("SELECT * FROM read_parquet("+sql_string(impl_->file)+")");
+    if(handle->HasError())throw std::runtime_error(handle->GetError());
+    impl_->result=duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(handle));
     if(impl_->stopped.load())throw Cancelled();
     if(impl_->result->HasError())throw std::runtime_error(impl_->result->GetError());
-    if(impl_->result->types.size()!=impl_->schema.size())throw std::runtime_error("result schema width changed");
+    if(impl_->result->GetTypes().size()!=impl_->schema.size())throw std::runtime_error("result schema width changed");
     for(size_t i=0;i<impl_->schema.size();++i)
-        if(impl_->result->types[i].ToString()!=type_sql(impl_->schema[i].type) || impl_->result->names[i]!=impl_->schema[i].name)
+        if(impl_->result->GetTypes()[i].ToString()!=type_sql(impl_->schema[i].type) || impl_->result->GetNames()[i].GetIdentifierName()!=impl_->schema[i].name)
             throw std::runtime_error("result schema changed");
     impl_->initialized=true;
 }
@@ -76,7 +79,7 @@ std::optional<ResultRow> ParquetResultStream::next() {
                 if(impl_->schema[column].type.kind==TypeKind::TimestampTz){
                     const auto utc=duckdb::timestamp_t(duckdb::TimestampTZValue::Get(value).value);
                     text=duckdb::Timestamp::ToString(utc);
-                    if(duckdb::Timestamp::IsFinite(utc))text+="+00";
+                    if(utc.IsFinite())text+="+00";
                 }else text=value.ToString();
                 // DuckDB places (BC) after the date; PG accepts BC after the complete timestamp.
                 if(impl_->schema[column].type.kind==TypeKind::Timestamp || impl_->schema[column].type.kind==TypeKind::TimestampTz){
