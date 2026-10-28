@@ -1,6 +1,6 @@
 {
   "date": "2026-10-28",
-  "status": "upgrade_adapted_with_reproduced_baseline_failures",
+  "status": "validated_with_full_run_transport_failures_and_passed_rechecks",
   "branch": "codex/main-work-20261028",
   "base_commit": "3e55c3745ba3f1b7a7d158302f451105ad27acf8",
   "upstream": {
@@ -11,6 +11,245 @@
     "library": "official release, no core patch"
   },
   "runtime_artifacts": [
+    {
+      "path": "build/cspark",
+      "sha256": "e7133c66dbd6f11f94dff6049517f027f0e4f8a5166321afbf61e90a6bef2f34"
+    },
+    {
+      "path": "build/cspark_pg.so",
+      "sha256": "0bb7f9ab9d125ca918006c1270f44f0725cef4aa72e7028a5e2d0d1dc39cd887"
+    },
+    {
+      "path": "build/typed_execution_test",
+      "sha256": "ddd8b27e7ee70762865a3e42dde3fcb72860fd25f17d12819c21bdaba9e2a861"
+    },
+    {
+      "path": "build/typed_recovery_fixture",
+      "sha256": "3b3c7d44ccf0c2aff0cf6ece1cec159ab288b65adf274ddcc7415c89af9edf47"
+    },
+    {
+      "path": ".deps/duckdb/libduckdb.dylib",
+      "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
+    }
+  ],
+  "engine_diff_sha256": "3f957b8e80dbc9441e15ccbde2c586c32eeb6ff3d055186f8ea7d24b6bb4c981",
+  "full_regression": {
+    "tests": 105,
+    "passed": 103,
+    "failed": 2,
+    "skipped": 0,
+    "seconds_xml": 1117.0,
+    "xml": "runs/duckdb-2-upgrade/repair-final-regression.xml",
+    "failed_tests": [
+      {
+        "test": "pg_resident",
+        "category": "loopback_tcp_connect_timeout",
+        "sql": "SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1",
+        "error": "cspark: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
+      },
+      {
+        "test": "pg_correlated_subquery",
+        "category": "loopback_tcp_connect_timeout",
+        "sql": "PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id",
+        "error": "cspark: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
+      }
+    ],
+    "log": "runs/duckdb-2-upgrade/repair-final-regression.log",
+    "seconds_log": 1117.39
+  },
+  "focused_repair": {
+    "tests": 2,
+    "passed": 2,
+    "failed": 0,
+    "skipped": 0,
+    "seconds_log": 151.09,
+    "xml": "runs/duckdb-2-upgrade/repair-transport-recheck.xml",
+    "log": "runs/duckdb-2-upgrade/repair-transport-recheck.log",
+    "cases": [
+      {
+        "test": "pg_resident",
+        "seconds": 110.892
+      },
+      {
+        "test": "pg_correlated_subquery",
+        "seconds": 40.192
+      }
+    ],
+    "same_runtime_artifacts": true,
+    "same_runtime_source_diff": true
+  },
+  "latest_per_test_evidence": {
+    "passed": 105,
+    "failed": 0,
+    "is_one_full_pass": false,
+    "evidence": "103 tests passed in the full run; its two TCP timeout failures passed targeted reruns on unchanged artifacts."
+  },
+  "baseline_comparison": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/baseline-final-comparison.json",
+  "dependency_manifest": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/dependency-manifest.json",
+  "verification_limits": [
+    "The final full run passed 103/105; two TCP connect timeouts passed focused reruns without runtime changes. This is 105/105 per-test evidence, not a single all-pass full run.",
+    "macOS arm64 loopback processes/Moto/HDFS bridge only; no Linux/physical multi-host/real remote storage/performance acceptance.",
+    "One Worker/one DuckDB fixed Task quotas remain deferred; existing multi-instance fixed is legacy.",
+    "No old Hash checkpoint migration or mixed-engine rolling upgrade claim.",
+    "Root cause of intermittent loopback connect errno=60 is not established; no transport mechanism changed in this repair."
+  ],
+  "old_environment_preserved": true,
+  "new_fixed_quota_implementation": false,
+  "pushed": false,
+  "baseline_failure_repair": {
+    "status": "validated_with_full_run_transport_failures_and_passed_rechecks",
+    "base_commit": "d359f5fa0b783b81a646671ce04575ad25d4a84e",
+    "scope": "Repair the 25 previously baseline-reproduced failures; fixed quota design remains deferred",
+    "artifacts": [
+      {
+        "path": "build/cspark",
+        "sha256": "e7133c66dbd6f11f94dff6049517f027f0e4f8a5166321afbf61e90a6bef2f34"
+      },
+      {
+        "path": "build/cspark_pg.so",
+        "sha256": "0bb7f9ab9d125ca918006c1270f44f0725cef4aa72e7028a5e2d0d1dc39cd887"
+      },
+      {
+        "path": "build/typed_execution_test",
+        "sha256": "ddd8b27e7ee70762865a3e42dde3fcb72860fd25f17d12819c21bdaba9e2a861"
+      },
+      {
+        "path": "build/typed_recovery_fixture",
+        "sha256": "3b3c7d44ccf0c2aff0cf6ece1cec159ab288b65adf274ddcc7415c89af9edf47"
+      },
+      {
+        "path": ".deps/duckdb/libduckdb.dylib",
+        "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
+      }
+    ],
+    "source_evidence": {
+      "spark": {
+        "version": "4.0.1",
+        "commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
+        "inspected": [
+          "partitioning.scala: Partitioning.satisfies0/SinglePartition",
+          "EnsureRequirements.scala: ensureDistributionAndOrdering",
+          "WindowExecBase.scala: requiredChildDistribution",
+          "ExchangeSuite.scala: SinglePartition shuffle result test"
+        ]
+      },
+      "postgresql": {
+        "version": "17.4",
+        "inspected": [
+          "planner.c: optimize_window_clauses",
+          "windowfuncs.c: window_ntile_support",
+          "nodeWindowAgg.c: active offset initialization",
+          "src/test/regress/sql/window.sql: frameOptions optimization",
+          "clauses.c: external_inline_sql_function and inline_function immutable/security-definer gates"
+        ]
+      },
+      "duckdb": {
+        "version": "2.0.0",
+        "commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa",
+        "inspected": [
+          "extension/core_functions/aggregate/algebraic/stddev.cpp",
+          "extension/core_functions/include/core_functions/aggregate/algebraic/stddev.hpp",
+          "test/sql/aggregate/aggregates/test_stddev.test"
+        ]
+      }
+    },
+    "development_logs": [
+      "runs/duckdb-2-upgrade/repair-focused.log",
+      "runs/duckdb-2-upgrade/repair-remaining.log",
+      "runs/duckdb-2-upgrade/repair-followup.log",
+      "runs/duckdb-2-upgrade/repair-nested-diagnostic.log",
+      "runs/duckdb-2-upgrade/repair-final-focused2.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout2.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout3.log",
+      "runs/duckdb-2-upgrade/repair-resident-closeout4.log"
+    ],
+    "development_failures": {
+      "product_or_test_assertions": "Preserved in development logs; follow-on assertions were audited individually after each original first failure",
+      "environment_or_transport": "repair-typed2.log failed with connection errno=60/no live workers; a later serial typed_execution run passed; resident closeout2/3 encountered loopback connect errno=60 at different SQLs; closeout4 passed. Root cause of the transient connection failure is not established; listen queue sampling in closeout4 showed no backlog.",
+      "build": "repair-final-build.log used a nonexistent enum member; corrected to existing Keyed. Subsequent stale test run interrupted and excluded; repair-final-build2.log succeeded."
+    },
+    "registration": {
+      "count": 105,
+      "unchanged": true,
+      "path": "runs/duckdb-2-upgrade/repair-final-registration.json"
+    },
+    "full_regression": {
+      "tests": 105,
+      "passed": 103,
+      "failed": 2,
+      "skipped": 0,
+      "seconds_xml": 1117.0,
+      "xml": "runs/duckdb-2-upgrade/repair-final-regression.xml",
+      "failed_tests": [
+        {
+          "test": "pg_resident",
+          "category": "loopback_tcp_connect_timeout",
+          "sql": "SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1",
+          "error": "cspark: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
+        },
+        {
+          "test": "pg_correlated_subquery",
+          "category": "loopback_tcp_connect_timeout",
+          "sql": "PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id",
+          "error": "cspark: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
+        }
+      ],
+      "log": "runs/duckdb-2-upgrade/repair-final-regression.log",
+      "seconds_log": 1117.39
+    },
+    "metadata_regression": {
+      "tests": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "seconds_xml": 0.0,
+      "xml": "runs/duckdb-2-upgrade/repair-metadata-regression.xml",
+      "failed_tests": [],
+      "reused_existing_metadata_artifact": true,
+      "log": "runs/duckdb-2-upgrade/repair-metadata-regression.log"
+    },
+    "upstream_test_execution": "No Spark, PG or DuckDB upstream suite executed; inspected source/tests and ran cspark integration tests",
+    "focused_resident_closeout": {
+      "passed": true,
+      "seconds": 116.85,
+      "log": "runs/duckdb-2-upgrade/repair-resident-closeout4.log"
+    },
+    "runtime_source_diff_sha256": "2bf6e20987c968cf4a96723a09babb7ae46556f9a1722a5a3efca046082d07a8",
+    "transport_recheck": {
+      "tests": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "seconds_log": 151.09,
+      "xml": "runs/duckdb-2-upgrade/repair-transport-recheck.xml",
+      "log": "runs/duckdb-2-upgrade/repair-transport-recheck.log",
+      "cases": [
+        {
+          "test": "pg_resident",
+          "seconds": 110.892
+        },
+        {
+          "test": "pg_correlated_subquery",
+          "seconds": 40.192
+        }
+      ],
+      "same_runtime_artifacts": true,
+      "same_runtime_source_diff": true
+    },
+    "latest_per_test_evidence": {
+      "passed": 105,
+      "failed": 0,
+      "is_one_full_pass": false,
+      "evidence": "103 tests passed in the full run; its two TCP timeout failures passed targeted reruns on unchanged artifacts."
+    },
+    "preserved_old_duckdb": {
+      "path": "/Users/dekker/code/ai/cspark/.deps/duckdb/libduckdb.dylib",
+      "version": "v1.4.3",
+      "sha256": "e22548be6012078788cf5fd845835323c43d3e96c6ed55a45ae96a942b964acd"
+    }
+  },
+  "initial_upgrade_runtime_artifacts": [
     {
       "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/build/cspark",
       "sha256": "e0490eaec905ffe2c0df975613a75a649eae53e55c838d3ec7f869c3fbebd236"
@@ -24,8 +263,8 @@
       "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
     }
   ],
-  "engine_diff_sha256": "9c771d1dfdf8d201813396b191d6077f76561754039d456948a413395cecfd2d",
-  "full_regression": {
+  "initial_upgrade_engine_diff_sha256": "9c771d1dfdf8d201813396b191d6077f76561754039d456948a413395cecfd2d",
+  "initial_upgrade_full_regression": {
     "total": 105,
     "passed": 76,
     "failed": 29,
@@ -33,7 +272,7 @@
     "log": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/full-regression.log",
     "junit": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/full-regression.xml"
   },
-  "focused_repair": {
+  "initial_upgrade_focused_repair": {
     "total": 6,
     "passed": 4,
     "failed": 2,
@@ -49,12 +288,18 @@
     ],
     "log": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/repair-tests.log"
   },
-  "latest_per_test_evidence": {
+  "initial_upgrade_latest_per_test_evidence": {
     "passed": 80,
     "failed": 25,
     "is_one_full_pass": false
   },
-  "remaining_baseline_failures": [
+  "initial_upgrade_verification_limits": [
+    "No full all-pass claim; later assertions after the first failure remain unverified.",
+    "macOS arm64 loopback processes/Moto/HDFS bridge only; no Linux/physical multi-host/real remote storage/performance acceptance.",
+    "One Worker/one DuckDB fixed Task quotas deferred by user; existing multi-instance fixed is legacy.",
+    "No old Hash checkpoint migration or mixed-engine rolling upgrade claim."
+  ],
+  "initial_baseline_failure_signatures": [
     {
       "test": "pg_resident",
       "same_first_failure": true,
@@ -484,15 +729,5 @@
       }
     }
   ],
-  "baseline_comparison": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/baseline-final-comparison.json",
-  "dependency_manifest": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/dependency-manifest.json",
-  "verification_limits": [
-    "No full all-pass claim; later assertions after the first failure remain unverified.",
-    "macOS arm64 loopback processes/Moto/HDFS bridge only; no Linux/physical multi-host/real remote storage/performance acceptance.",
-    "One Worker/one DuckDB fixed Task quotas deferred by user; existing multi-instance fixed is legacy.",
-    "No old Hash checkpoint migration or mixed-engine rolling upgrade claim."
-  ],
-  "old_environment_preserved": true,
-  "new_fixed_quota_implementation": false,
-  "pushed": false
+  "remaining_baseline_failures": []
 }

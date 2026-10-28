@@ -82,13 +82,16 @@ def main():
             saved=(job/'execution.plan').read_bytes()
             if not saved.startswith(b'CSPARK_EXECUTION_PLAN 12\n' if range_sort else b'CSPARK_EXECUTION_PLAN 11\n' if table else b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
             selections=list((job/'tasks').glob('*.selected'))
-            planned_producers=0;result_stage=None;stage=None
-            if shuffle:
-                for line in saved.decode().splitlines():
-                    if line.startswith('result '):result_stage=int(shlex.split(line)[1])
-                    elif line.startswith('stage '):stage=int(line.split()[1])
-                    elif line.startswith('task ') and stage!=result_stage:planned_producers+=1
-            if len(selections)!=(planned_producers if shuffle else 12 if shared else 8 if diamond else 4 if ordered else 1) or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained '+mode)
+            result_stage=int(next(line.split()[1] for line in saved.decode().splitlines() if line.startswith('result ')))
+            stage=None;expected_selections=set()
+            for line in saved.decode().splitlines():
+                if line.startswith('stage '):stage=int(line.split()[1])
+                elif line.startswith('task ') and stage!=result_stage:
+                    expected_selections.add((stage,int(line.split()[1])))
+            actual_selections={(int(file.name.split('-')[1]),int(file.name.split('-')[3])) for file in selections}
+            if actual_selections!=expected_selections or len(selections)!=len(expected_selections):
+                raise AssertionError(('producer selections differ from saved graph',mode,actual_selections,expected_selections))
+            if (job/'mirror').exists():raise AssertionError('Master mirror retained '+mode)
             shared_selections=[file for file in selections if '\noutput 1 0 ' in file.read_text()]
             if (diamond or shared) and len(shared_selections)!=2:raise AssertionError('missing multi-output shared producer')
             if base_mode!='selected':

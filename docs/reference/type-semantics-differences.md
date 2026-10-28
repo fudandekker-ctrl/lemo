@@ -95,7 +95,7 @@ ROUND 的 DECIMAL(p,s) 单参结果 DECIMAL(p,0)，双参固定整数 k 得 DECI
 
 DECIMAL AVG 使用 DuckDB 原生 Average，保留 DECIMAL 参数；非 DECIMAL 路径沿既有 SUM/COUNT 展开。Q28 暴露 `sum_unscaled/(count*scale)` 与先转 DOUBLE 再除 COUNT 的末位差异，不能放宽精确比较掩盖。PG NUMERIC、Spark DECIMAL AVG 与 cspark DOUBLE 结果也不能视为同一种精度。
 
-STDDEV 等统计采用固定 DuckDB 的 DOUBLE 状态与错误规则，部分非有限输入会 out-of-range，区别于 Spark 某些 NaN 返回。统计值保持完整组计算，尚无一般中心矩跨 Task 合并协议；浮点累加次序不承诺任意数据逐位一致。
+STDDEV 等统计采用固定 DuckDB 2.0.0 的 DOUBLE 状态与错误规则；STDDEV_SAMP 的 NaN/Infinity 混合有限值输入返回 NaN（1.4.3 的相同场景曾报 out-of-range）。统计值保持完整组计算，尚无一般中心矩跨 Task 合并协议；浮点累加次序不承诺任意数据逐位一致。
 
 CORR 的单对/零方差按 PG 规范化为 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 cspark 错误。原始反例与修正后的 oracle 证据见[历史差异记录](../history/type-semantics-snapshot-2026-10-27.md#regr_count的输入类型与关联空值)。
 

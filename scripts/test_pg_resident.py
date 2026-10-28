@@ -26,6 +26,15 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
 
+def assert_reused_self_join_hash(physical):
+    exchanges=[line.split() for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line]
+    assert len(exchanges)==1,physical
+    exchange=exchanges[0][1]
+    # Both logical Join inputs must read the same three-bucket materialization.
+    for port in (0,1):
+        reads=[line.split() for line in physical.splitlines() if line.startswith(f'read_port {port} kind 2 exchange {exchange}')]
+        assert len(reads)==3,physical
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
     parser.add_argument('--case',choices=['physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
@@ -317,7 +326,7 @@ def main():
                         physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         if index==0:assert 'Range Shuffle' in physical,physical
-                        if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                        if index==3:assert_reused_self_join_hash(physical)
                     evidence.append(record)
                 statement=(typ+'_echo').encode();sql=('SELECT $1::'+pg_type+' AS value FROM '+relation+' WHERE id=0').encode()
                 client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,oid))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
@@ -380,7 +389,7 @@ def main():
                         physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         if index==0:assert 'Range Shuffle' in physical,physical
-                        if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                        if index==3:assert_reused_self_join_hash(physical)
                     evidence.append(record)
                 statement=(typ+'_echo').encode();sql=('SELECT $1::'+typ+' AS value FROM '+relation+' WHERE id=0').encode()
                 client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,oid))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
@@ -450,7 +459,7 @@ def main():
                     physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
                     saved.with_suffix('.txt').write_text(physical)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
-                    if sql==queries[3]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    if sql==queries[3]:assert_reused_self_join_hash(physical)
                 evidence.append({'sql':sql,'rows':len(actual)})
             # Fixed canonical constants must survive other session output styles.
             query("SET DateStyle='SQL, DMY'")
@@ -525,7 +534,7 @@ def main():
                     physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
-                    if sql==queries[9]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    if sql==queries[9]:assert_reused_self_join_hash(physical)
                 evidence.append(record)
             query('SET bytea_output=escape')
             statement=b'blob_echo'
@@ -593,7 +602,7 @@ def main():
                     physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
-                    if sql==queries[10]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    if sql==queries[10]:assert_reused_self_join_hash(physical)
                 evidence.append(record)
             rows,errors,desc,_=client.query('SELECT value FROM business.uuid_values ORDER BY id LIMIT 1');assert not errors,errors
             at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==2950,desc
@@ -3075,8 +3084,7 @@ def main():
                 'SELECT id,v FROM (SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) x WHERE id=0 LIMIT 1',
                 'SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1',
             ]:
-                rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,rows,errors)
-                pending.append({'sql':sql,'reason':errors[0]['M']})
+                check(sql)
             query('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id')
             oracle('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM items ORDER BY id')
             check('EXECUTE aggregate_argument_parameter(22)');check('EXECUTE aggregate_argument_parameter(NULL)');query('DEALLOCATE aggregate_argument_parameter')
@@ -3272,7 +3280,7 @@ def main():
             # Zero FOLLOWING must include the entire peer group, including peers before the current row.
             check('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id',[(1,3),(2,3),(3,3)])
             native_peer=db.execute('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id').fetchall()
-            assert native_peer==[(1,3),(2,2),(3,1)],native_peer
+            assert native_peer==[(1,3),(2,3),(3,3)],native_peer
             query('PREPARE floating_range_parameter(double precision) AS SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN $1 PRECEDING AND $1 FOLLOWING) FROM business.items ORDER BY id')
             for value in [0.0,0.5,1.5]:
                 check('EXECUTE floating_range_parameter('+str(value)+')',[(i,sum(abs(i-j)<=value for j in range(23))) for i in range(23)])
@@ -3445,8 +3453,12 @@ def main():
                 'SELECT id,n FROM (SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM business.items) x WHERE id=0 LIMIT 1',
                 'SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(PARTITION BY active ORDER BY id) FROM business.items LIMIT 1',
             ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000' and 'demand-sensitive window consumers' in errors[0]['M'],(sql,rows,errors)
-                pending.append({'sql':sql,'reason':errors[0]['M']})
+                # Filtered and partitioned finite consumers now have an owned
+                # demand mask; an unrequested later bucket error stays hidden.
+                rows,errors,_,_=client.query(sql);assert not errors and len(rows)==1 and rows[0][1] is None,(sql,rows,errors)
+                assert rows[0][0] in ('0','1'),(sql,rows)
+                if 'WHERE id=0 LIMIT 1' in sql:assert rows==[['0',None]],(sql,rows)
+                evidence.append({'sql':sql,'rows':rows,'demand_boundary':'later NTILE argument is not evaluated'})
             domain='(VALUES '+','.join('('+str(i)+')' for i in range(23))+') t(id)'
             shared_sql='WITH x AS MATERIALIZED (SELECT id,NTILE(CASE WHEN id<2 THEN NULL WHEN id=2 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM '+domain+') SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=[(i,n,n) for i,n in enumerate(pg_ntile(23,4,2))];check(shared_sql,expected)
@@ -4150,8 +4162,8 @@ def main():
                 lag_check('EXECUTE lag_parameters('+offset+','+fallback+')',sql.replace('$1',offset).replace('$2',fallback))
             query('DEALLOCATE lag_parameters')
             query('PREPARE lag_narrow_frame(bigint) AS SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST($1 AS INTEGER) PRECEDING AND CURRENT ROW) FROM business.items')
-            failed('EXECUTE lag_narrow_frame(2147483648)','0A000')
-            failed('EXECUTE lag_narrow_frame(1)','0A000')
+            failed('EXECUTE lag_narrow_frame(2147483648)','XX000')
+            lag_check('EXECUTE lag_narrow_frame(1)','SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(1 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM business.items')
             query('DEALLOCATE lag_narrow_frame')
             for i,request in enumerate([
                 'SELECT LAG(id) OVER(ORDER BY id) AS previous FROM business.items',
@@ -4327,6 +4339,9 @@ def main():
                 if oracle is None and ' j ON t.k=j.k' in sql:
                     oracle=sql.replace('(business.using_left a FULL JOIN business.using_right b USING(k)) j',
                                        '(SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)) j')
+                # DuckDB 2.0 uniquifies duplicate names on a joined-table alias;
+                # PG preserves them. This unused alias must not alter the oracle.
+                if oracle is None and sql.endswith(') AS joined'):oracle=sql.removesuffix(' AS joined')
                 expected=db.execute((oracle or sql).replace('business.',''))
                 columns=[(column[0],str(column[1])) for column in expected.description]
                 wanted=expected.fetchall();rows,errors,description,_=client.query(sql)
@@ -6869,7 +6884,7 @@ def main():
         for literal_value in ['NaN','Infinity']:
             sql="SELECT STDDEV_SAMP(CASE WHEN id=1 THEN CAST('"+literal_value+"' AS DOUBLE PRECISION) ELSE price END) FROM business.money"
             rows,errors,_,_=client.query(sql)
-            assert not rows and errors and 'out of range' in errors[0]['M'],(sql,rows,errors)
+            assert not errors and len(rows)==1 and math.isnan(float(rows[0][0])),(sql,rows,errors)
         for sql in [
             'SELECT AVG(price) AS price,AVG(fraction) AS fraction,AVG(wide) AS wide FROM business.money',
             'SELECT a.id AS a,b.id AS b,a.price AS price,b.price AS other FROM business.money a CROSS JOIN business.money b ORDER BY a.id,b.id',
@@ -7183,6 +7198,9 @@ def main():
         assert query("SELECT to_regclass('public.forbidden') IS NULL")==[['t']]
         assert query("SELECT to_regclass('public.forbidden_view') IS NULL")==[['t']]
         query("CREATE FUNCTION public.local_function() RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT 1'")
+        assert query('SELECT public.local_function()')==[['1']]
+        query('DROP FUNCTION public.local_function()')
+        query("CREATE FUNCTION public.local_function() RETURNS integer LANGUAGE SQL IMMUTABLE SECURITY DEFINER AS 'SELECT 1'")
         failed('SELECT public.local_function()','0A000');query('DROP FUNCTION public.local_function()')
         query('CREATE VIEW public.local_view AS SELECT 1 AS n')
         failed('SELECT n FROM (SELECT n FROM public.local_view) nested','0A000');query('DROP VIEW public.local_view')

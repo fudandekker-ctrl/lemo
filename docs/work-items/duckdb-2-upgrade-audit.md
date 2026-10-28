@@ -132,3 +132,39 @@
 范围收尾：官方 DuckDB 2.0.0 库和匹配 C++ 头、三平台明确下载 pins、匹配扩展及独立 Python 环境均已准备/适配；实际运行只覆盖 macOS arm64。Linux 库只据官方发布元数据固定摘要，未在 Linux 执行；三平台扩展均已下载并固定摘要。原依赖目录仍为 1.4.3，未升级、删除或重装；新库/构建/PG/测试数据都在本 worktree。原环境已有的 Hudi/metadata oracle、metadata 可执行文件及 Python 测试依赖仅复用，未重新构建其全部依赖。
 
 本轮不包含单实例固定份额资源组实现、DuckDB 核心补丁、旧 Hash checkpoint 迁移、混合版本滚动兼容、Linux/物理多机/真实远端存储验收或性能提升结论。原生共享策略线程变更按用户接受的 draining 边界交付；固定份额另行设计。
+
+
+## 升级后既有失败修复（2026-10-28）
+
+用户追加授权修复上节 25 项失败。原始 105 项回归和 1.4.3 基线对照保留为历史证据；本节记录后续修复制品，不覆盖原运行结果。
+
+### 根因、源码依据与适配
+
+- **完整单任务域（16 个首错）**：`dataset.cpp::prepare_dataset_physical` 可因 Single satisfaction 省略 Gather，`compute_graph.cpp::collect_node` 将 source-less/共享生产者读取保存为 Narrow；`typed_execution.cpp` 原先只承认显式 Gather。现按单 Task 的实际生产者块集合与该 Stage/端口全部输出块核对完整域，Source 保留固定输入域；不改变分区要求、wire 或恢复权威。新增 VALUES→全局窗口保存图执行与以空输入替换生产块的拒绝反例。继续运行 resident 综合项时，Q49 暴露另一个同类边界：Single matching 节点在 Gather 消失后被 UNION 融入多 Task Stage。扩展 `collect_node` 现有全局融合保护，保留 Single matching 的单 Task 物化边界；新增窗口→重复 UNION 的行数与 Stage 契约检查。
+- 源码参照 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`**：实际检查 `partitioning.scala::Partitioning.satisfies0/SinglePartition`、`EnsureRequirements.scala::ensureDistributionAndOrdering`、`WindowExecBase.scala::requiredChildDistribution`（无 PARTITION BY 要求 AllTuples）与 `ExchangeSuite.scala` 的 SinglePartition 交换结果测试。采用“完整 Single 可满足 AllTuples/聚簇要求”的约束；cspark 用自身持久化块集合复核，不引入 Spark RDD 运行时。不宣称执行过 Spark 测试。
+- **窗口帧（2 个首错）**：实际检查当前 pinned PG **17.4** 的 `planner.c::optimize_window_clauses`、`windowfuncs.c::window_ntile_support`、`nodeWindowAgg.c` offset 初始化及 `src/test/regress/sql/window.sql` 的帧优化回归。PG 仅改 frameOptions，保留旧 offset 指针；原 adapter 将旧指针误当有效边界。现使用 WindowAgg 的局部副本按 START_OFFSET/END_OFFSET 标志裁掉失效指针；不修改 PG 原计划。LocalPlan 仍保留全部约束，只拆分错误信息以标明失败条件。
+- **测试契约**：5 个类型用例检查共享 Hash Exchange 的两个逻辑输入和三桶读取；LIMIT 0 检查 Empty、无排序/输入初始化；恢复检查全部非结果 Stage 的精确任务集合而非旧固定数量。独立 Exchange-equivalence diamond 单测关闭 Hash satisfaction，以保留它要验证的交换边界；真实恢复仍使用默认优化。SIGKILL、Worker 重启、丢输出、预算与重复行比较保持。
+- 越过首错后检查到后续旧断言：NTILE 的 Filter/分区有限消费者已在现有前端与 Worker 需求掩码中实现，改验实际返回与未请求行错误隔离；相关来源见 [SQL 基础闭环](sql-foundations.md)。DuckDB 2.0 为 joined-table alias 自动去重列名，与 PG 重复显示标签不同；仅移除 oracle 中未引用的 alias，保留原 SQL 和严格标签、类型、行袋检查。另将原生零 FOLLOWING peer 诊断更新为 2.0.0 已修复的完整 peer 计数；LAG 有效帧 offset 的窄化表达式按已有 v65 初始化能力检查运行时溢出与正常结果，不再期待“不支持”。
+
+### 验证
+
+记录见机器可读验证报告的 `baseline_failure_repair` 字段。完整旧依赖环境继续保留（原 DuckDB 实测仍为 v1.4.3），固定份额资源策略仍另行设计。
+
+最终验证：
+
+| 范围 | 实际结果 | 原始记录 |
+|---|---|---|
+| 主构建最终完整 CTest | **103/105 通过**，1117.39 秒；无跳过 | `runs/duckdb-2-upgrade/repair-final-regression.log` / `.xml` |
+| 完整批次两项失败复验 | **2/2 通过**，151.09 秒；制品与运行源码摘要未变 | `repair-transport-recheck.log` / `.xml` |
+| 独立元信息服务 | **2/2 通过**，复用原有元信息服务制品 | `repair-metadata-regression.log` / `.xml` |
+| 静态与环境检查 | 105 项注册/标签未变，模块边界、Python 编译、文档本地链接、JSON、diff 通过 | `repair-final-registration.json` 及本报告摘要 |
+
+完整批次的两项失败是 `pg_resident`、`pg_correlated_subquery` 在不同 SQL 上的 localhost TCP connect `errno=60`，并非本轮原始分区/窗口/断言错误。未确定该连接异常的根因，也未改传输机制；迭代中同类超时日志保留，不能将其归因为 DuckDB 或声称已修复网络问题。该批不是单次全绿；同一最终制品逐项最新证据为 **105/105 通过**，不据后续复验改写完整批次的 103/105。
+
+新增或受影响的聚焦执行包括 worker_local_plan、pg_adapter、dataset、bound_plan、typed_execution、typed_recovery、local_plan，以及原 25 项中的类型、VALUES、窗口、RANGE/序列/偏移/CAST/EXISTS等。首次完整聚焦阶段越过原首错后暴露的旧断言均沿源码和独立结果核对后修正。一次编译因误用枚举名失败后已修正；由该失败构建后误启动的旧制品测试已中断并排除，最终构建记录为 `repair-final-build2.log`。不隐去失败，不以过时制品当验证证据。
+
+未运行 Linux、多机、真实远程存储、容量/性能和上游完整测试套件；未宣称旧 Hash 检查点迁移或混合引擎滚动升级。未推送。
+
+- 继续执行 resident 综合项后核对 DuckDB **2.0.0 / d54cbbe3df17e8e5ce68312f483b4155836112aa** 的 `extension/core_functions/aggregate/algebraic/stddev.cpp`、`include/core_functions/aggregate/algebraic/stddev.hpp` 与 `test/sql/aggregate/aggregates/test_stddev.test`：非有限输入遵循 NaN 传播，旧“必须 out-of-range”断言已改为明确 NaN 结果检查，并同步[差异清单](../reference/type-semantics-differences.md)。未更改统计实现或误差容差。
+
+- resident 后段保留了一条“IMMUTABLE SQL 常量函数必须不支持”的旧断言，但 H3 已交付受控 SQL 表达式内联。现明确验证该函数返回 1，并另以 SECURITY DEFINER 同函数检查 0A000，保留本地函数执行围栏；无 UDF 实现变化。

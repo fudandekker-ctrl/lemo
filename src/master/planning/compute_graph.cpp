@@ -202,10 +202,14 @@ private:
         }
         // A UNION consumer may have several tasks although this ancestor is
         // a complete global Sort/Limit or Gather consumer. Preserve its single-task
-        // contract instead of cloning a global operator into that Stage.
+        // contract instead of cloning a global operator into that Stage. Single
+        // matching domains retain this boundary even after Gather is satisfied.
         const auto &producer=*generator->second;
         const bool global=std::any_of(producer.local_plan.nodes.begin(),producer.local_plan.nodes.end(),
-            [](const auto &node){return operator_contract(node.kind).scope==OperatorScope::Global;}) ||
+            [&](const auto &node){
+                const auto scope=operator_contract(node.kind).scope;
+                return scope==OperatorScope::Global || (scope==OperatorScope::Keyed && definition.partitions.size()==1);
+            }) ||
             std::any_of(producer.inputs.begin(),producer.inputs.end(),[](const auto &input){return input.kind==DependencyKind::Gather;});
         if(global && root_op && generator->second!=root_op &&
            datasets_.at(root_op->outputs.front().rdd_id)->partitions.size()!=1) {

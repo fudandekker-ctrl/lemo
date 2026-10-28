@@ -21,6 +21,8 @@ Worker 的 `execute_local_output` 在任务内部完整计算并校验受检查�
 
 当前 Preserve/Hash/Gather/Broadcast/Range 各自表达输入布局和完整域要求。窗口按完整 PARTITION BY 键分发，无分区键 Gather；集合按完整行等价类，GroupingSets 按每个 set 的实际组键处理。组合 Hash 仅用于路由，原始键比较始终保留。具体限制见[语义参考](../sql-semantics.md#distribution)。
 
+Gather 被 Single 分布满足消除后，完整域可经 Source 或 Narrow 进入唯一 Task。最终执行图校验按实际读取块集合证明完整性：依赖读取必须覆盖同一生产 Stage/端口的全部输出块；缺块、混合生产端口和多 Task 不获得此证明，仍须满足匹配键与桶归属约束。不能仅凭 Stage 有一个 Task 跳过依赖完整性检查。Single matching 节点进入多 Task UNION 消费者时，编译器继续保留其单 Task 生产边界，不能因 Gather 已消除就复制窗口计算到各消费分区。
+
 普通已支持聚合可选择 partial/merge；complete-only、DISTINCT 与统计函数保留完整组。`supports_partial_merge` 表示当前实现是否具备正确合并状态，不能把均值、方差等最终标量直接相加。多键和多参数 COUNT 的状态布局保留全部键及正确偏移。
 
 普通数据端口可以成为依赖或最终结果。表输出单独声明目标端口和 Schema，不作为下游 Exchange 输入。Task 成功表示候选文件完整，执行交接成功不等于原生事务提交。恢复前须调用输出动作校验，拒绝普通查询与表交接入口混用。

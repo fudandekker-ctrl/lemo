@@ -319,10 +319,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
         require(node.window_values.empty() || (plan.version>=49 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"frame value windows require v49 aggregate window");
         require(!node.mark_true_only || (plan.version>=66 && node.kind==LocalNodeKind::LeftMarkJoin),"truth-only Mark requires v66 Mark node");
-        require(!node.frame_initialization_only || (plan.version>=65 && node.kind==LocalNodeKind::WindowAggregate &&
-            node.aggregates.empty() && (node.rows_frame || node.range_frame) && !(node.rows_frame && node.range_frame) &&
-            (!node.window_offsets.empty() || !node.window_values.empty()) &&
-            std::all_of(node.window_values.begin(),node.window_values.end(),[](const auto &value){return value.kind==LocalValueWindowKind::Ntile;})),"frame initialization-only requires v65 frameless functions");
+        if(node.frame_initialization_only) {
+            require(plan.version>=65 && node.kind==LocalNodeKind::WindowAggregate,"frame initialization-only requires v65 WindowAggregate");
+            require(node.aggregates.empty(),"frame initialization-only cannot contain aggregates");
+            require(bool(node.rows_frame)!=bool(node.range_frame),"frame initialization-only requires exactly one frame");
+            require(!node.window_offsets.empty() || !node.window_values.empty(),"frame initialization-only needs frameless functions");
+            require(std::all_of(node.window_values.begin(),node.window_values.end(),[](const auto &value){return value.kind==LocalValueWindowKind::Ntile;}),"frame initialization-only value functions must be NTILE");
+        }
         if(node.range_frame){
             const auto &f=*node.range_frame;using B=LocalWindowBoundary;
             require(plan.version>=55 && (node.kind==LocalNodeKind::WindowRange || node.frame_initialization_only) && !node.rows_frame,"RANGE requires v55 and exclusive frame");

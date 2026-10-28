@@ -238,6 +238,47 @@ int main(int argc, char **argv) {
             require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES master composition/NULL/duplicate mismatch");
         }
 
+        {
+            // A global window over VALUES consumes a complete Narrow read after
+            // Single satisfaction removes Gather. Missing blocks remain invalid.
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};
+            auto &g=bound.graph->operators;g.version=52;
+            LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
+            values.schema={{1,"k",{},true}};values.expressions={integer_expression(2),integer_expression(1),integer_expression(1)};
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRowNumber;window.children={1};
+            window.schema=values.schema;window.schema.push_back({2,"n",{},false});
+            window.sort_keys={{column(0,values.schema[0]),false,false}};
+            g.nodes={values,window};g.outputs={{0,2,true}};
+            auto physical=compile_bound_graph(bound,{},3,JoinStrategy::Auto).plan;
+            validate_plan(decode_plan(encode_plan(physical,"single-window"),"single-window"));
+            auto consumer=std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &stage){return stage.id==physical.result_stage;});
+            require(consumer->tasks.size()==1 && !consumer->tasks[0].input_ports.empty(),"single window lacks producer read");
+            auto bad=physical;auto &task=bad.stages[consumer-physical.stages.begin()].tasks[0];
+            const auto index=task.input_ports[0].inputs.at(0);
+            task.inputs[index]={};task.inputs[index].empty=true;
+            bool rejected=false;try{validate_plan(bad);}catch(const std::exception &e){
+                rejected=std::string(e.what()).find("matching operator lacks a proven partition key")!=std::string::npos;
+            }
+            require(rejected,"global window accepted an incomplete Narrow domain");
+            NetworkCoordinator coordinator(root/"single-window",{server.endpoint()});
+            const auto output=coordinator.execute(physical);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==3,"single window lost VALUES rows");
+            LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;
+            united.children={2,2};united.schema=window.schema;g.nodes.push_back(united);g.outputs={{0,3,true}};
+            const auto repeated=compile_bound_graph(bound,{},3,JoinStrategy::Auto).plan;
+            bool matching=false;
+            for(const auto &stage:repeated.stages)for(const auto &task:stage.tasks){
+                const auto &local=task.local_plan?*task.local_plan:*stage.local_plan;
+                for(const auto &node:local.nodes)if(is_window_node(node.kind)){
+                    matching=true;require(stage.tasks.size()==1,"UNION cloned a Single matching operator into a multi-Task Stage");
+                }
+            }
+            require(matching,"UNION dropped its window");
+            NetworkCoordinator union_coordinator(root/"single-window-union",{server.endpoint()});
+            const auto union_output=union_coordinator.execute(repeated);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(union_output.string())+")").rows==6,"UNION changed window multiplicity");
+        }
+
         for(bool empty_input:{false,true})for(bool constants:{false,true}){
             const Schema schema{{1,"k",{},true},{2,"v",{},true}};const auto empty=root/"input-values-empty.parquet";
             if(empty_input && !fs::exists(empty))db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
@@ -882,13 +923,22 @@ int main(int argc, char **argv) {
                 for(bool optimized:{false,true}){
                     RelationalOptimizerOptions options;options.top_k_threshold=optimized?2147483632ULL:0;
                     const auto planned=compile_bound_graph(bound,catalog,3,JoinStrategy::Auto,{},options);
-                    require(planned.bindings.back().decision.implementation==(optimized?RelationalImplementation::GlobalTopK:RelationalImplementation::GlobalLimit),"TopK physical selection");
+                    if(*limit.limit)require(planned.bindings.back().decision.implementation==(optimized?RelationalImplementation::GlobalTopK:RelationalImplementation::GlobalLimit),"TopK physical selection");
                     unsigned local_nodes=0,global_nodes=0;
                     for(const auto &stage:planned.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes){
                         if(node.kind==LocalNodeKind::LocalTopK){++local_nodes;require(node.limit==std::optional<uint64_t>(*limit.limit+limit.offset) && !node.offset && stage.local_plan->version>=24,"wrong candidate bound/version");}
                         if(node.kind==LocalNodeKind::Sort){++global_nodes;require(stage.tasks.size()==1,"global sort lost one Task");}
                     }
-                    require(bool(local_nodes)==optimized && global_nodes==1,"TopK omitted final sort or claimed global candidate order");
+                    if(*limit.limit)require(bool(local_nodes)==optimized && global_nodes==1,"TopK omitted final sort or claimed global candidate order");
+                    else {
+                        require(!local_nodes && !global_nodes,"zero LIMIT retained sorting");
+                        bool empty_node=false;
+                        for(const auto &stage:planned.plan.stages){
+                            for(const auto &node:stage.local_plan->nodes)empty_node|=node.kind==LocalNodeKind::Empty;
+                            for(const auto &task:stage.tasks)require(task.inputs.empty(),"zero LIMIT initialized an input");
+                        }
+                        require(empty_node,"zero LIMIT did not lower to Empty");
+                    }
                     if(optimized)require(std::none_of(planned.bindings.begin(),planned.bindings.end(),[](const auto &binding){return binding.node==2;}),"candidate bag claimed complete logical Sort binding");
                     const auto wire=encode_plan(planned.plan,"topk");require(encode_plan(decode_plan(wire,"topk"),"topk")==wire,"TopK saved plan");
                     NetworkCoordinator coordinator(root/("topk-"+std::to_string(mode)+(optimized?"-on":"-off")),{server.endpoint()});const auto result=coordinator.execute(planned.plan);
@@ -908,7 +958,8 @@ int main(int argc, char **argv) {
                     if(fallback==1){l.limit=INT64_MAX;l.offset=INT64_MAX;}
                     if(fallback==2)options.top_k_threshold=*l.limit+l.offset;
                     auto planned=plan_bound_graph(plain,catalog,3,JoinStrategy::Auto,options);
-                    require(planned.bindings.back().decision.implementation==RelationalImplementation::GlobalLimit,"TopK fallback boundary ignored");
+                    if(l.limit==std::optional<uint64_t>(0))require(planned.bindings.back().decision.implementation==RelationalImplementation::Partition,"zero LIMIT fallback did not use Empty");
+                    else require(planned.bindings.back().decision.implementation==RelationalImplementation::GlobalLimit,"TopK fallback boundary ignored");
                 }
             }
         }
@@ -1472,7 +1523,10 @@ int main(int argc, char **argv) {
             }
         }
         {
-            const auto data=diamond_fixture(a,b);
+            auto data=diamond_fixture(a,b);
+            // Exercise Exchange equivalence at each requested boundary, without
+            // the independent Hash-satisfaction rule removing those boundaries.
+            data.optimizations.hash_satisfaction=false;
             const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
             require(local_rows==14,
                 "multi-file local UnionAll lost an input");

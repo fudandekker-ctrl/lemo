@@ -384,9 +384,26 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(!broadcast_required,"null-aware/non-equi join requires complete right Broadcast");
             }
             const auto ports=local_input_ports(fragment,node.id);
-            if(std::all_of(ports.begin(),ports.end(),[&](auto port){return read_kind(port)==PartitionReadKind::Gather;})){
-                require(stage.tasks.size()==1,"complete matching domain needs one Task");continue;
-            }
+            // Single-partition satisfaction can remove Gather. Prove the
+            // complete input domain from actual blocks, not the read-kind name.
+            const bool complete=stage.tasks.size()==1 && std::all_of(ports.begin(),ports.end(),[&](auto id){
+                const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==id;});
+                require(port!=task.input_ports.end(),"matching input port missing");
+                if(port->kind==PartitionReadKind::Source)return true;
+                std::optional<std::pair<uint32_t,uint32_t>> parent;
+                std::set<Block> reads;
+                for(auto index:port->inputs){
+                    const auto &input=task.inputs.at(index);
+                    if(input.empty && port->kind==PartitionReadKind::Narrow)continue;
+                    if(!input.producer)return false;
+                    const auto &ref=*input.producer;
+                    const auto key=std::make_pair(ref.stage_id,ref.port);
+                    if(parent && *parent!=key)return false;
+                    parent=key;reads.emplace(ref.task_id,ref.port,ref.partition);
+                }
+                return parent && stages.count(parent->first) && reads==emitted(parent->first,parent->second);
+            });
+            if(complete)continue;
             std::vector<const Schema *> schemas;
             for(auto child:node.children)schemas.push_back(&std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==child;})->schema);
             const auto keys=matching_partition_keys(node,schemas);
