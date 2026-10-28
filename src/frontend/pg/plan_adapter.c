@@ -2403,6 +2403,20 @@ static bool independent_having_input(Node *clause,const CorrelationScope *scope)
     return clause && !contain_agg_clause(clause) && !correlation_operand_side(clause) &&
         !volatile_computation(clause) && !unsafe_grouped_rhs(clause,scope);
 }
+/* PG17 moves independent local HAVING conjuncts into WHERE for ordinary
+ * explicit grouping. Do this before child scalar conversion and producer
+ * numbering, so discarded groups never consume aggregate argument errors. */
+static void move_grouped_local_having(Query *query,const CorrelationScope *scope) {
+    if(!query->groupClause || query->groupingSets || !query->havingQual)return;
+    List *input=list_copy(make_ands_implicit((Expr *)query->jointree->quals)),*retained=NIL;ListCell *cell;bool moved=false;
+    foreach(cell,make_ands_implicit((Expr *)query->havingQual)){Node *clause=lfirst(cell);
+        if(correlation_operand_side(clause)==1 && !volatile_computation(clause) && !unsafe_grouped_rhs(clause,scope)){
+            input=lappend(input,clause);moved=true;
+        }else retained=lappend(retained,clause);
+    }
+    if(!moved)return;
+    query->jointree->quals=(Node *)make_ands_explicit(input);query->havingQual=retained?(Node *)make_ands_explicit(retained):NULL;
+}
 static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope) {
     if(!query->hasAggs || !query->hasSubLinks || query->groupingSets || query->windowClause || query->sortClause || query->distinctClause || query->setOperations || query->limitCount || query->limitOffset || query->hasTargetSRFs || query->cteList)return;
     AggregateProjection projection={NIL,0,false,0,true};List *correlation=NIL,*remaining=NIL;ListCell *cell;
@@ -3244,6 +3258,7 @@ static bool prepare_query(Node *node,void *opaque) {
         CorrelationScope frame={query,conversion->scope,conversion->scope?conversion->scope->depth+1:0};PrepareQueryContext child={&frame,conversion->group_checks,conversion->sort_demands};
         standalone_target_series(query);
         inline_safe_ctes(query);
+        move_grouped_local_having(query,&frame);
         stamp_aggregate_producer(query,&frame);
         // Prepare each lexical child before deciding whether its containing
         // scalar producer still has unresolved sublinks. Preserve guards for

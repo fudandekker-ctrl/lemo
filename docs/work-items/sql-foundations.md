@@ -1438,3 +1438,18 @@ cte-candidate-scoped-build.log重新构建通过；cte-candidate-scoped-final.lo
 7项附加检查为：引用者内部同名base=7但依赖链仍取声明域base=99、多层MATERIALIZED行生产者访问祖先CTE、ROLLUP消费者、owned wire不含PG Query或私有需求调用、捕获外层行的CTE在EXECUTE明确0A000、可失败CTE在EXECUTE明确0A000，以及未选外层标志下materialized money.price cached撤权仍42501。未把拒绝项当作支持，也不把CTE多行误当作候选多行；最终候选仍须无分组全局聚合保证零/一行。
 
 cte-candidate-closed-regression.log / runs/pg-resident-l4zzr5sk/having-only-boundaries.json为原封闭候选17项边界通过（0项基础252矩阵，不声称重跑252项）。cte-candidate-registration.log预览pg_adapter/module_boundaries，cte-candidate-core.log实际2/2通过（0.27秒）。最终Python语法、五份变更文档本地链接和diff检查通过。源码只改前端证明与作用域，复用已有InitPlan/共享输入/ScalarSubquery，无公共版本、Worker、依赖或Bootstrap变化；复用其他窗口/VALUES/类型、行HAVING及恢复证据，不重跑全仓、性能、物理多机。行依赖CTE、含聚合的混合行HAVING、多组及一般可失败RHS继续是普通实现事项，递归工作表契约仍单独待讨论；未推送，总目标active。
+
+
+## 普通分组局部HAVING：先过滤原始聚合输入
+
+基线85d6e5c。固定PG17.4 planner.c 1009—1067对普通显式GROUP BY把无聚合/易变/subplan的HAVING合取项移入WHERE。新增move_grouped_local_having仅提前执行其中现有总性白名单内、只含本层Var的部分，并在子标量转换及stamp_aggregate_producer赋生产位置前完成。保留原表达式/类型、列/函数权限及局部字段身份，不将局部键替换为不同类型外层键，不新增规划器/算子或性能开关。剩余含聚合的HAVING继续过滤结果，不能隐藏已消费输入错误；groupingSets完整保留，不把subtotal条件移成输入过滤。
+
+这使固定等值关联分组的可失败聚合参数复用既有原始生产位置/transition/延迟状态契约：local FALSE/NULL先移除该组输入，既不求聚合参数错误也没有COUNT0假结果行；local为TRUE但COUNT等剩余HAVING为假，仍保留实际输入错误。未证明总性条件与含聚合的混合局部条件不因此开放；普通非固定分组或一般可失败RHS仍依既有准入边界。
+
+grouped-local-build.log构建通过（两处既有copyObject指针告警）；grouped-local-final.log / runs/pg-resident-ivbcmxqe/grouped-local-acceptance.json完整入口退出0：实际240项为180条独立PG结果、60条错误（PG 21000为12、2201W/2201X各24，C++按消息核对，远端SQLSTATE仍可能XX000）。六种MAX、COUNT、local AND聚合、多聚合、CASE、IS NULL OR局部谓词，覆盖custom/generic、四个阈值含NULL、五种正/零/空/负切片、重复外层键、NULL/缺组及负键；COUNT>1为假但输入仍请求的错误也保留。
+
+该完整入口另9项附加检查通过：全部输入被过滤时literal negative-bound结果及owned wire、纯Group无聚合、复合固定键、INT32局部键与BIGINT 4294967297外层键（不能截断成1）、DATE分组键、外部MATERIALIZED CTE输入、非总性局部条件拒绝、分组集拒绝、过滤后money.price cached撤权42501。grouped-local-matrix.json是同轮基础矩阵原始数据检查点，最终结论以grouped-local-acceptance.json为准。
+
+为覆盖该准备步骤在其他普通分组消费者中的交接，增加纯分组→目标generate_series及纯分组→ROW_NUMBER两条PG对照；运行源码/二进制不变。grouped-local-combination-boundaries.log / runs/pg-resident-1q8cunkq/grouped-local-boundaries.json实际0项240基础矩阵、11项附加检查通过，包含上述9项重验及新增2项，不冒称重跑240项。没有通过缩窄准备规则来规避窗口/SRF组合检查。
+
+grouped-local-registration.log预览pg_adapter/module_boundaries，grouped-local-core.log实际2/2通过。Python语法、五份变更文档本地链接及diff检查通过。未改Worker/协议/依赖/Bootstrap，复用既有行HAVING、封闭CTE、类型、排序及恢复证据，不重跑全仓/性能/物理多机；未声明所有GROUP BY/HAVING或最新main联合验收完成。含聚合的混合行条件、未证明总性/一般可失败RHS等仍按普通实现事项继续，未推送，总目标active。
