@@ -29,9 +29,16 @@ class Proxy:
             def handle(self):
                 try:
                     header=receive(self.request,13);size=struct.unpack('!Q',header[5:])[0];assert size<=1024*1024
-                    body=receive(self.request,size);kind=body.split(b' ',3)[2].decode()
+                    body=receive(self.request,size)
+                    # One-frame fault proxy: health is not a frontend command,
+                    # and this proxy cannot advertise persistent upstream streams.
+                    health=header[4]==1
+                    if health and body==b'CSPARK_RPC_REUSE 1':header=header[:5]+bytes(8);body=b''
+                    kind='health' if health else body.split(b' ',3)[2].decode()
                     with socket.create_connection((owner.target[0],int(owner.target[1])),timeout=5) as upstream:
                         upstream.sendall(header+body);reply=receive(upstream,13);payload=receive(upstream,struct.unpack('!Q',reply[5:])[0])
+                    if health:
+                        self.request.sendall(reply+payload);return
                     with owner.lock:
                         owner.requests.append((kind,body,payload))
                         pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')

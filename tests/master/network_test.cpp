@@ -28,6 +28,7 @@
 #include <iostream>
 #include <map>
 #include <spawn.h>
+#include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -1855,7 +1856,107 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
 }
 
+// Use the public framing here so an old peer can be emulated independently.
+std::string test_frame(int fd, uint8_t command, const std::string &payload) {
+    unsigned char bytes[13] = {'C', 'S', 'P', '1', command};
+    for (int i = 0; i < 8; ++i) bytes[5+i] = static_cast<unsigned char>(uint64_t(payload.size()) >> (56-i*8));
+    auto transfer = [&](void *data, size_t size, bool sending) {
+        auto cursor = static_cast<char *>(data);
+        while (size) {
+            const auto n = sending ? send(fd, cursor, size, 0) : recv(fd, cursor, size, 0);
+            if (n < 0 && errno == EINTR) continue;
+            check(n > 0, "test frame transfer failed");
+            cursor += n; size -= static_cast<size_t>(n);
+        }
+    };
+    transfer(bytes, sizeof(bytes), true);
+    auto text = payload; transfer(text.data(), text.size(), true);
+    transfer(bytes, sizeof(bytes), false);
+    check(bytes[4] == 0, "test frame rejected");
+    uint64_t size = 0;
+    for (int i = 0; i < 8; ++i) size = (size << 8) | bytes[5+i];
+    check(size < 4096, "test reply too large");
+    text.resize(size); transfer(text.data(), text.size(), false); return text;
+}
+void run_legacy_rpc() {
+    const int listener = socket(AF_INET, SOCK_STREAM, 0);
+    check(listener >= 0, "legacy listener failed");
+    struct Close { int fd; ~Close() { close(fd); } } cleanup{listener};
+    sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0 &&
+          listen(listener, 2) == 0, "legacy bind failed");
+    socklen_t length = sizeof(address); getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length);
+    auto peer = std::async(std::launch::async, [&] {
+        std::vector<uint8_t> commands;
+        for (int i = 0; i < 2; ++i) {
+            pollfd event{listener, POLLIN, 0};
+            check(poll(&event, 1, 2000) == 1, "legacy accept timed out");
+            const int fd = accept(listener, nullptr, nullptr); check(fd >= 0, "legacy accept failed");
+            Close connection{fd}; timeval timeout{2, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+            unsigned char header[13];
+            check(recv(fd, header, sizeof(header), MSG_WAITALL) == 13, "legacy header failed");
+            commands.push_back(header[4]); uint64_t size = 0;
+            for (int j = 0; j < 8; ++j) size = (size << 8) | header[5+j];
+            check(size < 4096, "legacy payload too large");
+            std::string payload(size, '\0');
+            check(recv(fd, payload.data(), size, MSG_WAITALL) == static_cast<ssize_t>(size), "legacy payload failed");
+            const std::string reply = i == 0 ? "old-session" : "legacy-ok";
+            header[4] = 0;
+            for (int j = 0; j < 8; ++j) header[5+j] = static_cast<unsigned char>(uint64_t(reply.size()) >> (56-j*8));
+            std::string frame(reinterpret_cast<char *>(header), 13); frame += reply;
+            check(send(fd, frame.data(), frame.size(), 0) == static_cast<ssize_t>(frame.size()), "legacy reply failed");
+        }
+        check(commands == std::vector<uint8_t>({1, 6}), "legacy fallback replayed user request");
+    });
+    cspark::RpcClient client({"127.0.0.1", ntohs(address.sin_port)}, 1000);
+    check(client.service("once") == "legacy-ok", "legacy peer fallback failed"); peer.get();
+}
+
+void run_rpc_reuse(const fs::path &root) {
+    std::atomic<int> calls{0};
+    cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "reuse",
+        [&](const std::string &payload) -> std::string {
+            ++calls;
+            if (payload == "drop") throw cspark::NetworkError("lost reply");
+            if (payload == "error") throw std::runtime_error("application error");
+            return payload;
+        });
+    server.start();
+    cspark::RpcClient client(server.endpoint(), 500);
+    // Exceeds Darwin's entire ephemeral port range. One-shot RPC exhausted it
+    // around request 16138; this also checks every reply is fully consumed.
+    for (int i = 0; i < 20000; ++i)
+        check(client.health() == server.incarnation(), "reused health mismatch");
+    rejects([&] { client.service("error"); }, "application error");
+    check(client.service("ok") == "ok", "application error corrupted stream");
+    rejects([&] { client.service("drop"); }, "lost reply");
+    check(calls == 3, "user request was replayed after lost reply");
+    check(client.health() == server.incarnation(), "broken stream was reused");
+    const auto file = root / "payload";
+    { std::ofstream out(file); out << "payload"; }
+    server.publish("payload", file);
+    client.download("payload", 7, root / "downloaded");
+    check(client.health() == server.incarnation() && client.stats().files_sent == 1,
+          "file reply did not preserve frame alignment");
+    struct Sockets { std::vector<int> fds; ~Sockets() { for (int fd : fds) close(fd); } } sockets;
+    // Idle connections must not occupy all six RPC workers.
+    for (int i = 0; i < 8; ++i) {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0); check(fd >= 0, "test socket failed");
+        sockets.fds.push_back(fd);
+        timeval timeout{1, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        sockaddr_in address{}; address.sin_family = AF_INET; address.sin_port = htons(server.endpoint().port);
+        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+        check(connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0, "test connect failed");
+        check(test_frame(fd, 1, "CSPARK_RPC_REUSE 1") == "CSPARK_RPC_REUSE 1", "reuse negotiation failed");
+    }
+    check(client.health() == server.incarnation(), "idle streams blocked RPC workers");
+    std::cout << "PASS persistent RPC stress, idle multiplexing, errors, no replay and file framing\n";
+}
+
 void run_lifecycle(const fs::path &root) {
+    run_legacy_rpc();
+    run_rpc_reuse(root);
     // Exercise both RPC and task waiters, including stop immediately after
     // thread creation and after a completed request. CTest bounds any hang.
     for (int i = 0; i < 40; ++i) {

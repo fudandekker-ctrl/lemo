@@ -45,6 +45,9 @@ class ExchangeTaskGate:
                 try:
                     self.request.settimeout(10)
                     header, body = frame(self.request)
+                    # This one-frame gate must not advertise stream reuse.
+                    if header[4] == 1 and body == b'CSPARK_RPC_REUSE 1':
+                        header, body = header[:5] + bytes(8), b''
                     if header[4] == 2 and b'\nfile exchange ' in body and gate.armed:
                         tokens = shlex.split(body.decode())
                         remote = tokens.index('CSPARK_REMOTE')

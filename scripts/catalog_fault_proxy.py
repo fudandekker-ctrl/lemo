@@ -70,6 +70,12 @@ class CommitFaultProxy:
                     if lose and not self.after_commit:
                         self.dropped = True
                         continue  # No upstream connection: commit cannot have executed.
+                    # This test proxy handles one frame per connection. Do not
+                    # advertise the upstream's persistent-stream capability:
+                    # probe it as an ordinary legacy health request instead.
+                    if header[4] == 1 and body == b'CSPARK_RPC_REUSE 1':
+                        header = header[:5] + bytes(8)
+                        body = b''
                     with socket.create_connection(self.upstream, timeout=10) as upstream:
                         upstream.sendall(header + body)
                         reply_header, reply_body = frame(upstream)

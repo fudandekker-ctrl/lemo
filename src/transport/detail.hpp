@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cctype>
 #include <condition_variable>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <deque>
@@ -30,6 +31,7 @@
 
 namespace cspark::transport_detail {
 constexpr uint64_t metadata_limit = 8 * 1024 * 1024;
+constexpr const char *reuse_probe = "CSPARK_RPC_REUSE 1";
 constexpr uint8_t health_command = 1, file_command = 4, stats_command = 5, service_command = 6, process_command = 18;
 
 inline std::string token() {
@@ -148,16 +150,10 @@ inline void request(int fd, uint8_t command, const std::string &value) {
     send_all(fd, value.data(), value.size());
 }
 
-inline std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value) {
-    auto socket = connect_to(endpoint, timeout_ms);
-    request(socket.fd, command, value);
-    auto response = read_header(socket.fd);
-    auto text = body(socket.fd, response.second);
-    if (response.first == 2) throw NetworkError(text);
-    if (response.first == 3) throw WorkerBusy(text);
-    require(response.first == 0, text);
-    return text;
-}
+struct RpcConnection { Socket socket; bool reusable = false; };
+RpcConnection acquire_rpc_connection(const Endpoint &endpoint, int timeout_ms);
+void release_rpc_connection(const Endpoint &endpoint, RpcConnection &connection) noexcept;
+std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value);
 
 inline std::string session_request(const std::string &session, const std::string &payload) {
     std::ostringstream out;
