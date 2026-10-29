@@ -161,10 +161,13 @@ def main():
                                  '--internal-table', 'orders=orders', '--table', 'input=' + str(source), '--table', 'other=' + str(source),
                                  '--table', 'input=' + str(source_second), '--table', 'other=' + str(source_second),
                                  '--scan-max-bytes', '1',
+                                 '--aqe-rule', 'coalesce=off',
                                  '--frontend-role', getpass.getuser(), '--frontend-role', 'native_writer',
                                  '--frontend-role', 'native_reader', '--consumer-lease-ms', '2500'], 'coordinator')
             # One slot per Worker and two source partitions make both nodes
             # eligible in the same TaskSet, even for this deliberately tiny bag.
+            # Keep both Exchange consumers: AQE coalescing would legitimately
+            # let only one Worker consume this tiny Shuffle.
             worker_env = dict(os.environ, CSPARK_WORKER_SLOTS='1')
             worker, worker_endpoint = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker'], 'worker', worker_env)
             second_worker, second_endpoint = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker-second'], 'worker', worker_env)
