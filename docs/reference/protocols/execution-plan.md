@@ -59,7 +59,7 @@ Task 保存 task ID、兼容分区字段与精确输入集合。输入按 produc
 ## 原生 Stage
 
 v13 的每个 Stage 在 `local_plan` 前保存 `native_plan "原生值合同文本"`。
-当前只准入全部 Stage 均为原生格式 2 的图；local_plan/task_plan 必须为空，
+当前只准入全部 Stage 均为原生格式 2 或 3 的图；local_plan/task_plan 必须为空，
 不混合旧片段、表输出、Range、Broadcast、倾斜或任务专属片段。
 所有原生任务仍使用 LocalPlan 操作码，计算载荷由 native_fragment 互斥区分。
 
@@ -69,21 +69,28 @@ HashJoin 在多个任务中必须使用两个成对 Shuffle 端口，其 Hash �
 漏桶、重复块、桶拆分、缺生产者、错误 Exchange/Schema/任务引用均拒绝。
 HashAggregate 使用一个分组键 Shuffle 端口，普通多键分组可按其中一个键共同定位。
 每个桶只由一个消费 Task 读取，且必须包含所有上游 Join Task 的该桶输出；
-全局或未证明的聚合继续 Single/Gather，Worker 需 Task v8 能力。
+完整组聚合的全局或未证明形状继续 Single/Gather，格式 2 HashAggregate 需 Task v8 能力。
+具备状态合同的聚合可将 EXPORT_STATE 融合进 Join 消费 Stage；PartialAggregate(4)
+此时仍须满足 Join 的两侧 Hash 输入要求，输出完整局部状态而非最终标量。
+最终 Stage 读取所有选中状态，按组 Hash 或全局 Gather 执行 combine_aggr/finalize，
+原 HAVING/投影保留在最终合并之后。状态生产和消费均为格式 3、Task v9。
 Stage 输出布局与 Exchange 一致，ResultManifest 仍须覆盖全部桶，包括空桶。
-来源证据、旧 Single 聚合兼容及验证见[分组 Hash 记录](../../work-items/pg-native-grouped-hash.md)。
+来源证据、旧 Single 聚合兼容及验证见[分组 Hash 记录](../../work-items/pg-native-grouped-hash.md)及
+[分段聚合记录](../../work-items/pg-native-partial-aggregate.md)。
 
 `native_planning/stage.hpp` 将显式编译好的两侧逐行片段和普通等值 Join 降低到现有
 ExecutionPlan，来源端口身份独立于优化器 Join 子树顺序。NetworkCoordinator、
 DAGScheduler、TaskScheduler 和选中输出链路保持；现有 AQE 仅处理旧 LocalPlan 图，
 原生图明确返回 UnsupportedShape，不解引用空 LocalPlan。
 `lower_native_query` 另支持从一张完整原生图自动切出上述 Stage：单个等值 Join，
-两侧及上方仅 Filter/Project；按分布需求在两个 Join 输入处切开。
+两侧为 Filter/Project；上方可保留 Filter/Project 或已证明的 EXPORT_STATE 局部聚合，
+按分布需求在两个 Join 输入处切开。
 用原生 ColumnBindingReplacer 替换为 Exchange 代理，出口显式投影固定列序，
 中间字段使用片段内新 ID/唯一名称，最终输出保留调用方合同。
 复制原图并使用私有规划连接，不修改调用方原图或来源状态；返回值不含 DuckDB 对象。
 固定文件绑定按来源 port 核对，不按列表或 Join 子树顺序猜测来源。
-不支持多 Join、全局排序/LIMIT/聚合，也不改变 PG 正常入口；超出范围明确拒绝，
+该单 Join 切分入口不处理多 Join、全局排序/LIMIT 或未拆分的完整聚合。
+PG 可选聚合入口由 lower_native_aggregate 组合完整组或分段路径，默认 PG 路径保持；超出范围明确拒绝，
 不生成半个可执行计划或隐式回退。实现与验证见[自动切分记录](../../work-items/duckdb-native-auto-stage.md)。
 
 解码 payload 非空、最多 8 MiB 且不含 NUL；单个计数最多 10000，累计计数最多 100000。query 必须与调用者预期身份一致，Schema/枚举、依赖拓扑、端口布局、完整读取域和输出动作继续由共享校验器重验。encode_plan 也经过同一 decode 校验，可返回独立解码图供 writer 使用；不能把一份结构可读文本当作有效恢复凭据。

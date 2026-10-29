@@ -124,7 +124,7 @@ WorkerTimings NetworkClient::timings() {
     return result;
 }
 void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
-    if (task.spec.native_fragment && inventory(incarnation).task_protocol < (task.spec.native_fragment->partitioning.scope == NativePartitionScope::HashAggregate ? 8u : (task.spec.native_fragment->format_version == 2 ? 7u : 6u)))
+    if (task.spec.native_fragment && inventory(incarnation).task_protocol < native_task_protocol(*task.spec.native_fragment))
         throw WorkerCapabilityError("Worker does not support native fragments");
     rpc(endpoint_, timeout_ms_, submit_command, session_request(incarnation, encode_remote_task(task)));
 }

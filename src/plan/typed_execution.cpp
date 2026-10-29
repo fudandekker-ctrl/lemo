@@ -188,7 +188,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 "table output must be a terminal result port");
         }
         if (stage.native_fragment) {
-            require(stage.native_fragment->format_version == 2, "native Stage requires format 2");
+            require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3), "native Stage requires format 2 or 3");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -246,11 +246,11 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     "unsupported native exchange kind");
             const auto &contract = stage.native_fragment->partitioning;
             for (const auto &task : stage.tasks) {
-                if (contract.scope == NativePartitionScope::RowLocal) continue;
+                if (contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = stage.tasks.size() == 1 && std::all_of(task.input_ports.begin(), task.input_ports.end(),
                     [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
                 if (complete) continue;
-                require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate, "native Single requires complete inputs");
+                require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate || contract.scope==NativePartitionScope::PartialAggregate, "native Single requires complete inputs");
                 std::optional<std::pair<uint32_t, std::set<uint32_t>>> layout;
                 for (const auto &key : contract.keys) {
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });

@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -36,6 +36,7 @@ struct NativeTaskFragment {
     Schema output_schema;
     NativePartitionContract partitioning = {};
 };
+uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment);
 NativeTaskFragment decode_native_task_fragment(const std::string &text);

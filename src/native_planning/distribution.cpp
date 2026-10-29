@@ -1,4 +1,5 @@
 #include "cspark/native_planning/distribution.hpp"
+#include "cspark/native_planning/state.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
@@ -80,6 +81,7 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             if(supported && key)requirements.children[0]={NativeDistributionKind::Hash,buckets,key};
         }
     }
+    if(native_partial_aggregate(op) && op.children.size()==1)requirements.children[0]={NativeDistributionKind::Any,1,{}};
     result.push_back(std::move(requirements));
     for (uint32_t i = 0; i < op.children.size(); ++i) {
         path.push_back(i);

@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <iostream>
 #include <sys/wait.h>
 #include <thread>
@@ -255,6 +256,21 @@ void automatic_stages(const fs::path &root,const Worker &first,const Worker &sec
         "automatic typed empty source lost rows or expressions");
     std::cout<<"PASS automatic full native graph split, fused pipelines, remapped fields and two-Worker results\n";
 }
+uint64_t selected_stage_rows(const fs::path &job,uint32_t wanted) {
+    std::ifstream input(job/"stage-statistics.txt");require(bool(input),"missing native aggregate stage statistics");
+    uint32_t stage=0;uint64_t rows=0;bool found=false;std::string line;
+    while(std::getline(input,line)) {
+        std::istringstream record(line);std::string kind;record>>kind;
+        if(kind=="stage")record>>stage;
+        else if(kind=="end_stage")stage=0;
+        else if(stage==wanted && kind=="partition") {
+            uint32_t partition;std::string label;uint64_t count;
+            require(bool(record>>partition>>label>>count) && label=="rows","invalid native stage row statistics");
+            rows+=count;found=true;
+        }
+    }
+    require(found,"partial aggregate selected row statistics missing");return rows;
+}
 void aggregate_stages(const fs::path &root,const Worker &first,const Worker &second,
     const fs::path &a,const fs::path &b,DuckDBExecutor &oracle) {
     auto left=source("aggregate-left"),right=source("aggregate-right");right.port=2;
@@ -274,8 +290,30 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
         auto plan=compile_automatic(sql,inputs,output,true);
         require(plan.stages.size()==4 && plan.stages.back().tasks.size()==(test==1?5u:1u),"aggregate boundary missing");
         require(plan.stages[0].tasks.size()==2 && plan.stages[1].tasks.size()==(test==3?1u:2u),"aggregate source file coverage");
+        require(plan.stages[2].native_fragment->format_version==3 &&
+            plan.stages[2].native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate &&
+            plan.stages.back().native_fragment->format_version==3,"eligible aggregate did not use native partial states");
+        const auto &state_schema=stage_output_schema(plan.stages[2]);
+        require(state_schema.size()>(test==1?1u:0u),"partial state schema has no aggregate states");
+        for(size_t column=test==1?1u:0u;column<state_schema.size();++column)
+            require(state_schema[column].type.kind==TypeKind::Blob,"partial state was sent as a final scalar");
         plan=decode_plan(encode_plan(plan,"agg"),"agg");
-        NetworkCoordinator coordinator(root/("aggregate-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        const auto job=root/("aggregate-job-"+std::to_string(test));
+        std::atomic<bool> removed{false};SchedulingHooks hooks;
+        if(test==1)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+            if(identity.stage_id==4 && identity.attempt_id==0 && !removed.exchange(true)) {
+                // Test-only Worker output loss after all partial Attempts are selected, before a final Task fetches.
+                const TaskIdentity producer{identity.query_id,3,0,0};bool erased=false;
+                for(const auto *worker:{&first,&second}) {
+                    const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                        output_file_name(TaskOperation::LocalPlan,0,0);
+                    if(fs::exists(path)){require(fs::remove(path),"failed to remove selected partial output");erased=true;break;}
+                }
+                require(erased,"selected partial Worker output not found for loss fixture");
+            }
+            return true;
+        };
+        NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint},{},hooks);
         const auto result=coordinator.execute(plan);
         auto expected=sql;
         const auto lpos=expected.find("cspark_fragment_input_1()");expected.replace(lpos,std::string("cspark_fragment_input_1()").size(),files);
@@ -283,7 +321,18 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
         require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
             sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
             "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"native aggregate multi-file bag mismatch");
-        require(coordinator.attempts().size()==(test==3?9u:test==1?14u:10u),"aggregate did not execute complete Task set");
+        const auto partial_rows=selected_stage_rows(job,3);
+        require(partial_rows<=(test==1?10u:5u),"partial aggregate did not reduce rows before Exchange");
+        if(test==1) {
+            bool retried=false,invalidated=false,fetch_failed=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                retried=retried || (attempt.identity.stage_id==3 && attempt.identity.task_id==0 && attempt.identity.attempt_id>0 && attempt.state=="selected");
+                invalidated=invalidated || (attempt.identity.stage_id==3 && attempt.identity.task_id==0 && attempt.state=="invalidated");
+                fetch_failed=fetch_failed || (attempt.identity.stage_id==4 && attempt.state=="fetch_failed");
+            }
+            require(removed && retried && invalidated && fetch_failed,"partial-state loss did not exercise lineage recovery");
+            require(coordinator.attempts().size()>14,"partial-state retry fixture did not add Attempts");
+        } else require(coordinator.attempts().size()==(test==3?9u:10u),"aggregate did not execute complete Task set");
     }
     const std::vector<std::string> groups{
         "CASE WHEN x.k%3=0 THEN NULL::BIGINT ELSE x.k%3 END",
@@ -300,12 +349,14 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
         if(test==0) {
             auto request=task(root,"old-aggregate",9,*plan.stages.back().native_fragment,{{a,fs::file_size(a)}},{});
             request.spec.input_ports[0].port=request.spec.native_fragment->sources[0].port;
-            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-grouped-Worker");
-            old.set_rpc_handler([&](uint8_t command,const std::string &){
-                require(command==worker_rpc::inventory_command,"grouped task dispatched to Task v7 Worker");
-                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 7 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();
-            bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
-            require(rejected,"Task v7 Worker accepted grouped aggregate");
+            for(uint32_t protocol:{7u,8u}) {
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/("old-state-Worker-"+std::to_string(protocol)));
+                old.set_rpc_handler([&](uint8_t command,const std::string &){
+                    require(command==worker_rpc::inventory_command,"state task dispatched to an old Worker");
+                    return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(protocol)+" 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();
+                bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                require(rejected,"old Worker accepted aggregate states");
+            }
         }
         NetworkCoordinator coordinator(root/("grouped-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
@@ -316,6 +367,24 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
             "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
             "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"grouped Hash result mismatch");
         require(coordinator.attempts().size()==14,"grouped Hash did not execute all buckets");
+    }
+    for(bool blob:{false,true}) {
+        const auto fallback_sql=std::string("SELECT x.v IS NULL AS g,")+
+            (blob?"max(CAST(y.unused AS BLOB))":"min(y.unused)")+" AS label,count(*) AS n"+from+" GROUP BY x.v IS NULL";
+        const Schema fallback_output{{1,"g",{TypeKind::Boolean},true},
+            {2,"label",{blob?TypeKind::Blob:TypeKind::Varchar},true},{3,"n",{},true}};
+        const auto fallback=compile_automatic(fallback_sql,{{left,{a,b}},{right,{a,b}}},fallback_output,true);
+        require(fallback.stages[2].native_fragment->format_version==2 &&
+            fallback.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
+            fallback.stages.back().native_fragment->format_version==2,"variable-width MIN/MAX did not retain complete aggregation");
+        NetworkCoordinator complete(root/(blob?"aggregate-blob-fallback":"aggregate-text-fallback"),{first.endpoint,second.endpoint});
+        const auto complete_result=complete.execute(fallback);
+        auto expected_fallback=fallback_sql;
+        auto offset=expected_fallback.find("cspark_fragment_input_1()");expected_fallback.replace(offset,std::string("cspark_fragment_input_1()").size(),files);
+        offset=expected_fallback.find("cspark_fragment_input_2()");expected_fallback.replace(offset,std::string("cspark_fragment_input_2()").size(),files);
+        require(scalar(oracle,"WITH expected AS ("+expected_fallback+"),actual AS (SELECT * FROM read_parquet("+sql_string(complete_result.string())+")) "
+            "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+            "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"complete MIN/MAX fallback changed bag semantics");
     }
     std::cout<<"PASS multi-file two-Worker grouped Hash/global Gather, repeated rows, NULL groups, AVG and typed empty input\n";
 }
@@ -336,7 +405,7 @@ void run(const fs::path &executable,const fs::path &root) {
     automatic_stages(root,first,second,a,b,oracle);
     aggregate_stages(root,first,second,a,b,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==8 && right.inventory(second.incarnation).task_protocol==8,
+    require(left.inventory(first.incarnation).task_protocol==9 && right.inventory(second.incarnation).task_protocol==9,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

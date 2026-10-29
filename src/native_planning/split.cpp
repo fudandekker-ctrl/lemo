@@ -1,4 +1,6 @@
 #include "cspark/native_planning/stage.hpp"
+#include "cspark/native_planning/state.hpp"
+#include "partial.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/task.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -66,7 +68,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     });
     auto *join = consumer.root.get();
     using O = d::LogicalOperatorType;
-    while ((join->type == O::LOGICAL_FILTER || join->type == O::LOGICAL_PROJECTION) && join->children.size() == 1)
+    while ((join->type == O::LOGICAL_FILTER || join->type == O::LOGICAL_PROJECTION || native_partial_aggregate(*join)) && join->children.size() == 1)
         join = join->children[0].get();
     require(join->type == O::LOGICAL_COMPARISON_JOIN && join->children.size() == 2,
         "requires one comparison Join with row-local consumers");
@@ -134,6 +136,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
 ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets) {
     require(plan.root && buckets && buckets<=4096,"aggregate graph/buckets");
+    if(auto partial=try_native_partial_aggregate(owner,plan,sources,output_schema,buckets))return std::move(*partial);
     d::Connection connection(d::DatabaseInstance::GetDatabase(*owner.context));
     for(const auto &source:native_fragment_sources(*plan.root))register_native_fragment_source(connection,source);
     NativeLogicalPlan consumer;consumer.names=plan.names;consumer.types=plan.types;

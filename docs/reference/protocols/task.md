@@ -84,16 +84,42 @@ Stage 端还需证明任务数、输入域、分区覆盖与成对 Join 布局�
 未证明的键保持 Single。多键分组可用其中一个键共同定位，组内完整比较由 DuckDB 执行。
 表达式键由规划桥接在 Exchange 输出边界物化，不传递 SQL 或 PG 指针。
 
-HashAggregate 必须使用 Task v8，v7/v8 不能更改版本号相互重解释；原 Single/RowLocal/
-HashJoin 仍编码为 v6/v7，不改变已有 wire。Worker 最大 Task 能力为 8，Remote 仍为 7；
-客户端在派发 HashAggregate 前要求能力至少 8，旧 Worker 明确拒绝，无降级重提。
-Registry 继续接受兼容的 Task 5/6/7 Worker，但混合集群不保证将此查询仅放到能力 8 Worker。
+原生格式 2 的 HashAggregate 使用 Task v8，v7/v8 不能更改版本号相互重解释；
+不含状态 codec 的原 Single/RowLocal/HashJoin 仍编码为 v6/v7，不改变已有 wire。
+客户端在派发格式 2 HashAggregate 前要求能力至少 8，旧 Worker 明确拒绝，无降级重提。
+状态格式和当前 Worker 最大能力见下节。
 
 Worker 保留旧完整 Gather 聚合片段声明 Single 的兼容：实际图可证明 HashAggregate 时，
 Single 是更强的完整域要求；仅允许此保守兼容。RowLocal、错误分组字段、全局聚合伪装
 HashAggregate 等其他不符声明仍拒绝。输入完整性和桶归属由 Stage 校验承担，
 HashAggregate 的多任务输入必须为匹配键的 Shuffle，沿用完整覆盖和唯一桶消费者约束。
 实际源码与验证见[分组 Hash 记录](../../work-items/pg-native-grouped-hash.md)。
+
+### Task v9 聚合状态片段
+
+原生格式 3 沿用格式 2 的字段布局，表示载荷含固定 DuckDB 状态值 codec；所有该格式的
+生产/消费 Task 均要求 v9，包括 scope 为 Single 或 HashAggregate 的最终合并片段。
+Worker 最大 Task 能力为 9，Remote 仍为 7，Registry 接受 Task 5/6/7/8/9。
+客户端按片段格式/作用域检查最低能力，旧 Worker 在接收状态任务前拒绝，不降级重提。
+Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍按原版本读取。
+
+新增 PartialAggregate(4) 作用域，只允许格式 3。单来源的局部聚合可以无 Hash 键；
+融合在 Join 上方的局部聚合必须携带两个来源的成对 Join Hash 键，沿用同类型整数键、
+一致桶域和完整覆盖检查。局部分组不要求此时同组共同定位，最终合并端仍须满足
+HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE 聚合重新推导
+作用域，不能用普通最终标量聚合冒充局部状态。
+
+公共 Schema 的状态列为 BLOB，组键仍保留原类型。状态值以
+`CSPARK_STATE_1:`、固定 `native_fragment_build_id` 和分隔符开头，之后为 DuckDB
+BinarySerializer 编码的状态类型签名及值。单状态序列化体上限 8 MiB；解码核对版本/构建、
+大小、类型签名、值类型和完整消费，拒绝 NULL 信封、尾随字节和错配函数/类型。
+NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
+
+状态是 DuckDB 导出的逻辑值，包含结构体时仍序列化其值，不复制进程内状态布局或指针。
+类型别名和状态参数按固定 DuckDB 绑定恢复；仅在已匹配引擎/构建的内部编译片段之间使用，
+不承诺跨 DuckDB 版本的持久状态兼容。Worker 还核对格式 3 标记与图中的 codec 使用一致，
+不能将状态图降为普通格式 2。实现与验证见
+[分段聚合记录](../../work-items/pg-native-partial-aggregate.md)。
 
 ## LocalPlan
 

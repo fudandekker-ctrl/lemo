@@ -9,7 +9,7 @@ namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
     require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" &&
-        (inventory.task_protocol==5 || inventory.task_protocol==6 || inventory.task_protocol==7 || inventory.task_protocol==8) && inventory.remote_protocol==7 &&
+        (inventory.task_protocol==5 || inventory.task_protocol==6 || inventory.task_protocol==7 || inventory.task_protocol==8 || inventory.task_protocol==9) && inventory.remote_protocol==7 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {

@@ -46,8 +46,12 @@ Query 值描述转换为 DuckDB 原生查询节点，再调用自动切分；默
 Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-network.md)。
 `split.cpp::lower_native_aggregate` 在单 Join 上方按可证明的分组键追加 Hash Exchange
 与完整组聚合；全局/未证明的形状使用 Gather 与单 Task 原生聚合，
-不实现 partial/final 状态；职责与依赖边界不变，见[聚合记录](../work-items/pg-native-aggregate-gather.md)
-及[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)。
+`native_planning/partial.cpp` 对具备状态合同的聚合融合局部状态生成并增加最终合并，
+`state.cpp` 负责固定 DuckDB 类型化状态值的 BLOB 编解码和实际图状态标记检查。
+这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
+见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
+[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
+[分段聚合记录](../work-items/pg-native-partial-aggregate.md)。
 PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 | 模块 | 构建库 | 边界 |

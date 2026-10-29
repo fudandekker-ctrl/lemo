@@ -137,6 +137,16 @@ void protocol_tests(const fs::path &root) {
         rejects([&]{cspark::decode_task_spec(downgraded8);},"native aggregate accepted Task v7 downgrade");
         auto missing_key=aggregate;missing_key.native_fragment->partitioning.keys.clear();
         rejects([&]{cspark::encode_task_spec(missing_key);},"native aggregate missing key accepted");
+        auto states=aggregate;states.native_fragment->format_version=3;
+        const auto version9=cspark::encode_task_spec(states);
+        require(version9.rfind("CSPARK_TASK 9\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version9))==version9,"native state Task v9 roundtrip");
+        auto downgraded9=version9;downgraded9.replace(0,std::string("CSPARK_TASK 9").size(),"CSPARK_TASK 8");
+        rejects([&]{cspark::decode_task_spec(downgraded9);},"native states accepted Task v8 downgrade");
+        states.native_fragment->partitioning={cspark::NativePartitionScope::PartialAggregate,{}};
+        require(cspark::native_task_protocol(*states.native_fragment)==9 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(states)))==cspark::encode_task_spec(states),"partial state Task v9 roundtrip");
+        states.native_fragment->format_version=2;
+        rejects([&]{cspark::encode_task_spec(states);},"partial state accepted native format 2");
         auto invalid=partitioned;invalid.output_ports[0].key_field=999;
         rejects([&]{cspark::encode_task_spec(invalid);},"native Hash nonexistent field");
         invalid=partitioned;invalid.output_ports[0].buckets=4097;

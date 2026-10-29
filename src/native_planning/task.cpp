@@ -46,7 +46,7 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
     for (const auto &field : fragment.output_schema) {
         result.names.push_back(field.name); result.types.push_back(native_type(field.type));
     }
-    if (fragment.format_version == 2) {
+    if (fragment.format_version >= 2) {
         result.partitioning = fragment.partitioning;
         for (auto &key : result.partitioning->keys) {
             const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(), [&](const auto &s) { return s.port == key.port; });
@@ -54,6 +54,7 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
+    result.state_codec=fragment.format_version==3;
     return result;
 }
 } // namespace
@@ -84,7 +85,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
         fragment.payload, std::move(sources), std::move(output_schema), {}};
     if (fragment.partitioning) {
-        result.format_version = 2;
+        result.format_version = fragment.state_codec?3:2;
         result.partitioning = *fragment.partitioning;
         for (auto &key : result.partitioning.keys) {
             const auto source = std::find_if(result.sources.begin(), result.sources.end(), [&](const auto &s) { return s.port == key.port; });

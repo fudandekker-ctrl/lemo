@@ -7,7 +7,7 @@ ExecutionPlan native_hash_join_stages(const NativeTaskFragment &left,
     const std::vector<std::filesystem::path> &left_files, const NativeTaskFragment &right,
     const std::vector<std::filesystem::path> &right_files, const NativeTaskFragment &join, uint32_t buckets) {
     for (const auto *fragment : {&left, &right, &join}) validate_native_task_fragment(*fragment);
-    if (!buckets || buckets > 4096 || join.partitioning.scope != NativePartitionScope::HashJoin ||
+    if (!buckets || buckets > 4096 || (join.partitioning.scope != NativePartitionScope::HashJoin && join.partitioning.scope != NativePartitionScope::PartialAggregate) ||
         left.partitioning.scope != NativePartitionScope::RowLocal || right.partitioning.scope != NativePartitionScope::RowLocal)
         throw std::invalid_argument("native Hash Join requires row-local producers and a proven Join");
     ExecutionPlan plan;

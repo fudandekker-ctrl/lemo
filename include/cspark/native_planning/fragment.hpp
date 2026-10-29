@@ -44,6 +44,7 @@ struct NativeFragment {
     std::vector<duckdb::LogicalType> types;
     // In this internal graph signature key fields are source column positions.
     std::optional<NativePartitionContract> partitioning;
+    bool state_codec = false;
 };
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 

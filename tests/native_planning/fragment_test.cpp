@@ -2,12 +2,17 @@
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/state.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/appender.hpp>
 #include <duckdb/parser/parser.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/tableref/emptytableref.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -197,6 +202,67 @@ void intermediate_batches_contract() {
     for (size_t i = 0; i < 12000; i += 2) if (i%11)
         expected.push_back({std::to_string(i), std::to_string(i*3+1), "ROW-"+std::to_string(i)});
     require(actual == expected, "intermediate batches lost NULLs, values or variable-length ownership");
+}
+struct PackedState {
+    std::string bytes;
+    d::LogicalType type;
+};
+PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
+    const auto tail=" FROM cspark_fragment_input_1()"+filter;
+    auto exported=cspark::plan_native_query(connection,parse(connection,"SELECT "+call+" EXPORT_STATE"+tail));
+    auto packed=cspark::plan_native_query(connection,parse(connection,
+        "SELECT cspark_native_state_pack_v1("+call+" EXPORT_STATE)"+tail));
+    const auto fragment=cspark::serialize_native_fragment(connection,packed);
+    require(fragment.state_codec,"packed aggregate did not record state codec");
+    bool any_input=false;
+    for(const auto &entry:cspark::native_distribution_requirements(*packed.root,5))
+        for(const auto &child:entry.children)any_input=any_input || child.kind==cspark::NativeDistributionKind::Any;
+    require(any_input,"partial aggregate unexpectedly requires complete group input");
+    auto root=cspark::restore_native_fragment(connection,fragment,bind_inputs(connection));
+    auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+    require(!result->HasError(),result->HasError()?result->GetError():"state producer failed");
+    auto chunk=result->Fetch();require(chunk && chunk->size()==1,"state producer cardinality");
+    const auto value=chunk->GetValue(0,0);require(!value.IsNull(),"state envelope was NULL");
+    return {d::StringValue::Get(value),exported.types[0]};
+}
+NativeFragment decode_state(d::Connection &connection,const PackedState &state) {
+    auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
+    d::vector<d::unique_ptr<d::ParsedExpression>> args;
+    args.push_back(d::ConstantExpression::FromValue(d::Value::BLOB_RAW(state.bytes)));
+    args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(state.type)));
+    auto unpack=d::make_uniq<d::FunctionExpression>(d::Identifier(cspark::native_state_unpack),std::move(args));
+    d::vector<d::unique_ptr<d::ParsedExpression>> finalize;finalize.push_back(std::move(unpack));
+    node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(finalize)));
+    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
+    auto plan=cspark::plan_native_query(connection,std::move(statement));
+    return cspark::serialize_native_fragment(connection,plan);
+}
+void aggregate_state_contracts() {
+    std::vector<NativeFragment> values,invalid;
+    {
+        d::DuckDB database(nullptr);d::Connection owner(database);setup(owner);
+        cspark::register_native_fragment_source(owner,source_a());
+        execute(owner,"PRAGMA disable_optimizer");
+        const auto average=pack_state(owner,"avg(v)");
+        const auto count=pack_state(owner,"count(v)");
+        values.push_back(decode_state(owner,average));values.push_back(decode_state(owner,count));
+        values.push_back(decode_state(owner,pack_state(owner,"avg(v)"," WHERE false")));
+        values.push_back(decode_state(owner,pack_state(owner,"count(v)"," WHERE false")));
+        auto wrong=average;wrong.type=count.type;invalid.push_back(decode_state(owner,wrong));
+        wrong=average;wrong.bytes[0]='X';invalid.push_back(decode_state(owner,wrong));
+        wrong=average;wrong.bytes.resize(wrong.bytes.size()/2);invalid.push_back(decode_state(owner,wrong));
+        wrong=average;wrong.bytes+="trailing";invalid.push_back(decode_state(owner,wrong));
+    } // All producer connections, chunks, bind data and instances are gone.
+    d::DuckDB database(nullptr);d::Connection receiver(database);
+    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}}};
+    for(size_t i=0;i<values.size();++i)require(run(receiver,values[i],{})==expected[i],"cross-instance aggregate state changed value/empty semantics");
+    fails([&]{run(receiver,invalid[0],{});},"function/type mismatch");
+    fails([&]{run(receiver,invalid[1],{});},"envelope version/build/size mismatch");
+    fails([&]{run(receiver,invalid[2],{});},"");
+    fails([&]{run(receiver,invalid[3],{});},"trailing native aggregate state bytes");
+    auto downgraded=values[0];downgraded.state_codec=false;
+    fails([&]{run(receiver,downgraded,{});},"state format mismatch");
+    require(run(receiver,values[0],{})==expected[0],"state rejection poisoned receiver");
 }
 void rejection_contracts() {
     auto fragment = compile("SELECT v+1 AS value FROM cspark_fragment_input_1() WHERE k=1");
@@ -397,7 +463,7 @@ void automatic_stage_contracts() {
     fails([&]{validate_plan(broken);},"incomplete shuffle coverage");
     broken=gathered;broken.stages.back().tasks.push_back(broken.stages.back().tasks[0]);
     fails([&]{validate_plan(broken);},"duplicate task");
-    broken=gathered;broken.stages[2].exchanges[0].key_field=1;
+    broken=gathered;broken.stages[2].exchanges[0].key_field=2;
     fails([&]{validate_plan(broken);},"mismatch");
     broken=gathered;broken.stages.back().tasks[1].inputs[0].producer->partition=0;
     fails([&]{validate_plan(broken);},"split across consumers");
@@ -405,6 +471,12 @@ void automatic_stage_contracts() {
         "SELECT count(*) AS n FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k"));
     const auto global_stage=lower_native_aggregate(connection,global,{a,b},{{1,"n",{},true}},7);
     require(global_stage.stages.back().tasks.size()==1 && global_stage.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,"global aggregate lost Gather");
+    auto variable=plan_native_query(connection,parse(connection,
+        "SELECT x.k AS g,min(y.label) AS label FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY x.k"));
+    const auto complete=lower_native_aggregate(connection,variable,{a,b},{{1,"g",{},true},{2,"label",{TypeKind::Varchar},true}},7);
+    require(complete.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
+        complete.stages[2].native_fragment->format_version==2 && complete.stages.back().native_fragment->format_version==2,
+        "variable-size MIN did not retain complete-group fallback");
     // Inspect the proof directly: optimization may rewrite grouping sets to an unsupported CTE.
     execute(connection,"PRAGMA disable_optimizer");
     auto sets=plan_native_query(connection,parse(connection,
@@ -439,6 +511,7 @@ int main() {
         roundtrip_contracts();
         intermediate_batches_contract();
         rejection_contracts();
+        aggregate_state_contracts();
         distribution_contracts();
         automatic_stage_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";

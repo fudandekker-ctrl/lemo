@@ -1,5 +1,6 @@
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/distribution.hpp"
+#include "cspark/native_planning/state.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
@@ -226,7 +227,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
 }
 
 NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement) {
-    check_version();
+    check_version();register_native_state_functions(connection);
     require(statement && statement->type == d::StatementType::SELECT_STATEMENT,
         "native planning first slice accepts SELECT only");
     NativeLogicalPlan result;
@@ -280,9 +281,15 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
 NativePartitionContract partition_contract(d::LogicalOperator &root) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
-    auto *op = &root;
+    auto *op = &root;bool filtered=false;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
-        op->children.size() == 1) op = op->children[0].get();
+        op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
+    const bool partial=native_partial_aggregate(*op) && !filtered;
+    if(partial) {
+        op=op->children[0].get();ports.clear();
+        if(row_local(*op,ports) && ports.size()==1)return {NativePartitionScope::PartialAggregate,{}};
+        while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
+    }
     if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1) {
         ports.clear();
         if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
@@ -296,7 +303,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
     ports.clear();
     if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
     const auto requirements = native_distribution_requirements(*op, 1).front();
-    NativePartitionContract result{NativePartitionScope::HashJoin, {}};
+    NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:NativePartitionScope::HashJoin, {}};
     for (size_t side = 0; side < 2; ++side) {
         const auto &requirement = requirements.children.at(side);
         if (requirement.kind != NativeDistributionKind::Hash || !requirement.key_field) return {};
@@ -317,6 +324,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
     connection.context->RunFunctionInTransaction([&] {
         validate_fragment(*plan.root);
         result.partitioning = partition_contract(*plan.root);
+        result.state_codec = native_state_fragment(*plan.root);
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
@@ -327,7 +335,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
 
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
     const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
-    check_version();
+    check_version();register_native_state_functions(connection);
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
     require(!fragment.payload.empty() && fragment.payload.size() <= max_payload, "invalid native fragment payload size");
@@ -346,6 +354,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
+        require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         const auto actual_partition=partition_contract(*root);
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
