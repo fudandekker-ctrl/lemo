@@ -67,6 +67,64 @@ class Contracts(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'Unsafe'):
                         grpc_bootstrap.extract(archive, destination)
 
+    def test_gitiles_archive_content_pin_ignores_only_packaging_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def archive(name, *, mtime=1, uid=0, data=b'original', mode=0o755,
+                        link='api.h', path='source/api.h', duplicate=False, file_type=tarfile.REGTYPE):
+                output = root / name
+                with tarfile.open(output, 'w:gz') as bundle:
+                    member = tarfile.TarInfo(path); member.size = len(data)
+                    member.mtime = mtime; member.uid = uid; member.mode = mode
+                    member.type = file_type
+                    bundle.addfile(member, io.BytesIO(data))
+                    if duplicate:
+                        bundle.addfile(member, io.BytesIO(data))
+                    member = tarfile.TarInfo('source/alias'); member.type = tarfile.SYMTYPE
+                    member.linkname = link; member.mtime = mtime; member.uid = uid
+                    bundle.addfile(member)
+                return output
+            original = archive('original.tar.gz')
+            pin = {'sha256': grpc_bootstrap.sha256(original), 'tree_sha256': grpc_bootstrap.archive_tree_sha256(original)}
+            repacked = archive('repacked.tar.gz', mtime=123456, uid=1001)
+            self.assertNotEqual(grpc_bootstrap.sha256(original), grpc_bootstrap.sha256(repacked))
+            self.assertTrue(grpc_bootstrap.archive_verified(repacked, pin))
+            # Raw archive pins remain byte-exact for every other dependency.
+            self.assertFalse(grpc_bootstrap.archive_verified(repacked, {'sha256': grpc_bootstrap.sha256(original)}))
+            for i, change in enumerate([{'data': b'tampered'}, {'mode': 0o644},
+                                        {'link': 'elsewhere'}, {'path': 'source/other.h'},
+                                        {'file_type': tarfile.SYMTYPE}, {'duplicate': True}, {'path': '../escape'}]):
+                with self.subTest(change=change):
+                    self.assertFalse(grpc_bootstrap.archive_verified(archive(str(i)+'.tar.gz', **change), pin))
+            invalid = root / 'invalid'; invalid.write_bytes(b'not an archive')
+            self.assertFalse(grpc_bootstrap.archive_verified(invalid, pin))
+
+    def test_gitiles_pin_is_enforced_for_cache_and_download_before_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); valid = root / 'valid.tar.gz'
+            with tarfile.open(valid, 'w:gz') as bundle:
+                member = tarfile.TarInfo('source/api.h'); member.size = 3
+                bundle.addfile(member, io.BytesIO(b'api'))
+            lock = root / 'lock.json'
+            lock.write_text(json.dumps([{'name': 'grpc', 'repository': 'example/grpc',
+                'commit': grpc_bootstrap.COMMIT, 'archive': 'grpc.tar.gz',
+                'sha256': grpc_bootstrap.sha256(valid), 'tree_sha256': grpc_bootstrap.archive_tree_sha256(valid)}]))
+            cache = root / 'grpc-downloads'; cache.mkdir()
+            cached = cache / 'grpc.tar.gz'; shutil.copyfile(valid, cached)
+            destination = root / 'test-runner/grpc'
+            with patch.object(grpc_bootstrap, 'LOCK', lock), patch.object(sys, 'argv',
+                    ['bootstrap_grpc.py', '--destination', str(destination), '--jobs', '1']):
+                with patch.object(grpc_bootstrap.urllib.request, 'urlopen', side_effect=AssertionError('cache hit must not download')):
+                    grpc_bootstrap.main()
+                self.assertEqual((destination / 'api.h').read_bytes(), b'api')
+                # Exercise the cold-cache download gate, not just the digest helper.
+                missing = root / 'test-runner/rejected'; cached.write_bytes(b'corrupt')
+                with patch.object(sys, 'argv', ['bootstrap_grpc.py', '--destination', str(missing), '--jobs', '1']), \
+                        patch.object(grpc_bootstrap.urllib.request, 'urlopen', return_value=io.BytesIO(b'tampered')):
+                    with self.assertRaisesRegex(RuntimeError, 'Source checksum mismatch'):
+                        grpc_bootstrap.main()
+                self.assertFalse(missing.exists())
+
     def test_grpc_provenance_checks_actual_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); lock = root / 'lock.json'; lock.write_text('[]')
