@@ -74,6 +74,8 @@ cspark_label_tests(recovery
 cspark_label_tests(master project_set_demand domain_prefix domain_demand slice_semantics aggregate_semantics window_semantics series_semantics mark_lowering subquery_consumer_lowering domain_lowering scoped_cte_domain)
 cspark_label_tests(plan bound_graph_metadata)
 
+include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
+
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
 set(CSPARK_TEST_PARALLEL_JOBS 8 CACHE STRING "Test runner resource slots; independent of build jobs")
 if(NOT CSPARK_TEST_PARALLEL_JOBS MATCHES "^[1-9][0-9]*$")
@@ -94,7 +96,7 @@ foreach(name IN LISTS registered_tests)
     message(FATAL_ERROR "Test ${name} needs exactly one tier and at least one area in cmake/TestLabels.cmake")
   endif()
   # Account for nested Worker/DuckDB/JVM processes without weakening assertions
-  # or changing existing RUN_SERIAL isolation. CTest owns the actual queue.
+  # or bypassing TestResources.cmake mutual exclusion. CTest owns the queue.
   if("system" IN_LIST labels)
     set(slots 4)
   elseif("integration" IN_LIST labels OR name STREQUAL "typed_execution")
