@@ -1900,6 +1900,32 @@ int main(int argc,char **argv) {
             rejected=false;
             try {client.output_hashes(server.incarnation(),*status.result);}catch(const NetworkError &){rejected=true;}
             require(rejected,"closed query admitted a new metadata reader");
+            // Reap must release task state without forgetting the query fence.
+            require(client.close_query(server.incarnation(), remote.spec.identity.query_id),
+                "repeated query close was not idempotent");
+            rejected=false;
+            try {client.submit(server.incarnation(),remote);}catch(const std::exception &){rejected=true;}
+            require(rejected,"closed query restarted a delayed attempt after reaping");
+            auto late=remote;++late.spec.identity.attempt_id;rejected=false;
+            try {client.submit(server.incarnation(),late);}catch(const std::exception &){rejected=true;}
+            require(rejected,"closed query admitted a new attempt identity");
+            const auto fences=directory/"network-worker"/("session-"+server.incarnation())/"closed-queries";
+            // More historical closes than the live Attempt registry capacity
+            // must not consume that registry or expire the original fence.
+            for(unsigned i=0;i<4100;++i)
+                require(client.close_query(server.incarnation(),"historical-"+std::to_string(i)),"historical close failed");
+            const auto marker=fences/remote_task_key({remote.spec.identity.query_id,0,0,0});
+            require(fs::is_regular_file(marker) && fs::file_size(marker)==0,"closed query fence was not retained on disk");
+            rejected=false;
+            try {client.submit(server.incarnation(),remote);}catch(const std::exception &){rejected=true;}
+            require(rejected,"historical closes expired an older query fence");
+            // Failed recording cannot acknowledge a successful close.
+            const auto blocked=fences/remote_task_key({"blocked-close",0,0,0});
+            fs::create_directory(blocked);rejected=false;
+            try {client.close_query(server.incarnation(),"blocked-close");}catch(const std::exception &){rejected=true;}
+            require(rejected,"failed fence recording acknowledged query close");
+            fs::remove(blocked);
+            require(client.close_query(server.incarnation(),"blocked-close"),"query close could not retry after recording failure");
             const auto &file = status.result->outputs.front(); rejected = false;
             try { client.download(file.path.filename().string(), file.bytes, directory / "released.parquet"); }
             catch (const std::exception &) { rejected = true; }

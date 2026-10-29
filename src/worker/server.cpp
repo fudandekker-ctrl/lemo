@@ -189,7 +189,8 @@ struct WorkerServer::Impl {
     std::condition_variable task_ready;
     std::deque<std::shared_ptr<Entry>> queue;
     std::map<std::string, std::shared_ptr<Entry>> entries;
-    std::set<std::string> closed_queries;
+    // Only queries whose task/cache cleanup is still pending stay resident.
+    std::set<std::string> closing_queries;
     uint64_t total_executions = 0;
     WorkerTimings timing_totals;
     // Acquire under mutex; all source-file reads finish before destruction.
@@ -200,7 +201,7 @@ struct WorkerServer::Impl {
             try {
                 std::lock_guard<std::mutex> lock(owner->mutex);--entry->metadata_readers;
                 const auto &query=entry->request.spec.identity.query_id;
-                if(owner->closed_queries.count(query))owner->reap_query(query);
+                if(owner->closing_queries.count(query))owner->reap_query(query);
             } catch (...) { /* Retain entries/ownership for a close retry. */ }
         }
     };
@@ -229,6 +230,7 @@ struct WorkerServer::Impl {
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
         fs::create_directory(session_root / "results");
+        fs::create_directory(session_root / "closed-queries");
         broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit());
         {
             std::ofstream marker(session_root / "exclusive-root-v1");
@@ -266,8 +268,23 @@ struct WorkerServer::Impl {
                 query = item.second->request.spec.identity.query_id;
                 break;
             }
-            if (!query.empty() && closed_queries.count(query)) reap_query(query);
+            if (!query.empty() && closing_queries.count(query)) reap_query(query);
         });
+    }
+
+    // Exact incarnation-scoped fences live on disk, not in an ever-growing
+    // resident set. No TTL: a delayed Submit must remain rejected after reaping.
+    fs::path query_fence(const std::string &query) const {
+        return session_root / "closed-queries" / remote_task_key({query, 0, 0, 0});
+    }
+    bool query_closed(const std::string &query) const {
+        return fs::exists(query_fence(query));
+    }
+    void close_query_fence(const std::string &query) {
+        Socket marker(::open(query_fence(query).c_str(), O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600));
+        require(marker.fd >= 0, "cannot record closed query fence");
+        // No fsync/restart recovery: the next incarnation rejects old RPCs
+        // before consulting its own, initially empty fence directory.
     }
 
     bool resources_ready() const { return resource_status.state=="applied" || resource_status.state=="failed"; }
@@ -326,7 +343,7 @@ struct WorkerServer::Impl {
     void status_changed(const Entry &entry) {
         const auto &registration=entry.request.registration;
         if(registration.empty() || (!cluster_registration.empty() && registration!=cluster_registration) ||
-            closed_queries.count(entry.request.spec.identity.query_id))return;
+            closing_queries.count(entry.request.spec.identity.query_id))return;
         require(next_status_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.request.spec.identity)]={registration,
             {++next_status_sequence,entry.request.spec.identity,entry.state}};
@@ -345,7 +362,9 @@ struct WorkerServer::Impl {
             pending_status.erase(it->first);
             it = entries.erase(it);
         }
-        return drained && broadcast_cache->release_query(query);
+        const bool complete = drained && broadcast_cache->release_query(query);
+        if (complete) closing_queries.erase(query);
+        return complete;
     }
 
     RpcResponse handle(uint8_t command, const std::string &payload) {
@@ -570,7 +589,8 @@ struct WorkerServer::Impl {
             const auto query = quoted(query_input); finish(query_input);
             remote_task_key({query, 0, 0, 0});
             std::lock_guard<std::mutex> lock(mutex);
-            closed_queries.insert(query);
+            close_query_fence(query);
+            closing_queries.insert(query);
             for (auto &item : entries) {
                 auto &entry = *item.second;
                 if (entry.request.spec.identity.query_id != query) continue;
@@ -603,7 +623,7 @@ struct WorkerServer::Impl {
                 require(owner == target_session && root_lock.fd >= 0, "previous session lacks exclusive-root provenance");
             } else {
                 std::lock_guard<std::mutex> lock(mutex);
-                require(closed_queries.count(query) && reap_query(query), "query must be closed and drained");
+                require(query_closed(query) && reap_query(query), "query must be closed and drained");
             }
             const auto recovery = release_root / "publications" / key;
             const auto garbage = release_root / "publications" / ("released-" + key);
@@ -639,7 +659,7 @@ struct WorkerServer::Impl {
                 if (stopping) { reply(2, "Worker stopping"); return response; }
                 if (cluster_managed && cluster_registration.empty()) { reply(3, "worker registration pending"); return response; }
                 if (cluster_managed && request.registration != cluster_registration) { reply(2, "cluster registration changed"); return response; }
-                require(!closed_queries.count(request.spec.identity.query_id), "query is closed");
+                require(!query_closed(request.spec.identity.query_id), "query is closed");
                 const auto existing = entries.find(key);
                 if (existing != entries.end()) {
                     require(existing->second->canonical == canonical, "same attempt submitted with different payload");
@@ -987,7 +1007,7 @@ struct WorkerServer::Impl {
                     status_changed(*entry);
                     task_ready.notify_all();
                     const auto &query = entry->request.spec.identity.query_id;
-                    if (closed_queries.count(query)) {
+                    if (closing_queries.count(query)) {
                         try { reap_query(query); }
                         catch (const fs::filesystem_error &error) {
                             entry->detail = std::string("query cleanup failed: ") + error.what();
