@@ -1,6 +1,7 @@
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/native_plan.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/shuffle_io.hpp"
@@ -29,6 +30,81 @@ void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(m
 cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
+}
+void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    using namespace cspark;
+    const Schema schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
+    const auto source=directory/"fan-in.parquet",empty=directory/"fan-in-empty.parquet";
+    executor.query("COPY (SELECT i::BIGINT k,CASE WHEN i%5=0 THEN NULL ELSE 'value-'||i END s FROM range(16) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    LocalPlan plan;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+    plan.nodes={input};plan.outputs={{0,0,true}};
+    for(bool ranged:{false,true}) {
+        LocalInputBinding binding;binding.port=0;std::string selections;
+        for(unsigned i=0;i<65;++i) {
+            const bool present=i%9!=0;
+            binding.locations.push_back((present?source:empty).string());
+            std::optional<ParquetReadRange> range;
+            if(ranged && i%4)range=i%7?ParquetReadRange{i%8,i%8+3}:ParquetReadRange{20,23};
+            if(ranged)binding.ranges.push_back(range);
+            if(i)selections+=',';
+            selections+="("+std::to_string(present)+","+(range?std::to_string(range->begin):"NULL::BIGINT")+","+
+                (range?std::to_string(range->end):"NULL::BIGINT")+")";
+        }
+        const auto output=directory/(ranged?"fan-in-ranges.parquet":"fan-in-whole.parquet");
+        if (!ranged) {
+            duckdb::DuckDB database(nullptr);
+            duckdb::Connection connection(database);
+            for (bool explicit_whole_ranges : {false, true}) {
+                auto whole=binding;
+                if (explicit_whole_ranges) whole.ranges.resize(whole.locations.size());
+                auto root=bind_local_output(plan,{whole},0).bind(connection);
+                size_t scans=0,unions=0;
+                std::function<void(const duckdb::LogicalOperator &)> inspect=[&](const auto &op) {
+                    scans+=op.type==duckdb::LogicalOperatorType::LOGICAL_GET;
+                    unions+=op.type==duckdb::LogicalOperatorType::LOGICAL_UNION;
+                    for (const auto &child:op.children) inspect(*child);
+                };
+                inspect(*root);
+                require(scans==1 && unions==0,"whole-file collection expanded into per-file execution branches");
+            }
+        }
+        {ParquetOutputWriter writer(executor,schema,{output});
+            executor.query(bind_local_output(plan,{binding},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+            writer.finish();}
+        const auto expected="SELECT s.* FROM read_parquet("+sql_string(source.string())+") s CROSS JOIN (VALUES "+selections+
+            ") r(present,lo,hi) WHERE present=1 AND (lo IS NULL OR (k>=lo AND k<hi))";
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "multi-file input lost duplicates, NULLs, empty files or range coverage");
+        for(unsigned mismatch=0;mismatch<3;++mismatch) {
+            const auto bad=directory/("fan-in-bad-"+std::to_string(mismatch)+".parquet");
+            if(!std::filesystem::exists(bad)) {
+                const std::string projection=mismatch==0?"k::INTEGER k,s":mismatch==1?"k renamed,s":"k";
+                executor.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(source.string())+")) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");
+            }
+            auto invalid=binding;invalid.locations.back()=bad.string();bool rejected=false;
+            try {executor.query(bind_local_output(plan,{invalid},0));}catch(const std::exception &){rejected=true;}
+            require(rejected,"multi-file input silently cast or hid a later file's schema mismatch");
+        }
+        auto missing=binding;missing.locations.back()=(directory/"missing-input.parquet").string();
+        uint64_t delivered=0;bool rejected=false;
+        try {executor.query(bind_local_output(plan,{missing},0),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
+        catch(const std::exception &){rejected=true;}
+        require(rejected && !delivered,"missing later file delivered a partial result");
+    }
+    // Real columns with virtual-column names remain ordinary whole-file data.
+    const Schema auxiliary{{1,"file_row_number",{},false},{2,"filename",{TypeKind::Varchar},true}};
+    const auto collision=directory/"auxiliary-names.parquet";
+    executor.query("COPY (SELECT 42::BIGINT file_row_number,NULL::VARCHAR filename) TO "+sql_string(collision.string())+" (FORMAT PARQUET)");
+    plan.inputs[0].schema=auxiliary;plan.nodes[0].schema=auxiliary;
+    LocalInputBinding named{0,{collision.string(),collision.string()}};
+    require(executor.query(bind_local_output(plan,{named},0)).rows==2,"whole-file scan hid an auxiliary-name source column");
+    named.ranges={ParquetReadRange{0,1},std::nullopt};bool rejected=false;
+    try {executor.query(bind_local_output(plan,{named},0));}catch(const std::exception &){rejected=true;}
+    require(rejected,"range ordinal collision silently hid a physical column");
+    require(executor.query("SELECT 42").rows==1,"multi-file input failure damaged the connection");
+    std::cout<<"PASS multi-file input: odd fan-in, duplicate/NULL/empty bags, mixed ranges and late schema rejection\n";
 }
 void regression_pair_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
@@ -753,7 +829,7 @@ void reader_contract(const std::filesystem::path &directory) {
 }
 
 }
-int main() {
+int main(int argc,char **argv) {
     using namespace cspark;
     namespace fs = std::filesystem;
     const auto directory = fs::temp_directory_path() / ("cspark-local-adapter-" + std::to_string(getpid()));
@@ -761,6 +837,8 @@ int main() {
         setenv("CSPARK_WORKER_INTERVAL_TRACE", "1", 1);
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
+        multi_file_input_contract(executor,directory);
+        if(argc==2 && std::string(argv[1])=="--multi-file-input-only") {fs::remove_all(directory);return 0;}
         {
             LocalPlan plan;plan.version=52;
             LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"value",{},false}};values.expressions={integer_expression(1)};

@@ -714,10 +714,112 @@ void delayed_stage_validation(const fs::path &root) {
     for(const auto &id:selected)check(id.attempt_id==1,"old Stage validation selected a late output");
     query->detach();
 }
-int main() {
+class PushedStatusBackend final : public AsyncBackend {
+public:
+    std::atomic<unsigned> submits{0},reads{0},cancels{0};
+    std::mutex reply_mutex;
+    std::map<std::string,RemoteStatus> replies;
+    PushedStatusBackend() {nodes[0].task_status_updates=true;}
+    void submit(size_t,const RemoteTask &) override {++submits;}
+    void cancel(size_t,const TaskIdentity &) override {++cancels;}
+    RemoteStatus status(size_t worker,const TaskIdentity &id) override {
+        ++reads;std::lock_guard<std::mutex> lock(reply_mutex);
+        const auto found=replies.find(remote_task_key(id));
+        return found==replies.end()?AsyncBackend::status(worker,id):found->second;
+    }
+};
+void pushed_task_status(const fs::path &root) {
+    const TaskStatusUpdate sample{1,{"push-status",1,0,0},"running"};
+    const auto decoded=decode_task_status_updates(encode_task_status_updates({sample}));
+    check(decoded.size()==1 && decoded[0].identity==sample.identity && decoded[0].sequence==1 && decoded[0].state=="running","task status wire roundtrip");
+    for(const auto &wire:{"CSPARK_TASK_STATUS_UPDATES 2 0","CSPARK_TASK_STATUS_UPDATES 1 65","CSPARK_TASK_STATUS_UPDATES 1 0 junk", "CSPARK_TASK_STATUS_UPDATES 1 1 0 \"q\" 1 0 0 succeeded"})
+        rejects([&]{decode_task_status_updates(wire);});
+    TaskSchedulerImpl owner;auto backend=std::make_unique<PushedStatusBackend>();auto *remote=backend.get();
+    std::atomic<unsigned> selected{0},released{0};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};callbacks.event=[](const auto &attempt){
+        std::cerr<<"push fixture "<<task_name(attempt.identity)<<' '<<attempt.state<<' '<<attempt.detail<<'\n';
+    };
+    callbacks.prepare_result=[&](const auto &,const auto &,const auto &){return PreparedTaskResult{{},{std::string(64,'a')},[&]{++selected;}};};
+    SchedulingHooks ledger;ledger.release=[&](const auto &,const auto &){++released;};
+    NetworkOptions options;options.task_timeout_ms=3000;
+    auto query=owner.create_query("push-status",root,options,ledger,callbacks,std::move(backend));query->initialize({},false);
+    const char *phase="initial dispatch";
+    const auto wait=[&](const auto &predicate) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!predicate()){
+            if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error(std::string("pushed status deadline: ")+phase+" submits="+std::to_string(remote->submits.load())+" reads="+std::to_string(remote->reads.load())+" released="+std::to_string(released.load()));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const auto event=[&] {
+        std::vector<TaskSetEvent> events;wait([&]{events=query->poll();return !events.empty();});check(events.size()==1,"duplicate pushed completion");return events[0];
+    };
+    const auto task=[](uint32_t stage,uint32_t id){return simulated_task("push-status",stage,id);};
+    SchedulingWorker worker;
+    {auto lock=query->lock_state();worker=remote->nodes[0].descriptor();}
+    query->submit_tasks({1,1},{task(1,0),task(1,1)});wait([&]{return remote->submits==2;});
+    auto stale=worker;stale.registration="old-generation";
+    owner.status_updates(stale,{{10,task(1,0).spec.identity,"succeeded"}});
+    auto future=task(1,0).spec.identity;future.attempt_id=1;
+    owner.status_updates(worker,{{11,future,"succeeded"},{12,{"unknown",1,0,0},"succeeded"}});
+    owner.status_updates(worker,{{1,task(1,0).spec.identity,"running"},{2,task(1,1).spec.identity,"running"}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    check(remote->reads==0 && selected==0 && released==0,"running/stale notifications polled or released work");
+    {auto lock=query->lock_state();
+        const std::vector<TaskStatusUpdate> terminal{{3,task(1,0).spec.identity,"succeeded"},{4,task(1,1).spec.identity,"succeeded"}};
+        owner.status_updates(worker,terminal);owner.status_updates(worker,terminal);
+        owner.status_updates(worker,{{5,task(1,0).spec.identity,"running"}});
+    }
+    phase="terminal completion";check(event().kind==TaskSetEventKind::Completed && remote->reads==2 && selected==2 && released==2,"terminal notification did not fetch/select exactly once");
+    owner.status_updates(worker,{{6,task(1,0).spec.identity,"succeeded"}});
+    check(query->poll().empty() && remote->reads==2,"late finished notification recreated a TaskSet");
+
+    phase="failure dispatch";query->submit_tasks({2,1},{task(2,0),task(2,1)});wait([&]{return remote->submits==4;});
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(2,0).spec.identity)]={"fetch_failed",1,"fixture missing input",{},0};}
+    owner.status_updates(worker,{{7,task(2,0).spec.identity,"fetch_failed"}});
+    phase="fetch failure";check(event().kind==TaskSetEventKind::FetchFailed,"pushed fetch failure lost Stage semantics");
+    wait([&]{return remote->cancels==1;});
+    owner.status_updates(worker,{{8,task(2,1).spec.identity,"running"}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    check(released==3 && remote->reads==3 && remote->cancels==1,"retirement polled or released before terminal confirmation");
+    owner.status_updates(worker,{{9,task(2,1).spec.identity,"succeeded"}});
+    phase="retirement confirmation";wait([&]{return released==4;});check(selected==2 && query->poll().empty(),"retired late success reached selection");
+
+    phase="loss dispatch";query->submit_tasks({3,1},{task(3,0)});wait([&]{return remote->submits==5;});
+    SchedulingWorker replacement;
+    {auto lock=query->lock_state();remote->nodes[0].alive=false;remote->nodes[0].outputs_lost=true;
+        auto next=remote->nodes[0];next.alive=true;next.outputs_lost=false;next.incarnation="replacement";next.registration="new-generation";
+        remote->nodes.push_back(next);replacement=next.descriptor();}
+    phase="loss retry";wait([&]{query->poll();query->take_worker_losses();return remote->submits==6;});
+    auto retry=task(3,0).spec.identity;retry.attempt_id=1;
+    owner.status_updates(worker,{{10,task(3,0).spec.identity,"succeeded"},{11,retry,"succeeded"}});
+    check(remote->reads==3 && released==4,"expired sender freed unknown work or completed replacement Attempt");
+    owner.status_updates(replacement,{{1,retry,"succeeded"}});
+    const auto done=event();check(done.kind==TaskSetEventKind::Completed && done.results[0].identity.attempt_id==1 && remote->reads==4 && released==5,"replacement notification lost Attempt fence");
+    phase="permanent task failure";query->submit_tasks({4,1},{task(4,0)});wait([&]{return remote->submits==7;});
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(4,0).spec.identity)]={"failed",1,"fixture SQL error",{},{}};}
+    owner.status_updates(replacement,{{2,task(4,0).spec.identity,"failed"}});
+    const auto failed=event();check(failed.kind==TaskSetEventKind::Failed && failed.reason.kind==TaskFailureKind::TaskError && remote->reads==5 && released==6,"pushed TaskError changed retry/resource classification");
+    phase="terminal cancellation";query->submit_tasks({5,1},{task(5,0)});wait([&]{return remote->submits==8;});
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(5,0).spec.identity)]={"cancelled",1,"fixture cancellation",{},{}};}
+    owner.status_updates(replacement,{{3,task(5,0).spec.identity,"cancelled"}});
+    const auto cancelled=event();check(cancelled.kind==TaskSetEventKind::Failed && cancelled.reason.kind==TaskFailureKind::Cancelled && remote->reads==6 && released==7,"pushed cancellation changed Task failure semantics");
+    phase="contradictory terminal notice";query->submit_tasks({6,1},{task(6,0)});wait([&]{return remote->submits==9;});
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(6,0).spec.identity)]={"running",1,{},{},{}};}
+    owner.status_updates(replacement,{{4,task(6,0).spec.identity,"succeeded"}});
+    bool contradicted=false;
+    try {wait([&]{query->poll();return false;});}
+    catch(const std::exception &error){contradicted=std::string(error.what()).find("terminal status notice/result mismatch")!=std::string::npos;}
+    check(contradicted && remote->reads==7 && remote->submits==9 && released==7,"contradictory notice was replayed or freed unknown work");
+    query->detach();owner.status_updates(replacement,{{2,retry,"succeeded"}});
+}
+int main(int argc,char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        pushed_task_status(root/"pushed-status");
+        if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS pushed status, duplicate/stale fences, retirement and loss\n";return 0;}
         async_completion_notification();
         detached_readiness(root / "detach-ready");
         global_progress(root / "global-submit-result",false);

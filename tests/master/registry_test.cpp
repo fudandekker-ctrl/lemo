@@ -12,16 +12,83 @@
 #include <mutex>
 #include <sstream>
 #include <iomanip>
+#include <future>
 #include <unistd.h>
 
 namespace fs=std::filesystem;
 using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
-int main() {
+void worker_status_outbox(const fs::path &root) {
+    std::promise<void> release;auto gate=release.get_future().share();std::atomic<bool> entered{false};std::atomic<unsigned> notifications{0};
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root,[&](const auto &,const auto &,const auto *) {
+        entered=true;check(gate.wait_for(std::chrono::seconds(3))==std::future_status::ready,"status fixture publication gate");
+    });
+    worker.set_cluster_registration("status-generation");worker.confirm_resource_revision(worker.resource_revision(),"status-generation");
+    worker.set_task_status_callback([&]{++notifications;});worker.start();
+    const auto wait=[&](const auto &predicate) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"Worker status outbox deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    };
+    RemoteTask task;task.registration="status-generation";task.spec.identity={"status-outbox",0,0,0};task.spec.operation=TaskOperation::LocalPlan;
+    const Schema schema{{1,"value",{},false}};LocalPlan plan;plan.version=52;
+    LocalPlanNode values;values.kind=LocalNodeKind::Values;values.schema=schema;values.expressions={integer_expression(42)};
+    plan.nodes={values};plan.outputs={{0,0,true}};task.spec.local_plan=plan;
+    task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};task.spec.table_output=TableOutput{0,schema};task.spec.output_directory="/ignored";
+    task.publication=RemoteTableWrite{{"127.0.0.1",1},"fixture-publication","s3://fixture/status.parquet"};
+    NetworkClient client(worker.endpoint(),1000);client.submit(worker.incarnation(),task);wait([&]{return entered.load();});
+    const auto running=worker.task_status_updates(task.registration);
+    check(running.size()==1 && running[0].state=="running" && notifications>=2,"Worker did not actively notify running state");
+    check(encode_task_status_updates(worker.task_status_updates(task.registration))==encode_task_status_updates(running),"unacknowledged update was not retained");
+    release.set_value();
+    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="succeeded";});
+    const auto terminal=worker.task_status_updates(task.registration);
+    check(terminal.size()==1 && terminal[0].sequence>running[0].sequence,"terminal state did not supersede queued/running update");
+    worker.acknowledge_task_status(task.registration,running);
+    worker.acknowledge_task_status("stale-generation",terminal);
+    check(worker.task_status_updates(task.registration).size()==1,"old acknowledgement erased a newer terminal notice");
+    worker.acknowledge_task_status(task.registration,terminal);worker.acknowledge_task_status(task.registration,terminal);
+    check(worker.task_status_updates(task.registration).empty(),"terminal acknowledgement was not idempotent");
+    task.spec.identity.task_id=1;client.submit(worker.incarnation(),task);
+    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && terminal_task_status(pending[0].state);});
+    worker.set_cluster_registration("");worker.set_cluster_registration("replacement-generation");
+    check(worker.task_status_updates("replacement-generation").empty(),"new registration inherited old status notices");
+    ClusterRegistry registry(500,1000);const auto registration=registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint());
+    check(registry.task_status_sender(worker.worker_id(),worker.incarnation(),registration).task_status_updates,"status capability was not negotiated");
+    rejects([&]{registry.task_status_sender(worker.worker_id(),worker.incarnation(),"stale");});
+    std::this_thread::sleep_for(std::chrono::milliseconds(520));
+    rejects([&]{registry.task_status_sender(worker.worker_id(),worker.incarnation(),registration);});
+    worker.set_task_status_callback({});
+    std::atomic<unsigned> terminal_deliveries{0};std::atomic<uint64_t> retried_sequence{0};
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master",[&](const std::string &wire) {
+        std::string response;if(handle_membership_request(registry,wire,response))return response;
+        std::istringstream in(wire);std::string magic,version,command,id,incarnation,generation,payload;
+        in>>magic>>version>>command>>std::quoted(id)>>std::quoted(incarnation)>>std::quoted(generation)>>std::quoted(payload);
+        check(command=="task_status_updates" && bool(in),"unexpected status retry fixture request");
+        registry.task_status_sender(id,incarnation,generation);
+        for(const auto &update:decode_task_status_updates(payload))if(terminal_task_status(update.state)) {
+            if(terminal_deliveries.fetch_add(1)==0) {retried_sequence=update.sequence;throw NetworkError("fixture dropped terminal ACK after receive");}
+            check(update.sequence==retried_sequence,"lost ACK retry changed terminal revision");
+        }
+        return std::string("accepted");
+    });master.start();
+    {
+        WorkerRegistration membership(master.endpoint(),worker,50);
+        std::string generation;
+        wait([&]{const auto members=registry.members();if(members.empty() || members[0].state!="alive")return false;generation=members[0].worker.registration;return generation!=registration;});
+        task.registration=generation;task.spec.identity.task_id=2;client.submit(worker.incarnation(),task);
+        wait([&]{return terminal_deliveries>=2;});
+        wait([&]{return worker.task_status_updates(generation).empty();});
+        check(registry.members()[0].worker.registration==generation && client.status(worker.incarnation(),task.spec.identity).executions==1,
+            "lost notification ACK changed registration or replayed execution");
+    }
+}
+int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
         fs::create_directory(root);
+        worker_status_outbox(root/"status-outbox");
+        if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
         {
             std::mutex wire_mutex;std::string inventory_wire;
             const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
@@ -39,6 +106,10 @@ int main() {
             set_wire(prefix.str()+" 1 trailing");rejects([&]{client.inventory(fixture.incarnation());});
             auto older=prefix.str();older.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 2");
             set_wire(older);check(client.inventory(fixture.incarnation()).result_lease_protocol==0,"inventory v2 guessed result capability");
+            auto pushed=prefix.str();pushed.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 4");
+            set_wire(pushed+" 1 1");check(client.inventory(fixture.incarnation()).task_status_protocol==1,"inventory v4 lost task status capability");
+            set_wire(pushed+" 1");rejects([&]{client.inventory(fixture.incarnation());});
+            set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
             ClusterRegistry registry(5000,1000);
             auto old_task = prefix.str(); const auto capability = old_task.find(" 5 7 ");
             check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 7 ");

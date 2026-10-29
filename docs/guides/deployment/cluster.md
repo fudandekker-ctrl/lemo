@@ -166,6 +166,8 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 
 `explain` 的计划说明包含 `optimizer_rules=...`；投影另有 `projection_normalization` / `normalization_rewrites`，MapJoin触发时说明包含 `auto MapJoin build=0|1`、来源规模及阈值（0是左侧，1是右侧）。先确认配置与触发原因，再核对结果、实际保存执行图中的Stage和Exchange。Exchange/Stage编号可以不连续，不能按最大编号计数；一条规则没触发时先检查统计是否缺失、规模是否超限或算子是否不在支持范围。
 
+SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整基线与聚焦优化记录](../../work-items/tpcds99-sf10-main-20261029.md)。它不改变上述全局默认值；对已验证的专用工作负载，可保留现有数据、资源及 AQE 设置，仅显式启用 `auto-mapjoin`，并保留无收益、退化及失败查询。
+
 同一数据、制品和并行度下逐项开关对照，保持AQE配置一致，分别记录结果、实际Stage/Exchange和请求耗时；不要把Stage减少直接视为提速。当前SF0.01原Q14/Q64：默认46/49个Stage，仅MapJoin为36/27，三项组合为29/27；同制品三轮测量的Q14组合耗时中位数高于默认，因此三项继续默认off。这只是本机小数据证据。完整制品、结果及性能样本见[验收记录](../../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
 
 

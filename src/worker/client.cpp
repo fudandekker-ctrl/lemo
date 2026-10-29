@@ -48,6 +48,10 @@ WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
         require(bool(in>>protocol),"missing result lease capability");
         result.result_lease_protocol=static_cast<uint32_t>(integer(protocol,UINT32_MAX));
     }
+    if(version=="4") {
+        require(bool(in>>protocol),"missing task status capability");
+        result.task_status_protocol=static_cast<uint32_t>(integer(protocol,1));
+    }
     finish(in); return result;
 }
 WorkerResourceStatus NetworkClient::resources(const std::string &incarnation) {

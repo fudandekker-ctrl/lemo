@@ -75,6 +75,11 @@ private:
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
+    bool receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
+    bool uses_task_status_updates(size_t worker) const;
+    const TaskStatusUpdate *task_status_notice(size_t worker,const TaskIdentity &identity) const;
+    struct PushedStatus { SchedulingWorker worker;TaskStatusUpdate update; };
+    std::map<std::string,PushedStatus> pushed_status_;
     std::string query_;
     bool initialized_ = false, stopped_ = false;
     std::filesystem::path task_directory_;
@@ -112,6 +117,7 @@ public:
     std::shared_ptr<TaskSchedulerQuery> create_query(std::string query, std::filesystem::path tasks,
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
+    void status_updates(const SchedulingWorker &worker,const std::vector<TaskStatusUpdate> &updates);
 private:
     struct WakeSignal {
         void notify() {

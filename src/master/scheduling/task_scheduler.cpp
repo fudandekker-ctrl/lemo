@@ -43,6 +43,36 @@ void TaskSchedulerQuery::record(size_t index, const std::string &state, const st
     attempt.detail = detail;
     callbacks_.event(attempt);
 }
+bool TaskSchedulerQuery::uses_task_status_updates(size_t worker) const {
+    return managed_ && backend_->workers().at(worker).task_status_updates;
+}
+const TaskStatusUpdate *TaskSchedulerQuery::task_status_notice(size_t worker,const TaskIdentity &identity) const {
+    const auto found=pushed_status_.find(remote_task_key(identity));
+    if(found==pushed_status_.end())return nullptr;
+    const auto &node=backend_->workers().at(worker);const auto &sender=found->second.worker;
+    return node.endpoint.str()==sender.endpoint.str() && node.incarnation==sender.incarnation && node.registration==sender.registration ?
+        &found->second.update : nullptr;
+}
+bool TaskSchedulerQuery::receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update) {
+    auto lock=lock_state();
+    if(detached_ || !managed_ || update.identity.query_id!=query_)return false;
+    for(const auto &item:task_sets_) {
+        auto &manager=*item.second;
+        if(manager.execution_.stage_id!=update.identity.stage_id)continue;
+        for(size_t i=0;i<manager.requests_.size();++i) {
+            const auto &task=manager.tasks_[i];
+            if(!task.active || task.selected || !(manager.requests_[i].spec.identity==update.identity))continue;
+            const auto &node=backend_->workers().at(task.node);
+            if(!node.task_status_updates || node.outputs_lost || node.endpoint.str()!=worker.endpoint.str() ||
+                node.incarnation!=worker.incarnation || node.registration!=worker.registration)return false;
+            const auto key=remote_task_key(update.identity);const auto old=pushed_status_.find(key);
+            if(old!=pushed_status_.end() && (old->second.update.sequence>=update.sequence || terminal_task_status(old->second.update.state) ||
+                (old->second.update.state=="running" && update.state=="queued")))return false;
+            pushed_status_[key]={worker,update};return true;
+        }
+    }
+    return false; // Unknown, retired and late Attempts cannot recreate state.
+}
 void TaskSchedulerQuery::invalidate(const TaskIdentity &identity, const std::string &detail) {
     auto lock = lock_state();
     for (size_t i = 0; i < history_.size(); ++i)
@@ -171,8 +201,10 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
         }
         if (!manager.zombie_ && manager.finished()) {
             events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}});
+            for(const auto &request:manager.requests_)pushed_status_.erase(remote_task_key(request.spec.identity));
             withdraw(manager); it = task_sets_.erase(it);
         } else if (manager.zombie_ && !manager.in_flight()) {
+            for(const auto &request:manager.requests_)pushed_status_.erase(remote_task_key(request.spec.identity));
             withdraw(manager); it = task_sets_.erase(it);
         } else ++it;
     }
@@ -248,6 +280,14 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
     }
     signal_->notify();
     return context;
+}
+void TaskSchedulerImpl::status_updates(const SchedulingWorker &worker,const std::vector<TaskStatusUpdate> &updates) {
+    std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
+    {std::lock_guard<std::mutex> lock(mutex_);for(const auto &weak:queries_)if(auto query=weak.lock())queries.push_back(std::move(query));}
+    bool accepted=false;
+    for(const auto &query:queries)for(const auto &update:updates)
+        if(update.identity.query_id==query->query_)accepted|=query->receive_task_status(worker,update);
+    if(accepted)signal_->notify();
 }
 void TaskSchedulerImpl::run() {
     while (true) {

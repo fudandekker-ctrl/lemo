@@ -84,6 +84,19 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if (std::chrono::steady_clock::now() > task.deadline ||
                     (scheduler.scheduling_.valid && !scheduler.scheduling_.valid(nodes[task.node].descriptor())))
                     throw NetworkError("retired Attempt termination unknown");
+                RemoteStatus status;
+                if(scheduler.uses_task_status_updates(task.node)) {
+                    if(task.retiring.valid()) {task.retiring.get();task.cancel_sent=true;}
+                    if(!task.cancel_sent) {
+                        auto cancel=scheduler.backend_->send_cancel(task.node,request.spec.identity);
+                        auto work=scheduler.transport_pool_->submit([cancel]{cancel();return RemoteStatus{"queued",0,{},{},{}};});
+                        if(work)task.retiring=std::move(*work);
+                        continue;
+                    }
+                    const auto *notice=scheduler.task_status_notice(task.node,request.spec.identity);
+                    if(!notice || !terminal_task_status(notice->state))continue;
+                    status.state=notice->state;
+                } else {
                 if (!task.retiring.valid()) {
                     auto cancel = scheduler.backend_->send_cancel(task.node, request.spec.identity);
                     auto status = scheduler.backend_->fetch_status(task.node, request.spec.identity);
@@ -92,13 +105,15 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                     continue;
                 }
                 if (!reply_ready(task.retiring)) continue;
-                const auto status = task.retiring.get();
+                status = task.retiring.get();
+                }
                 if (status.state == "queued" || status.state == "running") continue;
                 check(status.state == "succeeded" || status.state == "failed" || status.state == "fetch_failed" ||
                     status.state == "cancelled" || status.state == "lost", "invalid retired Attempt status");
                 if (scheduler.scheduling_.release)
                     scheduler.scheduling_.release(nodes[task.node].descriptor(), request.spec.identity);
                 task.active = false; --occupied[task.node];
+                scheduler.pushed_status_.erase(remote_task_key(request.spec.identity));
                 scheduler.record(task.history_index, "cancelled", "Stage Attempt retired; late result ignored");
                 continue;
             }
@@ -169,6 +184,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         state.waiting_since=std::chrono::steady_clock::now();
         --occupied[state.node];
         state.active = false; state.submitted = false;
+        scheduler.pushed_status_.erase(remote_task_key(requests[i].spec.identity));
         record(state.history_index, "lost", detail);
         const TaskFailureReason reason{TaskFailureKind::ExecutorLost};
         if (reason.counts_towards_task_failures()) ++state.failures;
@@ -244,7 +260,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 continue;
             }
-            state.node = selected; state.prepared = false; state.request_snapshot.reset(); state.next_status = {}; ++attempt;
+            state.node = selected; state.prepared = false; state.cancel_sent=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
@@ -338,7 +354,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             state.submitted = true;
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.task_timeout_ms);
             record(state.history_index, "running");
-            // Managed submit is already acknowledged; request status in this turn.
+            // A push-capable Worker will notify the terminal transition. Only
+            // legacy peers need a running-task status probe after submission.
             if (!scheduler.transport_pool_) continue;
 
         }
@@ -363,13 +380,22 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 if (work) { state.reading = std::move(*work); state.next_status = now + std::chrono::milliseconds(5); }
             };
             RemoteStatus status;
+            const bool pushed=scheduler.uses_task_status_updates(state.node);
             if (state.candidate) status = {"succeeded", 0, {}, state.candidate, {}};
             else if (scheduler.transport_pool_) {
                 if (!state.reading.valid()) {
+                    if(pushed) {
+                        const auto *notice=scheduler.task_status_notice(state.node,request.spec.identity);
+                        if(!notice || !terminal_task_status(notice->state))continue;
+                    }
                     request_status();
                     continue;
                 }
                 status = state.reading.get();
+                if(pushed) {
+                    const auto *notice=scheduler.task_status_notice(state.node,request.spec.identity);
+                    check(notice && status.state==notice->state,"terminal status notice/result mismatch");
+                }
             } else {
                 auto status_timer = control->measure(ControlTimings::ResultStatus);
                 status = backend_->status(state.node, request.spec.identity);
@@ -461,10 +487,11 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             } else if (status.state == "queued" || status.state == "running") {
                 // Consume and renew in one control turn. The per-Attempt 5ms
                 // launch bound prevents notification-driven busy polling.
-                if (scheduler.transport_pool_) request_status();
+                if (scheduler.transport_pool_ && !pushed) request_status();
             } else if (status.state == "lost") {
                 lose(i, status.detail);
             } else check(status.state == "queued" || status.state == "running", "unknown remote task state");
+            if(!state.active || state.selected)scheduler.pushed_status_.erase(remote_task_key(request.spec.identity));
         } catch (const NetworkError &error) { callbacks_.check_cancelled(); lose(i, error.what()); }
     }
 

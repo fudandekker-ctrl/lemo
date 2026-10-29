@@ -19,6 +19,7 @@ struct WorkerInventory {
     bool resource_ready = true;
     WorkerResourceConfig resource_config;
     uint32_t result_lease_protocol = 0; // Missing in inventory v1/v2.
+    uint32_t task_status_protocol = 0; // Missing in inventory v1/v2/v3.
 };
 
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
@@ -58,6 +59,17 @@ struct RemoteStatus {
     std::optional<ResultManifest> result;
     std::optional<uint32_t> failed_input;
 };
+
+// Advisory, acknowledged state notification. Full results/errors are fetched
+// once after a terminal notice; this message never selects an Attempt.
+struct TaskStatusUpdate {
+    uint64_t sequence = 0;
+    TaskIdentity identity;
+    std::string state;
+};
+bool terminal_task_status(const std::string &state);
+std::string encode_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
+std::vector<TaskStatusUpdate> decode_task_status_updates(const std::string &wire);
 
 // Cumulative completed-attempt wall times in nanoseconds, including failed attempts.
 // Concurrent attempts add independently; totals are not query latency or CPU time.
