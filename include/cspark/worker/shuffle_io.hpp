@@ -62,10 +62,12 @@ private:
 // adapter serves downloaded Source inputs; URI/empty bindings bypass it.
 class ShuffleReader {
 public:
+    // Verify an optional selected-output digest before accepting an owner.
     // Hold the successful owner's lease through validation. Failed primary
     // attempts release both quotas before reserving the actual fallback owner.
     std::shared_ptr<void> fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr) const;
+        const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr,
+        const std::string &expected_sha256 = {}) const;
     // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
     // All readers join before returning/throwing; first failure retains input ID.
     // finished(index, elapsed_ns, succeeded) can run concurrently; caller

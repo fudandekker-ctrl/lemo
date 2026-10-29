@@ -82,12 +82,16 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::
     try {
         std::filesystem::create_directories(entry->path.parent_path());
         if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
-        auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget);
+        auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget, request.expected_sha256);
         check_cancelled();
-        const auto actual = fingerprint_local_file(entry->path, check_cancelled);
-        check_cancelled();
-        if (actual.bytes != entry->bytes || (!source && actual.sha256 != request.expected_sha256))
-            throw ShuffleFetchFailure(request.input, "broadcast cache digest differs from selected output");
+        // Selected Exchange blocks were verified while holding the successful
+        // owner's permit. Preserve the existing size check for fixed sources.
+        if (source) {
+            const auto actual = fingerprint_local_file(entry->path, check_cancelled);
+            check_cancelled();
+            if (actual.bytes != entry->bytes)
+                throw ShuffleFetchFailure(request.input, "broadcast source size differs from fixed input");
+        }
     } catch (...) {
         std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
         {
@@ -168,11 +172,19 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner, con
     return lease;
 }
 std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-    const std::function<void()> &check_cancelled, ShuffleReadBudget *budget) const {
+    const std::function<void()> &check_cancelled, ShuffleReadBudget *budget, const std::string &expected_sha256) const {
     check_cancelled();
     const auto download = [&](const Endpoint &owner, const std::string &key) {
         auto lease = budget ? budget->reserve_read(owner,check_cancelled) : std::shared_ptr<void>{};
         RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled);
+        if (!expected_sha256.empty()) {
+            const auto actual = fingerprint_local_file(destination, check_cancelled);
+            check_cancelled();
+            if (actual.bytes != source.bytes || actual.sha256 != expected_sha256) {
+                std::error_code ignored; std::filesystem::remove(destination, ignored);
+                throw NetworkError("Shuffle input digest differs from selected output");
+            }
+        }
         return lease;
     };
     try {
@@ -206,14 +218,7 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
                     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
                 };
                 try {
-                    auto lease = fetch(request.input, request.source, request.destination, check, &budget);
-                    if (!request.expected_sha256.empty()) {
-                        check();
-                        const auto actual = fingerprint_local_file(request.destination, check);
-                        check();
-                        if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
-                            throw ShuffleFetchFailure(request.input, "broadcast input digest differs from selected output");
-                    }
+                    auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);
                 }
                 catch (...) { finished(request.input, elapsed(), false); throw; }
                 finished(request.input, elapsed(), true);
@@ -265,13 +270,7 @@ void ShuffleReader::fetch_pipeline(const std::vector<ShuffleReadRequest> &reques
                 const auto elapsed = [&] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now()-start).count()); };
                 try {
-                    auto lease = fetch(request.input, request.source, request.destination, check, &budget);
-                    if (!request.expected_sha256.empty()) {
-                        const auto actual = fingerprint_local_file(request.destination, check);
-                        check();
-                        if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
-                            throw ShuffleFetchFailure(request.input, "pipeline input digest differs from selected output");
-                    }
+                    auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);
                 } catch (...) { finished(request.input, elapsed(), false); throw; }
                 finished(request.input, elapsed(), true);
                 auto slot = std::make_shared<Slot>(); slot->index = index;
