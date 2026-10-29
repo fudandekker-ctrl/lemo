@@ -35,7 +35,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
-| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
+| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（cspark、cspark_pg或cluster_membership_server_fixture）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 900 秒；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |
@@ -75,3 +75,17 @@ DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 1
 每次准备/执行创建新目录，打印 `report.json` 路径。报告记录源码摘要、checkout、测试选择/具名场景、构建与测试并发、依赖需求、实际注册、逐步命令日志及逐项结果；CTest 另有 JUnit XML。预检或准备失败为 `environment-failure`，实际测试失败为 `test-failure`，缺失/跳过项不视为通过。只准备成功为 `prepared`，不声明测试通过。
 
 退出码：0 成功（须区分 list/check/prepare/run 模式），1 测试失败，2 环境/选择/准备失败，130 中断。失败复验不会追改首次日志。是否需要完整回归仍按[测试选择规则](README.md)确定；不得因为入口统一而每次默认全量，局部修改优先具名选择。
+
+## 显式远程组群验收
+
+`membership_remote` 是必须按名称显式选择的外部环境检查，不随 `--suite all` 或 `--suite system` 自动连接远端。通过 `CSPARK_MEMBERSHIP_REMOTE_CONFIG` 指定操作端独立JSON文件；没有配置时明确失败，不用跳过伪装成通过。配置只保存主机、独立目录、已存在的镜像ID、只读依赖位置和SSH control socket目录，不保存口令或私钥。
+
+```sh
+python3 scripts/run_tests.py --tests membership_remote --list
+CSPARK_MEMBERSHIP_REMOTE_CONFIG=/ops/membership.json \
+  python3 scripts/run_tests.py --tests membership_remote --jobs 1 --build-jobs 1 --prepare-timeout 3600
+```
+
+该检查在新建的远端目录内准备当前源码，通过远端同一runner核验固定依赖并单任务构建测试服务；不会复用其他活动checkout的build或安装软件。测试服务使用生产ClusterQueryService/Registry/transport，拒绝SQL；轻量Worker夹具通过真实TCP提供inventory并发送注册与上报心跳，不实例化大量DuckDB。当前场景为1000/5000/12000成员逐级接入、短暂停报、连接重建以及部分成员超过默认租约后的重新加入。停报只影响自有发送协程，不修改宿主防火墙或qdisc。
+
+构建容器限1核/2GiB，master限1核/1GiB，发生器限0.75核/768MiB；不调整宿主文件描述符或网络参数。既有镜像、依赖、服务和数据只读保留；finally仅停止/移除本轮记录的容器，目录、日志及制品继续保留。报告同时保存源码清单、原生准备记录、分阶段成员与延迟、容器资源和清理结果。通过只证明该受限环境中的真实协议控制面场景，不代表万台物理机器、完整Worker客户端或SQL执行容量。

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "cspark/transport/endpoint.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <arpa/inet.h>
@@ -157,6 +158,8 @@ inline void request(int fd, uint8_t command, const std::string &value) {
 }
 
 std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value);
+void download(const Endpoint &endpoint, int timeout_ms, const std::string &key, uint64_t bytes,
+    const std::filesystem::path &destination, const std::function<void()> &check_cancelled);
 
 inline std::string session_request(const std::string &session, const std::string &payload) {
     std::ostringstream out;

@@ -311,6 +311,9 @@ def main():
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
         if args.case=='optimizer':master_args.extend(['--optimizer-rule','cost-based-join=on','--optimizer-rule','redundant-sort=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
         if args.case=='optimizer-next':master_args.extend(['--optimizer-rule','cost-based-reorder=on'])
+        # The full lifecycle fixture observes Shuffle -> AQE broadcast below.
+        # Initial Auto MapJoin would remove that transition before execution.
+        if args.case is None:master_args.extend(['--optimizer-rule','auto-mapjoin=off'])
         (root/'fixture-manifest.json').write_text(json.dumps({
             'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident', 'common_checks_executed':args.case is None,

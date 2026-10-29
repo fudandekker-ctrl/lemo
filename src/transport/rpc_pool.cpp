@@ -105,12 +105,8 @@ bool active(int fd) {
     // replaced before sending; after sending there is never an implicit replay.
     return status == 0;
 }
-} // namespace
-
-std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value) {
-    require(value.size() <= metadata_limit, "metadata too large");
-    auto &owner = pool();
-    Lease lease{owner, owner.acquire(endpoint, timeout_ms)};
+void prepare_connection(Lease &lease, const Endpoint &endpoint, int timeout_ms) {
+    auto &owner = lease.owner;
     auto &socket = lease.channel->socket;
     if (socket.fd >= 0 && !active(socket.fd)) {
         std::lock_guard<std::mutex> lock(owner.mutex); close(socket.fd); socket.fd = -1;
@@ -135,6 +131,15 @@ std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const
         socket.fd = connected.fd; connected.fd = -1;
     }
     configure(socket.fd, timeout_ms);
+}
+} // namespace
+
+std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value) {
+    require(value.size() <= metadata_limit, "metadata too large");
+    auto &owner = pool();
+    Lease lease{owner, owner.acquire(endpoint, timeout_ms)};
+    prepare_connection(lease, endpoint, timeout_ms);
+    auto &socket = lease.channel->socket;
     request(socket.fd, command, value);
     const auto response = read_header(socket.fd);
     const auto text = body(socket.fd, response.second);
@@ -143,5 +148,43 @@ std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const
     require(response.first == 0, text);
     lease.reusable = lease.channel->persistent;
     return text;
+}
+void download(const Endpoint &endpoint, int timeout_ms, const std::string &key, uint64_t bytes,
+    const std::filesystem::path &destination, const std::function<void()> &check_cancelled) {
+    if (check_cancelled) check_cancelled();
+    require(valid_key(key), "invalid artifact key");
+    auto &owner = pool();
+    Lease lease{owner, owner.acquire(endpoint, timeout_ms)};
+    prepare_connection(lease, endpoint, timeout_ms);
+    auto &socket = lease.channel->socket;
+    request(socket.fd, file_command, key);
+    const auto response = read_header(socket.fd);
+    if (response.first != 0) throw NetworkError(body(socket.fd, response.second));
+    if (response.second != bytes) throw NetworkError("artifact size mismatch");
+    const std::filesystem::path temporary = destination.string() + ".download";
+    require(!std::filesystem::exists(destination), "download destination exists");
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    require(bool(out), "cannot create download destination");
+    try {
+        char buffer[65536];
+        uint64_t remaining = bytes;
+        while (remaining) {
+            if (check_cancelled) check_cancelled();
+            const auto size = static_cast<size_t>(std::min<uint64_t>(remaining, sizeof(buffer)));
+            receive(socket.fd, buffer, size);
+            out.write(buffer, size);
+            require(bool(out), "cannot write download");
+            remaining -= size;
+        }
+        if (check_cancelled) check_cancelled();
+        out.close();
+        require(bool(out), "cannot finish download");
+        std::filesystem::rename(temporary, destination);
+    } catch (...) {
+        out.close();
+        std::filesystem::remove(temporary);
+        throw;
+    }
+    lease.reusable = lease.channel->persistent;
 }
 } // namespace cspark::transport_detail

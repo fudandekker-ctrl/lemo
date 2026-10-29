@@ -6,6 +6,8 @@
 
 - [Q75 保留侧 Inner/Left Join 重关联](q75-left-join-reassociation.md)
 
+- [万级组群机制与固定Spark源码对照](large-cluster-membership.md)
+
 - [main 全量测试与遗留断言修复](full-regression-fixes-20261028.md)
 
 - [统一测试入口与隔离准备](test-runner-20261028.md)
@@ -196,6 +198,7 @@
 - [B00：第一批分支基线](baseline.md)
 - [Web 控制台与常驻服务观测：main 集成](console-observability-integration.md)
 - [分布式批处理提交验证与修复](distributed-batch-validation.md)
+- [文件下载连接复用及 main 回归修复](file-download-pooling.md)
 - [五条 SQL：来源描述检查不再构造临时旧版计划](framework-source-validation.md)
 - [P01/S01/E01 集成记录](integration-result.md)
 - [DAG 边界 main 集成与网络测试提速](master-dag-integration.md)
