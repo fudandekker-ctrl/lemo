@@ -65,6 +65,8 @@
 
 ## 关系规划、算子与类型
 
+- [DuckDB 原生规划与跨实例片段首片](duckdb-native-fragment.md)
+
 - [M01：master 基础执行控制闭环](M01-result.md)
 - [M02 实施进度与验证证据](M02-progress.md)
 - [M02：类型化 master–worker 分布式计算](M02-result.md)

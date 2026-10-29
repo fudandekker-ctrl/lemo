@@ -1,0 +1,53 @@
+#pragma once
+
+#include <duckdb.hpp>
+#include <duckdb/parser/query_node.hpp>
+#include <duckdb/parser/sql_statement.hpp>
+#include <duckdb/planner/logical_operator.hpp>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace cspark {
+// Compile-time input contract, not a table location or an execution snapshot resolver.
+struct NativeFragmentSource {
+    uint32_t port = 0;
+    std::string identity;
+    std::vector<std::string> names;
+    std::vector<duckdb::LogicalType> types;
+};
+
+std::string native_source_function(uint32_t port);
+// Register once per database. The proxy has unknown statistics and cannot execute.
+void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source);
+
+// Owned native objects remain tied to the caller's planning context until serialized.
+struct NativeLogicalPlan {
+    duckdb::unique_ptr<duckdb::LogicalOperator> root;
+    duckdb::vector<duckdb::Identifier> names;
+    duckdb::vector<duckdb::LogicalType> types;
+};
+NativeLogicalPlan plan_native_query(duckdb::Connection &connection,
+    duckdb::unique_ptr<duckdb::SQLStatement> statement);
+
+// Internal fixed-version experiment envelope. Not a production or untrusted-input wire API.
+struct NativeFragment {
+    uint32_t format_version = 1;
+    std::string engine_version;
+    std::string payload;
+    std::vector<std::string> names;
+    std::vector<duckdb::LogicalType> types;
+};
+NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+
+struct NativeFragmentInput {
+    NativeFragmentSource source;
+    // Explicit caller-owned input query, in the declared source column order.
+    // A caller can supply an upstream fragment's result without SQL reconstruction.
+    duckdb::unique_ptr<duckdb::QueryNode> query;
+};
+// Each used port must have exactly one binding; repeated references retain bag multiplicity.
+// The receiving database must register the expected proxy definitions before deserialization.
+duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_fragment(duckdb::Connection &connection,
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs);
+} // namespace cspark

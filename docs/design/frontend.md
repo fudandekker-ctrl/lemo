@@ -4,6 +4,11 @@
 
 ## 1. 目标和边界
 
+**后续目标（未实现）：** [DuckDB 规划复用方案](duckdb-distributed-planning.md)
+提出在 PG analyze/rewrite 后、业务 `standard_planner` 前从 Query 接入原生规划内核。
+该方案保留权限、缓存、Describe 和 Portal，须通过文中门槛才替换现有 Plan 导出；
+本页下述调用链继续描述当前实现，不把方案记为已完成迁移。
+
 真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写和初始优化。Spark 对应的后端关系优化、分布式物理规划和 AQE 在 cspark 的 C++ 主体内持续迁移；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 
 允许维护 PG core 补丁和必需公共/上下游接口。模块职责保持清楚，早期允许契约协同演进；成熟后通过稳定契约减少内部修改传播。拆文件、依赖或独立构建仅为辅助。

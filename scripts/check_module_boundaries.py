@@ -11,6 +11,7 @@ ALLOWED = {
     "protocol": {"protocol", "common", "transport", "storage"},
     "plan": {"plan", "common", "protocol", "storage"},
     "executor": {"executor", "common"},
+    "native_planning": {"native_planning", "common"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "plan", "common", "protocol", "transport"},
     "master": {"master", "plan", "common", "protocol", "storage", "transport", "executor"},

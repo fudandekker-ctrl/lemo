@@ -27,6 +27,14 @@
 
 ## 公共基础
 
+2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
+公共入口为 `native_planning/fragment.hpp`。它直接依赖固定 DuckDB 的原生规划接口，
+负责 SELECT 绑定/优化、内部片段 codec 和来源输入替换；不依赖角色、存储或执行器库，
+尚无生产 frontend/master/Worker 调用方。基础库及 frontend 不得反向依赖它。
+这是[规划复用方案](../design/duckdb-distributed-planning.md)的首片实验实现，
+同进程独立实例的证据见[交付记录](../work-items/duckdb-native-fragment.md)，
+不代表已经接通分布式执行或 PG Query 入口。
+
 | 模块 | 构建库 | 边界 |
 |---|---|---|
 | `common/` | `cspark_common` | 类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
