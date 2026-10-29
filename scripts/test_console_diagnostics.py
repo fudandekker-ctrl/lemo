@@ -2,15 +2,43 @@
 """Compatibility and precision checks for the console's diagnostic contracts."""
 from pathlib import Path
 import sys
+import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools/console'))
 from diagnostics import attempts,parse_plan
 from resident import Catalog,Tokens,process_info
+from server import Console
 
 
 class DiagnosticContracts(unittest.TestCase):
+    def test_completion_waits_for_execution_association(self):
+        for failed in (False,True):
+            with self.subTest(failed=failed),tempfile.TemporaryDirectory() as directory:
+                console=Console.__new__(Console)
+                console.closed=threading.Event();console.lock=threading.RLock()
+                console.gate=threading.Semaphore(1);console.cancels={};console.config={}
+                connection=Mock();connection.pid=123;connection.query.return_value=[['plan']]
+                connection.execute.return_value=iter([([{'name':'n'}],[['1']])])
+                if failed:connection.execute.side_effect=RuntimeError('query failed')
+                console.pg=Mock();console.pg.connect.return_value=connection
+                job={'id':'job','sql':'SELECT 1','mode':'execute','partitions':2,
+                     'folder':Path(directory),'status':'queued','execution_id':None}
+                def associate(current):
+                    self.assertEqual(current['status'],'running')
+                    current['execution_id']='pg-123-query'
+                console._associate=associate
+                def publish(current,**values):
+                    if values.get('status') in ('succeeded','failed'):
+                        self.assertEqual(current['execution_id'],'pg-123-query')
+                        connection.close.assert_called_once()
+                    current.update(values)
+                console._set=publish
+                console._run(job)
+                self.assertEqual(job['status'],'failed' if failed else 'succeeded')
+
     def test_attempt_terminal_tail_retains_exact_duration(self):
         rows=attempts('"query" stage-1-task-0-attempt-0 worker:1 selected "" round=2 started_ms=100000 finished_ms=100050 duration_ns=50000123')
         self.assertEqual(len(rows),1)
