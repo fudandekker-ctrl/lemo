@@ -42,6 +42,12 @@ python3 scripts/run_tests.py --suite tooling
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
+## resident 专项的夹具与公共检查
+
+`pg_resident`（不指定case）拥有公共DECIMAL往返/错误及固定Q96/Q19检查；这些断言在完整入口保留，各专项不再重复执行它们。专项仍独立启动自己的PG/master/Worker，保留其全部场景、分区数和故障检查。单独运行专项不代表公共检查也已通过。
+
+明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
+
 ## 并发与资源
 
 默认测试槽位 `min(8, CPU 数, max(1, 物理内存 GiB / 2))`；默认构建并发使用同样的内存约束、上限 12。内存探测失败时按 4 GiB 保守处理，可通过参数覆盖。此值是防止默认串行或无上限并发的启发式起点，不是已有性能校准结果，也不保证系统此刻的空闲内存。

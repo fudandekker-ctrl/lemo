@@ -58,6 +58,23 @@ def assert_shared_hash_join(physical):
     assert len(reads)==3 and {task for _,task in reads}=={0,1,2},physical
     assert all(len(ports)==2 for ports in reads.values()),physical
 
+# These focused cases do not consume the original-schema TPC-DS fixtures.
+# Unknown/manual cases retain the full fixture rather than silently losing inputs.
+FOCUSED_WITHOUT_TPCDS = frozenset({
+    'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
+    'domain-adoption', 'statistics-contract', 'source-statistics', 'optimizer',
+    'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
+    'compound-exists', 'comparison-exists', 'expression-exists', 'scalar-consumers',
+    'integer-series', 'timestamptz-range', 'count-domains', 'regr-demand',
+    'aggregate-demand', 'time-range', 'calendar-range', 'deferred-scalar',
+    'values-subqueries', 'floating-range', 'range-offsets', 'ntile',
+    'extension-assessment', 'exists-subquery', 'literal-values', 'cast-boundary',
+    'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery',
+    'fractional-ranking', 'lag-lead', 'window-initialization', 'calendar-expression',
+    'window-prefix', 'sql-udf-contract', 'uuid', 'blob', 'timestamp', 'temporal',
+    'integer-types',
+})
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
     parser.add_argument('--case',choices=['conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
@@ -112,66 +129,68 @@ def main():
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())
         q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
         assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
-        extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales','web_returns','catalog_returns','store_returns']
-        for name in extra_tables:
-            fields=pin['schemas'][name]
-            db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
-        db.execute("INSERT INTO time_dim(t_time_sk,t_hour,t_minute) VALUES (100,20,30),(101,20,29)")
-        db.execute("INSERT INTO household_demographics(hd_demo_sk,hd_dep_count) VALUES (200,7),(201,6)")
-        db.execute("INSERT INTO store(s_store_sk,s_store_name) VALUES (300,'ese'),(301,'other')")
-        db.execute("INSERT INTO store_sales(ss_sold_time_sk,ss_hdemo_sk,ss_store_sk) VALUES (100,200,300),(100,200,300),(101,200,300),(100,201,300),(100,200,301),(NULL,200,300)")
-        # Additional original-schema rows exercise Q19 without changing the
-        # pinned Q96 matches (new sales have no sold-time reference).
-        db.execute("UPDATE store SET s_zip='99999'")
-        db.execute("INSERT INTO date_dim(d_date_sk,d_moy,d_year) VALUES (1000,11,1998)")
-        db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_brand_id,i_brand,i_manufact_id,i_manufact) VALUES (1001,8,42,'brand',43,'maker')")
-        db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (3000,2000),(3001,2001),(3002,2002)")
-        db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip) VALUES (2000,'11111a'),(2000,'11111b'),(2001,'99999same'),(2002,NULL)")
-        db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_customer_sk,ss_store_sk,ss_ext_sales_price) VALUES (1000,1001,3000,300,12.34),(1000,1001,3000,300,12.34),(1000,1001,3001,300,2.00),(1000,1001,3002,300,3.00)")
-        # Original Q71 types/SQL, with duplicate and NULL sales across channels.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_moy,d_year) VALUES (1002,11,1999)")
-        db.execute("INSERT INTO time_dim(t_time_sk,t_hour,t_minute,t_meal_time) VALUES (102,8,15,'breakfast')")
-        db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_brand_id,i_brand) VALUES (1002,1,51,'union_brand')")
-        db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sold_time_sk,ws_ext_sales_price) VALUES (1002,1002,102,10.25),(1002,1002,102,10.25),(1002,1002,102,NULL)")
-        db.execute("INSERT INTO catalog_sales(cs_sold_date_sk,cs_item_sk,cs_sold_time_sk,cs_ext_sales_price) VALUES (1002,1002,102,20.50)")
-        db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_sold_time_sk,ss_ext_sales_price) VALUES (1002,1002,102,1.25)")
-        # Nonempty original Q12 rows retain every pinned source column type.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1003,DATE '1999-03-01')")
-        db.execute("INSERT INTO item(i_item_sk,i_item_id,i_item_desc,i_category,i_class,i_current_price) VALUES (1003,'win1','one','Books','class',12.34),(1004,'win2','two','Books','class',23.45)")
-        db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_ext_sales_price) VALUES (1003,1003,10.00),(1003,1003,10.00),(1003,1004,5.00),(1003,1004,NULL)")
-        # Nonempty original Q63: monthly 10/20/90/NULL -> AVG 40, NULL ignored.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_month_seq,d_moy,d_qoy,d_year) VALUES (1005,1200,1,1,1999),(1006,1201,2,2,1999),(1007,1202,3,3,1999),(1008,1203,4,4,1999)")
-        db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_manufact_id,i_category,i_class,i_brand) VALUES (1005,9,77,'Books','personal','scholaramalgamalg #14')")
-        db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_store_sk,ss_sales_price) VALUES (1005,1005,300,10.00),(1006,1005,300,20.00),(1007,1005,300,90.00),(1008,1005,300,NULL)")
-        # Original Q49 types and SQL: opposite peer groups in two rankings.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_year,d_moy) VALUES (1010,2001,12)")
-        for prefix,returns,rprefix,ordercol,amountcol in [('ws','web_returns','wr','order_number','return_amt'),('cs','catalog_returns','cr','order_number','return_amount'),('ss','store_returns','sr','ticket_number','return_amt')]:
-            sales={'ws':'web_sales','cs':'catalog_sales','ss':'store_sales'}[prefix]
-            for i,quantity,amount in [(1,10,20000),(2,10,30000),(3,30,20000)]:
-                db.execute('INSERT INTO '+sales+'('+prefix+'_item_sk,'+prefix+'_'+ordercol+','+prefix+'_sold_date_sk,'+prefix+'_quantity,'+prefix+'_net_paid,'+prefix+'_net_profit) VALUES (?,?,?,?,?,?)',[5000+i,6000+i,1010,100,50000,2])
-                db.execute('INSERT INTO '+returns+'('+rprefix+'_item_sk,'+rprefix+'_'+ordercol+','+rprefix+'_return_quantity,'+rprefix+'_'+amountcol+') VALUES (?,?,?,?)',[5000+i,6000+i,quantity,amount])
-        # Original Q51: two dates where web running sales exceed store; a later
-        # store-only day exercises FULL JOIN NULL extension and running MAX fill.
-        db.execute("UPDATE date_dim SET d_date=DATE '1999-01-01'+CAST(d_date_sk-1005 AS INTEGER) WHERE d_date_sk BETWEEN 1005 AND 1008")
-        db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sales_price) VALUES (1005,1005,15.00),(1006,1005,70.00),(1006,NULL,999.00)")
+        extra_tables=[]
+        if args.case not in FOCUSED_WITHOUT_TPCDS:
+            extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales','web_returns','catalog_returns','store_returns']
+            for name in extra_tables:
+                fields=pin['schemas'][name]
+                db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
+            db.execute("INSERT INTO time_dim(t_time_sk,t_hour,t_minute) VALUES (100,20,30),(101,20,29)")
+            db.execute("INSERT INTO household_demographics(hd_demo_sk,hd_dep_count) VALUES (200,7),(201,6)")
+            db.execute("INSERT INTO store(s_store_sk,s_store_name) VALUES (300,'ese'),(301,'other')")
+            db.execute("INSERT INTO store_sales(ss_sold_time_sk,ss_hdemo_sk,ss_store_sk) VALUES (100,200,300),(100,200,300),(101,200,300),(100,201,300),(100,200,301),(NULL,200,300)")
+            # Additional original-schema rows exercise Q19 without changing the
+            # pinned Q96 matches (new sales have no sold-time reference).
+            db.execute("UPDATE store SET s_zip='99999'")
+            db.execute("INSERT INTO date_dim(d_date_sk,d_moy,d_year) VALUES (1000,11,1998)")
+            db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_brand_id,i_brand,i_manufact_id,i_manufact) VALUES (1001,8,42,'brand',43,'maker')")
+            db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (3000,2000),(3001,2001),(3002,2002)")
+            db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip) VALUES (2000,'11111a'),(2000,'11111b'),(2001,'99999same'),(2002,NULL)")
+            db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_customer_sk,ss_store_sk,ss_ext_sales_price) VALUES (1000,1001,3000,300,12.34),(1000,1001,3000,300,12.34),(1000,1001,3001,300,2.00),(1000,1001,3002,300,3.00)")
+            # Original Q71 types/SQL, with duplicate and NULL sales across channels.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_moy,d_year) VALUES (1002,11,1999)")
+            db.execute("INSERT INTO time_dim(t_time_sk,t_hour,t_minute,t_meal_time) VALUES (102,8,15,'breakfast')")
+            db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_brand_id,i_brand) VALUES (1002,1,51,'union_brand')")
+            db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sold_time_sk,ws_ext_sales_price) VALUES (1002,1002,102,10.25),(1002,1002,102,10.25),(1002,1002,102,NULL)")
+            db.execute("INSERT INTO catalog_sales(cs_sold_date_sk,cs_item_sk,cs_sold_time_sk,cs_ext_sales_price) VALUES (1002,1002,102,20.50)")
+            db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_sold_time_sk,ss_ext_sales_price) VALUES (1002,1002,102,1.25)")
+            # Nonempty original Q12 rows retain every pinned source column type.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1003,DATE '1999-03-01')")
+            db.execute("INSERT INTO item(i_item_sk,i_item_id,i_item_desc,i_category,i_class,i_current_price) VALUES (1003,'win1','one','Books','class',12.34),(1004,'win2','two','Books','class',23.45)")
+            db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_ext_sales_price) VALUES (1003,1003,10.00),(1003,1003,10.00),(1003,1004,5.00),(1003,1004,NULL)")
+            # Nonempty original Q63: monthly 10/20/90/NULL -> AVG 40, NULL ignored.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_month_seq,d_moy,d_qoy,d_year) VALUES (1005,1200,1,1,1999),(1006,1201,2,2,1999),(1007,1202,3,3,1999),(1008,1203,4,4,1999)")
+            db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_manufact_id,i_category,i_class,i_brand) VALUES (1005,9,77,'Books','personal','scholaramalgamalg #14')")
+            db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_store_sk,ss_sales_price) VALUES (1005,1005,300,10.00),(1006,1005,300,20.00),(1007,1005,300,90.00),(1008,1005,300,NULL)")
+            # Original Q49 types and SQL: opposite peer groups in two rankings.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_year,d_moy) VALUES (1010,2001,12)")
+            for prefix,returns,rprefix,ordercol,amountcol in [('ws','web_returns','wr','order_number','return_amt'),('cs','catalog_returns','cr','order_number','return_amount'),('ss','store_returns','sr','ticket_number','return_amt')]:
+                sales={'ws':'web_sales','cs':'catalog_sales','ss':'store_sales'}[prefix]
+                for i,quantity,amount in [(1,10,20000),(2,10,30000),(3,30,20000)]:
+                    db.execute('INSERT INTO '+sales+'('+prefix+'_item_sk,'+prefix+'_'+ordercol+','+prefix+'_sold_date_sk,'+prefix+'_quantity,'+prefix+'_net_paid,'+prefix+'_net_profit) VALUES (?,?,?,?,?,?)',[5000+i,6000+i,1010,100,50000,2])
+                    db.execute('INSERT INTO '+returns+'('+rprefix+'_item_sk,'+rprefix+'_'+ordercol+','+rprefix+'_return_quantity,'+rprefix+'_'+amountcol+') VALUES (?,?,?,?)',[5000+i,6000+i,quantity,amount])
+            # Original Q51: two dates where web running sales exceed store; a later
+            # store-only day exercises FULL JOIN NULL extension and running MAX fill.
+            db.execute("UPDATE date_dim SET d_date=DATE '1999-01-01'+CAST(d_date_sk-1005 AS INTEGER) WHERE d_date_sk BETWEEN 1005 AND 1008")
+            db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sales_price) VALUES (1005,1005,15.00),(1006,1005,70.00),(1006,NULL,999.00)")
 
-        # Nonempty original Q32/Q92: 10/20/90/NULL -> mean 40, threshold 52.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1020,DATE '2000-02-01')")
-        db.execute("INSERT INTO item(i_item_sk,i_manufact_id) VALUES (1020,977),(1021,350)")
-        db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_discount_amt) VALUES (1020,1020,10.00),(1020,1020,20.00),(1020,1020,90.00),(1020,1020,NULL)")
-        db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_discount_amt) VALUES (1021,1020,10.00),(1021,1020,20.00),(1021,1020,90.00),(1021,1020,NULL)")
-        # Original Q45: one IN match, one OR match, and an UNKNOWN rejected row.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_qoy,d_year) VALUES (1030,2,2001)")
-        db.execute("INSERT INTO item(i_item_sk,i_item_id) VALUES (2,'mark-in'),(3,NULL),(1030,'mark-out')")
-        db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip,ca_city) VALUES (1030,'00000','alpha'),(1031,'85669','beta')")
-        db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (1030,1030),(1031,1031)")
-        db.execute("INSERT INTO web_sales(ws_item_sk,ws_bill_customer_sk,ws_sold_date_sk,ws_sales_price) VALUES (2,1030,1030,10.00),(1030,1031,1030,20.00),(1030,1030,1030,30.00)")
-        # Original Q58: exact source decimals, one common week and nonempty item.
-        db.execute("INSERT INTO date_dim(d_date_sk,d_date,d_week_seq) VALUES (1040,DATE '2000-01-03',100)")
-        db.execute("INSERT INTO item(i_item_sk,i_item_id) VALUES (1040,'comparison')")
-        db.execute("INSERT INTO store_sales(ss_item_sk,ss_sold_date_sk,ss_ext_sales_price) VALUES (1040,1040,100.00)")
-        db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_sales_price) VALUES (1040,1040,100.00)")
-        db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_sales_price) VALUES (1040,1040,100.00)")
+            # Nonempty original Q32/Q92: 10/20/90/NULL -> mean 40, threshold 52.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1020,DATE '2000-02-01')")
+            db.execute("INSERT INTO item(i_item_sk,i_manufact_id) VALUES (1020,977),(1021,350)")
+            db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_discount_amt) VALUES (1020,1020,10.00),(1020,1020,20.00),(1020,1020,90.00),(1020,1020,NULL)")
+            db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_discount_amt) VALUES (1021,1020,10.00),(1021,1020,20.00),(1021,1020,90.00),(1021,1020,NULL)")
+            # Original Q45: one IN match, one OR match, and an UNKNOWN rejected row.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_qoy,d_year) VALUES (1030,2,2001)")
+            db.execute("INSERT INTO item(i_item_sk,i_item_id) VALUES (2,'mark-in'),(3,NULL),(1030,'mark-out')")
+            db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip,ca_city) VALUES (1030,'00000','alpha'),(1031,'85669','beta')")
+            db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (1030,1030),(1031,1031)")
+            db.execute("INSERT INTO web_sales(ws_item_sk,ws_bill_customer_sk,ws_sold_date_sk,ws_sales_price) VALUES (2,1030,1030,10.00),(1030,1031,1030,20.00),(1030,1030,1030,30.00)")
+            # Original Q58: exact source decimals, one common week and nonempty item.
+            db.execute("INSERT INTO date_dim(d_date_sk,d_date,d_week_seq) VALUES (1040,DATE '2000-01-03',100)")
+            db.execute("INSERT INTO item(i_item_sk,i_item_id) VALUES (1040,'comparison')")
+            db.execute("INSERT INTO store_sales(ss_item_sk,ss_sold_date_sk,ss_ext_sales_price) VALUES (1040,1040,100.00)")
+            db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_sales_price) VALUES (1040,1040,100.00)")
+            db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_sales_price) VALUES (1040,1040,100.00)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -293,6 +312,11 @@ def main():
         if args.case in ('source-statistics','optimizer','optimizer-next'):master_args.extend(['--analyze-statistics','on'])
         if args.case=='optimizer':master_args.extend(['--optimizer-rule','cost-based-join=on','--optimizer-rule','redundant-sort=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
         if args.case=='optimizer-next':master_args.extend(['--optimizer-rule','cost-based-reorder=on'])
+        (root/'fixture-manifest.json').write_text(json.dumps({
+            'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
+            'common_checks_owner':'pg_resident', 'common_checks_executed':args.case is None,
+            'tables':[str(master_args[i+1]).split('=',1)[0] for i,arg in enumerate(master_args) if arg=='--table'],
+        },indent=2)+'\n')
         timing_phase('coordinator_start')
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
@@ -527,41 +551,44 @@ def main():
             assert errors,'scalar cardinality error suppressed'
             print('PASS focused Dataset properties: explicit nested order, LIMIT/OFFSET, grouped output, AVG and scalar cardinality',root)
             return
-        # Original precision/scale survives source binding, native execution and
-        # PG conversion, including 128-bit limits, tiny fractions and NULL.
-        expected_money=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row]
-                        for row in db.execute('SELECT * FROM money').fetchall()]
-        actual_money=query('SELECT id,price,wide,fraction FROM business.money')
-        assert Counter(map(tuple,actual_money))==Counter(map(tuple,expected_money)),(actual_money,expected_money)
-        assert query('SELECT s.id,s.price,s.wide,s.fraction FROM (SELECT id,price,wide,fraction FROM business.money ORDER BY id LIMIT 3) s ORDER BY s.id')==sorted(expected_money,key=lambda row:int(row[0]))
-        assert query('SELECT id FROM business.money WHERE price IS NULL')==[['3']]
-        assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money')==[['12.33','-0.01','12.34','2']]
-        assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money WHERE id>10')==[[None,None,None,'0']]
-        assert query('SELECT price+1 AS value FROM business.money ORDER BY id')==[['13.34'],['0.99'],[None]]
-        _,overflow_errors,_,_=client.query('SELECT SUM(wide) FROM business.money_overflow')
-        assert overflow_errors, 'DECIMAL SUM overflow silently published a value'
-        for typ in ('numeric(19,2)','numeric(18,3)','numeric'):
-            query('ALTER FOREIGN TABLE business.money ALTER COLUMN price TYPE '+typ)
-            failed('SELECT id FROM business.money','0A000')
-        query('ALTER FOREIGN TABLE business.money ALTER COLUMN price TYPE numeric(18,2)')
-        assert Counter(map(tuple,query('SELECT id,price,wide,fraction FROM business.money')))==Counter(map(tuple,expected_money))
+        # The full resident entry owns these shared checks; focused cases run their own assertions.
+        if args.case is None:
+            # Original precision/scale survives source binding, native execution and
+            # PG conversion, including 128-bit limits, tiny fractions and NULL.
+            expected_money=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row]
+                            for row in db.execute('SELECT * FROM money').fetchall()]
+            actual_money=query('SELECT id,price,wide,fraction FROM business.money')
+            assert Counter(map(tuple,actual_money))==Counter(map(tuple,expected_money)),(actual_money,expected_money)
+            assert query('SELECT s.id,s.price,s.wide,s.fraction FROM (SELECT id,price,wide,fraction FROM business.money ORDER BY id LIMIT 3) s ORDER BY s.id')==sorted(expected_money,key=lambda row:int(row[0]))
+            assert query('SELECT id FROM business.money WHERE price IS NULL')==[['3']]
+            assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money')==[['12.33','-0.01','12.34','2']]
+            assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money WHERE id>10')==[[None,None,None,'0']]
+            assert query('SELECT price+1 AS value FROM business.money ORDER BY id')==[['13.34'],['0.99'],[None]]
+            _,overflow_errors,_,_=client.query('SELECT SUM(wide) FROM business.money_overflow')
+            assert overflow_errors, 'DECIMAL SUM overflow silently published a value'
+            for typ in ('numeric(19,2)','numeric(18,3)','numeric'):
+                query('ALTER FOREIGN TABLE business.money ALTER COLUMN price TYPE '+typ)
+                failed('SELECT id FROM business.money','0A000')
+            query('ALTER FOREIGN TABLE business.money ALTER COLUMN price TYPE numeric(18,2)')
+            assert Counter(map(tuple,query('SELECT id,price,wide,fraction FROM business.money')))==Counter(map(tuple,expected_money))
         # The unchanged pinned Q96 must also work with actual matching rows,
         # duplicates and NULL join keys, on two independently owned Workers.
         peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-peer'],'worker-peer')
         peer_process=children[-1]
         query('SET search_path=business,pg_catalog,public; SET cspark.partitions=3')
-        q96=q96_path.read_text()
-        expected_q96=[[str(v) for v in row] for row in db.execute(q96).fetchall()]
-        assert expected_q96==[['2']] and query(q96)==expected_q96
-        (root/'q96.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q96)+')')[0][0])
-        q19_path=ROOT/'scripts/tpcds/queries/q19.sql'
-        assert hashlib.sha256(q19_path.read_bytes()).hexdigest()==pin['query_sha256']['q19.sql']
-        q19=q19_path.read_text()
-        expected_q19=[[None if v is None else str(v) for v in row] for row in db.execute(q19).fetchall()]
-        assert expected_q19==[['42','brand','43','maker','49.36']],expected_q19
-        assert query(q19)==expected_q19
-        (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
-        (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+        if args.case is None:
+            q96=q96_path.read_text()
+            expected_q96=[[str(v) for v in row] for row in db.execute(q96).fetchall()]
+            assert expected_q96==[['2']] and query(q96)==expected_q96
+            (root/'q96.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q96)+')')[0][0])
+            q19_path=ROOT/'scripts/tpcds/queries/q19.sql'
+            assert hashlib.sha256(q19_path.read_bytes()).hexdigest()==pin['query_sha256']['q19.sql']
+            q19=q19_path.read_text()
+            expected_q19=[[None if v is None else str(v) for v in row] for row in db.execute(q19).fetchall()]
+            assert expected_q19==[['42','brand','43','maker','49.36']],expected_q19
+            assert query(q19)==expected_q19
+            (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
+            (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
         if args.case=='integer-types':
             evidence=[];parameter_cases=0

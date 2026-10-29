@@ -16,6 +16,8 @@
 
 ## 前端与 SQL 接入
 
+- [resident 专项夹具与公共检查去重](resident-fixture-speedup-20261029.md)
+
 - [PG 全仓观察后的标量断言修正与目录连接观测](pg-regression-observations-20261029.md)
 
 - [adapter 全量关系职责迁移：实现、验证与基线失败记录](adapter-semantic-migration.md)
