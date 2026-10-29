@@ -25,6 +25,7 @@ struct Adapter {
     bool analysis_only=false;
     std::set<uint32_t> native_nullable;
     std::vector<Schema> native_schemas;
+    uint32_t native_block_index=0,native_subquery_rhs=0;
     explicit Adapter(const CsparkPgQuery &query,bool analysis=false):q(query),analysis_only(analysis){
         require((q.sources>=1 || q.native_blocks) && q.sources<=128 && (!q.sources || q.bindings) && q.outputs && q.outputs<=10000 && (q.target || q.native_blocks),"invalid PG query dimensions");
         for(uint32_t i=0;i<q.sources;++i){auto seed=decode_bound_plan(text_wire(q.bindings[i]));require(!seed.relational && !seed.source_name.empty(),"invalid source binding");seeds.push_back(std::move(seed));}
@@ -102,6 +103,28 @@ struct Adapter {
     }
     Expression native_expression(const CsparkPgExpr *e,unsigned depth=0){
         visit(e,depth);
+        if(e->kind==CSPARK_PG_SCALAR && e->value &&
+            (!std::strcmp(e->value,"__cspark_native_outer_ref") || !std::strcmp(e->value,"__cspark_native_subquery") || !std::strcmp(e->value,"__cspark_native_subquery_column"))) {
+            require(q.native_blocks && e->slot && !e->relation,"native scoped subquery ABI identity");
+            BoundExpression value{ExpressionKind::Scalar,type(e->type),true};value.name=e->value;value.integer=e->slot;
+            if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+            if(value.name=="__cspark_native_outer_ref") {
+                require(e->children==1 && e->args[0] && e->args[0]->kind==CSPARK_PG_COLUMN && e->slot<=64,"native outer reference ABI shape");
+                auto owner=native_block_index;for(uint32_t level=0;level<e->slot;++level){require(owner && owner<=q.native_blocks,"native outer reference ABI depth");owner=q.native_block[owner-1].parent;}require(owner && owner<=q.native_blocks,"native outer reference ABI owner");
+                const auto &block=q.native_block[owner-1];const auto &column=*e->args[0];require(column.relation && column.relation<=block.inputs && block.input,"native outer reference ABI input");
+                const auto &input=block.input[column.relation-1];auto schema=composition_schema(input.schema,input.fields);
+                require(column.slot && column.slot<=schema.size() && unsigned(schema[column.slot-1].type.kind)==column.type && column.type==e->type,"native outer reference ABI column");
+                auto bound=*bind_column(column.relation,"s"+std::to_string(column.relation),schema,schema[column.slot-1].name);bound.nullable=true;
+                value.type=bound.type;value.children={std::make_shared<const BoundExpression>(std::move(bound))};
+            } else {
+                require(!e->children,"native subquery reference ABI arity");
+                if(value.name=="__cspark_native_subquery_column") {
+                    require(native_subquery_rhs && native_subquery_rhs<=q.native_blocks,"native quantified column ABI context");const auto &rhs=q.native_block[native_subquery_rhs-1];
+                    auto schema=composition_schema(rhs.schema,rhs.outputs);require(e->slot<=schema.size() && unsigned(schema[e->slot-1].type.kind)==e->type,"native quantified column ABI type");value.type=schema[e->slot-1].type;
+                }
+            }
+            return std::make_shared<const BoundExpression>(std::move(value));
+        }
         if(e->kind==CSPARK_PG_COLUMN && q.native_blocks) {
             require(e->relation && e->relation<=native_schemas.size() && e->slot && e->slot<=native_schemas[e->relation-1].size(),"native scoped column position");
             const auto &schema=native_schemas[e->relation-1];const auto &field=schema[e->slot-1];
@@ -218,7 +241,7 @@ struct Adapter {
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
         BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_relations?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
-        for(uint32_t n=0;n<q.native_blocks;++n){const auto &b=q.native_block[n];NativeQueryBlock out;
+        for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
             require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || b.target),"native block ABI arrays");
             out.kind=static_cast<NativeQueryKind>(b.kind);if(b.kind>=3)result.native_query_version=std::max(result.native_query_version,12u);out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
@@ -274,7 +297,10 @@ struct Adapter {
             if(has_grouping)result.native_query_version=std::max(result.native_query_version,14u);
             require(b.distinct_on<=10000 && (!b.distinct_on || b.distinct_on_expression),"native DISTINCT ON ABI dimensions");
             for(uint32_t i=0;i<b.distinct_on;++i)out.distinct_on.push_back(native_expression(b.distinct_on_expression[i]));
-            if(b.distinct_on)result.native_query_version=19;
+            if(b.distinct_on)result.native_query_version=std::max(result.native_query_version,19u);
+            require(b.parent<=128 && b.subqueries<=10000 && (!b.subqueries || b.subquery),"native subquery ABI dimensions");out.parent=b.parent;
+            for(uint32_t i=0;i<b.subqueries;++i){const auto &s=b.subquery[i];require(s.kind<=3,"native subquery ABI kind");native_subquery_rhs=s.query;out.subqueries.push_back({static_cast<NativeQuerySubqueryKind>(s.kind),s.query,s.test?native_expression(s.test):Expression{}});native_subquery_rhs=0;}
+            if(b.parent || b.subqueries)result.native_query_version=20;
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
         result.relational->output_schema=result.native_blocks.back().output_schema;if(analysis_only)validate_native_analysis({result});else validate_bound_plan(result);return result;
@@ -447,7 +473,7 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
         if(a->type!=b->type || a->children.size()!=b->children.size() || a->relation_id!=b->relation_id || a->column_id!=b->column_id || a->qualifier!=b->qualifier)return false;
         const auto literal=[](cspark::ExpressionKind k){using E=cspark::ExpressionKind;return k==E::Null || k==E::Integer || k==E::BooleanLiteral || k==E::TextLiteral || k==E::DecimalLiteral || k==E::DoubleLiteral;};
         if(literal(a->kind) && literal(b->kind))return a->children.empty() && b->children.empty();
-        if(a->kind!=b->kind || a->name!=b->name)return false;
+        if(a->kind!=b->kind || a->name!=b->name || a->integer!=b->integer)return false;
         for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
     };
     std::function<bool(const cspark::LocalCalendarOffset &,const cspark::LocalCalendarOffset &)> calendar_signature;
@@ -459,6 +485,8 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
     cspark::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        cspark::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
+        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];cspark::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
         cspark::require(a.distinct_on.size()==b.distinct_on.size(),"parameter binding changed native DISTINCT ON count");
         for(size_t j=0;j<a.distinct_on.size();++j)
             cspark::require(range_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");

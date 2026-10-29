@@ -65,6 +65,10 @@ typedef struct CsparkPgNativeAggregate {
     int distinct;
     const CsparkPgExpr *filter;
 } CsparkPgNativeAggregate;
+typedef struct CsparkPgNativeSubquery {
+    uint32_t kind,query;
+    const CsparkPgExpr *test;
+} CsparkPgNativeSubquery;
 typedef struct CsparkPgNativeBlock {
     /* 0 SELECT, 1/2 UNION ALL/DISTINCT, 3/4 INTERSECT DISTINCT/ALL, 5/6 EXCEPT DISTINCT/ALL. */
     uint32_t kind,left,right,inputs,joins,join_root,outputs,groups,orders;
@@ -86,6 +90,8 @@ typedef struct CsparkPgNativeBlock {
     const uint32_t **grouping_set;
     uint32_t distinct_on;
     const CsparkPgExpr **distinct_on_expression;
+    uint32_t parent,subqueries;
+    const CsparkPgNativeSubquery *subquery;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;

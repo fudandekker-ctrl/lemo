@@ -425,6 +425,27 @@ int main(){
             Handle computed(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
             check(bool(computed) && !cspark_pg_native_signature(wire.c_str(),computed.get(),&error),"cached VALUES cell structure changed silently");
         }
+        {
+            CsparkPgExpr one{CSPARK_PG_INTEGER,0,0,0,0,"1",nullptr};const CsparkPgExpr *cells[]={&one};CsparkPgField number{1,0,0,0,1,"v"},boolean{1,2,0,0,1,"v"};
+            CsparkPgNativeInput input{};input.kind=1;input.fields=1;input.alias="s1";input.schema=&number;input.rows=1;input.values=cells;
+            CsparkPgNativeJoin leaf{};leaf.source=1;CsparkPgExpr column{CSPARK_PG_COLUMN,0,1,1,0,nullptr,nullptr};CsparkPgOutput rhs_target{"v",&column};
+            CsparkPgNativeBlock blocks[2]{};blocks[0].inputs=1;blocks[0].input=&input;blocks[0].joins=blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].outputs=1;blocks[0].schema=&number;blocks[0].target=&rhs_target;blocks[0].parent=2;
+            CsparkPgExpr reference{CSPARK_PG_SCALAR,0,0,1,0,"__cspark_native_subquery",nullptr};CsparkPgOutput target{"v",&reference};
+            CsparkPgNativeSubquery subquery{};subquery.query=1;
+            blocks[1].outputs=1;blocks[1].schema=&number;blocks[1].target=&target;blocks[1].subqueries=1;blocks[1].subquery=&subquery;
+            CsparkPgQuery query{};query.outputs=1;query.native_blocks=query.native_root=2;query.native_block=blocks;
+            Handle scalar(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(scalar),error.message);
+            const auto plan=decode_bound_plan(cspark_pg_plan_wire(scalar.get()));check(plan.native_query_version==20 && plan.native_blocks[0].parent==2 && plan.native_blocks[1].subqueries.size()==1,"native lexical scalar ABI/codec");
+            subquery.kind=1;reference.type=2;blocks[1].schema=&boolean;Handle exists(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(exists),error.message);
+            CsparkPgExpr rhs_column{CSPARK_PG_SCALAR,0,0,1,0,"__cspark_native_subquery_column",nullptr};const CsparkPgExpr *predicate_args[]={&one,&rhs_column};CsparkPgExpr predicate{CSPARK_PG_COMPARE,2,0,0,2,"=",predicate_args};
+            subquery.kind=2;subquery.test=&predicate;Handle any(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(any),error.message);
+            const std::string any_wire=cspark_pg_plan_wire(any.get());one.value="2";Handle rebound(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(rebound) && cspark_pg_native_signature(any_wire.c_str(),rebound.get(),&error),"quantified parameter value changed cached signature");
+            subquery.kind=3;Handle all(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(all) && !cspark_pg_native_signature(any_wire.c_str(),all.get(),&error),"ANY/ALL semantics changed cached signature silently");
+            blocks[1].inputs=1;blocks[1].input=&input;blocks[1].joins=blocks[1].join_root=1;blocks[1].join=&leaf;
+            const CsparkPgExpr *outer_args[]={&column};CsparkPgExpr outer{CSPARK_PG_SCALAR,0,0,1,1,"__cspark_native_outer_ref",outer_args};const CsparkPgExpr *correlation_args[]={&column,&outer};CsparkPgExpr correlation{CSPARK_PG_COMPARE,2,0,0,2,"=",correlation_args};blocks[0].filter=&correlation;
+            Handle correlated(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(correlated),error.message);
+            outer.slot=2;Handle invalid(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(!invalid,"invalid lexical outer depth accepted by ABI");
+        }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};
         CsparkPgOutput expressions[]={{"sum",&add},{"id",&id}};auto extended=q;extended.target=expressions;
         Handle expression_plan(cspark_pg_adapt_native_query(&extended,&error),cspark_pg_plan_free);check(bool(expression_plan),error.message);

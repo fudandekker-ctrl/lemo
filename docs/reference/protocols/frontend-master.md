@@ -245,7 +245,7 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 
 C ABI 的 `CsparkPgNativeBlock` 尾部追加 distinct_on 数量和表达式数组，
 `CsparkPgQuery` 尾部追加布尔 `native_relations`，用于选择 Query19；它不是新的执行协议或 PG 指针载荷。
-`CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18/19 分析模板及 Composition10/11，结果协议不变。
+`CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18/19/20 分析模板及 Composition10/11/12，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 
 Portal 重绑检查 DISTINCT ON 键数量、类型与表达式结构；VALUES 保持 input kind、行数、
@@ -259,6 +259,55 @@ ORDER BY 选首行；没有 ORDER BY 或排序键并列时不承诺稳定挑选�
 既有 Worker 原生图能力已覆盖 LogicalDistinct/CrossProduct，本批不新增 Task 格式或放宽分布证明。
 Query19 的实际 Worker 版本仍由剩余图的已有 VALUES/窗口/集合等能力决定。
 具体 PG 语法接入及所选验证见[迁移记录](../../work-items/native-planning-completion.md#原生关系语法接入)。
+
+### 原生 SubLinks 与词法作用域
+
+Native Query20 / Composition12 在每块 `distinct_on` 之后、`projections` 之前新增：
+
+```text
+subqueries PARENT COUNT
+subquery KIND QUERY HAS_TEST
+[完整 BOOLEAN test 表达式]
+...
+```
+
+KIND 为 Scalar(0)、Exists(1)、Any(2)、All(3)；每块最多10000项。
+PARENT 是词法父块身份，根为0；它不是生产依赖顺序。子查询 QUERY 指向更早块，
+该子块 parent 必须指回 owner；父链必须存在、无环，外引用不能越过根。
+Scalar 的 RHS 必须单列；仅 Any/All 有完整 BOOLEAN test，不能只取第一项比较替代整个条件。
+旧 Query<=19 / Composition<=11 不接受这些字段，不可降级丢弃词法关系。
+
+C ABI 的块尾新增 `parent`、`subqueries` 和 `CsparkPgNativeSubquery` 数组，后者保存 kind/query/test；
+它们不替换既有来源、输出和参数合同。
+
+私有值描述只在 Query20 有效：`__cspark_native_outer_ref` 保存正词法层数和一个祖先输入 Column，
+按 parent 链校验字段身份；`__cspark_native_subquery` 引用本块子查询槽；
+`__cspark_native_subquery_column` 仅在该量化 test 内引用 RHS 输出序号与类型。
+它们是受校验的 owned 值，不传 PG Param/Var 指针或依赖名称猜测关联层级。
+量化 test 的直接形态为：RHS 仅一列、根为六种比较 `= <> < > <= >=` 之一，
+右侧恰为 RHS marker1，左侧不含 RHS marker。形态判别只可穿透透明分析观察器包装，实际观察记录仍保留；
+根或 RHS 的真实 CAST、布尔结构不能被剥离，lhs 内已有 CAST 则原样交给 owner。
+该形态直接使用 `SubqueryExpression.child=lhs`，在原 owner Binder 中绑定 COUNT/聚合、窗口和 GROUPING；
+ALL 沿原生比较取反加 NOT，不把 owner 表达式搬入 RHS。
+复杂 BOOLEAN test 仍走保留原结构的 wrapper；其中 owner 聚合/窗口/GROUPING 仍明确拒绝，
+RowCompareExpr 也未开放，不能把直接形态的准入扩大到任意量化谓词。
+root/lhs/RHS 的透明分析观察器均保留；RHS 需要观察时加单列恒等投影，记录比较转换前的真实列类型。
+根比较与量化结果同为 BOOLEAN，仅用于 metadata 定型，不执行业务表达式。
+
+PG 导出 scalar/EXISTS/ANY/ALL，IN/NOT IN 沿 PG 已绑定的量化形式和布尔树交接。
+元数据请求必须从完整词法 root 构造 Binder 输入，只观察本次要定型的 scope；
+相关 RHS 不能脱离 owner 单独绑定。唯一 block/input alias 保留多层捕获和同名遮蔽，
+派生/CTE 与 SubLink 的边界保持独立；一般 LATERAL、递归 CTE、目标 SRF 仍不由此开放。
+共享分析仍使用 `CSPARK_NATIVE_ANALYSIS 1`，现接受 Query18/19/20，对应 Composition10/11/12。
+purpose、输出类型和运行载荷隔离合同不变，不在 Describe 阶段执行查询。
+
+master 构造 DuckDB SubqueryExpression，由原生 Binder/去关联生成关系图。
+Any/All 保留完整三值布尔谓词，ALL 按固定内核的 NOT+ANY 规则表达；
+标量空结果、COUNT 空域初值及标量多行错误由固定内核处理，不用自建逐行 Apply。
+实际 Mark/Single/Delim 或固定 scalar-cardinality guard 图使用[格式15 / Task22](task.md#task-v22-闭合子查询图)，
+整个特殊子查询依赖域完整 Single；去关联后只剩既有 SEMI/ANTI 等普通图时继续使用其原分布资格和最低版本，
+不因 Query20 标签一律升级或一律完整 Gather。具体实现与本批选定验证见
+[迁移记录](../../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
 
 ### 共享原生类型分析 v1
 
@@ -274,7 +323,7 @@ master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来�
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
 请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION ..."`，
-内存模板标记 `native_analysis_only=true`，接受 Native Query18/19（Composition10/11）。Composition10 在每个 input 后
+内存模板标记 `native_analysis_only=true`，接受 Native Query18/19/20（Composition10/11/12）。Composition10 在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
 二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
 Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及更早布局保持不变。
@@ -316,7 +365,7 @@ Describe 结果不授权执行、隐式 CAST 或能力回退。
 分配失败为 53200、其他已捕获标准异常为 XX000。异步 C ABI 的
 `cspark_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
 普通 plan field reader 不暴露分析模板字段。
-PG native prepare 已在含 VALUES 或 Query19 关系特征的作用域树中调用该交接；
+PG native prepare 已在含 VALUES、Query19 关系特征或 Query20 SubLinks 的作用域树中调用该交接；
 运行载荷不携带观察器或未定型列提示。
 生产接入范围见[VALUES 类型交接](#原生-values-与-pg-类型交接)，分析内核证据见
 [迁移记录](../../work-items/native-planning-completion.md#共享原生分析交接)。
@@ -336,7 +385,8 @@ PG 原生路径的 VALUES 使用 Native Query18 / Composition10，不另增分�
 最后落实公开结果的 OID/NUMERIC typmod 与声明边界。opaque 中间类型留在内核，
 不能映射成任意 PG 标量；最终输出无公开适配时明确拒绝，必要边界仍需显式 CAST。
 原函数权限列表在装配前保留，仍按既有缓存/Portal 生命周期核验权限与参数签名。
-该流程作用于 VALUES、Query19 关系特征及受影响 scope，其余 scope 的分析尚未全量迁移。
+该流程作用于 VALUES、Query19 关系特征、Query20 SubLinks 及受影响 scope；
+相关子查询必须保留完整词法 root，其余 scope 的分析尚未全量迁移。
 
 Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多态标量返回类型由 DuckDB 决定，
 不根据 PG nominal 类型给中间结果加提示 CAST；`/` 使用原生除法并定型为 DOUBLE，

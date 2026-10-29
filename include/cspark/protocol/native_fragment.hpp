@@ -60,6 +60,7 @@ struct NativeTaskFragment {
     bool any_join = false; // Complete-domain LogicalAnyJoin capability.
     bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
     bool window_values = false; // Format 12: value/navigation functions, FILTER or extended aggregate windows.
+    bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
 };

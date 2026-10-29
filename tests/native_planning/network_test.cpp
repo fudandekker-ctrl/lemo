@@ -2165,6 +2165,93 @@ void values_stages(const fs::path &root,const Worker &first,const Worker &second
     }
     require(feature,"VALUES execution capability fixture was optimized away");
 }
+void subquery_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    auto lhs=source("subquery-left"),rhs=source("subquery-right");rhs.port=2;
+    std::vector<fs::path> files;std::string scan="read_parquet([";
+    for(uint32_t i=0;i<2;++i) {
+        auto file=root/("subquery-"+std::to_string(i)+".parquet");files.push_back(file);
+        oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT,'a'::VARCHAR),(1,20,'a'),(NULL,30,'n'),(2,NULL,'b'),(3,40,'c')) v(k,v,unused)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        if(i)scan+=",";scan+=sql_string(file.string());
+    }scan+="])";
+    const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
+    const Schema number{{1,"k",{},true},{2,"n",{},true}},truth{{1,"k",{},true},{2,"n",{TypeKind::Boolean},true}};
+    struct Case {std::string sql;Schema schema;bool error=false;};
+    const std::vector<Case> cases{
+        {"SELECT a.k,(SELECT count(*) FROM "+b+" b WHERE b.k=a.k) AS n FROM "+a+" a",number},
+        {"SELECT a.k,(SELECT count(*) FROM "+b+" b WHERE b.k IS NOT DISTINCT FROM a.k) AS n FROM "+a+" a",number},
+        {"SELECT a.k,(SELECT min(b.v) FROM "+b+" b WHERE b.k=a.k) AS n FROM "+a+" a",number},
+        {"SELECT a.k,EXISTS(SELECT 1 FROM "+b+" b WHERE b.k<a.k) AS n FROM "+a+" a",truth},
+        {"SELECT a.k,a.v IN (SELECT b.v FROM "+b+" b WHERE b.k=a.k) AS n FROM "+a+" a",truth},
+        {"SELECT a.k,a.v NOT IN (SELECT b.v FROM "+b+" b) AS n FROM "+a+" a",truth},
+        {"SELECT a.k,(SELECT b.v FROM "+b+" b WHERE b.k=99999) AS n FROM "+a+" a",number},
+        {"SELECT a.k,(SELECT b.v FROM "+b+" b) AS n FROM "+a+" a",number,true}};
+    bool checked=false;
+    for(size_t i=0;i<cases.size();++i) {
+        const auto &item=cases[i];auto plan=compile_automatic(item.sql,{{lhs,files},{rhs,files}},item.schema);
+        for(const auto &stage:plan.stages)if(stage.native_fragment->subqueries) {
+            require(stage.native_fragment->format_version==15 && native_task_protocol(*stage.native_fragment)==22 &&
+                stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,"subquery domain was partitioned");
+            if(!checked) {
+                auto request=task(root,"old-subquery",stage.id,*stage.native_fragment,{},{});
+                for(const auto &input:stage.native_fragment->sources) {
+                    const auto index=static_cast<uint32_t>(request.spec.inputs.size());request.spec.inputs.push_back({files[0],fs::file_size(files[0])});
+                    request.spec.input_ports.push_back({input.port,{index}});request.files.push_back({});
+                }
+                // The task() helper creates a placeholder input port.
+                request.spec.input_ports.erase(request.spec.input_ports.begin());
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-subquery-Worker");
+                old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                    require(command==worker_rpc::inventory_command,"subquery dispatched to Task21 Worker");
+                    return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 21 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                });old.start();bool rejected=false;
+                try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                require(rejected,"Task21 Worker accepted subquery graph");checked=true;
+            }
+        }
+        std::atomic<bool> removed{false};SchedulingHooks hooks;
+        const auto consumer=plan.stages.back().id;
+        const auto lost=*plan.stages.back().tasks[0].inputs[0].producer;
+        if(i==0) {
+            hooks.reserve=[&,consumer,lost](const SchedulingWorker &,const TaskIdentity &identity) {
+                if(identity.stage_id==consumer && identity.attempt_id==0 && !removed.exchange(true)) {
+                    const TaskIdentity producer{identity.query_id,lost.stage_id,lost.task_id,0};bool erased=false;
+                    for(const auto *worker:{&first,&second}) {
+                        const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/output_file_name(TaskOperation::LocalPlan,lost.port,lost.partition);
+                        if(fs::exists(path)){require(fs::remove(path),"subquery input removal failed");erased=true;break;}
+                    }require(erased,"subquery selected input missing before injected loss");
+                }return true;
+            };
+        }
+        NetworkCoordinator coordinator(root/("subquery-job-"+std::to_string(i)),{first.endpoint,second.endpoint},{},hooks);
+        std::optional<fs::path> result;bool failed=false;
+        try{result=coordinator.execute(decode_plan(encode_plan(plan,"subquery"),"subquery"));}catch(const std::exception &error){
+            if(!item.error)throw;failed=std::string(error.what()).find("More than one row")!=std::string::npos;
+        }
+        if(i==0) {
+            size_t repaired=0,invalidated=0,consumer_retries=0;bool fetched=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==lost.stage_id && attempt.identity.task_id==lost.task_id) {
+                    repaired+=attempt.identity.attempt_id==1 && attempt.state=="selected";
+                    invalidated+=attempt.identity.attempt_id==0 && attempt.state=="invalidated";
+                }
+                if(attempt.identity.stage_id==consumer) {
+                    fetched|=attempt.identity.attempt_id==0 && attempt.state=="fetch_failed";
+                    consumer_retries+=attempt.identity.attempt_id==1 && attempt.state=="selected";
+                }
+            }
+            require(removed && repaired==1 && invalidated==1 && fetched && consumer_retries==1,
+                "subquery input loss did not preserve existing lineage repair: producer repaired="+std::to_string(repaired)+
+                " invalidated="+std::to_string(invalidated)+" consumer fetched="+std::to_string(fetched)+
+                " retried="+std::to_string(consumer_retries));
+        }
+        auto expected=item.sql;
+        for(const auto &name:{a,b})for(size_t at=0;(at=expected.find(name,at))!=std::string::npos;at+=scan.size())expected.replace(at,name.size(),scan);
+        if(item.error){bool oracle_failed=false;try{oracle.query(expected);}catch(const std::exception &error){oracle_failed=std::string(error.what()).find("More than one row")!=std::string::npos;}
+            require(failed && oracle_failed,"scalar subquery cardinality error was lost");continue;}
+        require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result->string())+")) SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) d")==0,"native subquery NULL/count/bag mismatch");
+    }
+    require(checked,"subquery feature fixture was optimized away");
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -2178,6 +2265,7 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
+    subquery_stages(root,first,second,oracle);
     values_stages(root,first,second,oracle);
     hash_stages(root,first,second,a,b,oracle);
     automatic_stages(root,first,second,a,b,oracle);
@@ -2196,7 +2284,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==21 && right.inventory(second.incarnation).task_protocol==21,
+    require(left.inventory(first.incarnation).task_protocol==22 && right.inventory(second.incarnation).task_protocol==22,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2312,6 +2400,16 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        run(fs::canonical(argv[0]),root);fs::remove_all(root);return 0;
+        if(argc==2 && std::string(argv[1])=="--subqueries-only") {
+            DuckDBExecutor oracle((root/"oracle-spill").string());
+            const auto executable=fs::canonical(argv[0]);
+            Worker first(executable,root/"first"),second(executable,root/"second");
+            subquery_stages(root,first,second,oracle);
+            std::cout<<"PASS native subquery complete domains, NULL/cardinality, capability and selected-input repair\n";
+        } else {
+            require(argc==1,"unknown native network test arguments");
+            run(fs::canonical(argv[0]),root);
+        }
+        fs::remove_all(root);return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<"; evidence: "<<root<<'\n';return 1;}
 }

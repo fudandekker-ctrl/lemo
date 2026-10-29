@@ -9,7 +9,7 @@ namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
     require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" &&
-        (inventory.task_protocol==5 || inventory.task_protocol==6 || inventory.task_protocol==7 || inventory.task_protocol==8 || inventory.task_protocol==9 || inventory.task_protocol==10 || inventory.task_protocol==11 || inventory.task_protocol==12 || inventory.task_protocol==13 || inventory.task_protocol==14 || inventory.task_protocol==15 || inventory.task_protocol==16 || inventory.task_protocol==17 || inventory.task_protocol==18 || inventory.task_protocol==19 || inventory.task_protocol==20 || inventory.task_protocol==21) && inventory.remote_protocol==7 &&
+        (inventory.task_protocol==5 || inventory.task_protocol==6 || inventory.task_protocol==7 || inventory.task_protocol==8 || inventory.task_protocol==9 || inventory.task_protocol==10 || inventory.task_protocol==11 || inventory.task_protocol==12 || inventory.task_protocol==13 || inventory.task_protocol==14 || inventory.task_protocol==15 || inventory.task_protocol==16 || inventory.task_protocol==17 || inventory.task_protocol==18 || inventory.task_protocol==19 || inventory.task_protocol==20 || inventory.task_protocol==21 || inventory.task_protocol==22) && inventory.remote_protocol==7 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {

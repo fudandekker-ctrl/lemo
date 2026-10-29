@@ -52,9 +52,11 @@ struct NativeFragment {
     bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
     std::optional<NativeTopNContract> topn;
     bool window_values = false; // Format 12: value/navigation functions, FILTER or extended aggregate windows.
+    bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
 };
+bool native_subquery_graph(duckdb::LogicalOperator &root);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 

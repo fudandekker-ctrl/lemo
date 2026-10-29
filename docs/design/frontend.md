@@ -68,7 +68,8 @@ master 按 DuckDB 优化后的树递归降低子图，中间结果按父 Join �
 带作用域查询块 DAG 描述；块引用只指向先前块，局部输入与全局固定来源身份分开。
 master 从完整描述构造 DuckDB QueryNode，再进行原生绑定和优化；普通派生表不被强制物化，
 避免外层过滤/列裁剪前提前计算可失败表达式。显式 MATERIALIZED CTE 保留原生物化偏好，
-共享定义保持同一身份。递归 CTE、相关/lateral 查询仍未开放；DISTINCT ON 使用下述 Query19 合同。
+共享定义保持同一身份。递归 CTE 与一般 LATERAL 仍未开放；相关 SubLinks 使用下述 Query20 首批合同，
+DISTINCT ON 使用 Query19 合同。
 
 分布式切分保留集合分支和嵌套排序/截断边界。UNION ALL 沿既有 Narrow 拼接分支分区，
 用 read_group 保留分支来源身份及完整覆盖。可证明普通 DISTINCT 按真实去重键分桶，
@@ -126,7 +127,8 @@ Native Query v17补数值/日历RANGE偏移元数据，精确NUMERIC与INTERVAL�
 先固定共同列类型，再装配派生 Var/CTE/集合和当前表达式的 OID/typmod/coercion 及结果签名。
 类型来自同一 DuckDB builder，frontend 不重写另一套共同类型公式；
 Query18 的 `/` 和多态标量按原生定型，必要公开 INTEGER ABI 与显式声明边界仍保持。
-普通无表 SELECT1 的 PG 分类、未定标动态分数参数及相关/lateral/SubLinks 限制不由此放宽。
+普通无表 SELECT1 的 PG 分类、未定标动态分数参数与一般 LATERAL 限制不因 VALUES 放宽；
+SubLinks 的独立 Query20 范围见下文。
 内部 ExpressionGet 图采用格式14/Task21 的完整域，不能按源分区复制 VALUES。
 普通 Analyze/Describe 请求不执行数据，实际执行仍走正常 Stage/Task 和原权限/参数生命周期。
 具体版本、类型及 purpose 边界见[VALUES 协议](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)，
@@ -136,9 +138,23 @@ Query19/Composition11 接入 CROSS/comma、USING/NATURAL、Join alias 和 DISTIN
 CROSS/comma 导出已有 INNER+TRUE 关系；USING/NATURAL/alias 经 PG 已绑定 Join alias 展开，
 保留合并输出与 FULL COALESCE，再由公共 Binder 定型，不带入 PG 本地 Join/Sort/Unique 算法。
 DISTINCT ON 的键是表达式，原生图在完整域按键及排序选首行；不借普通去重的 HashDistinct 证明分桶。
-这些新关系特征及受影响父 scope 也接共享 Describe，其余映射表 scope 尚未全量切换定型入口。
+这些新关系特征及受影响父 scope 也接共享 Describe；Query20 SubLinks 进一步保留完整词法 root，
+其余映射表 scope 尚未全量切换定型入口。
 本批不增加 Worker Task 版本或改变 Attempt/完整输出权威；范围与验证见
 [关系协议](../reference/protocols/frontend-master.md#原生关系语法与-distinct-on)及[迁移记录](../work-items/native-planning-completion.md#原生关系语法接入)。
+
+Query20/Composition12 首批接入标量、EXISTS、ANY/ALL（含 IN/NOT IN 的已绑定形式），
+用词法 parent、子查询描述及完整布尔 test 保留多层外引用和同名 alias 遮蔽，
+由同一 DuckDB Binder 去关联；不先导出 PG SubPlan 或构造私有逐行 Apply。
+相关元数据分析始终从完整 root 绑定，仅观察当前 scope，不能把 RHS 拆成独立查询定型。
+实际 Mark/Single/Delim 与固定 scalar-cardinality guard 图使用格式15/Task22 的完整 Single 域；
+去关联后成为普通 SEMI/ANTI 等图时仍按实际图复用已有资格，不一律升级协议或全部 Gather。
+RHS 单列、右侧为 marker1 且 lhs 无 RHS 引用的直接六种比较，在原 owner 绑定聚合/窗口/GROUPING；
+复杂 BOOLEAN test 的这些 owner 表达式仍拒绝，RowCompareExpr 仍未开放。
+直接形态不剥离真实 CAST 或丢弃分析观察器，完整 test 载荷不表示任意表达式均准入；
+一般 LATERAL/递归 CTE/目标 SRF 继续拒绝。
+这是 M3 核心首批，不是子查询全部迁移完成，详见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)
+和[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务

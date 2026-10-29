@@ -1,3 +1,6 @@
+#include <duckdb/planner/operator/logical_delim_get.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/distribution.hpp"
@@ -204,10 +207,28 @@ void validate_range_boundary(const d::BoundWindowExpression &window,bool start) 
 }
 
 // Explicit first-slice surface, not a claim to support every native operator/CTE/Delim region.
-void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
+void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}) {
     require(depth < 128, "native fragment depth limit");
     using K = d::LogicalOperatorType;
     switch (op.type) {
+    case K::LOGICAL_DELIM_JOIN: {
+        const auto &join=op.Cast<d::LogicalComparisonJoin>();
+        require(op.children.size()==2 && !join.duplicate_eliminated_columns.empty() && !join.conditions.empty(),"native DelimJoin shape/domain");
+        const auto domain_side=join.delim_flipped?1u:0u;
+        d::vector<d::LogicalType> types;
+        for(const auto &column:join.duplicate_eliminated_columns) {require(bool(column),"missing native Delim domain column");types.push_back(column->GetReturnType());}
+        validate_fragment(*op.children[domain_side],depth+1,domains);
+        domains.push_back(std::move(types));
+        validate_fragment(*op.children[1-domain_side],depth+1,domains);
+        return;
+    }
+    case K::LOGICAL_DELIM_GET: {
+        const auto &get=op.Cast<d::LogicalDelimGet>();
+        require(op.children.empty() && !get.chunk_types.empty(),"native DelimGet shape");
+        bool matched=false;for(const auto &domain:domains)if(domain==get.chunk_types)matched=true;
+        require(matched,"native DelimGet outside matching closed domain");
+        break;
+    }
     case K::LOGICAL_EXPRESSION_GET: {
         const auto &values=op.Cast<d::LogicalExpressionGet>();
         require(op.children.size()==1 && !values.expr_types.empty() && values.expr_types.size()<=10000 &&
@@ -300,7 +321,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     }
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }
-    for (auto &child : op.children) validate_fragment(*child, depth + 1);
+    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains);
 }
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
@@ -472,6 +493,44 @@ bool any_join_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(any_join_graph(*child))return true;
     return false;
 }
+bool subqueries_graph(d::LogicalOperator &root) {
+    using O=d::LogicalOperatorType;
+    if(root.type==O::LOGICAL_DELIM_JOIN || root.type==O::LOGICAL_DELIM_GET)return true;
+    if(root.type==O::LOGICAL_COMPARISON_JOIN) {
+        const auto type=root.Cast<d::LogicalComparisonJoin>().join_type;
+        if(type==d::JoinType::MARK || type==d::JoinType::SINGLE)return true;
+    }
+    bool found=false;
+    d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression) {
+        d::ExpressionIterator::EnumerateExpression(*expression,[&](d::Expression &value) {
+            require(value.GetExpressionClass()!=d::ExpressionClass::BOUND_SUBQUERY,"unlowered subquery cannot enter native Task");
+            if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF)
+                require(value.Cast<d::BoundColumnRefExpression>().Depth()==0,"unlowered correlated column cannot enter native Task");
+            if(value.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE) {
+                const auto &call=value.Cast<d::BoundAggregateExpression>();
+                if(call.Function().GetName().GetIdentifierName()=="first") {
+                    require(call.GetChildren().size()==1 && call.GetReturnType()==call.GetChildren()[0]->GetReturnType() &&
+                        !call.IsDistinct() && !call.GetFilter() && !call.GetOrderBys(),"native scalar FIRST signature");found=true;
+                }
+            }
+            if(value.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
+                const auto &call=value.Cast<d::BoundFunctionExpression>();
+                if(call.Function().GetName().GetIdentifierName()=="error" && call.GetChildren().size()==1 &&
+                    call.GetChildren()[0]->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT) {
+                    const auto &message=call.GetChildren()[0]->Cast<d::BoundConstantExpression>().GetValue();
+                    // Existing kernels (e.g. RANGE) own their own bound guards.
+                    // Classify only the pinned scalar-cardinality guard here.
+                    if(message.type()!=d::LogicalType::VARCHAR || message.IsNull() ||
+                        message.GetValue<d::string>().rfind("More than one row returned by a subquery",0)!=0)return;
+                    require(message.GetValue<d::string>()==
+                        "More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to previous behavior of returning a random row.","native scalar error identity");found=true;
+                }
+            }
+        });
+    });
+    for(auto &child:root.children)found=subqueries_graph(*child)||found;
+    return found;
+}
 bool values_graph(d::LogicalOperator &root) {
     if(root.type==d::LogicalOperatorType::LOGICAL_EXPRESSION_GET)return true;
     for(auto &child:root.children)if(values_graph(*child))return true;
@@ -624,6 +683,7 @@ NativePartitionContract topn_partition(d::LogicalOperator &root,NativeTopNRole r
     return result;
 }
 } // namespace
+bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;
@@ -640,9 +700,10 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.window_values = window_values_graph(*plan.root);
         result.window_ranges = window_ranges_graph(*plan.root);
         result.values = values_graph(*plan.root);
+        result.subqueries = subqueries_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
-        if(result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
+        if(result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -687,6 +748,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
+        require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
+        require(!fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
@@ -703,7 +766,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
-        if(fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
+        if(fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

@@ -148,6 +148,12 @@ struct NativeQueryInput {
     std::vector<std::vector<Expression>> rows;
     std::vector<uint32_t> infer_numeric_columns;
 };
+enum class NativeQuerySubqueryKind { Scalar, Exists, Any, All };
+struct NativeQuerySubquery {
+    NativeQuerySubqueryKind kind = NativeQuerySubqueryKind::Scalar;
+    uint32_t query = 0;
+    Expression test; // Original quantified row predicate, including SQL three-valued logic.
+};
 struct NativeQueryBlock {
     NativeQueryKind kind = NativeQueryKind::Select;
     uint32_t left = 0, right = 0;
@@ -167,6 +173,8 @@ struct NativeQueryBlock {
     std::vector<NativeQueryAggregate> aggregates;
     std::vector<std::vector<uint32_t>> grouping_sets; // Ordered sets of zero-based group expression positions; duplicates are meaningful.
     std::vector<Expression> distinct_on; // Expression keys, never output ordinals.
+    uint32_t parent = 0; // Lexical query scope, zero at the root.
+    std::vector<NativeQuerySubquery> subqueries;
 };
 struct BoundPlan {
     uint32_t format_version = 1;

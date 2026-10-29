@@ -72,6 +72,7 @@ std::set<uint32_t> requested_ids(const BoundPlan &query) {
         visit(block.filter);visit(block.having);for(const auto &group:block.groups)visit(group);
         for(const auto &order:block.order)visit(order.expression);
         for(const auto &key:block.distinct_on)visit(key);
+        for(const auto &subquery:block.subqueries)visit(subquery.test);
         for(const auto &aggregate:block.aggregates) {for(const auto &arg:aggregate.arguments)visit(arg);visit(aggregate.filter);}
         for(const auto &window:block.windows) {
             for(const auto &arg:window.arguments)visit(arg);for(const auto &key:window.partitions)visit(key);

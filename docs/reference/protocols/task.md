@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v21 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v22 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 21 / Remote 7；托管集群接受 Task 5..21 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 22 / Remote 7；托管集群接受 Task 5..22 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -421,3 +421,26 @@ Worker 恢复时重新核对真实图的 VALUES 标志、单 child、列类型/�
 Task21 不改变 Remote7、Attempt 选择、完整输出验收、取消和恢复权威。
 PG 值描述与 Describe 类型交接见[原生 VALUES 协议](frontend-master.md#原生-values-与-pg-类型交接)，
 实现证据见[整体迁移记录](../../work-items/native-planning-completion.md#原生-values-接入)。
+
+### Task v22 闭合子查询图
+
+原生格式15新增：
+
+```text
+native_subqueries SUBQUERIES VALUES RANGE WINDOW_VALUES SET ANY WINDOW WINDOW_FRAMES COMPOSITION STATE_CODEC
+```
+
+SUBQUERIES 必须为1，其余位反映实际图。实际 Mark/Single Join、DelimJoin/DelimGet，
+以及固定内核标量 FIRST/cardinality-error 图需要该能力；整个依赖域为 Single 完整输入，
+无分区键或 Top-N 候选元数据，不能拆开相关域后向每个来源分区复制子查询。
+Query20 若已去关联成普通 SEMI/ANTI 等现有图，继续沿该图原有 Hash/完整域证明和协议，
+不因前端版本强制 Task22。
+
+Worker 恢复时核对真实能力、Mark/Single Join 签名，DelimJoin 的域侧及去重列，
+DelimGet 必须位于匹配类型的闭合祖先域内；不接受游离 DelimGet。
+尚未降低的 BoundSubquery 或 depth>0 的相关列不得进入 Task，固定 scalar FIRST 与
+cardinality guard 的签名/身份也须重验，不顺带开放任意 error 函数或逐行 Apply。
+旧 Worker21 在派发前拒绝，VALUES/窗口/集合/状态等实际能力位不能被降级删除。
+Remote7、Attempt 选择、输入覆盖、取消与完整输出验收继续沿原合同，不新增恢复权威。
+Query 值和词法关系见[SubLinks 协议](frontend-master.md#原生-sublinks-与词法作用域)，
+实现及选定证据见[迁移记录](../../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
