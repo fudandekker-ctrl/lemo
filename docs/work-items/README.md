@@ -249,3 +249,4 @@
 - [原生窗口：排名、ROWS frame 与分区执行](native-window.md)
 - [原生窗口帧：RANGE、GROUPS、EXCLUDE 与分数排名](native-window-frames.md)
 - [adapter / 原生逻辑与分布式物理规划整体迁移](native-planning-completion.md)
+- [原生公共类型字面值与 Portal 参数](native-types-parameters.md)

@@ -52,6 +52,11 @@ frontend Session 仍刷新固定读取上下文；master 授权并复核来源 S
 BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计划决定，Execute 不重新读取 GUC
 改写既有计划用途；正常取消/游标/Query 身份及输出权威不变。
 参数由 PG 按当前 Portal 值导出为类型化常量；结果 Schema 必须与缓存模板一致。
+原生参数沿现有14个PG类型OID映射，包括日期、UUID、BYTEA、TIME/TIMESTAMP/TIMESTAMPTZ、
+FLOAT/DOUBLE及NUMERIC；非文本类型的规范文本值通过已有CAST明确目标类型。
+直接NUMERIC参数的显式固定precision/scale cast可导出分数值，未定标分数参数仍拒绝。
+时间点采用UTC规范表示，二进制值不按字符串终止符截断；边界及验证见
+[公共类型参数记录](../../work-items/native-types-parameters.md)。
 限制和验收见[PG 原生 Query 记录](../../work-items/pg-native-query.md)及
 [表达式和参数记录](../../work-items/pg-native-expressions-parameters.md)及
 [聚合 Gather 记录](../../work-items/pg-native-aggregate-gather.md)。

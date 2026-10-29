@@ -948,6 +948,73 @@ void window_stage_contracts() {
     const auto owned_range=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
     require(owned_range.stages.back().native_fragment->format_version==9,"v11 peer RANGE frame lost capability");
 }
+void native_typed_value_contracts() {
+    using namespace cspark;
+    // Values mirror the frontend's finite ISO / UTC / per-byte BLOB mapping.
+    const std::vector<std::pair<DataType,std::string>> values{
+        {{TypeKind::BigInt}, "-9223372036854775808"},
+        {{TypeKind::Decimal,18,5}, "12.34000"},
+        {{TypeKind::Boolean}, "true"},
+        {{TypeKind::Varchar}, "quotes ' and Unicode 中文"},
+        {{TypeKind::Date}, "2024-02-29"},
+        {{TypeKind::Integer}, "-2147483648"},
+        {{TypeKind::Double}, "1.23456789012345"},
+        {{TypeKind::SmallInt}, "-32768"},
+        {{TypeKind::Float}, "1.234567"},
+        {{TypeKind::Uuid}, "00112233-4455-6677-8899-aabbccddeeff"},
+        {{TypeKind::Blob}, "\\x00\\x27\\x5c\\xff"},
+        {{TypeKind::Timestamp}, "2024-02-29 23:59:59.123456"},
+        {{TypeKind::Time}, "24:00:00.000000"},
+        {{TypeKind::TimestampTz}, "2024-02-29 23:59:59.123456+00"}
+    };
+    const Schema input{{1,"k",{},false}};
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=9;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"typed-source","s1",TableDefinition({},input)}};
+    owned.native_root=1;
+    NativeQueryBlock block;block.inputs={{1,0,"s1",input}};
+    block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.projections={{"k",bind_column(1,"s1",input,"k")}};block.output_schema=input;
+    std::string oracle="SELECT 7::BIGINT AS k";
+    for(size_t i=0;i<values.size();++i) {
+        const auto &type=values[i].first;const auto &text=values[i].second;
+        const auto literal=std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},text});
+        auto expression=cast_expression(literal,type);
+        // Decimal literals additionally test preservation of the declared scale.
+        if(type.kind==TypeKind::Decimal)expression=std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::DecimalLiteral,type,false,0,0,{},text});
+        const auto name="v"+std::to_string(i),null_name="n"+std::to_string(i);
+        block.projections.push_back({name,expression});
+        block.output_schema.push_back({static_cast<uint32_t>(2*i+2),name,type,false});
+        block.projections.push_back({null_name,cast_expression(null_expression({TypeKind::Varchar}),type)});
+        block.output_schema.push_back({static_cast<uint32_t>(2*i+3),null_name,type,true});
+        const auto native_type=native_source_definition({1,"type",{{1,"v",type,true}}}).types[0];
+        oracle+=",CAST("+d::Value(text).ToSQLString()+" AS "+native_type.ToString()+") AS "+name;
+        oracle+=",CAST(NULL AS "+native_type.ToString()+") AS "+null_name;
+    }
+    owned.relational->output_schema=block.output_schema;owned.native_blocks={block};
+    const auto wire=encode_bound_plan(owned);
+    require(encode_bound_plan(decode_bound_plan(wire))==wire,"typed values changed owned v9 encoding");
+    // compile_native_query destroys its complete planning database before return.
+    const auto compiled=compile_native_query(decode_bound_plan(wire),
+        {{"typed-source",TableDefinition({"/typed-source.parquet"},input)}},5);
+    require(compiled.stages.size()==1,"typed literal projection added execution boundaries");
+    const auto task=decode_native_task_fragment(encode_native_task_fragment(*compiled.stages[0].native_fragment));
+    require(task.output_schema==block.output_schema,"typed native output lost declared precision or type");
+    d::DuckDB database(nullptr);d::Connection receiver(database);
+    auto restored=restore_native_task_plan(receiver,task);
+    require(restored.types.size()==block.output_schema.size(),"typed native restore result width");
+    for(size_t i=0;i<restored.types.size();++i)
+        require(restored.types[i]==native_source_definition({1,"signature",{{1,"v",block.output_schema[i].type,true}}}).types[0],
+            "typed native restore changed a result type");
+    auto fragment=serialize_native_fragment(receiver,restored);
+    const auto expected=receiver.Query(oracle);
+    const auto expected_rows=collect(*expected);
+    std::vector<NativeFragmentInput> bindings;
+    bindings.push_back({native_source_definition(task.sources[0]),query(receiver,"SELECT 7::BIGINT AS k")});
+    require(run(receiver,fragment,bindings)==expected_rows,"typed literals/NULL changed across planning instance destruction");
+}
+
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
@@ -1061,6 +1128,7 @@ int main() {
         multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        native_typed_value_contracts();
         window_stage_contracts();
         composition_stage_contracts();
         distributed_composition_contracts();

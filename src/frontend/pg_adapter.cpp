@@ -117,14 +117,43 @@ struct Adapter {
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
         if(e->type==unsigned(TypeKind::Decimal) && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+        if(e->kind==CSPARK_PG_CAST && value.type.kind==TypeKind::Decimal && e->children==1 &&
+            e->args[0]->kind==CSPARK_PG_DECIMAL) {
+            // The declared fixed cast is the public numeric boundary. Bind the
+            // canonical numeric text directly at that boundary instead of first
+            // inferring a narrower/different scale from this Portal's value.
+            BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},text(e->args[0]->value),0,{}};
+            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),value.type);
+        }
         for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
         switch(e->kind){
         case CSPARK_PG_INTEGER:{value.kind=ExpressionKind::Integer;const auto literal=text(e->value);const auto parsed=std::from_chars(literal.data(),literal.data()+literal.size(),value.integer);require(parsed.ec==std::errc{} && parsed.ptr==literal.data()+literal.size(),"native integer literal");break;}
         case CSPARK_PG_NULL:break;
         case CSPARK_PG_BOOLEAN:value.kind=ExpressionKind::BooleanLiteral;require(text(e->value)=="t" || text(e->value)=="f","native boolean literal");value.integer=text(e->value)=="t";break;
-        case CSPARK_PG_TEXT:value.kind=ExpressionKind::TextLiteral;value.name=text(e->value);break;
+        case CSPARK_PG_DATE:
+        case CSPARK_PG_TEXT: {
+            const auto literal=text(e->value);
+            const auto target=value.type;
+            require(e->kind!=CSPARK_PG_DATE || target.kind==TypeKind::Date,"native date literal type");
+            require(target.kind==TypeKind::Varchar || target.kind==TypeKind::Date || target.kind==TypeKind::Uuid ||
+                target.kind==TypeKind::Blob || target.kind==TypeKind::Timestamp || target.kind==TypeKind::Time ||
+                target.kind==TypeKind::TimestampTz,"native text literal type");
+            value.kind=ExpressionKind::TextLiteral;value.type={TypeKind::Varchar};value.nullable=false;value.name=literal;
+            return cast_expression(std::make_shared<const BoundExpression>(std::move(value)),target);
+        }
         case CSPARK_PG_DOUBLE:value.kind=ExpressionKind::DoubleLiteral;value.name=text(e->value);break;
-        case CSPARK_PG_DECIMAL:return decimal_expression(text(e->value));
+        case CSPARK_PG_DECIMAL: {
+            const auto literal=text(e->value);
+            if(e->precision) {
+                BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},literal,0,{}};
+                return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),value.type);
+            }
+            if(literal.find('.')!=std::string::npos)return decimal_expression(literal);
+            // The admitted unconstrained integral NUMERIC parameter domain is
+            // DECIMAL(38,0), including values without a decimal point.
+            BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},literal,0,{}};
+            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),{TypeKind::Decimal,38,0});
+        }
         case CSPARK_PG_COMPARE:value.kind=ExpressionKind::Compare;value.name=text(e->value);break;
         case CSPARK_PG_AND:value.kind=ExpressionKind::And;break;
         case CSPARK_PG_OR:value.kind=ExpressionKind::Or;break;

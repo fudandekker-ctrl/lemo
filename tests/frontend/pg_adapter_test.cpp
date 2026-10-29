@@ -215,6 +215,31 @@ int main(){
         check(native_value.native_query && native_value.native_query_version==2 && encode_bound_plan(native_value)==native_wire &&
             native_value.relational->output_schema[0].type==relational.relational->output_schema[0].type,"native Query value roundtrip");
         check(cspark_pg_native_signature(native_wire.c_str(),native.get(),&error),"native signature rejected itself");
+        // Typed frontend literals use the existing VARCHAR->CAST representation,
+        // so no PG output format or new wire literal reaches the master binder.
+        for(const auto &entry:std::vector<std::pair<uint32_t,const char *>>{
+            {4,"2026-10-29"},{9,"00112233-4455-6677-8899-aabbccddeeff"},{10,"\\x00\\xff"},
+            {11,"2026-10-29 12:34:56.123456"},{12,"24:00:00.000000"},{13,"2026-10-29 12:34:56.123456+00"}}) {
+            CsparkPgExpr typed{};typed.kind=entry.first==4?CSPARK_PG_DATE:CSPARK_PG_TEXT;typed.type=entry.first;typed.value=entry.second;
+            CsparkPgOutput output{"typed",&typed};auto literal_query=q;literal_query.outputs=1;literal_query.target=&output;
+            Handle adapted(cspark_pg_adapt_native_query(&literal_query,&error),cspark_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(adapted.get()));const auto &expression=decoded.relational->projections[0].expression;
+            check(expression->kind==ExpressionKind::Cast && unsigned(expression->type.kind)==entry.first &&
+                expression->children[0]->kind==ExpressionKind::TextLiteral && expression->children[0]->type==DataType{TypeKind::Varchar} &&
+                expression->children[0]->name==entry.second,"native typed literal lost explicit cast or canonical bytes");
+            typed.kind=CSPARK_PG_NULL;typed.value=nullptr;
+            Handle null_value(cspark_pg_adapt_native_query(&literal_query,&error),cspark_pg_plan_free);check(bool(null_value),error.message);
+            check(cspark_pg_native_signature(cspark_pg_plan_wire(adapted.get()),null_value.get(),&error),"typed NULL changed native cached signature");
+        }
+        {
+            CsparkPgExpr decimal{};decimal.kind=CSPARK_PG_DECIMAL;decimal.type=1;decimal.precision=18;decimal.scale=4;decimal.value="123.4500";
+            CsparkPgOutput output{"decimal",&decimal};auto literal_query=q;literal_query.outputs=1;literal_query.target=&output;
+            Handle adapted(cspark_pg_adapt_native_query(&literal_query,&error),cspark_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(adapted.get()));
+            check(decoded.relational->projections[0].expression->type==DataType{TypeKind::Decimal,18,4},"native fixed DECIMAL literal type changed");
+            const std::string cached=cspark_pg_plan_wire(adapted.get());decimal.kind=CSPARK_PG_NULL;decimal.value=nullptr;
+            Handle null_value(cspark_pg_adapt_native_query(&literal_query,&error),cspark_pg_plan_free);check(bool(null_value) && cspark_pg_native_signature(cached.c_str(),null_value.get(),&error),"fixed DECIMAL NULL changed cached signature");
+        }
         const char *three_bindings[]={bindings[0],bindings[1],bindings[0]},*three_aliases[]={"a","b","c"};
         auto third=id;third.relation=3;const CsparkPgExpr *third_args[]={&right,&third};
         CsparkPgExpr third_join{CSPARK_PG_COMPARE,2,0,0,2,"=",third_args};

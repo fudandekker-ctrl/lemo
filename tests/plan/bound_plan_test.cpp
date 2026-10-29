@@ -1565,6 +1565,34 @@ int main() {
                 NativeQueryBlock set;set.kind=NativeQueryKind::UnionDistinct;set.left=1;set.right=2;set.output_schema=leaf.output_schema;
                 composed.native_blocks={leaf,derived,set};composed.native_root=3;composed.relational->output_schema=set.output_schema;
                 const auto wire=encode_bound_plan(composed);check(wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_bound_plan(decode_bound_plan(wire))==wire);
+                // New frontend literal/parameter mappings use the existing v9
+                // CAST(VARCHAR) representation, not a new wire expression kind.
+                auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;
+                auto &typed_block=typed.native_blocks[0];typed_block.materialized=false;
+                typed_block.projections.clear();typed_block.output_schema.clear();
+                const std::vector<std::pair<DataType,std::string>> typed_values{
+                    {{TypeKind::Date},"2024-02-29"},
+                    {{TypeKind::Uuid},"00112233-4455-6677-8899-aabbccddeeff"},
+                    {{TypeKind::Blob},"\\x00\\xff"},
+                    {{TypeKind::Timestamp},"2024-02-29 23:59:59.123456"},
+                    {{TypeKind::Time},"24:00:00.000000"},
+                    {{TypeKind::TimestampTz},"2024-02-29 23:59:59.123456+00"},
+                    {{TypeKind::Decimal,18,5},"12.34000"},
+                    {{TypeKind::Float},"1.234567"},{{TypeKind::Double},"1.23456789012345"}
+                };
+                for(size_t i=0;i<typed_values.size();++i) {
+                    const auto &value=typed_values[i];const auto name="value"+std::to_string(i),null_name="null"+std::to_string(i);
+                    const auto literal=std::make_shared<const BoundExpression>(BoundExpression{
+                        ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},value.second});
+                    typed_block.projections.push_back({name,cast_expression(literal,value.first)});
+                    typed_block.output_schema.push_back({static_cast<uint32_t>(2*i+1),name,value.first,false});
+                    typed_block.projections.push_back({null_name,cast_expression(null_expression({TypeKind::Varchar}),value.first)});
+                    typed_block.output_schema.push_back({static_cast<uint32_t>(2*i+2),null_name,value.first,true});
+                }
+                typed.relational->output_schema=typed_block.output_schema;
+                const auto typed_wire=encode_bound_plan(typed);const auto restored_typed=decode_bound_plan(typed_wire);
+                check(typed_wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_bound_plan(restored_typed)==typed_wire &&
+                    restored_typed.native_blocks[0].output_schema==typed_block.output_schema);
                 auto bad=composed;bad.native_blocks[1].inputs[0].query=2;rejects([&]{encode_bound_plan(bad);});
                 bad=composed;bad.native_blocks[2].left=3;rejects([&]{encode_bound_plan(bad);});
                 bad=composed;bad.native_blocks[1].inputs[0].schema[0].name="wrong";rejects([&]{encode_bound_plan(bad);});

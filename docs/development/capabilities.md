@@ -46,6 +46,9 @@ Native Query v11 增加有序默认/无偏移 RANGE、带整数偏移 GROUPS、E
 percent_rank/cume_dist；有偏移 RANGE、窗口 DISTINCT/FILTER、lag/lead 仍未开放。
 新语义实际图需格式9/Task15，旧窗口仍格式8/Task14，见[窗口记录](../work-items/native-window.md)
 及[帧扩展](../work-items/native-window-frames.md)。
+原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
+NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
+[类型参数记录](../work-items/native-types-parameters.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

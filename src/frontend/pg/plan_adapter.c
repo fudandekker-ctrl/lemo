@@ -382,7 +382,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             value=context->params->paramFetch?context->params->paramFetch(context->params,param->paramid,false,&fetched):&context->params->params[param->paramid-1];
             if(!value || value->ptype!=param->paramtype)
                 ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: parameter $%d type mismatch",param->paramid)));
-            if(param->paramtype==NUMERICOID && !value->isnull){
+            if(param->paramtype==NUMERICOID && !value->isnull && !(context->native_query && param->paramtypmod>=VARHDRSZ)){
                 char *literal=DatumGetCString(DirectFunctionCall1(numeric_out,value->value));char *dot=strchr(literal,'.');char *digit;
                 if(dot)for(digit=dot+1;*digit;++digit)if(*digit!='0')cspark_pg_unsupported("fractional unconstrained NUMERIC parameter has no fixed result scale");
                 integral_numeric_parameter=true;
@@ -634,7 +634,13 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             (list_length(f->args)!=1 && !(f->funcresulttype==NUMERICOID && list_length(f->args)==2)))cspark_pg_unsupported(psprintf("function or explicit cast unsupported: %s source=%u target=%u args=%d form=%d",get_func_name(f->funcid),source,f->funcresulttype,list_length(f->args),f->funcformat));
         out->kind=(f->funcformat==COERCE_IMPLICIT_CAST && f->funcresulttype==NUMERICOID && typmod<0)?CSPARK_PG_NUMERIC_WIDEN:CSPARK_PG_CAST;
         if(f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ){out->precision=((typmod-VARHDRSZ)>>16)&65535;out->scale=(typmod-VARHDRSZ)&2047;}
-        children(out,list_make1(linitial(f->args)),owner,context,depth);
+        if(context->native_query && f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ &&
+            IsA(linitial(f->args),Param) && ((Param *)linitial(f->args))->paramkind==PARAM_EXTERN && source==NUMERICOID){
+            /* An explicit fixed numeric cast supplies this direct parameter's
+             * public scale. Copy only the owned export node, never the cached Query. */
+            Param *parameter=copyObject(linitial(f->args));parameter->paramtypmod=typmod;
+            children(out,list_make1(parameter),owner,context,depth);
+        }else children(out,list_make1(linitial(f->args)),owner,context,depth);
     }else if(IsA(node,Aggref)){
         Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);List *args=NIL;ListCell *cell;
         const bool regression_count=name && !strcmp(name,"regr_count");
@@ -1935,8 +1941,10 @@ static bool native_parameter(Node *node,void *opaque) {
     (void)opaque;if(!node)return false;
     if(IsA(node,Param)){Param *p=(Param *)node;
         if(p->paramkind!=PARAM_EXTERN || p->paramid<=0 ||
-            (p->paramtype!=INT8OID && p->paramtype!=INT4OID && p->paramtype!=INT2OID && p->paramtype!=BOOLOID && p->paramtype!=TEXTOID))
-            native_unsupported("unsupported_parameter","native parameters support integer, boolean and text types");
+            (p->paramtype!=INT8OID && p->paramtype!=INT4OID && p->paramtype!=INT2OID && p->paramtype!=BOOLOID && p->paramtype!=TEXTOID &&
+             p->paramtype!=NUMERICOID && p->paramtype!=FLOAT4OID && p->paramtype!=FLOAT8OID && p->paramtype!=DATEOID &&
+             p->paramtype!=UUIDOID && p->paramtype!=BYTEAOID && p->paramtype!=TIMESTAMPOID && p->paramtype!=TIMEOID && p->paramtype!=TIMESTAMPTZOID))
+            native_unsupported("unsupported_parameter","native parameters require an admitted public PG type");
         return false;}
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_parameter,NULL,0);
     return expression_tree_walker(node,native_parameter,NULL);
