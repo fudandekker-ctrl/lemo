@@ -78,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -302,7 +302,7 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--consumer-lease-ms','2500']
+        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--frontend-role','cspark_generator_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--table',name+'='+str(path)])
@@ -364,6 +364,91 @@ def main():
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='native-generators':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            evidence=[]
+            def generator_check(sql,reference=None,expected=None):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                if expected is None:expected=db.execute((reference or sql).replace('business.orders','read_parquet('+literal(file)+')')).fetchall()
+                wanted=[[None if value is None else 't' if value is True else 'f' if value is False else str(value) for value in row] for row in expected]
+                assert rows==wanted,(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':len(rows)})
+                return desc
+            for sql in [
+                'SELECT * FROM generate_series(1,3)',
+                'SELECT * FROM generate_series(3,1,-1)',
+                'SELECT * FROM generate_series(3,1)',
+                'SELECT * FROM generate_series(5,-5,-2) WITH ORDINALITY t(v,n) ORDER BY n',
+                'SELECT v FROM generate_series(-3000,3000) t(v) WHERE v%997=0 ORDER BY v',
+                'SELECT count(*),min(v),max(v) FROM generate_series(-3,3) t(v)',
+                'SELECT v,row_number() OVER(ORDER BY v),count(*) OVER(ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM generate_series(-3,3) t(v) ORDER BY v',
+                'SELECT o.user_id,s.v FROM business.orders o CROSS JOIN generate_series(1,3) s(v) WHERE o.user_id<2 ORDER BY 1,2',
+                'SELECT v FROM generate_series(1,7,2) t(v) ORDER BY v DESC LIMIT 2 OFFSET 1',
+                'WITH x AS MATERIALIZED(SELECT v FROM generate_series(1,3) t(v)) SELECT v FROM x UNION ALL SELECT v FROM x ORDER BY v',
+                "SELECT * FROM generate_series('9223372036854775806'::bigint,'9223372036854775807'::bigint)",
+                "SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775807'::bigint)",
+            ]:generator_check(sql)
+            for sql in [
+                'SELECT * FROM generate_series(NULL::integer,3,0)',
+                'SELECT * FROM generate_series(1,NULL::bigint,0)',
+                'SELECT * FROM generate_series(1,3,NULL::integer)',
+                'SELECT * FROM generate_series(1,3,0) LIMIT 0',
+                'SELECT * FROM generate_series(1,3,0) WHERE false',
+                'SELECT generate_series(1,3,0) FROM business.orders WHERE user_id<0',
+                'SELECT generate_series(1,3,0) FROM business.orders LIMIT 0',
+            ]:generator_check(sql,expected=[])
+            generator_check('SELECT generate_series(1,3)',expected=[(1,),(2,),(3,)])
+            generator_check('SELECT generate_series(1,3)+1 AS v ORDER BY v',expected=[(2,),(3,),(4,)])
+            generator_check('SELECT CAST(generate_series(1,3) AS bigint) AS v ORDER BY v',expected=[(1,),(2,),(3,)])
+            generator_check('SELECT generate_series(1,3) AS a,generate_series(1,3) AS b ORDER BY a',expected=[(1,1),(2,2),(3,3)])
+            rows,errors,_,_=client.query('SELECT DISTINCT ON(user_id) user_id,generate_series(1,3) AS v FROM business.orders WHERE user_id<2')
+            assert not errors and len(rows)==2 and {row[0] for row in rows}=={'0','1'} and all(row[1] in ('1','2','3') for row in rows),(rows,errors)
+            evidence.append({'sql':'DISTINCT ON(user_id) without explicit ORDER BY','rows':len(rows),'comparison':'one expanded row per key; unspecified tie winner'})
+
+            generator_check('SELECT count(*),generate_series(1,2) AS v FROM business.orders WHERE user_id<3 ORDER BY v',expected=[(3,1),(3,2)])
+            generator_check('SELECT generate_series(1,2) AS v,count(*) FROM business.orders WHERE user_id<3 GROUP BY v ORDER BY v',expected=[(1,3),(2,3)])
+            generator_check('SELECT generate_series(1,2) AS v,row_number() OVER(ORDER BY user_id) FROM business.orders WHERE user_id<2 ORDER BY user_id,v',expected=[(1,1),(2,1),(1,2),(2,2)])
+            generator_check('SELECT generate_series(1,2) AS v,row_number() OVER(ORDER BY generate_series(1,2)) FROM business.orders WHERE user_id=0 ORDER BY v',expected=[(1,1),(2,2)])
+            generator_check('SELECT DISTINCT generate_series(1,2) AS v FROM business.orders WHERE user_id<3 ORDER BY v',expected=[(1,),(2,)])
+            generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id',expected=[(0,1),(0,2),(1,1),(1,2)])
+            generator_check('SELECT generate_series(1,1000000000) FROM business.orders WHERE user_id=0 LIMIT 1',expected=[(1,)])
+            for mode in ['force_custom_plan','force_generic_plan']:
+                query('SET plan_cache_mode='+mode)
+                query('PREPARE native_series(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
+                for arguments,expected in [('1,5,2',[(1,1),(3,2),(5,3)]),('5,1,-2',[(5,1),(3,2),(1,3)]),('NULL,3,0',[]),('3,1,1',[])]:
+                    generator_check('EXECUTE native_series('+arguments+')',expected=expected)
+                rows,errors,_,_=client.query('EXECUTE native_series(1,3,0)')
+                assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)
+                generator_check('EXECUTE native_series(1,1,1)',expected=[(1,1)])
+                query('DEALLOCATE native_series')
+            for arguments,oids in [('1,3',[23,20]),('1::bigint,3::bigint',[20,20])]:
+                desc=generator_check('SELECT * FROM generate_series('+arguments+') WITH ORDINALITY t(v,n) ORDER BY n')
+                offset=2;actual_oids=[]
+                for _ in range(struct.unpack('!H',desc[:2])[0]):
+                    offset=desc.index(b'\0',offset)+1
+                    _,_,oid,_,_,_=struct.unpack('!IhIhiH',desc[offset:offset+18]);offset+=18;actual_oids.append(oid)
+                assert actual_oids==oids,(actual_oids,oids)
+            generator_check('SELECT count(*) FROM (SELECT generate_series(1,3) FROM business.orders WHERE user_id<2) s',expected=[(6,)])
+            generator_check('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id<0) s',expected=[(0,)])
+            generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v DESC',expected=[(0,2),(1,2)])
+            generator_check('SELECT user_id,generate_series(1,3) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v LIMIT 2 OFFSET 1',expected=[(0,2),(0,3)])
+            query('CREATE ROLE cspark_generator_reader; SET ROLE cspark_generator_reader; PREPARE native_series_acl AS SELECT * FROM generate_series(1,3)')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE cspark_generator_reader')
+            failed('EXECUTE native_series_acl','42501');failed('SELECT * FROM generate_series(1,3) LIMIT 0','42501')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE cspark_generator_reader')
+            generator_check('EXECUTE native_series_acl',expected=[(1,),(2,),(3,)])
+            query('DEALLOCATE native_series_acl; RESET ROLE; DROP ROLE cspark_generator_reader')
+            rows,errors,_,_=client.query('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0) s')
+            assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)
+            for sql in ['SELECT * FROM generate_series(1,3,0)','SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(sql,rows,errors)
+            rows,errors,_,_=client.query('SELECT generate_series(1,3,0) FROM (SELECT CAST(user_id+2147483647 AS integer) AS x FROM business.orders WHERE user_id=1) s WHERE x>0')
+            assert not rows and errors and 'out of range' in errors[0]['M'].lower() and 'interval cannot be 0' not in errors[0]['M'],(rows,errors)
+            generator_check('SELECT 7',expected=[(7,)])
+            for sql in ['SELECT generate_series(1,2),generate_series(1,3)','SELECT generate_series(1,user_id) FROM business.orders','SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(a,b)']:
+                failed(sql,'0A000')
+            (root/'native-generators-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'native streaming integer series; retained single-SRF frontend scope'},indent=2)+'\n')
+            print('PASS native streaming integer series and ProjectSet phases',flush=True);return
         if args.case=='native-subqueries':
             query('SET cspark.native_planning=on; SET cspark.partitions=5')
             evidence=[]

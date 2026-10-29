@@ -156,7 +156,7 @@ RHS 单列、右侧为 marker1 且 lhs 无 RHS 引用的直接六种比较，在
 RHS 外引用经构造期词法 resolver 指向相应隐列，不增加 wire，不在此转换中指定新的 Stage/Task 或运行状态权威；
 普通/直接单比较路线保持，RowCompareExpr 仍未开放。
 直接形态不剥离真实 CAST 或丢弃分析观察器，完整 test 载荷不表示任意表达式均准入；
-一般 LATERAL/递归 CTE/目标 SRF 继续拒绝。
+该Query20路径不开放一般 LATERAL/递归 CTE；受限目标SRF的Query22合同见下文。
 这是 M3 核心首批，不是子查询全部迁移完成，详见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)
 和[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
 
@@ -349,3 +349,11 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 当前实现分层见[前端参考](../reference/frontend.md)，部署和升级见[前端指南](../guides/deployment/frontend.md)，支持范围只在[能力矩阵](../development/capabilities.md)维护。协议见[frontend–master](../reference/protocols/frontend-master.md)，历史接入与验收见[工作项](../work-items/README.md)。
 
 关联 COUNT DISTINCT 单直接列也由 master 降低；完整分组去重不以分区局部计数相加，缺组仍恢复0。范围与证据见[去重计数迁移](../work-items/adapter-distinct-boundary.md)。
+
+### 原生整数生成器迁移
+
+受限INTEGER/BIGINT generate_series与单目标ProjectSet使用Query22的显式seed阶段，
+由公共builder经私有TABLE bind_operator工厂接官方LogicalGet/ProjectedInput流式table-in-out；工厂在绑定时消除，最终图无lateral或自有生成状态，避免scalar LIST整段物化。
+生成器实际图完整Single闭合；分组/窗口/排序或DISTINCT ON引用决定展开阶段，切片仍在展开后。
+DISTINCT ON无显式ORDER时先展开再选组；有显式ORDER且未引用SRF时先选seed再展开。
+实现范围与已完成的所选验收见[工作项](../work-items/native-generators.md)，不据单SRF宣称zip/相关LATERAL或其他SRF已迁移。

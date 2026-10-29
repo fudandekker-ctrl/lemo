@@ -63,6 +63,7 @@ struct NativeTaskFragment {
     bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
+    bool generators = false; // Format 16: streaming builtin integer series.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

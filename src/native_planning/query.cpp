@@ -6,6 +6,17 @@
 #include "cspark/plan/native_subquery.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/stage.hpp"
+#include "cspark/protocol/local_plan.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/planner.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/common/enums/optimizer_type.hpp>
@@ -16,6 +27,7 @@
 #include <duckdb/parser/tableref/basetableref.hpp>
 #include <duckdb/parser/tableref/emptytableref.hpp>
 #include <duckdb/parser/tableref/expressionlistref.hpp>
+#include <duckdb/parser/tableref/table_function_ref.hpp>
 #include <duckdb/parser/literal.hpp>
 #include <duckdb/parser/common_table_expression_info.hpp>
 #include <duckdb/parser/result_modifier.hpp>
@@ -288,6 +300,87 @@ void modifiers(d::QueryNode &node,const std::vector<NativeQueryOrder> &orders,bo
         node.modifiers.push_back(std::move(bound));
     }
 }
+// Native TABLE binding preserves the actual seed as the in-out child instead
+// of decorrelating lateral arguments through a duplicate-eliminating Join.
+d::unique_ptr<d::LogicalOperator> bind_streaming_series(d::ClientContext &context,d::TableFunctionBindInput &input,
+    d::TableIndex bind_index,d::vector<d::Identifier> &names) {
+    require(input.input_plan && *input.input_plan && input.binder && input.inputs.size()==2,"native generator TABLE input");
+    auto seed=std::move(*input.input_plan);seed->ResolveOperatorTypes();
+    require(seed->types.size()>=3 && input.input_table_names.size()==seed->types.size(),"native generator seed signature");
+    for(size_t i=0;i<3;++i)require(seed->types[i]==d::LogicalType::BIGINT,"native generator seed argument type");
+    const bool ordinal=input.inputs[1].GetValue<bool>();
+    auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(context,"system","main","generate_series");
+    auto function=entry.functions.GetFunctionByArguments(context,d::vector<d::LogicalType>(3,d::LogicalType::BIGINT));
+    require(function->in_out_function && function->init_local,"native generator builtin streaming factory");
+    const auto index=input.binder->GenerateTableIndex();
+    auto get=d::make_uniq<d::LogicalGet>(index,d::BoundTableFunction(function),nullptr,
+        d::vector<d::LogicalType>(ordinal?2:1,d::LogicalType::BIGINT),d::vector<d::Identifier>{"value"});
+    get->AddColumnId(0);if(ordinal){get->names.emplace_back("ordinality");get->AddColumnId(1);get->ordinality_idx=1;}
+    get->input_table_types=d::vector<d::LogicalType>(3,d::LogicalType::BIGINT);
+    d::vector<d::unique_ptr<d::Expression>> output;const auto bindings=seed->GetColumnBindings();
+    for(size_t i=3;i<seed->types.size();++i){get->projected_input.push_back(i);output.push_back(d::make_uniq<d::BoundColumnRefExpression>(seed->types[i],bindings[i]));names.push_back(input.input_table_names[i]);}
+    output.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,d::ProjectionIndex(0))));names.emplace_back("__cspark_series_value");
+    if(ordinal){output.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,d::ProjectionIndex(1))));names.emplace_back("__cspark_series_ordinal");}
+    get->children.push_back(std::move(seed));auto projection=d::make_uniq<d::LogicalProjection>(bind_index,std::move(output));projection->children.push_back(std::move(get));return std::move(projection);
+}
+void register_streaming_series(d::Connection &connection) {
+    connection.context->RunFunctionInTransaction([&]{
+        d::TableFunction function(d::Identifier("__cspark_internal_series"),{d::LogicalType::TABLE,d::LogicalType::BOOLEAN},nullptr,nullptr);
+        function.bind_operator=bind_streaming_series;
+        d::CreateTableFunctionInfo info(std::move(function));info.on_conflict=d::OnCreateConflict::IGNORE_ON_CONFLICT;
+        d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
+        auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,"system","main","__cspark_internal_series");
+        auto actual=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::TABLE,d::LogicalType::BOOLEAN});
+        require(actual->bind_operator==bind_streaming_series,"native generator private factory identity");
+    });
+}
+// Keep arguments in a real relational TABLE seed. The private Binder factory
+// produces only official kernel nodes and never constructs a scalar LIST or
+// RangeFunctionBindData (which estimates cardinality eagerly).
+d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique_ptr<d::QueryNode> input,const std::vector<std::string> &columns,
+    const NativeQueryGenerator &generator,const std::string &input_alias,const std::string &prefix,
+    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument) {
+    // Reuse the saved-plan signed-row admission, not its execution chain.
+    // The fixed argument grammar has no sources or volatile operations. Let
+    // the kernel bind/fold it; NULL and zero step remain native demand rules.
+    connection.context->RunFunctionInTransaction([&]{
+        auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
+        for(const auto &value:{generator.start,generator.end,generator.step})node->select_list.push_back(d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,argument(value)));
+        auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
+        d::Planner planner(*connection.context);planner.CreatePlan(std::move(statement));
+        require(planner.plan && planner.plan->type==d::LogicalOperatorType::LOGICAL_PROJECTION,"native generator argument binding");
+        LocalPlanNode check;check.kind=LocalNodeKind::IntegerSeries;
+        for(const auto &bound:planner.plan->expressions){
+            d::Value value;
+            // An evaluation error is not a cardinality proof: leave the actual
+            // expression and its demand/error behavior to the native consumer.
+            if(!d::ExpressionExecutor::TryEvaluateScalar(*connection.context,*bound,value))return;
+            check.expressions.push_back(value.IsNull()?null_expression():integer_expression(value.GetValue<int64_t>()));
+        }
+        (void)integer_series_cardinality(check);
+    });
+    auto input_statement=d::make_uniq<d::SelectStatement>();input_statement->node=std::move(input);
+    auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::SubqueryRef>(std::move(input_statement),d::Identifier(input_alias));
+    for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(input_alias));value->SetAlias(d::Identifier(name));seed->select_list.push_back(std::move(value));}
+    const std::vector<std::string> names={prefix+"_start",prefix+"_end",prefix+"_step"};size_t index=0;
+    for(const auto &value:{generator.start,generator.end,generator.step}){auto expression=d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,argument(value));expression->SetAlias(d::Identifier(names[index++]));seed->select_list.push_back(std::move(expression));}
+    // TABLE input columns are arguments first, followed by the passthrough
+    // payload. The factory consumes the first three and projects the rest.
+    std::rotate(seed->select_list.begin(),seed->select_list.begin()+columns.size(),seed->select_list.end());
+    register_streaming_series(connection);
+    auto seed_statement=d::make_uniq<d::SelectStatement>();seed_statement->node=std::move(seed);
+    auto table=d::make_uniq<d::TableFunctionRef>();d::vector<d::unique_ptr<d::ParsedExpression>> arguments;
+    auto table_argument=d::make_uniq<d::SubqueryExpression>();table_argument->SubqueryMutable()=std::move(seed_statement);arguments.push_back(std::move(table_argument));
+    arguments.push_back(d::ConstantExpression::FromValue(d::Value::BOOLEAN(generator.ordinality)));
+    table->function=d::make_uniq<d::FunctionExpression>(d::Identifier("__cspark_internal_series"),std::move(arguments));
+    const auto series_alias=prefix+"_rows";table->alias=d::Identifier(series_alias);
+    auto output=d::make_uniq<d::SelectNode>();output->from_table=std::move(table);
+    for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(series_alias));value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
+    d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_series_value"),d::Identifier(series_alias));
+    if(generator.type.kind==TypeKind::Integer)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__cspark_series_value"));output->select_list.push_back(std::move(value));
+    if(generator.ordinality){auto ordinal=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_series_ordinal"),d::Identifier(series_alias));ordinal->SetAlias(d::Identifier("__cspark_series_ordinal"));output->select_list.push_back(std::move(ordinal));}
+    return std::move(output);
+}
 // Compile-local identity only. Observer wrappers carry type observations and
 // do not change the value used as a group key or hidden owner column.
 std::string owner_value_key(const Expression &value) {
@@ -314,12 +407,14 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
         struct DepthGuard {size_t &value;~DepthGuard(){--value;}} guard{depth};
         const auto &block=query.native_blocks.at(id-1);
         const auto alias=[](uint32_t block,uint32_t input){return "__cspark_scope_"+std::to_string(block)+"_"+std::to_string(input);};
-        const bool staged=block.kind==NativeQueryKind::Select && std::any_of(block.subqueries.begin(),block.subqueries.end(),[&](const auto &subquery){return subquery.test && !native_direct_quantified_test(subquery.test,query.native_blocks.at(subquery.query-1).output_schema.size()) && native_contains_owner_computation(subquery.test);});
+        const bool staged=block.kind==NativeQueryKind::Select && (block.project_set || std::any_of(block.subqueries.begin(),block.subqueries.end(),[&](const auto &subquery){return subquery.test && !native_direct_quantified_test(subquery.test,query.native_blocks.at(subquery.query-1).output_schema.size()) && native_contains_owner_computation(subquery.test);}));
         struct OwnerValue {Expression value;std::string name;};
         std::vector<OwnerValue> base_values,window_values;
         std::map<std::string,size_t> base_slots,window_slots,group_slots;
         for(size_t group=0;group<block.groups.size();++group)group_slots.emplace(owner_value_key(block.groups[group]),group);
-        unsigned phase=0;std::string phase_alias;
+        unsigned phase=0;std::string phase_alias,raw_input_alias;
+        std::map<std::pair<uint32_t,uint32_t>,std::string> raw_input_columns;bool series_available=false;
+        const bool after_order=block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::AfterOrder;
         const auto carried=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression>{
             if(!staged || !phase || (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_analysis_expression"))return nullptr;
             const auto key=owner_value_key(value);
@@ -329,6 +424,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
         };
         ColumnResolver current_column=[&](const Expression &column)->d::unique_ptr<d::ParsedExpression>{
             if(auto value=carried(column))return value;
+            if(!raw_input_alias.empty())return d::make_uniq<d::ColumnRefExpression>(d::Identifier(raw_input_columns.at({column->relation_id,column->column_id})),d::Identifier(raw_input_alias));
             return d::make_uniq<d::ColumnRefExpression>(d::Identifier(column->name),d::Identifier(alias(id,column->relation_id)));
         };
         lexical_columns.emplace_back(id,[&](const Expression &column){return current_column(column);});
@@ -343,6 +439,11 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
             };
             if(value->kind==ExpressionKind::Column)return current_column(value);
             if(value->kind!=ExpressionKind::Scalar)return nullptr;
+            if(value->name=="__cspark_native_series_value"){
+                require(block.project_set.has_value(),"native series output outside ProjectSet");
+                require((!phase && !raw_input_alias.empty()) || (phase && series_available),"native series value consumed before its expansion phase");
+                return d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_series_value"),d::Identifier(phase?phase_alias:raw_input_alias));
+            }
             if(value->name=="__cspark_native_outer_ref") {
                 auto owner=id;for(int64_t level=0;level<value->integer;++level)owner=query.native_blocks.at(owner-1).parent;
                 return column(value->children.at(0),owner);
@@ -441,7 +542,14 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
             d::vector<d::unique_ptr<d::TableRef>> inputs;
             for(size_t i=0;i<block.inputs.size();++i) {
                 const auto &input=block.inputs[i];d::unique_ptr<d::TableRef> ref;
-                if(input.kind==NativeQueryInputKind::Values) {
+                if(input.kind==NativeQueryInputKind::IntegerSeries) {
+                    require(input.generator.has_value(),"missing native input generator");
+                    auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::EmptyTableRef>();seed->select_list.push_back(d::ConstantExpression::Integer(1));
+                    auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),{},*input.generator,
+                        "__cspark_generator_input_"+std::to_string(id)+"_"+std::to_string(i+1),"__cspark_generator_"+std::to_string(id)+"_"+std::to_string(i+1),
+                        [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
+                    ref=d::make_uniq<d::SubqueryRef>(std::move(statement));
+                } else if(input.kind==NativeQueryInputKind::Values) {
                     auto values=d::make_uniq<d::ExpressionListRef>();
                     // ExpressionListRef binds its own expected_names; generic
                     // TableRef column aliases are not consulted by this Binder.
@@ -480,6 +588,18 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
             else if(block.join_root)select->from_table=from(block.join_root);
             else select->from_table=std::move(inputs.at(0));
             if(block.filter)select->where_clause=expression(block.filter,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+            if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeGroup){
+                std::vector<std::string> columns;
+                for(size_t input=0;input<block.inputs.size();++input)for(const auto &field:block.inputs[input].schema){
+                    const auto name="__cspark_row_"+std::to_string(input+1)+"_"+std::to_string(field.id);
+                    auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(field.name),d::Identifier(alias(id,input+1)));value->SetAlias(d::Identifier(name));select->select_list.push_back(std::move(value));
+                    raw_input_columns.emplace(std::make_pair(uint32_t(input+1),field.id),name);columns.push_back(name);
+                }
+                if(columns.empty()){auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__cspark_row_unit"));select->select_list.push_back(std::move(unit));columns.push_back("__cspark_row_unit");}
+                auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(select),columns,block.project_set->generator,
+                    "__cspark_group_seed_"+std::to_string(id),"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
+                raw_input_alias="__cspark_group_rows_"+std::to_string(id);select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(raw_input_alias));
+            }
             for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope));
             for(const auto &indices:block.grouping_sets) {
                 d::GroupingSet grouping_set;
@@ -546,22 +666,41 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 const auto pass_base=[&](d::SelectNode &node){
                     if(base_values.empty()){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_owner_unit"),d::Identifier(phase_alias));value->SetAlias(d::Identifier("__cspark_owner_unit"));node.select_list.push_back(std::move(value));}
                     for(const auto &slot:base_values){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(slot.name),d::Identifier(phase_alias));value->SetAlias(d::Identifier(slot.name));node.select_list.push_back(std::move(value));}
+                    if(series_available){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_series_value"),d::Identifier(phase_alias));value->SetAlias(d::Identifier("__cspark_series_value"));node.select_list.push_back(std::move(value));}
+                };
+                const auto expand=[&](bool windows){
+                    std::vector<std::string> names;if(base_values.empty())names.push_back("__cspark_owner_unit");for(const auto &slot:base_values)names.push_back(slot.name);
+                    if(windows)for(const auto &slot:window_values)names.push_back(slot.name);
+                    phase_alias="__cspark_project_seed_"+std::to_string(id);
+                    pipeline=streaming_series(connection,std::move(pipeline),names,block.project_set->generator,phase_alias,"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
+                    series_available=true;
                 };
                 phase=1;
                 if(block.having){phase_alias="__cspark_having_"+std::to_string(id);auto having=layer(std::move(pipeline),phase_alias);pass_base(*having);having->where_clause=expression(block.having,false,&block.windows,&block.aggregates,true,&scope);pipeline=std::move(having);}
+                if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeWindow)expand(false);
                 if(!window_values.empty()) {
                     phase_alias="__cspark_window_input_"+std::to_string(id);auto windows=layer(std::move(pipeline),phase_alias);pass_base(*windows);
                     for(const auto &slot:window_values){auto value=expression(slot.value,false,&block.windows,&block.aggregates,true,&scope);value->SetAlias(d::Identifier(slot.name));windows->select_list.push_back(std::move(value));}
                     pipeline=std::move(windows);
                 }
-                phase=2;phase_alias="__cspark_owner_final_"+std::to_string(id);select=layer(std::move(pipeline),phase_alias);
+                phase=2;
+                if(after_order){
+                    phase_alias="__cspark_order_seed_"+std::to_string(id);auto ordered=layer(std::move(pipeline),phase_alias);pass_base(*ordered);
+                    for(const auto &slot:window_values){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(slot.name),d::Identifier(phase_alias));value->SetAlias(d::Identifier(slot.name));ordered->select_list.push_back(std::move(value));}
+                    if(!block.distinct_on.empty()){
+                        auto distinct=d::make_uniq<d::DistinctModifier>();for(const auto &key:block.distinct_on){auto value=expression(key,false,&block.windows,&block.aggregates,true,&scope);if(key->kind==ExpressionKind::Integer)value=d::make_uniq<d::CastExpression>(value_type(key->type),std::move(value));distinct->distinct_on_targets.push_back(std::move(value));}ordered->modifiers.push_back(std::move(distinct));
+                    }
+                    modifiers(*ordered,block.order,false,{},0,false,&block.windows,&block.aggregates,true,&scope);pipeline=std::move(ordered);
+                }
+                if(block.project_set && (block.project_set->phase==NativeQueryProjectSetPhase::AfterWindow || after_order))expand(true);
+                phase_alias="__cspark_owner_final_"+std::to_string(id);select=layer(std::move(pipeline),phase_alias);
             } else if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
             for(size_t i=0;i<block.projections.size();++i) {
                 auto value=expression(block.projections[i].expression,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));
             }
             if(block.distinct)select->AddDistinct();
-            if(!block.distinct_on.empty()) {
+            if(!block.distinct_on.empty() && !after_order) {
                 auto distinct=d::make_uniq<d::DistinctModifier>();
                 for(const auto &key:block.distinct_on) {
                     auto target=expression(key,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
@@ -575,7 +714,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
             }
             result=std::move(select);
         }
-        modifiers(*result,block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+        modifiers(*result,after_order?std::vector<NativeQueryOrder>{}:block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
         if(query.native_query_version>=20)for(auto cte_id:reachable) {
             const auto &definition=query.native_blocks[cte_id-1];
             if(cte_id==id || !definition.materialized || definition.parent!=id)continue;

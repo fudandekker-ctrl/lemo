@@ -37,6 +37,15 @@ typedef struct CsparkPgNativeJoin {
     uint32_t source,left,right,kind;
     const CsparkPgExpr *condition;
 } CsparkPgNativeJoin;
+typedef struct CsparkPgNativeGenerator {
+    uint32_t type;
+    const CsparkPgExpr *start,*end,*step;
+    uint32_t ordinality;
+} CsparkPgNativeGenerator;
+typedef struct CsparkPgNativeProjectSet {
+    CsparkPgNativeGenerator generator;
+    uint32_t phase; /* 0 before group, 1 before window, 2 after window, 3 after order/distinct. */
+} CsparkPgNativeProjectSet;
 typedef struct CsparkPgNativeInput {
     uint32_t source,query,fields;
     const char *alias;
@@ -45,6 +54,7 @@ typedef struct CsparkPgNativeInput {
     const CsparkPgExpr **values;
     uint32_t infer_numeric_columns;
     const uint32_t *infer_numeric_column; /* Zero-based columns, analysis only. */
+    const CsparkPgNativeGenerator *generator;
 } CsparkPgNativeInput;
 typedef struct CsparkPgCalendarOffset CsparkPgCalendarOffset;
 typedef struct CsparkPgNativeWindow {
@@ -92,6 +102,7 @@ typedef struct CsparkPgNativeBlock {
     const CsparkPgExpr **distinct_on_expression;
     uint32_t parent,subqueries;
     const CsparkPgNativeSubquery *subquery;
+    const CsparkPgNativeProjectSet *project_set;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;

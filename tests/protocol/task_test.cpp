@@ -412,6 +412,20 @@ void protocol_tests(const fs::path &root) {
             if(which==7)bad.table_output=cspark::TableOutput{1,columns};
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native task contract");
         }
+        auto generator=native;generator.native_fragment->format_version=16;generator.native_fragment->generators=true;
+        const auto generator_wire=cspark::encode_task_spec(generator);
+        require(generator_wire.rfind("CSPARK_TASK 24\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(generator_wire))==generator_wire,
+            "native generator Task24 roundtrip");
+        auto old_generator=generator_wire;old_generator.replace(0,std::string("CSPARK_TASK 24").size(),"CSPARK_TASK 23");
+        rejects([&]{cspark::decode_task_spec(old_generator);},"generator Task23 downgrade");
+        auto bad_generator=generator;bad_generator.native_fragment->generators=false;
+        rejects([&]{cspark::encode_task_spec(bad_generator);},"generator missing feature flag");
+        bad_generator=generator;bad_generator.native_fragment->format_version=15;
+        rejects([&]{cspark::encode_task_spec(bad_generator);},"generator old graph format");
+        generator.table_output=cspark::TableOutput{0,generator.native_fragment->output_schema};
+        require(cspark::required_task_protocol(generator)==24 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(generator)))==cspark::encode_task_spec(generator),
+            "generator table output lost Task24 capability");
         auto sink=native;sink.table_output=cspark::TableOutput{0,native.native_fragment->output_schema};
         for(auto &field:sink.table_output->schema){field.id+=100;field.name="target_"+field.name;field.nullable=false;}
         const auto sink_wire=cspark::encode_task_spec(sink);

@@ -150,6 +150,76 @@ Rows run(d::Connection &connection, const NativeFragment &fragment,
     auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
     return collect(*result);
 }
+void streaming_generator_contracts() {
+    d::DBConfig generator_limits;
+    generator_limits.SetOptionByName(d::Identifier("memory_limit"),d::Value("64MiB"));
+    generator_limits.SetOptionByName(d::Identifier("max_temp_directory_size"),d::Value("0B"));
+    d::DuckDB database(nullptr,&generator_limits),other(nullptr,&generator_limits);d::Connection owner(database),receiver(other);
+    const auto sql=[](const std::string &start,const std::string &end,const std::string &step,const std::string &suffix="",bool empty=false){return "SELECT g.value FROM (SELECT ("+start+")::BIGINT a,("+end+")::BIGINT b,("+step+")::BIGINT s"+(empty?" WHERE FALSE":"")+") seed,generate_series(seed.a,seed.b,seed.s) g(value)"+suffix;};
+    for(const auto &query:std::vector<std::string>{sql("1","3","1"),sql("3","1","-1"),sql("1","3","NULL"),sql("NULL","3","0"),sql("1","3","0"," LIMIT 0"),sql("1","3","0","",true),sql("-9223372036854775808","9223372036854775807","1"," LIMIT 1")}) {
+        auto plan=cspark::plan_native_query(owner,parse(owner,query));const auto fragment=cspark::serialize_native_fragment(owner,plan);
+        require(run(receiver,fragment,{})==collect(*owner.Query(query)),"streaming generator NULL/empty/limit/cross-instance contract changed");
+        if(fragment.generators){auto schema=cspark::native_intermediate_schema(plan.types);schema[0].name=fragment.names[0];const auto task=cspark::native_task_fragment(fragment,{},schema);
+            require(task.format_version==16 && cspark::native_task_protocol(task)==24,"actual generator graph lost Task24");
+            require(cspark::decode_native_task_fragment(cspark::encode_native_task_fragment(task)).generators,"generator Task codec lost capability");
+            auto old=fragment;old.generators=false;fails([&]{(void)cspark::restore_native_fragment(receiver,old,{});},"generator graph capability mismatch");
+        }
+    }
+    auto zero=cspark::plan_native_query(owner,parse(owner,sql("1","3","0")));
+    const auto zero_fragment=cspark::serialize_native_fragment(owner,zero);
+    fails([&]{(void)run(receiver,zero_fragment,{});},"interval cannot be 0");
+    auto forged=cspark::plan_native_query(owner,parse(owner,sql("1","3","1")));
+    std::function<void(d::LogicalOperator &)> corrupt=[&](d::LogicalOperator &node){if(node.type==d::LogicalOperatorType::LOGICAL_GET){auto &get=node.Cast<d::LogicalGet>();if(get.function.GetName()=="generate_series")get.function.in_out_function=nullptr;}for(auto &child:node.children)corrupt(*child);};corrupt(*forged.root);
+    fails([&]{(void)cspark::serialize_native_fragment(owner,forged);},"registered source proxies or builtin generator");
+    cspark::BoundPlan query;query.native_query=true;query.native_query_version=22;query.format_version=3;query.native_root=1;query.relational=cspark::LogicalPlan{};
+    cspark::NativeQueryGenerator generator;generator.type={cspark::TypeKind::Integer};const auto integer32=[](int64_t number){auto value=std::make_shared<cspark::BoundExpression>(*cspark::integer_expression(number));value->type={cspark::TypeKind::Integer};return cspark::Expression(value);};generator.start=integer32(1);generator.end=integer32(3);generator.step=integer32(1);
+    cspark::NativeQueryInput input;input.kind=cspark::NativeQueryInputKind::IntegerSeries;input.alias="g";input.schema={{1,"value",generator.type,false}};input.generator=generator;
+    cspark::NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,cspark::NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=input.schema;block.projections={{"value",cspark::bind_column(1,"s1",input.schema,"value")}};
+    query.native_blocks={block};query.relational->output_schema=block.output_schema;const auto compiled=cspark::compile_native_query(query,{},3);
+    require(compiled.stages.size()==1 && compiled.stages[0].native_fragment && compiled.stages[0].native_fragment->generators,"owned FROM generator lost complete native streaming graph");
+    auto root=cspark::restore_native_task(receiver,*compiled.stages[0].native_fragment,{});const auto generator_graph=root->ToString();auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+    auto generator_rows=collect(*result);std::string row_diagnostic;for(const auto &row:generator_rows){row_diagnostic+="[";for(const auto &cell:row)row_diagnostic+=cell+",";row_diagnostic+="]";}
+    std::sort(generator_rows.begin(),generator_rows.end());
+    require(generator_rows==Rows({{"1"},{"2"},{"3"}}),"owned Integer generator returned wrong values actual="+row_diagnostic+" graph="+generator_graph);
+    const auto marker=[](const std::string &name,uint32_t slot,cspark::DataType type=cspark::DataType{}){cspark::BoundExpression value{cspark::ExpressionKind::Scalar,type,false};value.name=name;value.integer=slot;return std::make_shared<const cspark::BoundExpression>(std::move(value));};
+    std::string owned_diagnostic;
+    const auto run_owned=[&](const cspark::BoundPlan &value){auto stages=cspark::compile_native_query(value,{},3);require(stages.stages.size()==1 && stages.stages[0].native_fragment,"ProjectSet escaped complete native domain");auto root=cspark::restore_native_task(receiver,*stages.stages[0].native_fragment,{});owned_diagnostic=" graph="+root->ToString();auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));auto rows=collect(*result);std::string actual=" actual=";for(const auto &row:rows){actual+="[";for(const auto &cell:row)actual+=cell+",";actual+="]";}owned_diagnostic=actual+owned_diagnostic;return rows;};
+    auto enormous=query;auto &enormous_input=enormous.native_blocks[0].inputs[0];enormous_input.schema[0].type={};enormous_input.generator->type={};
+    enormous_input.generator->start=cspark::integer_expression(std::numeric_limits<int64_t>::min());enormous_input.generator->end=cspark::integer_expression(std::numeric_limits<int64_t>::max());enormous_input.generator->step=cspark::integer_expression(1);
+    auto &enormous_block=enormous.native_blocks[0];enormous_block.projections={{"value",cspark::bind_column(1,"s1",enormous_input.schema,"value")}};enormous_block.output_schema=enormous_input.schema;enormous.relational->output_schema=enormous_input.schema;enormous_block.has_slice=true;enormous_block.limit=1;
+    fails([&]{(void)run_owned(enormous);},"integer series exceeds native signed row-index contract");
+    auto supported_enormous=enormous;supported_enormous.native_blocks[0].inputs[0].generator->start=cspark::integer_expression(1);
+    const auto enormous_rows=run_owned(supported_enormous);require(enormous_rows==Rows({{"1"}}),"owned FROM supported huge range LIMIT1 failed bounded streaming demand"+owned_diagnostic);
+    auto projected=query;auto &target=projected.native_blocks[0];target.inputs.clear();target.joins.clear();target.join_root=0;
+    generator.type={};generator.start=cspark::integer_expression(1);generator.end=cspark::integer_expression(2);generator.step=cspark::integer_expression(1);target.project_set=cspark::NativeQueryProjectSet{generator,cspark::NativeQueryProjectSetPhase::AfterWindow};
+    const auto series=marker("__cspark_native_series_value",1);target.projections={{"value",series}};target.output_schema={{1,"value",{},false}};projected.relational->output_schema=target.output_schema;
+    require(run_owned(projected)==Rows({{"1"},{"2"}}),"source-free ProjectSet rows changed");
+    auto enormous_project=projected;enormous_project.native_blocks[0].project_set->generator=*enormous_input.generator;enormous_project.native_blocks[0].has_slice=true;enormous_project.native_blocks[0].limit=1;
+    fails([&]{(void)run_owned(enormous_project);},"integer series exceeds native signed row-index contract");
+    enormous_project.native_blocks[0].project_set->generator.start=cspark::integer_expression(1);
+    const auto enormous_project_rows=run_owned(enormous_project);require(enormous_project_rows==Rows({{"1"}}),"owned ProjectSet supported huge range LIMIT1 failed bounded streaming demand"+owned_diagnostic);
+    auto unused=projected;unused.native_blocks[0].projections[0].expression=cspark::integer_expression(9);unused.native_blocks[0].project_set->generator.step=cspark::integer_expression(0);
+    fails([&]{(void)run_owned(unused);},"interval cannot be 0");
+    unused.native_blocks[0].has_slice=true;unused.native_blocks[0].limit=0;require(run_owned(unused).empty(),"LIMIT0 consumed ProjectSet initialization");
+    cspark::Schema seed_schema{{1,"n",{},true}};cspark::NativeQueryInput seeds;seeds.kind=cspark::NativeQueryInputKind::Values;seeds.alias="s1";seeds.schema=seed_schema;seeds.rows={{cspark::integer_expression(2)},{cspark::integer_expression(1)}};
+    target.inputs={seeds};target.joins={{1,0,0,cspark::NativeJoinKind::Inner,{}}};target.join_root=1;
+    const auto n=cspark::bind_column(1,"s1",seed_schema,"n");target.projections={{"n",n},{"value",series}};target.output_schema={{1,"n",{},true},{2,"value",{},false}};projected.relational->output_schema=target.output_schema;
+    target.project_set->phase=cspark::NativeQueryProjectSetPhase::AfterOrder;target.order={{n,false,true}};target.has_slice=true;target.limit=2;target.offset=1;
+    require(run_owned(projected)==Rows({{"1","2"},{"2","1"}}),"AfterOrder ProjectSet lost seed order or sliced before expansion");
+    target.has_slice=false;target.limit.reset();target.offset=0;target.inputs[0].rows={{cspark::integer_expression(1)},{cspark::integer_expression(1)},{cspark::integer_expression(2)}};
+    target.distinct_on={n};require(run_owned(projected)==Rows({{"1","1"},{"1","2"},{"2","1"},{"2","2"}}),"DISTINCT ON selected after late ProjectSet");
+    target.distinct_on.clear();target.order.clear();target.project_set->phase=cspark::NativeQueryProjectSetPhase::BeforeGroup;target.aggregation=true;target.groups={series};
+    cspark::NativeQueryAggregate count;count.function="count_star";count.type={};target.aggregates={count};const auto counted=marker("__cspark_native_aggregate",1);
+    target.projections={{"value",series},{"count",counted}};target.output_schema={{1,"value",{},false},{2,"count",{},false}};projected.relational->output_schema=target.output_schema;
+    target.order={{series,false,true}};require(run_owned(projected)==Rows({{"1","3"},{"2","3"}}),"ProjectSet did not run before grouping");
+    target.aggregation=false;target.groups.clear();target.aggregates.clear();target.order.clear();target.inputs[0].rows={{cspark::integer_expression(1)},{cspark::integer_expression(2)}};
+    cspark::NativeQueryWindow window;window.function="count_star";window.type={};window.end=cspark::NativeWindowBoundary::UnboundedFollowing;window.partitions={series};target.windows={window};const auto window_count=marker("__cspark_native_window",1);
+    target.project_set->phase=cspark::NativeQueryProjectSetPhase::BeforeWindow;target.projections={{"n",n},{"value",series},{"count",window_count}};target.output_schema={{1,"n",{},true},{2,"value",{},false},{3,"count",{},false}};projected.relational->output_schema=target.output_schema;
+    auto window_rows=run_owned(projected);std::sort(window_rows.begin(),window_rows.end());require(window_rows==Rows({{"1","1","2"},{"1","2","2"},{"2","1","2"},{"2","2","2"}}),"ProjectSet did not feed complete window partitions");
+    target.project_set->phase=cspark::NativeQueryProjectSetPhase::AfterWindow;target.windows[0].partitions.clear();window_rows=run_owned(projected);std::sort(window_rows.begin(),window_rows.end());require(window_rows==Rows({{"1","1","2"},{"1","2","2"},{"2","1","2"},{"2","2","2"}}),"late ProjectSet expanded before owner window");
+    target.windows.clear();target.inputs[0].rows={{cspark::integer_expression(1)},{cspark::integer_expression(1)}};target.distinct=true;target.projections={{"value",series}};target.output_schema={{1,"value",{},false}};projected.relational->output_schema=target.output_schema;
+    auto distinct_rows=run_owned(projected);std::sort(distinct_rows.begin(),distinct_rows.end());require(distinct_rows==Rows({{"1"},{"2"}}),"ordinary DISTINCT ran before generated values");
+}
 void values_runtime_contracts() {
     d::DuckDB database(nullptr),other_database(nullptr);
     d::Connection owner(database),receiver(other_database);
@@ -1825,6 +1895,7 @@ int main() {
         intermediate_batches_contract();
         rejection_contracts();
         values_runtime_contracts();
+        streaming_generator_contracts();
         aggregate_state_contracts();
         distribution_contracts();
         automatic_stage_contracts();

@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v23 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v24 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 23 / Remote 7；托管集群接受 Task 5..23 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 24 / Remote 7；托管集群接受 Task 5..24 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -462,3 +462,16 @@ Worker先恢复并验证原生图和计算chunk，再由既有 Parquet writer �
 Result仍使用表用途的v3，Remote仍v7；完整文件与Manifest发布、取消、Attempt选择及内部表
 prepare/seal/commit权威均不变。`NativeTableWriter`仍是已有Hudi落地后回调，不是新的原生chunk sink。
 实现及待验证项目见[原生 INSERT SELECT](../../work-items/native-insert-select.md)。
+
+### Task v24 流式整数生成器
+
+实际保留固定DuckDB builtin integer generate_series in-out图时，使用格式16与Task24。
+`native_generators`依次保存generators、subqueries、values、window_ranges、window_values、
+set_operations、any_join、window、window_frames、composition、state_codec。
+格式16要求generators=true、完整Single域且无Top-N片段元数据；旧格式拒绝该标志。
+Worker按真实图校验固定builtin身份、三BIGINT输入、seed子树和函数状态合同，不能仅凭函数名称放通。
+
+只有实际图触发新能力；Query22或被优化消除的生成器不强制Task24。
+若同时有table_output则要求max(Task23,实际图能力)，生成器写表仍为Task24。
+旧Worker23在派发前拒绝，Remote7/Result/Attempt/提交权威不变。
+本批Task24组合已完成所选验收；范围和证据见[整数生成器迁移](../../work-items/native-generators.md)。

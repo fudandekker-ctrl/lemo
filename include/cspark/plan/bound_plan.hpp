@@ -139,7 +139,17 @@ struct NativeQueryAggregate {
     Expression filter;
 };
 enum class NativeQueryKind { Select, UnionAll, UnionDistinct, IntersectDistinct, IntersectAll, ExceptDistinct, ExceptAll };
-enum class NativeQueryInputKind { Existing, Values };
+struct NativeQueryGenerator {
+    DataType type;
+    Expression start, end, step;
+    bool ordinality = false;
+};
+enum class NativeQueryProjectSetPhase { BeforeGroup, BeforeWindow, AfterWindow, AfterOrder };
+struct NativeQueryProjectSet {
+    NativeQueryGenerator generator;
+    NativeQueryProjectSetPhase phase = NativeQueryProjectSetPhase::AfterWindow;
+};
+enum class NativeQueryInputKind { Existing, Values, IntegerSeries };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
     std::string alias;
@@ -147,6 +157,7 @@ struct NativeQueryInput {
     NativeQueryInputKind kind = NativeQueryInputKind::Existing;
     std::vector<std::vector<Expression>> rows;
     std::vector<uint32_t> infer_numeric_columns;
+    std::optional<NativeQueryGenerator> generator;
 };
 enum class NativeQuerySubqueryKind { Scalar, Exists, Any, All };
 struct NativeQuerySubquery {
@@ -175,6 +186,7 @@ struct NativeQueryBlock {
     std::vector<Expression> distinct_on; // Expression keys, never output ordinals.
     uint32_t parent = 0; // Lexical query scope, zero at the root.
     std::vector<NativeQuerySubquery> subqueries;
+    std::optional<NativeQueryProjectSet> project_set;
 };
 struct BoundPlan {
     uint32_t format_version = 1;

@@ -2207,6 +2207,84 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
             "native table duplicate rows lost");
     }
 }
+void generator_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const Schema result_schema{{1,"k",{},true},{2,"n",{},true}},series_schema{{1,"n",{},false}};
+    const auto file=root/"generator-seed.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT),(1),(NULL)) t(k)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const char *scenarios[]={"source-free","fixed-seed-bag","NULL-start","zero-step","large-prefix","zero-step-LIMIT0","filtered-seed"};
+    bool capability=false;
+    for(uint32_t number=0;number<7;++number) {
+        BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=22;owned.native_root=1;owned.relational=LogicalPlan{};
+        NativeQueryBlock block;NativeQueryInput series;series.kind=NativeQueryInputKind::IntegerSeries;series.alias="g";series.schema=series_schema;
+        NativeQueryGenerator generator;generator.type={TypeKind::BigInt};generator.start=number==2?null_expression(DataType{}):integer_expression(1);
+        generator.end=integer_expression(number==4?1000000000:3);generator.step=integer_expression(number==3 || number==5?0:1);series.generator=generator;
+        const bool seed=number==1 || number==6;
+        TableCatalog catalog;
+        if(seed) {
+            const Schema fields{{1,"k",{},true}};
+            owned.relational->relations={{1,"seed","s",TableDefinition({},fields)}};
+            catalog.emplace("seed",TableDefinition({file,file},fields));
+            block.inputs={{1,0,"s",fields},series};block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,comparison_expression("=",integer_expression(1),integer_expression(1))}};block.join_root=3;
+            block.projections={{"k",bind_column(1,"s",fields,"k")},{"n",bind_column(2,"g",series_schema,"n")}};
+            if(number==6)block.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+        } else {
+            block.inputs={series};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+            block.projections={{"k",integer_expression(7)},{"n",bind_column(1,"g",series_schema,"n")}};
+        }
+        if(number==4 || number==5){block.has_slice=true;block.limit=number==5?0:1;}
+        block.output_schema=result_schema;owned.native_blocks={block};owned.relational->output_schema=result_schema;
+        std::cout<<"native generator scenario="<<number<<" name="<<scenarios[number]<<" fixed_seed="<<seed<<std::endl;
+        auto plan=compile_native_query(owned,catalog,5);
+        if(number==0) {
+            const auto &fragment=*plan.stages.back().native_fragment;
+            auto request=task(root,"generator-table-output",1,fragment,{},{});request.spec.input_ports.clear();
+            request.spec.table_output=TableOutput{0,{{107,"target_k",{},false},{509,"target_n",{},false}}};
+            require(required_task_protocol(request.spec)==24,"generator table output downgraded below actual capability");
+            NetworkClient client(first.endpoint);client.submit(first.incarnation,request);const auto result=success(first,request);
+            require(result.table_output && result.outputs.size()==1,"generator table output intent/coverage lost");
+            const auto hashes=client.output_hashes(first.incarnation,result);require(hashes.size()==1,"generator table digest coverage");
+            const auto downloaded=root/"generator-table.parquet";client.download(key(result),result.outputs[0].bytes,downloaded);
+            const auto digest=fingerprint_local_file(downloaded);
+            require(digest.bytes==result.outputs[0].bytes && digest.sha256==hashes[0],"generator table download digest mismatch");
+            const auto path=sql_string(downloaded.string());
+            require(scalar(oracle,"SELECT count(*) FROM read_parquet("+path+") WHERE target_k=7 AND target_n BETWEEN 1 AND 3")==3,
+                "generator table output rows/types changed");
+            require(scalar(oracle,"SELECT count(*) FROM parquet_schema("+path+") WHERE (name='target_k' AND field_id=107) OR (name='target_n' AND field_id=509)")==2,
+                "generator table output target field identities lost");
+        }
+        for(const auto &stage:plan.stages)if(stage.native_fragment->generators) {
+            require(stage.native_fragment->format_version==16 && native_task_protocol(*stage.native_fragment)==24 &&
+                stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,"streaming generator domain was split");
+            if(!capability) {
+                auto request=task(root,"old-generator",stage.id,*stage.native_fragment,{},{});request.spec.input_ports.clear();
+                for(const auto &source:stage.native_fragment->sources) {
+                    const auto index=static_cast<uint32_t>(request.spec.inputs.size());request.spec.inputs.push_back({file,fs::file_size(file)});
+                    request.spec.input_ports.push_back({source.port,{index}});request.files.push_back({});
+                }
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-generator-Worker");
+                old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                    require(command==worker_rpc::inventory_command,"generator dispatched to Task23 Worker");
+                    return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 23 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                });old.start();bool rejected=false;
+                try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                require(rejected,"Task23 Worker accepted streaming generator");capability=true;
+            }
+        }
+        NetworkCoordinator coordinator(root/("generator-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        if(number==3) {
+            bool failed=false;try{coordinator.execute(plan);}catch(const std::exception &error){failed=std::string(error.what()).find("interval cannot be 0")!=std::string::npos;}
+            require(failed,"streaming zero step was not rejected");continue;
+        }
+        const auto result=coordinator.execute(decode_plan(encode_plan(plan,"generator"),"generator"));
+        const auto actual="read_parquet("+sql_string(result.string())+")";
+        const auto expected=number==1?"SELECT k,n FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"]) CROSS JOIN generate_series(1,3) g(n)":
+            number==2 || number==5 || number==6?"SELECT 7::BIGINT k,1::BIGINT n WHERE false":
+            number==4?"SELECT 7::BIGINT k,1::BIGINT n":"SELECT 7::BIGINT k,n FROM generate_series(1,3) g(n)";
+        require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM "+actual+") SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
+            "streaming generator NULL/empty/duplicate/LIMIT bag mismatch");
+    }
+    require(capability,"streaming generator fixture optimized away all capability graphs");
+}
 void subquery_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     auto lhs=source("subquery-left"),rhs=source("subquery-right");rhs.port=2;
     std::vector<fs::path> files;std::string scan="read_parquet([";
@@ -2344,6 +2422,7 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
+    generator_stages(root,first,second,oracle);
     native_table_outputs(root,first,oracle);
     raw_sql_stages(root,first,second,oracle);
     subquery_stages(root,first,second,oracle);
@@ -2365,7 +2444,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==23 && right.inventory(second.incarnation).task_protocol==23,
+    require(left.inventory(first.incarnation).task_protocol==24 && right.inventory(second.incarnation).task_protocol==24,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2481,11 +2560,12 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);
+            if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
+            else if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);
             else if(std::string(argv[1])=="--raw-sql-only")raw_sql_stages(root,first,second,oracle);
             else subquery_stages(root,first,second,oracle);
             std::cout<<"PASS native focused network "<<argv[1]<<"\n";

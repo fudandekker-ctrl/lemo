@@ -55,9 +55,11 @@ struct NativeFragment {
     bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
+    bool generators = false; // Format 16: fixed builtin streaming integer series.
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
 bool native_values_graph(duckdb::LogicalOperator &root);
+bool native_generator_graph(duckdb::LogicalOperator &root);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 

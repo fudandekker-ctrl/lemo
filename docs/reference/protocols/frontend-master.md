@@ -302,7 +302,7 @@ root/lhs/RHS 的透明分析观察器均保留；RHS 需要观察时加单列恒
 PG 导出 scalar/EXISTS/ANY/ALL，IN/NOT IN 沿 PG 已绑定的量化形式和布尔树交接。
 元数据请求必须从完整词法 root 构造 Binder 输入，只观察本次要定型的 scope；
 相关 RHS 不能脱离 owner 单独绑定。唯一 block/input alias 保留多层捕获和同名遮蔽，
-派生/CTE 与 SubLink 的边界保持独立；一般 LATERAL、递归 CTE、目标 SRF 仍不由此开放。
+派生/CTE 与 SubLink 的边界保持独立；一般 LATERAL、递归 CTE仍不由此开放；受限目标SRF见Query22合同。
 共享分析仍使用 `CSPARK_NATIVE_ANALYSIS 1`，现接受 Query18..21，对应 Composition10..13。
 purpose、输出类型和运行载荷隔离合同不变，不在 Describe 阶段执行查询。
 
@@ -604,3 +604,13 @@ Time（12）和TimestampTz（13）最低LocalPlan v43，固定微秒。TIME用HH
 ## 窄/无符号整数来源
 
 LocalPlan v44新增TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBigInt（18），无precision/scale；元信息及原生中间结果保持原类型，整数结果单元格用精确十进制文本。PG绑定来源时分别映射OID21/21/23/20/1700，UBigInt外表必须NUMERIC(20,0)。转换器在原生Input后放入逐字段精确拓宽Project，再交给PG已绑定的较宽表达式；这不是重写来源Schema或用DOUBLE代替无符号整数。映射、参数/结果和范围见[整数接入](../../work-items/integer-types.md)。
+
+## 原生整数生成器与 ProjectSet
+
+Query22 / Composition14在已有作用域合同上增加受限整数生成器输入和单目标ProjectSet。
+输入携带声明INTEGER/BIGINT、start/end/step表达式和ordinality；ProjectSet携带生成器及阶段
+BeforeGroup、BeforeWindow、AfterWindow、AfterOrder。目标/分组/窗口/排序引用决定seed位置，
+DISTINCT ON有显式ORDER且未引用生成列时须保留先选seed后展开；无显式ORDER则先展开再选每组一行，tie值不作额外承诺。LIMIT/OFFSET消费展开后的行。
+不引入PG计划节点或旧自有生成状态，公共builder经绑定时消除的私有TABLE工厂构造官方GET/ProjectedInput流式in-out图，最终不留lateral。
+实际图协议为[Task24](task.md#task-v24-流式整数生成器)，不能按Query版本一律升Task。
+旧单SRF范围、明确拒绝与已完成的所选验收见[工作项](../../work-items/native-generators.md)。

@@ -83,7 +83,7 @@ NULL/空域/COUNT0/标量多行错误沿固定内核；RHS 单列 marker1 的直
 聚合/窗口/GROUPING，lhs 不得含 RHS marker，真实 CAST/布尔结构不被忽略。
 复杂 BOOLEAN test 的 owner 聚合/窗口/GROUPING 已接 Parsed QueryNode 阶段隐列承载，
 保持真实 HAVING 在 window 前、最终 CASE/CAST/scalar 的消费时刻；普通/直接单比较路线保持。
-RowCompareExpr、一般 LATERAL、递归 CTE 与目标 SRF 尚未开放；VALUES 单元格 SubLinks 由下述 Query21 独立接入。
+该Query20批次不开放RowCompareExpr、一般 LATERAL与递归 CTE；受限目标SRF见下文Query22合同。VALUES 单元格 SubLinks 由下述 Query21 独立接入。
 这是 M3 核心首批实现，最终验证和剩余组合见[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)，
 值与作用域合同见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)。
 Query21/Composition13 已接 VALUES 单元格中的已准入 SubLinks 组合，并统一所有新 PG VALUES：
@@ -236,3 +236,10 @@ CLI 原生 `--bound-plan` 也进入相同编译器。选定验证及未验证范
 原生计算图版本按实际算子保留。目标字段映射、NOT NULL验收、固定来源/目标与选中Attempt后提交
 沿既有合同；原生INSERT已完成所选端到端验证。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
 范围、源码证据和验收缺口见[原生 INSERT SELECT](../work-items/native-insert-select.md)。
+
+### 原生整数生成器迁移
+
+Query22 / Composition14已接受限INTEGER/BIGINT generate_series、FROM ordinality与单目标ProjectSet的
+显式seed阶段实现；实际流式图为格式16/Task24、完整Single闭合。已完成本批kernel/PG/分析、两Worker网络及所选旧交互验收，
+不扩大旧多SRF/ROWS FROM zip、行相关LATERAL、嵌套生成器及其他类型范围。
+细节与上游依据见[工作项](../work-items/native-generators.md)。

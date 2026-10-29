@@ -19,8 +19,8 @@ cspark_label_tests(core
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
   native_plan native_fragment native_analysis native_raw_query task_protocol local_plan)
 cspark_label_tests(integration
-  pg_native_query pg_native_values pg_native_relations pg_native_subqueries
-  native_fragment_network native_analysis_network native_raw_query_network native_subquery_network native_table_output_network
+  pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
+  native_fragment_network native_analysis_network native_raw_query_network native_subquery_network native_table_output_network native_generator_network
   partitioned_output
   shuffle_materialization
   membership_wire
@@ -106,6 +106,13 @@ cspark_label_tests(master native_subquery_network)
 cspark_label_tests(worker native_subquery_network)
 cspark_label_tests(plan native_subquery_network)
 cspark_label_tests(protocol native_subquery_network)
+
+cspark_label_tests(frontend pg_native_generators)
+cspark_label_tests(master pg_native_generators native_generator_network)
+cspark_label_tests(worker pg_native_generators native_generator_network)
+cspark_label_tests(plan pg_native_generators native_generator_network)
+cspark_label_tests(protocol pg_native_generators native_generator_network)
+
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 
 get_property(registered_tests DIRECTORY PROPERTY TESTS)

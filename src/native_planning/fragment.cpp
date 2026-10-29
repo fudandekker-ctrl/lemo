@@ -206,6 +206,45 @@ void validate_range_boundary(const d::BoundWindowExpression &window,bool start) 
     }
 }
 
+// Resolve identity from a separate pristine fixed-kernel catalog. The shared
+// definition keeps static builtin callbacks alive and cannot be replaced by a
+// caller's same-named custom table function on the planning connection.
+const d::TableFunction &builtin_integer_series() {
+    static const auto definition=[] {
+        d::DuckDB database(nullptr);d::Connection connection(database);d::shared_ptr<const d::TableFunction> function;
+        connection.context->RunFunctionInTransaction([&]{
+            auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,"system","main","generate_series");
+            function=entry.functions.GetFunctionByArguments(*connection.context,d::vector<d::LogicalType>(3,d::LogicalType::BIGINT));
+        });return function;
+    }();return *definition;
+}
+bool integer_series_get(const d::LogicalGet &get) {
+    const auto &expected=builtin_integer_series();const auto &actual=get.function;
+    if(actual.GetName()!=expected.GetName() || actual.bind!=expected.bind || actual.in_out_function!=expected.in_out_function ||
+        actual.init_local!=expected.init_local || actual.init_global!=expected.init_global || actual.function!=expected.function ||
+        actual.cardinality!=expected.cardinality || actual.parallelism!=expected.parallelism || static_cast<const d::BaseTableFunction &>(actual).return_type!=static_cast<const d::BaseTableFunction &>(expected).return_type)return false;
+    const auto &signature=actual.GetSignature();
+    if(signature.GetPositionalParameterCount()!=3)return false;
+    for(size_t i=0;i<3;++i)if(signature.GetParameter(i).GetType()!=d::LogicalType::BIGINT)return false;
+    return true;
+}
+void validate_integer_series(const d::LogicalGet &get) {
+    require(integer_series_get(get),"native generator requires fixed builtin integer generate_series");
+    require(!get.bind_data && !get.bind_info && get.parameters.empty() && get.named_parameters.empty() && get.children.size()==1 &&
+        get.input_table_types==d::vector<d::LogicalType>(3,d::LogicalType::BIGINT),"native generator requires three-column streaming input");
+    require(get.children[0]->types.size()>=3,"native generator seed width");
+    for(size_t i=0;i<3;++i)require(get.children[0]->types[i]==d::LogicalType::BIGINT,"native generator seed type");
+    const bool ordinal=get.ordinality_idx.IsValid();
+    require(get.returned_types==d::vector<d::LogicalType>(ordinal?2:1,d::LogicalType::BIGINT) && (!ordinal || get.ordinality_idx.GetIndex()==1),"native generator output/ordinality type");
+    require(!get.table_filters.HasFilters() && !get.at_clause,"native generator scan metadata");
+    for(const auto &column:get.GetColumnIds())require(!column.IsVirtualColumn() && column.HasPrimaryIndex() && column.GetPrimaryIndex()<get.returned_types.size() && !column.HasChildren(),"native generator output column");
+    for(auto column:get.projected_input)require(column<get.children[0]->types.size(),"native generator projected input");
+}
+bool generators_graph(d::LogicalOperator &root) {
+    bool found=false;if(root.type==d::LogicalOperatorType::LOGICAL_GET){auto &get=root.Cast<d::LogicalGet>();if(integer_series_get(get)){validate_integer_series(get);found=true;}}
+    for(auto &child:root.children)found=generators_graph(*child)||found;return found;
+}
+
 // Explicit first-slice surface, not a claim to support every native operator/CTE/Delim region.
 void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}) {
     require(depth < 128, "native fragment depth limit");
@@ -241,9 +280,11 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
     }
     case K::LOGICAL_GET: {
         auto &get = op.Cast<d::LogicalGet>();
-        require(get.function.bind == bind_source && get.bind_data && get.children.empty(),
-            "native fragment requires registered source proxies");
-        require(!get.table_filters.HasFilters() && get.projected_input.empty(), "unsupported native scan pushdown");
+        if(integer_series_get(get))validate_integer_series(get);
+        else {
+            require(get.function.bind == bind_source && get.bind_data && get.children.empty(),"native fragment requires registered source proxies or builtin generator");
+            require(!get.table_filters.HasFilters() && get.projected_input.empty(),"unsupported native scan pushdown");
+        }
         break;
     }
     case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER: case K::LOGICAL_COMPARISON_JOIN:
@@ -332,6 +373,7 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
+    if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer);return;}
     require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
@@ -378,6 +420,7 @@ std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &ro
     std::function<void(d::LogicalOperator &)> visit = [&](d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
             const auto &get=op.Cast<d::LogicalGet>();
+            if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op.children)visit(*child);return;}
             require(get.function.bind==bind_source && get.bind_data,"native source collection requires source proxy");
             const auto &source = get.bind_data->Cast<SourceData>().source;
             const auto inserted = sources.emplace(source.port, source);
@@ -685,6 +728,7 @@ NativePartitionContract topn_partition(d::LogicalOperator &root,NativeTopNRole r
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 bool native_values_graph(d::LogicalOperator &root) {return values_graph(root);}
+bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
 NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;
@@ -702,9 +746,10 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.window_ranges = window_ranges_graph(*plan.root);
         result.values = values_graph(*plan.root);
         result.subqueries = subqueries_graph(*plan.root);
+        result.generators = generators_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
-        if(result.values || result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
+        if(result.generators || result.values || result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -749,6 +794,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
+        require(fragment.generators==generators_graph(*root),"native generator graph capability mismatch");
+        require(!fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
         require(!fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
@@ -768,7 +815,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
-        if(fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
+        if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

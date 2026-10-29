@@ -55,7 +55,7 @@
 | 阶段 | 待完成行为 | 现有源码缺口 | 验收出口 |
 |---|---|---|---|
 | M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
-| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES已接并验收；Cross/USING/DISTINCT ON本批已接并验收；series/ProjectSet待补 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
+| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES已接并验收；Cross/USING/DISTINCT ON本批已接并验收；series/ProjectSet已接并完成本批所选验收；全部旧矩阵审计仍待完成 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | Query20首批已接词法SubLinks和Mark/Single/Delim闭合域并完成首批验收；直接/复杂量化owner阶段及VALUES单元格组合已接并取得所选证据；旧子查询矩阵全覆盖审计仍待完成，RowCompareExpr保持原拒绝 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
 | M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | 原生INSERT SELECT与Task23已完成所选验收；raw公共API已验证，CLI入口仍待配置贯通后切换 | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
@@ -267,7 +267,7 @@ PG 使用 parser 已绑定的条件及 Join 输出，`flatten_join_alias_vars` �
 master 构造原生 DistinctModifier 键，继承原生 Binder 的 order-aware 首行选择；
 实际 DISTINCT ON/CrossProduct 保留完整 Single 域，普通全元组 DISTINCT 的 HashDistinct 资格不放宽。
 没有排序或排序并列时不承诺稳定挑选；关系批次当时未接 SubLinks，后续首批见下节。
-一般 LATERAL、递归 CTE 与 ProjectSet 仍未开放。
+该关系批次未开放一般 LATERAL、递归 CTE与ProjectSet；受限ProjectSet后续见[Query22迁移](native-generators.md)。
 Worker 既有原生 LogicalDistinct/CrossProduct codec 已覆盖所需图，本批不新增 Task 版本；
 真实图含 VALUES、窗口或集合时仍按其已有格式能力核验，不重解释历史计划。
 默认切换、写入、series/ProjectSet、SubLinks 及旧链退出仍未完成。
@@ -351,7 +351,7 @@ BOOLEAN metadata 观察不执行数据，也不把 owner 表达式挪入 RHS。
 核心首批当时对复杂 BOOLEAN test 中的 owner 聚合/窗口/GROUPING 保留 PG/owned 拒绝门槛；
 后续阶段承载已替换该限制，见[阶段承载](#复杂量化-owner-阶段承载)，仍不能类推任意ANY/ALL表达式。
 RowCompareExpr 未由这些批次开放。
-一般 LATERAL、递归 CTE、目标 SRF/ProjectSet 等仍未接通；
+该Query20批次未接一般 LATERAL、递归 CTE、目标SRF/ProjectSet；受限ProjectSet后续见[Query22迁移](native-generators.md)。
 VALUES 单元格 SubLinks 的后续 Query21 接入见[组合批次](#values-单元格-sublinks-组合)。
 原生子查询组合及旧能力矩阵还须继续核对，不能用本批代表性场景代替全部迁移。
 完整 root 分析也未推广到所有普通映射表 scope；写入、series/ProjectSet、默认切换及旧链退出仍有独立门槛。
@@ -531,3 +531,8 @@ codec→Task恢复执行；`native_raw_query_network`复用两Worker及原Coordi
 聚合、Join、窗口、CTE、相关ANY及outer file-URI来源。准备报告`20261029T202855Z-f8f3d1ad`与
 统一报告`20261029T202915Z-7407a357`通过，后者还覆盖transport、端点重建、旧typed执行、
 原生INSERT及特殊子查询网络交互、模块和文档检查。CLI入口和M5配置贯通仍待完成。
+
+## 原生整数生成器
+
+M2受限generate_series/ProjectSet正按[工作项](native-generators.md)完成原生迁移；
+Query22 seed阶段与实际format16/Task24已实现并完成本批所选验收。全部旧矩阵审计及M5/M6/M7、main最终门槛不据此关闭。

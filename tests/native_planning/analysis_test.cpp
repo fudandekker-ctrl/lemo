@@ -122,8 +122,14 @@ void contracts() {
     require(analyze_native_query(distinct,{}).fields[0].type.kernel_type=="BIGINT","DISTINCT ON constant was treated as output ordinal");
     auto old_distinct=distinct;old_distinct.query.native_query_version=18;
     fails([&]{(void)encode_native_analysis(old_distinct);},"DISTINCT ON");
-    auto future=distinct;future.query.native_query_version=22;
+    auto no_generator=distinct;no_generator.query.native_query_version=22;
+    fails([&]{(void)encode_native_analysis(no_generator);},"native generator version mismatch");
+    auto future=distinct;future.query.native_query_version=23;
     fails([&]{(void)encode_native_analysis(future);},"analysis-only");
+    auto generator=scalar(observe(9,integer_expression(1)));generator.query.native_query_version=22;
+    NativeQueryInput series;series.kind=NativeQueryInputKind::IntegerSeries;series.alias="s1";series.schema={{1,"v",{},false}};series.generator=NativeQueryGenerator{{},integer_expression(1),integer_expression(3),integer_expression(1),false};
+    auto &series_block=generator.query.native_blocks[0];series_block.inputs={series};series_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};series_block.join_root=1;series_block.projections={{"value",observe(9,bind_column(1,"s1",series.schema,"v"))}};
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis(generator)),{}).fields[0].type.kernel_type=="BIGINT","Query22 generator analysis was not admitted");
     auto subquery=scalar(integer_expression(1));subquery.query.native_query_version=20;
     auto rhs=subquery.query.native_blocks[0];rhs.parent=2;
     BoundExpression subquery_reference{ExpressionKind::Scalar,{},true};subquery_reference.name="__cspark_native_subquery";subquery_reference.integer=1;
