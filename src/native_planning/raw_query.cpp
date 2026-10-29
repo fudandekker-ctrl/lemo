@@ -71,6 +71,7 @@ private:
             const auto name=d::StringUtil::Lower(function.FunctionName().GetIdentifierName());bool admitted=false;
             if(function.IsOperator())admitted=name=="+" || name=="-" || name=="*" || name=="/" || name=="//" || name=="%" || name=="||";
             else if(name=="row" || name=="struct_pack")admitted=true;
+            else if(name=="sha256")admitted=function.GetArguments().size()==1; // Fixed-kernel pure VARCHAR/BLOB digest.
             else {
                 try{(void)native_scalar_contract(name,function.GetArguments().size());admitted=true;}catch(const std::invalid_argument &){}
                 if(!admitted)try{native_aggregate_contract(name,function.GetArguments().size(),function.Distinct());admitted=true;}catch(const std::invalid_argument &){}

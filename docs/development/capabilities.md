@@ -260,3 +260,12 @@ Broadcast/JoinStrategy、RangeSort、原生AQE与CLI普通SQL默认切换不据�
 已完成本批CLI/两Worker网络、kernel/协议及所选PG交互验收，见[工作项](../work-items/native-join-strategies.md)。
 right保留原SQL右侧身份；旧saved Single不重新推导新资格，Auto仍保守Hash，不代表CBO迁移。
 自动成本广播、computed key、通用分布复用、RangeSort与原生AQE不据本批完成。
+
+
+### 原生 Join 自适应规划（M5C）
+
+终端普通Inner Hash Join已接既有coalesce与广播策略，严格实际图Inspector贯通候选及canonical复核。
+已完成本批真实网络与调度/协议聚焦验收；能力快照在资源预留前过滤不兼容Worker。
+原生倾斜拆分新增图格式18/Task27，复用单桶子集/Cartesian证明；本批实现及最新验收状态以
+[原生AQE工作项](../work-items/native-adaptive-planning.md)为准。
+不据此宣称下游窄链、全局聚合/窗口闭域或默认入口切换完成。

@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v26 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v27 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 26 / Remote 7；托管集群接受 Task 5..26 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 27 / Remote 7；托管集群接受 Task 5..27 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -508,3 +508,16 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 
 新宽键仍直接同型公共标量；不开放任意复合/不透明类型或computed key，不重解释旧Hash合同。
 实现及已完成的本批所选验收见[原生 Join 策略](../../work-items/native-join-strategies.md)。
+
+
+### Task v27 原生倾斜 Join 资格
+
+图格式18新增scope9 `SkewJoin`，复用有序的两个实际键，`join_keys=true`，无Broadcast角色；其它scope不使用格式18。
+接收端严格恢复后只接受Project/Filter包裹的普通Inner等值Join及两独立row-local来源；不能把可含外连接的HashJoin资格直接用于拆分。
+计算payload、来源、输出和固定内核身份不变；新增的是接收端必须验证的分区资格，旧Worker26派发前拒绝。
+实际Task能力仍取图/行范围/表写入/对象输入的最大值，旧图不机械升级。
+
+首批仅终端、无外发Exchange、Single输出、每Task同一桶。
+单侧probe子集在Stage中恰好覆盖全部块，build复制完整同桶块；双侧对子集组做完整Cartesian配对覆盖，缺对或重复对均拒绝。
+只复用已选完整物化，保留generation和未启动任务激活门禁，不能通过改写Manifest冒充倾斜统计。
+实现与验证范围见[原生AQE工作项](../../work-items/native-adaptive-planning.md)。

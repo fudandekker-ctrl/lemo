@@ -369,6 +369,11 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
             "native adaptive Broadcast contract mismatch");
         auto restored=replacement;restored.partitioning=old.partitioning;restored.format_version=old.format_version;restored.join_keys=old.join_keys;
         require(encode_native_task_fragment(restored)==encode_native_task_fragment(old),"native adaptive computation changed");
+        const auto &skew=native->skew_fragment;
+        require(skew.partitioning==NativePartitionContract{NativePartitionScope::SkewJoin,old.partitioning.keys,{}} && skew.join_keys && skew.format_version==18,
+            "native adaptive skew contract mismatch");
+        restored=skew;restored.partitioning=old.partitioning;restored.format_version=old.format_version;restored.join_keys=old.join_keys;
+        require(encode_native_task_fragment(restored)==encode_native_task_fragment(old),"native adaptive skew computation changed");
     } else if(!stage->local_plan || stage->local_plan->inputs.size()!=2 || stage->local_plan->outputs.size()!=1)return {};
     const LocalPlanNode *join = nullptr;
     Expression condition;
@@ -564,9 +569,9 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     const Materialization &left, const Materialization &right, uint64_t target_bytes, bool paired, bool remap,
     const std::optional<JoinReadProof> &proof) {
     require(target_bytes > 0, "zero skew split target");
-    if (!proof || proof->native || (!remap && (stage_id != plan.result_stage || !proof->stage->exchanges.empty()))) return {};
+    if (!proof || (!remap && (stage_id != plan.result_stage || !proof->stage->exchanges.empty()))) return {};
     const auto &stage = *proof->stage;
-    for (const auto &node : stage.local_plan->nodes) if (node.kind == LocalNodeKind::Aggregate) return {};
+    if (stage.local_plan) for (const auto &node : stage.local_plan->nodes) if (node.kind == LocalNodeKind::Aggregate) return {};
     const auto read_for = [&](const PlanTask &task, uint32_t side) -> const PlanInputPort & {
         return *std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == proof->ports[side]; });
     };
@@ -577,7 +582,7 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     std::array<std::vector<uint64_t>, 2> weights;
     uint64_t next_id = 0;
     for (const auto &task : stage.tasks) {
-        if (task.output_ports.size() != 1 || (!remap && task.output_ports[0].layout != OutputLayout::Single) ||
+        if (task.output_ports.size() != 1 || ((!remap || proof->native) && task.output_ports[0].layout != OutputLayout::Single) ||
             (task.output_ports[0].layout == OutputLayout::Single && task.output_ports[0].partition != 0)) return {};
         std::set<uint32_t> buckets;
         for (uint32_t side = 0; side < 2; ++side) {
@@ -603,6 +608,10 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     decision.skew_left = !paired; decision.skew_pair = paired && !remap; decision.skew_consumers = remap;
     auto &tasks = std::find_if(decision.plan.stages.begin(), decision.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; })->tasks;
     tasks.clear();
+    if (proof->native) {
+        auto revised=std::find_if(decision.plan.stages.begin(),decision.plan.stages.end(),[&](const auto &s){return s.id==stage_id;});
+        revised->native_fragment=proof->native->skew_fragment;
+    }
     uint64_t replicated = 0, total_inputs = 0, total_blocks = 0;
     for (const auto &other : plan.stages) for (const auto &task : other.tasks) {
         if (other.id != stage_id) total_inputs += task.inputs.size();
@@ -712,19 +721,19 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
     return broadcast_join_impl(plan, stage, left, right, max_bytes, join_read_proof(plan, stage, left, right, inspector));
 }
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    const Materialization &left, const Materialization &right, uint64_t target_bytes, const NativeAdaptiveInspector &inspector) {
     require(target_bytes > 0, "zero skew split target");
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, false, false, join_read_proof(plan, stage, left, right));
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, false, false, join_read_proof(plan, stage, left, right, inspector));
 }
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    const Materialization &left, const Materialization &right, uint64_t target_bytes, const NativeAdaptiveInspector &inspector) {
     require(target_bytes > 0, "zero skew split target");
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, false, join_read_proof(plan, stage, left, right));
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, false, join_read_proof(plan, stage, left, right, inspector));
 }
 std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    const Materialization &left, const Materialization &right, uint64_t target_bytes, const NativeAdaptiveInspector &inspector) {
     require(target_bytes > 0, "zero skew split target");
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, true, join_read_proof(plan, stage, left, right));
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, true, join_read_proof(plan, stage, left, right, inspector));
 }
 void ScanPlanningOptions::validate() const {
     require(max_partition_bytes > 0 && minimum_partitions <= 10000, "invalid scan planning options");

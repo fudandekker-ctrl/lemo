@@ -64,11 +64,14 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
     const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024,
     const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 // Pure ordered policy over existing validated transforms. A null right input
 // denotes a unary consumer; the caller still fences unstarted tasks and persists.
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,

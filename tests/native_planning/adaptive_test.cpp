@@ -29,6 +29,11 @@ void contracts() {
         auto unchanged=broadcast;unchanged.format_version=original.format_version;unchanged.join_keys=original.join_keys;unchanged.partitioning=original.partitioning;
         check(encode_native_task_fragment(unchanged)==before && encode_native_task_fragment(original)==before,"native adaptive rebind changed payload or unrelated immutable fields");
         check(!inspect_native_adaptive_join(broadcast),"already Broadcast graph was reclassified as a Hash candidate");
+        const auto &skew=proof->skew_fragment;check(skew.format_version==18 && skew.join_keys && skew.partitioning.scope==NativePartitionScope::SkewJoin && !skew.partitioning.broadcast && skew.partitioning.keys[0].port==proof->probe_port && skew.partitioning.keys[1].port==proof->build_port && native_task_protocol(skew)==27,"native Skew lost actual child order or Task27 capability");
+        auto skew_unchanged=skew;skew_unchanged.format_version=original.format_version;skew_unchanged.join_keys=original.join_keys;skew_unchanged.partitioning=original.partitioning;check(encode_native_task_fragment(skew_unchanged)==before,"native Skew rebind changed payload or unrelated fields");
+        check(!inspect_native_adaptive_join(skew),"already Skew graph became a fresh Hash candidate");
+        auto reversed=skew;std::swap(reversed.partitioning.keys[0],reversed.partitioning.keys[1]);rejects([&]{(void)inspect_native_adaptive_join(reversed);});
+        auto bad_version=skew;bad_version.format_version=17;rejects([&]{(void)inspect_native_adaptive_join(bad_version);});
         auto bad=original;bad.payload="invalid-payload";rejects([&]{(void)inspect_native_adaptive_join(bad);});
         bad=original;bad.output_schema[0].type={TypeKind::Boolean};rejects([&]{(void)inspect_native_adaptive_join(bad);});
         bad=broadcast;std::swap(bad.partitioning.broadcast->probe_port,bad.partitioning.broadcast->build_port);rejects([&]{(void)inspect_native_adaptive_join(bad);});
@@ -42,6 +47,8 @@ void contracts() {
         "SELECT a.k FROM left_source a JOIN right_source b ON a.k+1=b.k"}){
         const auto plan=compile_native_sql(sql,sources(),3);
         check(!inspect_native_adaptive_join(*plan.stages.back().native_fragment),"global/outer/computed native graph was admitted: "+sql);
+        const auto &terminal=*plan.stages.back().native_fragment;
+        if(terminal.partitioning.scope==NativePartitionScope::HashJoin || terminal.partitioning.scope==NativePartitionScope::HashJoinAggregate){auto forged=terminal;forged.format_version=18;forged.join_keys=true;forged.partitioning.scope=NativePartitionScope::SkewJoin;forged.partitioning.broadcast.reset();rejects([&]{(void)inspect_native_adaptive_join(forged);});}
     }
     const auto source_free=compile_native_sql("SELECT 1",{},3);check(!inspect_native_adaptive_join(*source_free.stages[0].native_fragment),"source-free graph became Join candidate");
 }

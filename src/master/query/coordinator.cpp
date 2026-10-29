@@ -497,6 +497,8 @@ struct NetworkCoordinator::Impl {
                     {query, sink.id, sink.tasks.front().id, 0}, "/network/output");
                 broadcast_spec.native_fragment = proof->broadcast_fragment;
                 if (!task_scheduler->supports_task_locked(broadcast_spec)) adaptive_rules.broadcast = false;
+                auto skew_spec = broadcast_spec; skew_spec.native_fragment = proof->skew_fragment;
+                if (!task_scheduler->supports_task_locked(skew_spec)) adaptive_rules.skew = false;
                 for (const auto port : {proof->probe_port, proof->build_port}) {
                     const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
                         [&](const auto &input) { return input.port == port; });

@@ -48,6 +48,10 @@ std::optional<NativeAdaptiveJoinProof> inspect_native_adaptive_join(const Native
     // output field and feature. Existing Broadcast strict restore re-proves
     // the legal build side and actual source/key bindings on the same payload.
     (void)restore_native_task_plan(connection,proof.broadcast_fragment);
+    proof.skew_fragment=fragment;proof.skew_fragment.format_version=18;proof.skew_fragment.join_keys=true;
+    proof.skew_fragment.partitioning.scope=NativePartitionScope::SkewJoin;
+    proof.skew_fragment.partitioning.broadcast.reset();
+    (void)restore_native_task_plan(connection,proof.skew_fragment);
     return proof;
 }
 } // namespace cspark

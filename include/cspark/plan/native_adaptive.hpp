@@ -10,6 +10,8 @@ struct NativeAdaptiveJoinProof {
     uint32_t probe_port = 0, build_port = 0;
     NativeHashKey probe_key, build_key;
     NativeTaskFragment broadcast_fragment;
+    // Same payload; ordered keys prove actual left/probe and right/build.
+    NativeTaskFragment skew_fragment;
 };
 using NativeAdaptiveInspector = std::function<std::optional<NativeAdaptiveJoinProof>(const NativeTaskFragment &)>;
 } // namespace cspark

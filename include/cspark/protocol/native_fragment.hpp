@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -71,7 +71,7 @@ struct NativeTaskFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
-    bool join_keys = false; // Format 17: Broadcast or widened ordinary equi-Join keys.
+    bool join_keys = false; // Formats17/18: ordinary Join qualification; 18 adds strict Inner Skew domain.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

@@ -233,6 +233,12 @@ void protocol_tests(const fs::path &root) {
             if(which==4)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native Broadcast identity/scope");
         }
+        auto skew=broadcast;skew.native_fragment->format_version=18;skew.native_fragment->partitioning.scope=cspark::NativePartitionScope::SkewJoin;skew.native_fragment->partitioning.broadcast.reset();
+        const auto skew_wire=cspark::encode_task_spec(skew);require(skew_wire.rfind("CSPARK_TASK 27\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(skew_wire))==skew_wire,"native Skew Task27 roundtrip");
+        require(!cspark::task_protocol_compatible(skew,26) && cspark::task_protocol_compatible(skew,27),"native Skew accepted old Worker26");
+        auto downgraded_skew=skew_wire;downgraded_skew.replace(0,std::string("CSPARK_TASK 27").size(),"CSPARK_TASK 26");rejects([&]{cspark::decode_task_spec(downgraded_skew);},"native Skew accepted Task26 downgrade");
+        for(unsigned which=0;which<5;++which){auto bad=skew;if(which==0)bad.native_fragment->format_version=17;if(which==1)bad.native_fragment->join_keys=false;if(which==2)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;if(which==3)bad.native_fragment->partitioning.broadcast=cspark::NativeBroadcastJoin{2,1};if(which==4)bad.native_fragment->window=true;rejects([&]{cspark::encode_task_spec(bad);},"invalid native Skew graph capability");}
+        auto future=skew_wire;future.replace(0,std::string("CSPARK_TASK 27").size(),"CSPARK_TASK 28");rejects([&]{cspark::decode_task_spec(future);},"future Task28 was accepted");
         auto wide=broadcast;wide.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;wide.native_fragment->partitioning.broadcast.reset();
         for(auto &source:wide.native_fragment->sources)source.schema[0].type={cspark::TypeKind::Varchar};
         require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(wide)))==cspark::encode_task_spec(wide),"native wide-key Hash Task26 roundtrip");

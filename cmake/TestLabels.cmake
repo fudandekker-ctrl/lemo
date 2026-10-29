@@ -19,7 +19,7 @@ cspark_label_tests(core
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
   native_plan native_fragment native_analysis native_adaptive native_raw_query task_protocol local_plan)
 cspark_label_tests(integration
-  native_adaptive_network
+  native_adaptive_network native_adaptive_skew_network
   native_join_cli native_join_network
   native_scan_cli native_scan_network
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
@@ -125,10 +125,10 @@ cspark_label_tests(master native_join_cli native_join_network)
 cspark_label_tests(worker native_join_cli native_join_network)
 cspark_label_tests(plan native_join_cli native_join_network)
 cspark_label_tests(protocol native_join_cli native_join_network)
-cspark_label_tests(master native_adaptive_network)
-cspark_label_tests(worker native_adaptive_network)
-cspark_label_tests(plan native_adaptive_network)
-cspark_label_tests(protocol native_adaptive_network)
+cspark_label_tests(master native_adaptive_network native_adaptive_skew_network)
+cspark_label_tests(worker native_adaptive_network native_adaptive_skew_network)
+cspark_label_tests(plan native_adaptive_network native_adaptive_skew_network)
+cspark_label_tests(protocol native_adaptive_network native_adaptive_skew_network)
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 
 get_property(registered_tests DIRECTORY PROPERTY TESTS)

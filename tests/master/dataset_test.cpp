@@ -577,7 +577,9 @@ void native_adaptive_contracts() {
     NativeAdaptiveInspector inspector=[](const NativeTaskFragment &input)->std::optional<NativeAdaptiveJoinProof>{
         NativeAdaptiveJoinProof proof;proof.probe_port=1;proof.build_port=2;proof.probe_key={1,1};proof.build_key={2,1};
         proof.broadcast_fragment=input;proof.broadcast_fragment.format_version=17;proof.broadcast_fragment.join_keys=true;
-        proof.broadcast_fragment.partitioning={NativePartitionScope::BroadcastJoin,input.partitioning.keys,NativeBroadcastJoin{2,1}};return proof;
+        proof.broadcast_fragment.partitioning={NativePartitionScope::BroadcastJoin,input.partitioning.keys,NativeBroadcastJoin{2,1}};
+        proof.skew_fragment=input;proof.skew_fragment.format_version=18;proof.skew_fragment.join_keys=true;
+        proof.skew_fragment.partitioning={NativePartitionScope::SkewJoin,input.partitioning.keys,{}};return proof;
     };
     namespace fs=std::filesystem;const auto dir=fs::temp_directory_path()/("cspark-native-aqe-unit-"+std::to_string(getpid()));fs::create_directories(dir);
     struct Cleanup{fs::path path;~Cleanup(){std::error_code error;fs::remove_all(path,error);}} cleanup{dir};
@@ -598,7 +600,7 @@ void native_adaptive_contracts() {
     check(encode_native_task_fragment(*coalesced->plan.stages.back().native_fragment)==encode_native_task_fragment(fragment));
     const auto broadcast=broadcast_join_partitions(plan,3,views[0],views[1],1000,inspector);check(broadcast && broadcast->broadcast_right);
     check(broadcast->plan.stages[0].exchanges[0].kind==ExchangeKind::Hash && broadcast->plan.stages[1].exchanges[0].kind==ExchangeKind::Hash);
-    AdaptiveOptimizationOptions options;check(select_adaptive_plan(plan,3,views[0],&views[1],options,nullptr,inspector).has_value()); // Default skew safely skips native.
+    AdaptiveOptimizationOptions options;check(select_adaptive_plan(plan,3,views[0],&views[1],options,nullptr,inspector).has_value()); // Default policy can inspect native skew and keep its existing thresholds.
     auto bad_inspector=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->broadcast_fragment.payload="changed";return proof;};
     rejects([&]{coalesce_join_partitions(plan,3,views[0],views[1],1000,bad_inspector);});
     AdaptivePlanState live(plan,"native-aqe",inspector);check(live.append(plan,views[0],*broadcast,&views[1]));
@@ -607,6 +609,52 @@ void native_adaptive_contracts() {
     check(restored && encode_plan(*restored,"native-aqe")==encode_plan(broadcast->plan,"native-aqe"));
     rejects([&]{load_coalesced_result_plan(dir,plan,"native-aqe",receipts);});
     auto stale=views[0];stale.generation=0;rejects([&]{coalesce_join_partitions(plan,3,stale,views[1],1000,inspector);});
+    std::vector<Materialization> skew_views;std::vector<AttemptCheckpoint> skew_receipts;
+    for(uint32_t side=1;side<=2;++side) {
+        std::vector<ResultManifest> manifests;
+        for(const auto &task:plan.stages[side-1].tasks) {
+            ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
+            for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-skew-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,bucket?10ULL:1000ULL,0});
+            manifests.push_back(manifest);AttemptCheckpoint receipt;receipt.identity=manifest.identity;receipt.selected=manifest;skew_receipts.push_back(receipt);
+        }
+        MaterializationState state(plan,"native-aqe",digest);skew_views.push_back(state.commit(side,manifests));
+    }
+    check(!split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10));
+    const auto skew=split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,inspector);
+    check(skew && skew->skew_pair && skew->plan.stages.back().tasks.size()==7);
+    check(skew->plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::SkewJoin);
+    auto missing_pair=skew->plan;
+    missing_pair.stages.back().tasks.erase(missing_pair.stages.back().tasks.begin()+1);
+    rejects([&]{validate_plan(missing_pair);}); // Both port unions remain complete; one Cartesian pair is absent.
+    auto overlapping=skew->plan;
+    auto &overlap_task=overlapping.stages.back().tasks[1];
+    const auto &first_pair=overlapping.stages.back().tasks[0];
+    overlap_task.inputs[overlap_task.input_ports[1].inputs[0]]=first_pair.inputs[first_pair.input_ports[1].inputs[0]];
+    rejects([&]{validate_plan(overlapping);});
+    auto left_overlap=skew->plan;
+    auto &left_task=left_overlap.stages.back().tasks[2];
+    left_task.inputs[left_task.input_ports[0].inputs[0]]=first_pair.inputs[first_pair.input_ports[0].inputs[0]];
+    rejects([&]{validate_plan(left_overlap);});
+
+    auto mixed_bucket=skew->plan;
+    mixed_bucket.stages.back().tasks[0].inputs[0].producer->partition=1;
+    rejects([&]{validate_plan(mixed_bucket);});
+    auto ordinary_scope=skew->plan;
+    ordinary_scope.stages.back().native_fragment->partitioning.scope=NativePartitionScope::HashJoin;
+    rejects([&]{validate_plan(ordinary_scope);});
+
+    const auto one_side=split_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,inspector);
+    check(one_side && one_side->skew_left && one_side->plan.stages.back().tasks.size()==5);
+    check(split_skew_join_with_consumers(plan,3,skew_views[0],skew_views[1],10,inspector).has_value());
+    auto bad_skew=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->skew_fragment.output_schema[0].name="changed";return proof;};
+    rejects([&]{split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,bad_skew);});
+    const auto skew_dir=dir/"skew";fs::create_directories(skew_dir);save_plan(skew_dir/"execution.plan",plan,"native-aqe");
+    AdaptivePlanState skew_live(plan,"native-aqe",inspector);check(skew_live.append(plan,skew_views[0],*skew,&skew_views[1]));
+    AdaptivePlanWriter skew_writer(skew_dir,plan,"native-aqe",inspector);check(skew_writer.append(plan,skew_views[0],*skew,&skew_views[1]));
+    const auto skew_restored=load_coalesced_result_plan(skew_dir,plan,"native-aqe",skew_receipts,inspector);
+    check(skew_restored && encode_plan(*skew_restored,"native-aqe")==encode_plan(skew->plan,"native-aqe"));
+    rejects([&]{load_coalesced_result_plan(skew_dir,plan,"native-aqe",skew_receipts);});
+
 }
 void adaptive_join_coalescing() {
     const auto plan = inner_join_plan({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},

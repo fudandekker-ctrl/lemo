@@ -698,6 +698,15 @@ NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadc
     auto contract=partition_contract(root,true);require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Broadcast requires proven direct equi keys");
     contract.scope=NativePartitionScope::BroadcastJoin;contract.broadcast=roles;return contract;
 }
+NativePartitionContract skew_contract(d::LogicalOperator &root) {
+    auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
+    require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2 && op->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER,"native Skew requires ordinary Inner Join");
+    auto contract=partition_contract(root,true);
+    require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Skew requires row-local sources and direct equi keys");
+    // partition_contract preserves actual child order; exact vector equality
+    // re-proves probe/build direction as well as public source/key identity.
+    contract.scope=NativePartitionScope::SkewJoin;return contract;
+}
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role) {
     require(role==NativeTopNRole::Local || role==NativeTopNRole::Global,"unknown native Top-N graph role");
     auto *op=&root;
@@ -838,7 +847,11 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");
             actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);
         }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
-        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin){
+        if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin){
+            require(fragment.join_keys && !fragment.topn && !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"native Skew requires clean ordinary graph capability");
+            actual_partition=skew_contract(*root);
+        }
+        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::SkewJoin){
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.

@@ -139,9 +139,9 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
     AqeTelemetry::Scope candidate_timer(telemetry, AqeTelemetry::RecordCandidate);
-    const auto candidate = decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
-        decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
-        decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+    const auto candidate = decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+        decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+        decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         decision.broadcast_right ? broadcast_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
@@ -243,9 +243,9 @@ ExecutionPlan replay_adaptive_text(const std::filesystem::path &directory, const
             secondary->blocks.push_back({manifest.identity, output});
     }
     const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
-    const auto replay = consumers ? split_skew_join_with_consumers(original, consumer, source, *secondary, target) :
-        paired ? split_paired_skew_join_partitions(original, consumer, source, *secondary, target) :
-        skew ? split_skew_join_partitions(original, consumer, source, *secondary, target) :
+    const auto replay = consumers ? split_skew_join_with_consumers(original, consumer, source, *secondary, target, inspector) :
+        paired ? split_paired_skew_join_partitions(original, consumer, source, *secondary, target, inspector) :
+        skew ? split_skew_join_partitions(original, consumer, source, *secondary, target, inspector) :
         broadcast ? broadcast_join_partitions(original, consumer, source, *secondary, target, inspector) :
         secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target, inspector) :
         coalesce_stage_partitions(original, consumer, source, target);

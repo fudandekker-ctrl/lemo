@@ -60,7 +60,7 @@ M5C本批范围与证据见[原生AQE](native-adaptive-planning.md)；这不是�
 | M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES已接并验收；Cross/USING/DISTINCT ON本批已接并验收；series/ProjectSet已接并完成本批所选验收；全部旧矩阵审计仍待完成 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | Query20首批已接词法SubLinks和Mark/Single/Delim闭合域并完成首批验收；直接/复杂量化owner阶段及VALUES单元格组合已接并取得所选证据；旧子查询矩阵全覆盖审计仍待完成，RowCompareExpr保持原拒绝 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
 | M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | 原生INSERT SELECT与Task23已完成所选验收；raw公共API已验证，CLI入口仍待配置贯通后切换 | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
-| M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | M5B显式Join策略与直接同型宽键已完成本批所选验收；通用分布复用仍待；M5A扫描配置/文件打包/行范围及入口配置已完成本批所选验收；M5C终端原生Inner Join合并/广播、能力过滤和canonical复核已实现并取得本批证据；skew/下游链及其余策略配置仍待 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
+| M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | M5B显式Join策略与直接同型宽键已完成本批所选验收；通用分布复用仍待；M5A扫描配置/文件打包/行范围及入口配置已完成本批所选验收；M5C终端原生Inner Join合并/广播、能力过滤和canonical复核已实现并取得本批证据；原生倾斜拆分scope9/Task27及真实72MiB热桶验证已完成本批；下游链及其余策略配置仍待 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
 | M6 默认切换 | PG、CLI新业务请求统一原生编译内核 | `resident.c` GUC默认false；普通SQL与旧BoundPlan仍分流 | 全能力矩阵明确，原生模式下跑受影响既有专项，缓存/权限/取消/写入交接验收后切默认 |
 | M7 兼容隔离与旧链退出 | 旧reader显式保留；重复PG Plan→自有图及自有语义lowering退出正常路径 | `cspark_pg_adapt_plan` PG图导出、`master/planning/relational.cpp` 自有lowering链及旧SQL binder | 查清全部生产消费者后隔离/删除；正常请求不依赖旧链；最终制品验收与文档闭环 |
 
@@ -548,3 +548,18 @@ M5A仅接[扫描配置与范围](native-source-scans.md)，不关闭Broadcast/�
 
 M5B[工作项](native-join-strategies.md)接入口策略、显式right-build Broadcast及直接同型公共宽键；
 本批已完成所选验收，分项证据见工作项。不关闭自动成本策略/CBO、computed key、通用分布复用、RangeSort、AQE、raw入口切换、M6/M7和main最终门槛。
+
+
+## 默认切换前的集中审计（2026-10-30）
+
+审计发现的immutable inline-only SQL scalar UDF展开现已实现并通过聚焦验收，见[工作项](native-sql-udf.md)。FETCH WITH TIES（含相关量化RHS）仍在迁移中。
+ROW有序比较仅待核旧支持证据，不能仅由native拒绝推定回归。
+其余已有原生carrier的Scalar/EXISTS/ANY/ALL、多层外引用、VALUES、owner聚合/窗口、CTE/set/series组合，
+允许符合合同的完整Single/Gather，不要求为切换穷举性能优化。
+
+Portal/Describe/参数/权限机制沿现externalExecution共享，仍需原生模式覆盖旧生命周期专项：
+分批FETCH、cancel/timeout/subtransaction、断连/SIGKILLlease/masterloss、UDF定义与ACL缓存失效。
+不能机械将旧fixture的全部off改on，因为部分off承担旧oracle。
+
+原生入口尚静默接受部分旧optimizer选项：必须迁移为真实固定DuckDB阶段开关，或对无精确对应的旧内部规则明确拒绝/提供迁移说明。
+master的Auto统计策略、计算键totality、RangeSort和实际分布复用各有独立范围；不能复制第二套通用关系优化器来保留旧调试规则名字。

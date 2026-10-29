@@ -55,7 +55,7 @@ struct NativeFragment {
     bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
-    bool join_keys = false; // Format17 ordinary broad-key/Broadcast Join proof.
+    bool join_keys = false; // Formats17/18 ordinary Join qualification (Broadcast/broad/Skew).
     bool generators = false; // Format 16: fixed builtin streaming integer series.
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);

@@ -10,7 +10,7 @@
 - 无兼容 Worker 时跳过广播，保留 Hash/coalesce 资格。检查使用已有成员快照，无 AQE 持锁网络查询；后续成员变化仍受逐任务资格过滤。
 - Inspector 贯通候选及 canonical 重算。活跃查询仍使用现有内存 AdaptivePlanState；历史 reader 不成为 master 重启恢复能力。
 
-本批仅终端普通 Inner Join；skew、下游窄链、聚合/窗口/切片/特殊闭合域不在本批资格内。显式 Shuffle 禁止自适应广播。广播仍为每 Task 的 DuckDB 哈希表，不共享 Spark HashedRelation。
+本批仅终端普通 Inner Join；下游窄链、聚合/窗口/切片/特殊闭合域不在本批资格内。显式 Shuffle 禁止自适应广播。广播仍为每 Task 的 DuckDB 哈希表，不共享 Spark HashedRelation。
 
 ## 开源对照
 
@@ -36,3 +36,20 @@ DuckDB 固定2.0.0的已有严格图恢复接口用于实际节点/键/来源核
 中间 CMake 注册早于新测试文件落盘导致一次 preparation 失败；第一次联合构建发现测试把输出端口误读为Stage字段，已修为既有Exchange检查并重建通过。这些不是产品场景测试通过证据。
 
 尚无真实多机/容量结论；真实旧版本Worker集群尚未运行，混合协议当前依据资格过滤及能力快照单元。历史reader验证不表示master重启恢复能力。
+
+
+## 倾斜拆分续批（C2）
+
+新增scope9/图格式18/Task27，在接收端严格恢复证明普通Inner和键/左右来源身份，再复用原单桶读集分组及配对算法。
+普通HashJoin可承载外连接，不能直接放开其任意子集读取；新资格因旧接收端不识别而有独立能力门禁，未改DuckDB计算payload。
+单侧完整probe覆盖与build复制、双侧Cartesian对覆盖仍由既有typed读集证明；候选/激活/canonical重算继续使用实际图Inspector。
+现有物化统计、64MiB目标、median倍数、复制预算及Attempt/代际权威未改。
+
+验证准备覆盖kernel/protocol、master单侧/双侧集合正负例与真实72MiB热桶网络。网络仅真实paired 2×1；双侧2×2由集合单元覆盖，不外推大规模网络收益。最终范围为真实72MiB大Shuffle、小摘要结果；Hash父节点仍输出BLOB，已选热桶存储字节明确超过64MiB，最终Join后才计算完整内容摘要。
+
+- `20261029T220605Z-0c1135c4`构建/注册通过；`20261029T220651Z-8404f35e`中kernel、dataset、Task协议、Registry、调度、模块及文档通过，首次网络fixture在生成巨型单值时OOM，未提交Worker。
+- 后续两次网络生产执行均完成六个消费者并生成约73MiB结果，测试oracle读/比较大结果时OOM；保留对应失败证据，没有增加内存、降低数据量或调整64MiB门槛。最终改为Join后的摘要投影，并核实际Shuffle仍保完整BLOB/热桶字节，明确不声称大最终结果在该oracle预算内可读。
+- `20261029T221127Z-fa319db2`中`native_adaptive_network`通过，保留coalesce/广播交互证据；skew因raw SQL未准入sha256拒绝，不记为通过。
+- `20261029T221245Z-d3bb3efe`：`native_adaptive_skew_network`（3.46秒）、`native_raw_query`及文档全部通过。新单参数raw `sha256`仅复用固定DuckDB纯VARCHAR/BLOB→VARCHAR内置函数；实际核对2.0.0 `src/function/scalar/string/sha256.cpp`及`test/sql/function/string/sha256.test`（NULL/空/BLOB/错参数），不改变PG函数映射。
+
+真实旧Worker26以派发前拒绝fixture覆盖，实际混合版本物理集群尚未运行。

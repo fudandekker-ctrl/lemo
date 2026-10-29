@@ -2209,6 +2209,104 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
             "native table duplicate rows lost");
     }
 }
+void adaptive_skew_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<fs::path> files;
+    for(unsigned salt=0;salt<2;++salt) {
+        const auto file=root/("skew-payload-"+std::to_string(salt)+".parquet");
+        // 32768 rows x 576 high-entropy bytes = 18MiB per file. Streaming
+        // COPY avoids an aggregate's giant-cell copies at the unchanged budget.
+        std::string bytes;
+        for(unsigned part=0;part<36;++part) {
+            if(part)bytes+="||";
+            bytes+="md5(i::VARCHAR||':"+std::to_string(salt)+":"+std::to_string(part)+"')";
+        }
+        oracle.query("COPY (SELECT 1::BIGINT k,unhex("+bytes+") payload FROM range(32768) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET, COMPRESSION UNCOMPRESSED)");
+        files.push_back(file);
+    }
+    const auto build=root/"skew-build.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,7::BIGINT),(NULL,8)) t(k,n)) TO "+sql_string(build.string())+" (FORMAT PARQUET)");
+    const Schema probe_schema{{1,"k",{},true},{2,"payload",{TypeKind::Blob},true}},build_schema{{1,"k",{},true},{2,"n",{},true}};
+    const TableCatalog fixed{{"skew_probe",TableDefinition({files[0],files[1],files[0],files[1]},probe_schema)},
+        {"skew_build",TableDefinition({build},build_schema)}};
+    NativePlanningOptions planning;planning.join_strategy=JoinStrategy::Shuffle;
+    const auto plan=compile_native_sql("SELECT l.k,octet_length(l.payload) AS bytes,sha256(l.payload) AS digest,r.n FROM skew_probe l INNER JOIN skew_build r ON l.k=r.k",fixed,5,planning);
+    const auto &consumer=plan.stages.back();
+    require(consumer.native_fragment && consumer.native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
+        consumer.id==plan.result_stage && consumer.tasks.size()==5,"skew fixture lost terminal Hash Join");
+    std::set<uint32_t> blob_parents;
+    for(const auto &input:consumer.tasks.front().inputs)if(input.producer) {
+        const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value){return value.id==input.producer->stage_id;});
+        if(stage!=plan.stages.end() && stage->native_fragment &&
+            std::any_of(stage->native_fragment->output_schema.begin(),stage->native_fragment->output_schema.end(),
+                [](const auto &field){return field.type.kind==TypeKind::Blob;}) &&
+            std::any_of(stage->exchanges.begin(),stage->exchanges.end(),[&](const auto &exchange){
+                return exchange.port==input.producer->port && exchange.kind==ExchangeKind::Hash;}))blob_parents.insert(stage->id);
+    }
+    require(!blob_parents.empty(),"native optimizer moved digest before Hash Exchange/pruned BLOB workload");
+    const auto proof=inspect_native_adaptive_join(*consumer.native_fragment);
+    require(proof && proof->skew_fragment.partitioning.scope==NativePartitionScope::SkewJoin &&
+        native_task_protocol(proof->skew_fragment)==27,"skew fixture lacks scope9/Task27 strict proof");
+    auto old_request=task(root,"old-skew",consumer.id,proof->skew_fragment,{},{});
+    NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-skew-Worker");
+    old.set_rpc_handler([&](uint8_t command,const std::string &) {
+        require(command==worker_rpc::inventory_command,"skew fragment dispatched to Task26 Worker");
+        return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 26 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+    });old.start();bool rejected=false;
+    try{NetworkClient(old.endpoint()).submit(old.incarnation(),old_request);}catch(const WorkerCapabilityError &){rejected=true;}
+    require(rejected,"Task26 Worker accepted skew fragment");
+    bool observed_task=false;
+    SchedulingHooks hooks;
+    hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+        if(identity.stage_id==consumer.id)for(const auto *worker:{&first,&second}) {
+            const auto tasks=worker->root/("session-"+worker->incarnation)/"tasks";
+            if(!fs::exists(tasks))continue;
+            for(const auto &entry:fs::directory_iterator(tasks)) {
+                const auto path=entry.path()/"execution.task";
+                if(!fs::is_regular_file(path))continue;
+                const auto spec=read_task_spec(path);
+                if(spec.identity.stage_id==consumer.id && spec.native_fragment) {
+                    require(spec.native_fragment->partitioning.scope==NativePartitionScope::SkewJoin && required_task_protocol(spec)==27,
+                        "adaptive installed consumer did not execute scope9/Task27");
+                    observed_task=true;
+                }
+            }
+        }
+        return true;
+    };
+    NetworkOptions options;options.native_adaptive_inspector=inspect_native_adaptive_join;
+    const auto job=root/"adaptive-skew";
+    NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint},options,hooks);
+    const auto output=coordinator.execute(plan);
+    size_t selected=0;
+    for(const auto &attempt:coordinator.attempts())selected+=attempt.identity.stage_id==consumer.id && attempt.state=="selected";
+    require(selected==6 && observed_task,"real hot bucket did not split into two native consumers");
+    std::ifstream statistics(job/"stage-statistics.txt");std::string line;uint32_t statistics_stage=0;bool hot_bytes=false;
+    while(std::getline(statistics,line)) {
+        std::istringstream row(line);std::string tag;row>>tag;
+        if(tag=="stage")row>>statistics_stage;
+        if(tag=="partition" && blob_parents.count(statistics_stage)) {
+            uint32_t partition;uint64_t rows,bytes;std::string rows_tag,bytes_tag;
+            require(bool(row>>partition>>rows_tag>>rows>>bytes_tag>>bytes) && rows_tag=="rows" && bytes_tag=="stored_bytes",
+                "invalid selected stage byte evidence");
+            hot_bytes|=bytes>64ULL*1024*1024;
+        }
+    }
+    require(hot_bytes,"selected BLOB Hash bucket did not exceed unchanged 64MiB skew threshold");
+    std::ifstream diagnostics(job/"aqe-diagnostics.json");
+    const std::string text((std::istreambuf_iterator<char>(diagnostics)),std::istreambuf_iterator<char>());
+    require(text.find("\"phase\":\"candidate\",\"outcome\":\"selected\",\"rule\":\"skew\"")!=std::string::npos &&
+        text.find("\"phase\":\"coordinator-install\",\"outcome\":\"completed\"")!=std::string::npos,
+        "real-byte skew candidate was not selected and installed");
+    const auto expected="SELECT 1::BIGINT k,octet_length(payload) bytes,sha256(payload) digest,7::BIGINT n FROM read_parquet(["+
+        sql_string(files[0].string())+","+sql_string(files[1].string())+","+sql_string(files[0].string())+","+sql_string(files[1].string())+"])";
+    // Native execution hashes the full BLOB after its large Hash Exchange.
+    // Compare compact final rows: this covers large Shuffle, not large-result reads.
+    const auto expected_digests=root/"skew-expected-digests.parquet",actual_digests=root/"skew-actual-digests.parquet";
+    oracle.query("COPY ("+expected+") TO "+sql_string(expected_digests.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM read_parquet("+sql_string(output.string())+")) TO "+sql_string(actual_digests.string())+" (FORMAT PARQUET)");
+    require(scalar(oracle,"WITH e AS (SELECT * FROM read_parquet("+sql_string(expected_digests.string())+")),a AS (SELECT * FROM read_parquet("+sql_string(actual_digests.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
+        "native skew execution changed full-payload hash/length/duplicate/NULL bag");
+}
 void adaptive_join_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     const auto left=root/"adaptive-left.parquet",right=root/"adaptive-right.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,30),(NULL,40),(3,50)) t(k,n)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
@@ -2655,7 +2753,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==26 && right.inventory(second.incarnation).task_protocol==26,
+    require(left.inventory(first.incarnation).task_protocol==27 && right.inventory(second.incarnation).task_protocol==27,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2771,11 +2869,12 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--adaptive-join-only")adaptive_join_stages(root,first,second,oracle);
+            if(std::string(argv[1])=="--adaptive-skew-only")adaptive_skew_stages(root,first,second,oracle);
+            else if(std::string(argv[1])=="--adaptive-join-only")adaptive_join_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--join-strategy-only")join_strategy_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--scan-only")scan_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
