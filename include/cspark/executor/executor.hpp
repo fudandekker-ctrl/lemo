@@ -60,6 +60,8 @@ private:
     friend class ParquetResultStream;
     duckdb_database database_ = nullptr;
     ExecutorResources resources_;
+    // A failed SET/RESET may mutate engine configuration before throwing.
+    bool spill_configuration_uncertain_ = false;
     mutable std::mutex configuration_mutex_;
     std::set<std::string> initialized_;
 };

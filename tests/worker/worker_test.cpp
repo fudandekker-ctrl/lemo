@@ -1,9 +1,11 @@
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include <duckdb/storage/buffer_manager.hpp>
+#include <duckdb/main/config.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <chrono>
 #include <future>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
@@ -179,6 +181,75 @@ int main() {
             check(rejected && manager->GetMaxMemory()==64000000 && shared_a->query("SELECT 1 WHERE current_setting('memory_limit')=format_bytes(64000000)").rows==1,
                 "failed memory reduction left config and pool inconsistent");
 
+        }
+        {
+            const auto directory=root/"rebuild-retry";
+            WorkerResourceConfig target{"shared",2,2,32000000,0,false};
+            WorkerNode retry(directory,target);target.mode="fixed";
+            // Fail after the first slot was created; partial instances must not
+            // survive, and retrying an identical target must really rebuild.
+            for (unsigned generation=1;generation<=2;++generation) {
+                const auto blocker=directory/("resources-"+std::to_string(generation))/"slot-1";
+                fs::create_directories(blocker.parent_path());
+                {std::ofstream file(blocker);file<<"test-owned path conflict";check(bool(file),"cannot create rebuild fault");}
+                bool failed=false;
+                try {retry.configure(target);}catch(const fs::filesystem_error &){failed=true;}
+                check(failed,"same-target retry falsely succeeded without rebuilding instances");
+                failed=false;
+                try {retry.open_task();}catch(const std::runtime_error &){failed=true;}
+                check(failed,"failed rebuild exposed a partial instance set");
+                check(fs::is_regular_file(blocker),"rebuild removed an unrelated conflicting path");
+            }
+            retry.configure(target);
+            auto first=retry.open_task(),second=retry.open_task();
+            check(first->instance()!=second->instance() && scalar(*first,"SELECT 42::BIGINT")==42 &&
+                scalar(*second,"SELECT 43::BIGINT")==43,"same-target retry did not restore all fixed instances");
+        }
+        for (const bool restoration_fails : {false, true}) {
+            const uint64_t spill_limit = 64ULL * 1024 * 1024;
+            WorkerResourceConfig config{"shared",2,1,4ULL*1024*1024,
+                restoration_fails ? 0 : spill_limit,false};
+            WorkerNode spill(root/(restoration_fails ? "spill-restore-failure" : "spill-restore"),config);
+            auto task=spill.open_task();
+            // The second case models a previously confirmed budget that can no
+            // longer be restored. Faults remain confined to this test instance.
+            if (restoration_fails) task->query("SET max_temp_directory_size='64MiB'");
+            task->query("SET force_compression='uncompressed'");
+            task->query("CREATE TABLE spill_data AS SELECT random() AS value FROM range(1000000)");
+            duckdb::BufferManager *manager=nullptr;
+            duckdb::DBConfig *native_config=nullptr;
+            DuckDBPlan inspect{[&](duckdb::Connection &connection) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+                manager=&duckdb::BufferManager::GetBufferManager(*connection.context);
+                native_config=&duckdb::DBConfig::GetConfig(*connection.context);
+                return duckdb::make_uniq<duckdb::LogicalDummyScan>(duckdb::TableIndex(0));
+            }};
+            task->query(inspect);
+            check(manager->GetUsedSwap()>1 && manager->GetMaxSwap().GetIndex()==spill_limit,
+                "spill rollback fixture did not retain real occupied swap");
+            // Inject RESET's pre-throw side effect without exhausting host disk.
+            // The following SET fails in the real engine because swap is occupied.
+            native_config->options.maximum_swap_space=duckdb::DConstants::INVALID_INDEX;
+            auto lower=config;lower.max_temp_bytes=1;
+            bool rejected=false;
+            try {spill.configure(lower);}catch(const std::exception &){rejected=true;}
+            check(rejected,"occupied spill accepted a lower limit");
+            if (restoration_fails) {
+                rejected=false;
+                try {spill.configure(config);}catch(const std::exception &){rejected=true;}
+                check(rejected,"unconfirmed spill restoration was skipped on retry");
+            } else {
+                check(native_config->options.maximum_swap_space==spill_limit &&
+                    manager->GetMaxSwap().GetIndex()==spill_limit && task->resources().max_temp_bytes==spill_limit,
+                    "failed spill update did not restore configuration and actual limit");
+                task->query("DROP TABLE spill_data");
+                auto defaults=config;defaults.max_temp_bytes.reset();spill.configure(defaults);
+                check(native_config->options.maximum_swap_space==duckdb::DConstants::INVALID_INDEX &&
+                    !task->resources().max_temp_bytes,"successful spill RESET did not clear the explicit budget");
+                spill.configure(config);
+                check(native_config->options.maximum_swap_space==spill_limit &&
+                    manager->GetMaxSwap().GetIndex()==spill_limit,"explicit spill limit did not recover after RESET");
+            }
+            check(scalar(*task,"SELECT 42::BIGINT")==42,"spill update failure damaged the task connection");
         }
         std::cout<<"PASS shared catalog, task temporary isolation, concurrent execution, connection cancellation, disconnect cleanup and OOM reuse\n";
     } catch (const std::exception &e) { std::cerr<<e.what()<<" root="<<root<<'\n'; return 1; }

@@ -30,11 +30,11 @@
 
 后一个更新须等待前一个完成后提交；示例不表示两条更新可无等待连续执行。响应为 `CSPARK_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`；config 为有版本的 `CSPARK_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial`。`effective` 是最后核对的配置；unavailable 时不能据它推断当前实例仍可用。`confirmed_revision` 是 master 已确认的版本；独立 Worker 等于本地生效版本，托管 Worker 的配置整体确认需等心跳核对。历史幂等重放返回该请求回执，不冒充当前最新状态；读取当前状态用 get。
 
-- 内存、spill 和分段调度参数等不改变实际实例线程数的在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。
+- 内存、spill 和分段调度参数等不改变实际实例线程数的在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。spill SET/RESET 失败后强制恢复旧值，同时核对 DuckDB 配置记录和已初始化的实际 swap 上限；恢复未确认时后续回滚仍强制重试，不能因缓存额度相等跳过。
 - 实际实例线程数变化报告 draining，停止新接纳，等已接收任务退出后对同一实例执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
-- 模式切换与 fixed 槽位增减报告 draining，拒绝新的本地接纳，等待已接收的排队/活动/取消中任务退出，再原地重建实例。保留 Worker incarnation、网络服务、已发布输出及恢复证据；不调用会取消业务任务的 stop。
+- 模式切换与 fixed 槽位增减报告 draining，拒绝新的本地接纳，等待已接收的排队/活动/取消中任务退出，再原地重建实例。保留 Worker incarnation、网络服务、已发布输出及恢复证据；不调用会取消业务任务的 stop。实例重建失败时清除部分实例；`WorkerNode` 重试相同目标也必须重新创建完整实例集合，不能因配置值相同而空操作成功。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
-- 多参数、多实例 SET 不构成原子事务；失败时尝试恢复全部实例。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。
+- 多参数、多实例 SET 不构成原子事务；失败时尝试恢复全部实例。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
 - 请求及应用状态保存在 Worker root 的 `resources.state`，历史请求/生效配置分别保留 `resource-request-*.state`、`resource-revision-*.state`。同 ID 同内容可重试；ID 冲突、过期 revision、并行更新与未知模式明确拒绝。接受过管理更新后，持久配置优先于启动环境；未接受过管理更新则重启读取环境配置。重启时无在途本地执行，恢复持久 pending 目标并重新核对实例。
 
 实现归属：`WorkerNode` 管理实例组织及 SET/恢复；`DuckDBInstance` 管理单实例实际设置；`WorkerServer` 管理异步更新、持久回执、接纳围栏及 Attempt 版本。master `ClusterRegistry` 依据 inventory v2 的资源版本接受合法容量变化，保留 incarnation/registration 与预留账本。更新中成员标记 updating，停止新的全局预留，已有工作和输出仍有效。旧 inventory v1 可读取，但旧 master 不支持新 Worker 的 inventory v2，不能宣称混合版本滚动兼容。

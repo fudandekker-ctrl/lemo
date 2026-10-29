@@ -160,7 +160,7 @@ void download(const Endpoint &endpoint, int timeout_ms, const std::string &key, 
     request(socket.fd, file_command, key);
     const auto response = read_header(socket.fd);
     if (response.first != 0) throw NetworkError(body(socket.fd, response.second));
-    require(response.second == bytes, "artifact size mismatch");
+    if (response.second != bytes) throw NetworkError("artifact size mismatch");
     const std::filesystem::path temporary = destination.string() + ".download";
     require(!std::filesystem::exists(destination), "download destination exists");
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
