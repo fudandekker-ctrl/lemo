@@ -6,9 +6,15 @@ namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
 // Callback reactions never perform blocking role or disk operations.
+ServerOptions checked_options(ServerOptions options) {
+    require(options.connection_limit > 0 && options.connection_limit <= 131072 && options.pending_limit > 0 &&
+        options.pending_limit <= options.connection_limit && options.rpc_threads > 0 && options.rpc_threads <= 128,
+        "invalid RPC server limits");
+    return options;
+}
 class WorkPool {
 public:
-    explicit WorkPool(size_t count) {
+    explicit WorkPool(size_t count, size_t limit = 32) : pending_limit_(limit) {
         for (size_t i = 0; i < count; ++i) threads_.emplace_back([this] {
             while (true) {
                 std::function<void()> work;
@@ -29,7 +35,7 @@ public:
     }
     bool submit(std::function<void()> work) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopped_ || queue_.size() >= 32) return false;
+        if (stopped_ || queue_.size() >= pending_limit_) return false;
         queue_.push_back(std::move(work)); ready_.notify_one(); return true;
     }
     // At most one finalizer per admitted file stream; finalizers release its
@@ -48,6 +54,7 @@ public:
         for (auto &thread : threads_) thread.join();
     }
 private:
+    size_t pending_limit_;
     std::mutex mutex_;
     std::condition_variable ready_, idle_;
     std::deque<std::function<void()>> queue_;
@@ -70,12 +77,14 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
-    WorkPool controls{6}, files{4};
+    ServerOptions options;
+    WorkPool controls, files{4};
     std::unique_ptr<grpc::Server> server;
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         std::function<std::string(const std::string &)> service_handler)
-        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
+         std::function<std::string(const std::string &)> service_handler, ServerOptions config)
+        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)),
+          options(checked_options(config)), controls(options.rpc_threads, options.pending_limit) {
         fs::create_directories(root / ("session-" + session) / "tasks");
         (void)Endpoint::parse(advertise + ":1");
         address = {advertise, bind.port};
@@ -183,8 +192,9 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                         file = found->second.file; ++found->second.readers; held = true;
                     }
                     source.open(file, std::ios::binary);
-                    if (!source || fs::file_size(file) != total) {
-                        Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable or size mismatch"}); return;
+                    if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable"}); return; }
+                    if (fs::file_size(file) != total) {
+                        Finish({grpc::StatusCode::DATA_LOSS, "artifact size mismatch"}); return;
                     }
                 }
                 if (!remaining) {
@@ -228,6 +238,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         builder.SetMaxReceiveMessageSize(static_cast<int>(metadata_limit + 1024));
         builder.SetMaxSendMessageSize(static_cast<int>(metadata_limit + 1024));
         builder.AddChannelArgument(GRPC_ARG_MAX_CONCURRENT_STREAMS, 128);
+        builder.AddChannelArgument(GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS, static_cast<int>(options.connection_limit));
         int port = 0;
         builder.AddListeningPort(bind_.str(), grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(this);
@@ -250,8 +261,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     ~Impl() { stop(); join(); }
 };
 NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
-                           std::function<std::string(const std::string &)> service)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(service))) {}
+                           std::function<std::string(const std::string &)> service, ServerOptions options)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(service), options)) {}
 NetworkServer::~NetworkServer() = default;
 Endpoint NetworkServer::endpoint() const { return impl_->address; }
 std::string NetworkServer::incarnation() const { return impl_->session; }
@@ -262,10 +273,21 @@ void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()
     impl_->handler = std::move(handler); impl_->execution_count = std::move(executions);
 }
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
-    require(valid_key(key) && fs::is_regular_file(file), "invalid published file");
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    require(impl_->objects.emplace(key, Impl::Artifact{file}).second, "artifact key already registered");
+    publish_batch({{key, file}});
 }
+void NetworkServer::publish_batch(const std::vector<std::pair<std::string, fs::path>> &files) {
+    require(!files.empty(), "empty publication batch");
+    std::map<std::string, Impl::Artifact> staged;
+    for (const auto &file : files) {
+        require(valid_key(file.first) && fs::is_regular_file(file.second), "invalid published file");
+        require(staged.emplace(file.first, Impl::Artifact{file.second}).second, "duplicate artifact key in batch");
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (const auto &file : staged)
+        require(!impl_->objects.count(file.first), "artifact key already registered");
+    impl_->objects.merge(staged);
+}
+
 bool NetworkServer::erase_artifacts(const std::string &prefix) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     bool drained = true;

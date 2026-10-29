@@ -32,4 +32,10 @@
 
 没有在最后 health/部署准备调整后重跑整个集合：其余业务 RPC、文件流、角色 codec、规划、执行与事务逻辑相对完整回归制品没有变化，复用原报告对应证据；新 health 路径及启动/注册/重连消费者在最终专项制品中验证。不要把两个报告合称为“最终代码一次完整回归全绿”。报告各自保留源码与制品摘要。
 
-未验证物理多机、Linux 发布包或吞吐/峰值内存收益。旧 CSP1 节点需要协调升级；PG 客户端协议、外部存储协议与表格式本机子进程接口不变。当前改动位于 `codex/grpc-transport`，未提交、未推送。
+未验证物理多机、Linux 发布包或吞吐/峰值内存收益。旧 CSP1 节点需要协调升级；PG 客户端协议、外部存储协议与表格式本机子进程接口不变。迁移提交为 `9df9e62`，未推送。
+
+## 与 main 整合
+
+保留 main 的成员 lease/report 围栏、Worker 资源和暂存清理、artifact 批量原子登记。原下载连接池由 gRPC data channel 复用承接；成员压力工具切换同一 gRPC 服务。检查固定上游 `src/core/server/server.cc` 的 ConnectionQuota 和 `channel_arg_names.h`，以公开 incoming connection 参数保留服务连接额度，POSIX backlog 由框架读取系统配置。新增本地真实 master/双模拟 Worker 检查；远端万级 gRPC 尚未验证。
+
+整合制品验证：`runs/test-runner/20261029T145317Z-0c3c4237/report.json`，主入口 10/10（transport_rpc、worker_local_plan、worker_node、worker_resources、cluster_registry、cluster_membership_scale、cluster_membership_gc、membership_wire、cluster_service、pg_network_frontend），独立 metadata_runtime 1/1，deployment/documentation/resident_binding/runner 4/4 辅助入口通过。新 membership_wire 覆盖反向 inventory、lease 注册、report 心跳、重连与过期身份拒绝；不代表万级容量验证。main 未改动的规划/执行代码复用其已有验证，不额外重跑完整业务集合。

@@ -238,6 +238,59 @@ def main():
             assert worker.session != original_session
         finally:
             worker.stop()
+        # Stop while a running task holds a drain boundary. Both in-place
+        # thread updates and instance rebuilds must resume the saved target.
+        for mode in ('shared', 'fixed'):
+            pending_root = root / ('pending-' + mode)
+            worker = Worker(executable, pending_root, '64000000', '2', '64000000')
+            try:
+                worker.ready()
+                previous_session = worker.session
+                key = worker.submit('pendingdrain',
+                    'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+                deadline = time.monotonic() + 5
+                while not (worker.task_root(key) / 'resources.txt').exists():
+                    assert time.monotonic() < deadline, 'task did not enter execution'
+                    time.sleep(.01)
+                request = 'pending-' + mode
+                state = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
+                assert state[2:6] == ['1', '2', 'draining', request], state
+                assert worker.call(3, key).startswith('running ')
+                saved = shlex.split((pending_root / 'resources.state').read_text())
+                assert saved[2:6] == ['1', '2', 'draining', request], saved
+                target = saved[8]
+                worker.process.terminate()
+                assert worker.process.wait(timeout=5) == 0, 'pending update blocked graceful shutdown'
+                saved = shlex.split((pending_root / 'resources.state').read_text())
+                assert saved[2:6] == ['1', '2', 'draining', request], saved
+            finally:
+                worker.stop()
+            # Different environment budgets must not replace an accepted target.
+            worker = Worker(executable, pending_root, '32000000', '1', '32000000', existing=True)
+            try:
+                worker.ready()
+                state = worker.applied(2)
+                assert worker.session != previous_session, 'restart reused incarnation'
+                assert state[3:6] == ['2', 'applied', request], state
+                assert state[7] == state[8] == target, state
+                assert state[9] == '2', state
+                # The original request now has a completed durable receipt.
+                replay = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
+                assert replay[2:6] == ['2', '2', 'applied', request], replay
+                try:
+                    rpc(worker.endpoint, 3, quote(previous_session) + '\n' + key)
+                    raise RuntimeError('restarted Worker accepted an old incarnation')
+                except AssertionError as error:
+                    assert 'incarnation changed' in str(error), error
+                key = worker.submit('afterpending', 'SELECT 42::BIGINT AS value')
+                worker.wait(key, 'succeeded')
+                record = (worker.task_root(key) / 'resources.txt').read_text()
+                instances = 2 if mode == 'fixed' else 1
+                assert record == (f'resource_revision 2\nthreads {4 // instances}\n'
+                                  f'memory_bytes {128000000 // instances}\n'
+                                  f'max_temp_bytes {96000000 // instances}\n'), record
+            finally:
+                worker.stop()
         worker = Worker(executable, root / 'low', '2000000', '1')
         try:
             worker.ready()
@@ -252,7 +305,8 @@ def main():
             worker.stop()
     print(json.dumps({'result': 'PASS', 'invalid_budgets': 16, 'concurrent_slots': 2,
                       'worker_threads': 5, 'worker_memory_bytes': 128000001,
-                      'cancel_recovery': True, 'oom_no_publication': True}))
+                      'cancel_recovery': True, 'oom_no_publication': True,
+                      'draining_restart': ['shared', 'fixed']}))
 
 
 if __name__ == '__main__':

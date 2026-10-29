@@ -90,7 +90,7 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 
 ### 编译规则清单
 
-源码核对：`e326dd4` 的 `relational_optimizer.cpp` 内置描述与 `relational_optimizer.hpp`、`plan/dataset.hpp` 默认配置。共 26 项，20 项默认开启、6 项默认关闭；AQE 子规则是独立配置，不计入本表。其他文档引用此表，不再复制数量和默认值。
+源码核对：`e82816c` 的 `relational_optimizer.cpp` 内置描述与 `relational_optimizer.hpp`、`plan/dataset.hpp` 默认配置。共 26 项，21 项默认开启、5 项默认关闭；AQE 子规则是独立配置，不计入本表。其他文档引用此表，不再复制数量和默认值。
 
 | 规则名 | 默认 | 作用 |
 |---|---|---|
@@ -114,7 +114,7 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 | `aggregate-exchange-reuse` | on | 受控聚合及相关算子的 Exchange 复用扩展 |
 | `bucket-reuse` | on | Hash 桶数整除兼容复用 |
 | `source-packing-reuse` | on | 直接来源扫描打包不同仍可复用 |
-| `auto-mapjoin` | off | 来源统计驱动的初始自动广播 |
+| `auto-mapjoin` | on | 来源统计驱动的初始自动广播 |
 | `projection-normalization` | off | 安全纯投影链规范化 |
 | `composite-hash-satisfaction` | off | 复合 Hash 分布沿用 |
 | `redundant-sort` | off | 相邻相同直接字段 Sort 清理 |
@@ -127,7 +127,7 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 
 MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤比例，不推测Join/Aggregate等中间结果规模。候选限制：来源stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。stored bytes是压缩文件量，不是解压后Hash表内存，限制是规划启发式；阈值不提供 CLI 配置。显式 `sql` / `explain --join-strategy shuffle` 不会被自动MapJoin覆盖；`--join-strategy broadcast-right` 仍是原有显式策略，不是自动选择。
 
-先只试MapJoin，其他两项保持默认关闭；以下命令替换README中的Coordinator启动命令，Worker和常驻PG部署方式不变：
+MapJoin 默认开启，其他两项保持默认关闭；以下命令显式写出默认设置，Worker和常驻PG部署方式不变。需要关闭时改为 `--optimizer-rule auto-mapjoin=off`：
 
 ```sh
 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator-mapjoin \
@@ -143,7 +143,7 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 --optimizer-rule composite-hash-satisfaction=on
 ```
 
-上述片段是追加参数，不是单独命令。关闭上述三项规则时分别改为 `off`，或省略这三项以使用默认值；已有Exchange复用仍保持默认开启。
+上述片段是追加参数，不是单独命令。关闭上述三项规则时分别改为 `off`；省略参数时采用上表默认值；已有Exchange复用仍保持默认开启。
 
 单次查看计划的完整示例（来源文件需存在，SQL编译服务须已部署）：
 
@@ -196,7 +196,11 @@ SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-Worker 主动每 500ms 心跳；Coordinator 对 Worker 反向读取 inventory，默认 5000ms 未完成有效心跳即标记 lost。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+
+大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
+
+按1万以上Worker准备部署时，master入口的32768连接上限包含空闲长连接、查询客户端和其他RPC。应按实际连接数与其他文件预留配置服务进程的文件描述符软/硬上限，例如至少65536，并核对操作系统listen backlog限制；服务管理器或容器的限制也需一致。普通Worker/其他服务仍使用小型默认连接预算。代码边界和12000逻辑成员测试不代表已完成同等机器/进程数的物理集群容量验收，相关源码取舍见[组群机制对照](../../work-items/large-cluster-membership.md)。
 
 members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
 
@@ -205,9 +209,9 @@ members 每行字段为 ID、incarnation、registration、endpoint、state、slo
 ./build/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
 ```
 
-draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。心跳会重试未完成的 query close 以回收资源。
+draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。新上报心跳路径将未完成的 query close 交给有界后台核对，只有确认关闭后才回收对应资源；旧心跳接口保留同步核对。
 
-Worker 重连前清空本地 admission token，注册成功后安装新 token。迟到 submit 若 token 过期被拒绝；尚待注册则返回 busy。已运行任务不因换 token 自动消失；Coordinator 只能在同一注册代租约有效时选中结果。任务依然保存 Attempt reservation、请求、选择日志、查询终态和物化统计，沿用原重试/lineage 修复路径。
+Worker 初次加入或收到master明确的重新注册要求时清空本地 admission token，注册成功后安装返回的 token；短暂通信失败和丢确认保留原关系重试。迟到 submit 若 token 过期被拒绝；尚待注册则返回 busy。已运行任务不因换 token 自动消失；Coordinator 只能在同一注册代租约有效时选中结果。任务依然保存 Attempt reservation、请求、选择日志、查询终态和物化统计，沿用原重试/lineage 修复路径。
 
 ## 服务边界与关闭
 

@@ -83,14 +83,49 @@ int main() {
         server->publish("payload", source);
         RpcClient(endpoint, 3000).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact changed");
+        const auto unavailable = [&](const std::string &key) {
+            bool rejected=false;
+            try {RpcClient(endpoint).download(key,200000,root/(key+"-download"));}
+            catch (const NetworkError &error) {rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+            check(rejected,"failed publication exposed an artifact");
+        };
+        bool rejected=false;
+        try {server->publish_batch({{"batch-conflict",source},{"payload",source}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch overwrote an existing artifact");unavailable("batch-conflict");
+        rejected=false;
+        try {server->publish_batch({{"batch-missing",source},{"batch-last",root/"missing"}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch accepted a missing later file");unavailable("batch-missing");
+        rejected=false;
+        try {server->publish_batch({{"batch-duplicate",source},{"batch-duplicate",source}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch accepted duplicate keys");unavailable("batch-duplicate");
+        server->publish_batch({{"batch-first",source},{"batch-second",source}});
+        for (const auto &key : {"payload","batch-first","batch-second"}) {
+            RpcClient(endpoint).download(key,200000,root/(std::string(key)+"-verified"));
+            check(fs::file_size(root/(std::string(key)+"-verified"))==200000,"batch changed existing or new artifact");
+        }
+        check(server->erase_artifacts("batch-"),"batch artifacts did not retire");
+        unavailable("batch-first");unavailable("batch-second");
+        for (unsigned i = 0; i < 128; ++i) {
+            RpcClient(endpoint, 3000).download("payload", 200000, root / "repeated");
+            check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
+            fs::remove(root / "repeated");
+        }
         unsigned checks = 0; bool cancelled = false;
         try { RpcClient(endpoint, 3000).download("payload", 200000, root / "cancelled",
             [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
         check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "partial artifact leaked");
+        bool local_failure = false;
+        try { RpcClient(endpoint).download("payload", 200000, source); }
+        catch (const NetworkError &) { throw std::runtime_error("local destination error became remote failure"); }
+        catch (const std::runtime_error &) { local_failure = true; }
+        check(local_failure, "existing local destination was overwritten");
         bool mismatch = false;
         try { RpcClient(endpoint, 3000).download("payload", 1, root / "wrong-size"); }
-        catch (const NetworkError &) { mismatch = true; }
+        catch (const NetworkError &error) { mismatch = std::string(error.what()).find("artifact size mismatch") != std::string::npos; }
         check(mismatch && !fs::exists(root / "wrong-size.download"), "size mismatch accepted");
         // Four stalled data streams must not occupy the control dispatch pool.
         const auto sparse = root / "sparse";

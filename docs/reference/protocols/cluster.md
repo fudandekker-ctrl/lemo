@@ -11,6 +11,8 @@
 | 操作 | 正文剩余字段 | 响应 |
 |---|---|---|
 | register | `"worker_id" "incarnation" "endpoint"` | `"registration"` |
+| register_with_lease | `"worker_id" "incarnation" "endpoint"` | `"registration" lease_ms` |
+| heartbeat_report | `"worker_id" "incarnation" "registration" "inventory"` | `accepted` 或 `reregister` |
 | heartbeat | `"worker_id" "incarnation" "registration"` | `accepted` |
 | task_status_updates | `"worker_id" "incarnation" "registration" "status_batch"` | `accepted` |
 | diagnostics | 无 | FIFO、资源与查询状态文本快照 |
@@ -22,6 +24,8 @@
 | cancel | `"request_id"` | `accepted` 或 `terminal` |
 
 status 成功时返回服务登记的结果对象 key，文件通过现有 command 4 获取，不接受客户端路径。未成功的 key/hash 为空、bytes 为零。错误使用现有 RPC error，不伪装成成功正文。
+
+同一有效注册关系的重试直接返回原 registration，不重新读取 inventory 或重建容量账本。其他注册在 Registry 锁外读取 inventory；开始读取时记录 registration 和租约失效状态，安装时在锁内重新核对。期间已有不同注册关系生效或租约失效状态变化时，拒绝旧读取结果并提示重试；并发完成的相同有效注册关系可直接返回当前 registration。迟到请求不能覆盖新 incarnation 或清空新预留。
 
 Worker inventory command 16 仍要求最前的 incarnation 信封；旧 v1 响应为 `CSPARK_WORKER_INVENTORY 1 "worker_id" "duckdb_version" task_protocol remote_protocol "hash_semantics" slots threads memory_bytes active_count "attempt_key"...`，活动 key 唯一且数量最多 4096。Remote v5 沿用 v4 全部输入来源和 publication 字段，末尾新增 `registration "token"`，托管 Worker submit 验证该 token。旧独立 Worker/静态入口仍支持 Remote v1–v4，不隐式依赖成员服务。
 
@@ -39,6 +43,18 @@ Worker 每个 Attempt 最多保留一个尚未确认的最新通知，序号单�
 接收端校验 Worker ID、incarnation、registration 及通知能力，状态消息不延长成员租约。查询调度邮箱还核对当前派发的完整 Attempt 和 Worker 身份，按序号去重且终态不可退回运行态。Worker 的终态通知在执行线程清理后发送；退休 Task 的迟到成功只确认终止，不选择输出。没有通知、通信不确定、取消尚未完成等情况继续沿既有超时/失联/关闭核对，不提前归还资源。通知与一次取得的终态矛盾时显式失败，不靠错误文本猜测重试。
 
 资源扩展使用 inventory v2，在 v1 的活动 Attempt 列表后追加 `resource_revision resource_ready "resource_config"`，头版本改为 2；配置格式见[Worker 管理](../../guides/deployment/worker.md#资源策略与在线管理)。资源更新 RPC 为 command 19（18 保留给通用进程信息），支持 `get` 与 `set expected_revision "request_id" "resource_config"`，仍使用 incarnation 信封。master 仅接受单调资源版本；无新版本的预算跳变拒绝，合法更新不更换 registration 或清空未知预留。更新中成员状态 updating，不接纳新预留；在线缩容允许实际活动/预留暂时高于新容量，停止超额派发。
+## 大规模成员生命周期
+
+新 Worker 使用 `register_with_lease`：首次注册仍反向核验 endpoint 上的 incarnation、稳定身份和 inventory；并发核验最多 2 项，超额返回既有 status 3 / WorkerBusy，由 Worker 退避重试。相同活跃身份、实例和地址的重发返回原 registration，不更新租约，不重复反向核验；它只恢复丢失的注册确认，后续心跳才续租，并且只有已确认的上报心跳能确认Worker当前资源版本/更新围栏，不能用旧注册回复确认新配置。核验开始与结束之间注册代次发生变化时，较早核验不能覆盖已经生效的新代次。
+
+`heartbeat_report` 携带与 command 16 相同的 inventory v1–v4 编码（嵌套引号转义，完整集群请求仍不超过 1 MiB）。接收端在同一成员锁内校验当前代次、协议/能力、单调资源版本和预算后安装快照并续租；此路径不反向访问 Worker。未知、失联或被替换的关系返回 `reregister`，不会由心跳复活旧代次。非法 inventory 不更新资源或续租；Task 状态通知仍不续成员租约。
+
+关闭结果未知的查询继续保留预留。上报心跳成员的后续关闭核对交给 2 个固定后台线程，每 Worker 最多一项在途；每轮一个查询，未确认时至少间隔 1 秒并在该 Worker 的待关闭查询间轮转。代次更换后旧关闭确认不能释放新账本。旧 `register`/`heartbeat` 保留原回复和同步反向核对语义；旧路径不属于万级组群优化路径。先升级 master，再升级 Worker；新 Worker 不向旧 master 自动降级。
+
+成员表当前总记录上限 65536（包含尚未回收及显式排空的失联身份）。到期索引每身份仅一项，续租不累计历史定时器；失联立即撤销活跃地址/注册索引、围栏旧代次，清除该代次账本。普通 lost 记录再保留 `max(2 × lease_ms, 60000ms)` 后回收；显式 draining 策略保留到 resume，以免节点重新加入后绕过排空。新身份可以复用已失联身份的 endpoint；清理历史不能令旧 token 有效。达到总量上限仍明确拒绝，不驱逐活跃或显式排空身份来接纳新节点。
+
+调度的可选版本快照仅包含成员身份、容量与可调度状态；draining/updating 仍是有效输出所有者，不能被当成 lost。只有身份、容量或状态变化才更新视图版本；普通心跳不令调度反复重建成员表。预留、释放、输出接纳和未知终止的权威不变，快照不授权绕过账本。
+
 ## Worker 输入下载准入
 
 显式 Remote v7 广播输入另走 Worker 临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
@@ -49,7 +65,7 @@ Worker 每个 Attempt 最多保留一个尚未确认的最新通知，序号单�
 
 文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/倾斜缓存首次下载共用。暂存预留覆盖整个任务的完整文件输入集合，默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
 
-预留覆盖 `.download` 与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留到查询清理移除目录为止。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。
+预留覆盖 `.download` 与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留；后续取消清理确认整任务目录删除成功时立即归还，仍失败则继续保留到查询清理确认移除。保留 Attempt 去重记录不再延长已删除输入的额度占用。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。
 
 ## 分区结果暂存预算
 
@@ -60,6 +76,8 @@ Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务按需结果分
 `coordinator-serve` 可指定 `--scan-max-bytes BYTES`（默认 134217728）、`--scan-open-cost-bytes BYTES`（默认 4194304）、`--scan-min-partitions N`（默认 0，最多 10000）。配置应用于正常 PG 的固定来源 lowering 及 SQL 兼容编译回调，服务启动后捕获固定值。`sql`/`explain` 命令也可使用这三个选项。
 
 扫描期望并行度与 Shuffle 的 --partitions 分开；目标大小与文件分组/已有行组范围共用，但不是实际任务数或磁盘/网络字节硬上限。未知元数据回退、不可拆文件、默认行组元数据收集门槛与恢复规则见 [执行计划](execution-plan.md)。未从实时 Worker 数动态重规划，不宣称性能收益已验证。
+
+Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-queries/` 下，以编码查询身份命名的空文件表示，不在常驻内存中累积历史查询集合；内存集合只跟踪仍待任务或缓存清理的查询，排空后移除。关闭在原有互斥边界内先建立标记，再取消和清理任务；写入失败返回错误，调用方可重试。同一 incarnation 内重复关闭幂等，任务清理后仍拒绝该查询的所有迟到 Submit。标记不按 TTL 删除，每个历史查询保留一条磁盘目录项；它们不是重启恢复状态，新 incarnation 先拒绝旧 RPC，再使用自己的空围栏目录，旧 session 保留既有清理规则。
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 

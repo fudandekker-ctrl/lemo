@@ -108,7 +108,7 @@ struct ClusterQueryService::Impl {
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
-                [this](const std::string &request) { return handle(request); });
+                [this](const std::string &request) { return handle(request); }, ServerOptions{32768,1024,12});
             options.advertise_host=advertise;
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });

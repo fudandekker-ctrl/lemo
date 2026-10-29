@@ -12,6 +12,7 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
 #include <thread>
 #include <filesystem>
@@ -583,6 +584,28 @@ void reader_contract(const std::filesystem::path &directory) {
     reader.fetch(7,file,output,[]{});
     require(fingerprint_local_file(output).sha256==fingerprint_local_file(source).sha256,"Reader fallback changed bytes");
     {
+        const auto short_file=directory/"reader-short",long_file=directory/"reader-long";
+        {std::ofstream bytes(short_file);bytes<<"short";}
+        {std::ofstream bytes(long_file);bytes<<"complete-block-with-extra-bytes";}
+        depot.publish("short",short_file);depot.publish("long",long_file);
+        ShuffleReadBudget lengths(100,1,1);
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        const auto check=[&]{require(std::chrono::steady_clock::now()<until,"length mismatch retained a read permit");};
+        for(const auto &key:{"short","long"}) {
+            auto mirrored=file;mirrored.key=key;
+            const auto destination=directory/(std::string("length-mirror-")+key);
+            auto lease=reader.fetch(41,mirrored,destination,check,&lengths,fingerprint_local_file(source).sha256);
+            require(bool(lease) && fingerprint_local_file(destination).sha256==fingerprint_local_file(source).sha256,
+                "wrong-length primary did not recover from its intact mirror");
+        }
+        auto broken=file;broken.key="short";broken.fallback_key="long";bool length_rejected=false;
+        const auto destination=directory/"both-wrong-length";
+        try {reader.fetch(42,broken,destination,check,&lengths);}
+        catch(const ShuffleFetchFailure &failure){length_rejected=failure.input==42;}
+        require(length_rejected && !std::filesystem::exists(destination) && !std::filesystem::exists(destination.string()+".download"),
+            "wrong-length replicas lost failed input identity or retained partial files");
+        auto permit=lengths.reserve_read(depot.endpoint(),check);
+        require(bool(permit),"wrong-length replicas retained the owner's read permit");
         const auto corrupt=directory/"reader-corrupt";
         {std::ofstream bytes(corrupt);bytes<<"corrupt!-block";}
         require(std::filesystem::file_size(corrupt)==std::filesystem::file_size(source),"corruption fixture must retain byte count");
@@ -659,6 +682,42 @@ void reader_contract(const std::filesystem::path &directory) {
         deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto same_owner = reader.fetch(22,mirrored,directory/"same-owner-fallback",check,&owners);
         require(bool(same_owner),"same-owner fallback did not release primary quota");
+    }
+    {
+        ShuffleReadBudget cleanup_budget(100);
+        // This lease models the retained deduplication Entry, not a stack-local
+        // permit that would disappear automatically when execution finishes.
+        auto retained=cleanup_budget.reserve_staging(100,[]{});
+        const auto task=directory/"staging-cleanup-retry";
+        // A self-referential symlink forces ELOOP for task/inputs, including
+        // under root. Whole-task removal can later remove the link itself.
+        std::filesystem::create_symlink(task.filename(),task);
+        require(!worker_detail::remove_staged_files(task/"inputs",retained) && bool(retained),
+            "failed input cleanup prematurely released staging quota");
+        std::atomic<bool> stop{false},signalled{false};std::promise<void> waiting;
+        auto ready=waiting.get_future();
+        auto successor=std::async(std::launch::async,[&] {
+            return cleanup_budget.reserve_staging(100,[&] {
+                if(!signalled.exchange(true))waiting.set_value();
+                if(stop.load())throw Cancelled();
+            });
+        });
+        struct CancelWaiter {std::atomic<bool> &stop;~CancelWaiter(){stop.store(true);}} cancel_waiter{stop};
+        require(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
+            successor.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout,
+            "failed cleanup did not retain its occupied staging budget");
+        require(worker_detail::remove_staged_files(task,retained) && !retained &&
+            !std::filesystem::exists(std::filesystem::symlink_status(task)),
+            "whole-task cleanup did not remove files and release the retained lease");
+        require(successor.wait_for(std::chrono::seconds(2))==std::future_status::ready,
+            "successful cancellation cleanup left the next task waiting for staging quota");
+        auto next_lease=successor.get();require(bool(next_lease),"successor did not acquire staging quota");
+        require(worker_detail::remove_staged_files(task,retained),"repeated cleanup was not idempotent");
+        next_lease.reset();
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto final_lease=cleanup_budget.reserve_staging(100,[&] {
+            require(std::chrono::steady_clock::now()<until,"repeated cleanup corrupted staging accounting");
+        });
     }
     bool oversized = false;
     try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &) { oversized = true; }
@@ -1628,6 +1687,55 @@ int main(int argc,char **argv) {
             auto changed = result; changed.table_output = false; bool mismatch = false;
             try { validate_result_layout(writing,changed); } catch (const std::exception &) { mismatch = true; }
             require(mismatch,"ordinary data manifest accepted for table output");
+            for(const bool close_while_publishing : {false,true}) {
+                std::promise<void> entered,release;auto publishing=entered.get_future();
+                auto resume=release.get_future().share();std::atomic<bool> observed_stop{false};
+                const auto root=directory/(close_while_publishing?"publication-close":"publication-cancel");
+                WorkerServer publishing_worker({"127.0.0.1",0},"127.0.0.1",root,
+                    [&](const fs::path &file,const RemoteTableWrite &,const std::atomic<bool> *stop) {
+                        require(fs::is_regular_file(file),"publication entered without recovery payload");
+                        entered.set_value();
+                        require(resume.wait_for(std::chrono::seconds(5))==std::future_status::ready,"publication test gate expired");
+                        observed_stop.store(stop && stop->load());
+                    });
+                // Always let the callback unwind before destroying its Worker.
+                struct Release {std::promise<void> &gate;~Release(){try{gate.set_value();}catch(const std::future_error &){}}} unblock{release};
+                publishing_worker.start();NetworkClient publisher(publishing_worker.endpoint(),3000);
+                RemoteTask remote;remote.spec=writing;remote.spec.identity.query_id="publication-race";
+                remote.files={{{},"",0,{},{},InputOrigin::Unknown}};
+                remote.spec.inputs[0]={};remote.spec.inputs[0].uri="file://"+left_file;
+                remote.publication=RemoteTableWrite{{"127.0.0.1",4321},"publication-race","s3://bucket/publication-race.parquet"};
+                publisher.submit(publishing_worker.incarnation(),remote);
+                require(publishing.wait_for(std::chrono::seconds(5))==std::future_status::ready,"publication callback did not start");
+                const auto key=remote_task_key(remote.spec.identity);
+                const auto session=root/("session-"+publishing_worker.incarnation());
+                const auto recovery=session/"publications"/key;
+                require(fs::is_regular_file(recovery/"request.remote") && fs::is_regular_file(recovery/"data.parquet"),
+                    "publication lacked recoverable identity and payload");
+                if(close_while_publishing)
+                    require(!publisher.close_query(publishing_worker.incarnation(),remote.spec.identity.query_id),
+                        "query close acknowledged an active publisher as drained");
+                else require(publisher.cancel(publishing_worker.incarnation(),remote.spec.identity),"publication cancellation was rejected");
+                require(publisher.capacity(publishing_worker.incarnation()).running==1 && fs::exists(session/"tasks"/key/"output"),
+                    "publication cancellation released its slot or files before callback exit");
+                release.set_value();
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                while(publisher.capacity(publishing_worker.incarnation()).running) {
+                    require(std::chrono::steady_clock::now()<until,"cancelled publisher did not release its slot");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                require(observed_stop.load(),"publisher did not observe its cancellation signal");
+                if(!close_while_publishing) {
+                    const auto cancelled=publisher.status(publishing_worker.incarnation(),remote.spec.identity);
+                    require(cancelled.state=="cancelled" && !cancelled.result,"cancelled publisher reported success");
+                }
+                require(publisher.close_query(publishing_worker.incarnation(),remote.spec.identity.query_id),"completed publisher did not drain");
+                bool unavailable=false;
+                try {publisher.download(key+output_suffix(TaskOperation::LocalPlan,0,0),result.outputs[0].bytes,directory/"cancelled-publication.parquet");}
+                catch(const NetworkError &error){unavailable=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+                require(unavailable && !fs::exists(session/"tasks"/key) && fs::is_regular_file(recovery/"request.remote") &&
+                    fs::is_regular_file(recovery/"data.parquet"),"cancelled publication exposed output or lost recovery evidence");
+            }
             writing.table_output->schema[0].id = 99; mismatch = false;
             try { validate_task_spec(writing); } catch (const std::exception &) { mismatch = true; }
             require(mismatch,"table target ID differs from fragment output");
@@ -1766,6 +1874,62 @@ int main(int argc,char **argv) {
             remote.spec.output_directory = "/network/output";
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},
                 {server.endpoint(), "right", fs::file_size(right_file), {}, {}, InputOrigin::CoordinatorSource}};
+            {
+                auto failing=remote;failing.spec.identity.query_id="typed-publication-conflict";
+                const auto key=remote_task_key(failing.spec.identity);
+                const auto &first=manifest.outputs.at(0), &second=manifest.outputs.at(1);
+                const auto first_key=key+output_suffix(manifest.operation,first.port,first.partition);
+                const auto conflict_key=key+output_suffix(manifest.operation,second.port,second.partition);
+                server.publish(conflict_key,right_file); // Test-owned conflict on a later output.
+                client.submit(server.incarnation(),failing);
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                RemoteStatus failed;
+                do {
+                    failed=client.status(server.incarnation(),failing.spec.identity);
+                    if(terminal_task_status(failed.state))break;
+                    require(std::chrono::steady_clock::now()<until,"publication conflict task deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                } while(true);
+                require(failed.state=="failed" && !failed.result,"publication conflict produced successful task output");
+                bool rejected=false;
+                try {client.download(first_key,first.bytes,directory/"partial-publication.parquet");}
+                catch(const NetworkError &error){rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+                require(rejected,"failed multi-output publication exposed its first artifact");
+                client.download(conflict_key,fs::file_size(right_file),directory/"conflict-original.parquet");
+                require(fingerprint_local_file(directory/"conflict-original.parquet").sha256==fingerprint_local_file(right_file).sha256,
+                    "failed publication overwrote the preexisting artifact");
+                while(!client.close_query(server.incarnation(),failing.spec.identity.query_id)) {
+                    require(std::chrono::steady_clock::now()<until,"failed publication did not drain on close");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            {
+                const auto short_file=directory/"worker-short-input",long_file=directory/"worker-long-input";
+                {std::ofstream bytes(short_file);bytes<<"short";}
+                {std::ofstream bytes(long_file);bytes<<"longer";}
+                require(fs::file_size(long_file)!=remote.files[0].bytes && fs::file_size(short_file)!=remote.files[0].bytes,
+                    "length failure fixture matched the expected Parquet size");
+                server.publish("wrong-length-primary",short_file);server.publish("wrong-length-mirror",long_file);
+                auto failing=remote;failing.spec.identity.query_id="wrong-length-input";
+                failing.files[0].key="wrong-length-primary";failing.files[0].fallback=server.endpoint();
+                failing.files[0].fallback_key="wrong-length-mirror";
+                client.submit(server.incarnation(),failing);
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                RemoteStatus failed;
+                do {
+                    failed=client.status(server.incarnation(),failing.spec.identity);
+                    if(terminal_task_status(failed.state))break;
+                    require(std::chrono::steady_clock::now()<until,"wrong-length Worker task deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                } while(true);
+                require(failed.state=="fetch_failed" && failed.failed_input==0 && !failed.result &&
+                    failed.detail.find("artifact size mismatch")!=std::string::npos,
+                    "Worker did not preserve the wrong-length input's fetch failure classification");
+                while(!client.close_query(server.incarnation(),failing.spec.identity.query_id)) {
+                    require(std::chrono::steady_clock::now()<until,"wrong-length task cleanup deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
             const auto checkpoint = directory / "checkpoint";
             reserve_attempt(checkpoint, remote.spec.identity, server.endpoint(), server.incarnation());
             save_attempt_request(checkpoint, remote);
@@ -1888,6 +2052,32 @@ int main(int argc,char **argv) {
             rejected=false;
             try {client.output_hashes(server.incarnation(),*status.result);}catch(const NetworkError &){rejected=true;}
             require(rejected,"closed query admitted a new metadata reader");
+            // Reap must release task state without forgetting the query fence.
+            require(client.close_query(server.incarnation(), remote.spec.identity.query_id),
+                "repeated query close was not idempotent");
+            rejected=false;
+            try {client.submit(server.incarnation(),remote);}catch(const std::exception &){rejected=true;}
+            require(rejected,"closed query restarted a delayed attempt after reaping");
+            auto late=remote;++late.spec.identity.attempt_id;rejected=false;
+            try {client.submit(server.incarnation(),late);}catch(const std::exception &){rejected=true;}
+            require(rejected,"closed query admitted a new attempt identity");
+            const auto fences=directory/"network-worker"/("session-"+server.incarnation())/"closed-queries";
+            // More historical closes than the live Attempt registry capacity
+            // must not consume that registry or expire the original fence.
+            for(unsigned i=0;i<4100;++i)
+                require(client.close_query(server.incarnation(),"historical-"+std::to_string(i)),"historical close failed");
+            const auto marker=fences/remote_task_key({remote.spec.identity.query_id,0,0,0});
+            require(fs::is_regular_file(marker) && fs::file_size(marker)==0,"closed query fence was not retained on disk");
+            rejected=false;
+            try {client.submit(server.incarnation(),remote);}catch(const std::exception &){rejected=true;}
+            require(rejected,"historical closes expired an older query fence");
+            // Failed recording cannot acknowledge a successful close.
+            const auto blocked=fences/remote_task_key({"blocked-close",0,0,0});
+            fs::create_directory(blocked);rejected=false;
+            try {client.close_query(server.incarnation(),"blocked-close");}catch(const std::exception &){rejected=true;}
+            require(rejected,"failed fence recording acknowledged query close");
+            fs::remove(blocked);
+            require(client.close_query(server.incarnation(),"blocked-close"),"query close could not retry after recording failure");
             const auto &file = status.result->outputs.front(); rejected = false;
             try { client.download(file.path.filename().string(), file.bytes, directory / "released.parquet"); }
             catch (const std::exception &) { rejected = true; }

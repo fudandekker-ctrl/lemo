@@ -20,7 +20,7 @@ Worker 是薄执行容器，内部模块为任务与 Attempt 管理、输入准�
 
 完整执行计划检查属于计划建立、接收和修订边界。运行中的 Stage 完成基于本阶段有效 Task Attempt 的输出登记、齐备性和统计，不因完成事件重查整份查询计划或重新证明上游计算正确。物化状态持有隔离于调用方可变引用的计划定义；修订必须通过既有声明变更和有效输出契约后才能安装。读取失败、输出失效及 Attempt 选择继续由原有调度与 Shuffle 权威处理。
 
-局部计算结果按批次交给任务输出 Writer，由 Writer 按已确定的输出布局分桶、写候选文件并累计统计，不要求先写整张临时表再逐桶扫描。输入准备与端口绑定、局部计算、候选写出、完整发布分别交接；Writer 不选择有效 Attempt，也不自行提前发布。所有必需端口完成及契约验收后才发布；失败和取消先关闭写入资源再清理半成品。首版允许不同输出端口独立执行，不承诺共享上游或多根一次执行。
+局部计算结果按批次交给任务输出 Writer，由 Writer 按已确定的输出布局分桶、写候选文件并累计统计，不要求先写整张临时表再逐桶扫描。输入准备与端口绑定、局部计算、候选写出、完整发布分别交接；Writer 不选择有效 Attempt，也不自行提前发布。所有必需端口完成及契约验收后才发布；可下载候选文件通过 transport 批量登记，后续文件校验或 key 冲突不能留下部分可下载输出。失败和取消先关闭写入资源再清理半成品。首版允许不同输出端口独立执行，不承诺共享上游或多根一次执行。
 
 Worker 管理 DuckDB 外部的分布式资源：Task/Attempt、输入下载、网络操作、不完整输出和发布状态。调用方正确释放连接及结果句柄；任务临时对象使用连接局部对象。任务结束不销毁实例，也不整体删除共享 spill 目录。
 
@@ -42,7 +42,41 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 例如配置 12 个 Task 份额时，即使只有一个 Task，该 Task 也只可使用 1/12 的额度。实现必须有实际资源计费与执行约束，不能把连接级优化预算、准入槽位或实例全局 SET 当成完整的 Task 份额限制，也不能以每槽位新建实例替代单实例要求。
 
-DuckDB 2.0.0 的连接级 operator_memory_limit 仅覆盖部分算子，线程池和 spill 上限仍由实例管理，尚不足以证明该目标。具体扩展方案和实现另行设计，不纳入本次依赖升级。现有多实例 fixed 实现及其历史验收保留在 [E04](../work-items/E04-worker-resource-policies.md)，不据此宣称单实例固定份额已交付，也不宣称 OS CPU/RSS 硬隔离。
+#### 需求与范围
+
+启动时确定执行槽位上限 S 和获授权的执行资源总预算，不按当前活跃 Task 数量重新均分。Task 可以随时到达；先到 Task 不得占用后来 Task 对应的份额。最多 S 个 Attempt 同时取得执行份额，超出容量的工作由现有调度/接纳路径等待或拒绝，不能增加执行份额。资源归属以 Attempt 为单位，重试不与仍可能执行的旧 Attempt 共用同一份额。
+
+| 项目 | 固定份额要求 |
+|---|---|
+| 启动预算 | 明确 S、线程总预算 T、DuckDB 管理内存总预算 M，以及显式 spill 总预算 D；公共状态和外围开销的预算边界须单列，不能宣称 M 是整个 Worker 的 RSS 限额 |
+| 份额计算 | 每份线程、内存和 spill 分别为向下整除的 T/S、M/S、D/S，余数不分配；0 spill 表示禁止 spill。线程/内存不足以提供 S 个有效份额时拒绝配置，不能静默增加总预算 |
+| 空闲行为 | 份额是使用上限，不要求 Task 消耗满；只有一个 Task 时也不能借用其他 S−1 份资源 |
+| 共同归属 | 同一 Attempt 的多条语句、计算连接、物化及输出辅助连接共享一份额度；增加连接、算子或输出端口不增加份额 |
+| 执行约束 | 线程约束覆盖该 Attempt 的实际执行并发，包括参与计算的调用线程；内存须共同计费，不能把每算子预算当成整个 Attempt 的总预算 |
+| 超额行为 | 内存不足时走支持该行为的原生 spill 路径；不能 spill 或 spill 额度耗尽时明确失败，不借用其他份额；额度内也不承诺任意查询一定成功 |
+| 释放与复用 | 成功、失败或取消后，等待相关连接、后台工作和资源退出才复用份额；取消请求、RPC 超时和结果未知不能视为资源已释放 |
+| 职责 | Worker 管理本地接纳、份额归属和生命周期；DuckDB 执行路径落实资源约束；master 保持现有全局预留、Attempt 选择与恢复权威 |
+
+例如 S=12、T=24、M=96 GiB、D=120 GiB 时，每份为 2 个执行线程、8 GiB DuckDB 管理内存、10 GiB spill；仅一个 Task 运行也保持该上限。该例不表示整机只需这些资源，不包含尚未划定预算的公共/外围开销，也不承诺磁盘/网络带宽、绑核或 OS CPU/RSS 硬隔离。
+
+固定份额的在线调整及与 shared 的切换另行设计，不能直接继承第 5.4 节历史多实例 fixed 的更新机制；实施前必须明确在途 Attempt 的额度稳定性和配置生效边界。本需求不改变当前 shared 默认值，不把历史 fixed 重新标记为单实例实现。
+
+#### 当前实现与差距
+
+2026-10-29 按本仓库源码及校验摘要匹配的 DuckDB 2.0.0 源码包核对，属于静态证据，不是新运行验收：
+
+| 位置 | 已有行为与差距 |
+|---|---|
+| `WorkerNode::environment_configuration`、`instance_resources`、`create_instances`、`open_task`（`src/worker/worker.cpp`） | 启动可确定槽位和线程/内存/可选 spill 预算；shared 创建一个实例并共享预算，历史 fixed 按槽位切预算但创建多个实例，均不满足单实例固定份额 |
+| `src/executor/native_plan.cpp`、`src/executor/output_writer.cpp` | 物化与输出辅助连接复用计算实例；已有实例归属不等于同一 Attempt 的独立额度计费 |
+| DuckDB `src/parallel/pipeline.cpp::Pipeline::TryGetMaxThreads`、`src/parallel/task_scheduler.cpp` | Pipeline 并行上限取实例调度线程数；已检查路径未提供 cspark Attempt 级固定并发份额 |
+| DuckDB `src/main/client_data.cpp`、`src/storage/temporary_memory_manager.cpp` | 连接可提供 operator_memory_limit，TemporaryMemoryManager 调整算子 reservation；这些不构成所有连接/分配共同受限的 Attempt 总额度 |
+| DuckDB `test/sql/settings/operator_memory_limit.test` | 上游测试明确区分受限算子及绕过该设置的 string_agg、list、cross join，不能用该参数冒充完整内存隔离 |
+| DuckDB `src/main/settings/custom_settings.cpp::MaxTempDirectorySizeSetting` | spill 上限交给实例 BufferManager，不是 Attempt 独立上限 |
+
+上游版本由 `scripts/bootstrap_duckdb.py` 固定为 2.0.0；本次读取源码包 SHA-256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`，与脚本一致。未全面审计内存分配器、共享缓存、扩展、后台 I/O 和全部调度/失败路径，尚不能给出完整改造点或覆盖保证。DuckDB 内部接口、补丁和构建方案保持待设计，不在这里预定具体机制。
+
+现有多实例 fixed 实现及其历史验收保留在 [E04](../work-items/E04-worker-resource-policies.md)，不作为单实例目标的证据。待办顺序见[路线图](../development/roadmap.md#worker-fixed-shares)，验收要求见第 5.6 节。
 
 ### 5.3 DuckDB 原生共享策略
 

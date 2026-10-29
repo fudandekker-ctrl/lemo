@@ -98,3 +98,75 @@ AQE/control dropped 均为零，trace error 均为零，关闭模式无 AQE span
 这是一组 Debug/macOS ARM64/单机/SF0.01 的诊断样本。固定 on→off 顺序存在缓存/顺序偏差，
 机器上有其他会话活动；不承诺稳定加速比例、物理多机/容量或 tracing 本身的开销。
 AQE on/off 对比两边都打开 telemetry，不能据此估算启停 telemetry 的额外成本。
+
+## 2026-10-29 SF10 Q29：单次决策共享 Join 输入证明
+
+本节与上面的 SF0.01 Debug 样本分别记录。三节点 SF10 的既有单轮记录中，Q29 为
+20.0438s，Spark 历史热轮中位数为 10.5133s，数值规范化后的袋结果及行序一致。
+Q29 无子查询或 CTE；这里不处理 Q10 的参数域去关联展开。
+
+原始记录在 `runs/q29-analysis-20261029/telemetry/`，运行制品基线为 `3a25c3d`。
+270 个 Task、17 个 Stage；AQE 判断累计 2.0411s、记录 0.9186s、激活 0.3018s。
+按区间并集对齐 Worker 时钟，AQE 与无 Task 执行区间交集约 2.8285s；跨主机时钟误差
+仍影响区间对齐精度。累计 RPC/验收时间与计算有重叠，不能直接相加成可节省墙钟时间。
+
+源码确认 `select_adaptive_plan` 顺序尝试 skew、broadcast、coalesce 时，每条 Join
+候选都重新调用 `join_read_proof`，重复完整 `validate_plan`、物化统计及块读取证明。
+本次将三个候选实现留在文件内部，同一次选择调用共享一个局部只读证明；拒绝的形状也只检查一次。
+独立公开候选接口仍自行核验；不跨决策、Stage、generation 或计划修订保存证明。
+候选输出图校验、候选顺序/阈值/稀疏门禁及激活前重新核验均保持。
+
+实际读取上游 Spark **4.0.1** commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：
+`AdaptiveSparkPlanExec.scala` 的物化完成、`replaceWithQueryStagesInLogicalPlan`、`reOptimize`
+及候选采用流程；`AdaptiveQueryExecSuite.scala` 的空 Stage 合并以及 SPARK-30291
+物化异常测试。采用物化结果驱动、候选检查后采用及错误终止的边界；局部 JoinReadProof
+复用是 cspark 的兼容实现优化，不声称复制了 Spark 的证明缓存机制。
+源码保存于 `runs/q29-analysis-20261029/upstream/`。未执行上游测试，未改状态权威或恢复语义。
+
+验证：通过 runner 先 `--list`、准备，最终选择 `dataset`、`bound_plan_network`，
+`runs/test-runner/20261029T110314Z-b0d2777f/report.json` 为 2/2 通过。
+新增全部八种规则开关组合与独立候选接口顺序执行的计划/任务分组一致性，
+以及成功调用后变更选中 Attempt、重复 Stage 的重新拒绝测试。
+已有 skew、稀疏广播拒绝及 coalesce 回退用例继续覆盖候选链。
+远端 Linux Release 增量准备报告为 `runs/q29-analysis-20261029/after/linux-build-report.json`，
+未重复本机已覆盖的两项测试；只替换 master CLI，Worker、PG 模块、数据及配置复用原制品。
+Q29 单次复测 **18.0992s**，原记录 **20.0438s**，减少约 **9.70%**。
+AQE decision **2.0411s → 0.9993s**，减少 **51.04%**；record **0.9186s → 0.9456s**、
+activation **0.3018s → 0.3103s**，本次未改后二者。
+17 次决策、3 次改写/激活、17 个 Stage、270 个 Task 保持，8 行结果与原 cspark 逐值逐行完全相同。
+记录、制品 SHA 和比较保存于 `runs/q29-analysis-20261029/{artifact-identity,comparison}.json`。
+这是复用历史基线的单次比较，不能排除缓存/机器负载影响，不将全部墙钟减少归因于证明复用；
+未重跑 99 条或 Spark，不宣称稳定性能比例。当前未提交、未推送，main 未修改。
+
+
+### Q29 后续：现有初始自动广播配置对比
+
+复用相同 master CLI `e7d6328c…`、Worker、PG 模块、SF10 数据及资源配置，仅在
+coordinator 加 `--optimizer-rule auto-mapjoin=on`，AQE 仍开启。没有修改全局默认值，
+没有调整既有 8MiB/100000 行/64MiB 估算传输门禁，没有新增代码或重跑测试集合。
+现有 `source_size_hint` 只沿固定来源 Project/Filter 保守继承完整来源行数/存储字节，
+`choose_map_join` 在硬门禁内选择 build 侧；本次 Explain 确认 auto MapJoin 选择。
+
+单次 **18.0992s → 11.7135s**（约减少35.28%），8行结果和顺序逐值一致；
+Stage **17 → 13**，Task **270 → 174**，AQE decision **0.9993s → 0.1050s**。
+相较历史 Spark 热轮中位数10.5133s，当前单次比为约1.114倍，不是稳态比。
+证据位于 `runs/q29-analysis-20261029/auto-mapjoin/` 与 `mapjoin-comparison.json`。
+
+这一结果说明，在 Q29 上编译期自动广播关闭引入的额外 Shuffle/阶段及控制开销，
+比继续削减少量激活校验更值得优先处理。并非所有中间物化已消除：store_sales仍输出约750MB。
+该配置样本与完整99条默认关闭的记录分开，不能将其混入统一配置汇总，也不据单条SQL改变默认值。
+沿用前节单轮、缓存/共享主机负载局限；未新增实现或声称通用SQL性能提升。
+
+
+### 默认策略更新
+
+2026-10-29 用户明确要求将现有 `auto-mapjoin` 从默认关闭改为默认开启。
+`PhysicalOptimizationOptions::auto_map_join=true`，CLI `sql` / `explain` 和 Coordinator
+沿同一个默认字段生效；`--optimizer-rule auto-mapjoin=off` 仍可显式关闭。
+只改变缺省配置，不改来源统计门禁、显式 Join 策略优先级、AQE 或 wire。
+上面的专项测试仍按其实际显式参数和原制品解释，不改写历史99条基线。
+真实 Worker 用例改为直接使用默认开启，并通过登记入口显式关闭做对照；覆盖两侧 build、
+Semi、NULL-safe、空表/重复行，以及未知/超限/求值错误/强制Shuffle门禁。
+最终通过统一入口选择 `bound_plan`、`typed_execution`、`dataset`，3/3通过，报告
+`runs/test-runner/20261029T111736Z-951445dd/report.json`；本地文档链接及diff检查通过。
+复用前述同算法显式开启Q29性能证据，不额外重跑查询或99条。默认值改动未提交、未推送，main未修改。

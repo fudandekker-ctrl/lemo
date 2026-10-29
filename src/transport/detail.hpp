@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "cspark/transport/endpoint.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <algorithm>

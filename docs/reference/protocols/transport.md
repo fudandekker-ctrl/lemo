@@ -26,6 +26,10 @@
 
 服务使用 callback API；回调不执行阻塞角色操作或文件读取。只读取进程身份且不做锁等待/IO 的 health 在 callback 内直接返回；角色控制操作进入 6 线程、32 排队作业的工作池；文件读取进入独立 4 线程、32 排队读取作业的工作池，终结清理优先排队且不被拒绝（每个已准入流最多一项），每个流仅一个 write 在途，write 完成后调度下一次读取。文件流最多接纳 36 个，超额明确拒绝。每 HTTP/2 连接最多 128 个并发 stream；该参数不等价于全服务连接或请求总上限。
 
+服务可通过 `ServerOptions` 配置连接额度、控制线程和排队数，默认分别为 128、6、32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
+
+批量 artifact 发布先验证全部文件与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
+
 控制队列满或服务停止时返回 RESOURCE_EXHAUSTED；已取消且尚未派发的请求不执行 handler。已经执行的 handler 不因客户端 deadline 自动回滚。关闭服务取消 RPC，等待 callback/工作作业结束，再销毁服务资源。
 
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
