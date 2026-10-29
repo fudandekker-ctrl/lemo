@@ -1090,6 +1090,25 @@ void complete_join_stage_contracts() {
     const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
     const std::vector<NativeSourceFiles> sources{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
     const Schema output{{1,"ak",{},true},{2,"bk",{},true}};
+    {
+        auto objects=sources;
+        for(auto &source:objects) {
+            for(size_t i=0;i<source.files.size();++i)
+                source.object_uris.push_back("s3://fixed-bucket/source-"+std::to_string(source.source.port)+"-"+std::to_string(i)+".parquet");
+            source.files.clear();
+        }
+        for(const auto &condition:std::vector<std::string>{"a.k=b.k","a.k<b.k"}) {
+            auto graph=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a FULL JOIN cspark_fragment_input_2() b ON "+condition));
+            const auto plan=lower_native_query(connection,graph,objects,output,5);
+            size_t count=0;
+            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+                if(!input.uri.empty()){++count;require(input.file.empty() && !input.empty,"object source became local/empty");}
+            require(count==4,"native fixed object domain omitted or duplicated");
+        }
+        auto mixed=objects;mixed[0].files={"/unrelated.parquet"};
+        auto graph=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k"));
+        fails([&]{lower_native_query(connection,graph,mixed,output,5);},"mixed native file/object source");
+    }
     for(const auto &kind:std::vector<std::string>{"JOIN","LEFT JOIN","RIGHT JOIN","FULL JOIN"}) {
         for(const auto &condition:std::vector<std::string>{"a.k<b.k","a.k+1=b.k","a.unused=b.label"}) {
             auto graph=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a "+kind+" cspark_fragment_input_2() b ON "+condition));
@@ -1213,6 +1232,13 @@ void native_query_compile_contracts() {
     auto changed=fixed;changed.at("left").schema[0].name="changed";
     diagnostic(query,changed,5,"source_binding","stale_source_signature");
     changed=fixed;changed.at("left").files.clear();changed.at("left").object_uris={"s3://bucket/key"};
+    const auto object_plan=compile_native_query(query,changed,5);
+    size_t fixed_objects=0;
+    for(const auto &stage:object_plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+        if(input.uri=="s3://bucket/key")++fixed_objects;
+    require(fixed_objects==1,"native Query did not preserve exact object source");
+    require(describe_plan(object_plan).find("required_task_protocol 17")!=std::string::npos,"object explain omitted required Task17");
+    changed.at("left").files={"/mixed-file.parquet"};
     diagnostic(query,changed,5,"source_binding","unsupported_source");
     auto snapshot_query=query;
     const SourceSnapshot snapshot{"table-left",1,"metadata-left",1};

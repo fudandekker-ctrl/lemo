@@ -10,7 +10,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 16, remote_protocol = 7;
+    uint32_t task_protocol = 17, remote_protocol = 7;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;

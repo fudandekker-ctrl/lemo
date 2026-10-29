@@ -1609,6 +1609,134 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     }
     std::cout<<"PASS complete window partitions, ranking fractions, ROWS/RANGE/GROUPS exclusions, nested consumers and input repair\n";
 }
+// Existing exact file:// object identities exercise direct shared-source reads
+// across real Worker processes. This is not an S3/HDFS service acceptance test.
+void object_source_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<NativeSourceFiles> inputs;
+    std::vector<std::string> scans;
+    for(uint32_t side=0;side<2;++side) {
+        auto definition=source("object-source-"+std::to_string(side)+"@snapshot-11");definition.port=side+1;
+        NativeSourceFiles fixed{definition,{},{}};std::vector<fs::path> paths;
+        for(uint32_t part=0;part<2;++part) {
+            const auto path=root/("object-"+std::to_string(side)+"-"+std::to_string(part)+".parquet");
+            oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT,'same'::VARCHAR),(1,10,'same'),"
+                "(2,NULL,'null-value'),(NULL,7,NULL),("+std::to_string(10+side*10+part)+",9,'unique')) t(k,v,unused)) TO "+
+                sql_string(path.string())+" (FORMAT PARQUET)");
+            paths.push_back(path);fixed.object_uris.push_back("file://"+path.string());
+        }
+        // URI inputs are a fixed bag, not a set: repeated object identities retain multiplicity.
+        if(!side){paths.push_back(paths.front());fixed.object_uris.push_back(fixed.object_uris.front());}
+        std::string scan="read_parquet([";
+        for(size_t i=0;i<paths.size();++i){if(i)scan+=",";scan+=sql_string(paths[i].string());}
+        scans.push_back(scan+"])");inputs.push_back(std::move(fixed));
+    }
+    const auto unlisted=root/"object-unlisted.parquet";
+    oracle.query("COPY (SELECT 9999::BIGINT AS k,9999::BIGINT AS v,'unlisted'::VARCHAR AS unused) TO "+
+        sql_string(unlisted.string())+" (FORMAT PARQUET)");
+    const std::string lhs="cspark_fragment_input_1()",rhs="cspark_fragment_input_2()";
+    const Schema pair{{1,"k",{},true},{2,"v",{},true}},joined{{1,"k",{},true},{2,"v",{},true},{3,"rv",{},true}},
+        count{{1,"n",{},false}};
+    struct Case {std::string sql;Schema schema;uint32_t sources=1;bool empty=false,recovery=false;};
+    const std::vector<Case> cases{
+        {"SELECT k,v FROM "+lhs+" WHERE v IS NULL OR k IS NULL OR k<10",pair},
+        {"SELECT k,CAST(sum(v) AS BIGINT) AS v FROM "+lhs+" GROUP BY k",pair},
+        {"SELECT a.k,a.v,b.v AS rv FROM "+lhs+" a LEFT JOIN "+rhs+" b ON a.k=b.k",joined,2},
+        {"SELECT a.k,a.v,b.v AS rv FROM "+lhs+" a FULL JOIN "+rhs+" b ON a.k<b.k",joined,2},
+        {"SELECT a.k,count(*) AS v FROM "+lhs+" a JOIN "+rhs+" b ON a.k=b.k GROUP BY a.k",pair,2},
+        {"SELECT count(*) AS n FROM "+lhs,count},
+        {"SELECT k,v FROM "+lhs,pair,1,true},
+        {"SELECT a.k,a.v,b.v AS rv FROM "+lhs+" a JOIN "+rhs+" b ON a.k=b.k",joined,2,false,true}};
+    bool audited=false;
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];auto fixed=inputs;fixed.resize(item.sources);
+        if(item.empty)fixed[0].object_uris.clear();
+        auto plan=compile_automatic(item.sql,fixed,item.schema);
+        std::map<std::string,size_t> expected_uris,actual_uris;
+        for(const auto &input:fixed)for(const auto &uri:input.object_uris)++expected_uris[uri];
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs) {
+            require(input.file.empty(),"object source became a coordinator file input");
+            if(input.uri.empty())continue;
+            ++actual_uris[input.uri];
+            require(stage.native_fragment && stage.native_fragment->sources.size()==1,
+                "object leaf lost its fixed source contract");
+            const auto &definition=stage.native_fragment->sources[0];
+            require(std::any_of(fixed.begin(),fixed.end(),[&](const auto &source) {
+                return source.source.port==definition.port && source.source.identity==definition.identity && source.source.schema==definition.schema;
+            }),"object source identity/Schema changed");
+            require(stage.native_fragment->payload.find(input.uri)==std::string::npos,
+                "physical object location leaked into native computation payload");
+        }
+        require(actual_uris==expected_uris,"fixed object URI bag was refreshed, omitted or deduplicated");
+        if(!audited) {
+            const auto &stage=plan.stages.front();const auto &task=stage.tasks.front();
+            RemoteTask request;request.spec=plan_task_spec(plan,stage,task,{"object-source-audit",stage.id,task.id,0},root/"object-audit-output");
+            request.files.resize(request.spec.inputs.size());
+            require(request.spec.inputs.size()==1 && !request.spec.inputs[0].uri.empty(),"object audit requires one direct URI");
+            const auto wire=encode_remote_task(request);
+            require(decode_remote_task(wire).spec.inputs[0].uri==request.spec.inputs[0].uri,"remote object URI identity was lost");
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"object-old-worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"URI task reached old Worker execution");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 16 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool refused=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){refused=true;}
+            require(refused,"Task16 Worker accepted native object source task");
+            NetworkClient client(first.endpoint);client.submit(first.incarnation,request);success(first,request);
+            const auto folder=first.root/("session-"+first.incarnation)/"tasks"/remote_task_key(request.spec.identity);
+            const auto executed=read_task_spec(folder/"execution.task");
+            require(executed.inputs[0].uri==request.spec.inputs[0].uri && executed.inputs[0].path.empty(),
+                "object source was replaced with a staged local file");
+            require(!fs::exists(folder/"inputs") || fs::is_empty(folder/"inputs"),"object source passed through transfer staging");
+            auto missing=request;missing.spec.identity.task_id=99;missing.spec.inputs[0].uri+=".missing";
+            missing.spec.output_directory=root/"missing-object-output";
+            client.submit(first.incarnation,missing);const auto failed=await(first,missing.spec.identity);
+            require(failed.state=="failed" && !failed.result && failed.detail.find("shared local input missing")!=std::string::npos,
+                "missing fixed object published an output or hid its error");
+            require(client.close_query(first.incarnation,request.spec.identity.query_id),"object audit did not drain");audited=true;
+        }
+        std::optional<ProducerPartition> lost;uint32_t consumer=0;
+        if(item.recovery)for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            if(input.producer && !lost){lost=input.producer;consumer=stage.id;}
+        require(!item.recovery || lost.has_value(),"object recovery case has no Exchange producer");
+        plan=decode_plan(encode_plan(plan,"object-sources"),"object-sources");
+        std::atomic<bool> removed{false};SchedulingHooks hooks;
+        if(lost)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+            if(identity.stage_id==consumer && identity.attempt_id==0 && !removed.exchange(true)) {
+                const TaskIdentity producer{identity.query_id,lost->stage_id,lost->task_id,0};bool erased=false;
+                for(const auto *worker:{&first,&second}) {
+                    const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                        output_file_name(TaskOperation::LocalPlan,lost->port,lost->partition);
+                    if(fs::exists(path)){require(fs::remove(path),"failed to remove object producer output");erased=true;break;}
+                }
+                require(erased,"selected object producer output not found");
+            }
+            return true;
+        };
+        NetworkCoordinator coordinator(root/("object-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        const auto result=coordinator.execute(plan);auto expected=item.sql;
+        for(uint32_t side=0;side<item.sources;++side) {
+            const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
+            const auto replacement=item.empty?"(SELECT * FROM "+scans[side]+" WHERE false)":scans[side];
+            for(size_t at=0;(at=expected.find(name,at))!=std::string::npos;at+=replacement.size())expected.replace(at,name.size(),replacement);
+        }
+        require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) "
+            "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+            "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"native object source bag mismatch case "+std::to_string(number));
+        if(lost) {
+            size_t repaired=0,invalidated=0;bool fetched=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==lost->stage_id && attempt.identity.task_id==lost->task_id) {
+                    repaired+=attempt.identity.attempt_id==1 && attempt.state=="selected";invalidated+=attempt.state=="invalidated";
+                    require(attempt.identity.attempt_id<=1,"fixed object producer repaired repeatedly");
+                }
+                fetched=fetched || (attempt.identity.stage_id==consumer && attempt.state=="fetch_failed");
+            }
+            require(removed && repaired==1 && invalidated==1 && fetched,"object source did not use selected-output repair");
+        }
+        require(fs::is_regular_file(unlisted),"object execution changed unrelated source file");
+    }
+    std::cout<<"PASS fixed shared object URI bags, direct Worker reads, typed empty, missing-object failure and selected-output repair\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -1635,8 +1763,9 @@ void run(const fs::path &executable,const fs::path &root) {
     composition_stages(root,first,second,oracle);
     distributed_set_stages(root,first,second,oracle);
     window_stages(root,first,second,oracle);
+    object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==16 && right.inventory(second.incarnation).task_protocol==16,
+    require(left.inventory(first.incarnation).task_protocol==17 && right.inventory(second.incarnation).task_protocol==17,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

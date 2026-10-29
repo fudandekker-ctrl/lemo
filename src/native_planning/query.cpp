@@ -289,12 +289,13 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
                 if(a.table_id!=b.table_id || a.catalog_revision!=b.catalog_revision || a.snapshot_id!=b.snapshot_id || a.metadata_uri!=b.metadata_uri)
                     throw NativeQueryPlanningError(phase,"stale_source_snapshot","stale native source snapshot: "+relation.table);
             }
-            if(!actual.object_uris.empty() || (actual.empty_source?!actual.files.empty():actual.files.empty()))
-                throw NativeQueryPlanningError(phase,"unsupported_source","native Query requires fixed local files/typed empty: "+relation.table);
+            if((!actual.files.empty() && !actual.object_uris.empty()) ||
+                (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):(actual.files.empty() && actual.object_uris.empty())))
+                throw NativeQueryPlanningError(phase,"unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
             NativeTaskSource source{relation.id,relation.table,actual.schema};
             register_native_fragment_source(connection,native_source_definition(source));
             inputs[i]=connection.TableFunction(native_source_function(relation.id))->Alias("s"+std::to_string(relation.id))->GetTableRef();
-            sources.push_back({std::move(source),actual.files});
+            sources.push_back({std::move(source),actual.files,actual.object_uris});
         }
         phase="expression_adapter";code="unsupported_expression";
         auto node=d::make_uniq<d::SelectNode>();

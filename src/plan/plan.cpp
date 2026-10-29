@@ -250,9 +250,14 @@ std::string describe_plan(const ExecutionPlan &plan) {
             << std::quoted(describe_schema(stage.table_output->schema)) << '\n';
         if (stage.operation == TaskOperation::LocalPlan) {
             out << "stage " << id;
-            if (stage.native_fragment) out << " native_fragment\nformat " << stage.native_fragment->format_version
-                << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
-                << "required_task_protocol " << native_task_protocol(*stage.native_fragment) << '\n';
+            if (stage.native_fragment) {
+                auto protocol=native_task_protocol(*stage.native_fragment);
+                for(const auto &task:stage.tasks)protocol=std::max(protocol,required_task_protocol(
+                    plan_task_spec(plan,stage,task,{"explain",stage.id,task.id,0},"/explain")));
+                out << " native_fragment\nformat " << stage.native_fragment->format_version
+                    << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
+                    << "required_task_protocol " << protocol << '\n';
+            }
             else out << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
             if(stage.native_fragment && stage.native_fragment->topn) {
                 const auto &topn=*stage.native_fragment->topn;

@@ -11,11 +11,11 @@
 
 ### 原生 Query 入口
 
-原生入口接受一个直接映射来源，或最多 32 个映射来源组成的显式 INNER/LEFT/RIGHT/FULL JOIN ON 树（同类型整数列等值键），
-支持受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet 或 typed empty。
+原生入口接受一个直接映射来源，或最多 32 个映射来源组成的显式 INNER/LEFT/RIGHT/FULL JOIN ON 树；同类型整数直接等值键可Hash，其他已准入条件保留完整Gather，
+支持受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet、精确对象 URI 列表或 typed empty；对象读取复用既有 Worker 输入配置，不重新发现来源。
 单源 Scan/Filter/Project 为单 Stage，固定文件各由一个 Task 读取，typed empty 保留一个空输入 Task。
-表达式支持加减、CAST、COALESCE、CASE、abs 和 NOT；NUMERIC 输出须固定精度/标度。
-外部参数支持整数、布尔、text，PG 解码后按每个 Portal 复制当前值。
+表达式支持既有算术、CAST、COALESCE、CASE及公开标量合同，见[标量接入](../work-items/native-scalars.md)；NUMERIC 输出须固定精度/标度。
+外部参数接现有14个PG公共类型表示，PG解码后按每个Portal复制当前值，见[类型参数](../work-items/native-types-parameters.md)。
 支持单源或 Join 树之上的 GROUP BY、COUNT/SUM/MIN/MAX/AVG 和 HAVING。若任一普通分组键
 可追溯为该 INNER Join 的 Hash 等值键，完整聚合/HAVING/投影直接融合在 Join 消费 Stage，
 复用既有桶分布；不再生成第二次 Exchange 或局部状态。其余形状中，具备状态导出/合并合同的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX，

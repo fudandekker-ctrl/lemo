@@ -122,6 +122,25 @@ void protocol_tests(const fs::path &root) {
         cspark::RemoteTask remote;remote.spec=native;remote.files={{{"127.0.0.1",1234},"native",10,{}, {},cspark::InputOrigin::CoordinatorSource}};
         const auto encoded=cspark::encode_remote_task(remote);
         require(cspark::encode_remote_task(cspark::decode_remote_task(encoded))==encoded,"native remote roundtrip");
+        auto object=native;object.inputs={{{},0,"file:///fixed/native.parquet"}};
+        const auto object_wire=cspark::encode_task_spec(object);
+        require(object_wire.rfind("CSPARK_TASK 17\n",0)==0 && cspark::required_task_protocol(object)==17 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(object_wire))==object_wire,"native object Task17 roundtrip");
+        cspark::RemoteTask object_remote;object_remote.spec=object;object_remote.files.resize(1);
+        require(cspark::encode_remote_task(cspark::decode_remote_task(cspark::encode_remote_task(object_remote)))==cspark::encode_remote_task(object_remote),
+            "native object Remote roundtrip");
+        auto downgraded_object=object_wire;downgraded_object.replace(0,std::string("CSPARK_TASK 17").size(),"CSPARK_TASK 6");
+        rejects([&]{cspark::decode_task_spec(downgraded_object);},"object native Task downgrade accepted");
+        auto fake_object=wire;fake_object.replace(0,std::string("CSPARK_TASK 6").size(),"CSPARK_TASK 17");
+        rejects([&]{cspark::decode_task_spec(fake_object);},"object protocol without object accepted");
+        for(unsigned which=0;which<4;++which) {
+            auto bad=object;
+            if(which==0)bad.inputs[0].path=root/"both";
+            if(which==1)bad.inputs[0].range=cspark::ParquetReadRange{0,1};
+            if(which==2)bad.inputs[0].uri="s3://bucket/prefix/*";
+            if(which==3)bad.inputs[0].empty=true;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid native object input");
+        }
         auto partitioned=native; partitioned.native_fragment->format_version=2;
         partitioned.native_fragment->partitioning.scope=cspark::NativePartitionScope::RowLocal;
         partitioned.output_ports={{0,cspark::OutputLayout::Hash,5,0,1}};

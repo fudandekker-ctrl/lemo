@@ -6,6 +6,7 @@ namespace cspark {
 struct NativeSourceFiles {
     NativeTaskSource source;
     std::vector<std::filesystem::path> files;
+    std::vector<std::string> object_uris;
 };
 // Lower source-local pipelines or recursively split native equi Join trees.
 // The original graph is unchanged. No SQL parsing, location selection or scheduling here.

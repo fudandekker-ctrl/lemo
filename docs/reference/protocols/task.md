@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v16 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v17 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 16 / Remote 7；托管集群接受 Task 5..16 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 17 / Remote 7；托管集群接受 Task 5..17 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -351,3 +351,15 @@ WINDOW_FRAMES不能脱离WINDOW。旧格式不得夹带ANY图，新格式不能�
 Worker恢复时重验真实图标志与Single分区合同；Task15及以下在派发前拒绝格式10，不降级。
 完整域Join不新增状态权威，沿原有生产/完整Gather/Attempt输出及丢失重算；Remote仍7。
 见[Join完整域记录](../../work-items/native-complete-join.md)。
+
+
+### Task v17 原生固定对象输入
+
+原生片段的实际输入含精确object URI时，外壳使用Task17，片段format与计算能力保持原值。
+编码器与客户端按`required_task_protocol(TaskSpec)`同时计算图能力和对象输入能力，旧Worker16
+在派发前拒绝；解码Task17必须确实含原生URI输入，旧Task6..16不得夹带URI后静默升级。
+仍沿既有`object URI`及`range 0`编码，Remote7沿已有对象来源标记，不新建下载协议。
+URI须精确、无glob；path/bytes/empty不能同时携带，不接受range。纯本地文件原生Task维持原版本。
+Worker按既有输入配置解析共享file、S3与HDFS，再把明确locations绑定至原生scan；不能枚举新对象。
+来源URI不进入原生计算载荷，EXPLAIN报告每Stage真实最低Task能力。
+见[固定对象接入](../../work-items/native-object-sources.md)。

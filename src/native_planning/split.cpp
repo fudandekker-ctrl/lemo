@@ -367,6 +367,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     std::map<uint32_t, const NativeSourceFiles *> by_port;
     for (const auto &input : sources) {
         validate_schema(input.source.schema);
+        require(input.files.empty() || input.object_uris.empty(),"mixed native file/object source");
         require(by_port.emplace(input.source.port, &input).second, "duplicate source port");
     }
     for (const auto &source : actual_sources) {
@@ -552,10 +553,11 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         stage.native_fragment = native_task_fragment(serialize_native_fragment(connection, consumer), {input.source}, std::move(output_schema));
         PlanTask task; task.id = 0; PlanInputPort port;
         port.port = input.source.port; port.kind = PartitionReadKind::Source;
-        const auto count = std::max<size_t>(1, input.files.size());
+        const auto count = std::max<size_t>(1, input.files.size()+input.object_uris.size());
         require(count <= 10000, "complete-source child input limit");
         for (uint32_t i = 0; i < count; ++i) {
-            PlanInput block; if (input.files.empty()) block.empty = true; else block.file = input.files[i];
+            PlanInput block; if (!input.object_uris.empty()) block.uri = input.object_uris[i];
+            else if (input.files.empty()) block.empty = true; else block.file = input.files[i];
             port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(block));
         }
         task.input_ports.push_back(std::move(port)); task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
@@ -574,12 +576,13 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             (fragment.partitioning.scope == NativePartitionScope::PartialAggregate && fragment.partitioning.keys.empty()),
             "requires a row-local or partial aggregate single-source pipeline");
         const auto &input = *by_port.at(actual_sources[0].port);
-        const auto count = std::max<size_t>(1, input.files.size());
+        const auto count = std::max<size_t>(1, input.files.size()+input.object_uris.size());
         require(count <= 10000, "single-source task count limit");
         PlanStage stage; stage.id = 1; stage.native_fragment = std::move(fragment);
         for (uint32_t i = 0; i < count; ++i) {
             PlanTask task; task.id = i; PlanInput block;
-            if (input.files.empty()) block.empty = true; else block.file = input.files[i];
+            if (!input.object_uris.empty()) block.uri = input.object_uris[i];
+            else if (input.files.empty()) block.empty = true; else block.file = input.files[i];
             task.inputs.push_back(std::move(block));
             task.input_ports = {{input.source.port, {0}, PartitionReadKind::Source, 0}};
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};

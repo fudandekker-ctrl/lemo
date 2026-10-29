@@ -120,7 +120,12 @@ void check_spec(const TaskSpec &spec) {
             for (auto index : port.inputs) {
                 require(index < spec.inputs.size() && indices.insert(index).second, "native input coverage/overlap");
                 const auto &input = spec.inputs[index];
-                require(input.uri.empty() && !input.range, "native fragment requires whole staged files");
+                require(!input.range, "native fragment requires whole objects/files");
+                if (!input.uri.empty()) {
+                    validate_object_uri(input.uri);
+                    require(input.path.empty() && !input.bytes && !input.empty, "invalid native object input");
+                    continue;
+                }
                 if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && !input.bytes, "invalid native empty input");
                 else check_path(input.path);
             }
@@ -463,6 +468,16 @@ NativeTaskFragment decode_native_task_fragment(const std::string &text) {
     std::istringstream in(text); auto result = native_fragment(in); end(in); return result;
 }
 
+uint32_t required_task_protocol(const TaskSpec &spec) {
+    if(spec.native_fragment) {
+        const bool objects=std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.uri.empty();});
+        return objects?17:native_task_protocol(*spec.native_fragment);
+    }
+    if(spec.operation!=TaskOperation::LocalPlan)return 1;
+    if(std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &port){return port.layout==OutputLayout::Range;}))return 5;
+    if(spec.table_output)return 4;
+    return std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return input.range.has_value();})?3:2;
+}
 std::string encode_task_spec(const TaskSpec &spec) {
     check_spec(spec);
     std::ostringstream out;
@@ -470,7 +485,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
         if (spec.operation == TaskOperation::LocalPlan) {
             const bool range_shuffle=std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &p){return p.layout==OutputLayout::Range;});
             const bool ranged = range_shuffle || spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
-            out << "CSPARK_TASK " << (spec.native_fragment?native_task_protocol(*spec.native_fragment):(range_shuffle?5:(spec.table_output ? 4 : (ranged ? 3 : 2)))) << '\n'; identity(out, spec.identity);
+            out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
             out << "operation local_plan\n";
             if(range_shuffle || spec.native_fragment)out << "table_output " << bool(spec.table_output) << '\n';
             if (spec.table_output) {
@@ -528,7 +543,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 16); require(version >= 1, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 17); require(version >= 1, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
@@ -542,8 +557,8 @@ TaskSpec decode_task_spec(const std::string &text) {
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
         if (version >= 6) { spec.native_fragment = native_fragment(in);
-            require(spec.native_fragment->format_version == (version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
-            require(version==native_task_protocol(*spec.native_fragment), "native aggregate Task version mismatch"); }
+            require(version==17 || spec.native_fragment->format_version == (version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
+            require(version==17 || version==native_task_protocol(*spec.native_fragment), "native aggregate Task version mismatch"); }
         else { field(in, "local_plan"); spec.local_plan = decode_local_plan(quoted(in)); }
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;
@@ -596,6 +611,7 @@ TaskSpec decode_task_spec(const std::string &text) {
     }
     end(in);
     check_spec(spec);
+    if(spec.native_fragment)require(version==required_task_protocol(spec),"native input Task version mismatch");
     return spec;
 }
 

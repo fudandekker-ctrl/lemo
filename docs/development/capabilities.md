@@ -6,7 +6,7 @@
 
 当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
-可选 `cspark.native_planning` 路径单独限定为一个直接来源或最多 32 个直接来源的 INNER/LEFT/RIGHT/FULL 等值 Join 树、受限表达式/参数，
+可选 `cspark.native_planning` 路径单独限定为一个直接来源或最多 32 个直接来源的 INNER/LEFT/RIGHT/FULL Join 树、受限表达式/参数；有资格用Hash，其他准入条件用原生完整Gather，
 及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING。具备状态合同的 COUNT、
 数值 SUM/AVG 和固定宽度 MIN/MAX 在未证明组共同定位时使用 partial→Hash/Gather→final；
 若普通分组键继承 INNER Join Hash 键，优先将完整聚合融合在 Join 消费 Stage，
@@ -53,6 +53,9 @@ NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binar
 IN三值逻辑、NULLIF、极值及去重比较；private语义guard不开放。
 普通函数采用固定DuckDB行为，LOWER/UPPER使用Unicode而非旧ASCII适配；差异见
 [标量记录](../work-items/native-scalars.md)。
+原生来源已接固定精确对象URI（与本地files互斥），沿现有Worker输入读取，不枚举目录或latest；
+含URI的原生Task要求17，纯文件仍原版本。两Worker共享file对象链已验证，实际S3/HDFS服务互操作未验证，
+见[固定对象记录](../work-items/native-object-sources.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

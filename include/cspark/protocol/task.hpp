@@ -116,6 +116,7 @@ std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t pa
 
 // Versioned, named-field text protocol. Strings use std::quoted; readers reject
 // unsupported versions, missing fields and trailing data. This is a trusted local protocol.
+uint32_t required_task_protocol(const TaskSpec &spec);
 std::string encode_task_spec(const TaskSpec &spec);
 TaskSpec decode_task_spec(const std::string &text);
 std::string encode_result_manifest(const ResultManifest &manifest);
