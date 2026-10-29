@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise owned loopback Workers, using the unchanged CSP1 task protocol."""
+"""Exercise owned loopback Workers, using the shared gRPC transport."""
 import argparse
 import json
 import os
 from pathlib import Path
-import socket
 import shlex
-import struct
 import subprocess
 import tempfile
 import time
@@ -17,26 +15,7 @@ def quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def receive(connection, size):
-    data = b''
-    while len(data) < size:
-        part = connection.recv(size - len(data))
-        if not part:
-            raise RuntimeError('truncated RPC response')
-        data += part
-    return data
-
-
-def rpc(endpoint, command, payload):
-    data = payload.encode()
-    host, port = endpoint.split(':')
-    with socket.create_connection((host, int(port)), timeout=5) as connection:
-        connection.sendall(b'CSP1' + bytes([command]) + struct.pack('>Q', len(data)) + data)
-        header = receive(connection, 13)
-        assert header[:4] == b'CSP1', header
-        body = receive(connection, struct.unpack('>Q', header[5:])[0]).decode()
-        assert header[4] == 0, body
-        return body
+from grpc_transport import rpc
 
 
 class Worker:

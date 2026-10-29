@@ -64,9 +64,9 @@ CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽�
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
 
-DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
+DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验，在两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
-入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 也可只读复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
+入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 
 环境准备调用现有 bootstrap，不覆盖旧安装。测试子进程移除 HTTP 代理和旧私有 PG debug 标志；依赖下载仍使用调用者的下载环境。选中完整 all 时逐项对照 CMake 源码声明与配置后注册，不能靠固定测试总数判断完整性。真实远程 S3/HDFS 的专用凭据/服务验收不由本机模拟测试自动覆盖。
 

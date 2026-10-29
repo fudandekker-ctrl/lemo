@@ -1,40 +1,87 @@
 #include "cspark/transport/server.hpp"
-#include "detail.hpp"
-#include <chrono>
+#include "grpc_detail.hpp"
 
 namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
-struct NetworkServer::Impl {
+namespace {
+// Callback reactions never perform blocking role or disk operations.
+class WorkPool {
+public:
+    explicit WorkPool(size_t count) {
+        for (size_t i = 0; i < count; ++i) threads_.emplace_back([this] {
+            while (true) {
+                std::function<void()> work;
+                {
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    ready_.wait(lock, [&] { return stopped_ || !queue_.empty(); });
+                    if (queue_.empty()) return;
+                    work = std::move(queue_.front()); queue_.pop_front(); ++running_;
+                }
+                work();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    --running_;
+                    if (queue_.empty() && !running_) idle_.notify_all();
+                }
+            }
+        });
+    }
+    bool submit(std::function<void()> work) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || queue_.size() >= 32) return false;
+        queue_.push_back(std::move(work)); ready_.notify_one(); return true;
+    }
+    // At most one finalizer per admitted file stream; finalizers release its
+    // admission slot and must not be rejected by the ordinary work queue.
+    void finalize(std::function<void()> work) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queue_.push_front(std::move(work)); ready_.notify_one();
+    }
+    void wait_idle() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        idle_.wait(lock, [&] { return queue_.empty() && !running_; });
+    }
+    ~WorkPool() {
+        { std::lock_guard<std::mutex> lock(mutex_); stopped_ = true; }
+        ready_.notify_all();
+        for (auto &thread : threads_) thread.join();
+    }
+private:
+    std::mutex mutex_;
+    std::condition_variable ready_, idle_;
+    std::deque<std::function<void()>> queue_;
+    std::vector<std::thread> threads_;
+    bool stopped_ = false;
+    size_t running_ = 0;
+};
+}
+struct NetworkServer::Impl : wire::Transport::CallbackService {
     Endpoint address;
     fs::path root;
     std::string session = token();
     std::function<std::string(const std::string &)> service;
     RpcHandler handler;
     std::function<uint64_t()> execution_count;
-    Socket listener, stop_reader, stop_writer;
     std::atomic<bool> stopping{false};
-    std::atomic<uint64_t> files_sent{0}, bytes_sent{0};
+    std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    std::condition_variable rpc_ready;
-    std::deque<int> connections;
-    using Clock = std::chrono::steady_clock;
-    std::map<int, Clock::time_point> idle;
-    std::set<int> owned, negotiated;
-    std::atomic<uint64_t> accepted{0}, requests{0};
-    static constexpr size_t connection_limit = 128;
-    void wake_poll() {
-        const char byte = 1;
-#ifdef MSG_NOSIGNAL
-        (void)::send(stop_writer.fd, &byte, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
-#else
-        (void)::send(stop_writer.fd, &byte, 1, MSG_DONTWAIT);
-#endif
-    }
-    void close_owned(int fd) { negotiated.erase(fd); owned.erase(fd); close(fd); }
     struct Artifact { fs::path file; size_t readers = 0; bool retiring = false; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
+    std::atomic<size_t> active{0}, active_files{0};
+    WorkPool controls{6}, files{4};
+    std::unique_ptr<grpc::Server> server;
+
+    Impl(Endpoint bind, const std::string &advertise, fs::path directory,
+         std::function<std::string(const std::string &)> service_handler)
+        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
+        fs::create_directories(root / ("session-" + session) / "tasks");
+        (void)Endpoint::parse(advertise + ":1");
+        address = {advertise, bind.port};
+        bind_ = std::move(bind);
+    }
+    Endpoint bind_;
     void release_reader(const std::string &key) noexcept {
         try {
             bool drained = false;
@@ -45,196 +92,162 @@ struct NetworkServer::Impl {
                 drained = !--found->second.readers && found->second.retiring;
             }
             if (drained && artifact_drained) artifact_drained(key);
-        } catch (...) { /* Keep the revoked registration for an explicit cleanup retry. */ }
+        } catch (...) { /* Owner retains revoked registration for cleanup retry. */ }
     }
-    struct ArtifactRead {
-        Impl *owner;
-        std::string key;
-        bool active = false;
-        ~ArtifactRead() { if (active) owner->release_reader(key); }
-    };
-    std::thread accept_thread;
-    std::vector<std::thread> rpc_threads;
-    Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         std::function<std::string(const std::string &)> service_handler)
-        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
-        fs::create_directories(root);
-        fs::create_directories(root / ("session-" + session) / "tasks");
-        int stop_pair[2];
-        require(::socketpair(AF_UNIX, SOCK_STREAM, 0, stop_pair) == 0, "cannot create server stop signal");
-        stop_reader.fd = stop_pair[0]; stop_writer.fd = stop_pair[1];
-        require(fcntl(stop_reader.fd, F_SETFD, FD_CLOEXEC) == 0 &&
-                fcntl(stop_writer.fd, F_SETFD, FD_CLOEXEC) == 0, "cannot protect server stop descriptors");
-        require(fcntl(stop_reader.fd, F_SETFL, O_NONBLOCK) == 0 &&
-                fcntl(stop_writer.fd, F_SETFL, O_NONBLOCK) == 0, "cannot make server wakeup nonblocking");
-#ifdef SO_NOSIGPIPE
-        int no_signal = 1;
-        setsockopt(stop_writer.fd, SOL_SOCKET, SO_NOSIGPIPE, &no_signal, sizeof(no_signal));
-#endif
-        listener.fd = ::socket(AF_INET, SOCK_STREAM, 0);
-        require(listener.fd >= 0, "cannot create listening socket");
-        fcntl(listener.fd, F_SETFD, FD_CLOEXEC);
-        int yes = 1;
-        setsockopt(listener.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-        sockaddr_in local{};
-        local.sin_family = AF_INET;
-        local.sin_port = htons(bind.port);
-        require(inet_pton(AF_INET, bind.host.c_str(), &local.sin_addr) == 1, "bind host must be IPv4");
-        require(::bind(listener.fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == 0, "cannot bind socket");
-        require(listen(listener.fd, 32) == 0, "cannot listen");
-        const int listener_flags = fcntl(listener.fd, F_GETFL, 0);
-        require(listener_flags >= 0 && fcntl(listener.fd, F_SETFL, listener_flags | O_NONBLOCK) == 0,
-                "cannot make listener nonblocking");
-        socklen_t length = sizeof(local);
-        getsockname(listener.fd, reinterpret_cast<sockaddr *>(&local), &length);
-        address = {advertise, ntohs(local.sin_port)};
-        Endpoint::parse(address.str());
-    }
-    void reply(int fd, uint8_t status, const std::string &message) {
-        header(fd, status, message.size());
-        send_all(fd, message.data(), message.size());
-    }
-    bool handle(int fd, bool &file_response_started) {
-        const auto packet = read_header(fd);
-        const auto payload = body(fd, packet.second);
-        if (packet.first == health_command && payload == reuse_probe) {
-            { std::lock_guard<std::mutex> lock(mutex); negotiated.insert(fd); }
-            reply(fd, 0, reuse_probe); return true;
-        }
-        requests.fetch_add(1);
-        if (packet.first == health_command) { reply(fd, 0, session); return true; }
-        if (packet.first == process_command) {
+    RpcResponse dispatch(uint32_t command, const std::string &payload) {
+        require(command <= UINT8_MAX && payload.size() <= metadata_limit, "invalid request");
+        if (command == health_command) return {0, session};
+        if (command == process_command) {
             require(payload.empty(), "process info requires empty payload");
-            reply(fd, 0, "CSPARK_PROCESS 1 " + std::to_string(getpid()) + " " + session);
-            return true;
+            return {0, "CSPARK_PROCESS 1 " + std::to_string(getpid()) + " " + session};
         }
-        if (packet.first == service_command) {
+        if (command == service_command) {
             require(bool(service), "service endpoint unavailable");
-            reply(fd, 0, service(payload)); return true;
+            return {0, service(payload)};
         }
-        if (packet.first == stats_command) {
+        if (command == stats_command) {
             const auto executions = execution_count ? execution_count() : 0;
-            reply(fd, 0, std::to_string(files_sent.load()) + " " + std::to_string(bytes_sent.load()) + " " + std::to_string(executions));
-            return true;
+            return {0, std::to_string(files_sent.load()) + " " + std::to_string(bytes_sent.load()) + " " + std::to_string(executions)};
         }
-        if (packet.first == file_command) {
-            ArtifactRead lease{this, payload};
-            fs::path file;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                auto found = objects.find(payload);
-                require(found != objects.end() && !found->second.retiring, "unknown or retired artifact");
-                file = found->second.file;
-                ++found->second.readers;
-                lease.active = true;
-            }
-            std::ifstream source(file, std::ios::binary);
-            require(bool(source), "artifact unavailable");
-            auto remaining = fs::file_size(file);
-            const auto total = remaining;
-            file_response_started = true;
-            header(fd, 0, remaining);
-            char buffer[65536];
-            while (remaining) {
-                auto size = static_cast<std::streamsize>(std::min<uint64_t>(remaining, sizeof(buffer)));
-                source.read(buffer, size);
-                if (source.gcount() != size) throw NetworkError("artifact changed during download");
-                send_all(fd, buffer, static_cast<size_t>(size));
-                remaining -= static_cast<uint64_t>(size);
-            }
-            files_sent.fetch_add(1); bytes_sent.fetch_add(total);
-            std::lock_guard<std::mutex> lock(mutex);
-            return negotiated.count(fd) != 0;
-        }
-        require(bool(handler), "artifact depot does not execute tasks");
-        const auto response = handler(packet.first, payload);
-        reply(fd, response.status, response.body);
-        return true;
+        require(command != file_command && bool(handler), "unsupported RPC command");
+        return handler(static_cast<uint8_t>(command), payload);
     }
-    void start() {
-        for (int i = 0; i < 6; ++i) rpc_threads.emplace_back([this] {
-            while (true) {
-                int fd;
-                {
-                    std::unique_lock<std::mutex> lock(mutex);
-                    rpc_ready.wait(lock, [&] { return stopping || !connections.empty(); });
-                    if (stopping && connections.empty()) return;
-                    fd = connections.front(); connections.pop_front();
-                }
-                Socket socket(fd);
-                configure(fd, 3000);
-                bool reusable = false, file_response_started = false;
-                try { reusable = handle(fd, file_response_started); }
-                catch (const NetworkError &) {} // Broken streams cannot carry another error frame.
-                catch (const std::exception &error) { if (!file_response_started) try { reply(fd, 1, error.what()); } catch (...) {} }
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    if (reusable && !stopping) {
-                        idle.emplace(fd, Clock::now()); socket.fd = -1;
-                        wake_poll();
-                    } else { negotiated.erase(fd); owned.erase(fd); }
-                }
+    grpc::ServerUnaryReactor *Call(grpc::CallbackServerContext *context,
+                                  const wire::Request *request, wire::Response *response) override {
+        auto *reactor = context->DefaultReactor();
+        // Identity-only health needs no business locks or IO. Like upstream's
+        // DefaultReactor example, finish this short operation in the callback;
+        // blocking role handlers still use the bounded control work pool.
+        if (!stopping && request->command() == health_command && request->body().size() <= metadata_limit) {
+            ++requests;
+            response->set_status(0); response->set_body(session);
+            reactor->Finish(grpc::Status::OK);
+            return reactor;
+        }
+        if (stopping || !controls.submit([this, context, request, response, reactor] {
+            ++active;
+            grpc::Status status;
+            if (context->IsCancelled()) status = {grpc::StatusCode::CANCELLED, "request cancelled before dispatch"};
+            else try {
+                ++requests;
+                const auto result = dispatch(request->command(), request->body());
+                require(result.body.size() <= metadata_limit, "metadata too large");
+                response->set_status(result.status); response->set_body(result.body);
+            } catch (const WorkerBusy &error) {
+                response->set_status(3); response->set_body(error.what());
+            } catch (const NetworkError &error) {
+                response->set_status(2); response->set_body(error.what());
+            } catch (const std::exception &error) {
+                response->set_status(1); response->set_body(error.what());
+            } catch (...) {
+                status = {grpc::StatusCode::INTERNAL, "unknown handler failure"};
             }
-        });
-        accept_thread = std::thread([this] {
-            while (!stopping) {
-                std::vector<pollfd> events{{listener.fd, POLLIN, 0}, {stop_reader.fd, POLLIN, 0}};
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    for (auto it = idle.begin(); it != idle.end();) {
-                        if (Clock::now() - it->second >= std::chrono::seconds(30)) {
-                            close_owned(it->first); it = idle.erase(it);
-                        } else { events.push_back({it->first, POLLIN, 0}); ++it; }
+            --active;
+            reactor->Finish(status);
+        })) reactor->Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "RPC dispatch queue full or stopping"});
+        return reactor;
+    }
+    struct FileStream : grpc::ServerWriteReactor<wire::ArtifactChunk> {
+        Impl &owner;
+        std::string key;
+        uint64_t remaining, total;
+        std::ifstream source;
+        wire::ArtifactChunk chunk;
+        bool held = false;
+        std::atomic<bool> cancelled{false};
+        FileStream(Impl &server, const wire::ArtifactRequest &request)
+            : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
+            if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
+                Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});
+                return;
+            }
+            schedule(true);
+        }
+        void schedule(bool initial) {
+            if (!owner.files.submit([this, initial] { next(initial); }))
+                Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "file dispatch queue full"});
+        }
+        void next(bool initial) {
+            try {
+                if (cancelled || owner.stopping) {
+                    Finish({grpc::StatusCode::CANCELLED, "artifact transfer cancelled"}); return;
+                }
+                if (initial) {
+                    fs::path file;
+                    {
+                        std::lock_guard<std::mutex> lock(owner.mutex);
+                        auto found = owner.objects.find(key);
+                        if (!valid_key(key) || found == owner.objects.end() || found->second.retiring) {
+                            Finish({grpc::StatusCode::NOT_FOUND, "unknown or retired artifact"}); return;
+                        }
+                        file = found->second.file; ++found->second.readers; held = true;
+                    }
+                    source.open(file, std::ios::binary);
+                    if (!source || fs::file_size(file) != total) {
+                        Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable or size mismatch"}); return;
                     }
                 }
-                if (poll(events.data(), events.size(), 100) <= 0) continue;
-                if (stopping) break;
-                if (events[1].revents) { char bytes[128]; while (recv(stop_reader.fd, bytes, sizeof(bytes), 0) > 0) {} }
-                for (size_t i = 2; i < events.size(); ++i) if (events[i].revents) {
-                    const auto fd = events[i].fd;
-                    std::lock_guard<std::mutex> lock(mutex);
-                    auto found = idle.find(fd);
-                    if (found == idle.end()) continue;
-                    char byte;
-                    const auto count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
-                    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-                    idle.erase(found);
-                    if (count <= 0 || stopping || connections.size() >= 32) close_owned(fd);
-                    else { connections.push_back(fd); rpc_ready.notify_one(); }
+                if (!remaining) {
+                    ++owner.files_sent; owner.bytes_sent.fetch_add(total);
+                    Finish(grpc::Status::OK); return;
                 }
-                if (!(events[0].revents & POLLIN)) continue;
-                const int fd = accept(listener.fd, nullptr, nullptr);
-                if (fd < 0) continue;
-                const int flags = fcntl(fd, F_GETFL, 0);
-                if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0 ||
-                    fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); continue; }
-                std::lock_guard<std::mutex> lock(mutex);
-                if (stopping || owned.size() >= connection_limit) close(fd);
-                else { owned.insert(fd); idle.emplace(fd, Clock::now()); accepted.fetch_add(1); }
+                const auto size = static_cast<size_t>(std::min<uint64_t>(remaining, 65536));
+                chunk.mutable_data()->resize(size);
+                source.read(chunk.mutable_data()->data(), static_cast<std::streamsize>(size));
+                if (source.gcount() != static_cast<std::streamsize>(size)) {
+                    Finish({grpc::StatusCode::DATA_LOSS, "artifact changed during download"}); return;
+                }
+                remaining -= size;
+                StartWrite(&chunk);
+            } catch (const std::exception &error) {
+                Finish({grpc::StatusCode::INTERNAL, error.what()});
             }
-        });
+        }
+        void OnWriteDone(bool ok) override {
+            if (!ok) { Finish({grpc::StatusCode::CANCELLED, "artifact stream closed"}); return; }
+            schedule(false);
+        }
+        void OnCancel() override { cancelled = true; }
+        void OnDone() override {
+            if (!held) { --owner.active_files; delete this; return; }
+            owner.files.finalize([this] {
+                source.close();
+                owner.release_reader(key);
+                --owner.active_files;
+                delete this;
+            });
+        }
+    };
+    grpc::ServerWriteReactor<wire::ArtifactChunk> *Download(grpc::CallbackServerContext *,
+                                                          const wire::ArtifactRequest *request) override {
+        return new FileStream(*this, *request);
+    }
+    void start() {
+        require(!stopping && !server, "server already started or stopped");
+        grpc::ServerBuilder builder;
+        builder.SetMaxReceiveMessageSize(static_cast<int>(metadata_limit + 1024));
+        builder.SetMaxSendMessageSize(static_cast<int>(metadata_limit + 1024));
+        builder.AddChannelArgument(GRPC_ARG_MAX_CONCURRENT_STREAMS, 128);
+        int port = 0;
+        builder.AddListeningPort(bind_.str(), grpc::InsecureServerCredentials(), &port);
+        builder.RegisterService(this);
+        server = builder.BuildAndStart();
+        require(bool(server) && port > 0, "cannot start gRPC server");
+        address.port = static_cast<uint16_t>(port);
         const auto temporary = root / "endpoint.tmp";
         { std::ofstream out(temporary); out << address.str() << ' ' << session << '\n'; }
         fs::rename(temporary, root / "endpoint");
     }
     void stop() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            stopping.store(true);
-            for (auto fd : owned) ::shutdown(fd, SHUT_RDWR);
-            for (const auto &entry : idle) close_owned(entry.first);
-            idle.clear();
-        }
-        wake_poll(); rpc_ready.notify_all();
+        if (!stopping.exchange(true) && server) server->Shutdown(std::chrono::system_clock::now());
     }
     void join() {
-        if (accept_thread.joinable()) accept_thread.join();
-        for (auto &thread : rpc_threads) if (thread.joinable()) thread.join();
+        if (server) server->Wait();
+        // Business owners can destroy their locks/state after join returns.
+        // gRPC OnDone has queued every finalizer, but does not run it itself.
+        controls.wait_idle(); files.wait_idle();
     }
-    ~Impl() {
-        stop(); join();
-        for (int fd : connections) close(fd);
-    }
+    ~Impl() { stop(); join(); }
 };
 NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
                            std::function<std::string(const std::string &)> service)
@@ -243,8 +256,7 @@ NetworkServer::~NetworkServer() = default;
 Endpoint NetworkServer::endpoint() const { return impl_->address; }
 std::string NetworkServer::incarnation() const { return impl_->session; }
 ConnectionStats NetworkServer::connection_stats() const {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    return {impl_->accepted.load(), impl_->requests.load(), impl_->owned.size(), impl_->idle.size()};
+    return {impl_->requests.load(), impl_->active.load(), impl_->active_files.load()};
 }
 void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions) {
     impl_->handler = std::move(handler); impl_->execution_count = std::move(executions);
@@ -262,8 +274,7 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
             it->second.retiring = true;
             if (it->second.readers) { drained = false; ++it; }
             else it = impl_->objects.erase(it);
-        }
-        else ++it;
+        } else ++it;
     }
     return drained;
 }
@@ -273,5 +284,5 @@ void NetworkServer::set_artifact_drained_handler(std::function<void(const std::s
 void NetworkServer::start() { impl_->start(); }
 void NetworkServer::stop() { impl_->stop(); }
 void NetworkServer::join() { impl_->join(); }
-void NetworkServer::wait() { if (impl_->accept_thread.joinable()) impl_->accept_thread.join(); }
+void NetworkServer::wait() { impl_->join(); }
 } // namespace cspark

@@ -134,7 +134,7 @@ def selected_targets(root, commands, names):
 
 
 def source_fingerprint(root):
-    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches']
+    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
     return fingerprint(root, [name for name in names if (root / name).exists()])
 
 
@@ -394,6 +394,7 @@ class Runner:
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
+        env['CSPARK_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
             env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:

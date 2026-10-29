@@ -10,11 +10,11 @@ struct RpcResponse {
     std::string body;
 };
 struct ConnectionStats {
-    uint64_t accepted = 0, requests = 0;
-    size_t active = 0, idle = 0;
+    uint64_t requests = 0;
+    size_t active = 0, active_files = 0;
 };
 using RpcHandler = std::function<RpcResponse(uint8_t, const std::string &)>;
-// Bounded-thread transport and artifact hosting. Handlers must be installed before start().
+// gRPC transport with separate bounded control and artifact work pools. Handlers must be installed before start().
 class NetworkServer {
 public:
     NetworkServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
@@ -22,6 +22,7 @@ public:
     ~NetworkServer();
     NetworkServer(const NetworkServer &) = delete;
     NetworkServer &operator=(const NetworkServer &) = delete;
+    // The advertised port is available after start().
     Endpoint endpoint() const;
     std::string incarnation() const;
     ConnectionStats connection_stats() const;

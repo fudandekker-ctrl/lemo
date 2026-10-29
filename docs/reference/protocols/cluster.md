@@ -6,7 +6,7 @@
 
 ## 线协议
 
-复用[有界TCP长连接RPC](transport.md)的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。
+复用[gRPC内部通信](transport.md)的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。
 
 | 操作 | 正文剩余字段 | 响应 |
 |---|---|---|

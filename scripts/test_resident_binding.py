@@ -1,11 +1,25 @@
 #!/usr/bin/env python3
 """Focused checks for the resident fixture's process-free mapping setup."""
 import unittest
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from unittest.mock import patch
 from test_pg_resident import bind_test_source
 
 
 class BindingTest(unittest.TestCase):
+    def test_import_without_generated_rpc_messages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, CSPARK_GRPC_PYTHON=str(Path(directory) / 'unbuilt/generated'),
+                       PYTHONPATH=str(Path(__file__).resolve().parent))
+            result = subprocess.run([sys.executable, '-c',
+                "import sys; import test_pg_resident; assert 'transport_pb2' not in sys.modules"],
+                cwd=directory, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def invoke(self, replies):
         clients=[]
 

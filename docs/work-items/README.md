@@ -4,6 +4,8 @@
 
 当前架构见[设计](../design/README.md)，支持范围见[能力矩阵](../development/capabilities.md)，后续依赖见[路线图](../development/roadmap.md)。剩余记录中的提交、试验与环境描述只属于其固定基线，不是当前制品或生产可用性的证明。`runs/` 是开发运行材料，不是本目录或产品文档必须长期维护的附件库。
 
+- [内部通信统一迁移到 gRPC](grpc-transport.md)
+
 - [main 全量测试与遗留断言修复](full-regression-fixes-20261028.md)
 
 - [统一测试入口与隔离准备](test-runner-20261028.md)

@@ -21,6 +21,8 @@
 #include <set>
 #include <future>
 #include <atomic>
+#include <transport.grpc.pb.h>
+#include <grpcpp/grpcpp.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -554,33 +556,19 @@ void reader_contract(const std::filesystem::path &directory) {
             require(key=="held", "wrong artifact drain notification");drained.set_value();
         });
         retiring.publish("held",payload);retiring.start();
-        struct Peer { int fd; ~Peer() { if(fd>=0)::close(fd); } } peer{::socket(AF_INET,SOCK_STREAM,0)};
-        require(peer.fd>=0,"cannot create artifact retirement peer");
-        int receive_bytes=4096;
-        require(::setsockopt(peer.fd,SOL_SOCKET,SO_RCVBUF,&receive_bytes,sizeof(receive_bytes))==0,"cannot bound retirement receive buffer");
-        timeval timeout{3,0};
-        require(::setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))==0,"cannot set retirement peer timeout");
-        sockaddr_in address{};address.sin_family=AF_INET;address.sin_port=htons(retiring.endpoint().port);
-        require(::inet_pton(AF_INET,"127.0.0.1",&address.sin_addr)==1 &&
-            ::connect(peer.fd,reinterpret_cast<sockaddr *>(&address),sizeof(address))==0,"cannot connect retirement peer");
-        // CSP1 file command, four-byte key; stop consuming after its reply header.
-        const unsigned char request[]{'C','S','P','1',4,0,0,0,0,0,0,0,4,'h','e','l','d'};
-        size_t sent=0;
-        while(sent<sizeof(request)) {
-            const auto n=::send(peer.fd,request+sent,sizeof(request)-sent,0);
-            require(n>0,"cannot request retirement payload");sent+=static_cast<size_t>(n);
-        }
-        unsigned char header[13];size_t received=0;
-        while(received<sizeof(header)) {
-            const auto n=::recv(peer.fd,header+received,sizeof(header)-received,0);
-            require(n>0,"cannot receive retirement header");received+=static_cast<size_t>(n);
-        }
-        require(header[4]==0 && !retiring.erase_artifacts("held"),"retirement ignored an in-flight reader");
+        auto stub = wire::Transport::NewStub(grpc::CreateChannel(retiring.endpoint().str(), grpc::InsecureChannelCredentials()));
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(10));
+        wire::ArtifactRequest request;request.set_key("held");request.set_expected_bytes(512ULL*1024*1024);
+        auto reader=stub->Download(&context,request);
+        wire::ArtifactChunk chunk;
+        require(reader->Read(&chunk) && !retiring.erase_artifacts("held"),"retirement ignored an in-flight reader");
         bool rejected=false;
         try { RpcClient(retiring.endpoint(),3000).download("held",512ULL*1024*1024,directory/"revoked-download"); }
         catch(const NetworkError &){rejected=true;}
         require(rejected && std::filesystem::exists(payload),"retirement admitted a new reader or lost its payload");
-        ::shutdown(peer.fd,SHUT_RDWR);::close(peer.fd);peer.fd=-1;
+        context.TryCancel();
+        require(!reader->Finish().ok(),"cancelled retirement stream succeeded");
         require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready && retiring.erase_artifacts("held"),
             "disconnected reader did not release artifact lease");
         std::filesystem::remove(payload);
