@@ -4,6 +4,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/scheduler_backend.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include "../../src/worker/resource_publication.hpp"
@@ -331,6 +332,19 @@ int main(int argc,char **argv) {
             check(inventory.slots==2 && inventory.task_protocol==26 && inventory.remote_protocol==7 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
+            check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
+            uint64_t capability_revision = 0;
+            const auto capability_snapshot = hooks.membership_snapshot(capability_revision);
+            check(capability_snapshot && capability_snapshot->at(0).worker.task_protocol == inventory.task_protocol,
+                "registry membership snapshot lost Task capability");
+            NetworkSchedulerBackend managed_backend(500,hooks);
+            managed_backend.initialize({},false);
+            check(managed_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
+                "managed backend lost membership Task capability");
+            NetworkSchedulerBackend direct_backend(500,{});
+            direct_backend.initialize({worker.endpoint()},false);
+            check(direct_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
+                "fixed endpoint backend did not cache inventory Task capability");
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             // Priority is applied by TaskSchedulerImpl. The resource ledger
             // only commits capacity atomically, without advisory FIFO probes.

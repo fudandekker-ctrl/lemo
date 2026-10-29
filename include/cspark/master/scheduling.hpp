@@ -2,6 +2,7 @@
 
 #include "cspark/master/resources.hpp"
 #include "cspark/master/adaptive_options.hpp"
+#include "cspark/plan/native_adaptive.hpp"
 #include <optional>
 #include <set>
 #include <vector>
@@ -15,6 +16,7 @@ struct NetworkOptions {
     std::string advertise_host = "127.0.0.1";
     bool aqe_enabled = true;
     AdaptiveOptimizationOptions aqe_rules;
+    NativeAdaptiveInspector native_adaptive_inspector = {};
 };
 
 
@@ -82,20 +84,26 @@ std::optional<size_t> reserve_worker(const std::vector<SchedulingCandidate> &can
 
 // One Query control turn owns a shared offer array and an index of locally
 // available slots. This is an advisory view, never a second capacity ledger.
+using WorkerEligibility = std::function<bool(const SchedulingWorker &)>;
 class SchedulingOfferBatch {
 public:
     explicit SchedulingOfferBatch(std::vector<SchedulingCandidate> candidates);
     const std::vector<SchedulingCandidate> &candidates() const { return candidates_; }
     bool empty() const { return available_.empty(); }
     void update(size_t index, bool available, uint32_t occupied);
+    WorkerEligibility exchange_eligibility(WorkerEligibility eligibility) {
+        eligibility_.swap(eligibility); return eligibility;
+    }
     std::optional<size_t> reserve(size_t start, const TaskIdentity &attempt,
         const std::function<bool(const SchedulingWorker &, const TaskIdentity &)> &reserve);
 private:
     std::vector<SchedulingCandidate> candidates_;
     std::set<size_t> available_;
+    WorkerEligibility eligibility_;
 };
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
-    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks);
+    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks,
+    WorkerEligibility eligibility = {});
 
 // Check the scheduling boundary independently of SQL/input validation. Recovery
 // may submit only a subset of a Stage, but cannot mix queries/stages or repeat a

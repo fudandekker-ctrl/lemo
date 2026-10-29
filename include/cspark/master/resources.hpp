@@ -11,6 +11,8 @@ struct SchedulingWorker {
     std::string incarnation, registration;
     uint32_t slots = 0;
     bool task_status_updates = false;
+    // Immutable within an incarnation; zero means capability is unknown.
+    uint32_t task_protocol = 0;
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {

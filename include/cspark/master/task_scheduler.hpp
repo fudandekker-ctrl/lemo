@@ -67,6 +67,9 @@ public:
     // Read-only references require a quiescent/detached context. Active state
     // access must hold lock_state(); the Coordinator reads these after cleanup.
     const std::vector<SchedulingNode> &workers() const { return backend_->workers(); }
+    // Caller holds lock_state() (or owns a quiescent Query). Capability only:
+    // occupied slots do not disqualify a compatible live registration.
+    bool supports_task_locked(const TaskSpec &spec) const;
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
     void abandon(bool cancelled);

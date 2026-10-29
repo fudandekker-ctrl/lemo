@@ -485,10 +485,28 @@ struct NetworkCoordinator::Impl {
             AdaptiveDiagnostics::Scope preparation(&adaptive_diagnostics,AdaptivePhase::Preparation);
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
-            if (sink.operation != TaskOperation::LocalPlan || !sink.local_plan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
+            if (sink.operation != TaskOperation::LocalPlan || (!sink.local_plan && !sink.native_fragment) || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
-            if (sink.local_plan->inputs.size() == 2) {
+            auto adaptive_rules = options.aqe_rules;
+            if (sink.native_fragment) {
+                if (!options.native_adaptive_inspector) return;
+                const auto proof = options.native_adaptive_inspector(*sink.native_fragment);
+                if (!proof) return;
+                auto broadcast_spec = plan_task_spec(plan, sink, sink.tasks.front(),
+                    {query, sink.id, sink.tasks.front().id, 0}, "/network/output");
+                broadcast_spec.native_fragment = proof->broadcast_fragment;
+                if (!task_scheduler->supports_task_locked(broadcast_spec)) adaptive_rules.broadcast = false;
+                for (const auto port : {proof->probe_port, proof->build_port}) {
+                    const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
+                        [&](const auto &input) { return input.port == port; });
+                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle || read->inputs.empty()) return;
+                    const auto &input = sink.tasks[0].inputs.at(read->inputs.front());
+                    if (!input.producer) return;
+                    const auto *value = outputs->materialization(input.producer->stage_id);
+                    if (port == proof->probe_port) materialized = value; else secondary = value;
+                }
+            } else if (sink.local_plan->inputs.size() == 2) {
                 const auto join = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
                     [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
                 if (join == sink.local_plan->nodes.end()) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
@@ -510,15 +528,25 @@ struct NetworkCoordinator::Impl {
                     if (side == 0) materialized = value; else secondary = value;
                 }
             } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            if (!materialized || (sink.local_plan->inputs.size() == 2 && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
+            if (!materialized || ((sink.native_fragment || sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
-            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, options.aqe_rules,&choice);
+            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice,options.native_adaptive_inspector);
             const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
             for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1));
             decision_timer.stop();
             if (!decision) return;
+            for (const auto stage_id : decision->revised_stages) {
+                const auto revised = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
+                    [&](const auto &stage) { return stage.id == stage_id; });
+                check(revised != decision->plan.stages.end(), "adaptive revised stage missing");
+                for (const auto &task : revised->tasks) {
+                    const auto spec = plan_task_spec(decision->plan, *revised, task,
+                        {query, revised->id, task.id, 0}, "/network/output");
+                    if (!task_scheduler->supports_task_locked(spec)) return;
+                }
+            }
             auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
             aqe_telemetry.context(id, activated_revision + 1);
             AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
@@ -547,7 +575,7 @@ struct NetworkCoordinator::Impl {
             }
             proof_timer.stop();proof_scope.complete();
             AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
-            if (!adaptive_writer) adaptive_writer.emplace(plan, query);
+            if (!adaptive_writer) adaptive_writer.emplace(plan, query, options.native_adaptive_inspector);
             writer_init.stop();
             if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry,&adaptive_diagnostics)) return;
             record_trace.stop();

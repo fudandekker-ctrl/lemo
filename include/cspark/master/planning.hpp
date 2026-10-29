@@ -3,6 +3,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/plan/native_scan.hpp"
+#include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/relational_optimizer.hpp"
 #include <set>
@@ -55,11 +56,13 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
 // Paired Hash Join candidate; activation requires supplying both source
 // materializations to the journal for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 // Retains all task IDs, outputs and downstream topology. The Join must dominate
 // the sole output through unary operators; aggregation/Exchange boundaries stay.
 std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
@@ -70,7 +73,7 @@ std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const Executio
 // denotes a unary consumer; the caller still fences unstarted tasks and persists.
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
-    AdaptiveDecisionDiagnostic *diagnostic = nullptr);
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr, const NativeAdaptiveInspector &inspector = {});
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

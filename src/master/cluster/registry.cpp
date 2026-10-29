@@ -211,6 +211,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     }
     record.member.worker.slots=inventory.slots;
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
+    record.member.worker.task_protocol=inventory.task_protocol;
     record.member.worker_id=id; update_inventory(record, inventory);
     record.member.state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; ++membership_revision_;

@@ -15,6 +15,7 @@
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/table/scan.hpp"
@@ -406,6 +407,8 @@ void run_sql_cli(int argc, char **argv) {
         std::cout << cspark::encode_bound_plan(logical);
         return cspark::compile_feedback_query(logical, tables, count, strategy, scan, optimizer);
     }();
+    options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
+    if (strategy == cspark::JoinStrategy::Shuffle) options.aqe_rules.broadcast = false;
     const auto &plan = compiled.plan;
     std::cout << cspark::describe_plan(plan);
     if (!explain) {

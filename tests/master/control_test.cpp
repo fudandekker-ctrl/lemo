@@ -61,6 +61,33 @@ void offer_batch_contract() {
     SchedulingHooks legacy;
     legacy.place = [](const auto &, size_t, const auto &) { return std::optional<size_t>(1); };
     check(reserve_worker(offers, 0, task, legacy) == 1, "legacy placement hook bypassed");
+    auto old_worker = worker, new_worker = worker;
+    old_worker.task_protocol = 25; new_worker.task_protocol = 26;
+    SchedulingOfferBatch mixed({{old_worker, true, 0}, {new_worker, true, 0}});
+    size_t reserved = 0;
+    SchedulingHooks compatible_hooks;
+    compatible_hooks.reserve = [&](const auto &candidate, const auto &) {
+        ++reserved; check(candidate.task_protocol == 26, "incompatible Worker reached reservation"); return true;
+    };
+    const WorkerEligibility needs_26 = [](const auto &candidate) { return candidate.task_protocol >= 26; };
+    check(reserve_worker(mixed, 0, task, compatible_hooks, needs_26) == 1 && reserved == 1,
+        "mixed protocol placement did not preserve compatible rotation");
+    check(reserve_worker(mixed, 0, task, {}) == 0, "eligibility leaked into following Task");
+    SchedulingHooks fifo_style;
+    fifo_style.place_offers = [&](auto &batch, size_t start, const auto &identity) {
+        return batch.reserve(start, identity, compatible_hooks.reserve);
+    };
+    check(reserve_worker(mixed, 0, task, fifo_style, needs_26) == 1,
+        "FIFO placement bypassed Task eligibility");
+    SchedulingHooks bad_placement;
+    bad_placement.place = [](const auto &, size_t, const auto &) { return std::optional<size_t>(0); };
+    rejects([&] { reserve_worker(mixed, 0, task, bad_placement, needs_26); });
+    SchedulingOfferBatch unknown({{worker, true, 0}});
+    check(!reserve_worker(unknown, 0, task, {}, needs_26), "unknown capability admitted native Task");
+    SchedulingHooks throwing;
+    throwing.place_offers = [](auto &, size_t, const auto &) -> std::optional<size_t> { throw std::runtime_error("expected placement failure"); };
+    rejects([&] { reserve_worker(mixed, 0, task, throwing, needs_26); });
+    check(reserve_worker(mixed, 0, task, {}) == 0, "exception leaked Task eligibility");
     SchedulingOfferBatch empty(std::vector<SchedulingCandidate>{});
     check(!reserve_worker(empty, 0, task, {}), "empty batch admitted task");
 }
@@ -533,6 +560,7 @@ void selected_worker_loss(const fs::path &root) {
 void membership_loss_classification() {
     SchedulingWorker old{{"127.0.0.1",1},"old","r1",2};
     SchedulingWorker replacement{{"127.0.0.1",1},"new","r2",2};
+    old.task_protocol = 25; replacement.task_protocol = 26;
     std::vector<SchedulingWorker> discovered{old};
     bool valid = true;
     SchedulingHooks hooks;
@@ -540,12 +568,16 @@ void membership_loss_classification() {
     hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" || valid; };
     NetworkSchedulerBackend backend(500,hooks);
     backend.initialize({},false);
+    check(backend.workers().at(0).task_protocol == 25 && backend.workers().at(0).descriptor().task_protocol == 25,
+        "discover lost Worker capability");
     discovered.clear(); // Drain: no offers, but registration remains valid.
     backend.refresh();
     check(!backend.workers()[0].schedulable && !backend.workers()[0].outputs_lost, "drain revoked outputs");
     valid = false; discovered = {replacement}; backend.refresh();
     check(backend.workers().size() == 2 && backend.workers()[0].outputs_lost &&
-        !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable, "membership replacement lost session fencing");
+        !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable &&
+        backend.workers()[0].task_protocol == 25 && backend.workers()[1].task_protocol == 26,
+        "membership replacement lost session fencing/capability");
 }
 // Blocking gates live only in the test backend/callbacks. A third query must
 // complete while both gates remain closed; no elapsed-time performance claim.
@@ -579,6 +611,29 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void capability_snapshot_query(const fs::path &root) {
+    auto backend = std::make_unique<AsyncBackend>();
+    auto *fixture = backend.get();
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
+    callbacks.event = [](const auto &) {};
+    TaskSchedulerQuery query("capability-snapshot",root,{}, {},callbacks,std::move(backend));
+    query.initialize({},false);
+    auto lock = query.lock_state();
+    TaskSpec native; native.native_fragment = NativeTaskFragment{};
+    native.native_fragment->format_version = 17;
+    check(!query.supports_task_locked(native), "unknown capability counted as native support");
+    fixture->nodes[0].task_protocol = 25;
+    check(!query.supports_task_locked(native), "Task25 counted as Task26 support");
+    fixture->nodes[0].task_protocol = 26;
+    check(query.supports_task_locked(native), "Task26 snapshot lost compatible Worker");
+    fixture->nodes[0].schedulable = false;
+    check(!query.supports_task_locked(native), "draining Worker counted as eligible");
+    fixture->nodes[0].schedulable = true; fixture->nodes[0].alive = false;
+    check(!query.supports_task_locked(native), "lost Worker counted as eligible");
+}
 void dispatch_fence_contract() {
     std::mutex terminal;
     DispatchFence fence(terminal);
@@ -1538,6 +1593,7 @@ int main(int argc,char **argv) {
         scheduling_cycle(root / "cycle");
         indexed_status_queries(root / "indexed-status");
         offer_batch_contract();
+        capability_snapshot_query(root / "capability-snapshot");
         taskset_offers(root / "taskset-offers");
         pending_offer_bound(root / "pending-offer-bound");
         detached_readiness(root / "detach-ready");

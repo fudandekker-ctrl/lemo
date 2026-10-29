@@ -65,6 +65,7 @@
 ## 公共基础
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
+纯值 `plan/native_adaptive.hpp` 及入口注入的 Inspector 交接实际原生 Join 图事实；master继续拥有物化、AQE策略和激活，bridge不依赖master。范围见[原生AQE](../work-items/native-adaptive-planning.md)。
 纯值 `plan/native_scan.hpp` 保存扫描分区结果；扫描算法唯一归master的 `plan_source_partitions`，
 入口以编译期callback注入native编译，bridge只核固定来源覆盖，不反向依赖master。metadata Analyzer默认无callback，
 范围和验收见[原生扫描配置](../work-items/native-source-scans.md)。

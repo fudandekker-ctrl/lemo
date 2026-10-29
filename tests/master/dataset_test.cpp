@@ -550,6 +550,64 @@ void adaptive_coalescing() {
     check(guarded_outputs.missing(consumer->id)==original_missing);
     rejects([&] { lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
 }
+void native_adaptive_contracts() {
+    const Schema schema{{1,"k",{},true},{2,"v",{},true}};
+    ExecutionPlan plan;plan.partition_count=4;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=3;plan.result_sql="SELECT * FROM input";
+    for(uint32_t side=1;side<=2;++side) {
+        NativeTaskFragment fragment;fragment.format_version=2;fragment.engine_version="v2.0.0";fragment.build_id=native_fragment_build_id;
+        fragment.payload="master-value-fixture";fragment.sources={{side,"source-"+std::to_string(side),schema}};fragment.output_schema=schema;
+        fragment.partitioning={NativePartitionScope::RowLocal,{}};
+        PlanStage stage;stage.id=side;stage.native_fragment=fragment;stage.exchanges={{side,0,ExchangeKind::Hash,4,1}};
+        for(uint32_t id=0;id<2;++id) {
+            PlanTask task;task.id=id;PlanInput input;input.file="/tmp/native-adaptive-"+std::to_string(side)+"-"+std::to_string(id);task.inputs={input};
+            task.input_ports={{side,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Hash,4,0,1}};stage.tasks.push_back(std::move(task));
+        }plan.stages.push_back(std::move(stage));
+    }
+    auto fragment=*plan.stages[0].native_fragment;fragment.sources.push_back(plan.stages[1].native_fragment->sources[0]);
+    fragment.partitioning={NativePartitionScope::HashJoin,{{1,1},{2,1}}};PlanStage join;join.id=3;join.native_fragment=fragment;
+    for(uint32_t bucket=0;bucket<4;++bucket) {
+        PlanTask task;task.id=bucket;
+        for(uint32_t side=1;side<=2;++side) {
+            PlanInputPort port;port.port=side;port.kind=PartitionReadKind::Shuffle;port.exchange=side;
+            for(uint32_t id=0;id<2;++id){PlanInput input;input.producer=ProducerPartition{side,id,bucket,0};port.inputs.push_back(task.inputs.size());task.inputs.push_back(input);}
+            task.input_ports.push_back(std::move(port));
+        }task.output_ports={{0,OutputLayout::Single,1,0,0}};join.tasks.push_back(std::move(task));
+    }plan.stages.push_back(std::move(join));validate_plan(plan);
+    // This unit supplies trusted graph facts; fixed-kernel inspection is independently tested.
+    NativeAdaptiveInspector inspector=[](const NativeTaskFragment &input)->std::optional<NativeAdaptiveJoinProof>{
+        NativeAdaptiveJoinProof proof;proof.probe_port=1;proof.build_port=2;proof.probe_key={1,1};proof.build_key={2,1};
+        proof.broadcast_fragment=input;proof.broadcast_fragment.format_version=17;proof.broadcast_fragment.join_keys=true;
+        proof.broadcast_fragment.partitioning={NativePartitionScope::BroadcastJoin,input.partitioning.keys,NativeBroadcastJoin{2,1}};return proof;
+    };
+    namespace fs=std::filesystem;const auto dir=fs::temp_directory_path()/("cspark-native-aqe-unit-"+std::to_string(getpid()));fs::create_directories(dir);
+    struct Cleanup{fs::path path;~Cleanup(){std::error_code error;fs::remove_all(path,error);}} cleanup{dir};
+    save_plan(dir/"execution.plan",plan,"native-aqe");const auto digest=fingerprint_local_file(dir/"execution.plan").sha256;
+    std::vector<Materialization> views;std::vector<AttemptCheckpoint> receipts;
+    for(uint32_t side=1;side<=2;++side) {
+        std::vector<ResultManifest> manifests;
+        for(const auto &task:plan.stages[side-1].tasks) {
+            ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
+            for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-aqe-block-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,10,0});
+            manifests.push_back(manifest);AttemptCheckpoint receipt;receipt.identity=manifest.identity;receipt.selected=manifest;receipts.push_back(receipt);
+        }MaterializationState state(plan,"native-aqe",digest);views.push_back(state.commit(side,manifests));
+    }
+    check(!coalesce_join_partitions(plan,3,views[0],views[1]));
+    check(!coalesce_stage_partitions(plan,3,views[0]));
+    const auto coalesced=coalesce_join_partitions(plan,3,views[0],views[1],1000,inspector);
+    check(coalesced && coalesced->plan.stages.back().tasks.size()==1);
+    check(encode_native_task_fragment(*coalesced->plan.stages.back().native_fragment)==encode_native_task_fragment(fragment));
+    const auto broadcast=broadcast_join_partitions(plan,3,views[0],views[1],1000,inspector);check(broadcast && broadcast->broadcast_right);
+    check(broadcast->plan.stages[0].exchanges[0].kind==ExchangeKind::Hash && broadcast->plan.stages[1].exchanges[0].kind==ExchangeKind::Hash);
+    AdaptiveOptimizationOptions options;check(select_adaptive_plan(plan,3,views[0],&views[1],options,nullptr,inspector).has_value()); // Default skew safely skips native.
+    auto bad_inspector=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->broadcast_fragment.payload="changed";return proof;};
+    rejects([&]{coalesce_join_partitions(plan,3,views[0],views[1],1000,bad_inspector);});
+    AdaptivePlanState live(plan,"native-aqe",inspector);check(live.append(plan,views[0],*broadcast,&views[1]));
+    AdaptivePlanWriter writer(dir,plan,"native-aqe",inspector);check(writer.append(plan,views[0],*broadcast,&views[1]));
+    const auto restored=load_coalesced_result_plan(dir,plan,"native-aqe",receipts,inspector);
+    check(restored && encode_plan(*restored,"native-aqe")==encode_plan(broadcast->plan,"native-aqe"));
+    rejects([&]{load_coalesced_result_plan(dir,plan,"native-aqe",receipts);});
+    auto stale=views[0];stale.generation=0;rejects([&]{coalesce_join_partitions(plan,3,stale,views[1],1000,inspector);});
+}
 void adaptive_join_coalescing() {
     const auto plan = inner_join_plan({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
         {"/tmp/join-right-a.parquet", "/tmp/join-right-b.parquet"}, 4);
@@ -1045,6 +1103,7 @@ int main() {
         tracker_ports();
         adaptive_diagnostic_contract();
         adaptive_coalescing();
+        native_adaptive_contracts();
         adaptive_join_coalescing();
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};

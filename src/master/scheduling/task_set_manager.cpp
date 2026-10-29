@@ -458,11 +458,17 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (scheduler.transport_pool_ && serial_preparation && scheduler.preparations_) continue;
             auto admission_timer = control->measure(ControlTimings::TaskAdmission);
             const auto placement = reserve_worker(offers, i + state.tries,
-                request.spec.identity, scheduling_);
+                request.spec.identity, scheduling_, [&](const SchedulingWorker &worker) {
+                    return task_protocol_compatible(request.spec, worker.task_protocol);
+                });
             admission_timer.stop();
             const auto selected = placement.value_or(nodes_.size());
-            if (!scheduling_.discover)
+            if (!scheduling_.discover) {
                 check(std::any_of(nodes_.begin(), nodes_.end(), [](const auto &node) { return node.alive; }), "no live workers remain");
+                check(std::any_of(nodes_.begin(), nodes_.end(), [&](const auto &node) {
+                    return node.alive && node.schedulable && task_protocol_compatible(request.spec,node.task_protocol);
+                }), "no compatible live workers support Task protocol");
+            }
             if (selected == nodes_.size()) {
                 if (scheduling_.discover) check(std::chrono::steady_clock::now()-state.waiting_since <
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");

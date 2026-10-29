@@ -300,7 +300,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                         require(!port.inputs.empty() && !port.read_group,"native Broadcast grouped/empty input");
                         if(build) {
                             const auto exchange=exchanges.find(port.exchange);
-                            require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Broadcast,
+                            require(exchange!=exchanges.end() && (exchange->second.second->kind==ExchangeKind::Broadcast || exchange->second.second->kind==ExchangeKind::Hash),
                                 "native Broadcast build exchange contract");
                         } else require(!port.exchange,"native Broadcast probe must be Narrow without Exchange");
                         for(auto index:port.inputs)require(task.inputs.at(index).producer.has_value(),"native Broadcast requires selected producer blocks");

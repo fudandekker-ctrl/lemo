@@ -548,6 +548,9 @@ uint32_t required_task_protocol(const TaskSpec &spec) {
     if(spec.table_output)return 4;
     return std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return input.range.has_value();})?3:2;
 }
+bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
+    return !spec.native_fragment || advertised_protocol >= required_task_protocol(spec);
+}
 std::string encode_task_spec(const TaskSpec &spec) {
     check_spec(spec);
     std::ostringstream out;

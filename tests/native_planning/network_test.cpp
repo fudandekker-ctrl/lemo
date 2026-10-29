@@ -2,6 +2,7 @@
 #include <spawn.h>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
@@ -2208,6 +2209,52 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
             "native table duplicate rows lost");
     }
 }
+void adaptive_join_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const auto left=root/"adaptive-left.parquet",right=root/"adaptive-right.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,30),(NULL,40),(3,50)) t(k,n)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,60::BIGINT),(1,70),(2,80),(NULL,90)) t(k,n)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+    const Schema fields{{1,"k",{},true},{2,"n",{},true}};
+    const TableCatalog fixed{{"aqe_left",TableDefinition({left,left},fields)},{"aqe_right",TableDefinition({right,right},fields)}};
+    NativePlanningOptions planning;planning.join_strategy=JoinStrategy::Shuffle;
+    const auto plan=compile_native_sql("SELECT l.k,l.n AS lhs,r.n AS rhs FROM aqe_left l INNER JOIN aqe_right r ON l.k=r.k",fixed,5,planning);
+    const auto &consumer=plan.stages.back();
+    require(consumer.id==plan.result_stage && consumer.native_fragment &&
+        consumer.native_fragment->partitioning.scope==NativePartitionScope::HashJoin && consumer.tasks.size()==5,
+        "adaptive fixture is not a terminal five-partition Hash Join");
+    const auto proof=inspect_native_adaptive_join(*consumer.native_fragment);
+    require(bool(proof),"adaptive fixture actual kernel graph not admitted");
+    for(const auto &read:consumer.tasks.front().input_ports) {
+        require(read.kind==PartitionReadKind::Shuffle && !read.inputs.empty(),"adaptive fixture lacks actual Hash parents");
+        const auto producer=consumer.tasks.front().inputs.at(read.inputs.front()).producer;
+        require(producer && std::any_of(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){
+            return stage.id==producer->stage_id && std::any_of(stage.exchanges.begin(),stage.exchanges.end(),
+                [&](const auto &exchange){return exchange.port==producer->port && exchange.kind==ExchangeKind::Hash;});}),"adaptive parent lacks Hash output");
+    }
+    const auto expected="SELECT l.k,l.n AS lhs,r.n AS rhs FROM read_parquet(["+sql_string(left.string())+","+sql_string(left.string())+"]) l INNER JOIN read_parquet(["+sql_string(right.string())+","+sql_string(right.string())+"]) r ON l.k=r.k";
+    for(unsigned mode=0;mode<4;++mode) {
+        NetworkOptions options;options.native_adaptive_inspector=inspect_native_adaptive_join;
+        options.aqe_enabled=mode!=0;options.aqe_rules={};
+        options.aqe_rules.skew=mode==3;options.aqe_rules.coalesce=mode==2;options.aqe_rules.broadcast=mode==3;
+        const auto job=root/("adaptive-join-"+std::to_string(mode));
+        NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint},options);
+        const auto output=coordinator.execute(decode_plan(encode_plan(plan,"adaptive-join"),"adaptive-join"));
+        require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
+            "native adaptive Join changed duplicate/NULL result bag");
+        size_t selected=0;
+        for(const auto &attempt:coordinator.attempts())selected+=attempt.identity.stage_id==consumer.id && attempt.state=="selected";
+        require(selected==(mode==2?1u:5u),"native adaptive consumer Task count does not prove selected rule");
+        std::ifstream diagnostics(job/"aqe-diagnostics.json");
+        const std::string text((std::istreambuf_iterator<char>(diagnostics)),std::istreambuf_iterator<char>());
+        require(!text.empty(),"native adaptive diagnostics missing");
+        const auto rule=mode==2?"coalesce":"broadcast";
+        const auto event=std::string("\"phase\":\"candidate\",\"outcome\":\"selected\",\"rule\":\"")+rule+"\"";
+        if(mode>=2) {
+            require(text.find(event)!=std::string::npos && text.find("\"phase\":\"coordinator-install\",\"outcome\":\"completed\"")!=std::string::npos,
+                "native adaptive candidate was not selected and activated");
+        } else require(text.find("\"phase\":\"candidate\",\"outcome\":\"selected\"")==std::string::npos,
+            "AQE off/disabled rules unexpectedly selected rewrite");
+    }
+}
 void join_strategy_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     struct Key {const char *sql;DataType type;};
     const std::vector<Key> keys{{"k::VARCHAR",{TypeKind::Varchar}},{"k::DECIMAL(12,3)",{TypeKind::Decimal,12,3}},
@@ -2724,11 +2771,12 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--join-strategy-only")join_strategy_stages(root,first,second,oracle);
+            if(std::string(argv[1])=="--adaptive-join-only")adaptive_join_stages(root,first,second,oracle);
+            else if(std::string(argv[1])=="--join-strategy-only")join_strategy_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--scan-only")scan_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);

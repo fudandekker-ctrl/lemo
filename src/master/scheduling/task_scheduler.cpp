@@ -47,6 +47,13 @@ void TaskSchedulerQuery::record(size_t index, const std::string &state, const st
     attempt.detail = detail;
     callbacks_.event(attempt);
 }
+bool TaskSchedulerQuery::supports_task_locked(const TaskSpec &spec) const {
+    const auto &workers = backend_->workers();
+    return std::any_of(workers.begin(), workers.end(), [&](const auto &worker) {
+        return worker.alive && worker.schedulable &&
+            task_protocol_compatible(spec, worker.task_protocol);
+    });
+}
 bool TaskSchedulerQuery::uses_task_status_updates(size_t worker) const {
     return managed_ && backend_->workers().at(worker).task_status_updates;
 }

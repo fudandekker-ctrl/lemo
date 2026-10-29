@@ -6,6 +6,7 @@
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/native_planning/analysis.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/table/scan.hpp"
@@ -184,6 +185,8 @@ bool run_cluster_cli(int argc,char **argv) {
                 }
                 return cspark::compile_feedback_query(plan,fixed,partitions,strategy,scan,optimizer);
             };
+        execution_options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
+        if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;

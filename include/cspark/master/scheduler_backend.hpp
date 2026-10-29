@@ -13,7 +13,8 @@ struct SchedulingNode {
     // Confirmed membership/session loss, distinct from transport quarantine.
     bool outputs_lost = false;
     bool task_status_updates = false;
-    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates}; }
+    uint32_t task_protocol = 0;
+    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.

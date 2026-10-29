@@ -17,8 +17,9 @@ cspark_label_tests(core
   catalog_gc immutable_file console_diagnostics catalog_service catalog insert_context
   coordinator_checkpoint stage_statistics dataset result_batch result_stream pg_gateway
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
-  native_plan native_fragment native_analysis native_raw_query task_protocol local_plan)
+  native_plan native_fragment native_analysis native_adaptive native_raw_query task_protocol local_plan)
 cspark_label_tests(integration
+  native_adaptive_network
   native_join_cli native_join_network
   native_scan_cli native_scan_network
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
@@ -78,7 +79,7 @@ cspark_label_tests(storage
   iceberg_scan iceberg_encoding file_tables hudi_cow hudi_distributed)
 cspark_label_tests(plan
   pg_native_insert native_table_output_network native_raw_query_network
-  native_fragment native_fragment_network native_analysis native_analysis_network native_raw_query native_raw_query_network
+  native_adaptive native_fragment native_fragment_network native_analysis native_analysis_network native_raw_query native_raw_query_network
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
   aggregation_contracts catalog_contracts relational_contracts bound_plan_contracts planning_contracts dataset bound_plan typed_execution native_plan task_protocol local_plan
   bound_aggregation_network bound_plan_network)
@@ -124,6 +125,10 @@ cspark_label_tests(master native_join_cli native_join_network)
 cspark_label_tests(worker native_join_cli native_join_network)
 cspark_label_tests(plan native_join_cli native_join_network)
 cspark_label_tests(protocol native_join_cli native_join_network)
+cspark_label_tests(master native_adaptive_network)
+cspark_label_tests(worker native_adaptive_network)
+cspark_label_tests(plan native_adaptive_network)
+cspark_label_tests(protocol native_adaptive_network)
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 
 get_property(registered_tests DIRECTORY PROPERTY TESTS)

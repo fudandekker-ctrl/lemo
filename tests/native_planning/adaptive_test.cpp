@@ -1,0 +1,49 @@
+#include "cspark/native_planning/adaptive.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/task.hpp"
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace cspark;
+void check(bool ok,const std::string &message){if(!ok)throw std::runtime_error(message);}
+void rejects(const std::function<void()> &action){bool rejected=false;try{action();}catch(const std::exception &){rejected=true;}check(rejected,"corrupt native adaptive input was treated as unsupported");}
+TableCatalog sources(DataType type={}) {
+    TableDefinition left;left.schema={{7,"k",type,true},{19,"v",{},true}};left.files={"/does-not-exist/native-adaptive-left.parquet"};
+    auto right=left;right.files={"/does-not-exist/native-adaptive-right.parquet"};return {{"left_source",left},{"right_source",right}};
+}
+NativeTaskFragment hash_join(DataType type={}) {
+    const auto plan=compile_native_sql("SELECT a.k,a.v FROM left_source a JOIN right_source b ON a.k=b.k WHERE a.v>0",sources(type),3);
+    for(const auto &stage:plan.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin)return *stage.native_fragment;
+    throw std::runtime_error("native adaptive fixture did not produce a Hash Join");
+}
+void contracts() {
+    for(const auto &type:std::vector<DataType>{{},{TypeKind::Double},{TypeKind::Varchar},{TypeKind::Decimal,12,3}}){
+        const auto original=hash_join(type);const auto before=encode_native_task_fragment(original);
+        const auto proof=inspect_native_adaptive_join(original);check(bool(proof),"ordinary native Inner Join was not inspected");
+        check(proof->probe_port && proof->build_port && proof->probe_port!=proof->build_port && proof->probe_key.port==proof->probe_port && proof->build_key.port==proof->build_port,"native adaptive facts confused actual child/source ports");
+        for(const auto &key:{proof->probe_key,proof->build_key}){bool found=false;for(const auto &source:original.sources)if(source.port==key.port)for(const auto &field:source.schema)found|=field.id==key.field;check(found,"native adaptive key is not a public source field ID");}
+        const auto &broadcast=proof->broadcast_fragment;
+        check(broadcast.format_version==17 && broadcast.join_keys && broadcast.partitioning.scope==NativePartitionScope::BroadcastJoin && broadcast.partitioning.broadcast && broadcast.partitioning.broadcast->probe_port==proof->probe_port && broadcast.partitioning.broadcast->build_port==proof->build_port && native_task_protocol(broadcast)==26,"native adaptive rebind lost its existing Broadcast capability");
+        auto unchanged=broadcast;unchanged.format_version=original.format_version;unchanged.join_keys=original.join_keys;unchanged.partitioning=original.partitioning;
+        check(encode_native_task_fragment(unchanged)==before && encode_native_task_fragment(original)==before,"native adaptive rebind changed payload or unrelated immutable fields");
+        check(!inspect_native_adaptive_join(broadcast),"already Broadcast graph was reclassified as a Hash candidate");
+        auto bad=original;bad.payload="invalid-payload";rejects([&]{(void)inspect_native_adaptive_join(bad);});
+        bad=original;bad.output_schema[0].type={TypeKind::Boolean};rejects([&]{(void)inspect_native_adaptive_join(bad);});
+        bad=broadcast;std::swap(bad.partitioning.broadcast->probe_port,bad.partitioning.broadcast->build_port);rejects([&]{(void)inspect_native_adaptive_join(bad);});
+    }
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT k FROM left_source",
+        "SELECT a.k FROM left_source a LEFT JOIN right_source b ON a.k=b.k",
+        "SELECT a.k,count(*) FROM left_source a JOIN right_source b ON a.k=b.k GROUP BY a.k",
+        "SELECT a.k FROM left_source a JOIN right_source b ON a.k=b.k ORDER BY a.k LIMIT 1",
+        "SELECT a.k,row_number() OVER() FROM left_source a JOIN right_source b ON a.k=b.k",
+        "SELECT a.k FROM left_source a JOIN right_source b ON a.k+1=b.k"}){
+        const auto plan=compile_native_sql(sql,sources(),3);
+        check(!inspect_native_adaptive_join(*plan.stages.back().native_fragment),"global/outer/computed native graph was admitted: "+sql);
+    }
+    const auto source_free=compile_native_sql("SELECT 1",{},3);check(!inspect_native_adaptive_join(*source_free.stages[0].native_fragment),"source-free graph became Join candidate");
+}
+}
+int main(){try{contracts();std::cout<<"PASS native adaptive actual-graph inspection and same-payload Broadcast rebind\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
