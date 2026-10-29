@@ -180,7 +180,11 @@ def main():
             try:client.close()
             except Exception:pass
         if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
-        if proxy:proxy.close()
+        if proxy:
+            with proxy.lock:
+                (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request':body.decode(),'response':reply.decode()} for kind,body,reply in proxy.requests],indent=2)+'\n')
+                (root/'proxy-errors.json').write_text(json.dumps(proxy.errors,indent=2)+'\n')
+            proxy.close()
         for process in reversed(processes):
             if process.poll() is None:process.terminate()
             try:process.wait(timeout=5)

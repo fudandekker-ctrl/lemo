@@ -970,9 +970,10 @@ def main():
             query('PREPARE deferred_values_parameter(integer) AS VALUES ($1),((SELECT id FROM business.items)) LIMIT 1')
             for value in [3,9]:check('EXECUTE deferred_values_parameter('+str(value)+')',[(value,)])
             query('DEALLOCATE deferred_values_parameter')
-            check('VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',[(7,)])
             failures=[]
+            # OFFSET consumes its prefix; explicit cardinality guards remain demanded.
             for sql in [
+                'VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',
                 'VALUES ((SELECT id FROM business.items)),(NULL)',
                 'VALUES (7),((SELECT id FROM business.items)) ORDER BY 1 LIMIT 1',
                 'VALUES ((SELECT label FROM business.items WHERE id=0 OR id=5)),(NULL::TEXT)',
@@ -3226,9 +3227,9 @@ def main():
                     ('DATE',"DATE '2024-02-29'",'day'),('BOOLEAN','TRUE','active'),
                 ]:check('SELECT a.id,CASE WHEN a.id>=0 THEN '+constant+' ELSE (SELECT '+source+' FROM business.items) END::'+datatype+' v FROM business.items a ORDER BY a.id')
                 check('SELECT a.id,CASE WHEN a.id>=0 THEN 1.25 ELSE (SELECT price FROM business.money) END::NUMERIC(18,2) v FROM business.items a ORDER BY a.id')
-                # DuckDB may prune unconsumed expressions below LIMIT/TopK.
-                assert query('SELECT id,CASE WHEN id=0 THEN (SELECT id FROM business.items) ELSE 7 END v FROM business.items LIMIT 1 OFFSET 1')==[['1','7']]
+                # Explicit scalar guards consume OFFSET rows too; compare PG's error.
                 for sql in [
+                    'SELECT id,CASE WHEN id=0 THEN (SELECT id FROM business.items) ELSE 7 END v FROM business.items LIMIT 1 OFFSET 1',
                     'SELECT (SELECT id FROM business.items) FROM business.items',
                     'SELECT a.id,CASE WHEN a.id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id DESC LIMIT 1',
                     'SELECT id,COALESCE((SELECT label FROM business.items WHERE id=0),(SELECT label FROM business.items)) v FROM business.items ORDER BY id',

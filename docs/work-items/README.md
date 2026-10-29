@@ -16,6 +16,8 @@
 
 ## 前端与 SQL 接入
 
+- [PG 全仓观察后的标量断言修正与目录连接观测](pg-regression-observations-20261029.md)
+
 - [adapter 全量关系职责迁移：实现、验证与基线失败记录](adapter-semantic-migration.md)
 - [TPC-DS 本地小数据覆盖与缺口分析](tpcds-small-audit-20261028.md)
 
