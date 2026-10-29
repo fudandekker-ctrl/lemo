@@ -533,8 +533,21 @@ void adaptive_coalescing() {
         if (id == consumer->id) break;
         lifecycle.complete(lifecycle.begin(id, {}));
     }
+    lifecycle.validate_unstarted_tasks(chain->plan, chain->revised_stages);
+    lifecycle.validate_unstarted_tasks(chain->plan, chain->revised_stages); // No state transition.
+    auto duplicate_stages=chain->revised_stages;duplicate_stages.push_back(duplicate_stages.front());
+    rejects([&] {lifecycle.validate_unstarted_tasks(chain->plan,duplicate_stages);});
+    auto cancelled=lifecycle;cancelled.abort(true);
+    rejects([&] {cancelled.validate_unstarted_tasks(chain->plan,chain->revised_stages);});
     lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages);
     lifecycle.begin(consumer->id, {});
+    StageOutputTracker guarded_outputs(plan,"adaptive",std::string(64,'a'),chain_directory);
+    const auto original_missing=guarded_outputs.missing(consumer->id);
+    rejects([&] {
+        lifecycle.validate_unstarted_tasks(chain->plan,chain->revised_stages);
+        guarded_outputs.replace_unstarted_tasks(chain->plan,chain->revised_stages);
+    });
+    check(guarded_outputs.missing(consumer->id)==original_missing);
     rejects([&] { lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
 }
 void adaptive_join_coalescing() {

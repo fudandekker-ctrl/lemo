@@ -535,6 +535,10 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
             AdaptiveDiagnostics::Scope activation_scope(&adaptive_diagnostics,AdaptivePhase::Activation);
             const auto validated = adaptive_writer->validated_plan();
+            // This owner used to reject an already-attempted Stage only after
+            // output/Shuffle state had changed. Preflight it on the serialized
+            // query event path; each owner still checks its own installation.
+            stage_executions->validate_unstarted_tasks(decision->plan, decision->revised_stages);
             AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
             output_scope.complete();
