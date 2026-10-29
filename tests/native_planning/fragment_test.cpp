@@ -1015,6 +1015,70 @@ void native_typed_value_contracts() {
     require(run(receiver,fragment,bindings)==expected_rows,"typed literals/NULL changed across planning instance destruction");
 }
 
+void native_scalar_value_contracts() {
+    using namespace cspark;
+    const Schema source{{1,"k",{},true}};
+    const auto k=bind_column(1,"s1",source,"k");
+    const auto text=[](const std::string &value) {return std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},value});};
+    const auto call=[](const std::string &name,DataType type,std::vector<Expression> arguments) {
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,type,true,0,0,{},name,0,std::move(arguments)});
+    };
+    const auto binary=[&](ExpressionKind kind) {return std::make_shared<const BoundExpression>(BoundExpression{
+        kind,{},true,0,0,{}, {},0,{k,integer_expression(2)}});};
+    const DataType boolean{TypeKind::Boolean},varchar{TypeKind::Varchar},integer{TypeKind::Integer};
+    std::vector<std::pair<Expression,std::string>> cases{
+        {binary(ExpressionKind::Multiply),"k*2"},{binary(ExpressionKind::Divide),"k//2"},
+        {call("lower",varchar,{text("AbC 中文")}),"lower('AbC 中文')"},
+        {call("upper",varchar,{text("AbC 中文")}),"upper('AbC 中文')"},
+        {call("in",boolean,{k,integer_expression(7),null_expression()}),"k IN (7,NULL)"},
+        {call("not_in",boolean,{k,integer_expression(7),null_expression()}),"k NOT IN (7,NULL)"},
+        {call("distinct_from",boolean,{k,null_expression()}),"k IS DISTINCT FROM NULL"},
+        {call("null_if",{},{k,integer_expression(7)}),"nullif(k,7)"},
+        {call("length",integer,{text("a中")}),"length('a中')"},
+        {call("octet_length",integer,{text("a中")}),"strlen('a中')"},
+        {call("substring",varchar,{text("abcdef"),integer_expression(2),integer_expression(3)}),"substring('abcdef',2,3)"},
+        {call("like",boolean,{text("a_b"),text("a_%")}),"'a_b' LIKE 'a_%' ESCAPE '\\'"},
+        {call("not_like",boolean,{text("a_b"),text("a_%")}),"'a_b' NOT LIKE 'a_%' ESCAPE '\\'"},
+        {call("concat_ws",varchar,{text(",")}),"concat_ws(',',NULL::VARCHAR)"},
+        {call("concat",varchar,{text("a"),null_expression(varchar),text("b")}),"concat('a',NULL,'b')"},
+        {call("greatest",{},{k,integer_expression(4)}),"greatest(k,4)"},
+        {call("least",{},{k,integer_expression(4)}),"least(k,4)"},
+        {call("mod",{},{k,integer_expression(2)}),"k%2"},
+        {call("lpad",varchar,{text("x"),cast_expression(integer_expression(3),integer)}),"lpad('x',3,' ')"},
+        {call("replace",varchar,{text("abca"),text("a"),text("z")}),"replace('abca','a','z')"},
+        {call("round_even",{TypeKind::Double},{cast_expression(text("2.5"),{TypeKind::Double})}),"round_even(2.5::DOUBLE,0)"},
+        {call("date_extract",integer,{text("year"),cast_expression(text("2024-02-29"),{TypeKind::Date})}),"date_part('year',DATE '2024-02-29')"}
+    };
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=9;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"scalar-source","s1",TableDefinition({},source)}};owned.native_root=1;
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.projections={{"k",k}};block.output_schema=source;std::string oracle="SELECT k";
+    for(size_t i=0;i<cases.size();++i) {
+        const auto name="f"+std::to_string(i);const auto expression=cases[i].first;
+        block.projections.push_back({name,expression});block.output_schema.push_back({static_cast<uint32_t>(i+2),name,expression->type,true});
+        oracle+=",CAST(("+cases[i].second+") AS "+native_source_definition({1,"type",{{1,"v",expression->type,true}}}).types[0].ToString()+")";
+    }
+    oracle+=" FROM (VALUES (7::BIGINT),(-3::BIGINT),(NULL::BIGINT)) t(k)";
+    owned.relational->output_schema=block.output_schema;owned.native_blocks={block};
+    auto decoded=decode_bound_plan(encode_bound_plan(owned));
+    const auto compiled=compile_native_query(decoded,{{"scalar-source",TableDefinition({"/scalar.parquet"},source)}},5);
+    d::DuckDB database(nullptr);d::Connection receiver(database);
+    auto restored=restore_native_task_plan(receiver,*compiled.stages[0].native_fragment);
+    const auto graph=serialize_native_fragment(receiver,restored);const auto expected=receiver.Query(oracle);
+    require(!expected->HasError(),expected->GetError().c_str());
+    std::vector<NativeFragmentInput> bindings;
+    bindings.push_back({native_source_definition(compiled.stages[0].native_fragment->sources[0]),
+        query(receiver,"SELECT * FROM (VALUES (7::BIGINT),(-3::BIGINT),(NULL::BIGINT)) t(k)")});
+    require(run(receiver,graph,std::move(bindings))==collect(*expected),
+        "native scalar values changed through owned codec and independent planner restore");
+    for(const auto &name:std::vector<std::string>{"__cspark_partition_hash","__cspark_deferred_error","not_a_public_function"}) {
+        auto bad=owned;auto value=call(name,{}, {k});bad.native_blocks[0].projections[1].expression=value;
+        bad.native_blocks[0].output_schema[1].type=value->type;bad.relational->output_schema=bad.native_blocks[0].output_schema;
+        fails([&]{validate_bound_plan(bad);},name=="not_a_public_function"?"unsupported scalar function":"private scalar");
+    }
+}
+
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
@@ -1129,6 +1193,7 @@ int main() {
         single_source_stage_contracts();
         native_query_compile_contracts();
         native_typed_value_contracts();
+        native_scalar_value_contracts();
         window_stage_contracts();
         composition_stage_contracts();
         distributed_composition_contracts();

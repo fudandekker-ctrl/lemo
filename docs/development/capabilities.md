@@ -49,6 +49,10 @@ percent_rank/cume_dist；有偏移 RANGE、窗口 DISTINCT/FILTER、lag/lead 仍
 原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
 NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
 [类型参数记录](../work-items/native-types-parameters.md)。
+原生基础算术已接乘除，公开标量沿共享函数合同进入DuckDB builder，包含文本/数值/日期、
+IN三值逻辑、NULLIF、极值及去重比较；private语义guard不开放。
+普通函数采用固定DuckDB行为，LOWER/UPPER使用Unicode而非旧ASCII适配；差异见
+[标量记录](../work-items/native-scalars.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

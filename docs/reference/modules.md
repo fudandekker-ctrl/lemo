@@ -282,3 +282,7 @@ Worker 的显式兼容错误函数只负责执行已降低的类型化守卫，�
 
 原生窗口帧扩展沿 frontend 的 v11 owned 值、plan codec、native_planning 原生 WindowExpression
 与完整分区域证明接入，格式9/Task15 由实际图推导；无新增库依赖，见[帧扩展](../work-items/native-window-frames.md)。
+
+`plan/native_scalar.hpp` 为原生owned值的公开scalar名字/元数门禁，依赖common已有合同；
+不含DuckDB类。native_planning按族构造原生表达式，私有语义占位符仍由拥有阶段控制，
+见[标量接入](../work-items/native-scalars.md)。

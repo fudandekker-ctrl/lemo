@@ -595,7 +595,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             out->kind=CSPARK_PG_SCALAR;out->value="__cspark_scalar_value";children(out,f->args,owner,context,depth);return out;
         }
 
-        if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL || (!strcmp(name,"extract") && f->funcformat==COERCE_SQL_SYNTAX)) &&
+        if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL ||
+             (f->funcformat==COERCE_SQL_SYNTAX && (!strcmp(name,"extract") ||
+              (context->native_query && !strcmp(name,"substring") &&
+               ((f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
+                (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3)))))) &&
             (!strcmp(name,"repeat") || !strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
             if(!strcmp(name,"extract")){
                 if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=DATEOID || !IsA(linitial(f->args),Const))cspark_pg_unsupported("DATE extraction requires fixed field literal and DATE input");

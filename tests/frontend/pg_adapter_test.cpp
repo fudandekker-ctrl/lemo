@@ -215,6 +215,22 @@ int main(){
         check(native_value.native_query && native_value.native_query_version==2 && encode_bound_plan(native_value)==native_wire &&
             native_value.relational->output_schema[0].type==relational.relational->output_schema[0].type,"native Query value roundtrip");
         check(cspark_pg_native_signature(native_wire.c_str(),native.get(),&error),"native signature rejected itself");
+        { // Preserve the frontend's typed operator; native Binder selects the implementation.
+            CsparkPgExpr seven{CSPARK_PG_INTEGER,0,0,0,0,"7",nullptr};
+            const CsparkPgExpr *arguments[]={&amount,&seven};
+            for(const auto &entry:std::vector<std::pair<const char *,ExpressionKind>>{
+                {"*",ExpressionKind::Multiply},{"/",ExpressionKind::Divide},{"+",ExpressionKind::Add},{"-",ExpressionKind::Subtract}}) {
+                CsparkPgExpr arithmetic{CSPARK_PG_ARITHMETIC,0,0,0,2,entry.first,arguments};
+                CsparkPgOutput output{"arithmetic",&arithmetic};auto arithmetic_query=q;arithmetic_query.outputs=1;arithmetic_query.target=&output;
+                Handle adapted(cspark_pg_adapt_native_query(&arithmetic_query,&error),cspark_pg_plan_free);check(bool(adapted),error.message);
+                const auto decoded=decode_bound_plan(cspark_pg_plan_wire(adapted.get()));const auto &expression=decoded.relational->projections[0].expression;
+                check(expression->kind==entry.second && expression->type==DataType{TypeKind::BigInt} && expression->children.size()==2,
+                    "native arithmetic lost operator, public integer type or arguments");
+                arithmetic.children=1;
+                Handle unary(cspark_pg_adapt_native_query(&arithmetic_query,&error),cspark_pg_plan_free);
+                check(bool(unary)==(entry.second==ExpressionKind::Add || entry.second==ExpressionKind::Subtract),"native arithmetic unary arity");
+            }
+        }
         // Typed frontend literals use the existing VARCHAR->CAST representation,
         // so no PG output format or new wire literal reaches the master binder.
         for(const auto &entry:std::vector<std::pair<uint32_t,const char *>>{

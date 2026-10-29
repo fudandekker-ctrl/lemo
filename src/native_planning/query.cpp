@@ -1,4 +1,5 @@
 #include "cspark/native_planning/query.hpp"
+#include "cspark/plan/native_scalar.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include <duckdb/main/relation.hpp>
@@ -89,8 +90,18 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     for(const auto &child:value->children)args.push_back(expression(child,unqualified,windows));
-    if(value->kind==E::Add || value->kind==E::Subtract)
-        return d::make_uniq<d::FunctionExpression>(d::Identifier(value->kind==E::Add?"+":"-"),std::move(args),nullptr,nullptr,false,true);
+    if(value->kind==E::Add || value->kind==E::Subtract || value->kind==E::Multiply || value->kind==E::Divide) {
+        const auto integer=[](TypeKind kind) {
+            return kind==TypeKind::TinyInt || kind==TypeKind::SmallInt || kind==TypeKind::Integer || kind==TypeKind::BigInt ||
+                kind==TypeKind::UTinyInt || kind==TypeKind::USmallInt || kind==TypeKind::UInteger || kind==TypeKind::UBigInt;
+        };
+        const char *name=value->kind==E::Add?"+":value->kind==E::Subtract?"-":value->kind==E::Multiply?"*":
+            integer(value->type.kind)?"//":"/";
+        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args),nullptr,nullptr,false,true);
+        // PG's nominal NUMERIC result can lack a fixed typmod. Keep DuckDB's
+        // bound intermediate precision; only a real outer CAST may narrow it.
+        return result;
+    }
     if(value->kind==E::Coalesce)
         return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,std::move(args));
     if(value->kind==E::Case) {
@@ -99,9 +110,31 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         result->ElseMutable()=std::move(args.back());return result;
     }
     if(value->kind==E::Scalar) {
-        if(value->name=="not")return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
-        require(value->name=="abs" || value->name=="count_star" || value->name=="count" || value->name=="sum" || value->name=="min" || value->name=="max" || value->name=="avg","unsupported native function");
-        return d::make_uniq<d::FunctionExpression>(d::Identifier(value->name),std::move(args));
+        if(value->name=="count_star" || value->name=="count" || value->name=="sum" || value->name=="min" || value->name=="max" || value->name=="avg")
+            return d::make_uniq<d::FunctionExpression>(d::Identifier(value->name),std::move(args));
+        const auto contract=native_scalar_contract(value->name,args.size());
+        if(contract.family==ScalarFamily::BooleanNot)
+            return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
+        if(contract.family==ScalarFamily::Membership)
+            return d::make_uniq<d::OperatorExpression>(value->name=="in"?d::ExpressionType::COMPARE_IN:d::ExpressionType::COMPARE_NOT_IN,std::move(args));
+        if(contract.family==ScalarFamily::NullSafeEquality)
+            return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
+        if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
+            args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
+        if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)
+            args.push_back(d::ConstantExpression::FromValue(d::Value(d::LogicalType::VARCHAR)));
+        if(contract.family==ScalarFamily::TextPad && args.size()==2)
+            args.push_back(d::ConstantExpression::FromValue(d::Value(" ")));
+        // The public PG alias has one value; DuckDB round_even requires an
+        // explicit INTEGER precision even for rounding to a whole number.
+        if(value->name=="round_even")
+            args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(0)));
+        // Native case conversion uses DuckDB Unicode semantics; the legacy
+        // contract's translate name belongs to its ASCII compatibility adapter.
+        const auto name=contract.family==ScalarFamily::TextCase?value->name:contract.native_name;
+        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
+        if(value->type.kind==TypeKind::Decimal)return result;
+        return d::make_uniq<d::CastExpression>(value_type(value->type),std::move(result));
     }
     if(value->kind==E::Cast) {
         require(args.size()==1,"native cast arity");

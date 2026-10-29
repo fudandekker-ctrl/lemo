@@ -164,8 +164,11 @@ struct Adapter {
         case CSPARK_PG_CASE:value.kind=ExpressionKind::Case;break;
         case CSPARK_PG_AGGREGATE:
         case CSPARK_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
-        case CSPARK_PG_ARITHMETIC:{const auto op=text(e->value);require(op=="+" || op=="-","native arithmetic supports + and -");
-            value.kind=op=="+"?ExpressionKind::Add:ExpressionKind::Subtract;
+        case CSPARK_PG_ARITHMETIC:{const auto op=text(e->value);
+            require(op=="+" || op=="-" || op=="*" || op=="/","unsupported native arithmetic operator");
+            require(value.children.size()==2 || ((op=="+" || op=="-") && value.children.size()==1),"native arithmetic arity");
+            value.kind=op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:
+                op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide;
             if(value.children.size()==1){if(op=="+")return value.children[0];
                 value.children.insert(value.children.begin(),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,value.type,false}));}
             break;}

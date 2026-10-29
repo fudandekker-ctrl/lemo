@@ -250,3 +250,4 @@
 - [原生窗口帧：RANGE、GROUPS、EXCLUDE 与分数排名](native-window-frames.md)
 - [adapter / 原生逻辑与分布式物理规划整体迁移](native-planning-completion.md)
 - [原生公共类型字面值与 Portal 参数](native-types-parameters.md)
+- [原生基础算术与公共标量函数](native-scalars.md)

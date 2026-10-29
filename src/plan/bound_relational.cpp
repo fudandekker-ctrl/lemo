@@ -1,3 +1,4 @@
+#include "cspark/plan/native_scalar.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <set>
@@ -128,13 +129,13 @@ void validate_relational_bound_plan(const BoundPlan &p) {
             case E::Compare:require(count==2 && (e->name=="=" || e->name=="<>" || e->name=="<" || e->name==">" || e->name=="<=" || e->name==">="),"native comparison");break;
             case E::And:case E::Or:require(count>=2,"native conjunction arity");break;
             case E::IsNull:case E::IsNotNull:case E::Cast:require(count==1,"native unary arity");break;
-            case E::Add:case E::Subtract:require(count==2,"native arithmetic arity");break;
+            case E::Add:case E::Subtract:case E::Multiply:case E::Divide:require(count==2,"native arithmetic arity");break;
             case E::Coalesce:require(count>=1,"native coalesce arity");break;
             case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
             case E::Scalar:
                 if(p.native_query_version>=3 && p.native_aggregation && (e->name=="count_star" || e->name=="count" || e->name=="sum" || e->name=="min" || e->name=="max" || e->name=="avg"))
                     require(count==(e->name=="count_star"?0u:1u),"native aggregate arity");
-                else require(count==1 && (e->name=="abs" || e->name=="not"),"native function unsupported");break;
+                else (void)native_scalar_contract(e->name,count);break;
             default:throw std::invalid_argument("unsupported native value expression");
             }
             for(const auto &child:e->children)check(child,depth+1);
@@ -285,13 +286,13 @@ void validate_native_composition(const BoundPlan &p) {
             case E::Compare:require(count==2 && (e->name=="=" || e->name=="<>" || e->name=="<" || e->name==">" || e->name=="<=" || e->name==">="),"native comparison");break;
             case E::And:case E::Or:require(count>=2,"native conjunction arity");break;
             case E::IsNull:case E::IsNotNull:case E::Cast:require(count==1,"native unary arity");break;
-            case E::Add:case E::Subtract:require(count==2,"native arithmetic arity");break;
+            case E::Add:case E::Subtract:case E::Multiply:case E::Divide:require(count==2,"native arithmetic arity");break;
             case E::Coalesce:require(count>=1,"native coalesce arity");break;
             case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
             case E::Scalar:
                 if(e->name=="__cspark_native_window") {require(p.native_query_version>=10 && allow_windows && !count && e->integer>0 && uint64_t(e->integer)<=b.windows.size() && e->type==b.windows[e->integer-1].type,"native window reference scope/signature");break;}
                 if(e->name=="count_star" || e->name=="count" || e->name=="sum" || e->name=="min" || e->name=="max" || e->name=="avg") {require(aggregate && count==(e->name=="count_star"?0u:1u),"native aggregate context/arity");aggregate=false;}
-                else require(count==1 && (e->name=="abs" || e->name=="not"),"native function");break;
+                else (void)native_scalar_contract(e->name,count);break;
             default:throw std::invalid_argument("unsupported native composition expression");
             }
             const bool saved_windows=allow_windows;
