@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace cspark {
+class SchedulingOfferBatch;
 // A registration is a membership generation, distinct from a process incarnation.
 struct SchedulingWorker {
     Endpoint endpoint;
@@ -41,6 +42,12 @@ struct SchedulingHooks {
     std::function<void(const TaskIdentity &)> withdraw = {};
     std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
     std::function<bool(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &)> reserve_prioritized = {};
+    // Publish one immutable resource view for a batch of ready tasks. The
+    // per-task hook remains available to independent/compatibility callers.
+    std::function<void(const std::vector<TaskIdentity> &, const std::vector<SchedulingCandidate> &)> ready_batch = {};
+    // Reuse one control turn's resource offers; the queue still reserves only
+    // the exact Attempt being admitted, through the authoritative ledger.
+    std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
 };
 
 } // namespace cspark

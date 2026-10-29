@@ -34,6 +34,75 @@ void async_completion_notification() {
         else check(result->get() == 42, "notification changed async reply");
     }
 }
+void fifo_scale(uint32_t task_count, uint32_t candidate_count) {
+    FifoTaskQueue queue;
+    const auto ticket = queue.admit("scale");
+    SchedulingHooks ledger;
+    ledger.reserve = [](const SchedulingWorker &, const TaskIdentity &) { return true; };
+    ledger.can_reserve = ledger.reserve;
+    ledger.release = [](const SchedulingWorker &, const TaskIdentity &) {};
+    auto hooks = queue.scheduling(ticket, ledger);
+    std::vector<SchedulingCandidate> candidates;
+    for (uint32_t i = 0; i < candidate_count; ++i)
+        candidates.push_back({{{"worker-" + std::to_string(i), 1}, "instance", "registration", 1}, true, 0});
+    std::vector<TaskIdentity> tasks;
+    for (uint32_t i = 0; i < task_count; ++i) tasks.push_back({"scale", 0, i, 0});
+    const auto begin = std::chrono::steady_clock::now();
+    hooks.ready_batch(tasks, candidates);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - begin).count();
+    check(reserve_worker(candidates, 0, {"scale", 0, 0, 0}, hooks).has_value(), "scale FIFO head not admitted");
+    std::cout << "FIFO ready " << task_count << " tasks/" << candidate_count << " candidates: " << elapsed << " us\n";
+}
+void fifo_batch() {
+    FifoTaskQueue queue;
+    SchedulingWorker worker{{"worker", 1}, "instance", "generation", 1};
+    SchedulingHooks ledger;
+    ledger.reserve = [](const auto &, const auto &) { return true; };
+    ledger.can_reserve = ledger.reserve;
+    ledger.release = [](const auto &, const auto &) {};
+    ledger.discover = [&] { return std::vector<SchedulingWorker>{worker}; };
+    auto hooks = queue.scheduling(queue.admit("batch"), ledger);
+    const TaskIdentity first{"batch", 0, 9, 0}, second{"batch", 0, 1, 0}, retry{"batch", 0, 9, 1};
+    std::vector<SchedulingCandidate> candidates{{worker, true, 0}};
+    hooks.ready_batch({first, second}, candidates);
+    candidates[0].available = false;
+    check(!hooks.place({{worker, true, 0}}, 0, second), "batch changed admission order or borrowed mutable candidates");
+    hooks.ready_batch({retry}, candidates);
+    hooks.withdraw(first);
+    // Only the retry's view changes; its failed registration no longer blocks
+    // the second task. A stale withdrawal cannot erase the replacement retry.
+    check(hooks.place({{worker, true, 0}}, 0, second).has_value(), "batch eligibility update changed another task's view");
+    candidates[0].available = true;
+    hooks.ready_batch({retry}, candidates);
+    hooks.ready(second, candidates);
+    check(!hooks.place(candidates, 0, second), "batch retry lost its original FIFO position");
+    check(hooks.place(candidates, 0, retry).has_value(), "batch retry was removed by stale withdrawal");
+    check(hooks.place(candidates, 0, second).has_value(), "batch successor did not proceed");
+}
+void offer_batch_contract() {
+    const SchedulingWorker worker{{"worker", 1}, "instance", "generation", 1};
+    const TaskIdentity task{"offers", 0, 0, 0};
+    std::vector<SchedulingCandidate> candidates{{worker, false, 0}, {worker, true, 1}, {worker, true, 0}, {worker, true, 0}};
+    SchedulingOfferBatch offers(candidates);
+    for (size_t start = 0; start < 8; ++start) {
+        size_t calls = 0;
+        SchedulingHooks hooks;
+        hooks.reserve = [&](const auto &, const auto &) { return ++calls == 2; };
+        const auto expected = reserve_worker(candidates, start, task, hooks);
+        calls = 0;
+        check(reserve_worker(offers, start, task, hooks) == expected && calls == 2, "offer rotation/rejection changed");
+    }
+    offers.update(2, true, 1); offers.update(3, false, 0);
+    check(offers.empty() && !reserve_worker(offers, 0, task, {}), "full/lost offer remained usable");
+    offers.update(1, true, 0);
+    check(reserve_worker(offers, 3, task, {}) == 1, "released slot not reusable in same batch");
+    SchedulingHooks legacy;
+    legacy.place = [](const auto &, size_t, const auto &) { return std::optional<size_t>(1); };
+    check(reserve_worker(offers, 0, task, legacy) == 1, "legacy placement hook bypassed");
+    SchedulingOfferBatch empty(std::vector<SchedulingCandidate>{});
+    check(!reserve_worker(empty, 0, task, {}), "empty batch admitted task");
+}
 void fifo() {
     FifoTaskQueue queue;
     const auto first = queue.admit("first"), second = queue.admit("second");
@@ -568,6 +637,87 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void scheduling_cycle(const fs::path &root) {
+    constexpr uint32_t task_count = 1024, worker_count = 256;
+    auto backend = std::make_unique<AsyncBackend>();
+    backend->nodes.clear();
+    for (uint32_t i = 0; i < worker_count; ++i)
+        backend->nodes.push_back({{"worker-" + std::to_string(i), 1}, "instance", true, 1, "generation"});
+    std::vector<SchedulingWorker> workers;
+    for (const auto &node : backend->nodes) workers.push_back(node.descriptor());
+    std::set<std::string> reservations;
+    size_t selected = 0, admitted = 0;
+    SchedulingHooks ledger;
+    ledger.discover = [&] { return workers; };
+    ledger.reserve = [&](const auto &worker, const auto &id) {
+        check(reservations.insert(worker.endpoint.str()).second, "cycle oversubscribed slot");
+        check(id.attempt_id == 0, "cycle unexpectedly retried");
+        ++admitted; return true;
+    };
+    ledger.release = [&](const auto &worker, const auto &) { check(reservations.erase(worker.endpoint.str()) == 1, "cycle double release"); };
+    ledger.valid = [](const auto &) { return true; };
+    ledger.accept = [](const auto &, const auto &publish) { publish(); return true; };
+    ledger.finish_query = [](const auto &, const auto &, bool) {};
+    ledger.can_reserve = [&](const auto &worker, const auto &) { return !reservations.count(worker.endpoint.str()); };
+    ledger.reserve_prioritized = [&](const auto &worker, const auto &id, const auto &predecessors) {
+        check(predecessors.empty(), "cycle did not admit FIFO head");
+        return ledger.reserve(worker, id);
+    };
+    FifoTaskQueue fifo;
+    auto hooks = fifo.scheduling(fifo.admit("cycle"), ledger);
+    const SchedulingCandidate *offer_data = nullptr;
+    const auto place_offers = hooks.place_offers;
+    hooks.place_offers = [&](auto &offers, size_t start, const auto &id) {
+        if (!offer_data) offer_data = offers.candidates().data();
+        check(offer_data == offers.candidates().data(), "cycle rebuilt offers for each task");
+        return place_offers(offers, start, id);
+    };
+    hooks.place = [](const auto &, size_t, const auto &) -> std::optional<size_t> {
+        throw std::runtime_error("cycle used per-task vector placement");
+    };
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+    };
+    TaskSchedulerQuery query("cycle", root, {}, hooks, callbacks, std::move(backend));
+    query.initialize({}, false);
+    std::vector<RemoteTask> tasks;
+    for (uint32_t i = 0; i < task_count; ++i) tasks.push_back(simulated_task("cycle", 1, i));
+    const auto begin = std::chrono::steady_clock::now();
+    query.submit_tasks({1, 1}, std::move(tasks));
+    std::vector<TaskSetEvent> events;
+    while (events.empty()) {
+        offer_data = nullptr;
+        events = query.poll();
+        check(std::chrono::steady_clock::now() - begin < std::chrono::seconds(3), "cycle did not finish");
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
+    check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed && events[0].results.size() == task_count &&
+        admitted == task_count && selected == task_count && reservations.empty(), "cycle did not dispatch/select/release every task");
+    std::cout << "Scheduling cycle " << task_count << " tasks/" << worker_count << " candidates: " << elapsed << " us\n";
+}
+void completed_readiness(const fs::path &root) {
+    std::set<std::string> ready;
+    SchedulingHooks hooks;
+    hooks.ready = [&](const TaskIdentity &id, const auto &) { ready.insert(remote_task_key(id)); };
+    hooks.withdraw = [&](const TaskIdentity &id) { ready.erase(remote_task_key(id)); };
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
+    };
+    TaskSchedulerQuery query("completed-ready", root, {}, hooks, callbacks, std::make_unique<AsyncBackend>());
+    query.initialize({}, false); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
+    check(query.poll().empty() && ready.size() == 1, "completed readiness fixture did not dispatch");
+    const auto events = query.poll();
+    check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed && ready.empty(),
+        "completed TaskSet lost compatibility withdrawal receipt");
+}
 void detached_readiness(const fs::path &root) {
     TaskSchedulerImpl owner;
     std::set<std::string> ready;
@@ -728,6 +878,138 @@ public:
         return found==replies.end()?AsyncBackend::status(worker,id):found->second;
     }
 };
+void sparse_task_events(const fs::path &root) {
+    constexpr uint32_t count = 512;
+    TaskSchedulerImpl owner;
+    auto backend = std::make_unique<PushedStatusBackend>();
+    auto *remote = backend.get(); remote->nodes[0].slots = count;
+    std::atomic<uint64_t> checks{0}, selected{0};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [&] { ++checks; };
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+    };
+    NetworkOptions options; options.task_timeout_ms = 10000;
+    auto query = owner.create_query("sparse-events", root, options, {}, callbacks, std::move(backend));
+    query->initialize({}, false);
+    std::vector<RemoteTask> tasks;
+    for (uint32_t i = 0; i < count; ++i) tasks.push_back(simulated_task("sparse-events", 1, i));
+    query->submit_tasks({1, 1}, std::move(tasks));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto wait = [&](const auto &predicate) {
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now() < deadline, "sparse event fixture did not progress");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    wait([&] {
+        auto lock = query->lock_state();
+        return query->attempts().size() == count && std::all_of(query->attempts().begin(), query->attempts().end(),
+            [](const auto &attempt) { return attempt.state == "running"; });
+    });
+    const auto before = checks.load();
+    const auto before_work = query->work_stats().task_steps;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto idle_checks = checks.load() - before;
+    const auto idle_steps = query->work_stats().task_steps - before_work;
+    check(idle_steps < 64, "unchanged running tasks were scanned instead of waiting for events");
+    check(remote->reads == 0 && selected == 0, "idle push tasks were polled or selected");
+    const auto worker = remote->nodes[0].descriptor();
+    owner.status_updates(worker, {{1, {"sparse-events", 1, 317, 0}, "succeeded"}});
+    wait([&] { return selected == 1; });
+    check(remote->reads == 1, "one notice read unrelated task results");
+    std::vector<TaskStatusUpdate> flood;
+    for (uint32_t i = 0; i < count; ++i) flood.push_back({i + 2, {"sparse-events", 1, i, 0}, "succeeded"});
+    owner.status_updates(worker, flood);
+    wait([&] { return selected == count; });
+    wait([&] { return !query->poll().empty(); });
+    check(remote->reads == count && remote->submits == count, "completion flood duplicated or lost an Attempt");
+    check(query->work_stats().maximum_turn_steps <= 256, "query exceeded per-turn work budget");
+    std::cout << "Sparse events " << count << " running tasks/50ms: " << idle_checks << " cancellation checks, " << idle_steps << " task steps\n";
+    query->detach();
+}
+void event_deadlines(const fs::path &root, bool admission) {
+    TaskSchedulerImpl owner;
+    auto backend = std::make_unique<PushedStatusBackend>(); auto *remote = backend.get();
+    if (admission) remote->nodes[0].slots = 0;
+    const auto worker = remote->nodes[0].descriptor();
+    std::atomic<unsigned> releases{0};
+    SchedulingHooks ledger;
+    ledger.discover = [worker] { return std::vector<SchedulingWorker>{worker}; };
+    ledger.reserve = [](const auto &, const auto &) { return true; };
+    ledger.release = [&](const auto &, const auto &) { ++releases; };
+    ledger.valid = [](const auto &) { return true; };
+    ledger.accept = [](const auto &, const auto &publish) { publish(); return true; };
+    ledger.finish_query = [](const auto &, const auto &, bool) {};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) { throw std::runtime_error("deadline selected output"); return PreparedTaskResult{}; };
+    NetworkOptions options; options.max_attempts = 1;
+    options.admission_timeout_ms = admission ? 40 : 1000; options.task_timeout_ms = 40;
+    const auto name = admission ? "admission-deadline" : "notice-deadline";
+    auto query = owner.create_query(name, root, options, ledger, callbacks, std::move(backend));
+    query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task(name, 1, 91)});
+    bool expired = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!expired) {
+        check(std::chrono::steady_clock::now() < deadline, "deadline queue lost wakeup");
+        try {
+            const auto events = query->poll();
+            if (!events.empty()) {
+                check(!admission && events.size() == 1 && events[0].kind == TaskSetEventKind::Failed &&
+                    events[0].reason.kind == TaskFailureKind::ExecutorLost, "missing notice changed timeout classification");
+                expired = true;
+            }
+        } catch (const std::runtime_error &error) {
+            check(admission && std::string(error.what()).find("cluster capacity wait deadline exceeded") != std::string::npos,
+                "admission timer changed failure classification");
+            expired = true;
+        }
+    }
+    check(remote->submits == (admission ? 0u : 1u) && remote->reads == 0 && releases == 0,
+        "deadline polled push task, replayed submit or released unknown execution");
+    owner.status_updates(worker, {{1, {name, 1, 91, 0}, "succeeded"}});
+    query->detach();
+}
+void indexed_status_queries(const fs::path &root) {
+    TaskSchedulerImpl owner;
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
+    };
+    std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
+    std::vector<PushedStatusBackend *> backends;
+    for (const auto &name : {"indexed-a", "indexed-b"}) {
+        auto backend = std::make_unique<PushedStatusBackend>();
+        backends.push_back(backend.get());
+        queries.push_back(owner.create_query(name, root / name, {}, {}, callbacks, std::move(backend)));
+        queries.back()->initialize({}, false);
+        queries.back()->submit_tasks({1, 1}, {simulated_task(name, 1, 777)});
+    }
+    rejects([&] { owner.create_query("indexed-a", root, {}, {}, callbacks, std::make_unique<PushedStatusBackend>()); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (backends[0]->submits != 1 || backends[1]->submits != 1) {
+        check(std::chrono::steady_clock::now() < deadline, "indexed queries did not dispatch");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto worker = backends[0]->nodes[0].descriptor();
+    owner.status_updates(worker, {{1, {"indexed-b", 1, 777, 0}, "succeeded"},
+        {2, {"absent-query", 1, 777, 0}, "succeeded"}, {3, {"indexed-a", 1, 777, 0}, "running"}});
+    while (queries[1]->poll().empty())
+        check(std::chrono::steady_clock::now() < deadline, "indexed completion routed to wrong query");
+    check(backends[1]->reads == 1 && backends[0]->reads == 0 && queries[0]->poll().empty(), "mixed batch crossed query identities");
+    owner.status_updates(worker, {{4, {"indexed-a", 1, 777, 0}, "succeeded"}});
+    while (queries[0]->poll().empty())
+        check(std::chrono::steady_clock::now() < deadline, "indexed first query lost its completion");
+    for (auto &query : queries) query->detach();
+}
 void pushed_task_status(const fs::path &root) {
     const TaskStatusUpdate sample{1,{"push-status",1,0,0},"running"};
     const auto decoded=decode_task_status_updates(encode_task_status_updates({sample}));
@@ -755,7 +1037,7 @@ void pushed_task_status(const fs::path &root) {
     const auto event=[&] {
         std::vector<TaskSetEvent> events;wait([&]{events=query->poll();return !events.empty();});check(events.size()==1,"duplicate pushed completion");return events[0];
     };
-    const auto task=[](uint32_t stage,uint32_t id){return simulated_task("push-status",stage,id);};
+    const auto task=[](uint32_t stage,uint32_t id){return simulated_task("push-status",stage,17 + id * 100);};
     SchedulingWorker worker;
     {auto lock=query->lock_state();worker=remote->nodes[0].descriptor();}
     query->submit_tasks({1,1},{task(1,0),task(1,1)});wait([&]{return remote->submits==2;});
@@ -821,7 +1103,17 @@ int main(int argc,char **argv) {
         pushed_task_status(root/"pushed-status");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS pushed status, duplicate/stale fences, retirement and loss\n";return 0;}
         async_completion_notification();
+        sparse_task_events(root / "sparse-events");
+        event_deadlines(root / "notice-deadline", false);
+        event_deadlines(root / "admission-deadline", true);
+        scheduling_cycle(root / "cycle");
+        indexed_status_queries(root / "indexed-status");
+        fifo_scale(256, 1024);
+        fifo_scale(10000, 10000);
+        fifo_batch();
+        offer_batch_contract();
         detached_readiness(root / "detach-ready");
+        completed_readiness(root / "completed-ready");
         global_progress(root / "global-submit-result",false);
         global_progress(root / "global-prepare-status",true);
         global_progress(root / "global-cancel",0,true);

@@ -3,6 +3,7 @@
 #include "cspark/master/resources.hpp"
 #include "cspark/master/adaptive_options.hpp"
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace cspark {
@@ -77,6 +78,23 @@ struct RemoteAttempt {
 // successful resource reservation when hooks.reserve is present. No candidate
 // means wait for capacity; this function neither retries nor changes a Task.
 std::optional<size_t> reserve_worker(const std::vector<SchedulingCandidate> &candidates,
+    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks);
+
+// One Query control turn owns a shared offer array and an index of locally
+// available slots. This is an advisory view, never a second capacity ledger.
+class SchedulingOfferBatch {
+public:
+    explicit SchedulingOfferBatch(std::vector<SchedulingCandidate> candidates);
+    const std::vector<SchedulingCandidate> &candidates() const { return candidates_; }
+    bool empty() const { return available_.empty(); }
+    void update(size_t index, bool available, uint32_t occupied);
+    std::optional<size_t> reserve(size_t start, const TaskIdentity &attempt,
+        const std::function<bool(const SchedulingWorker &, const TaskIdentity &)> &reserve);
+private:
+    std::vector<SchedulingCandidate> candidates_;
+    std::set<size_t> available_;
+};
+std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
     size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks);
 
 // Check the scheduling boundary independently of SQL/input validation. Recovery

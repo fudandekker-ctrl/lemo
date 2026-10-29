@@ -2,6 +2,7 @@
 #include "cspark/master/resources.hpp"
 #include <map>
 #include <mutex>
+#include <memory>
 #include <chrono>
 
 namespace cspark {
@@ -15,15 +16,20 @@ public:
     void close(uint64_t ticket);
     std::string describe() const;
 private:
+    struct CandidateView {
+        std::vector<SchedulingCandidate> candidates;
+        std::vector<SchedulingWorker> unavailable;
+    };
     struct Entry {
         TaskIdentity identity;
-        std::vector<SchedulingCandidate> candidates;
+        std::shared_ptr<const CandidateView> candidates;
         uint64_t order = 0;
         std::chrono::steady_clock::time_point ready_since = std::chrono::steady_clock::now();
     };
     struct Query {
         std::string name;
         std::map<std::pair<uint32_t, uint32_t>, Entry> ready;
+        std::map<uint64_t, std::pair<uint32_t, uint32_t>> ready_order;
         uint64_t dispatched = 0;
         std::string waiting = "no_ready_tasks";
     };

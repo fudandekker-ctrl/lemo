@@ -4,6 +4,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/scheduling.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include <filesystem>
@@ -146,12 +147,13 @@ int main(int argc,char **argv) {
                 raced.can_reserve=[&](const auto &,const auto &){++probes;hooks.release(node,a);return false;};
                 auto earlier=fifo.scheduling(first,raced),later=fifo.scheduling(second,raced);
                 const std::vector<SchedulingCandidate> candidates{{node,true,0}};
-                earlier.ready(head,candidates);later.ready(tail,candidates);
-                check(!later.place(candidates,0,tail) && probes==0,"priority used a racy capacity probe");
+                earlier.ready_batch({head},candidates);later.ready_batch({tail},candidates);
+                SchedulingOfferBatch offers(candidates);
+                check(!reserve_worker(offers,0,tail,later) && probes==0,"priority used a racy capacity probe");
                 hooks.release(node,a);
-                check(!later.place(candidates,0,tail),"later query overtook a predecessor after capacity release");
-                check(bool(earlier.place(candidates,0,head)),"older ready task could not reserve");hooks.release(node,head);
-                check(bool(later.place(candidates,0,tail)),"later query did not proceed after predecessor dispatch");
+                check(!reserve_worker(offers,0,tail,later),"later query overtook a predecessor after capacity release");
+                check(bool(reserve_worker(offers,0,head,earlier)),"older ready task could not reserve");hooks.release(node,head);
+                check(bool(reserve_worker(offers,0,tail,later)),"later query did not proceed after predecessor dispatch");
                 hooks.release(node,tail);hooks.release(node,b);fifo.close(first);fifo.close(second);
                 check(!hooks.reserve_prioritized(node,a,{{head,{}}}),"eligible predecessor ignored");
                 check(hooks.reserve_prioritized(node,a,{{head,{node}}}),"failed predecessor registration blocked healthy work");hooks.release(node,a);

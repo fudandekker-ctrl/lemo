@@ -2,6 +2,54 @@
 
 日期：2026-10-23。基线 `3b46712`；分支 `codex/global-task-scheduling`。
 
+## 任务量扩展审查与兼容改进（2026-10-29）
+
+审查基线 `1d39fa6`。范围是 master 的任务队列、TaskSet 推进、派发及完成处理；节点注册、心跳、成员容量和网络服务容量不在此项内。下方2026-10-23的记录是原全局调度实现的历史证据，其停测授权不适用于此项。
+
+重新实际读取官方 Spark v4.0.1 的 `TaskSchedulerImpl.scala`（`resourceOffers`、`resourceOfferSingleTaskSet`、`addRunningTask`、`statusUpdate`）、`TaskSetManager.scala`（`addPendingTask`、`handleSuccessfulTask`、zombie 生命周期）、`TaskResultGetter.scala::enqueueSuccessfulTask`、`Pool.scala::getSortedTaskSetQueue`，以及 `TaskSchedulerImplSuite` 的资源供给/CPU限制/SPARK-37300重复终态、`TaskSetManagerSuite` 的zombie和FetchFailed边界、`PoolSuite` 的FIFO顺序测试。原文和SHA256在本checkout `runs/task-scheduling-scale/upstream/manifest.json`；未执行Spark自身测试，未检查其全部调度实现。
+
+上游机制是按轮次共享资源offer、按序向TaskSet供给、使用任务索引路由状态、异步取得结果后串行裁决。无资源时保留pending任务；失败按当前任务集和Attempt处理，重复终态忽略，zombie不能重新接纳pending任务。cspark适配仍使用自有Query/Stage/Task/Attempt与注册身份，不引入JVM，不复制Spark wire或资源释放时机。
+
+| 问题 | 已实现的兼容改进 | 保留限制或后续方案 |
+|---|---|---|
+| 每个就绪任务复制全部候选，前序资格反复扫描全部候选 | `ready_batch`一次发布本查询本轮的任务身份，同批FIFO项共享不可变候选视图，并预计算明确不可用注册；保留逐任务入口 | Query每轮共享一个SchedulingOfferBatch，接纳/释放/失联增量更新可用槽位索引；仍每轮发布全部pending身份，独立逐任务兼容入口不承诺批量共享 |
+| 状态通知遍历全部查询和任务 | Query弱引用索引直接路由；TaskSet持有不可变分区ID索引，再核对当前Attempt、active/selected及注册身份 | 仍扫描该查询的TaskSet匹配Stage，仍由原状态所有者应用更新；不是完整事件驱动调度 |
+| FIFO每次placement遍历前序任务 | 就绪项增加按原接纳顺序排列的派生索引，前序检查在当前项前停止；队头不再扫描后方积压任务 | 跨查询或非队头的真实前序证明仍逐项生成；预留被拒绝仍可扫描本批可用候选，未改Registry原子裁决 |
+| 查询级准备、发送和验收串行 | 未改变 | prepare/confirm回调包含原生表写状态，发送围栏覆盖网络等待；需先拆分纯准备/读取与有状态交接，不能直接去掉busy或锁 |
+| 单控制线程全量推进、无每轮预算 | 托管TaskSet使用去重待处理队列、异步回执邮箱、就绪索引和截止时间索引；Query每轮最多256任务步骤、TaskSet最多64并轮转 | 成员刷新与容量重试保留周期入口，旧Worker按原5ms状态读取节奏使用定时工作；批量失效和最终收集不是硬实时预算 |
+
+批量更新保留原任务接纳顺序及ready_since；更新同一物理任务的Attempt不重新排到队尾，旧Attempt撤销不能删除新Attempt。共享视图不可随调用方修改；明确不可用的注册仍排除，新加入注册仍按既有规则可竞争。优先级与容量仍在原Registry锁下原子检查；没有新增容量或输出权威。通知索引只是定位辅助，旧轮次/旧Attempt/旧注册、重复和已完成通知仍由原核对路径拒绝，退役任务仍可接收确认终止所需的通知。
+
+验证选择为 `master_control`、`cluster_registry`、`cluster_service`、`network_cluster`、`module_boundaries`、`documentation`；资源批次继续覆盖 `scheduler_retry` 的独立兼容调度入口。组件覆盖批量顺序、不可变视图、eligibility更新、重试及旧撤销、稀疏分区ID、多查询混合状态通知、重复/迟到/退休和失联边界；真实交接覆盖FIFO、共享预留、取消、重试、FetchFailed及输出选择。不涉及SQL算子/规划/wire变化，不追加无关算子或表格式回归。
+
+改进前以原实现加队列计量的 `master_control` 通过：256任务/1024候选的单次发布为10667微秒，报告 `runs/test-runner/20261029T102334Z-0f3d0276/report.json`。新测试另有10000任务/10000候选的纯队列场景，只检验批量发布和队头派发，不是10000机器执行或稳定吞吐证明。单次计时不设置性能通过阈值。最终验证结果另在交付时列明，不能据本节的选择名单推断通过。
+
+### 按控制轮次复用资源批次
+
+资源批次适配继续依据上述固定Spark的`resourceOffers`共享资源数组、`resourceOfferSingleTaskSet`逐次扣减、`TaskSetManager::resourceOffer/dequeueTaskFromList`从pending集合选择工作及对应资源不足/轮换测试；没有执行上游测试或完整迁移其locality、ResourceProfile、barrier和推测执行。不同于Spark的应用级Driver，本项目批次归单个Query控制轮次所有，多个TaskSet共享，跨Query资源仍由原Registry负责。候选数组只构建一次，按可用下标有序集合保留原旋转选择顺序；接纳、结果释放、退役确认及失联更新派生索引，原循环继续应用Attempt状态。不做尚不能准备/发送任务的提前预留，不改变query级prepare/validate串行、取消围栏或未知占用。
+
+FIFO的`ready`仍拥有任务身份、order及等待起点；`ready_order`仅按order索引原条目，不拥有第二份资格。更新Attempt不改变order，成功派发/精确withdraw同时移除两个索引，close整体移除；因此能在当前项处停止检查后继，仍把全部真实前序身份送原`reserve_prioritized`。不会缓存优先级裁决结果或因一次预留失败就删除候选；容量在检查与预留之间变化时，原账本依然原子裁决。逐任务vector/hook兼容入口保留，同一轮共享的offer不是容量权威。
+
+完整周期基线用确定性同步Backend、真实TaskSchedulerQuery/TaskSet/FIFO/选中与释放路径：1024任务/256候选，4波容量，从TaskSet接纳至所有结果选中并释放，改进前单次65078微秒。首次fixture误把一次poll当作派发与终态均完成，失败保存在`runs/test-runner/20261029T103505Z-0c46d0e6/report.json`；修正fixture循环消费全部控制轮次后，原实现基线通过（`20261029T103538Z-845526b3`），没有先改实现获得基线。基线patch、日志在`runs/task-scheduling-scale/offer-batch/`。最终同场景继续断言本轮所有placement使用同一候选数组，拒绝退回逐任务vector分配，每个任务恰好接纳/选中/释放一次，另检查旋转/拒绝、空/满批次和同批释放再用。
+
+此fixture不执行RPC、DuckDB计算、物理万节点或稳态吞吐；组件计时不代表常驻master端到端加速。真实异步交接由所选cluster_service等入口补充验证。Registry前序检查本身及查询内并发准备/派发/验收仍未改；任务事件推进见下节，不能把资源批次本身描述成完整offer驱动调度器。
+
+### 按任务事件推进
+
+固定上游另外实际读取Spark v4.0.1的`util/EventLoop.scala`的post、eventThread、stop和onError，`EventLoopSuite`的顺序、多线程投递、错误和停止测试；`CoarseGrainedSchedulerBackend`的StatusUpdate、ReviveOffers和周期revive，以及`DAGScheduler`的taskEnded、CompletionEvent分派和失败阶段延迟重提。原文与SHA256在`runs/task-scheduling-scale/event-progress/upstream/manifest.json`。与既有TaskSchedulerImpl任务索引、TaskResultGetter异步回交相结合，采用事件到达后由原状态所有者串行应用、非阻塞异步结果和定时重唤醒；没有运行Spark自身测试，也没有检查或迁移其全部RPC、资源画像或推测机制。
+
+托管TaskSet分别维护pending下标、去重runnable队列和每任务最多一个截止索引。准备、发送、状态读取、验收及退休取消的future完成后，把固定下标和Attempt号投递到该TaskSet独有的共享邮箱，future先就绪再通知；后台线程不访问任务状态。状态通知先按现有完整身份和注册核对，再将任务入队。邮箱处理重核当前Attempt，旧TaskSet邮箱即使随回调存活也不能指向新轮次，迟到通知仍走原围栏。事件只唤醒，不授权输出选择或释放。
+
+Query每轮最多处理256个任务步骤，每个TaskSet最多64个，保留循环起点；队列或回执未处理完时继续唤醒。容量占用、在途和选中计数是原任务状态的派生索引，随同一次串行转换更新，不再每轮遍历全部任务重算。新增pending任务及时登记FIFO资格，资格变化才刷新已有pending视图；本地occupied只影响当前资源批次，不改变前序资格。确认完成/退役释放和准备围栏释放会唤醒后续工作，FIFO资格与原资源账本原子裁决不变。
+
+主动通知任务没有变化时仅在其截止时间再次入队；未完成future等待回执，不反复检查。没有收到终态通知也会触发原任务超时路径。旧能力Worker仍在next_status截止时间读取状态，WorkerBusy沿原next_submit时间重试；饱和工作池、结果验收/选择围栏忙时保留原Attempt并定时重试。取消和失联仍保留未知占用，退休任务等到回执、终态或既有截止边界再处理，不能靠超时假定远端已经终止。
+
+此实现保留master原周期宿主用于Backend成员刷新、外部容量变化及取消检查，不声称完全没有周期工作。独立同步CLI继续使用相同任务转换的原扫描驱动。TaskSet接纳、失效批次、最终结果收集和清理可遍历相关任务；256/64是正常任务推进步骤预算，不是任意数据规模或阻塞存储下的延迟保证。Query失败只终止该查询，沿用本项目围栏，不复制Spark停止或资源归还的具体wire行为。
+
+基线用512个已接收且主动通知能力开启的运行任务，50ms内无状态变化；原实现单次记录4020次取消检查，报告`runs/test-runner/20261029T105251Z-eeba2e50/report.json`。新增fixture先只加计量，基线patch与日志保留在`runs/task-scheduling-scale/event-progress/`，不混用此前队列发布数字。新实现统计实际任务推进步骤，检查无变化运行任务不进入全量任务扫描、单条终态只取一个结果、512项完成洪峰不丢失/重放，以及每轮预算。该短窗口是确定性后端的本机机制样本，不证明CPU/RSS容量、稳定吞吐或物理万节点。
+
+所选最终集合为master_control、cluster_registry、scheduler_retry、cluster_service、network_cluster、network_lifecycle、consumption、module_boundaries和documentation。覆盖定时器唤醒、无槽位等待截止、通知缺失的超时且不提前释放、异步完成先后/异常、旧轮次延迟验收、退休/重复/失联、慢回调期间其他查询推进、真实FIFO/取消/重试及消费清理。源码范围不含SQL算子、表提交协议、节点服务或依赖变化，不追加无关SQL/表格式回归；源码、最终报告和未验证范围在交付记录中列明。
+
 ## 授权与交付边界
 
 以 Spark 4.0.1 为固定源码参考，实现多查询推进和 master 全局 TaskScheduler，保留 Registry、FIFO、Stage/Attempt 围栏、取消/发布及失败恢复。不扩展 AQE、Shuffle 数据协议、SQL 或表能力；不 push。

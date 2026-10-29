@@ -67,11 +67,14 @@ public:
     // before the Coordinator releases outputs or callback owners.
     void detach();
     std::shared_ptr<ControlTimings> control_timings() const { return control_timings_; }
+    struct WorkStats { uint64_t task_steps = 0, maximum_turn_steps = 0; };
+    WorkStats work_stats() { auto lock = lock_state(); return work_stats_; }
 private:
     friend class TaskSchedulerImpl;
     std::vector<TaskSetEvent> advance();
     void drain_work();
-    void announce_ready(const std::vector<uint32_t> &occupied);
+    std::vector<SchedulingCandidate> resource_offers(const std::vector<uint32_t> &occupied) const;
+    void announce_ready(const std::vector<SchedulingCandidate> &candidates);
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
@@ -90,6 +93,9 @@ private:
     std::set<std::tuple<std::string, std::string, std::string>> reported_worker_losses_;
     std::vector<SchedulingWorker> worker_losses_;
     uint64_t next_task_set_ = 0;
+    uint64_t advance_cursor_ = 0;
+    std::vector<SchedulingCandidate> published_candidates_;
+    bool readiness_published_ = false;
     std::map<uint32_t, uint64_t> latest_round_;
     std::map<uint64_t, std::shared_ptr<TaskSetManager>> task_sets_;
     std::vector<RemoteAttempt> history_;
@@ -105,6 +111,7 @@ private:
     std::vector<TaskSetEvent> delivered_;
     std::vector<SchedulingWorker> returned_losses_;
     std::shared_ptr<ControlTimings> control_timings_ = std::make_shared<ControlTimings>();
+    WorkStats work_stats_;
 };
 
 // Master-wide owner of all active query TaskSets. A single control thread applies
@@ -140,6 +147,7 @@ private:
     std::mutex mutex_;
     bool stopping_ = false;
     std::vector<std::weak_ptr<TaskSchedulerQuery>> queries_;
+    std::map<std::string, std::weak_ptr<TaskSchedulerQuery>> query_index_;
     std::thread control_;
 };
 } // namespace cspark

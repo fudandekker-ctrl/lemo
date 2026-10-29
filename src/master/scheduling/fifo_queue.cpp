@@ -18,31 +18,46 @@ void FifoTaskQueue::close(uint64_t ticket) {
     queries_.erase(ticket);
 }
 SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resources) {
-    if (!resources.reserve || !resources.can_reserve || !resources.release || resources.place)
+    if (!resources.reserve || !resources.can_reserve || !resources.release || resources.place || resources.place_offers)
         throw std::invalid_argument("FIFO requires an unwrapped authoritative resource ledger");
     auto hooks = resources;
-    hooks.ready = [this, ticket](const TaskIdentity &task, const std::vector<SchedulingCandidate> &candidates) {
+    hooks.ready_batch = [this, ticket](const std::vector<TaskIdentity> &tasks, const std::vector<SchedulingCandidate> &candidates) {
+        if (tasks.empty()) return;
+        auto view = std::make_shared<CandidateView>();
+        view->candidates = candidates;
+        for (const auto &candidate : candidates)
+            if (!candidate.available) view->unavailable.push_back(candidate.worker);
         std::lock_guard<std::mutex> lock(mutex_);
         const auto query = queries_.find(ticket);
         if (query == queries_.end()) return;
         auto &ready = query->second.ready;
-        const auto key = std::make_pair(task.stage_id, task.task_id);
-        const auto found = ready.find(key);
-        const auto order = found == ready.end() ? next_task_++ : found->second.order;
-        const auto since = found == ready.end() ? std::chrono::steady_clock::now() : found->second.ready_since;
-        ready[key] = Entry{task, candidates, order, since};
+        for (const auto &task : tasks) {
+            const auto key = std::make_pair(task.stage_id, task.task_id);
+            const auto found = ready.find(key);
+            const auto order = found == ready.end() ? next_task_++ : found->second.order;
+            const auto since = found == ready.end() ? std::chrono::steady_clock::now() : found->second.ready_since;
+            ready[key] = Entry{task, view, order, since};
+            query->second.ready_order.emplace(order, key);
+        }
         query->second.waiting = "waiting_capacity";
+    };
+    hooks.ready = [batch = hooks.ready_batch](const TaskIdentity &task, const std::vector<SchedulingCandidate> &candidates) {
+        batch({task}, candidates);
     };
     hooks.withdraw = [this, ticket](const TaskIdentity &task) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto query = queries_.find(ticket);
         if (query == queries_.end()) return;
         const auto ready = query->second.ready.find({task.stage_id, task.task_id});
-        if (ready != query->second.ready.end() && ready->second.identity == task) query->second.ready.erase(ready);
+        if (ready != query->second.ready.end() && ready->second.identity == task) {
+            query->second.ready_order.erase(ready->second.order);
+            query->second.ready.erase(ready);
+        }
         if (query->second.ready.empty()) query->second.waiting = "no_ready_tasks";
     };
-    hooks.place = [this, ticket, resources](const std::vector<SchedulingCandidate> &candidates,
+    hooks.place_offers = [this, ticket, resources](SchedulingOfferBatch &offers,
         size_t start, const TaskIdentity &task) -> std::optional<size_t> {
+        const auto &candidates = offers.candidates();
         std::lock_guard<std::mutex> lock(mutex_);
         const auto query = queries_.find(ticket);
         if (query == queries_.end()) return std::nullopt; // cancelled or terminal
@@ -51,31 +66,30 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         // FIFO cannot place onto a locally occupied/unschedulable candidate.
         // Avoid constructing every predecessor proof when the final placement
         // loop would reject all candidates before consulting the ledger.
-        if (std::none_of(candidates.begin(), candidates.end(), [](const auto &candidate) {
-                return candidate.available && candidate.occupied < candidate.worker.slots;
-            })) {
+        if (offers.empty()) {
             query->second.waiting = "waiting_capacity";
             return std::nullopt;
         }
         const auto workers = !resources.reserve_prioritized && resources.discover ? resources.discover() : std::vector<SchedulingWorker>{};
         std::vector<SchedulingPredecessor> predecessors;
         for (auto prior = queries_.begin(); prior != queries_.end() && prior->first <= ticket; ++prior) {
-            for (const auto &item : prior->second.ready) {
-                const auto &entry = item.second;
-                if (prior->first == ticket && entry.order >= current->second.order) continue;
+            for (const auto &item : prior->second.ready_order) {
+                if (prior->first == ticket && item.first >= current->second.order) break;
+                const auto &entry = prior->second.ready.at(item.second);
                 if(resources.reserve_prioritized){
                     SchedulingPredecessor predecessor;predecessor.identity=entry.identity;
-                    for(const auto &candidate:entry.candidates)if(!candidate.available)predecessor.unavailable.push_back(candidate.worker);
+                    predecessor.unavailable = entry.candidates->unavailable;
                     predecessors.push_back(std::move(predecessor));continue;
                 }
                 for (const auto &worker : workers) {
-                    const auto known = std::find_if(entry.candidates.begin(), entry.candidates.end(), [&](const auto &candidate) {
+                    const auto &view = entry.candidates->candidates;
+                    const auto known = std::find_if(view.begin(), view.end(), [&](const auto &candidate) {
                         return candidate.worker.endpoint.str() == worker.endpoint.str() &&
                             candidate.worker.incarnation == worker.incarnation && candidate.worker.registration == worker.registration;
                     });
                     // New membership is eligible even before this query's next
                     // poll. Explicitly failed instances remain excluded.
-                    if ((known == entry.candidates.end() || known->available) && resources.can_reserve(worker, entry.identity)) {
+                    if ((known == view.end() || known->available) && resources.can_reserve(worker, entry.identity)) {
                         query->second.waiting = "fifo_predecessor";
                         return std::nullopt;
                     }
@@ -84,10 +98,11 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         }
         auto authoritative=resources;
         if(resources.reserve_prioritized)authoritative.reserve=[&](const auto &worker,const auto &identity){return resources.reserve_prioritized(worker,identity,predecessors);};
-        const auto placement = reserve_worker(candidates, start, task, authoritative);
+        const auto placement = offers.reserve(start, task, authoritative.reserve);
         if (placement) {
             const auto wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - current->second.ready_since).count();
+            query->second.ready_order.erase(current->second.order);
             query->second.ready.erase(current);
             ++query->second.dispatched;
             if (event_) {
@@ -99,6 +114,11 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
             query->second.waiting = query->second.ready.empty() ? "no_ready_tasks" : "waiting_capacity";
         } else query->second.waiting = "waiting_capacity";
         return placement;
+    };
+    hooks.place = [place = hooks.place_offers](const std::vector<SchedulingCandidate> &candidates,
+        size_t start, const TaskIdentity &task) {
+        SchedulingOfferBatch offers(candidates);
+        return place(offers, start, task);
     };
     return hooks;
 }
