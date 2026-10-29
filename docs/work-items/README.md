@@ -237,3 +237,5 @@
 - [原生局部 Top-N 候选](native-local-topn.md)：显式角色与 Task v11、完整 Gather 配对及候选行数验证。
 
 - [原生 LEFT JOIN](native-left-join.md)：ON/WHERE、补 NULL、跨桶分组与优化后完整域回退。
+
+- [原生 RIGHT/FULL JOIN](native-right-full-join.md)：两侧 NULL 扩展、跨桶分组、排序与完整域边界。

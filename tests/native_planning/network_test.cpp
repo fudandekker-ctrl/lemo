@@ -811,6 +811,105 @@ void left_join_stages(const fs::path &root,const Worker &first,const Worker &sec
     }
     std::cout<<"PASS LEFT Join null extension, cross-file duplicates, ON/WHERE, regrouping, empty sides and Top-N\n";
 }
+void right_full_join_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    auto left=source("right-full-left"),right=source("right-full-right");right.port=2;
+    std::vector<fs::path> left_files,right_files;
+    for(uint32_t i=0;i<3;++i) {
+        const auto lhs=root/("right-full-left-"+std::to_string(i)+".parquet");
+        const auto rhs=root/("right-full-right-"+std::to_string(i)+".parquet");
+        oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,"+std::to_string(10+i)+"::BIGINT,'left-a'),"
+            "(1,"+std::to_string(20+i)+",'left-b'),(2,NULL,'left-null-value'),("+std::to_string(100+i)+",40,'left-only'),"
+            "(NULL,50,'left-null-key'),(3,1,'left-three')) t(k,v,unused)) TO "+sql_string(lhs.string())+" (FORMAT PARQUET)");
+        oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,"+std::to_string(100+i)+"::BIGINT,'right-a'),"
+            "(1,"+std::to_string(110+i)+",'right-b'),(2,"+std::to_string(200+i)+",'right-two'),"
+            "(NULL,300,'right-null-key'),(3,NULL,'right-null-value'),("+std::to_string(900+i)+",10,'right-only')) t(k,v,unused)) TO "+
+            sql_string(rhs.string())+" (FORMAT PARQUET)");
+        left_files.push_back(lhs);right_files.push_back(rhs);
+    }
+    const auto scan=[](const std::vector<fs::path> &files) {
+        std::string text="read_parquet([";
+        for(size_t i=0;i<files.size();++i){if(i)text+=",";text+=sql_string(files[i].string());}
+        return text+"])";
+    };
+    const auto lhs=scan(left_files),rhs=scan(right_files);
+    require(scalar(oracle,"SELECT count(DISTINCT hash(k)%5)::BIGINT FROM "+lhs+" WHERE k>=100")>1 &&
+        scalar(oracle,"SELECT count(DISTINCT hash(k)%5)::BIGINT FROM "+rhs+" WHERE k>=900")>1,
+        "outer unmatched keys must span several Join buckets");
+    const auto empty=root/"right-full-empty.parquet";
+    oracle.query("COPY (SELECT * FROM "+rhs+" WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    const Schema rows{{1,"lk",{},true},{2,"lv",{},true},{3,"rk",{},true},{4,"rv",{},true}};
+    const Schema groups{{1,"g",{},true},{2,"n",{},true},{3,"left_count",{},true},{4,"right_count",{},true},
+        {5,"total",{},true},{6,"mean",{TypeKind::Decimal,18,2},true}};
+    const std::string projection="SELECT x.k AS lk,x.v AS lv,y.k AS rk,y.v AS rv";
+    const std::string aggregates="count(*) AS n,count(x.k) AS left_count,count(y.k) AS right_count,"
+        "CAST(sum(x.v) AS BIGINT) AS total,CAST(avg(y.v) AS DECIMAL(18,2)) AS mean";
+    struct Case {std::string sql;Schema output;bool aggregate=false,ordered=false,left_empty=false,right_empty=false,left_empty_file=false,right_empty_file=false;};
+    for(const std::string kind:{"RIGHT","FULL"}) {
+        const std::string from=" FROM cspark_fragment_input_1() x "+kind+" JOIN cspark_fragment_input_2() y ON x.k=y.k";
+        const std::vector<Case> cases{
+            {projection+from,rows},
+            {projection+from+" AND y.v>100",rows},
+            {projection+from+" WHERE y.v>100",rows},
+            {projection+from+" AND x.v>15 AND x.v<y.v",rows},
+            {"SELECT x.k AS g,"+aggregates+from+" GROUP BY x.k HAVING count(*)>0",groups,true},
+            {"SELECT y.k AS g,"+aggregates+from+" GROUP BY y.k",groups,true},
+            {projection+from+" ORDER BY x.k NULLS LAST,x.v NULLS FIRST,y.k NULLS LAST,y.v NULLS LAST LIMIT 9 OFFSET 3",rows,false,true},
+            {"SELECT x.k AS g,"+aggregates+from+" GROUP BY x.k ORDER BY n DESC,x.k NULLS LAST LIMIT 3 OFFSET 1",groups,true,true},
+            {projection+from,rows,false,false,true},
+            {projection+from,rows,false,false,false,true},
+            {projection+from,rows,false,false,true,true},
+            {projection+from,rows,false,false,false,false,true},
+            {projection+from,rows,false,false,false,false,false,true},
+            {"SELECT "+aggregates+from,Schema(groups.begin()+1,groups.end()),true,false,true},
+            {"SELECT "+aggregates+from,Schema(groups.begin()+1,groups.end()),true,false,false,true},
+            {"SELECT "+aggregates+from,Schema(groups.begin()+1,groups.end()),true,false,true,true}
+        };
+        for(uint32_t number=0;number<cases.size();++number) {
+            const auto &item=cases[number];
+            const auto lfiles=item.left_empty?std::vector<fs::path>{}:item.left_empty_file?std::vector<fs::path>{empty}:left_files;
+            const auto rfiles=item.right_empty?std::vector<fs::path>{}:item.right_empty_file?std::vector<fs::path>{empty}:right_files;
+            const std::vector<NativeSourceFiles> inputs{{left,lfiles},{right,rfiles}};
+            auto plan=item.ordered?compile_order_automatic(item.sql,inputs,item.output,item.aggregate):
+                compile_automatic(item.sql,inputs,item.output,item.aggregate);
+            require(plan.stages.size()==(item.aggregate?4u:3u)+(item.ordered?1u:0u),kind+" Join Stage boundary mismatch");
+            if(item.aggregate)for(const auto &stage:plan.stages)
+                require(stage.native_fragment->partitioning.scope!=NativePartitionScope::HashJoinAggregate,
+                    kind+" grouping incorrectly inherited INNER key equivalence");
+            for(const auto &stage:plan.stages) {
+                if(stage.native_fragment->sources.size()!=1)continue;
+                const auto &identity=stage.native_fragment->sources[0].identity;
+                if(identity!=left.identity && identity!=right.identity)continue;
+                const auto &expected_files=identity==left.identity?lfiles:rfiles;
+                require(stage.tasks.size()==std::max<size_t>(1,expected_files.size()),kind+" source Task count changed");
+                std::set<fs::path> actual_files;
+                for(const auto &task:stage.tasks) {
+                    require(task.inputs.size()==1,kind+" source Task must own one file");
+                    if(expected_files.empty())require(task.inputs[0].empty,kind+" typed-empty source lost marker");
+                    else require(!task.inputs[0].empty && actual_files.insert(task.inputs[0].file).second,kind+" source duplicated file");
+                }
+                require(actual_files==std::set<fs::path>(expected_files.begin(),expected_files.end()),kind+" source file coverage mismatch");
+            }
+            plan=decode_plan(encode_plan(plan,"right-full"),"right-full");
+            NetworkCoordinator coordinator(root/("right-full-"+kind+"-"+std::to_string(number)),{first.endpoint,second.endpoint});
+            const auto result=coordinator.execute(plan);
+            auto expected=item.sql;
+            auto at=expected.find("cspark_fragment_input_1()");expected.replace(at,std::string("cspark_fragment_input_1()").size(),
+                item.left_empty?"(SELECT * FROM "+lhs+" WHERE false)":item.left_empty_file?"read_parquet("+sql_string(empty.string())+")":lhs);
+            at=expected.find("cspark_fragment_input_2()");expected.replace(at,std::string("cspark_fragment_input_2()").size(),
+                item.right_empty?"(SELECT * FROM "+rhs+" WHERE false)":item.right_empty_file?"read_parquet("+sql_string(empty.string())+")":rhs);
+            if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==
+                ordered_rows(oracle,expected),kind+" ordered result mismatch");
+            else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+                sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+                "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,kind+" bag mismatch");
+            if(number==4 || number==5)require(scalar(oracle,"SELECT count(*)::BIGINT FROM read_parquet("+sql_string(result.string())+
+                ") WHERE g IS NULL")==1,kind+" NULL group was not merged globally");
+            size_t attempts=0;for(const auto &stage:plan.stages)attempts+=stage.tasks.size();
+            require(coordinator.attempts().size()==attempts,kind+" did not execute exact Task domain");
+        }
+    }
+    std::cout<<"PASS RIGHT/FULL unmatched rows, cross-file duplicates, ON/WHERE, NULL regrouping, empty sides and Top-N\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -831,6 +930,7 @@ void run(const fs::path &executable,const fs::path &root) {
     ordered_stages(root,first,second,oracle);
     local_topn_stages(root,first,second,oracle);
     left_join_stages(root,first,second,oracle);
+    right_full_join_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==11 && right.inventory(second.incarnation).task_protocol==11,
         "native capability missing");

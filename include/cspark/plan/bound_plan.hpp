@@ -104,7 +104,7 @@ struct BoundOperatorGraph {
     std::vector<BoundAggregateFilter> aggregate_filters = {};
     std::vector<BoundAggregateCardinality> empty_aggregates = {};
 };
-enum class NativeJoinKind { Inner, Left };
+enum class NativeJoinKind { Inner, Left, Right, Full };
 struct NativeQueryOrder {
     Expression expression;
     bool descending = false, nulls_first = false;

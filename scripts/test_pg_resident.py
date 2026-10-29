@@ -382,9 +382,9 @@ def main():
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
             assert distributed_explain('EXECUTE native_cached')==join_explain
             query('SET cspark.native_planning=on')
-            for unsupported in ['SELECT l.user_id FROM business.orders l FULL JOIN business.orders r ON l.user_id=r.user_id']:
+            for unsupported in ['SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r']:
                 failed(unsupported,'0A000')
-            refusals=[('SELECT l.user_id FROM business.orders l FULL JOIN business.orders r ON l.user_id=r.user_id','unsupported_join')]
+            refusals=[('SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r','unsupported_join')]
             for body,code in refusals:
                 _,errors,_,_=client.query('EXPLAIN '+body)
                 assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
@@ -530,6 +530,46 @@ def main():
             assert query('EXECUTE native_left(FALSE)')
             assert 'complete-source single Task fallback' in distributed_explain('EXECUTE native_left(FALSE)')
             query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for outer_kind in ['RIGHT','FULL']:
+                outer_from=' FROM business.orders l '+outer_kind+' JOIN business.native_values r ON l.user_id=r.user_id'
+                outer_cases=[
+                    'SELECT l.user_id,l.amount,r.user_id,r.amount'+outer_from,
+                    'SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND l.amount>10',
+                    'SELECT l.user_id,r.user_id,r.amount'+outer_from+' WHERE l.amount>10',
+                    'SELECT l.user_id,r.user_id'+outer_from+' WHERE l.user_id IS NULL',
+                    'SELECT l.user_id,r.user_id'+outer_from+' WHERE r.user_id IS NULL',
+                    'SELECT l.user_id,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS DOUBLE PRECISION)'+outer_from+' GROUP BY l.user_id',
+                    'SELECT r.user_id,count(*),count(l.amount)'+outer_from+' GROUP BY r.user_id',
+                    'SELECT l.user_id,r.amount FROM business.orders l '+outer_kind+' JOIN business.native_empty r ON l.user_id=r.user_id',
+                    'SELECT l.user_id,r.amount FROM business.native_empty l '+outer_kind+' JOIN business.native_values r ON l.user_id=r.user_id',
+                    'SELECT count(*),count(l.amount),CAST(sum(r.amount) AS NUMERIC(38,0)) FROM business.native_empty l '+outer_kind+' JOIN business.native_empty r ON l.user_id=r.user_id',
+                    'SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND false']
+                for body in outer_cases:
+                    actual=query(body);expected_outer=native_expected(body)
+                    assert numeric_bag(actual)==numeric_bag(expected_outer.elements()),(body,actual,expected_outer)
+                outer_wire=query('SELECT cspark_compile('+literal(outer_cases[0])+')')[0][0]
+                assert outer_wire.startswith('CSPARK_NATIVE_QUERY 7 '),outer_wire[:100]
+                assert distributed_explain(outer_cases[0]).count(' native_fragment\n')==3
+                outer_group_explain=distributed_explain(outer_cases[6])
+                assert outer_group_explain.count(' native_fragment\n')==4 and 'no second Exchange' not in outer_group_explain,outer_group_explain
+                if outer_kind=='RIGHT':
+                    assert 'complete-source single Task fallback' in distributed_explain(outer_cases[10])
+                for body in [outer_cases[0]+' ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount LIMIT 9 OFFSET 2',
+                             'SELECT r.user_id,count(*) AS n'+outer_from+' GROUP BY r.user_id ORDER BY n DESC,r.user_id NULLS LAST LIMIT 4']:
+                    actual=query(body)
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+                prepared_name='native_'+outer_kind.lower()
+                prepared_outer='SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND $1 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount LIMIT 9 OFFSET 2'
+                query('SET plan_cache_mode=force_generic_plan; PREPARE '+prepared_name+'(boolean) AS '+prepared_outer)
+                for argument in ['TRUE','FALSE','NULL']:
+                    actual=query('EXECUTE '+prepared_name+'('+argument+')')
+                    expected_outer=native_ordered_expected(prepared_outer,[None if argument=='NULL' else argument=='TRUE'])
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==expected_outer,(outer_kind,argument,actual)
+                query('SET cspark.native_planning=off')
+                assert query('EXECUTE '+prepared_name+'(TRUE)')
+                assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
+                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            failed('SELECT l.user_id FROM business.orders l FULL JOIN business.native_values r ON FALSE','0A000')
             single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
             single_before=native_stats()
             _,errors,_,_=client.query(single_overflow)
@@ -639,6 +679,8 @@ def main():
             failed('EXPLAIN EXECUTE native_single(998)','42501')
             failed('EXECUTE native_left(TRUE)','42501')
             failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
+            failed('EXECUTE native_right(TRUE)','42501')
+            failed('EXPLAIN EXECUTE native_full(TRUE)','42501')
             query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader; SET ROLE cspark_reader')
             assert query('EXECUTE native_acl')
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')

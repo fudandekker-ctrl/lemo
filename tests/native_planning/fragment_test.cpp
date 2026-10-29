@@ -753,6 +753,19 @@ void native_query_compile_contracts() {
         null_extended.stages[0].tasks[0].inputs.size()==3 &&
         null_extended.strategy_reason.find("complete-source single Task")!=std::string::npos,
         "optimized LEFT NULL extension must retain the complete source file domain");
+    for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
+        auto complete=query;complete.native_query_version=7;complete.native_join_kind=kind;
+        require(compile_native_query(complete,fixed,5).stages.size()==3,"RIGHT/FULL builder must retain complete two-sided Hash layout");
+        complete.relational->join_condition=boolean_expression(ExpressionKind::And,{complete.relational->join_condition,
+            comparison_expression("=",integer_expression(1),integer_expression(0))});
+        if(kind==NativeJoinKind::Right) {
+            auto right_files=fixed;right_files.at("right").files={"/right-1.parquet","/right-2.parquet","/right-3.parquet"};
+            const auto eliminated=compile_native_query(complete,right_files,5);
+            require(eliminated.stages.size()==1 && eliminated.stages[0].tasks.size()==1 &&
+                eliminated.stages[0].tasks[0].inputs.size()==3 && eliminated.stages[0].native_fragment->sources[0].port==2,
+                "RIGHT eliminated-side fallback must read all preserved right files in one Task");
+        } else require(compile_native_query(complete,fixed,5).stages.size()==3,"FULL equality plus false must preserve both unmatched domains");
+    }
     auto invalid=query;invalid.native_query=false;
     diagnostic(invalid,fixed,5,"query_validation","invalid_native_query");
     diagnostic(query,fixed,0,"query_validation","invalid_buckets");

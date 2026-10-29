@@ -290,9 +290,37 @@ int main(){
         const auto left_ordered_value=decode_bound_plan(cspark_pg_plan_wire(left_ordered.get()));
         check(left_ordered_value.native_query_version==6 && left_ordered_value.native_order.size()==2 &&
             left_ordered_value.native_limit==3,"native LEFT terminal fields");
+        for(const auto kind:{2u,3u}) {
+            auto outer=q;outer.native_join_kind=kind;
+            Handle outer_plan(cspark_pg_adapt_native_query(&outer,&error),cspark_pg_plan_free);check(bool(outer_plan),error.message);
+            const std::string outer_wire=cspark_pg_plan_wire(outer_plan.get());const auto outer_value=decode_bound_plan(outer_wire);
+            check(outer_wire.rfind("CSPARK_NATIVE_QUERY 7",0)==0 &&
+                outer_value.native_join_kind==(kind==2?NativeJoinKind::Right:NativeJoinKind::Full) &&
+                outer_value.relational->projections[0].expression->nullable &&
+                outer_value.relational->relations[0].definition.schema==native_value.relational->relations[0].definition.schema &&
+                outer_value.relational->relations[1].definition.schema==native_value.relational->relations[1].definition.schema &&
+                encode_bound_plan(outer_value)==outer_wire,"native RIGHT/FULL identity/nullability/roundtrip");
+            if(kind==3) {
+                check(outer_value.relational->projections[1].expression->nullable,"FULL right output lost NULL extension");
+                auto right_spec=q;right_spec.native_join_kind=2;
+                Handle right_plan(cspark_pg_adapt_native_query(&right_spec,&error),cspark_pg_plan_free);check(bool(right_plan),error.message);
+                check(!cspark_pg_native_signature(outer_wire.c_str(),right_plan.get(),&error),"RIGHT changed cached FULL semantics with same value version");
+            }
+            check(cspark_pg_native_signature(outer_wire.c_str(),outer_plan.get(),&error),"outer signature rejected itself");
+            check(!cspark_pg_native_signature(left_wire.c_str(),outer_plan.get(),&error),"outer Join changed cached LEFT semantics");
+            outer.native_orders=2;outer.native_order=native_orders;outer.native_has_slice=1;outer.native_has_limit=1;outer.native_limit=3;
+            outer.filter=&right_null;
+            Handle outer_ordered(cspark_pg_adapt_native_query(&outer,&error),cspark_pg_plan_free);check(bool(outer_ordered),error.message);
+            const auto terminal_outer=decode_bound_plan(cspark_pg_plan_wire(outer_ordered.get()));
+            check(terminal_outer.native_query_version==7 && terminal_outer.native_order.size()==2 && terminal_outer.native_limit==3 &&
+                terminal_outer.relational->join_condition->kind==ExpressionKind::Compare &&
+                terminal_outer.relational->filter->kind==ExpressionKind::IsNull,"outer ON/WHERE or terminal metadata lost");
+        }
+        auto bad_outer=single;bad_outer.native_join_kind=2;
+        Handle single_right(cspark_pg_adapt_native_query(&bad_outer,&error),cspark_pg_plan_free);check(!single_right,"single source RIGHT accepted");
         left_join=single;left_join.native_join_kind=1;
         Handle left_single(cspark_pg_adapt_native_query(&left_join,&error),cspark_pg_plan_free);check(!left_single,"single native source accepted LEFT Join");
-        left_join=q;left_join.native_join_kind=2;
+        left_join=q;left_join.native_join_kind=4;
         Handle unknown_join(cspark_pg_adapt_native_query(&left_join,&error),cspark_pg_plan_free);check(!unknown_join,"unknown native Join kind accepted");
         auto bad_slice=ordered;bad_slice.native_has_slice=0;
         Handle no_slice(cspark_pg_adapt_native_query(&bad_slice,&error),cspark_pg_plan_free);check(!no_slice,"slice value without context accepted");

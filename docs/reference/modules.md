@@ -62,9 +62,10 @@ Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-ne
 `fragment.cpp` 在 Worker 重建时核对真实 TopN，`typed_execution.cpp` 校验唯一完整 Gather 配对。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
-`query.cpp` 将 Native Query v6 的 Left kind 显式映射为 DuckDB JoinRef::LEFT，
+`query.cpp` 将 Native Query v6 的 Left 与 v7 的 Right/Full kind 显式映射为 DuckDB JoinRef 类型，
 先校验所有原始固定来源。原生优化删除一侧时，在剩余来源的单 Task 完整域执行整个图，
-不放宽 `split.cpp` 的逐分区资格或 Worker 输入证明；正常 LEFT/换边 RIGHT 复用已有 Hash Join 合同。
+不放宽 `split.cpp` 的逐分区资格或 Worker 输入证明；正常 LEFT/RIGHT/FULL 与归一换边图复用已有 Hash Join 合同。
+FULL 保留两侧未匹配输出；无比较键的 LogicalAnyJoin 继续拒绝，不更改 Worker 片段白名单。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

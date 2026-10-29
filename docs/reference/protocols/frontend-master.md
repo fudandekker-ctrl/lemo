@@ -73,6 +73,16 @@ ON 和 WHERE 分别存 join_condition/filter，不因绑定而合并。缓存签
 参数值可以改变 ON 真值但不改变 Join 形状。左右来源、结果 Schema 和权限仍按现有生命周期核对。
 见[LEFT 记录](../../work-items/native-left-join.md)。
 
+### 原生 RIGHT/FULL 值信封
+
+`CSPARK_NATIVE_QUERY 7 "CSPARK_NATIVE_VALUES 6 ..."` 严格要求双源、Join 条件，
+`join_kind` 仅 Right(2) 或 Full(3)，其他字段顺序沿 Native Values v5，排序/切片可选。
+旧 v6 / Values5 仍只接受 Left(1)，旧 v1..v5 仍保留 Inner/单源合同；未知 kind、混用内部头或降级拒绝。
+RIGHT 的左来源列表达式、FULL 的两侧列表达式必须 nullable=true，原 source.schema 不变。
+缓存比较实际 Join kind，不能仅因 v7 与结果 Schema 相同而把 RIGHT/FULL 互换。
+Native Query v7 与普通 `CSPARK_BOUND_PLAN 7` 的版本相互独立，不改变后者语义。
+详见[RIGHT/FULL 记录](../../work-items/native-right-full-join.md)。
+
 ### 只规划解释 v1
 
 ```text

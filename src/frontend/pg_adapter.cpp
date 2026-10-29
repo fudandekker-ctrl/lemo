@@ -94,7 +94,7 @@ struct Adapter {
     Expression native_expression(const CsparkPgExpr *e,unsigned depth=0){
         visit(e,depth);
         if(e->kind==CSPARK_PG_COLUMN){const auto &f=column(*e);auto value=bind_column(e->relation,e->relation==1?"l":"r",seeds[e->relation-1].source_schema,f.name);
-            if(q.native_join_kind==1 && e->relation==2){auto nullable=*value;nullable.nullable=true;return std::make_shared<const BoundExpression>(std::move(nullable));}
+            if((q.native_join_kind==1 && e->relation==2) || (q.native_join_kind==2 && e->relation==1) || q.native_join_kind==3){auto nullable=*value;nullable.nullable=true;return std::make_shared<const BoundExpression>(std::move(nullable));}
             return value;}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
@@ -128,9 +128,9 @@ struct Adapter {
     }
     BoundPlan native_build(){
         require((q.sources==1?!q.join:q.sources==2 && q.join) && !q.group && q.aliases,"native one-source SELECT or two-source Join shape");
-        require(q.native_join_kind<=1 && (!q.native_join_kind || q.sources==2),"native Join kind/source shape");
-        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_join_kind?6:q.native_orders || q.native_has_slice?5:q.sources==1?4:q.aggregation?3:2;
-        result.native_join_kind=q.native_join_kind?NativeJoinKind::Left:NativeJoinKind::Inner;result.native_aggregation=q.aggregation;LogicalPlan select;
+        require(q.native_join_kind<=3 && (!q.native_join_kind || q.sources==2),"native Join kind/source shape");
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_join_kind>=2?7:q.native_join_kind?6:q.native_orders || q.native_has_slice?5:q.sources==1?4:q.aggregation?3:2;
+        result.native_join_kind=static_cast<NativeJoinKind>(q.native_join_kind);result.native_aggregation=q.aggregation;LogicalPlan select;
         require(q.native_groups<=10000 && (!q.native_groups || q.native_group),"native group dimensions");
         for(uint32_t i=0;i<q.native_groups;++i)result.native_groups.push_back(native_expression(q.native_group[i]));
         if(q.having)result.native_having=native_expression(q.having);

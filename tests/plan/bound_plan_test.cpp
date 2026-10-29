@@ -1524,6 +1524,29 @@ int main() {
             left_terminal.native_has_slice=true;left_terminal.native_limit=3;left_terminal.native_offset=1;
             const auto decoded_left_terminal=decode_bound_plan(encode_bound_plan(left_terminal));
             check(decoded_left_terminal.native_order.size()==1 && decoded_left_terminal.native_limit==3);
+            for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
+                auto outer=extended;outer.native_query_version=7;outer.native_join_kind=kind;
+                outer.relational->projections[0].expression=left;
+                const auto v7=encode_bound_plan(outer);const auto decoded_outer=decode_bound_plan(v7);
+                check(v7.rfind("CSPARK_NATIVE_QUERY 7",0)==0 && decoded_outer.native_join_kind==kind &&
+                    encode_bound_plan(decoded_outer)==v7);
+                outer.native_order={{right,true,false}};outer.native_has_slice=true;outer.native_limit=3;outer.native_offset=1;
+                check(decode_bound_plan(encode_bound_plan(outer)).native_order.size()==1);
+                auto invalid_outer=outer;invalid_outer.native_query_version=6;rejects([&]{encode_bound_plan(invalid_outer);});
+                invalid_outer=outer;invalid_outer.native_join_kind=NativeJoinKind::Left;rejects([&]{encode_bound_plan(invalid_outer);});
+                invalid_outer=outer;invalid_outer.relational->relations.resize(1);invalid_outer.relational->join_condition.reset();rejects([&]{encode_bound_plan(invalid_outer);});
+                invalid_outer=outer;invalid_outer.native_join_kind=static_cast<NativeJoinKind>(4);rejects([&]{encode_bound_plan(invalid_outer);});
+                auto nonnull=*left;nonnull.nullable=false;
+                invalid_outer=outer;invalid_outer.relational->projections[0].expression=std::make_shared<const BoundExpression>(nonnull);
+                rejects([&]{encode_bound_plan(invalid_outer);});
+                if(kind==NativeJoinKind::Full) {
+                    auto nonnull_right=*right;nonnull_right.nullable=false;
+                    invalid_outer=outer;invalid_outer.relational->projections[0].expression=std::make_shared<const BoundExpression>(nonnull_right);
+                    rejects([&]{encode_bound_plan(invalid_outer);});
+                }
+                auto downgrade=v7;downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 7").size(),"CSPARK_NATIVE_QUERY 6");
+                rejects([&]{decode_bound_plan(downgrade);});
+            }
             auto invalid_left=left_join;invalid_left.native_query_version=5;rejects([&]{encode_bound_plan(invalid_left);});
             invalid_left=left_join;invalid_left.native_join_kind=NativeJoinKind::Inner;rejects([&]{encode_bound_plan(invalid_left);});
             invalid_left=left_join;invalid_left.relational->relations.resize(1);invalid_left.relational->join_condition.reset();rejects([&]{encode_bound_plan(invalid_left);});

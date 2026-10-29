@@ -114,7 +114,9 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         if(select.relations.size()==1)node->from_table=std::move(inputs[0]);
         else {
             auto join=d::make_uniq<d::JoinRef>();
-            join->type=query.native_join_kind==NativeJoinKind::Left?d::JoinType::LEFT:d::JoinType::INNER;
+            join->type=query.native_join_kind==NativeJoinKind::Left?d::JoinType::LEFT:
+                query.native_join_kind==NativeJoinKind::Right?d::JoinType::RIGHT:
+                query.native_join_kind==NativeJoinKind::Full?d::JoinType::OUTER:d::JoinType::INNER;
             join->left=std::move(inputs[0]);join->right=std::move(inputs[1]);join->condition=expression(select.join_condition);
             node->from_table=std::move(join);
         }
@@ -158,19 +160,19 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
             PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
             result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
             result.strategy_reason="native source-free plan / complete result";
-        } else if(query.native_join_kind==NativeJoinKind::Left && used_sources.size()==1) {
+        } else if(query.native_join_kind!=NativeJoinKind::Inner && used_sources.size()==1) {
             // DuckDB can eliminate an impossible RHS into NULL extension. Keep
             // the complete native graph, including global operators, in one
             // Task rather than treating that shape as a per-file pipeline.
             const auto input=std::find_if(sources.begin(),sources.end(),[&](const auto &source) {
                 return source.source.port==used_sources[0].port;
             });
-            require(input!=sources.end(),"optimized LEFT source missing");
+            require(input!=sources.end(),"optimized outer Join source missing");
             PlanStage stage;stage.id=1;
             stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{input->source},select.output_schema);
             PlanTask task;task.id=0;PlanInputPort port;port.port=input->source.port;port.kind=PartitionReadKind::Source;
             const auto count=std::max<size_t>(1,input->files.size());
-            require(count<=10000,"optimized LEFT source input limit");
+            require(count<=10000,"optimized outer Join source input limit");
             for(size_t i=0;i<count;++i) {
                 PlanInput block;if(input->files.empty())block.empty=true;else block.file=input->files[i];
                 port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(std::move(block));
@@ -178,7 +180,8 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
             task.input_ports.push_back(std::move(port));task.output_ports={{0,OutputLayout::Single,1,0,0}};
             stage.tasks.push_back(std::move(task));result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
             result.result_stage=1;result.stages.push_back(std::move(stage));
-            result.strategy_reason="native LEFT Join eliminated input / complete-source single Task fallback";
+            const char *kind=query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
+            result.strategy_reason=std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback";
         } else if(!query.native_order.empty() || query.native_has_slice)
             result=lower_native_order(connection,plan,sources,select.output_schema,buckets,query.native_aggregation);
         else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
