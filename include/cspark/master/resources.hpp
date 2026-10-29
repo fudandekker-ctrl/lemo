@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace cspark {
+class SchedulingOfferBatch;
 // A registration is a membership generation, distinct from a process incarnation.
 struct SchedulingWorker {
     Endpoint endpoint;
@@ -33,6 +34,7 @@ struct SchedulingHooks {
     std::function<void(uint32_t, uint64_t, size_t)> task_set_pending = {};
     std::function<void(const TaskIdentity &, const SchedulingWorker &, uint64_t)> dispatched = {};
     std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
+    std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
     // Spark FIFO priority: query admission ticket, then Stage ID.
     uint64_t priority = 0;
     // Shared resource domain: one offer snapshot per central scheduling round.

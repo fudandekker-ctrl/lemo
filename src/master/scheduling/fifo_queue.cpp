@@ -30,6 +30,12 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         // scanning predecessor Tasks inside the resource ledger.
         return reserve_worker(candidates, start, task, resources);
     };
+    hooks.place_offers = [this, ticket, resources](SchedulingOfferBatch &offers,
+        size_t start, const TaskIdentity &task) -> std::optional<size_t> {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!queries_.count(ticket)) return std::nullopt;
+        return offers.reserve(start, task, resources.reserve);
+    };
     hooks.task_set_pending = [this, ticket](uint32_t stage, uint64_t round, size_t count) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto query = queries_.find(ticket);

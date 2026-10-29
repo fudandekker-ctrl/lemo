@@ -8,7 +8,7 @@
 
 ## 固定上游与实际检查
 
-采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
+采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。BoringSSL同一固定提交的Gitiles归档存在动态tar元数据，改用官方GitHub镜像同一提交的固定SHA归档，源码树等价核验见下节。保留main的可选完整归档树摘要校验能力，但当前BoringSSL pin仅配置固定归档SHA，不启用摘要替代。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
 
 已检查固定源码：
 

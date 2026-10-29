@@ -3,6 +3,7 @@
 #include <chrono>
 #include <stdexcept>
 #include <thread>
+#include <limits>
 
 namespace cspark {
 namespace {
@@ -17,8 +18,10 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, std::filesystem::pa
     check(!query_.empty(), "scheduler requires query identity");
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
-    check(callbacks_.check_cancelled && callbacks_.submit_fenced && callbacks_.prepare_result && callbacks_.event,
+    check(callbacks_.check_cancelled && callbacks_.submit_fenced &&
+        (callbacks_.prepare_result || (callbacks_.read_result && callbacks_.confirm_result)) && callbacks_.event,
         "incomplete network scheduling callbacks");
+    check(bool(callbacks_.read_result) == bool(callbacks_.confirm_result), "incomplete split result callbacks");
     check(options_.max_attempts > 0 && options_.max_attempts <= 1000 && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&
         options_.task_timeout_ms > 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms > 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
@@ -72,6 +75,7 @@ bool TaskSchedulerQuery::receive_task_status(const SchedulingWorker &worker,cons
         terminal_task_status(old->second.update.state) ||
         (old->second.update.state == "running" && update.state == "queued"))) return false;
     pushed_status_[key] = {worker, update};
+    manager.queue_task(i);
     return true;
 }
 void TaskSchedulerQuery::invalidate(const TaskIdentity &identity, const std::string &detail) {
@@ -98,6 +102,13 @@ void TaskSchedulerQuery::withdraw(TaskSetManager &manager) {
     if (scheduling_.task_set_pending)
         scheduling_.task_set_pending(manager.execution_.stage_id, manager.execution_.round, 0);
 }
+void TaskSchedulerQuery::announce_pending() {
+    if (scheduling_.task_set_pending) for (const auto &entry : task_sets_) {
+        const auto &manager = *entry.second;
+        scheduling_.task_set_pending(manager.execution_.stage_id, manager.execution_.round,
+            manager.zombie_ ? 0 : manager.pending_.size());
+    }
+}
 uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests) {
     auto lock = lock_state();
     callbacks_.check_cancelled();
@@ -112,11 +123,11 @@ uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std:
         check(entry.second->zombie_ || entry.second->execution_.stage_id != execution.stage_id,
             "stage already has an active task set");
     auto manager = std::make_shared<TaskSetManager>(execution, std::move(requests));
+    if (managed_) manager->enable_events(options_);
     const auto id = next_task_set_++;
     task_sets_.emplace(id, std::move(manager));
     latest_round_[execution.stage_id] = execution.round;
-    if (scheduling_.task_set_pending)
-        scheduling_.task_set_pending(execution.stage_id, execution.round, task_sets_.at(id)->pending_.size());
+    announce_pending();
     if (wake_scheduler_) wake_scheduler_();
     return id;
 }
@@ -127,6 +138,13 @@ std::vector<SchedulingWorker> TaskSchedulerQuery::take_worker_losses() {
     source.clear();
     return losses;
 }
+std::vector<SchedulingCandidate> TaskSchedulerQuery::resource_candidates(const std::vector<uint32_t> &occupied) const {
+    std::vector<SchedulingCandidate> candidates;
+    candidates.reserve(backend_->workers().size());
+    for (size_t n = 0; n < backend_->workers().size(); ++n)
+        candidates.push_back({backend_->workers()[n].descriptor(), backend_->workers()[n].alive && backend_->workers()[n].schedulable, occupied[n]});
+    return candidates;
+}
 bool TaskSchedulerQuery::has_pending() const {
     return std::any_of(task_sets_.begin(), task_sets_.end(), [](const auto &entry) {
         return !entry.second->zombie_ && !entry.second->pending_.empty();
@@ -136,43 +154,54 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
     if (stopped_ || detached_ || failure_ || !has_pending()) return;
     auto timer = control_timings_->measure(ControlTimings::SchedulerReady);
     std::vector<uint32_t> occupied(backend_->workers().size(), 0);
-    for (const auto &entry : task_sets_) for (const auto index : entry.second->active_)
-        ++occupied.at(entry.second->tasks_[index].node);
-    std::vector<SchedulingCandidate> local;
-    if (!shared && scheduling_.offers) { local = scheduling_.offers(); shared = &local; }
+    for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
+        occupied.at(active.first) += active.second;
+    std::vector<SchedulingCandidate> snapshot;
+    if (!shared && scheduling_.offers) { snapshot = scheduling_.offers(); shared = &snapshot; }
     const auto key = [](const SchedulingWorker &worker) {
         return worker.endpoint.str() + "|" + worker.incarnation + "|" + worker.registration;
     };
     std::unordered_map<std::string, size_t> indexed;
     if (shared) for (size_t i = 0; i < shared->size(); ++i) indexed.emplace(key((*shared)[i].worker), i);
-    std::vector<SchedulingCandidate> offers;
-    std::vector<std::optional<size_t>> shared_indices;
-    offers.reserve(backend_->workers().size());
-    for (size_t n = 0; n < backend_->workers().size(); ++n) {
-        const auto &node = backend_->workers()[n];
-        const auto found = indexed.find(key(node.descriptor()));
-        const bool known = shared && found != indexed.end();
-        const bool available = node.alive && node.schedulable && (!shared || (known && (*shared)[found->second].available));
-        const auto used = known ? std::max(occupied[n], (*shared)[found->second].occupied) : occupied[n];
-        offers.push_back({node.descriptor(), available, used});
-        shared_indices.push_back(known ? std::optional<size_t>(found->second) : std::nullopt);
+    auto candidates = resource_candidates(occupied);
+    std::vector<std::optional<size_t>> shared_indices(candidates.size());
+    for (size_t n = 0; n < candidates.size(); ++n) {
+        auto &candidate = candidates[n];
+        const auto found = indexed.find(key(candidate.worker));
+        if (shared) {
+            candidate.available = candidate.available && found != indexed.end() && (*shared)[found->second].available;
+            if (found != indexed.end()) {
+                candidate.occupied = std::max(candidate.occupied, (*shared)[found->second].occupied);
+                shared_indices[n] = found->second;
+            }
+        }
     }
+    // The local occupied counters also include other queries' reservations for
+    // this offer round, so updates cannot accidentally reopen their slots.
+    for (size_t n = 0; n < candidates.size(); ++n) occupied[n] = candidates[n].occupied;
     const auto before = occupied;
-    // Spark Pool FIFO: query priority is applied by the host; Stage ID breaks
-    // ties inside a query. Offers are mutable for this round and shared by all
-    // its TaskSets, never copied into individual pending Tasks.
+    SchedulingOfferBatch offers(std::move(candidates));
     std::vector<std::shared_ptr<TaskSetManager>> ordered;
     for (const auto &entry : task_sets_) if (!entry.second->zombie_) ordered.push_back(entry.second);
     std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
         return a->execution_.stage_id < b->execution_.stage_id;
     });
-    for (auto &manager : ordered) {
-        manager->resource_offers(*this, offers, occupied);
-        if (scheduling_.task_set_pending)
-            scheduling_.task_set_pending(manager->execution_.stage_id, manager->execution_.round, manager->pending_.size());
-    }
-    if (shared) for (size_t i = 0; i < shared_indices.size(); ++i) if (shared_indices[i])
-        (*shared)[*shared_indices[i]].occupied += occupied[i] - before[i];
+    const auto before_steps = work_stats_.task_steps;
+    admitting_ = true;
+    try {
+        for (auto &manager : ordered) {
+            if (!turn_budget_ || offers.empty()) break;
+            manager->advance(*this, occupied, offers, turn_budget_);
+            if (manager->failure_) break;
+        }
+    } catch (...) { admitting_ = false; throw; }
+    admitting_ = false;
+    if (shared) for (size_t n = 0; n < shared_indices.size(); ++n) if (shared_indices[n])
+        (*shared)[*shared_indices[n]].occupied += occupied[n] - before[n];
+    work_stats_.maximum_turn_steps = std::max<uint64_t>(work_stats_.maximum_turn_steps,
+        (managed_ ? size_t(256) - turn_budget_ : size_t(work_stats_.task_steps - before_steps)));
+    announce_pending();
+    if (wake_scheduler_ && !turn_budget_) wake_scheduler_();
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     auto timer = control_timings_->measure(ControlTimings::SchedulerTurn);
@@ -195,22 +224,38 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             auto &manager = *entry.second;
             for (size_t i = 0; i < manager.tasks_.size(); ++i) {
                 auto &task = manager.tasks_[i];
-                if (task.node != n || !task.selected || manager.requests_[i].publication) continue;
+                if (task.node != n) continue;
+                if (task.active && !task.selected) manager.queue_task(i);
+                if (!task.selected || manager.requests_[i].publication) continue;
                 task.selected.reset();
-                --manager.selected_count_;
-                manager.add_pending(i);
                 task.active = false;
                 task.submitted = false;
                 task.waiting_since = std::chrono::steady_clock::now();
+                manager.refresh_task(i);
+                manager.queue_task(i);
             }
         }
     }
-    if (!managed_) resource_offers();
     std::vector<uint32_t> occupied(nodes.size(), 0);
     // Retired TaskSets still own resources until terminal status is confirmed.
-    for (const auto &entry : task_sets_) for (const auto index : entry.second->active_)
-        ++occupied.at(entry.second->tasks_[index].node);
-    for (auto &entry : task_sets_) entry.second->advance(*this, occupied);
+    for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
+        occupied.at(active.first) += active.second;
+    SchedulingOfferBatch offers(resource_candidates(occupied));
+    const auto before_steps = work_stats_.task_steps;
+    const bool preparation_was_busy = preparation_busy_;
+    turn_budget_ = managed_ ? 256 : std::numeric_limits<size_t>::max();
+    auto &budget = turn_budget_;
+    auto next = task_sets_.lower_bound(advance_cursor_);
+    if (next == task_sets_.end()) next = task_sets_.begin();
+    size_t visited = 0;
+    while (next != task_sets_.end() && visited++ < task_sets_.size() && budget) {
+        next->second->advance(*this, occupied, offers, budget);
+        if (++next == task_sets_.end()) next = task_sets_.begin();
+    }
+    if (next != task_sets_.end()) advance_cursor_ = next->first;
+    work_stats_.maximum_turn_steps = std::max(work_stats_.maximum_turn_steps, work_stats_.task_steps - before_steps);
+    if (wake_scheduler_ && (budget == 0 || (preparation_was_busy && !preparation_busy_))) wake_scheduler_();
+    if (wake_scheduler_) for (auto &entry : task_sets_) if (entry.second->has_work()) { wake_scheduler_(); break; }
     std::vector<TaskSetEvent> events;
     for (auto it = task_sets_.begin(); it != task_sets_.end();) {
         auto &manager = *it->second;
@@ -237,6 +282,8 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             withdraw(manager); it = task_sets_.erase(it);
         } else ++it;
     }
+    announce_pending();
+    if (!managed_) resource_offers();
     return events;
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
@@ -265,6 +312,7 @@ void TaskSchedulerQuery::drain_work() {
         if (task.submitting.valid()) task.submitting.wait();
         if (task.reading.valid()) task.reading.wait();
         if (task.validating.valid()) task.validating.wait();
+        if (task.reading_result.valid()) task.reading_result.wait();
         if (task.retiring.valid()) task.retiring.wait();
     }
 }
@@ -303,10 +351,10 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         check(!stopping_, "master scheduler stopping");
-        const auto previous = queries_by_id_.find(context->query_);
-        check(previous == queries_by_id_.end() || previous->second.expired(), "query already attached to master scheduler");
-        queries_by_id_[context->query_] = context;
+        const auto prior = query_index_.find(context->query_);
+        check(prior == query_index_.end() || prior->second.expired(), "query already attached to master scheduler");
         queries_.push_back(context);
+        query_index_[context->query_] = context;
     }
     signal_->notify();
     return context;
@@ -316,12 +364,12 @@ void TaskSchedulerImpl::status_updates(const SchedulingWorker &worker,const std:
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto &update : updates) {
-            const auto found = queries_by_id_.find(update.identity.query_id);
-            if (found != queries_by_id_.end()) if (auto query = found->second.lock())
+            const auto found = query_index_.find(update.identity.query_id);
+            if (found != query_index_.end()) if (auto query = found->second.lock())
                 deliveries.emplace_back(std::move(query), &update);
         }
     }
-    bool accepted = false;
+    bool accepted=false;
     for (const auto &delivery : deliveries)
         accepted |= delivery.first->receive_task_status(worker, *delivery.second);
     if(accepted)signal_->notify();
@@ -333,12 +381,12 @@ void TaskSchedulerImpl::run() {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (stopping_) return;
-            for (auto it = queries_by_id_.begin(); it != queries_by_id_.end();)
-                if (it->second.expired()) it = queries_by_id_.erase(it); else ++it;
             for (auto it = queries_.begin(); it != queries_.end();) {
                 if (auto query = it->lock()) { queries.push_back(std::move(query)); ++it; }
                 else it = queries_.erase(it);
             }
+            for (auto it = query_index_.begin(); it != query_index_.end();)
+                if (it->second.expired()) it = query_index_.erase(it); else ++it;
         }
         std::stable_sort(queries.begin(), queries.end(), [](const auto &a, const auto &b) {
             return a->scheduling_.priority < b->scheduling_.priority;
@@ -346,6 +394,9 @@ void TaskSchedulerImpl::run() {
         for (auto &query : queries) {
             std::unique_lock<std::recursive_mutex> lock(query->mutex_, std::try_to_lock);
             if (!lock || !query->initialized_ || query->detached_ || query->stopped_ || query->failure_) continue;
+            // The budget is per host round, even when a completion mailbox
+            // prevents another progress pass before DAG acknowledgement.
+            query->turn_budget_ = 256;
             if (!query->delivered_.empty() || !query->worker_losses_.empty()) continue;
             try {
                 auto events = query->advance();
@@ -353,17 +404,13 @@ void TaskSchedulerImpl::run() {
             } catch (...) { query->failure_ = std::current_exception(); }
             if (query->failure_ || !query->delivered_.empty() || !query->worker_losses_.empty()) query->changed_.notify_all();
         }
-        // Complete transitions before offering newly free resources, then let
-        // earlier TaskSets consume capacity first. Busy query owners yield;
-        // their DAG preparation must not stall unrelated ready work.
+        // Progress every query before spending this round's released capacity.
+        // A completed sibling awaiting DAG acknowledgement retains its priority.
         std::unordered_map<const void *, std::vector<SchedulingCandidate>> resource_pools;
         for (auto &query : queries) {
             std::unique_lock<std::recursive_mutex> lock(query->mutex_, std::try_to_lock);
             if (!lock || !query->initialized_ || query->detached_ || query->stopped_ || query->failure_ ||
                 !query->worker_losses_.empty() || !query->has_pending()) continue;
-            // Completed TaskSets may wait for DAG acknowledgement while their
-            // ready siblings still have FIFO priority. Failure/loss handoffs
-            // must be consumed before admitting more work in this query.
             if (std::any_of(query->delivered_.begin(), query->delivered_.end(), [](const auto &event) {
                     return event.kind != TaskSetEventKind::Completed;
                 })) continue;
@@ -377,8 +424,7 @@ void TaskSchedulerImpl::run() {
                     offers = &found->second;
                 }
                 query->resource_offers(offers);
-            }
-            catch (...) { query->failure_ = std::current_exception(); query->changed_.notify_all(); }
+            } catch (...) { query->failure_ = std::current_exception(); query->changed_.notify_all(); }
         }
     }
 }
