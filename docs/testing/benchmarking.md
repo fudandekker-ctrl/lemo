@@ -14,6 +14,12 @@
 
 测试环境准备和测试运行必须通过 `scripts/run_tests.py`；`--list` 只核对源码选择，不是实际注册或测试通过。当前统一入口没有通用性能 suite，不能凭旧实验脚本制造一个已支持的性能入口；需要自动运行新的基准场景时，先在统一入口补齐相应准备、隔离和选择路径。
 
+## 跨机调度计量
+
+共享 TaskSet 调度的显式跨机入口为 [scheduler_remote](runner.md#显式跨机-taskset-验证)。先做只读容量检查，再使用独立容器、固定 CPU/内存上限和动态端口；构建与测试继续由统一 runner 接管。固定 Worker 数，通过增加 Task 数和并发查询数观察 pending 状态、派发等待、master CPU 与内存；不能从这种实验推导 Worker 数增长时的复杂度。
+
+固定一行来源、逐 Task 计算和最终结果袋验证用于隔离大数据扫描成本。ready-to-reserve 等待包含 FIFO/容量等待；端到端批次墙钟还含轮询、真实 Worker 计算、结果收集和查询清理，不等同纯调度时间。资源受限且背景业务仍运行，报告必须保留 CPU 配额、主机负载、样本顺序及预热边界。单轮观测只用于定位风险，未做同条件基线对照时不报告优化倍数。
+
 ## SQL 请求、编译与结果消费
 
 PG 客户端的一次请求可包含绑定、规划、提交、等待及取回结果；首次 Execute 与后续 Portal fetch 的时间分别记录。Bind/Describe 不提交任务。CLI 启动、独立 oracle 和结果比较若处于计时之外，必须明确写出。
@@ -91,3 +97,33 @@ DuckDB profile 必须说明采集的是哪条原生语句、是否包含输入�
 ## 报告与结论
 
 按问题报告实际制品、环境、输入、资源、正确性、计时范围、样本与未知项；需要对外复核时再提供适当附件格式，不强制为每轮内部实验制作 HTML、归档所有日志或新增长期工作项。可复用的性能方法留在本文，实际采用的设计结论归其责任文档；失败和未测范围不能写成通过。
+
+<a id="shuffle-storage-comparison"></a>
+## 物化 Shuffle 存储对照
+
+通过统一入口运行固定对照，不直接启动测试可执行文件：
+
+```sh
+python3 scripts/run_tests.py --tests shuffle_materialization --list
+python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jobs 3
+```
+
+该入口使用固定 32768 行的 NULL/重复值数据，分别覆盖 8 桶窄行、128 桶窄行及 128 桶宽行倾斜。每个场景分别对 immediate/partitioned 编码路径按 Direct→Consolidated、Consolidated→Direct 两轮运行，共 24 个样本，每个样本是全新子进程，使用 2 线程/256000000 字节 DuckDB 预算；测试在本次 CTest 中串行，不能排除其他 checkout/应用干扰。它验证结果行袋、每桶 Hash 路由和同一编码路径内 Direct/Consolidated 的完整 payload 摘要一致，不同编码路径可能产生不同 row group 和压缩文件字节，以行袋/路由验证等价；不要求其摘要相等，不设时间阈值或性能胜负断言。
+
+每个样本输出 `sample.json`，`buffering` 区分编码路径、`mode` 区分存储布局：`write_seconds` 包含来源读取、本地计算、Parquet 写出及本地结果验收；`publication_seconds` 包含布局选择/合并、摘要和对象登记；`fetch_seconds` 是回环网络逐块下载及摘要核验；`scan_seconds` 是下载后完整扫描。来源生成、服务启动、最后的袋/分桶正确性检查不在四个阶段内，不能把它们之和称为用户 SQL 请求延迟。进程 CPU 覆盖四阶段之间的完整区间，峰值 RSS 还包含来源生成；`ru_inblock/ru_oublock` 保留平台原始计数，不换算为物理读写字节。
+
+`consolidation_copy_bytes` 是合并循环实际复制的 payload 字节；Consolidated 为一份输出大小，Direct 为零，不代表缓存、Parquet spill、文件系统或网络的总 IO。`physical_output_files` 只统计生产端最终数据文件，排除 manifest、来源和消费者暂存文件。夹具及测量保留在输出打印的私有临时目录，失败样本同样保留；它们不是默认冷缓存样本，也不验证真实多机及容量。比较结果需连同固定源码/制品、主机负载、原始样本和注册报告一起解释；两轮样本只作诊断，不产生稳定百分比收益结论。
+
+三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和可被 Worker 访问的 `CSPARK_TEST_SHUFFLE_ADVERTISE_HOST`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景执行真实 LocalPlan Hash 聚合、重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。
+
+## 调度控制面规模 fixture
+
+`scheduler_scale`使用真实TaskSchedulerImpl、FIFO、ClusterRegistry和NetworkSchedulerBackend，轻量NetworkServer测试端只解码请求并返回合成结果。默认在本机执行64/512任务、1/8查询；不运行DuckDB、传输结果文件或验证SQL数据面。它验证选中数和清理后的预留均正确，并记录任务吞吐、从各Query提交到选中的p50/p95、进程CPU、进程累计峰值RSS及控制步骤数。延迟包含积压等待，吞吐不包含最终关闭清理；CPU同样截止全部选中，RSS峰值可能来自前一组，不可当作单组增量内存。
+
+统一入口先执行`python3 scripts/run_tests.py --list --tests scheduler_scale`，再按runner指南选择准备和运行参数。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`CSPARK_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`CSPARK_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
+
+专用端由已通过runner构建的`scheduler_scale_test --fixture-worker HOST:PORT NEW_DIRECTORY`启动，按隔离部署规则设置容器CPU/内存/PID限制，只读挂载匹配制品及依赖，使用独立目录和端口。停止只针对本次拥有的进程或容器，保留结果和环境记录。使用远端模式运行测试仍经`python3 scripts/run_tests.py --tests scheduler_scale`，不直接执行benchmark分支绕过runner。
+
+单独设置`CSPARK_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用和TaskSet placement墙钟时间；逐Task前序证明已移除，不再输出前序身份计数。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
+
+此fixture使用兼容Worker的状态读取路径，不包含主动状态通知批处理、PG规划、DAG多Stage、结果文件验收或物理万节点。它能帮助识别任务积压、多Query的TaskSet资源供给、同步RPC及有界工作池的控制面成本；不能外推为业务SQL吞吐或集群容量。共享机器上的资源上限也不提供CPU独占，必须随结果记录背景负载。

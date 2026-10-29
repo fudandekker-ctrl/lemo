@@ -8,25 +8,7 @@
 
 ## 固定上游与实际检查
 
-采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档固定摘要及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
-
-BoringSSL的官方Gitiles归档包含请求时刻的mtime，不能锁定整个压缩包的字节摘要。
-该项使用 `tar_content_sha256` v1：按路径排序的UTF-8 JSON记录（默认JSON分隔符，每条以换行结束），
-记录路径、mode、tar类型、链接目标和普通文件内容SHA-256，再计算整体SHA-256；
-忽略mtime、归档所有者和压缩头，拒绝重复/越界路径和不支持的类型。
-其他依赖仍按原始归档SHA-256校验，解包后的来源文件receipt继续逐文件核对。
-固定BoringSSL提交 `c63fadbde60a2224c22189d14c4001bbd2a3a629` 未变；
-从完整归档重建的Git树与[官方提交](https://boringssl.googlesource.com/boringssl/+/c63fadbde60a2224c22189d14c4001bbd2a3a629)
-公布的 `57f4b84b333d2a25f062fb271861813c64edc092` 一致，内容摘要固定为 `32ad0294…`。
-原始两份归档的路径、类型、权限、链接和内容相同，只有打包信息变化；
-测量与Git树核对在 `runs/q77-analysis-20261029/`。已检查Gitiles `ArchiveServlet.java`
-blob `39d7556b62df1b117cd8a2b98ca050050e21d2e2` 的归档树交接，但未声称审计线上服务版本。
-本批只修复来源获取验证，不修改gRPC/BoringSSL版本、运行时协议或故障恢复。
-准备入口反例覆盖元信息重打包、内容/路径/类型/mode/链接改变、缓存复用与损坏下载拒绝。
-本机runner契约34项与文档检查通过，Linux Release角色构建及`transport_rpc`通过；
-三机Q77单次完成，100行及顺序与旧结果一致，不代表全量Linux回归或性能稳态证明。
-
-
+采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。BoringSSL同一固定提交的Gitiles归档存在动态tar元数据，改用官方GitHub镜像同一提交的固定SHA归档，源码树等价核验见下节。保留main的可选完整归档树摘要校验能力，但当前BoringSSL pin仅配置固定归档SHA，不启用摘要替代。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
 
 已检查固定源码：
 
@@ -57,3 +39,7 @@ blob `39d7556b62df1b117cd8a2b98ca050050e21d2e2` 的归档树交接，但未声�
 保留 main 的成员 lease/report 围栏、Worker 资源和暂存清理、artifact 批量原子登记。原下载连接池由 gRPC data channel 复用承接；成员压力工具切换同一 gRPC 服务。检查固定上游 `src/core/server/server.cc` 的 ConnectionQuota 和 `channel_arg_names.h`，以公开 incoming connection 参数保留服务连接额度，POSIX backlog 由框架读取系统配置。新增本地真实 master/双模拟 Worker 检查；远端万级 gRPC 尚未验证。
 
 整合制品验证：`runs/test-runner/20261029T145317Z-0c3c4237/report.json`，主入口 10/10（transport_rpc、worker_local_plan、worker_node、worker_resources、cluster_registry、cluster_membership_scale、cluster_membership_gc、membership_wire、cluster_service、pg_network_frontend），独立 metadata_runtime 1/1，deployment/documentation/resident_binding/runner 4/4 辅助入口通过。新 membership_wire 覆盖反向 inventory、lease 注册、report 心跳、重连与过期身份拒绝；不代表万级容量验证。main 未改动的规划/执行代码复用其已有验证，不额外重跑完整业务集合。
+
+## 固定提交的归档校验
+
+BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。Gitiles 的动态归档包含生成时刻的 tar 时间戳，两次获取的归档摘要不同，不适合作为固定下载摘要；改用官方 GitHub 镜像同一提交的 codeload 归档，SHA-256 为 `b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e`。实际读取官方提交 JSON，并对归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，Gitiles 和 GitHub 归档重构出的根树均为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。

@@ -8,7 +8,7 @@
 
 `Transport.Call` 是 unary RPC，包含 command 与 bytes body，响应保留 status/body。角色的文本编码、版本门禁、身份和 Schema 校验不变；没有把公共计划全部改为 Protobuf。普通正文最大 8 MiB；gRPC message 额外允许 1 KiB envelope，角色可有更小限制。status 0/1/2/3 分别表示成功、请求/处理错误、网络/资源失效、忙。gRPC 的 RESOURCE_EXHAUSTED 映射 WorkerBusy，其余传输失败映射 NetworkError；角色错误正文仍由原协议解释。
 
-`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度，客户端核对 chunk 与总长度。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
+`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
 
 旧 CSP1 TCP 帧、复用协商及短连接回退已经退出。升级需要同一内部集群及调用工具一起部署；不承诺与旧二进制混跑。角色消息版本兼容规则独立保留。
 
@@ -28,7 +28,7 @@
 
 服务可通过 `ServerOptions` 配置连接额度、控制线程和排队数，默认分别为 128、6、32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
 
-批量 artifact 发布先验证全部文件与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
+`publish_batch` 的整文件与 `publish_segments` 的整文件/区间混合批次先验证全部文件、区间边界与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
 
 控制队列满或服务停止时返回 RESOURCE_EXHAUSTED；已取消且尚未派发的请求不执行 handler。已经执行的 handler 不因客户端 deadline 自动回滚。关闭服务取消 RPC，等待 callback/工作作业结束，再销毁服务资源。
 

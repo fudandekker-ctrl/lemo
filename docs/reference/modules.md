@@ -86,9 +86,11 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 和内存轮次仍是独立边界。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，直接驱动 StageExecutionState 分配轮次及完成/失败/失效转移；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
-- `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱；托管模式的 poll 只消费事件，不派发任务。TaskSet 接纳即公布就绪资格，继续复用共享 FIFO 和 ClusterRegistry。独立 CLI 使用同一上下文的同步驱动；`network_scheduler.hpp` 的 `NetworkTaskScheduler` 别名指向 `TaskSchedulerQuery`。
+- `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱；托管模式的 poll 只消费事件，不派发任务。TaskSet 接纳即登记 pending 摘要；控制线程先处理完成/失败，再按查询优先级及 Stage ID 分配共享 offers，ClusterRegistry 原子预留。Query ID 与完整 Attempt 身份分别索引查询、当前任务和历史。独立 CLI 使用同一上下文的同步驱动；`network_scheduler.hpp` 的 `NetworkTaskScheduler` 别名指向 `TaskSchedulerQuery`。
 - `master/task_set_manager.hpp` / `scheduling/task_set_manager.cpp`：TaskSetManager 独立持有一个 Stage 轮次内的任务、运行 Attempt、截止时间和已选结果；advance 处理任务状态与基础设施重试，FetchFailed 后成为退役 TaskSet。只取消/核对本任务集在途工作，迟到成功不能进入输出验收；无法确认终止时保留全局预留。
 - `master/scheduler_backend.hpp` / `scheduling/scheduler_backend.cpp`：SchedulerBackend 隔离成员刷新、容量视图、submit/status/cancel；NetworkSchedulerBackend 接现有 Worker RPC。托管且具备能力的 Worker 主动上报状态，TaskScheduler 按 Attempt/注册关系收取，终态后经既有 Backend 取一次元信息；旧能力及静态入口保留状态读取。通知不选择输出，也不拥有资源账本。查询关闭通过 TaskScheduler 的查询级委托调用 Backend::close_query；true/false/异常分别表示已关闭/draining/未知。Coordinator 保留重试和 Registry 核对，不再直接发送 close_query RPC。
+- 托管TaskSet保留main的事件邮箱、去重runnable队列和截止索引，Query每轮256步、状态推进单TaskSet64步轮转；接纳阶段依TaskSet FIFO消费剩余预算。独立准备/结果读取各最多2项，有状态准备/确认仍串行；发送future最多2项、准备至发送确认管线最多4项，缺少工作额度不提前预留远端槽位。
+- `master/dispatch_fence.hpp`：Coordinator在原终态锁下登记本地派发许可，锁外发送；取消关闭入口再排空全部许可，不能据本地额度释放未知远端资源。
 - `master/async_work.hpp`：master 内部有界工作池，不依赖 Worker 实现。通信池和结果池分别处理准备/派发/状态/取消与结果验收/诊断，回复经 future 交回控制线程。NetworkSchedulerBackend 的异步传输闭包捕获完整启动实例，不在后台读取可变节点列表。
 - QueryService 的 dispatcher 接纳有界查询调用上下文，负责规划、DAG 事件消费及最终交付；不再由固定两个线程同步承担所有查询的任务推进。取消等待不持有查询登记锁；内部 publication 接纳前等待在途取消裁决。Coordinator detach 后才关闭远端查询和销毁输出，构造失败及销毁也停止回调。
 - `NetworkSchedulingCallbacks`：同步交接取消检查、与取消串行化的提交、写入目标准备、输出验收准备、状态事件与诊断。PreparedTaskResult 的摘要和选中回调继续在注册围栏内配合原检查点格式使用。
@@ -96,7 +98,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `RepairInput` 与同步递归补算已移除。有效分区记录保留可用输出，新的 Stage Attempt 只提交缺失工作。生产者已经在修复时去重，迟报旧输入不能失效替换结果；修复中又丢失其他分区时，当前子集完成后继续提交剩余缺失分区。最终结果丢失也复用同一 DAG 事件泵。
 - `TaskFailureReason` 区分 TaskError、ExecutorLost、FetchFailed、Cancelled、InvalidResult。现有 Worker failed 仍是永久 SQL/输入错误，ExecutorLost 可重试，FetchFailed 交 DAG，取消和结果契约错误终止。任务失败计数与原有 query/stage/task 总 Attempt 上限分开；保留总上限，不宣称已完整移植 Spark ExceptionFailure 类型体系。
 
-调度状态转移与线协议、检查点及 AQE 物理修订分层。任务集校验允许依赖恢复提交 Stage 新轮次的缺失任务子集，禁止一次提交混合查询、Stage 或同一物理 Task 的多个 Attempt。调度器按提交顺序返回所选清单，协调器按完整 Attempt 身份读取已验收的 Worker 输出或表交接。查询终止后，Worker close 与全局资源核对继续由协调器组织。master 级 `FifoTaskQueue` 在 Query 接纳时确定顺序，在任务集输入就绪后参与槽位竞争。无就绪任务、所有候选实例均不可用或资源不足的前序任务不占用后续查询可用的容量；当前成员视图参与裁决，节点加入/恢复不必等待前序查询刷新本地缓存。取消和终态撤销该查询的所有排队项，未知执行的资源仍由注册表和 Worker close 核对。
+调度状态转移与线协议、检查点及 AQE 物理修订分层。任务集校验允许依赖恢复提交 Stage 新轮次的缺失任务子集，禁止一次提交混合查询、Stage 或同一物理 Task 的多个 Attempt。调度器按提交顺序返回所选清单，协调器按完整 Attempt 身份读取已验收的 Worker 输出或表交接。查询终止后，Worker close 与全局资源核对继续由协调器组织。master 级 `FifoTaskQueue` 只维护 Query 接纳优先级、TaskSet pending 摘要及派发诊断，不保存每个 Task 的候选 Worker，也不单独裁决跨查询顺序。TaskSchedulerImpl 统一按查询优先级、Stage ID 提供资源，TaskSetManager 的 pending 下标集合选择任务。没有就绪工作或无可用资源的 TaskSet 不占用容量，取消/退役清除其摘要；未知执行的资源仍由注册表和 Worker close 核对。
 
 `master/stage_execution.hpp` 是 DAG 决策的内存生命周期守卫：按固定计划验证依赖与任务子集，分配并校验 Stage 执行轮次、ready/submitted/completed/invalidated/failed/cancelled 等状态；轮次只在当前查询内分配，master 退出后查询失败并重新提交；诊断日志不授权输出复用。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
 
@@ -133,7 +135,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](../guides/deployment/frontend.md)。
 
-共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。
+Registry 的 `offers` 提供已扣除上报/预留并集占用的资源快照，`resource_domain` 仅作为一轮共享快照的身份，不被解引用。TaskScheduler 共享并递减 offers；Registry 的 `reserve` 再原子核对当前代次、状态和真实容量，不使用前序 Task 证明或 `can_reserve` 探测。`occupied_count` 由 inventory、预留、释放和 Query 关闭增量维护，不在每次容量检查重建集合。成员替换与未知终止规则保持原契约。
 
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](../design/frontend.md)。
 
@@ -163,17 +165,23 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash 和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 
 `master/output_tracker.hpp` / `master/query/output_tracker.cpp` 属于 master/query。OutputTracker 持有每个逻辑任务唯一有效的选中结果、Worker 启动/注册身份、Worker 物理块位置、字节和内容摘要、变更 epoch；MaterializationState 成为其内部完整阶段统计派生视图。Coordinator 不再另外维护 completed 与 stage_outputs；只保留调度围栏回调到 DAG 事件之间的短期待收集队列。输入绑定、精确失效、最终输出及统计读取统一使用 Tracker。Tracker 不探测存储、不选 Attempt、不决定依赖补算；调度、DAG 和验证过的持久检查点继续承担原职责。表发布类型供既有接口复用，不因此取得表提交权。见 [S03 记录](../work-items/S03-output-tracker.md)。
 
+## 批次行分区工具
+
+`common/partition_rows.hpp` / `src/common/partition_rows.cpp` 属于 `cspark_common`，只接收 plain C++ Hash/桶号与行数，返回借用的桶内行索引。executor 编码适配消费它，不引入 Worker、计划或 DuckDB 类型依赖；`partition_rows` 测试仅链接公共基础库。它与 master 的 RDD Partition/Split 分层，完整语义、固定上游依据及未迁移范围见[分区边界](../design/distributed-execution.md#shuffle-partition-boundaries)。
+
 ## S04 Shuffle 文件实现交接
 
 `master/shuffle_manager.hpp` / `master/query/shuffle_manager.cpp` 持有查询级 Exchange 布局登记和 Active/Retiring/Released 状态；BlockResolver 通过 OutputTracker 解析生产任务、端口和桶，也提供生产者/桶集合的完整块范围接口。布局登记不复制有效输出权威，不改调度选择或 DAG 恢复。Coordinator 在关闭文件服务并等待在途读取退出后释放登记和运行输出元数据；远程 Worker 仍遵循原 close_query 确认及未知占用规则。
 
-`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。Writer 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
+`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。`shuffle_io` 不再包含编码 Writer；`worker/duckdb_shuffle_writer` 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
+
+`worker/shuffle_io` 的 `materialize_shuffle_outputs` 在 Task 本地验收后、远程对象发布前，默认保留直接写出的桶文件；Worker 启动时显式选择 Consolidated 才将多桶 Hash/Range 端口的完整 Parquet payload 顺序合并为每端口一个容器。Worker Entry 持有按 manifest 下标排列的文件/offset/bytes 索引，Master 的选中块身份与 wire 不变；通用 transport 只提供不可变文件区间的 artifact 登记，不解释 Shuffle。Worker 摘要与结果保留读取同一索引，结果租约固定容器 inode 并按整个容器保守计费；查询关闭沿原发送/元数据读者排空后回收。详细布局、流式预留及限制见[Shuffle 设计](../design/distributed-execution.md#shuffle-materialization)。
 
 后续 Reader 的批次并发和 Worker 级读取/暂存许可属于同一 worker/shuffle_io；WorkerServer 组织输入索引、计量及任务退出后的私有输入清理。通用 RpcClient 只增加分块取消回调，不依赖 Worker 状态。当前并发交接及未验证边界见[主链路推进](../work-items/distributed-batch-execution.md)。
 

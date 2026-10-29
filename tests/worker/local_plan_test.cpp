@@ -257,7 +257,8 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
     require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy aggregate complete input/vector batch mismatch");
 
 }
-void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
+void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
+    cspark::PartitionWriteMode mode = cspark::PartitionWriteMode::Immediate) {
     using namespace cspark;
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
@@ -273,7 +274,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         std::vector<std::filesystem::path> paths;
         for (size_t bucket=0;bucket<count;++bucket)
             paths.push_back(directory/("writer-"+std::to_string(layout)+"-"+std::to_string(bucket)+".parquet"));
-        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key));
+        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
         uint64_t total=0;
@@ -290,6 +291,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         }
         require(total==6000,"writer lost or duplicated rows across batches");
     }
+    if (mode == PartitionWriteMode::Buffered) return; // Dedicated partitioned_output_types entry.
     // The v45 merge must retain every main type through offset windows and wire.
     const auto window_source=directory/"typed-window-input.parquet";
     executor.query("COPY ("+source+") TO "+sql_string(window_source.string())+" (FORMAT PARQUET)");
@@ -520,6 +522,35 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto value_actual="SELECT * FROM read_parquet("+sql_string(value_output.string())+")";
         require(executor.query("WITH expected AS MATERIALIZED ("+value_expected+"),actual AS MATERIALIZED ("+value_actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"typed frame values/chunk mismatch");
 
+    }
+    {
+        const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
+        const std::string input = "SELECT (i%3)::BIGINT p,CASE WHEN i%7=0 THEN NULL ELSE 'v-'||(i%33) END v FROM range(5000) t(i)";
+        std::vector<std::filesystem::path> files;
+        for (unsigned i=0;i<5;++i) files.push_back(directory/("range-writer-"+std::to_string(i)+".parquet"));
+        ParquetOutputWriter writer(executor,fields,files,0,false,true);
+        executor.query(input,[&](duckdb_data_chunk chunk) {writer.append(chunk);return true;});
+        const auto outputs = writer.finish();
+        uint64_t rows = 0;
+        for (unsigned i=0;i<5;++i) {
+            const auto expected = "SELECT * FROM ("+input+") t WHERE p="+std::to_string(i);
+            const auto actual = "SELECT * FROM read_parquet("+sql_string(files[i].string())+")";
+            require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+                "Range splitter changed row bag, empty buckets or precomputed IDs");
+            rows += outputs[i].rows;
+        }
+        require(rows==5000,"Range splitter lost cross-chunk rows");
+        for (const auto &invalid : {"-1::BIGINT", "5::BIGINT", "NULL::BIGINT"}) {
+            const auto path = directory/"invalid-range.parquet";
+            bool failed = false;
+            try {
+                ParquetOutputWriter bad(executor,{{1,"p",{},true}},{path,directory/"invalid-range-1.parquet"},0,false,true);
+                executor.query("SELECT p FROM (VALUES (0::BIGINT),("+std::string(invalid)+")) t(p)",
+                    [&](duckdb_data_chunk chunk) {bad.append(chunk);return true;});
+            } catch (const std::invalid_argument &) {failed=true;}
+            require(failed && !std::filesystem::exists(path),"invalid Range batch wrote a partial bucket");
+        }
     }
     // A file-open failure after another bucket was written must remain an error.
     bool rejected=false;
@@ -884,6 +915,10 @@ int main(int argc,char **argv) {
         setenv("CSPARK_WORKER_INTERVAL_TRACE", "1", 1);
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
+        if (argc==2 && std::string(argv[1])=="--buffered-writer-only") {
+            writer_contract(executor,directory,PartitionWriteMode::Buffered);
+            fs::remove_all(directory);return 0;
+        }
         multi_file_input_contract(executor,directory);
         if(argc==2 && std::string(argv[1])=="--multi-file-input-only") {fs::remove_all(directory);return 0;}
         {
@@ -1761,6 +1796,63 @@ int main(int argc,char **argv) {
         }
         require(join_rows == 4 && aggregate_rows == 1, "multiple typed output data");
         {
+            auto packed_spec = task;
+            packed_spec.output_directory = directory / "pack-contract" / "output";
+            fs::create_directories(packed_spec.output_directory);
+            auto candidate = manifest;
+            for (auto &file : candidate.outputs) {
+                const auto target = packed_spec.output_directory / file.path.filename();
+                fs::copy_file(file.path, target); file.path = target;
+            }
+            ShuffleMaterializationMetrics direct_metrics;
+            const auto direct = materialize_shuffle_outputs(packed_spec,candidate,[] {},MaterializedShuffleMode::Direct,&direct_metrics);
+            require(direct_metrics.copied_bytes==0 && direct.size()==candidate.outputs.size() &&
+                !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "direct storage copied bucket files");
+            for (size_t i=0;i<direct.size();++i)
+                require(!direct[i].segmented && direct[i].file==candidate.outputs[i].path &&
+                    direct[i].offset==0 && direct[i].bytes==candidate.outputs[i].bytes, "direct block identity changed");
+            unsigned checks = 0;
+            struct PackCancelled {};
+            bool stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] { if (++checks == 3) throw PackCancelled{}; },MaterializedShuffleMode::Consolidated); }
+            catch (const PackCancelled &) { stopped = true; }
+            require(stopped && !fs::exists(packed_spec.output_directory.parent_path()/"shuffle.tmp") &&
+                !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "cancelled consolidation leaked a container");
+            for (const auto &file : candidate.outputs) require(fs::exists(file.path), "cancelled packing removed an original block");
+            auto invalid = candidate; ++invalid.outputs.back().bytes; stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,invalid,[] {},MaterializedShuffleMode::Consolidated); }
+            catch (const std::exception &) { stopped = true; }
+            require(stopped, "packing accepted resized output metadata");
+            const auto blocks = materialize_shuffle_outputs(packed_spec,candidate,[] {},MaterializedShuffleMode::Consolidated);
+            std::map<uint32_t,uint64_t> offsets;
+            std::set<fs::path> containers;
+            for (size_t i = 0; i < blocks.size(); ++i) {
+                const auto &block = blocks[i]; const auto &file = candidate.outputs[i];
+                require(block.offset == offsets[file.port] && block.bytes == file.bytes, "packing changed block boundaries");
+                offsets[file.port] += file.bytes; containers.insert(block.file);
+                require(fingerprint_local_segment(block.file,block.offset,block.bytes).sha256 ==
+                    fingerprint_local_file(manifest.outputs[i].path).sha256, "packing changed a Parquet payload");
+                require(!fs::exists(file.path), "packing retained per-bucket files");
+            }
+            require(containers.size() == 2 && std::distance(fs::directory_iterator(packed_spec.output_directory.parent_path()/"shuffle"),
+                fs::directory_iterator{}) == 2, "multi-port packing did not produce one container per port");
+            packed_spec.output_directory = directory / "pack-late-cancel" / "output";
+            fs::create_directories(packed_spec.output_directory);
+            candidate = manifest;
+            for (auto &file : candidate.outputs) {
+                const auto target = packed_spec.output_directory / file.path.filename();
+                fs::copy_file(file.path,target); file.path = target;
+            }
+            stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] {
+                if (fs::exists(packed_spec.output_directory.parent_path()/"shuffle")) throw PackCancelled{};
+            },MaterializedShuffleMode::Consolidated); } catch (const PackCancelled &) { stopped = true; }
+            require(stopped && fs::exists(packed_spec.output_directory.parent_path()/"shuffle"),
+                "late consolidation cancellation was hidden");
+            // The task owner retains and cleans installed-but-unpublished bytes.
+            fs::remove_all(packed_spec.output_directory.parent_path());
+        }
+        {
             WorkerNode fixed(directory/"fixed",WorkerResourceConfig{"fixed",2,2,128000000,64000000,false});
             auto connection=fixed.open_task();auto other=fixed.open_task();
             auto fixed_task=task;fixed_task.identity.query_id="fixed-typed";fixed_task.output_directory=directory/"fixed-output";
@@ -1786,7 +1878,9 @@ int main(int argc,char **argv) {
         try { validate_result_layout(task, crossed); } catch (const std::exception &) { rejected = true; }
         require(rejected, "mixed output ports selected");
         {
+            setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
             WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
+            unsetenv("CSPARK_SHUFFLE_STORAGE"); // Worker captured its startup policy.
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
             const auto transfers_before=client.stats().files_sent;
@@ -1943,6 +2037,13 @@ int main(int argc,char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             } while (true);
             require(status.state == "succeeded" && status.result.has_value(), status.detail.c_str());
+            const auto remote_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
+                remote_task_key(remote.spec.identity);
+            require(fs::is_regular_file(remote_root/"shuffle/port-5.data") &&
+                fs::is_regular_file(remote_root/"shuffle/port-9.data"), "Worker did not install packed output storage");
+            for (const auto &file : status.result->outputs)
+                require(!fs::exists(remote_root/"output"/output_file_name(remote.spec.operation,file.port,file.partition)),
+                    "Worker retained original bucket files after publication");
             bool measured=false;uint64_t started=0,finished=0,total=0,input=0,compute=0,publish=0;
             do {
                 std::istringstream timing(client.attempt_timings(server.incarnation(),remote.spec.identity));
@@ -1993,8 +2094,52 @@ int main(int argc,char **argv) {
                 const auto downloaded = directory / (expected + ".parquet");
                 client.download(expected, file.bytes, downloaded);
                 hashes.push_back(fingerprint_local_file(downloaded).sha256);
+                require(executor.query("SELECT * FROM read_parquet("+sql_string(downloaded.string())+")").rows == file.rows,
+                    "packed block is not independently readable Parquet");
             }
             require(hashes == metadata_hashes, "Worker output digests differ from downloaded files");
+            {
+                LocalPlan plan; plan.inputs = {{0,join.schema}};
+                LocalPlanNode scan; scan.schema = join.schema;
+                plan.nodes = {scan}; plan.outputs = {{0,0,true}};
+                RemoteTask consumer; consumer.spec.identity = {"packed-consumer",0,0,0};
+                consumer.spec.operation = TaskOperation::LocalPlan; consumer.spec.local_plan = plan;
+                consumer.spec.output_directory = "/network/packed-consumer";
+                consumer.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                TaskInputPort port; port.port = 0;
+                for (const auto &file : status.result->outputs) {
+                    if (file.port != 5) continue;
+                    port.inputs.push_back(static_cast<uint32_t>(consumer.spec.inputs.size()));
+                    consumer.spec.inputs.push_back({file.path,file.bytes});
+                    consumer.files.push_back({server.endpoint(),file.path.filename().string(),file.bytes,{},{},InputOrigin::ExchangeOutput});
+                }
+                consumer.spec.input_ports = {port};
+                client.submit(server.incarnation(),consumer);
+                const auto until = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                for (;;) {
+                    const auto consumed = client.status(server.incarnation(),consumer.spec.identity);
+                    if (consumed.state == "succeeded") {
+                        require(consumed.result && consumed.result->outputs[0].rows == join_rows, "packed fan-in changed row bag");
+                        break;
+                    }
+                    require(consumed.state == "queued" || consumed.state == "running",consumed.detail.c_str());
+                    require(std::chrono::steady_clock::now()<until,"packed fan-in deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                const auto whole_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
+                    remote_task_key(consumer.spec.identity)/"output";
+                const auto whole = whole_root/output_file_name(TaskOperation::LocalPlan,0,0);
+                { std::ofstream append(whole,std::ios::binary|std::ios::app); append << 'x'; }
+                bool resized = false;
+                try { const auto completed = client.status(server.incarnation(),consumer.spec.identity);
+                    client.output_hashes(server.incarnation(),*completed.result); }
+                catch (const NetworkError &) { resized = true; }
+                require(resized,"whole-file output metadata ignored appended bytes");
+                while (!client.close_query(server.incarnation(),"packed-consumer")) {
+                    require(std::chrono::steady_clock::now()<until,"packed consumer cleanup deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
             try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
             catch (const std::exception &) { rejected = true; }
@@ -2218,8 +2363,11 @@ int main(int argc,char **argv) {
             {TypeKind::Integer}, true, 0, 0, {}, {}, 0, {big}})};
         failing.output_ports[1] = {9, OutputLayout::Single, 1, 0, 0};
         rejected = false;
-        try { execute_task(failing, &executor); } catch (const std::exception &) { rejected = true; }
-        require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
+        for (const auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+            rejected = false;
+            try { execute_task(failing, &executor, {}, mode); } catch (const std::exception &) { rejected = true; }
+            require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
+        }
         require(executor.query("SELECT 42").rows == 1, "adapter cleanup");
         std::cout << "PASS typed local Worker adapter: multiple ports, Join/SUM, NULL, empty, duplicates\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }

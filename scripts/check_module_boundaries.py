@@ -78,6 +78,22 @@ def main():
     for source in (ROOT / "src/frontend/pg").glob("*.c"):
         if "CSPARK_CLUSTER" in source.read_text():
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
+    # The materialized Shuffle core and row routing must not acquire an engine
+    # dependency through either a direct or a transitive public include.
+    pending = [ROOT / "include/cspark/worker/shuffle_io.hpp", ROOT / "src/worker/shuffle_io.cpp",
+               ROOT / "include/cspark/common/partition_rows.hpp", ROOT / "src/common/partition_rows.cpp"]
+    seen = set()
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/executor)', text):
+            errors.append(f"Shuffle core reaches engine dependency: {source.relative_to(ROOT)}")
+        for name in INCLUDE.findall(text):
+            if name.startswith("cspark/") and (ROOT / "include" / name).is_file():
+                pending.append(ROOT / "include" / name)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
     for name in ("src/master/planning/compute_graph.cpp", "src/master/planning/output.cpp", "src/worker/fragment_execution.cpp"):

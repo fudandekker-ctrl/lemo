@@ -21,6 +21,34 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_grpc_tree_pin_ignores_packaging_but_rejects_source_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def archive(name, stamp, content=b'api', mode=0o644, link='api.h'):
+                path = root / name
+                with tarfile.open(path, 'w:gz') as bundle:
+                    member = tarfile.TarInfo('api.h'); member.size = len(content)
+                    member.mtime = stamp; member.uid = stamp; member.mode = mode
+                    bundle.addfile(member, io.BytesIO(content))
+                    member = tarfile.TarInfo('alias'); member.type = tarfile.SYMTYPE
+                    member.linkname = link; member.mtime = stamp
+                    bundle.addfile(member)
+                return path
+            original = archive('original.tar.gz', 1)
+            repacked = archive('repacked.tar.gz', 2)
+            pin = {'sha256': grpc_bootstrap.sha256(original),
+                   'tree_sha256': grpc_bootstrap.archive_tree_sha256(original)}
+            self.assertNotEqual(grpc_bootstrap.sha256(original), grpc_bootstrap.sha256(repacked))
+            self.assertTrue(grpc_bootstrap.archive_verified(original, pin))
+            self.assertTrue(grpc_bootstrap.archive_verified(repacked, pin))
+            for changed in [archive('content.tar.gz', 2, content=b'bad'),
+                            archive('mode.tar.gz', 2, mode=0o755),
+                            archive('link.tar.gz', 2, link='outside')]:
+                self.assertFalse(grpc_bootstrap.archive_verified(changed, pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(repacked, {'sha256': pin['sha256']}))
+            truncated = root / 'truncated.tar.gz'; truncated.write_bytes(b'bad')
+            self.assertFalse(grpc_bootstrap.archive_verified(truncated, pin))
+
     def test_grpc_archive_links_remain_inside_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -57,19 +85,19 @@ class Contracts(unittest.TestCase):
                     bundle.addfile(member)
                 return output
             original = archive('original.tar.gz')
-            pin = {'tar_content_sha256': grpc_bootstrap.tar_content_sha256(original)}
+            pin = {'sha256': grpc_bootstrap.sha256(original), 'tree_sha256': grpc_bootstrap.archive_tree_sha256(original)}
             repacked = archive('repacked.tar.gz', mtime=123456, uid=1001)
             self.assertNotEqual(grpc_bootstrap.sha256(original), grpc_bootstrap.sha256(repacked))
-            self.assertTrue(grpc_bootstrap.archive_matches(repacked, pin))
+            self.assertTrue(grpc_bootstrap.archive_verified(repacked, pin))
             # Raw archive pins remain byte-exact for every other dependency.
-            self.assertFalse(grpc_bootstrap.archive_matches(repacked, {'sha256': grpc_bootstrap.sha256(original)}))
+            self.assertFalse(grpc_bootstrap.archive_verified(repacked, {'sha256': grpc_bootstrap.sha256(original)}))
             for i, change in enumerate([{'data': b'tampered'}, {'mode': 0o644},
                                         {'link': 'elsewhere'}, {'path': 'source/other.h'},
                                         {'file_type': tarfile.SYMTYPE}, {'duplicate': True}, {'path': '../escape'}]):
                 with self.subTest(change=change):
-                    self.assertFalse(grpc_bootstrap.archive_matches(archive(str(i)+'.tar.gz', **change), pin))
+                    self.assertFalse(grpc_bootstrap.archive_verified(archive(str(i)+'.tar.gz', **change), pin))
             invalid = root / 'invalid'; invalid.write_bytes(b'not an archive')
-            self.assertFalse(grpc_bootstrap.archive_matches(invalid, pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(invalid, pin))
 
     def test_gitiles_pin_is_enforced_for_cache_and_download_before_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -80,7 +108,7 @@ class Contracts(unittest.TestCase):
             lock = root / 'lock.json'
             lock.write_text(json.dumps([{'name': 'grpc', 'repository': 'example/grpc',
                 'commit': grpc_bootstrap.COMMIT, 'archive': 'grpc.tar.gz',
-                'tar_content_sha256': grpc_bootstrap.tar_content_sha256(valid)}]))
+                'sha256': grpc_bootstrap.sha256(valid), 'tree_sha256': grpc_bootstrap.archive_tree_sha256(valid)}]))
             cache = root / 'grpc-downloads'; cache.mkdir()
             cached = cache / 'grpc.tar.gz'; shutil.copyfile(valid, cached)
             destination = root / 'test-runner/grpc'
@@ -148,8 +176,11 @@ class Contracts(unittest.TestCase):
         selected = runner.select_tests(commands, tiers, 'all', [])
         self.assertEqual(set(selected['main']), set(commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote'})
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
+        self.assertEqual(runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])['auxiliary'], ['scheduler_remote'])
+        scheduler_remote = runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])
+        self.assertEqual(runner.features_for(scheduler_remote, commands), {'python'})
         remote = runner.select_tests(commands, tiers, 'all', ['membership_remote'])
         self.assertEqual(runner.features_for(remote, commands), {'python'})
         wire = runner.select_tests(commands, tiers, 'all', ['membership_wire'])

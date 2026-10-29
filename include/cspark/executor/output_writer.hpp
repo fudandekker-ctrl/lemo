@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/executor/executor.hpp"
+#include "cspark/common/partition_rows.hpp"
 #include <filesystem>
 #include <vector>
 
@@ -14,7 +15,8 @@ struct WrittenPartition {
 class ParquetOutputWriter {
 public:
     ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-        std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false, bool direct_buckets = false);
+        std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false,
+        bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate);
     ~ParquetOutputWriter();
     void append(duckdb_data_chunk chunk);
     std::vector<WrittenPartition> finish();

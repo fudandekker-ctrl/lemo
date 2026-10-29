@@ -113,3 +113,10 @@ Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `C
 聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。命令 14 的流水计时采用 v5，命令 17 的外层阶段格式不变；具体解释见 task-protocol.md。推进与验证见 work-items/input-compute-pipeline.md。
 
 2.0.0 的兼容计算 profile 显式启用 `legacy_metrics_format=true`，先选 JSON 再设置 `.json` 输出路径，保持现有摘要消费者字段。该上游格式开关已弃用；新格式迁移不在本次升级范围内。升级源码和验证边界见[审计记录](../../work-items/duckdb-2-upgrade-audit.md)。
+
+<a id="shuffle-storage-policy"></a>
+## 物化 Shuffle 存储选择
+
+`CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 保留显式对照路径，完整桶文件写出后再合并为每端口容器，由文件服务返回对应区间。后者减少最终文件数，但增加复制及峰值磁盘占用，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/distributed-execution.md#shuffle-materialization)。
+
+`CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 独立控制 Worker 编码适配，启动时固定，默认 `immediate`，空值/未知值拒绝启动。`partitioned` 先在共享 DuckDB 实例的受管列集合中缓冲多桶 Hash/Range 数据，按原内存/临时磁盘预算 spill，结束后逐桶按批次编码最终 Parquet；Single、单桶和表输出沿原路径。与存储选择正交，例如 `partitioned` + `direct` 不做事后容器复制。此选项仍需按数据形状测量，可能增加内存复制、spill IO 和小行组；不自动切换，也不保证加速。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。

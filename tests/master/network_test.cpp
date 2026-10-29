@@ -1769,9 +1769,10 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         if(loss) {
             NetworkClient client(second.endpoint);const auto instance=client.health();
             registry.register_worker(client.inventory(instance).worker_id,instance,second.endpoint);
-            hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place;
-            hooks.place=[&,place,instance](const auto &candidates,size_t start,const TaskIdentity &id) {
-                auto assigned=place(candidates,start,id);
+            hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place_offers;
+            check(bool(place),"FIFO resource-offer placement hook missing");
+            hooks.place_offers=[&,place,instance](auto &offers,size_t start,const TaskIdentity &id) {
+                auto assigned=place(offers,start,id);
                 if(assigned && id.stage_id==merge->id && !removed) {
                     const auto key=remote_task_key({id.query_id,map->id,0,0});
                     const auto name=output_file_name(TaskOperation::LocalPlan,map->local_plan->outputs[0].id,0);
@@ -1936,6 +1937,7 @@ void run_memory_state(const fs::path &root) {
     const auto output=query.aggregate({source},"",4);
     int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
     check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
+    check(!query.request_cancel(),"late cancellation overwrote successful publication");
     for(const auto &entry:fs::recursive_directory_iterator(root/"query")) {
         const auto name=entry.path().filename().string(),ext=entry.path().extension().string();
         check(ext!=".reservation" && ext!=".remote" && ext!=".selected" && name!="execution.context" && name!="stage-rounds" && name!="coordinator.lock","memory query persisted recovery state");
@@ -1943,7 +1945,22 @@ void run_memory_state(const fs::path &root) {
     cspark::NetworkCoordinator failed(root/"failed",{server.endpoint()});
     rejects([&]{failed.aggregate({root/"missing.parquet"});},"missing input");
     check(!fs::exists(root/"failed/query.failed") && !fs::exists(root/"failed/tasks"),"failed query wrote recovery authority");
-    std::cout<<"PASS memory-only success/failure, validated results and no restart state\n";
+    check(!failed.request_cancel(true),"pre-commit cancellation overwrote failed execution");
+    cspark::NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"replay-source");
+    depot.publish("source",source);depot.start();
+    const auto request=simple_task("dispatch-replay",{depot.endpoint(),"source",fs::file_size(source),{},{},cspark::InputOrigin::Unknown});
+    cspark::NetworkClient client(server.endpoint());const auto session=client.health();
+    drop_submit_reply(server.endpoint(),session,request);
+    client.submit(session,request);
+    const auto deadline=std::chrono::steady_clock::now()+10s;
+    do {
+        const auto status=client.status(session,request.spec.identity);
+        if(status.state=="succeeded") {check(status.executions==1,"lost reply executed same Attempt twice");break;}
+        check(status.state!="failed" && std::chrono::steady_clock::now()<deadline,"lost reply task failed/timed out");
+        std::this_thread::sleep_for(5ms);
+    } while(true);
+    check(client.close_query(session,"dispatch-replay"),"replayed query did not close");
+    std::cout<<"PASS memory-only outcomes, lost submit reply deduplication and no restart state\n";
 }
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));

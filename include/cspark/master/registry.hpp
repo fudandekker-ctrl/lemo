@@ -5,6 +5,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <condition_variable>
 #include <thread>
 
@@ -42,6 +43,8 @@ private:
         bool draining = false;
         std::chrono::steady_clock::time_point seen;
         std::map<std::string, Reservation> reservations;
+        std::unordered_set<std::string> active_keys;
+        uint32_t occupied_count = 0;
         std::set<std::string> closing_queries;
         std::string last_cleanup_query;
         bool reports = false, cleanup_running = false;
@@ -68,7 +71,9 @@ private:
     Record *find_locked(const SchedulingWorker &worker);
     static uint32_t occupied(const Record &record);
     bool reserve(const SchedulingWorker &, const TaskIdentity &);
-    bool reserve_prioritized(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &);
+    static void update_inventory(Record &, WorkerInventory);
+    static void erase_reservation(Record &, const std::string &);
+    static void erase_query_reservations(Record &, const std::string &);
     void release(const SchedulingWorker &, const TaskIdentity &);
     bool valid(const SchedulingWorker &);
     void finish_query(const SchedulingWorker &, const std::string &, bool);
