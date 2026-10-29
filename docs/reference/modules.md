@@ -48,6 +48,14 @@ Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-ne
 与完整组聚合；全局/未证明的形状使用 Gather 与单 Task 原生聚合，
 `native_planning/partial.cpp` 对具备状态合同的聚合融合局部状态生成并增加最终合并，
 `state.cpp` 负责固定 DuckDB 类型化状态值的 BLOB 编解码和实际图状态标记检查。
+`distribution.cpp::native_partitioned_group_key` 沿真实 ColumnBinding 证明普通分组
+继承 INNER Join Hash 键；`split.cpp` 优先把完整聚合融合进 Join 消费 Stage，
+`stage.cpp` 沿用成对 Shuffle 覆盖校验。此路径不新增输出分布事实或调度状态权威，
+见[Exchange 复用记录](../work-items/native-exchange-reuse.md)。
+`split.cpp::lower_native_query` 同时接受已证明 RowLocal 或显式 PartialAggregate 的单源图，
+每个固定文件独占一个源 Task（typed empty 保留一个），单源聚合沿原有末端 Hash/Gather 合并。
+`query.cpp` 按 owned 关系数量构造直接 FROM 或 Join；单源 Native Query v4 的值校验/codec
+仍归 plan，PG 直接 RangeTblRef 的绑定与缓存适配仍归 frontend，不新增 Worker 协议或状态权威。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

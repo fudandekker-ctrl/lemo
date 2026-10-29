@@ -188,7 +188,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 "table output must be a terminal result port");
         }
         if (stage.native_fragment) {
-            require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3), "native Stage requires format 2 or 3");
+            require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
+                stage.native_fragment->format_version == 4), "native Stage requires format 2, 3 or 4");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -250,7 +251,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const bool complete = stage.tasks.size() == 1 && std::all_of(task.input_ports.begin(), task.input_ports.end(),
                     [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
                 if (complete) continue;
-                require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate || contract.scope==NativePartitionScope::PartialAggregate, "native Single requires complete inputs");
+                require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate ||
+                    contract.scope == NativePartitionScope::PartialAggregate || contract.scope == NativePartitionScope::HashJoinAggregate,
+                    "native Single requires complete inputs");
                 std::optional<std::pair<uint32_t, std::set<uint32_t>>> layout;
                 for (const auto &key : contract.keys) {
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });

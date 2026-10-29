@@ -75,6 +75,8 @@
 - [PG 原生聚合与 Gather](pg-native-aggregate-gather.md)
 - [PG 原生分组 Hash 完整聚合](pg-native-grouped-hash.md)
 - [PG 原生分段聚合与状态合并](pg-native-partial-aggregate.md)
+- [原生 Join 分布复用与完整聚合融合](native-exchange-reuse.md)
+- [原生规划诊断、显式路径边界与只规划 Explain](native-planning-diagnostics.md)
 
 - [M01：master 基础执行控制闭环](M01-result.md)
 - [M02 实施进度与验证证据](M02-progress.md)
@@ -227,3 +229,5 @@
 - [Q2 MIN/MAX 小阶段合并](q2-minmax-coalescing-20261028.md)
 
 - [关联 COUNT DISTINCT 的 master 迁移](adapter-distinct-boundary.md)
+
+- [原生单源查询与聚合](native-single-source.md)：单源值合同、单 Stage 读取、两 Stage 聚合及验证边界。

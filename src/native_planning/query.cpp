@@ -76,49 +76,70 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value) {
     throw std::invalid_argument("unsupported native Query expression kind="+std::to_string(unsigned(value->kind))+" name="+value->name);
 }
 }
+NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
+    : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
+      phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
 ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fixed,uint32_t buckets) {
-    validate_bound_plan(query);require(query.native_query,"missing native Query marker");
-    const auto &select=*query.relational;
-    d::DuckDB database(nullptr);d::Connection connection(database);
-    std::vector<NativeSourceFiles> sources;
-    d::unique_ptr<d::TableRef> inputs[2];
-    for(size_t i=0;i<2;++i) {
-        const auto &relation=select.relations[i];const auto found=fixed.find(relation.table);
-        require(found!=fixed.end(),"unresolved native source");const auto &actual=found->second;
-        require(actual.schema==relation.definition.schema && bool(actual.snapshot)==bool(relation.definition.snapshot),"stale native source signature");
-        if(actual.snapshot) {
-            const auto &a=*actual.snapshot,&b=*relation.definition.snapshot;
-            require(a.table_id==b.table_id && a.catalog_revision==b.catalog_revision && a.snapshot_id==b.snapshot_id && a.metadata_uri==b.metadata_uri,
-                "stale native source snapshot");
+    const char *phase="query_validation", *code="invalid_native_query";
+    try {
+        require(query.native_query,"missing native Query marker");validate_bound_plan(query);
+        if(!buckets || buckets>4096)throw NativeQueryPlanningError(phase,"invalid_buckets","native bucket count must be 1..4096");
+        const auto &select=*query.relational;
+        phase="native_binding";code="native_initialization_failed";
+        d::DuckDB database(nullptr);d::Connection connection(database);
+        phase="source_binding";code="invalid_source_contract";
+        std::vector<NativeSourceFiles> sources;
+        d::unique_ptr<d::TableRef> inputs[2];
+        for(size_t i=0;i<select.relations.size();++i) {
+            const auto &relation=select.relations[i];const auto found=fixed.find(relation.table);
+            if(found==fixed.end())throw NativeQueryPlanningError(phase,"unresolved_source","unresolved native source: "+relation.table);
+            const auto &actual=found->second;
+            if(actual.schema!=relation.definition.schema || bool(actual.snapshot)!=bool(relation.definition.snapshot))
+                throw NativeQueryPlanningError(phase,"stale_source_signature","stale native source signature: "+relation.table);
+            if(actual.snapshot) {
+                const auto &a=*actual.snapshot,&b=*relation.definition.snapshot;
+                if(a.table_id!=b.table_id || a.catalog_revision!=b.catalog_revision || a.snapshot_id!=b.snapshot_id || a.metadata_uri!=b.metadata_uri)
+                    throw NativeQueryPlanningError(phase,"stale_source_snapshot","stale native source snapshot: "+relation.table);
+            }
+            if(!actual.object_uris.empty() || (actual.empty_source?!actual.files.empty():actual.files.empty()))
+                throw NativeQueryPlanningError(phase,"unsupported_source","native Query requires fixed local files/typed empty: "+relation.table);
+            NativeTaskSource source{relation.id,relation.table,actual.schema};
+            register_native_fragment_source(connection,native_source_definition(source));
+            inputs[i]=connection.TableFunction(native_source_function(relation.id))->Alias("s"+std::to_string(relation.id))->GetTableRef();
+            sources.push_back({std::move(source),actual.files});
         }
-        require(actual.object_uris.empty() && (actual.empty_source?actual.files.empty():!actual.files.empty()),"native Query requires fixed local files/typed empty");
-        NativeTaskSource source{relation.id,relation.table,actual.schema};
-        register_native_fragment_source(connection,native_source_definition(source));
-        inputs[i]=connection.TableFunction(native_source_function(relation.id))->Alias("s"+std::to_string(relation.id))->GetTableRef();
-        sources.push_back({std::move(source),actual.files});
-    }
-    auto node=d::make_uniq<d::SelectNode>();auto join=d::make_uniq<d::JoinRef>();
-    join->left=std::move(inputs[0]);join->right=std::move(inputs[1]);join->condition=expression(select.join_condition);
-    node->from_table=std::move(join);
-    if(select.filter)node->where_clause=expression(select.filter);
-    for(const auto &group:query.native_groups)node->groups.group_expressions.push_back(expression(group));
-    if(query.native_having)node->having=expression(query.native_having);
-    for(size_t i=0;i<select.projections.size();++i) {
-        auto value=expression(select.projections[i].expression);value->SetAlias(d::Identifier(select.output_schema[i].name));
-        node->select_list.push_back(std::move(value));
-    }
-    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
-    auto plan=plan_native_query(connection,std::move(statement));
-    ExecutionPlan result;
-    if(native_fragment_sources(*plan.root).empty()) {
-        // Source-free plans include empty results and scalar aggregates over an empty input.
-        require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
-        PlanStage stage;stage.id=1;stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{},select.output_schema);
-        PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
-        result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
-    } else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
-    else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
-    for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
-    validate_plan(result);return result;
+        phase="expression_adapter";code="unsupported_expression";
+        auto node=d::make_uniq<d::SelectNode>();
+        if(select.relations.size()==1)node->from_table=std::move(inputs[0]);
+        else {
+            auto join=d::make_uniq<d::JoinRef>();
+            join->left=std::move(inputs[0]);join->right=std::move(inputs[1]);join->condition=expression(select.join_condition);
+            node->from_table=std::move(join);
+        }
+        if(select.filter)node->where_clause=expression(select.filter);
+        for(const auto &group:query.native_groups)node->groups.group_expressions.push_back(expression(group));
+        if(query.native_having)node->having=expression(query.native_having);
+        for(size_t i=0;i<select.projections.size();++i) {
+            auto value=expression(select.projections[i].expression);value->SetAlias(d::Identifier(select.output_schema[i].name));
+            node->select_list.push_back(std::move(value));
+        }
+        auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
+        phase="native_binding";code="invalid_native_plan";
+        auto plan=plan_native_query(connection,std::move(statement));
+        phase="distributed_planning";code="unsupported_distributed_plan";
+        ExecutionPlan result;
+        if(native_fragment_sources(*plan.root).empty()) {
+            // Source-free plans include empty results and scalar aggregates over an empty input.
+            require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
+            PlanStage stage;stage.id=1;stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{},select.output_schema);
+            PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
+            result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
+            result.strategy_reason="native source-free plan / complete result";
+        } else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
+        else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
+        for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
+        validate_plan(result);return result;
+    } catch(const NativeQueryPlanningError &) {throw;}
+    catch(const std::invalid_argument &error) {throw NativeQueryPlanningError(phase,code,error.what());}
 }
 } // namespace cspark

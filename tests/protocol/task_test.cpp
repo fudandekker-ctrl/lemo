@@ -145,6 +145,16 @@ void protocol_tests(const fs::path &root) {
         states.native_fragment->partitioning={cspark::NativePartitionScope::PartialAggregate,{}};
         require(cspark::native_task_protocol(*states.native_fragment)==9 &&
             cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(states)))==cspark::encode_task_spec(states),"partial state Task v9 roundtrip");
+        auto reused=aggregate;reused.native_fragment->format_version=4;
+        auto second_source=reused.native_fragment->sources[0];second_source.port=2;second_source.identity="second-source";
+        reused.native_fragment->sources.push_back(second_source);
+        reused.inputs.push_back({root/"native-input-2.parquet",10});reused.input_ports={{1,{0}},{2,{1}}};
+        reused.native_fragment->partitioning={cspark::NativePartitionScope::HashJoinAggregate,{{1,1},{2,1}}};
+        const auto version10=cspark::encode_task_spec(reused);
+        require(version10.rfind("CSPARK_TASK 10\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(version10))==version10,"reused Join aggregate Task v10 roundtrip");
+        auto downgraded10=version10;downgraded10.replace(0,std::string("CSPARK_TASK 10").size(),"CSPARK_TASK 9");
+        rejects([&]{cspark::decode_task_spec(downgraded10);},"reused Join aggregate accepted Task v9 downgrade");
         states.native_fragment->format_version=2;
         rejects([&]{cspark::encode_task_spec(states);},"partial state accepted native format 2");
         auto invalid=partitioned;invalid.output_ports[0].key_field=999;

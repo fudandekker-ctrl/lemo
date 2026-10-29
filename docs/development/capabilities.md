@@ -6,16 +6,29 @@
 
 当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
-可选 `cspark.native_planning` 路径单独限定为两个直接来源的 INNER 等值 Join、受限表达式/参数，
+可选 `cspark.native_planning` 路径单独限定为一个直接来源或两个直接来源的 INNER 等值 Join、受限表达式/参数，
 及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING。具备状态合同的 COUNT、
-数值 SUM/AVG 和固定宽度 MIN/MAX 使用 partial→Hash/Gather→final；其他聚合保留完整组
+数值 SUM/AVG 和固定宽度 MIN/MAX 在未证明组共同定位时使用 partial→Hash/Gather→final；
+若普通分组键继承 INNER Join Hash 键，优先将完整聚合融合在 Join 消费 Stage，
+省去第二次 Exchange 和状态拆分。其他聚合保留完整组
 Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。SUM/AVG 输出需显式适配类型。
-该路径使用固定 DuckDB 2.0.0，状态片段需 Task v9，完整分组 Hash 沿用 v8，
+单源扫描/过滤/投影为单 Stage；分组/全局聚合复用状态合并或完整聚合路径，通常为两 Stage，
+无来源的常量空结果或聚合为单完整 Task。单源使用独立 Native Query v4，旧双源 v1/v2/v3 不变，
+见[单源接入记录](../work-items/native-single-source.md)。
+该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
+状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，
 不自动继承下表全部默认路径能力；完整准入和限制见[原生入口](../design/frontend.md#原生-query-入口)，
 验收见[聚合记录](../work-items/pg-native-aggregate-gather.md)及
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
-[分段聚合记录](../work-items/pg-native-partial-aggregate.md)。
+[分段聚合记录](../work-items/pg-native-partial-aggregate.md)及
+[Exchange 复用记录](../work-items/native-exchange-reuse.md)。
+
+原生路径的 `on/off` 保持显式选择，不在拒绝或执行错误后自动回退；已知规划拒绝包含 phase/code/reason，
+权限和固定来源错误保留各自边界。普通原生 PG EXPLAIN 已接只规划请求，复用授权和编译，
+展示真实 Stage/Exchange 及策略原因，不创建 Query 或派发 Worker；Worker 能力仍在执行派发前检查。
+CLI 原生 `--bound-plan` 也进入相同编译器。选定验证及未验证范围见
+[原生规划诊断记录](../work-items/native-planning-diagnostics.md)。
 
 ## 支持范围与源码坐标
 

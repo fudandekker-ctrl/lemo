@@ -33,6 +33,91 @@ bool ordinary_join(duckdb::JoinType type) {
     return type == J::INNER || type == J::LEFT || type == J::RIGHT || type == J::OUTER ||
         type == J::SEMI || type == J::ANTI || type == J::RIGHT_SEMI || type == J::RIGHT_ANTI;
 }
+struct PartitionedFields {
+    std::vector<uint32_t> fields;
+    bool grouped = false;
+};
+bool row_local_input(duckdb::LogicalOperator &op) {
+    using O = duckdb::LogicalOperatorType;
+    if (op.type == O::LOGICAL_GET) return op.children.empty();
+    return (op.type == O::LOGICAL_FILTER || op.type == O::LOGICAL_PROJECTION) &&
+        op.children.size() == 1 && row_local_input(*op.children[0]);
+}
+PartitionedFields partitioned_fields(duckdb::LogicalOperator &op, uint32_t buckets) {
+    using O = duckdb::LogicalOperatorType;
+    const auto output = op.GetColumnBindings();
+    PartitionedFields result;
+    if (op.type == O::LOGICAL_COMPARISON_JOIN && op.children.size() == 2) {
+        const auto &join = op.Cast<duckdb::LogicalComparisonJoin>();
+        if (join.join_type != duckdb::JoinType::INNER ||
+            !row_local_input(*op.children[0]) || !row_local_input(*op.children[1])) return result;
+        // Use exactly the equality chosen by lowering, not another equivalent-looking predicate.
+        const auto demands = native_distribution_requirements(op, buckets).front();
+        for (size_t side = 0; side < 2; ++side) {
+            const auto &demand = demands.children[side];
+            if (demand.kind != NativeDistributionKind::Hash || !demand.key_field) return {};
+            auto &child = *op.children[side];
+            const auto bindings = child.GetColumnBindings();
+            if (*demand.key_field >= bindings.size()) return {};
+            for (uint32_t i = 0; i < output.size(); ++i) {
+                if (output[i] == bindings[*demand.key_field] && i < op.types.size() &&
+                    op.types[i] == child.types[*demand.key_field]) result.fields.push_back(i);
+            }
+        }
+        return result;
+    }
+    if (op.children.size() != 1) return result;
+    if (op.type != O::LOGICAL_FILTER && op.type != O::LOGICAL_PROJECTION &&
+        op.type != O::LOGICAL_AGGREGATE_AND_GROUP_BY) return result;
+    auto &child = *op.children[0];
+    auto inherited = partitioned_fields(child, buckets);
+    if (inherited.fields.empty()) return result;
+    result.grouped = inherited.grouped;
+    if (op.type == O::LOGICAL_FILTER) {
+        const auto bindings = child.GetColumnBindings();
+        for (uint32_t i = 0; i < output.size(); ++i) for (auto key : inherited.fields) {
+            if (output[i] == bindings[key] && i < op.types.size() && op.types[i] == child.types[key]) {
+                result.fields.push_back(i);
+                break;
+            }
+        }
+        return result;
+    }
+    const auto inherited_key = [&](const duckdb::Expression &expression) {
+        const auto index = field(child, expression);
+        return index && std::find(inherited.fields.begin(), inherited.fields.end(), *index) != inherited.fields.end();
+    };
+    if (op.type == O::LOGICAL_PROJECTION) {
+        for (uint32_t i = 0; i < op.expressions.size(); ++i) {
+            if (i < output.size() && i < op.types.size() &&
+                op.types[i] == op.expressions[i]->GetReturnType() && inherited_key(*op.expressions[i]))
+                result.fields.push_back(i);
+        }
+        return result;
+    }
+    const auto &aggregate = op.Cast<duckdb::LogicalAggregate>();
+    // Lowering and worker validation fuse one aggregate over one join only.
+    // A second grouping boundary needs its own distributed planning proof.
+    if (inherited.grouped) return {};
+    if (aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1)
+        return {};
+    if (!aggregate.grouping_sets.empty()) {
+        const auto &set = aggregate.grouping_sets[0];
+        if (set.size() != aggregate.groups.size()) return {};
+        for (size_t i = 0; i < aggregate.groups.size(); ++i)
+            if (!set.count(duckdb::ProjectionIndex(i))) return {};
+    }
+    result.grouped = true;
+    for (uint32_t i = 0; i < aggregate.groups.size(); ++i) {
+        const auto binding = duckdb::ColumnBinding(aggregate.group_index, duckdb::ProjectionIndex(i));
+        if (!inherited_key(*aggregate.groups[i])) continue;
+        for (uint32_t j = 0; j < output.size(); ++j) {
+            if (output[j] == binding && j < op.types.size() &&
+                op.types[j] == aggregate.groups[i]->GetReturnType()) result.fields.push_back(j);
+        }
+    }
+    return result;
+}
 void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> &path,
     std::vector<NativeOperatorRequirements> &result) {
     using O = duckdb::LogicalOperatorType;
@@ -97,5 +182,11 @@ std::vector<NativeOperatorRequirements> native_distribution_requirements(
     std::vector<uint32_t> path;
     visit(root, buckets, path, result);
     return result;
+}
+std::optional<uint32_t> native_partitioned_group_key(duckdb::LogicalOperator &root, uint32_t buckets) {
+    if (!buckets || buckets > 4096) throw std::invalid_argument("native distribution: invalid bucket count");
+    const auto proof = partitioned_fields(root, buckets);
+    if (!proof.grouped || proof.fields.empty()) return {};
+    return proof.fields.front();
 }
 } // namespace cspark

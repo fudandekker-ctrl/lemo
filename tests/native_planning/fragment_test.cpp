@@ -1,10 +1,12 @@
 #include "cspark/native_planning/fragment.hpp"
+#include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/state.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/common/error_data.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/appender.hpp>
@@ -472,13 +474,36 @@ void automatic_stage_contracts() {
     const auto global_stage=lower_native_aggregate(connection,global,{a,b},{{1,"n",{},true}},7);
     require(global_stage.stages.back().tasks.size()==1 && global_stage.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,"global aggregate lost Gather");
     auto variable=plan_native_query(connection,parse(connection,
-        "SELECT x.k AS g,min(y.label) AS label FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY x.k"));
+        "SELECT x.v AS g,min(y.label) AS label FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY x.v"));
     const auto complete=lower_native_aggregate(connection,variable,{a,b},{{1,"g",{},true},{2,"label",{TypeKind::Varchar},true}},7);
     require(complete.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
         complete.stages[2].native_fragment->format_version==2 && complete.stages.back().native_fragment->format_version==2,
         "variable-size MIN did not retain complete-group fallback");
+    for(const std::string &key:{"x.k","y.k"}) {
+        auto reused=plan_native_query(connection,parse(connection,"SELECT "+key+" AS g,count(*) AS n "
+            "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY "+key));
+        require(native_partitioned_group_key(*reused.root,7).has_value(),"Join group key proof missing");
+        const auto reused_stages=lower_native_aggregate(connection,reused,{a,b},{{1,"g",{},true},{2,"n",{},true}},7);
+        require(reused_stages.stages.size()==3 && reused_stages.stages.back().tasks.size()==7 &&
+            reused_stages.stages.back().native_fragment->format_version==4 &&
+            reused_stages.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoinAggregate,
+            "Join aggregate did not reuse existing buckets");
+        require(encode_plan(decode_plan(encode_plan(reused_stages,"reuse"),"reuse"),"reuse")==
+            encode_plan(reused_stages,"reuse"),"reused aggregate Stage codec");
+    }
+    require(!native_partitioned_group_key(*aggregate.root,7),"payload grouping falsely reused Join buckets");
+    require(!native_partitioned_group_key(*global.root,7),"global aggregate falsely reused Join buckets");
     // Inspect the proof directly: optimization may rewrite grouping sets to an unsupported CTE.
     execute(connection,"PRAGMA disable_optimizer");
+    for(const std::string &key:{"x.v","x.k+1","CAST(x.k AS INTEGER)"}) {
+        auto unproved=plan_native_query(connection,parse(connection,"SELECT "+key+" AS g,count(*) AS n "
+            "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY "+key));
+        require(!native_partitioned_group_key(*unproved.root,7),"computed or payload group falsely reused buckets");
+    }
+    auto outer_group=plan_native_query(connection,parse(connection,
+        "SELECT x.k AS g,count(*) AS n FROM cspark_fragment_input_1() x LEFT JOIN cspark_fragment_input_2() y "
+        "ON x.k=y.k GROUP BY x.k"));
+    require(!native_partitioned_group_key(*outer_group.root,7),"outer Join falsely reused buckets");
     auto sets=plan_native_query(connection,parse(connection,
         "SELECT k AS g,count(*) AS n FROM cspark_fragment_input_1() GROUP BY GROUPING SETS ((k),())"));
     const auto sets_fragment=serialize_native_fragment(connection,sets);
@@ -506,6 +531,129 @@ void automatic_stage_contracts() {
     for(size_t i=0;i<fields.size();++i) require(fields[i].id==i+1 && fields[i].nullable,"intermediate field identity/nullability");
 }
 
+namespace {
+void single_source_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    register_native_fragment_source(connection,source_a());
+    NativeSourceFiles source{{1,"orders@snapshot-11",{{1,"k",{},true},{2,"v",{},true},
+        {3,"unused",{TypeKind::Varchar},true}}},{"/native/one.parquet","/native/two.parquet"}};
+    const Schema output{{1,"k",{},true},{2,"payload",{},true}};
+    auto plan=plan_native_query(connection,parse(connection,
+        "SELECT k,v+1 AS payload FROM cspark_fragment_input_1() WHERE v>0"));
+    const auto before=serialize_native_fragment(connection,plan).payload;
+    const auto scan=lower_native_query(connection,plan,{source},output,7);
+    require(scan.stages.size()==1 && scan.result_stage==1 && scan.stages[0].tasks.size()==2,
+        "single-source pipeline did not preserve fixed file task domains");
+    require(scan.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal &&
+        scan.stages[0].exchanges.empty(),"single-source row-local query added an Exchange");
+    for(size_t i=0;i<source.files.size();++i) {
+        const auto &task=scan.stages[0].tasks[i];
+        require(task.inputs.size()==1 && task.inputs[0].file==source.files[i] &&
+            task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Source &&
+            task.input_ports[0].inputs==std::vector<uint32_t>{0},"single-source task repeated another file domain");
+    }
+    require(serialize_native_fragment(connection,plan).payload==before,"single-source lowering changed input graph");
+    require(encode_plan(decode_plan(encode_plan(scan,"single"),"single"),"single")==encode_plan(scan,"single"),
+        "single-source Stage codec");
+    auto empty=source;empty.files.clear();
+    const auto empty_scan=lower_native_query(connection,plan,{empty},output,7);
+    require(empty_scan.stages[0].tasks.size()==1 && empty_scan.stages[0].tasks[0].inputs[0].empty,
+        "single-source empty input lost its typed task");
+    auto grouped=plan_native_query(connection,parse(connection,
+        "SELECT k AS g,count(*) AS n,CAST(sum(v) AS BIGINT) AS total FROM cspark_fragment_input_1() GROUP BY k HAVING count(*)>1"));
+    const Schema grouped_output{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true}};
+    fails([&]{lower_native_query(connection,grouped,{source},grouped_output,7);},"row-local or partial aggregate");
+    const auto aggregate=lower_native_aggregate(connection,grouped,{source},grouped_output,7);
+    require(aggregate.stages.size()==2 && aggregate.stages[0].tasks.size()==2 && aggregate.stages[1].tasks.size()==7,
+        "single-source grouped partial aggregation Stage shape");
+    require(aggregate.stages[0].native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate &&
+        aggregate.stages[0].native_fragment->partitioning.keys.empty() && aggregate.stages[0].native_fragment->format_version==3 &&
+        aggregate.stages[1].native_fragment->partitioning.scope==NativePartitionScope::HashAggregate,
+        "single-source grouped partial state contracts");
+    require(aggregate.stages[1].tasks[0].inputs.size()==2,"single-source final group omitted a source task");
+    auto incomplete=aggregate;incomplete.stages[1].tasks[0].inputs.pop_back();
+    incomplete.stages[1].tasks[0].input_ports[0].inputs.pop_back();
+    fails([&]{validate_plan(incomplete);},"incomplete shuffle coverage");
+    auto global=plan_native_query(connection,parse(connection,"SELECT count(*) AS n FROM cspark_fragment_input_1()"));
+    const auto complete=lower_native_aggregate(connection,global,{source},{{1,"n",{},true}},7);
+    require(complete.stages.size()==2 && complete.stages[0].tasks.size()==2 && complete.stages[1].tasks.size()==1 &&
+        complete.stages[1].native_fragment->partitioning.scope==NativePartitionScope::Single &&
+        complete.stages[0].exchanges[0].kind==ExchangeKind::Gather,"single-source global partial aggregation lost Gather");
+    for(bool grouping:{false,true}) {
+        const auto sql=grouping ?
+            "SELECT k AS g,min(unused) AS value FROM cspark_fragment_input_1() GROUP BY k" :
+            "SELECT min(unused) AS value FROM cspark_fragment_input_1()";
+        auto variable=plan_native_query(connection,parse(connection,sql));
+        Schema result{{1,"value",{TypeKind::Varchar},true}};
+        if(grouping)result={{1,"g",{},true},{2,"value",{TypeKind::Varchar},true}};
+        const auto fallback=lower_native_aggregate(connection,variable,{source},result,7);
+        require(fallback.stages.size()==2 && fallback.stages[0].tasks.size()==2 &&
+            fallback.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal &&
+            fallback.stages.back().tasks.size()==(grouping?7u:1u) &&
+            fallback.stages.back().native_fragment->format_version==2,
+            "single-source variable MIN did not retain complete aggregate fallback");
+    }
+}
+void native_query_compile_contracts() {
+    using namespace cspark;
+    const Schema fields{{1,"k",{},true}};
+    LogicalPlan select;
+    select.relations={{1,"left","l",TableDefinition({},fields)},{2,"right","r",TableDefinition({},fields)}};
+    const auto left=bind_column(1,"l",fields,"k"),right=bind_column(2,"r",fields,"k");
+    select.join_condition=comparison_expression("=",left,right);
+    select.projections={{"k",left}};select.output_schema=fields;
+    BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=2;query.relational=select;
+    // Compilation inspects fixed contracts, never opens these execution inputs.
+    TableCatalog fixed{{"left",TableDefinition({"/native-left.parquet"},fields)},
+        {"right",TableDefinition({"/native-right.parquet"},fields)}};
+    const auto diagnostic=[&](const BoundPlan &value,const TableCatalog &sources,uint32_t buckets,
+        const std::string &phase,const std::string &code) {
+        try {(void)compile_native_query(value,sources,buckets);}
+        catch(const NativeQueryPlanningError &error) {
+            require(error.phase==phase && error.code==code && !error.reason.empty(),"native planning diagnostic contract");
+            require(std::string(error.what()).find("["+phase+"/"+code+"]")!=std::string::npos,
+                "native planning diagnostic lost phase/code");
+            return;
+        }
+        throw std::runtime_error("expected native planning diagnostic "+code);
+    };
+    const auto plan=compile_native_query(query,fixed,5);
+    require(plan.stages.size()==3 && describe_plan(plan).find("native two-sided Hash Exchange")!=std::string::npos,
+        "native query compiler failed to describe chosen stages");
+    auto single=query;single.native_query_version=4;
+    single.relational->relations.resize(1);single.relational->join_condition={};
+    const auto single_plan=compile_native_query(single,fixed,5);
+    require(single_plan.stages.size()==1 && single_plan.stages[0].tasks.size()==1 &&
+        single_plan.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
+        "single-source Query builder did not create a source-local plan");
+    auto invalid=query;invalid.native_query=false;
+    diagnostic(invalid,fixed,5,"query_validation","invalid_native_query");
+    diagnostic(query,fixed,0,"query_validation","invalid_buckets");
+    diagnostic(query,{},5,"source_binding","unresolved_source");
+    auto changed=fixed;changed.at("left").schema[0].name="changed";
+    diagnostic(query,changed,5,"source_binding","stale_source_signature");
+    changed=fixed;changed.at("left").files.clear();changed.at("left").object_uris={"s3://bucket/key"};
+    diagnostic(query,changed,5,"source_binding","unsupported_source");
+    auto snapshot_query=query;
+    const SourceSnapshot snapshot{"table-left",1,"metadata-left",1};
+    snapshot_query.relational->relations[0].definition.snapshot=snapshot;
+    changed=fixed;changed.at("left").snapshot=snapshot;changed.at("left").snapshot->snapshot_id=2;
+    diagnostic(snapshot_query,changed,5,"source_binding","stale_source_snapshot");
+    auto range=query;range.relational->join_condition=comparison_expression("<",left,right);
+    diagnostic(range,fixed,5,"distributed_planning","unsupported_distributed_plan");
+    // The transaction wrapper rethrows generic DuckDB Exception while retaining
+    // its ErrorData category. It must not become a cspark capability diagnostic.
+    auto ungrouped=query;ungrouped.native_query_version=3;ungrouped.native_aggregation=true;
+    ungrouped.native_having=comparison_expression(">",left,integer_expression(0));
+    bool binder_failed=false;
+    try {(void)compile_native_query(ungrouped,fixed,5);}
+    catch(const NativeQueryPlanningError &) {throw std::runtime_error("Binder failure was reclassified as capability");}
+    catch(const std::exception &error) {binder_failed=d::ErrorData(error).Type()==d::ExceptionType::BINDER;}
+    require(binder_failed,"expected original native Binder error category");
+}
+}
+
 int main() {
     try {
         roundtrip_contracts();
@@ -514,6 +662,8 @@ int main() {
         aggregate_state_contracts();
         distribution_contracts();
         automatic_stage_contracts();
+        single_source_stage_contracts();
+        native_query_compile_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";
         return 0;
     } catch (const std::exception &error) {

@@ -102,11 +102,20 @@ struct RpcHandle {
     // also keeps notification descriptors alive during constructor failure.
     std::future<void> worker;
     std::string response;CsparkPgError failure{};int state=0;
-    RpcHandle(std::string endpoint,std::string request)
-        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)){}
+    bool explanation=false;
+    RpcHandle(std::string endpoint,std::string request,bool explain=false)
+        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)),explanation(explain){}
     int poll(CsparkPgError *out,const char **result) noexcept {
         if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
-            if(guard(&failure,[&]()->void *{response=future.get();state=1;return this;})==nullptr)state=-1;
+            if(guard(&failure,[&]()->void *{
+                response=future.get();
+                if(explanation) {
+                    if(response.rfind("CSPARK_RESULT_ERROR ",0)==0)throw decode_result_error(response);
+                    require(response.size()<=512*1024 && response.find('\0')==std::string::npos &&
+                        response.rfind("planning_path ",0)==0,"invalid plan explanation");
+                }
+                state=1;return this;
+            })==nullptr)state=-1;
         }
         if(state==1 && result)*result=response.c_str();if(state<0 && out)*out=failure;return state;
     }
@@ -244,6 +253,16 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
             request+=" "+cspark::quote(sources[i]);
         }
         return new cspark::RpcHandle(endpoint,cspark::cluster_request(request));
+    });
+}
+void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *principal,
+                              uint32_t partitions,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
+            std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
+        cspark::decode_bound_plan(wire);
+        const auto request="explain_plan 1 "+std::to_string(partitions)+" "+cspark::quote(principal)+" "+cspark::quote(wire);
+        return new cspark::RpcHandle(endpoint,cspark::cluster_request(request),true);
     });
 }
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}

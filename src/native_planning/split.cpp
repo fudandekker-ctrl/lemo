@@ -66,9 +66,36 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         consumer.root = std::move(bound.plan);
         consumer.root->ResolveOperatorTypes();
     });
+    if (actual_sources.size() == 1) {
+        auto fragment = native_task_fragment(serialize_native_fragment(connection, consumer),
+            {by_port.at(actual_sources[0].port)->source}, std::move(output_schema));
+        // Only an explicitly exported partial aggregate may execute independently
+        // over source partitions. A complete aggregate still needs its Exchange.
+        require(fragment.partitioning.scope == NativePartitionScope::RowLocal ||
+            (fragment.partitioning.scope == NativePartitionScope::PartialAggregate && fragment.partitioning.keys.empty()),
+            "requires a row-local or partial aggregate single-source pipeline");
+        const auto &input = *by_port.at(actual_sources[0].port);
+        const auto count = std::max<size_t>(1, input.files.size());
+        require(count <= 10000, "single-source task count limit");
+        PlanStage stage; stage.id = 1; stage.native_fragment = std::move(fragment);
+        for (uint32_t i = 0; i < count; ++i) {
+            PlanTask task; task.id = i; PlanInput block;
+            if (input.files.empty()) block.empty = true; else block.file = input.files[i];
+            task.inputs.push_back(std::move(block));
+            task.input_ports = {{input.source.port, {0}, PartitionReadKind::Source, 0}};
+            task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+            stage.tasks.push_back(std::move(task));
+        }
+        ExecutionPlan result;
+        result.partition_count = buckets; result.partition_rule = PartitionRule::DuckDBHash;
+        result.result_stage = 1; result.stages.push_back(std::move(stage));
+        result.strategy_reason = "native single-source row-local pipeline";
+        validate_plan(result); return result;
+    }
     auto *join = consumer.root.get();
     using O = d::LogicalOperatorType;
-    while ((join->type == O::LOGICAL_FILTER || join->type == O::LOGICAL_PROJECTION || native_partial_aggregate(*join)) && join->children.size() == 1)
+    while ((join->type == O::LOGICAL_FILTER || join->type == O::LOGICAL_PROJECTION || native_partial_aggregate(*join) ||
+        (join->type == O::LOGICAL_AGGREGATE_AND_GROUP_BY && native_partitioned_group_key(*join, buckets).has_value())) && join->children.size() == 1)
         join = join->children[0].get();
     require(join->type == O::LOGICAL_COMPARISON_JOIN && join->children.size() == 2,
         "requires one comparison Join with row-local consumers");
@@ -136,6 +163,16 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
 ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets) {
     require(plan.root && buckets && buckets<=4096,"aggregate graph/buckets");
+    auto *complete = plan.root.get();
+    while ((complete->type == d::LogicalOperatorType::LOGICAL_PROJECTION ||
+        complete->type == d::LogicalOperatorType::LOGICAL_FILTER) && complete->children.size() == 1)
+        complete = complete->children[0].get();
+    if (complete->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+        native_partitioned_group_key(*complete, buckets)) {
+        // Every group is already complete in one Join bucket. Keep the original
+        // aggregate, HAVING and result projection in that same native Task.
+        return lower_native_query(owner, plan, sources, std::move(output_schema), buckets);
+    }
     if(auto partial=try_native_partial_aggregate(owner,plan,sources,output_schema,buckets))return std::move(*partial);
     d::Connection connection(d::DatabaseInstance::GetDatabase(*owner.context));
     for(const auto &source:native_fragment_sources(*plan.root))register_native_fragment_source(connection,source);
@@ -152,7 +189,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     while((aggregate->type==O::LOGICAL_FILTER || aggregate->type==O::LOGICAL_PROJECTION) && aggregate->children.size()==1)
         aggregate=aggregate->children[0].get();
     require(aggregate->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size()==1,
-        "requires a single complete aggregate above Join");
+        "requires a single complete aggregate above supported inputs");
     auto &grouped=aggregate->Cast<d::LogicalAggregate>();
     auto &child=aggregate->children[0];
     const auto old_bindings=child->GetColumnBindings();
@@ -212,7 +249,9 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
         final.tasks.push_back(std::move(task));
     }
     result.result_stage=final.id;result.stages.push_back(std::move(final));
-    result.strategy_reason=hash?"native Hash Join followed by grouped Hash Exchange":"native Hash Join followed by complete aggregate Gather";
+    result.strategy_reason=sources.size()==1 ?
+        (hash?"native single-source scan followed by grouped Hash Exchange":"native single-source scan followed by complete aggregate Gather") :
+        (hash?"native Hash Join followed by grouped Hash Exchange":"native Hash Join followed by complete aggregate Gather");
     validate_plan(result);return result;
 }
 } // namespace cspark

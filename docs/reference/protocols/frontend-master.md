@@ -27,6 +27,16 @@ v2 复用来源/字段/表达式的值布局，独立校验结构、白名单及
 PG 对象、业务 SQL、文件或 DuckDB 对象；`BoundPlan.native_query` 保留路线标记。信封不允许递归包装或 INSERT；旧 v1/v2 不接受聚合，
 旧格式编码不变，未知版本、尾随字段与不符形状拒绝。它不是任意 DuckDB AST 的 wire ABI。
 
+单源计划使用独立 `CSPARK_NATIVE_QUERY 4 "CSPARK_NATIVE_VALUES 3 ..."`。
+内部布局沿用聚合值格式，但 `relations` 必须为 1，`join` 后增加存在布尔且必须为 0，
+其余 filter/group/aggregation/groups/having/projections/Schema 顺序不变。非聚合单源同样使用 v4，
+aggregation 为 0、groups 为空、having 为 0；不允许凭 v4 表达双源或无来源查询。
+PG 优化后变为无来源的图只属于 master 编译产物，不改变值信封的来源合同。
+旧 v1/v2/v3 保留双源与 Join 的原布局，v4 不可降级或与旧内部头混用。
+缓存仍保留内部五槽信封：marker、wire、binding 1、binding 2、PG Query；单源第二 binding 为空占位。
+每次 Bind 按缓存 Query 的实际单/双源形状刷新来源，并核对版本、来源/Join/聚合形状和结果 Schema。
+详见[单源接入记录](../../work-items/native-single-source.md)。
+
 frontend Session 仍刷新固定读取上下文；master 授权并复核来源 Schema/快照后，将值描述
 转换为 DuckDB 原生 QueryNode、执行原生规划和自动 Stage 切分。原生标记不能进入旧
 BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计划决定，Execute 不重新读取 GUC
@@ -39,6 +49,45 @@ BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计�
 请求身份绑定规范化计划、principal 和 partitions；相同内容重发返回 accepted，不重新解析来源或执行。不同计划/配置/身份、跨 SQL/Plan 接口复用身份、未知版本及畸形计划拒绝；释放后的身份不能重新执行。原 status/cancel/release 及结果文件接口暂时保留。
 
 principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的认证证明；此增量不宣称 master 公网访问安全或完整业务权限系统。PG 认证及授权映射须在实际 frontend 链路中另外接通。
+
+### 只规划解释 v1
+
+```text
+CSPARK_CLUSTER 1 explain_plan 1 PARTITIONS "frontend-principal" "CSPARK_BOUND_PLAN ..."
+```
+
+计划也可使用本页原生 Query 信封。partitions 为 1..10000（原生编译另受 1..4096 合同约束），
+principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 transport 消息限制。
+请求没有 query/request ID，不登记 Query、不入队、不建立结果游标或执行目录，
+不调用 write resolver，也不联系 Worker。master 解码后调用同一 `ClusterPlanResolver`，
+因此授权、固定来源校验及编译失败不能被 Explain 绕过。
+
+成功响应为不含 NUL、最多 512 KiB 的纯文本，前缀为：
+
+```text
+planning_path native|legacy
+fallback disabled (explicit path selection)
+worker_capabilities not_checked (validated before dispatch)
+CSPARK_PLAN 1
+...
+```
+
+`native|legacy` 在实际响应中为单个路径值。后续为 `describe_plan()` 的真实规划描述，
+包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
+所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
+原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。
+CLI `explain --bound-plan` 同样按原生载荷标记选择编译器，不重新解析 SQL。
+
+失败沿现有 `CSPARK_RESULT_ERROR` 信封返回：显式 `ClusterQueryError` 保持 SQLSTATE，
+`std::invalid_argument` 为 0A000，分配失败为 53200，其他已捕获标准异常为 XX000；
+诊断最多 4096 字节。frontend Explain 专用 RPC handle 解码该错误，不将规划拒绝改报为网络失败。
+传输故障仍按原 RPC 语义处理。此接口不提供自动回退或重新执行许可。
+
+原生规划的已知拒绝由 `NativeQueryPlanningError` 携带 phase/code/reason；phase 为
+query_validation、source_binding、expression_adapter、native_binding 或 distributed_planning。
+未归类的 DuckDB/系统异常保留原类型，不从消息文本推断 SQLSTATE。
+PG 自身权限错误及来源完整性拒绝不能被视为切换规划器的信号。详见
+[原生入口契约](../../design/frontend.md#原生规划诊断与-explain)与[验证记录](../../work-items/native-planning-diagnostics.md)。
 
 ### 分区结果提交（代码已接入，未验证）
 

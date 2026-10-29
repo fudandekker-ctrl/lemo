@@ -125,14 +125,14 @@ struct Adapter {
         return std::make_shared<const BoundExpression>(std::move(value));
     }
     BoundPlan native_build(){
-        require(q.sources==2 && q.join && !q.group && q.aliases,"native two-source SELECT shape");
-        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.aggregation?3:2;result.native_aggregation=q.aggregation;LogicalPlan select;
+        require((q.sources==1?!q.join:q.sources==2 && q.join) && !q.group && q.aliases,"native one-source SELECT or two-source Join shape");
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.sources==1?4:q.aggregation?3:2;result.native_aggregation=q.aggregation;LogicalPlan select;
         require(q.native_groups<=10000 && (!q.native_groups || q.native_group),"native group dimensions");
         for(uint32_t i=0;i<q.native_groups;++i)result.native_groups.push_back(native_expression(q.native_group[i]));
         if(q.having)result.native_having=native_expression(q.having);
-        for(uint32_t i=0;i<2;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;
+        for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;
             select.relations.push_back({i+1,seeds[i].source_name,text(q.aliases[i]),source});}
-        select.join_condition=native_expression(q.join);if(q.filter)select.filter=native_expression(q.filter);
+        if(q.join)select.join_condition=native_expression(q.join);if(q.filter)select.filter=native_expression(q.filter);
         for(uint32_t i=0;i<q.outputs;++i){auto value=native_expression(q.target[i].expression);const auto name=text(q.target[i].name);
             select.output_schema.push_back({i+1,name,value->type,true});select.projections.push_back({name,value});}
         result.relational=std::move(select);validate_bound_plan(result);return result;
@@ -216,13 +216,24 @@ void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::gu
 });}
 void *cspark_pg_adapt(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(q,"missing query");return cspark::handle(cspark::Adapter(*q).build());});}
 void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(q && q->sources==2 && !q->group,"native Query requires two-source SELECT");
+    cspark::require(q && (q->sources==1 || q->sources==2) && !q->group,"native Query requires one or two sources");
     return cspark::handle(cspark::Adapter(*q).native_build());
 });}
 int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     cspark::require(bound && cached,"missing native signature");
-    const auto expected=cspark::statement_query_schema(cspark::decode_bound_plan(cached));
-    cspark::require(expected==static_cast<const cspark::PlanHandle *>(bound)->schema,"parameter binding changed native result signature");
+    const auto expected=cspark::decode_bound_plan(cached);
+    const auto &actual=static_cast<const cspark::PlanHandle *>(bound)->plan;
+    cspark::require(expected.native_query && actual.native_query && expected.native_query_version==actual.native_query_version &&
+        expected.native_aggregation==actual.native_aggregation && expected.native_groups.size()==actual.native_groups.size() &&
+        bool(expected.native_having)==bool(actual.native_having) && expected.relational && actual.relational &&
+        expected.relational->relations.size()==actual.relational->relations.size() &&
+        bool(expected.relational->join_condition)==bool(actual.relational->join_condition),"parameter binding changed native source/Join signature");
+    for(size_t i=0;i<expected.relational->relations.size();++i) {
+        const auto &a=expected.relational->relations[i],&b=actual.relational->relations[i];
+        cspark::require(a.id==b.id && a.table==b.table && a.alias==b.alias && a.definition.schema==b.definition.schema,
+            "parameter binding changed native source signature");
+    }
+    cspark::require(cspark::statement_query_schema(expected)==static_cast<const cspark::PlanHandle *>(bound)->schema,"parameter binding changed native result signature");
     return const_cast<void *>(bound);
 })?1:0;}
 const char *cspark_pg_plan_wire(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->wire.c_str():nullptr;}

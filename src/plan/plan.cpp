@@ -251,7 +251,8 @@ std::string describe_plan(const ExecutionPlan &plan) {
         if (stage.operation == TaskOperation::LocalPlan) {
             out << "stage " << id;
             if (stage.native_fragment) out << " native_fragment\nformat " << stage.native_fragment->format_version
-                << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n';
+                << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
+                << "required_task_protocol " << native_task_protocol(*stage.native_fragment) << '\n';
             else out << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
             for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
                 << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';

@@ -1637,7 +1637,7 @@ int main() {
             }
             require(fs::is_empty(directory/"network-worker"/("session-"+server.incarnation())/"broadcast"),
                 "closed range query retained its cached source");
-            require(client.inventory(server.incarnation()).task_protocol == 9, "range/native task capability not advertised");
+            require(client.inventory(server.incarnation()).task_protocol == 10, "range/native task capability not advertised");
             require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
             {
                 LocalPlan plan; plan.inputs = {{0,schema}};

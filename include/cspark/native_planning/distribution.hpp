@@ -22,4 +22,8 @@ struct NativeOperatorRequirements {
 // No graph rewriting or dispatch.
 std::vector<NativeOperatorRequirements> native_distribution_requirements(
     duckdb::LogicalOperator &root, uint32_t buckets);
+// Conditional proof for the native INNER hash-join lowering: a visible group column
+// that retains its join bucket through direct projections, filters and complete grouping.
+// Returns a root output position, never an aggregate-state column or a wire identity.
+std::optional<uint32_t> native_partitioned_group_key(duckdb::LogicalOperator &root, uint32_t buckets);
 } // namespace cspark

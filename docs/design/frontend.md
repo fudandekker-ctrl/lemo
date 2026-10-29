@@ -11,15 +11,18 @@
 
 ### 原生 Query 入口
 
-首片仅接受两个已映射来源的显式 INNER JOIN ON、同类型整数列等值键、
-受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet 或 typed empty。
+原生入口接受一个直接映射来源，或两个已映射来源的显式 INNER JOIN ON（同类型整数列等值键），
+支持受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet 或 typed empty。
+单源 Scan/Filter/Project 为单 Stage，固定文件各由一个 Task 读取，typed empty 保留一个空输入 Task。
 表达式支持加减、CAST、COALESCE、CASE、abs 和 NOT；NUMERIC 输出须固定精度/标度。
 外部参数支持整数、布尔、text，PG 解码后按每个 Portal 复制当前值。
-支持单 Join 之上的 GROUP BY、COUNT/SUM/MIN/MAX/AVG 和 HAVING。Join 仍分区执行，
-具备状态导出/合并合同的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX，
-在各 Join 分区生成局部状态，按组 Hash 或全局 Gather 后由 DuckDB 合并并 finalize，
+支持单源或单 Join 之上的 GROUP BY、COUNT/SUM/MIN/MAX/AVG 和 HAVING。若任一普通分组键
+可追溯为该 INNER Join 的 Hash 等值键，完整聚合/HAVING/投影直接融合在 Join 消费 Stage，
+复用既有桶分布；不再生成第二次 Exchange 或局部状态。其余形状中，具备状态导出/合并合同的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX，
+在各源文件或 Join 分区生成局部状态，按组 Hash 或全局 Gather 后由 DuckDB 合并并 finalize，
 再执行原 HAVING/投影。不具备条件的聚合保持完整组 Hash 或单 Task Gather；
-文本/BLOB 等变长 MIN/MAX 首片保留完整路径。SUM/AVG 须显式转换到
+文本/BLOB 等变长 MIN/MAX 保留完整路径。单源聚合因此使用两个 Stage（源分区计算及完整组/状态合并）；
+优化后无来源的空结果/标量聚合可由一个完整 Task 执行。SUM/AVG 须显式转换到
 可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
 排序/LIMIT、派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
@@ -30,17 +33,42 @@ PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；�
 按原始 targetList 返回标签，支持重复标签。GUC 决定新计划的编译路径，已有缓存计划
 按其载荷标记执行，不在 Execute 时因开关变化重解释。
 
-adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（表达式 v2，聚合 v3）；
+adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（双源表达式 v2、双源聚合 v3、单源含聚合 v4）；
 这是迁移载体，不是旧物理 Plan 导出或另一套通用 AST/Analyzer。master 入口的
 `native_planning/query.cpp` 将其构造成 DuckDB SelectNode/JoinRef/表达式，
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
-原生 v2/v3 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
+原生 v2/v3/v4 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
 旧 BoundPlan lowering 显式拒绝原生标记，尚未宣布 BoundPlan 或默认入口退出。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
 [聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)及
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
-[分段聚合记录](../work-items/pg-native-partial-aggregate.md)。
+[分段聚合记录](../work-items/pg-native-partial-aggregate.md)及
+[Exchange 复用记录](../work-items/native-exchange-reuse.md)及
+[单源接入记录](../work-items/native-single-source.md)。
+
+### 原生规划诊断与 Explain
+
+`cspark.native_planning` 是新计划的显式路径选择：`on` 强制原生，`off` 使用既有路径，默认仍为 `off`。
+两条路径在 analyze 阶段分别执行原生准备与既有 Query 转换；因此不能在 master 编译失败后
+捕获异常、重用同一载荷切换旧规划器。未支持的形状明确拒绝；权限错误、固定来源漂移和执行错误
+也不触发跨路径重提。缓存的原生计划继续按载荷标记解释，Execute 时关闭 GUC 不改变它的用途。
+
+PG 原生入口对形状、参数和聚合资格给出阶段与稳定拒绝代码；master 的
+`NativeQueryPlanningError` 为已明确分类的计划拒绝保留 phase、code 和原始 reason。
+阶段包括 query_validation、source_binding、expression_adapter、native_binding 与 distributed_planning。
+固定来源身份/Schema/快照错误与不支持的来源分别标识，不能据此自动回退或重试。
+未知 DuckDB/系统异常保持原异常类型，不从消息文本猜测 SQLSTATE；PG 自身权限错误保持原 SQLSTATE。
+
+普通原生 `EXPLAIN` 刷新读取上下文、适配当前参数并调用 master 的只规划 `explain_plan`：
+复用正常 resolver 的授权、固定来源和编译，展示真实 Stage、Exchange 与 strategy reason。
+该请求不创建 Query 身份、不进入调度队列，也不申请 Worker、执行任务或发布结果。
+Explain 明确标注 Worker 能力尚未检查；版本门槛仍在实际派发前核验。
+`EXPLAIN ANALYZE` 展示当前参数的初始规划，再沿正常 Portal 执行并统计结果；
+它不是 AQE 最终运行计划，也不在执行错误后回退重提。
+普通旧路径 Explain 保持既有行为，不能将它解释成原生 Stage 规划。
+接口及大小限制见[frontend–master 协议](../reference/protocols/frontend-master.md#只规划解释-v1)，
+实现与选定验证见[诊断记录](../work-items/native-planning-diagnostics.md)。
 
 真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写和初始优化。Spark 对应的后端关系优化、分布式物理规划和 AQE 在 cspark 的 C++ 主体内持续迁移；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 

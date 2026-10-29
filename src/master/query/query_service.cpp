@@ -376,6 +376,31 @@ struct ClusterQueryService::Impl {
         std::string response;
         if (handle_membership_request(registry,request,response)) return response;
         Reader in(request); const auto command=in.word();
+        if(command=="explain_plan") {
+            // Planning is read-only: no Query identity, admission ticket, cursor,
+            // Worker reservation or execution directory is created here.
+            try {
+                require(in.number(1)==1 && bool(plan_resolver),"plan explanation unavailable/version mismatch");
+                const auto partitions=in.number(10000);require(partitions>0,"zero partitions");
+                const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");
+                const auto plan=decode_bound_plan(in.text(512*1024));in.end();
+                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
+                const auto compiled=plan_resolver(plan,partitions,principal);
+                const auto description=std::string("planning_path ")+(plan.native_query?"native":"legacy")+
+                    "\nfallback disabled (explicit path selection)\n"
+                    "worker_capabilities not_checked (validated before dispatch)\n"+describe_plan(compiled.plan);
+                require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
+                return description;
+            } catch(const ClusterQueryError &e) {
+                return encode_result_error(ResultFetchError(e.sqlstate,std::string(e.what()).substr(0,4096)));
+            } catch(const std::invalid_argument &e) {
+                return encode_result_error(ResultFetchError("0A000",std::string(e.what()).substr(0,4096)));
+            } catch(const std::bad_alloc &) {
+                return encode_result_error(ResultFetchError("53200","plan explanation allocation failed"));
+            } catch(const std::exception &e) {
+                return encode_result_error(ResultFetchError("XX000",std::string(e.what()).substr(0,4096)));
+            }
+        }
         if(command=="read_context") {
             require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
             const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");

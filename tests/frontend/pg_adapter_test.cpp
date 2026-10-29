@@ -229,6 +229,26 @@ int main(){
         Handle grouped_plan(cspark_pg_adapt_native_query(&grouped,&error),cspark_pg_plan_free);check(bool(grouped_plan),error.message);
         const auto grouped_value=decode_bound_plan(cspark_pg_plan_wire(grouped_plan.get()));
         check(grouped_value.native_query_version==3 && grouped_value.native_aggregation && grouped_value.native_groups.size()==1,"native aggregation metadata");
+        CsparkPgOutput single_outputs[]={{"left_id",&id}};
+        auto single=q;single.sources=1;single.outputs=1;single.join=nullptr;single.target=single_outputs;
+        Handle single_plan(cspark_pg_adapt_native_query(&single,&error),cspark_pg_plan_free);check(bool(single_plan),error.message);
+        const std::string single_wire=cspark_pg_plan_wire(single_plan.get());
+        const auto single_value=decode_bound_plan(single_wire);
+        check(single_wire.rfind("CSPARK_NATIVE_QUERY 4",0)==0 && single_value.relational->relations.size()==1 &&
+            !single_value.relational->join_condition && encode_bound_plan(single_value)==single_wire,"single native Query roundtrip");
+        check(cspark_pg_native_signature(single_wire.c_str(),single_plan.get(),&error),"single native signature rejected itself");
+        auto same_output=q;same_output.outputs=1;same_output.target=single_outputs;
+        Handle same_schema_join(cspark_pg_adapt_native_query(&same_output,&error),cspark_pg_plan_free);check(bool(same_schema_join),error.message);
+        check(!cspark_pg_native_signature(single_wire.c_str(),same_schema_join.get(),&error),"same output hid native source/Join signature change");
+        auto wrong_single=single;wrong_single.join=&join;
+        Handle unexpected_join(cspark_pg_adapt_native_query(&wrong_single,&error),cspark_pg_plan_free);check(!unexpected_join,"single source accepted Join");
+        wrong_single=single;wrong_single.sources=2;
+        Handle missing_join(cspark_pg_adapt_native_query(&wrong_single,&error),cspark_pg_plan_free);check(!missing_join,"two sources accepted missing Join");
+        CsparkPgOutput single_count[]={{"n",&native_count}};
+        auto single_aggregate=single;single_aggregate.aggregation=1;single_aggregate.target=single_count;
+        Handle single_global(cspark_pg_adapt_native_query(&single_aggregate,&error),cspark_pg_plan_free);check(bool(single_global),error.message);
+        const auto single_global_value=decode_bound_plan(cspark_pg_plan_wire(single_global.get()));
+        check(single_global_value.native_query_version==4 && single_global_value.native_aggregation && single_global_value.native_groups.empty(),"single native global aggregate metadata");
         native_count.value="count_distinct";
         Handle distinct_native(cspark_pg_adapt_native_query(&grouped,&error),cspark_pg_plan_free);check(!distinct_native,"native DISTINCT accepted");
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");

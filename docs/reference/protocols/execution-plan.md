@@ -59,7 +59,7 @@ Task 保存 task ID、兼容分区字段与精确输入集合。输入按 produc
 ## 原生 Stage
 
 v13 的每个 Stage 在 `local_plan` 前保存 `native_plan "原生值合同文本"`。
-当前只准入全部 Stage 均为原生格式 2 或 3 的图；local_plan/task_plan 必须为空，
+当前只准入全部 Stage 均为原生格式 2、3 或 4 的图；local_plan/task_plan 必须为空，
 不混合旧片段、表输出、Range、Broadcast、倾斜或任务专属片段。
 所有原生任务仍使用 LocalPlan 操作码，计算载荷由 native_fragment 互斥区分。
 
@@ -70,6 +70,11 @@ HashJoin 在多个任务中必须使用两个成对 Shuffle 端口，其 Hash �
 HashAggregate 使用一个分组键 Shuffle 端口，普通多键分组可按其中一个键共同定位。
 每个桶只由一个消费 Task 读取，且必须包含所有上游 Join Task 的该桶输出；
 完整组聚合的全局或未证明形状继续 Single/Gather，格式 2 HashAggregate 需 Task v8 能力。
+若普通分组任一键直接继承 INNER Join 的 Hash 等值键，HashJoinAggregate(5)
+将完整 Aggregate/HAVING/Project 留在 Join 消费 Stage，使用格式 4、Task v10；
+输入仍满足上述成对 Shuffle 和全覆盖要求，省去第二次 Exchange 与最终合并 Stage。
+此证明依赖现有 Join lowering 落实相同分布需求和桶数，不新增输出分区事实；
+未证明时保持既有聚合路径，见[Exchange 复用记录](../../work-items/native-exchange-reuse.md)。
 具备状态合同的聚合可将 EXPORT_STATE 融合进 Join 消费 Stage；PartialAggregate(4)
 此时仍须满足 Join 的两侧 Hash 输入要求，输出完整局部状态而非最终标量。
 最终 Stage 读取所有选中状态，按组 Hash 或全局 Gather 执行 combine_aggr/finalize，
@@ -83,7 +88,8 @@ ExecutionPlan，来源端口身份独立于优化器 Join 子树顺序。Network
 DAGScheduler、TaskScheduler 和选中输出链路保持；现有 AQE 仅处理旧 LocalPlan 图，
 原生图明确返回 UnsupportedShape，不解引用空 LocalPlan。
 `lower_native_query` 另支持从一张完整原生图自动切出上述 Stage：单个等值 Join，
-两侧为 Filter/Project；上方可保留 Filter/Project 或已证明的 EXPORT_STATE 局部聚合，
+两侧为 Filter/Project；上方可保留 Filter/Project、已证明共同定位的完整聚合
+或 EXPORT_STATE 局部聚合，
 按分布需求在两个 Join 输入处切开。
 用原生 ColumnBindingReplacer 替换为 Exchange 代理，出口显式投影固定列序，
 中间字段使用片段内新 ID/唯一名称，最终输出保留调用方合同。

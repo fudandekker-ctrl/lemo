@@ -1482,6 +1482,22 @@ int main() {
             auto unsupported=aggregate;unsupported.native_query_version=2;rejects([&]{encode_bound_plan(unsupported);});
             unsupported=aggregate;unsupported.native_aggregation=false;rejects([&]{encode_bound_plan(unsupported);});
             auto downgrade=v3;downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 3").size(),"CSPARK_NATIVE_QUERY 2");rejects([&]{decode_bound_plan(downgrade);});
+            auto single=extended;single.native_query_version=4;
+            single.relational->relations.resize(1);single.relational->join_condition.reset();
+            const auto v4=encode_bound_plan(single);
+            check(v4.rfind("CSPARK_NATIVE_QUERY 4",0)==0 && encode_bound_plan(decode_bound_plan(v4))==v4);
+            auto single_old=single;single_old.native_query_version=2;rejects([&]{encode_bound_plan(single_old);});
+            single_old=single;single_old.native_query_version=3;rejects([&]{encode_bound_plan(single_old);});
+            auto wrong_single=single;wrong_single.relational->join_condition=query.join_condition;rejects([&]{encode_bound_plan(wrong_single);});
+            wrong_single=single;wrong_single.relational->relations=query.relations;rejects([&]{encode_bound_plan(wrong_single);});
+            wrong_single=single;wrong_single.relational->projections[0].expression=right;rejects([&]{encode_bound_plan(wrong_single);});
+            auto v4_downgrade=v4;v4_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 4").size(),"CSPARK_NATIVE_QUERY 3");rejects([&]{decode_bound_plan(v4_downgrade);});
+            auto single_grouped=aggregate;single_grouped.native_query_version=4;
+            single_grouped.relational->relations.resize(1);single_grouped.relational->join_condition.reset();
+            const auto v4_grouped=encode_bound_plan(single_grouped);
+            const auto decoded_single=decode_bound_plan(v4_grouped);
+            check(decoded_single.native_aggregation && decoded_single.native_groups.size()==1 && decoded_single.native_having &&
+                encode_bound_plan(decoded_single)==v4_grouped);
             value.relational->projections[0].aggregate=AggregateFunction::Sum;
             rejects([&]{encode_bound_plan(value);});
         }

@@ -7,12 +7,15 @@ ExecutionPlan native_hash_join_stages(const NativeTaskFragment &left,
     const std::vector<std::filesystem::path> &left_files, const NativeTaskFragment &right,
     const std::vector<std::filesystem::path> &right_files, const NativeTaskFragment &join, uint32_t buckets) {
     for (const auto *fragment : {&left, &right, &join}) validate_native_task_fragment(*fragment);
-    if (!buckets || buckets > 4096 || (join.partitioning.scope != NativePartitionScope::HashJoin && join.partitioning.scope != NativePartitionScope::PartialAggregate) ||
+    if (!buckets || buckets > 4096 || (join.partitioning.scope != NativePartitionScope::HashJoin &&
+        join.partitioning.scope != NativePartitionScope::PartialAggregate && join.partitioning.scope != NativePartitionScope::HashJoinAggregate) ||
         left.partitioning.scope != NativePartitionScope::RowLocal || right.partitioning.scope != NativePartitionScope::RowLocal)
         throw std::invalid_argument("native Hash Join requires row-local producers and a proven Join");
     ExecutionPlan plan;
     plan.partition_count = buckets; plan.partition_rule = PartitionRule::DuckDBHash; plan.result_stage = 3;
-    plan.strategy_reason = "native two-sided Hash Exchange";
+    plan.strategy_reason = join.partitioning.scope == NativePartitionScope::HashJoinAggregate ?
+        "native Join hash partition reuse / complete grouped aggregate / no second Exchange" :
+        "native two-sided Hash Exchange";
     const std::vector<std::filesystem::path> *files[] = {&left_files, &right_files};
     const NativeTaskFragment *fragments[] = {&left, &right};
     for (uint32_t side = 0; side < 2; ++side) {

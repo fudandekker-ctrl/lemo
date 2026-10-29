@@ -334,6 +334,44 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
             require(coordinator.attempts().size()>14,"partial-state retry fixture did not add Attempts");
         } else require(coordinator.attempts().size()==(test==3?9u:10u),"aggregate did not execute complete Task set");
     }
+    const std::vector<std::string> reused_queries{
+        "SELECT x.k AS g,count(*) AS n"+std::string(from)+" GROUP BY x.k HAVING count(*)>1",
+        "SELECT y.k AS g,count(*) AS n"+std::string(from)+" GROUP BY y.k",
+        "SELECT x.v IS NULL AS g,count(*) AS n"+std::string(from)+" GROUP BY x.v IS NULL,x.k",
+        "SELECT count(*) AS n"+std::string(from)+" GROUP BY x.k",
+        "SELECT x.id AS g,count(*) AS n FROM (SELECT v AS payload,k AS id FROM cspark_fragment_input_1() WHERE v>0) x "
+            "JOIN (SELECT v,k AS id FROM cspark_fragment_input_2()) y ON x.id=y.id GROUP BY x.id"};
+    for(uint32_t test=0;test<reused_queries.size();++test) {
+        const auto &sql=reused_queries[test];
+        Schema output{{1,"g",test==2?DataType{TypeKind::Boolean}:DataType{},true},{2,"n",{},true}};
+        if(test==3)output={{1,"n",{},true}};
+        auto plan=compile_automatic(sql,{{left,{a,b}},{right,{a,b}}},output,true);
+        require(plan.stages.size()==3 && plan.stages.back().tasks.size()==5 &&
+            plan.stages.back().native_fragment->format_version==4 &&
+            plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoinAggregate,
+            "grouping by Join key did not reuse existing Hash Exchange");
+        plan=decode_plan(encode_plan(plan,"reuse"),"reuse");
+        if(test==0) {
+            auto request=task(root,"old-reuse",3,*plan.stages.back().native_fragment,{{a,fs::file_size(a)},{b,fs::file_size(b)}},{});
+            request.spec.input_ports={{request.spec.native_fragment->sources[0].port,{0}},
+                {request.spec.native_fragment->sources[1].port,{1}}};
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-reuse-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &){
+                require(command==worker_rpc::inventory_command,"reused aggregate dispatched to Task v9 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 9 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();
+            bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task v9 Worker accepted reused aggregate");
+        }
+        NetworkCoordinator coordinator(root/("reused-group-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);
+        auto expected=sql;
+        auto at=expected.find("cspark_fragment_input_1()");expected.replace(at,std::string("cspark_fragment_input_1()").size(),files);
+        at=expected.find("cspark_fragment_input_2()");expected.replace(at,std::string("cspark_fragment_input_2()").size(),files);
+        require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) "
+            "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+            "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"reused aggregate bag mismatch");
+        require(coordinator.attempts().size()==9,"reused aggregation retained a second Exchange Stage");
+    }
     const std::vector<std::string> groups{
         "CASE WHEN x.k%3=0 THEN NULL::BIGINT ELSE x.k%3 END",
         "CASE WHEN x.k%2=0 THEN '相同' ELSE NULL::VARCHAR END",
@@ -388,6 +426,83 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
     }
     std::cout<<"PASS multi-file two-Worker grouped Hash/global Gather, repeated rows, NULL groups, AVG and typed empty input\n";
 }
+void single_source_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<fs::path> files;
+    const std::vector<std::string> values{
+        "(1::BIGINT,10::BIGINT,'beta'),(1,10,'beta'),(2,NULL,'z'),(NULL,7,NULL)",
+        "(1::BIGINT,30::BIGINT,'alpha'),(2,40,'a'),(NULL,NULL,'nil'),(3,60,'q')",
+        "(1::BIGINT,NULL::BIGINT,'omega'),(2,20,'b'),(NULL,14,'nil'),(3,60,'q')"};
+    for(size_t i=0;i<values.size();++i) {
+        const auto path=root/("single-source-"+std::to_string(i)+".parquet");
+        oracle.query("COPY (SELECT * FROM (VALUES "+values[i]+") t(k,v,unused)) TO "+
+            sql_string(path.string())+" (FORMAT PARQUET)");files.push_back(path);
+    }
+    const auto empty_file=root/"single-source-empty.parquet";
+    oracle.query("COPY (SELECT NULL::BIGINT k,NULL::BIGINT v,NULL::VARCHAR unused WHERE false) TO "+
+        sql_string(empty_file.string())+" (FORMAT PARQUET)");files.push_back(empty_file);
+    std::string all_files="read_parquet([";
+    for(size_t i=0;i<files.size();++i)all_files+=(i?",":"")+sql_string(files[i].string());
+    all_files+="])";
+    auto input=source("single-source@fixed");input.port=7;
+    const std::string proxy="cspark_fragment_input_7()";
+    const Schema global{{1,"n",{},true},{2,"present",{},true},{3,"total",{},true},
+        {4,"lo",{},true},{5,"hi",{},true},{6,"mean",{TypeKind::Decimal,18,2},true}};
+    const std::string aggregate="count(*) AS n,count(v) AS present,CAST(sum(v) AS BIGINT) AS total,"
+        "min(v) AS lo,max(v) AS hi,CAST(avg(v) AS DECIMAL(18,2)) AS mean";
+    struct Case {
+        std::string sql;
+        Schema output;
+        bool aggregate=false,partial=false,grouped=false,empty=false;
+    };
+    auto grouped=global;grouped.insert(grouped.begin(),{7,"g",{},true});
+    const std::vector<Case> cases{
+        {"SELECT k,v+1 AS v,upper(unused) AS unused FROM "+proxy+" WHERE v IS NULL OR v>=10",columns()},
+        {"SELECT 42::BIGINT AS marker FROM "+proxy,{{1,"marker",{},true}}},
+        {"SELECT "+aggregate+" FROM "+proxy,global,true,true},
+        {"SELECT k AS g,"+aggregate+" FROM "+proxy+" WHERE v IS NULL OR v>=10 GROUP BY k HAVING count(*)>1",grouped,true,true,true},
+        {"SELECT k AS g,min(unused) AS lo,max(unused) AS hi,count(*) AS n FROM "+proxy+" GROUP BY k",
+            {{1,"g",{},true},{2,"lo",{TypeKind::Varchar},true},{3,"hi",{TypeKind::Varchar},true},{4,"n",{},true}},true,false,true},
+        {"SELECT k AS g FROM "+proxy+" GROUP BY k",{{1,"g",{},true}},true,false,true},
+        {"SELECT k,v,unused FROM "+proxy,columns(),false,false,false,true},
+        {"SELECT "+aggregate+" FROM "+proxy,global,true,true,false,true},
+        {"SELECT k AS g,"+aggregate+" FROM "+proxy+" GROUP BY k",grouped,true,true,true,true}};
+    for(uint32_t test=0;test<cases.size();++test) {
+        const auto &item=cases[test];
+        auto plan=compile_automatic(item.sql,{{input,item.empty?std::vector<fs::path>{}:files}},item.output,item.aggregate);
+        const auto producer_tasks=item.empty?1u:static_cast<uint32_t>(files.size());
+        const auto consumer_tasks=item.aggregate?(item.grouped?5u:1u):0u;
+        require(plan.stages.size()==(item.aggregate?2u:1u) && plan.stages[0].tasks.size()==producer_tasks,
+            "single source did not retain one-file-per-Task/typed-empty Stage coverage");
+        if(item.aggregate) {
+            require(plan.stages.back().tasks.size()==consumer_tasks,"single aggregate final domain coverage");
+            const auto &producer=*plan.stages[0].native_fragment;
+            require(producer.partitioning.scope==(item.partial?NativePartitionScope::PartialAggregate:NativePartitionScope::RowLocal) &&
+                producer.format_version==(item.partial?3u:2u),"single aggregate used an invalid local scope/state format");
+            require(plan.stages.back().native_fragment->partitioning.scope==
+                (item.grouped?NativePartitionScope::HashAggregate:NativePartitionScope::Single),
+                "single aggregate lost grouped Hash/global complete-domain contract");
+        } else require(plan.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
+            "single row-local query gained a global operator");
+        if(!item.empty)for(uint32_t i=0;i<producer_tasks;++i) {
+            const auto &task=plan.stages[0].tasks[i];
+            require(task.inputs.size()==1 && task.inputs[0].file==files[i] && !task.inputs[0].producer,
+                "single source file repeated or lost during Task construction");
+        }
+        // Persistence and cross-process restore must preserve the new one-source Stage graph.
+        plan=decode_plan(encode_plan(plan,"single"),"single");
+        NetworkCoordinator coordinator(root/("single-source-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);
+        auto expected=item.sql;
+        expected.replace(expected.find(proxy),proxy.size(),item.empty?"(SELECT * FROM "+all_files+" WHERE false)":all_files);
+        require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+            sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+            "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,
+            "single-source multi-file bag mismatch case "+std::to_string(test));
+        require(coordinator.attempts().size()==producer_tasks+consumer_tasks,
+            "single-source query executed an unexpected Task domain");
+    }
+    std::cout<<"PASS single-source multi-file pipelines, partial Hash/Gather aggregates, complete fallback and typed empty domains\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -404,8 +519,9 @@ void run(const fs::path &executable,const fs::path &root) {
     hash_stages(root,first,second,a,b,oracle);
     automatic_stages(root,first,second,a,b,oracle);
     aggregate_stages(root,first,second,a,b,oracle);
+    single_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==9 && right.inventory(second.incarnation).task_protocol==9,
+    require(left.inventory(first.incarnation).task_protocol==10 && right.inventory(second.incarnation).task_protocol==10,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

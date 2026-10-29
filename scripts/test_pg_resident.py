@@ -345,6 +345,29 @@ def main():
             assert desc and struct.unpack('!H',desc[:2])[0]==2 and b'Key\0' in desc and b'value\0' in desc,desc
             wire=query("SELECT cspark_compile("+literal(sql)+")")[0][0]
             assert wire.startswith('CSPARK_NATIVE_QUERY 2 '),wire[:100]
+            def native_stats():
+                return {key:int(value) for key,value in (item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())}
+            def distributed_explain(body,analyze=False):
+                before=native_stats()
+                document=json.loads(query('EXPLAIN (FORMAT JSON'+(', ANALYZE' if analyze else '')+') '+body)[0][0])
+                properties=document[0]
+                assert properties['Planning Path']=='native' and properties['Fallback'].startswith('disabled'),document
+                physical=properties['Distributed Plan']
+                assert physical.startswith('planning_path native\nfallback disabled') and 'worker_capabilities not_checked' in physical,physical
+                after=native_stats()
+                assert after['portal_starts']==before['portal_starts']+(1 if analyze else 0),(before,after)
+                assert after['executor_entries']==0 and after['custom_scan_plans']==0,after
+                if analyze:assert properties['Actual Rows']==len(expected),document
+                return physical
+            join_explain=distributed_explain(sql)
+            assert join_explain.count(' native_fragment\n')==3 and 'native two-sided Hash Exchange' in join_explain,join_explain
+            assert 'required_task_protocol 7' in join_explain,join_explain
+            assert distributed_explain(sql,True)==join_explain
+            textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
+            assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual and 'stage 3 native_fragment' in textual,textual
+            cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
+            cli_plan=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            assert 'stage 3 native_fragment' in cli_plan and 'native two-sided Hash Exchange' in cli_plan,cli_plan
             for relation in ['native_values','native_empty']:
                 extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
                 native_rows=query(extra)
@@ -357,19 +380,77 @@ def main():
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
             query('SET cspark.native_planning=off')
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
+            assert distributed_explain('EXECUTE native_cached')==join_explain
             query('SET cspark.native_planning=on')
-            for unsupported in ['SELECT COUNT(*) FROM business.orders',sql+' ORDER BY 1',sql+' LIMIT 2',
+            for unsupported in [sql+' ORDER BY 1',sql+' LIMIT 2',
                                 'SELECT l.user_id FROM business.orders l LEFT JOIN business.orders r ON l.user_id=r.user_id']:
                 failed(unsupported,'0A000')
+            refusals=[(sql+' ORDER BY 1','unsupported_order'),(sql+' LIMIT 2','unsupported_limit'),
+                      ('SELECT l.user_id FROM business.orders l LEFT JOIN business.orders r ON l.user_id=r.user_id','unsupported_join')]
+            for body,code in refusals:
+                _,errors,_,_=client.query('EXPLAIN '+body)
+                assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
+            range_join='SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id<r.user_id'
+            _,errors,_,_=client.query('EXPLAIN '+range_join)
+            assert errors and errors[0]['C']=='0A000' and '[distributed_planning/unsupported_distributed_plan]' in errors[0]['M'],errors
             query('PREPARE native_parameter(bigint) AS SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.amount>$1')
             assert query('EXECUTE native_parameter(998)')==[['999']]
             assert query('EXECUTE native_parameter(NULL)')==[]
             assert Counter(map(tuple,query('EXECUTE native_parameter(997)')))==Counter([('998',),('999',)])
             expression_sql='SELECT l.user_id,l.amount+2::BIGINT AS plus,r.amount-3::BIGINT AS minus,abs(l.amount-11::BIGINT) AS magnitude,COALESCE(l.amount,99::BIGINT) AS chosen,CASE WHEN l.amount IS NULL THEN 77::BIGINT ELSE CAST(l.amount AS INTEGER) END AS branch,CAST(l.amount AS NUMERIC(18,2)) AS fixed FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<30'
             def native_expected(body,values=None):
-                rows=db.execute(body.replace('business.orders',"read_parquet("+literal(file)+")"),values or []).fetchall()
+                oracle_body=body.replace('business.orders',"read_parquet("+literal(file)+")")
+                for name,path in native_files.items():oracle_body=oracle_body.replace('business.'+name,"read_parquet("+literal(path)+")")
+                rows=db.execute(oracle_body,values or []).fetchall()
                 return Counter(tuple(None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row) for row in rows)
             assert Counter(map(tuple,query(expression_sql)))==native_expected(expression_sql)
+            single_scan='SELECT o.user_id AS "Key",COALESCE(o.amount,99::BIGINT) AS amount FROM business.orders o WHERE o.user_id<20'
+            single_group='SELECT o.user_id,count(*),count(o.amount),CAST(sum(o.amount) AS NUMERIC(38,0)),CAST(avg(o.amount) AS DOUBLE PRECISION) FROM business.native_values o GROUP BY o.user_id HAVING count(*)>0'
+            single_global='SELECT count(*),count(o.amount),CAST(sum(o.amount) AS NUMERIC(38,0)),min(o.amount),max(o.amount),CAST(avg(o.amount) AS DOUBLE PRECISION) FROM business.native_values o'
+            single_cases=[single_scan,single_group,single_global,
+                'SELECT o.user_id FROM business.native_values o GROUP BY o.user_id',
+                'SELECT count(*) FROM business.native_values o GROUP BY o.user_id',
+                'SELECT CASE WHEN o.user_id>0 THEN 1::BIGINT ELSE 0::BIGINT END AS g,count(*) FROM business.native_values o GROUP BY CASE WHEN o.user_id>0 THEN 1::BIGINT ELSE 0::BIGINT END HAVING count(*)>1',
+                'SELECT count(*),count(o.amount),CAST(sum(o.amount) AS NUMERIC(38,0)),CAST(avg(o.amount) AS DOUBLE PRECISION) FROM business.native_empty o',
+                'SELECT o.user_id,count(*) FROM business.native_empty o GROUP BY o.user_id',
+                'SELECT o.user_id,o.amount FROM business.native_empty o',
+                'SELECT count(*) FROM business.orders o WHERE false',
+                'SELECT o.user_id,count(*) FROM business.orders o WHERE false GROUP BY o.user_id',
+                'SELECT 7::BIGINT FROM business.native_values',
+                'SELECT count(*) FROM business.orders o HAVING count(*)>10000']
+            # PG float output may render 30.0 as 30. Compare numeric values for
+            # these all-numeric cases while retaining NULL and bag multiplicity.
+            def numeric_bag(rows):
+                return Counter(tuple(None if value is None else Decimal(value) for value in row) for row in rows)
+            for body in single_cases:
+                actual_rows=query(body);expected_rows=native_expected(body)
+                assert numeric_bag(actual_rows)==numeric_bag(expected_rows.elements()),(body,actual_rows,expected_rows)
+            single_wire=query('SELECT cspark_compile('+literal(single_scan)+')')[0][0]
+            assert single_wire.startswith('CSPARK_NATIVE_QUERY 4 '),single_wire[:100]
+            for body,stages,strategy in [(single_scan,1,'single-source'),(single_group,2,'Hash Exchange / final state merge'),(single_global,2,'Gather / final state merge')]:
+                physical=distributed_explain(body)
+                assert physical.count(' native_fragment\n')==stages and strategy in physical,(body,physical)
+            cli_wire.write_text(single_wire)
+            single_cli=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            assert single_cli.count(' native_fragment\n')==1 and 'single-source' in single_cli,single_cli
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
+            assert query('EXECUTE native_single(998)')==[['999']]
+            assert query('EXECUTE native_single(NULL)')==[]
+            single_cached_explain=distributed_explain('EXECUTE native_single(998)')
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_single(998)')==[['999']]
+            assert distributed_explain('EXECUTE native_single(998)')==single_cached_explain
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for body,code in [(single_scan+' ORDER BY 1','unsupported_order'),(single_scan+' LIMIT 2','unsupported_limit'),
+                              ('SELECT count(DISTINCT user_id) FROM business.orders','unsupported_aggregate')]:
+                _,errors,_,_=client.query('EXPLAIN '+body)
+                assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
+            single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
+            single_before=native_stats()
+            _,errors,_,_=client.query(single_overflow)
+            assert errors and native_stats()['portal_starts']==single_before['portal_starts']+1,errors
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+
             aggregate_from=' FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'
             aggregate_cases=[
                 'SELECT count(*),count(l.amount),min(l.amount),max(r.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from,
@@ -389,6 +470,14 @@ def main():
             ]
             for aggregate_sql in aggregate_cases:
                 assert Counter(map(tuple,query(aggregate_sql)))==native_expected(aggregate_sql),aggregate_sql
+            reuse_sql='SELECT l.user_id,count(*)'+aggregate_from+' GROUP BY l.user_id HAVING count(*)>0'
+            reused=distributed_explain(reuse_sql)
+            assert reused.count(' native_fragment\n')==3 and 'no second Exchange' in reused and 'required_task_protocol 10' in reused,reused
+            for body,strategy in [(aggregate_cases[1],'Hash Exchange / final state merge'),(aggregate_cases[0],'Gather / final state merge')]:
+                physical=distributed_explain(body)
+                assert physical.count(' native_fragment\n')==4 and strategy in physical and 'required_task_protocol 9' in physical,physical
+            source_free=distributed_explain(aggregate_cases[7])
+            assert source_free.count(' native_fragment\n')==1 and 'native source-free plan / complete result' in source_free,source_free
             aggregate_wire=query('SELECT cspark_compile('+literal(aggregate_cases[0])+')')[0][0]
             assert aggregate_wire.startswith('CSPARK_NATIVE_QUERY 3 '),aggregate_wire[:100]
             for rejected in ['SELECT count(DISTINCT l.amount)'+aggregate_from,
@@ -410,7 +499,9 @@ def main():
             assert Counter(map(tuple,query('EXECUTE native_group_parameter(500)')))==native_expected(grouped_parameter,[500])
             query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
             overflow_sql='SELECT CAST(sum(l.amount) AS SMALLINT)'+aggregate_from
+            overflow_before=native_stats()
             _,overflow_errors,_,_=client.query(overflow_sql);assert overflow_errors,overflow_sql
+            assert native_stats()['portal_starts']==overflow_before['portal_starts']+1
             assert query('SELECT count(*)'+aggregate_from)==[['1000']]
             for relation in ['native_values','native_empty']:
                 extra='SELECT r.amount,count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS NUMERIC(18,2)) FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id GROUP BY r.amount'
@@ -458,6 +549,9 @@ def main():
             assert query('EXECUTE native_acl')
             query('RESET ROLE; REVOKE SELECT ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
             failed('EXECUTE native_acl','42501')
+            failed('EXPLAIN EXECUTE native_acl','42501')
+            failed('EXECUTE native_single(998)','42501')
+            failed('EXPLAIN EXECUTE native_single(998)','42501')
             query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader; SET ROLE cspark_reader')
             assert query('EXECUTE native_acl')
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')
@@ -489,6 +583,10 @@ def main():
             stats=dict(item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())
             assert stats['executor_entries']=='0' and stats['custom_scan_plans']=='0',stats
             query('SET cspark.native_planning=off');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            legacy_explain='\n'.join(row[0] for row in query('EXPLAIN SELECT COUNT(*) FROM business.orders'))
+            assert 'Planning Path: legacy' in legacy_explain and 'Distributed Plan:' not in legacy_explain,legacy_explain
+            legacy_json=json.loads(query('EXPLAIN (FORMAT JSON, ANALYZE) SELECT COUNT(*) FROM business.orders')[0][0])[0]
+            assert legacy_json['Planning Path']=='legacy' and legacy_json['Actual Rows']==1 and 'Distributed Plan' not in legacy_json,legacy_json
             print('PASS native PG Query -> DuckDB nodes -> automatic Hash Stages; ACL/cache/Describe/Portal',flush=True)
             return
         if args.case=='network-frontend-boundaries':

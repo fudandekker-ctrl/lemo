@@ -290,6 +290,13 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
         if(row_local(*op,ports) && ports.size()==1)return {NativePartitionScope::PartialAggregate,{}};
         while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     }
+    bool join_aggregate=false;
+    if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1 &&
+        native_partitioned_group_key(*op,1)) {
+        join_aggregate=true;
+        op=op->children[0].get();
+        while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
+    }
     if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1) {
         ports.clear();
         if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
@@ -303,7 +310,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
     ports.clear();
     if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
     const auto requirements = native_distribution_requirements(*op, 1).front();
-    NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:NativePartitionScope::HashJoin, {}};
+    NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:join_aggregate?NativePartitionScope::HashJoinAggregate:NativePartitionScope::HashJoin, {}};
     for (size_t side = 0; side < 2; ++side) {
         const auto &requirement = requirements.children.at(side);
         if (requirement.kind != NativeDistributionKind::Hash || !requirement.key_field) return {};

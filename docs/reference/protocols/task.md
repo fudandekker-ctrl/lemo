@@ -99,7 +99,7 @@ HashAggregate 的多任务输入必须为匹配键的 Shuffle，沿用完整覆�
 
 原生格式 3 沿用格式 2 的字段布局，表示载荷含固定 DuckDB 状态值 codec；所有该格式的
 生产/消费 Task 均要求 v9，包括 scope 为 Single 或 HashAggregate 的最终合并片段。
-Worker 最大 Task 能力为 9，Remote 仍为 7，Registry 接受 Task 5/6/7/8/9。
+当前 Worker 最大 Task 能力为 10，Remote 仍为 7，Registry 接受 Task 5..10。
 客户端按片段格式/作用域检查最低能力，旧 Worker 在接收状态任务前拒绝，不降级重提。
 Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍按原版本读取。
 
@@ -120,6 +120,20 @@ NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
 不承诺跨 DuckDB 版本的持久状态兼容。Worker 还核对格式 3 标记与图中的 codec 使用一致，
 不能将状态图降为普通格式 2。实现与验证见
 [分段聚合记录](../../work-items/pg-native-partial-aggregate.md)。
+
+### Task v10 Join 分布复用的完整聚合
+
+原生格式 4 沿用格式 2 字段布局，不含状态 codec，仅用于 HashJoinAggregate(5)。
+该作用域必须使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过
+修改版本号相互重解释。客户端在派发前检查最低能力，Worker 最大能力 10，
+Registry 接受兼容的 Task 5..10，Remote 能力仍为 7。
+
+片段保留完整 Aggregate/HAVING/Project，两个输入仍是成对 Join Hash 端口。Worker
+从实际原生图重新证明普通分组键继承同一个 INNER Join Hash 等值键，再提取两侧
+同类型整数输入键；computed/cast、外连接、全局及未证明分组形状不获此作用域。
+Stage 仍核对相同桶数、键类型和完整生产者覆盖，不凭载荷声明跳过检查。
+此格式不新增输出分区事实，也不开放 Narrow 边；详见
+[Exchange 复用记录](../../work-items/native-exchange-reuse.md)。
 
 ## LocalPlan
 

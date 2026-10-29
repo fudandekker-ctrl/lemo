@@ -117,6 +117,10 @@ void cspark_pg_plan_free(void *plan);
  * PG; free waits for one bounded transport operation. */
 void *cspark_pg_read_context_start(const char *endpoint, const char *principal,
                                    const char *const *sources, uint32_t count, CsparkPgError *error);
+/* Read-only distributed planning; never submits a Query or contacts Workers.
+ * Success is bounded plan text; errors retain their planning SQLSTATE. */
+void *cspark_pg_explain_start(const char *endpoint, const char *wire, const char *principal,
+                             uint32_t partitions, CsparkPgError *error);
 int cspark_pg_rpc_poll(void *rpc, const char **response, CsparkPgError *error);
 /* Borrowed, level-triggered completion fd. Do not read/close; valid until free.
  * Readability follows future value/exception publication; poll remains authority. */

@@ -85,7 +85,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
         fragment.payload, std::move(sources), std::move(output_schema), {}};
     if (fragment.partitioning) {
-        result.format_version = fragment.state_codec?3:2;
+        result.format_version = fragment.partitioning->scope==NativePartitionScope::HashJoinAggregate?4:fragment.state_codec?3:2;
         result.partitioning = *fragment.partitioning;
         for (auto &key : result.partitioning.keys) {
             const auto source = std::find_if(result.sources.begin(), result.sources.end(), [&](const auto &s) { return s.port == key.port; });
