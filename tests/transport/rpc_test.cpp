@@ -1,199 +1,230 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/transport/server.hpp"
-#include <arpa/inet.h>
+#include <transport.grpc.pb.h>
+#include <grpcpp/grpcpp.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <mutex>
 #include <fstream>
 #include <future>
 #include <iostream>
-#include <mutex>
-#include <memory>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+#include <unistd.h>
 
 using namespace cspark;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 namespace {
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-void receive(int fd, char *p, size_t n) {
-    while (n) { auto got = recv(fd, p, n, 0); check(got > 0, "test peer stream ended"); p += got; n -= size_t(got); }
-}
-int connect_raw(Endpoint ep) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0); check(fd >= 0, "test socket");
-    sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(ep.port);
-    check(inet_pton(AF_INET, ep.host.c_str(), &addr.sin_addr) == 1 &&
-          connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0, "test connect");
-    return fd;
-}
 void wait_for(const std::function<bool()> &predicate) {
     const auto deadline = std::chrono::steady_clock::now() + 3s;
-    while (!predicate()) { check(std::chrono::steady_clock::now() < deadline, "test state wait expired"); std::this_thread::sleep_for(1ms); }
+    while (!predicate()) {
+        check(std::chrono::steady_clock::now() < deadline, "test state wait expired");
+        std::this_thread::sleep_for(1ms);
+    }
 }
-void partial_response(const fs::path &) {
-    int listener = socket(AF_INET, SOCK_STREAM, 0); check(listener >= 0, "test listener");
-    sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    check(bind(listener, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0 && listen(listener, 4) == 0, "test bind");
-    socklen_t length = sizeof(addr); getsockname(listener, reinterpret_cast<sockaddr *>(&addr), &length);
-    Endpoint ep{"127.0.0.1", ntohs(addr.sin_port)};
-    std::atomic<unsigned> actions{0}, connections{0};
-    auto server = std::async(std::launch::async, [&] {
-        for (unsigned i = 0; i < 2; ++i) {
-            pollfd event{listener, POLLIN, 0}; check(poll(&event, 1, 3000) > 0, "missing explicit RPC");
-            int fd = accept(listener, nullptr, nullptr); check(fd >= 0, "test accept"); ++connections;
-            char header[13]; receive(fd, header, sizeof(header));
-            uint64_t size = 0; for (unsigned j = 5; j < 13; ++j) size = (size << 8) | uint8_t(header[j]);
-            check(size < 100, "test request too large"); std::string payload(size, '\0'); receive(fd, payload.data(), size);
-            check(header[4] == 1 && payload == "CSPARK_RPC_REUSE 1", "missing read-only capability probe");
-            header[4] = 0;
-            check(send(fd, header, sizeof(header), 0) == sizeof(header) &&
-                  send(fd, payload.data(), payload.size(), 0) == static_cast<ssize_t>(payload.size()), "test capability send");
-            receive(fd, header, sizeof(header));
-            size = 0; for (unsigned j = 5; j < 13; ++j) size = (size << 8) | uint8_t(header[j]);
-            check(header[4] == 6 && size < 100, "missing explicit business request");
-            payload.resize(size); receive(fd, payload.data(), size); ++actions;
-            char response[15] = {'C','S','P','1',0,0,0,0,0,0,0,0,8,'o','k'};
-            if (i) response[12] = 2;
-            check(send(fd, response, sizeof(response), 0) == sizeof(response), "test response send"); close(fd);
-        }
-    });
-    bool failed = false;
-    try { RpcClient(ep).service("mutate"); } catch (const NetworkError &) { failed = true; }
-    check(failed && actions == 1 && connections == 1, "unknown result was replayed or hidden");
-    check(RpcClient(ep).service("next") == "ok", "partial stream returned to pool");
-    server.get(); close(listener);
-    check(actions == 2 && connections == 2, "connection failure changed action multiplicity");
 }
-} // namespace
 int main() {
-    const auto root = fs::temp_directory_path() / ("cspark-rpc-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("cspark-grpc-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        std::atomic<unsigned> entered{0}; std::mutex gate_mutex; std::condition_variable gate; bool release = false;
-        auto owned_server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server", [&](const std::string &value) {
-            if (value == "hold") {
-                ++entered; std::unique_lock<std::mutex> lock(gate_mutex); gate.wait(lock, [&] { return release; });
-            }
-            return value;
-        });
-        auto &server = *owned_server;
-        server.start();
-        // More requests than the host ephemeral range, with real client/server
-        // counters proving reuse rather than accepting a lucky short-conn run.
-        for (unsigned i = 0; i < 60000; ++i) check(RpcClient(server.endpoint()).health() == server.incarnation(), "health changed");
-        auto stats = server.connection_stats(); check(stats.accepted == 1 && stats.requests == 60000, "serial RPC did not reuse exactly one connection");
-        std::cerr << "PASS RPC serial reuse 60000\n";
+        std::atomic<unsigned> mutations{0}, held{0}, busy{0};
+        std::mutex gate_mutex; std::condition_variable gate; bool release = false;
+        auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server",
+            [&](const std::string &value) {
+                if (value == "mutate") { ++mutations; std::this_thread::sleep_for(150ms); }
+                if (value == "hold") {
+                    ++held; std::unique_lock<std::mutex> lock(gate_mutex);
+                    gate.wait(lock, [&] { return release; });
+                }
+                return value;
+            });
+        server->start();
+        const auto endpoint = server->endpoint();
+        const auto serial_started = std::chrono::steady_clock::now();
+        std::cerr << "START 60000 serial RPCs\n";
+        for (unsigned i = 0; i < 60000; ++i)
+            check(RpcClient(endpoint).health() == server->incarnation(), "health changed");
+        check(server->connection_stats().requests == 60000, "serial calls lost");
+        std::cerr << "PASS 60000 serial RPCs ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - serial_started).count() << '\n';
         std::vector<std::future<void>> callers;
         for (unsigned i = 0; i < 16; ++i) callers.push_back(std::async(std::launch::async, [&, i] {
             for (unsigned j = 0; j < 100; ++j) {
-                const auto value = std::to_string(i) + ":" + std::to_string(j);
-                check(RpcClient(server.endpoint(), 3000).service(value) == value, "concurrent responses crossed streams");
+                const auto text = std::to_string(i) + ":" + std::to_string(j);
+                check(RpcClient(endpoint, 3000).service(text) == text, "concurrent responses crossed");
             }
         }));
-        for (auto &f : callers) f.get();
-        check(server.connection_stats().accepted <= 4, "per-peer channel bound exceeded");
-        std::cerr << "PASS RPC concurrent isolation\n";
+        for (auto &future : callers) future.get();
+        bool expired = false;
+        const auto begin = std::chrono::steady_clock::now();
+        try { RpcClient(endpoint, 40).service("mutate"); } catch (const NetworkError &) { expired = true; }
+        check(expired && std::chrono::steady_clock::now() - begin < 1s, "deadline not enforced");
+        wait_for([&] { return mutations.load() == 1 && server->connection_stats().active == 0; });
+        check(RpcClient(endpoint).service("next") == "next" && mutations == 1, "unknown result replayed");
         callers.clear();
-        for (unsigned i = 0; i < 4; ++i) callers.push_back(std::async(std::launch::async, [&] {
-            check(RpcClient(server.endpoint(), 3000).service("hold") == "hold", "held RPC changed");
+        for (unsigned i = 0; i < 40; ++i) callers.push_back(std::async(std::launch::async, [&] {
+            try { check(RpcClient(endpoint, 3000).service("hold") == "hold", "queued call changed"); }
+            catch (const WorkerBusy &) { ++busy; }
         }));
-        wait_for([&] { return entered == 4; }); bool bounded = false;
-        try { RpcClient(server.endpoint(), 30).service("never sent"); } catch (const WorkerBusy &) { bounded = true; }
-        std::cerr << "PASS RPC bounded busy acquisition; entering fork\n";
-        const auto busy_child = fork(); check(busy_child >= 0, "busy test fork");
-        if (!busy_child) {
-            try { _exit(RpcClient(server.endpoint(), 1000).health() == server.incarnation() ? 0 : 1); }
-            catch (...) { _exit(2); }
+        try { wait_for([&] { return held.load() == 6 && busy.load() > 0; }); }
+        catch (...) {
+            { std::lock_guard<std::mutex> lock(gate_mutex); release = true; }
+            gate.notify_all(); throw;
         }
-        int busy_status = 0;
-        check(waitpid(busy_child, &busy_status, 0) == busy_child && WIFEXITED(busy_status) && WEXITSTATUS(busy_status) == 0,
-              "child inherited parent busy channels");
-        { std::lock_guard<std::mutex> lock(gate_mutex); release = true; } gate.notify_all();
-        for (auto &f : callers) f.get();
-        check(bounded, "busy pool did not enforce bounded acquisition");
-        std::cerr << "PASS RPC busy fork isolation\n";
-        const auto before_idle = server.connection_stats().requests;
-        std::vector<int> idle;
-        for (unsigned i = 0; i < 24; ++i) idle.push_back(connect_raw(server.endpoint()));
-        wait_for([&] { return server.connection_stats().idle >= 24; });
-        check(RpcClient(server.endpoint()).health() == server.incarnation(), "idle channels monopolized RPC handlers");
-        check(server.connection_stats().requests == before_idle + 1, "pool timeout sent business request");
-        for (auto fd : idle) close(fd);
-        std::cerr << "PASS RPC idle handler isolation\n";
-        // A child must not borrow the parent's cached stream or inherited locks.
-        const auto before_fork = server.connection_stats().accepted;
-        const auto pid = fork(); check(pid >= 0, "test fork");
-        if (!pid) {
-            try { const auto ok = RpcClient(server.endpoint(), 3000).health() == server.incarnation(); _exit(ok ? 0 : 1); }
-            catch (...) { _exit(2); }
+        { std::lock_guard<std::mutex> lock(gate_mutex); release = true; }
+        gate.notify_all();
+        for (auto &future : callers) future.get();
+        check(busy > 0 && held <= 38, "dispatch queue was not bounded");
+        const auto source = root / "source";
+        { std::ofstream out(source); out << std::string(200000, 'x'); }
+        server->publish("payload", source);
+        RpcClient(endpoint, 3000).download("payload", 200000, root / "download");
+        check(fs::file_size(root / "download") == 200000, "artifact changed");
+        const auto unavailable = [&](const std::string &key) {
+            bool rejected=false;
+            try {RpcClient(endpoint).download(key,200000,root/(key+"-download"));}
+            catch (const NetworkError &error) {rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+            check(rejected,"failed publication exposed an artifact");
+        };
+        bool rejected=false;
+        try {server->publish_batch({{"batch-conflict",source},{"payload",source}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch overwrote an existing artifact");unavailable("batch-conflict");
+        rejected=false;
+        try {server->publish_batch({{"batch-missing",source},{"batch-last",root/"missing"}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch accepted a missing later file");unavailable("batch-missing");
+        rejected=false;
+        try {server->publish_batch({{"batch-duplicate",source},{"batch-duplicate",source}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch accepted duplicate keys");unavailable("batch-duplicate");
+        server->publish_batch({{"batch-first",source},{"batch-second",source}});
+        for (const auto &key : {"payload","batch-first","batch-second"}) {
+            RpcClient(endpoint).download(key,200000,root/(std::string(key)+"-verified"));
+            check(fs::file_size(root/(std::string(key)+"-verified"))==200000,"batch changed existing or new artifact");
         }
-        int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "child reused inherited RPC state");
-        check(server.connection_stats().accepted == before_fork + 1, "child did not create its own channel");
-        check(RpcClient(server.endpoint()).health() == server.incarnation(), "child damaged parent channel");
-        // Streaming artifacts retain their own connection and cannot poison a
-        // reusable metadata response, including local cancellation cleanup.
-        const auto source = root / "source"; { std::ofstream out(source); out << std::string(200000, 'x'); }
-        server.publish("payload", source);
-        RpcClient(server.endpoint()).download("payload", 200000, root / "download");
-        check(fs::file_size(root / "download") == 200000, "artifact bytes changed");
+        check(server->erase_artifacts("batch-"),"batch artifacts did not retire");
+        unavailable("batch-first");unavailable("batch-second");
+        for (unsigned i = 0; i < 128; ++i) {
+            RpcClient(endpoint, 3000).download("payload", 200000, root / "repeated");
+            check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
+            fs::remove(root / "repeated");
+        }
         unsigned checks = 0; bool cancelled = false;
-        try { RpcClient(server.endpoint()).download("payload", 200000, root / "cancelled", [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
+        try { RpcClient(endpoint, 3000).download("payload", 200000, root / "cancelled",
+            [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
-        check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "cancelled stream leaked partial artifact");
-        check(RpcClient(server.endpoint()).service("after-file") == "after-file", "file stream contaminated metadata channel");
-        std::cerr << "PASS RPC file isolation\n";
+        check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "partial artifact leaked");
+        bool local_failure = false;
+        try { RpcClient(endpoint).download("payload", 200000, source); }
+        catch (const NetworkError &) { throw std::runtime_error("local destination error became remote failure"); }
+        catch (const std::runtime_error &) { local_failure = true; }
+        check(local_failure, "existing local destination was overwritten");
+        bool mismatch = false;
+        try { RpcClient(endpoint, 3000).download("payload", 1, root / "wrong-size"); }
+        catch (const NetworkError &error) { mismatch = std::string(error.what()).find("artifact size mismatch") != std::string::npos; }
+        check(mismatch && !fs::exists(root / "wrong-size.download"), "size mismatch accepted");
         const auto container = root / "container";
         { std::ofstream out(container, std::ios::binary); out << "PREFIX" << std::string(140000, 'b') << "SUFFIX"; }
-        server.publish_segment("middle", container, 6, 140000);
-        server.publish_segment("empty-segment", container, 140012, 0);
-        RpcClient(server.endpoint()).download("middle", 140000, root / "middle");
+        bool invalid_batch = false;
+        try { server->publish_segments({{"segment-not-visible",container,6,140000},
+            {"segment-invalid",container,UINT64_MAX,1}}); }
+        catch (const std::exception &) { invalid_batch = true; }
+        check(invalid_batch,"invalid segment batch accepted"); unavailable("segment-not-visible");
+        invalid_batch = false;
+        try { server->publish_segments({{"segment-not-visible",container,6,140000},
+            {"payload",container,6,140000}}); }
+        catch (const std::exception &) { invalid_batch = true; }
+        check(invalid_batch,"conflicting segment batch accepted"); unavailable("segment-not-visible");
+        server->publish_segments({{"middle",container,6,140000},{"empty-segment",container,140012,0}});
+        RpcClient(server->endpoint()).download("middle", 140000, root / "middle");
         { std::ifstream in(root / "middle", std::ios::binary);
           const std::string bytes((std::istreambuf_iterator<char>(in)), {});
           check(bytes == std::string(140000,'b'), "segment download exposed neighboring payloads"); }
-        RpcClient(server.endpoint()).download("empty-segment", 0, root / "empty-segment");
+        RpcClient(server->endpoint()).download("empty-segment", 0, root / "empty-segment");
         check(fs::file_size(root / "empty-segment") == 0, "empty segment changed size");
         for (const auto &bounds : {std::pair<uint64_t,uint64_t>{140013,0}, {6,140007}, {UINT64_MAX,2}}) {
             bool invalid = false;
-            try { server.publish_segment("invalid", container, bounds.first, bounds.second); }
+            try { server->publish_segment("invalid", container, bounds.first, bounds.second); }
             catch (const std::exception &) { invalid = true; }
             check(invalid, "invalid segment registration accepted");
         }
         checks = 0; cancelled = false;
-        try { RpcClient(server.endpoint()).download("middle", 140000, root / "cancelled-segment",
+        try { RpcClient(server->endpoint()).download("middle", 140000, root / "cancelled-segment",
             [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
         check(cancelled && !fs::exists(root / "cancelled-segment.download"), "cancelled segment leaked staging");
         fs::resize_file(container, 10);
-        bool unavailable = false;
-        try { RpcClient(server.endpoint()).download("middle", 140000, root / "truncated-segment"); }
-        catch (const std::exception &) { unavailable = true; }
-        check(unavailable && !fs::exists(root / "truncated-segment"), "truncated container served partial block");
-        wait_for([&] { return server.erase_artifacts("middle"); });
-        unavailable = false;
-        try { RpcClient(server.endpoint()).download("middle", 140000, root / "retired-segment"); }
-        catch (const std::exception &) { unavailable = true; }
-        check(unavailable, "retired segment remained readable");
-        partial_response(root);
-        const auto endpoint = server.endpoint(); owned_server.reset();
-        NetworkServer replacement({endpoint.host, endpoint.port}, endpoint.host, root / "replacement"); replacement.start();
-        check(RpcClient(endpoint).health() == replacement.incarnation(), "stale channel crossed server restart");
-        replacement.stop(); replacement.join();
-        {
-            NetworkServer limited({"127.0.0.1", 0}, "127.0.0.1", root / "bounded"); limited.start();
-            std::vector<int> clients;
-            for (unsigned i = 0; i < 160; ++i) clients.push_back(connect_raw(limited.endpoint()));
-            wait_for([&] { return limited.connection_stats().active == 128; });
-            check(limited.connection_stats().accepted == 128, "server connection bound exceeded");
-            for (auto fd : clients) close(fd);
-            wait_for([&] { return limited.connection_stats().active == 0; });
+        bool segment_unavailable = false;
+        try { RpcClient(server->endpoint()).download("middle", 140000, root / "truncated-segment"); }
+        catch (const std::exception &) { segment_unavailable = true; }
+        check(segment_unavailable && !fs::exists(root / "truncated-segment"), "truncated container served partial block");
+        wait_for([&] { return server->erase_artifacts("middle"); });
+        segment_unavailable = false;
+        try { RpcClient(server->endpoint()).download("middle", 140000, root / "retired-segment"); }
+        catch (const std::exception &) { segment_unavailable = true; }
+        check(segment_unavailable, "retired segment remained readable");
+        // Four stalled data streams must not occupy the control dispatch pool.
+        const auto sparse = root / "sparse";
+        { std::ofstream out(sparse); out.seekp(512LL * 1024 * 1024 - 1); out.put('\0'); }
+        server->publish("sparse", sparse);
+        auto stub = wire::Transport::NewStub(grpc::CreateChannel(endpoint.str(), grpc::InsecureChannelCredentials()));
+        std::vector<std::unique_ptr<grpc::ClientContext>> contexts;
+        std::vector<std::unique_ptr<grpc::ClientReader<wire::ArtifactChunk>>> readers;
+        for (unsigned i = 0; i < 4; ++i) {
+            contexts.push_back(std::make_unique<grpc::ClientContext>());
+            contexts.back()->set_deadline(std::chrono::system_clock::now() + 10s);
+            wire::ArtifactRequest request; request.set_key("sparse"); request.set_expected_bytes(512ULL * 1024 * 1024);
+            readers.push_back(stub->Download(contexts.back().get(), request));
+            wire::ArtifactChunk chunk;
+            check(readers.back()->Read(&chunk), "file stream did not start");
         }
+        check(!server->erase_artifacts("sparse"), "active file readers ignored");
+        check(RpcClient(endpoint, 500).health() == server->incarnation(), "data blocked control traffic");
+        for (auto &context : contexts) context->TryCancel();
+        for (auto &reader : readers) check(!reader->Finish().ok(), "cancelled stream succeeded");
+        wait_for([&] { return server->connection_stats().active_files == 0; });
+        check(server->erase_artifacts("sparse"), "file readers failed to drain");
+        std::cerr << "PASS concurrency, deadlines, admission, file isolation and cancellation\n";
+        // join must also drain artifact-owner callbacks before its caller can
+        // destroy that owner's state (gRPC OnDone alone is insufficient).
+        {
+            std::promise<void> entered, release_cleanup;
+            auto entered_future = entered.get_future();
+            auto release_future = release_cleanup.get_future().share();
+            NetworkServer closing({"127.0.0.1", 0}, "127.0.0.1", root / "closing");
+            closing.set_artifact_drained_handler([&](const std::string &) {
+                entered.set_value(); release_future.wait();
+            });
+            closing.publish("held", sparse); closing.start();
+            auto closing_stub = wire::Transport::NewStub(grpc::CreateChannel(closing.endpoint().str(), grpc::InsecureChannelCredentials()));
+            grpc::ClientContext context;
+            context.set_deadline(std::chrono::system_clock::now() + 10s);
+            wire::ArtifactRequest request; request.set_key("held"); request.set_expected_bytes(512ULL * 1024 * 1024);
+            auto reader = closing_stub->Download(&context, request);
+            wire::ArtifactChunk chunk;
+            check(reader->Read(&chunk) && !closing.erase_artifacts("held"), "closing stream did not hold artifact");
+            auto shutdown = std::async(std::launch::async, [&] { closing.stop(); closing.join(); });
+            try {
+                check(entered_future.wait_for(3s) == std::future_status::ready, "cleanup callback did not start");
+                check(shutdown.wait_for(30ms) == std::future_status::timeout, "join returned before owner cleanup");
+            } catch (...) { release_cleanup.set_value(); shutdown.wait(); throw; }
+            release_cleanup.set_value(); shutdown.get();
+            check(!reader->Finish().ok() && closing.connection_stats().active_files == 0, "shutdown did not drain stream");
+        }
+        std::cerr << "PASS shutdown owner cleanup barrier\n";
+        // Reconnection preserves the new process incarnation without implicit business replay.
+        stub.reset(); server.reset();
+        NetworkServer replacement(endpoint, endpoint.host, root / "replacement"); replacement.start();
+        check(RpcClient(endpoint, 3000).health() == replacement.incarnation(), "channel failed to reconnect");
+        replacement.stop(); replacement.join();
         fs::remove_all(root);
-        std::cout << "PASS bounded RPC reuse: 60000 serial calls, concurrent isolation, idle fairness, fork, unknown result, streaming and restart\n";
+        std::cout << "PASS gRPC unary/concurrency/deadline/unknown-result/file-isolation/cancellation/restart\n";
         return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << " root=" << root << '\n'; return 1; }
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << " root=" << root << '\n'; return 1;
+    }
 }

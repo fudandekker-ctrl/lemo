@@ -74,7 +74,7 @@ Consolidated 的发布顺序为：
 
 1. 既有 Task 完成所有端口并写本地候选 manifest，Worker 验收其完整布局与文件长度。
 2. 在私有 `shuffle.tmp` 中以固定 64 KiB 复制缓冲逐桶合并；校验块长度、容器长度及 offset 溢出。全部端口完成后 rename 为 `shuffle`，再删除被合并的候选桶文件。
-3. 通用文件服务按原对象 key 登记不可变区间。全部登记成功后才报告 Task 成功；Master 仍按原路径验收并选中 Attempt。磁盘上的原本地 manifest 是合并前的候选验收记录，不作为后续物理位置索引；对外结果 manifest 的路径为对象 key。
+3. 通用 gRPC 文件服务按原对象 key 在同一批次原子登记全部整文件/不可变区间，任一边界或 key 校验失败均不暴露该批次。全部登记成功后才报告 Task 成功；Master 仍按原路径验收并选中 Attempt。磁盘上的原本地 manifest 是合并前的候选验收记录，不作为后续物理位置索引；对外结果 manifest 的路径为对象 key。
 
 合并失败或取消不发布成功结果，不把部分容器计入有效统计。rename 前的 staging 由合并调用清理；rename 后的文件和剩余候选由原查询/Attempt 目录生命周期负责。输出未选中时，不启动消费者。重复提交继续由既有同 Attempt canonical 请求幂等机制处理，不重新合并或覆盖数据。
 
@@ -279,7 +279,7 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 ## 通用 RPC 连接生命周期
 
-通用 transport 保留 CSP1 帧及逐请求响应，不解释任务/查询的提交权威。统一进程连接池采用32个peer、每peer最多4个独占连接，缓存和在途连接总量均有界；fork后子进程关闭继承描述符并建立独立池。服务端通过poll组织空闲连接，保留六个RPC处理线程和32个待处理请求限制，连接总上限128。具体取得、超时、空闲回收及停止规则见[transport契约](../reference/protocols/transport.md)。
+内部通信统一使用 gRPC：控制消息为 unary RPC，来源、Shuffle 和结果文件为流式 RPC。角色身份、消息版本与提交权威保持；控制与文件读取使用独立有界工作池和 channel。连接、多路复用及流控由框架负责，业务暂存预算和 reader 排空仍由所有者管理。具体 deadline、fork 和停止规则见[transport契约](../reference/protocols/transport.md)。
 
 保留command1的只读 `CSPARK_RPC_REUSE 1` 协商：新连接在发送业务请求前核对能力；旧端返回普通健康结果时，换用一次性连接并在完成后关闭。协商不建立Query、Attempt或提交权威，不计入业务request观测计数。客户端和已接受的TCP连接启用NODELAY，避免头/正文分写在复用流上产生停顿。
 

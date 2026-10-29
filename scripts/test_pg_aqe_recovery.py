@@ -9,23 +9,20 @@ import hashlib
 import json
 import shlex
 import signal
-import socket
-import socketserver
 import struct
 import subprocess
 import threading
 import time
 from collections import Counter
 
-from catalog_fault_proxy import frame
+import grpc
+from grpc_transport import ProxyServer, call
 from test_pg_custom_scan import packet
 from test_worker_resources import quote, rpc
 
 
 class ExchangeTaskGate:
     def __init__(self, upstream):
-        host, port = upstream.split(':')
-        self.upstream = (host, int(port))
         self.blocked = threading.Event()
         self.discard = threading.Event()
         self.armed = True
@@ -33,97 +30,48 @@ class ExchangeTaskGate:
         self.requests = []
         self.errors = []
         self.lock = threading.Lock()
-        self.clients = set()
-        gate = self
+        self.proxy = ProxyServer(upstream, self.handle)
+        self.endpoint = self.proxy.endpoint
 
-        class Server(socketserver.ThreadingTCPServer):
-            allow_reuse_address = True
-            daemon_threads = True
-
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(self):
-                with gate.lock:
-                    gate.clients.add(self.request)
-                try:
-                    self.request.settimeout(10)
-                    with socket.create_connection(gate.upstream, timeout=10) as upstream_socket:
-                        while True:
-                            try:
-                                packet = frame(self.request, eof_ok=True)
-                            except socket.timeout:
-                                return
-                            if packet is None:
-                                return
-                            header, body = packet
-                            if header[4] == 2 and b'\nfile exchange ' in body and gate.armed:
-                                tokens = shlex.split(body.decode())
-                                remote = tokens.index('CSPARK_REMOTE')
-                                spec = shlex.split(tokens[remote + 2])
-                                assert spec[0] == 'CSPARK_TASK' and spec[2] == 'query'
-                                assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
-                                identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
-                                key = ('q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:])
-                                status_payload = (quote(tokens[0]) + '\n' + key).encode()
-                                with socket.create_connection(gate.upstream, timeout=10) as status_socket:
-                                    status_socket.sendall(b'CSP1' + bytes([3]) + struct.pack('>Q', len(status_payload)) + status_payload)
-                                    status_header, status_body = frame(status_socket)
-                                assert status_header[4] == 2 and status_body == b'unknown task attempt'
-                                with gate.lock:
-                                    if gate.identity is None:
-                                        gate.identity = identity
-                                    gate.requests.append(body.decode())
-                                gate.blocked.set()
-                                if not gate.discard.wait(15):
-                                    raise TimeoutError('test did not terminate the blocked coordinator')
-                                return  # Never send the old uncertain submission upstream.
-                            upstream_socket.sendall(header + body)
-                            response_header, response_body = frame(upstream_socket)
-                            if header[4] == 16 and response_header[4] == 0:
-                                # This manually registered gate does not run
-                                # WorkerRegistration's status notification loop.
-                                # Advertise polling for its entire lifetime.
-                                inventory = shlex.split(response_body.decode())
-                                assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '4'], inventory
-                                assert inventory[-1] == '1', inventory
-                                response_body = response_body.rsplit(b' ', 1)[0] + b' 0'
-                                response_header = response_header[:5] + struct.pack('>Q', len(response_body))
-                            try:
-                                self.request.sendall(response_header + response_body)
-                            except (BrokenPipeError, ConnectionResetError):
-                                return  # Owned Coordinator can be SIGKILLed during a reply.
-                except Exception as error:
-                    if gate.discard.is_set() and isinstance(error, (EOFError, BrokenPipeError, ConnectionResetError)):
-                        return
-                    with gate.lock:
-                        gate.errors.append(repr(error))
-                finally:
-                    with gate.lock:
-                        gate.clients.discard(self.request)
-
-        self.server = Server(('127.0.0.1', 0), Handler)
-        self.endpoint = '127.0.0.1:' + str(self.server.server_address[1])
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+    def handle(self, request, context, connection):
+        body = request.body
+        if request.command == 2 and b'\nfile exchange ' in body and self.armed:
+            tokens = shlex.split(body.decode())
+            remote = tokens.index('CSPARK_REMOTE')
+            spec = shlex.split(tokens[remote + 2])
+            assert spec[0] == 'CSPARK_TASK' and spec[2] == 'query'
+            assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
+            identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
+            key = 'q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:]
+            status = call(connection, 3, quote(tokens[0]) + '\n' + key)
+            assert status.status == 2 and status.body == b'unknown task attempt'
+            with self.lock:
+                if self.identity is None:
+                    self.identity = identity
+                self.requests.append(body.decode())
+            self.blocked.set()
+            if not self.discard.wait(15):
+                self.errors.append('test did not terminate the blocked coordinator')
+            context.abort(grpc.StatusCode.UNAVAILABLE, 'withheld old submission')
+        response = call(connection, request.command, body, timeout=10)
+        if request.command == 16 and response.status == 0:
+            inventory = shlex.split(response.body.decode())
+            assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '4'], inventory
+            assert inventory[-1] == '1', inventory
+            response.body = response.body.rsplit(b' ', 1)[0] + b' 0'
+        return response
 
     def __enter__(self):
-        self.thread.start()
+        self.proxy.start()
         return self
 
     def release(self):
-        # Keep interception armed through shutdown. A late old request must
-        # never slip upstream merely because the killed master is gone.
         self.armed = True
         self.discard.set()
 
     def __exit__(self, kind, value, traceback):
         self.release()
-        self.server.shutdown()
-        with self.lock:
-            for client in self.clients:
-                try:client.shutdown(socket.SHUT_RDWR)
-                except OSError:pass
-        self.server.server_close()
-        self.thread.join(timeout=5)
-        assert not self.thread.is_alive()
+        self.proxy.close()
         if kind is None:
             assert not self.errors, self.errors
 
@@ -157,11 +105,10 @@ def _submission(body):
 def _unknown_consumer(actual, incarnation, identity):
     key = 'q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:]
     payload = (quote(incarnation) + '\n' + key).encode()
-    host, port = actual.split(':')
-    with socket.create_connection((host, int(port)), timeout=5) as connection:
-        connection.sendall(b'CSP1' + bytes([3]) + struct.pack('>Q', len(payload)) + payload)
-        header, body = frame(connection)
-    assert header[4] == 2 and body == b'unknown task attempt', (identity, header[4], body)
+    from grpc_transport import channel
+    with channel(actual) as connection:
+        response = call(connection, 3, payload)
+    assert response.status == 2 and response.body == b'unknown task attempt', (identity, response)
 
 
 def _assert_no_authority(job):

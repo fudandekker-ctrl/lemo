@@ -30,7 +30,7 @@
 |---|---|---|
 | Filter | 安全合并、直接Project下推、InnerJoin谓词拆分下推 | 外连接/半反连接下推、一般约束传播；须有三值逻辑、null-rejecting和错误求值证明 |
 | Project/裁剪 | 身份投影消除、合并、需求传播、计算Join键准备；可关闭的安全规范化 | 更多表达式组合、跨Union/窗口/共享边界裁剪；保持字段映射与共享消费者需求 |
-| Join形状 | 安全InnerJoin重关联、规则重排；另有opt-in有界CBO左深搜索 | 外连接消除、更多搜索形状；规则重排与成本搜索分别管理，不能跨语义屏障 |
+| Join形状 | 安全InnerJoin重关联、规则重排；受限Left Join保留侧重关联见[Q75合同](../work-items/q75-left-join-reassociation.md)；另有opt-in有界CBO左深搜索 | 外连接消除、更多搜索形状；规则重排与成本搜索分别管理，不能跨语义屏障 |
 | Sort/Limit | TopK、范围排序策略；opt-in相邻相同直接字段排序清理 | 一般排序满足/Limit下推；必须保留SQL排序、OFFSET及求值边界 |
 | 表达式 | 已有纯度/可失败性判断；Worker DuckDB仍处理任务内优化 | 通用常量折叠、NULL传播、布尔化简、CAST消除，先统一表达式语义依据；不要重复实现另一套默认类型语义 |
 

@@ -161,7 +161,20 @@ void external_cluster_contract(const fs::path &root) {
             executor.query("COPY (SELECT 1::BIGINT user_id,1::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
             inputs={empty};
         }
-        const auto plan=scenario==0 ? aggregate_plan(inputs,6) : inner_join_plan(inputs,right,6);
+        auto plan=aggregate_plan(inputs,6);
+        if(scenario!=0) {
+            LogicalPlan logical;
+            const auto fields=raw_schema();
+            logical.relations={{1,"left","l",TableDefinition(inputs,fields)},
+                {2,"right","r",TableDefinition(right,fields)}};
+            const auto key=bind_column(1,"l",fields,"user_id");
+            logical.join_condition=comparison_expression("=",key,bind_column(2,"r",fields,"user_id"));
+            logical.projections={{"user_id",key,AggregateFunction::None},
+                {"left_amount",bind_column(1,"l",fields,"amount"),AggregateFunction::None},
+                {"right_amount",bind_column(2,"r",fields,"amount"),AggregateFunction::None}};
+            logical.output_schema=joined_schema();
+            plan=lower_logical_plan(logical,6,JoinStrategy::Shuffle);
+        }
         bool hash=false;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
             for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;

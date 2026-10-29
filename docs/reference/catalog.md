@@ -36,7 +36,7 @@ mkdir -p runs/catalog
 
 端口 0 自动分配；实际地址写入 SESSION_DIRECTORY/endpoint。数据库文件在会话目录之外，可用相同数据库和新的会话目录重启。当前用进程信号停止服务，不提供远程关闭命令。
 
-`CatalogClient(Endpoint)` 提供 commit/load/committed，与 CatalogStore 的输入输出一致。服务复用现有 CSP1 有界线程池与 8 MiB 元信息帧限制，新增传输命令 6；只有配置了服务处理器的端点可处理该命令。消息以 `CSPARK_CATALOG 1` 开头，操作为 commit、load、committed；响应为 ok、absent、conflict、error。整数、字段数量、Schema、版本及尾部内容均严格检查。load 的 wire revision=0 表示当前版本；公开客户端显式历史版本必须为正数。
+`CatalogClient(Endpoint)` 提供 commit/load/committed，与 CatalogStore 的输入输出一致。服务复用统一 gRPC Call、有界控制工作池与 8 MiB 元信息正文限制，使用角色命令 6；只有配置了服务处理器的端点可处理该命令。消息以 `CSPARK_CATALOG 1` 开头，操作为 commit、load、committed；响应为 ok、absent、conflict、error。整数、字段数量、Schema、版本及尾部内容均严格检查。load 的 wire revision=0 表示当前版本；公开客户端显式历史版本必须为正数。
 
 应用冲突保持 CatalogConflict 类型；传输超时/断连作为 NetworkError 传播，不据此断言提交失败。调用者应保留请求 ID，通过 committed 查询或原样重试恢复结果。当前不提供自动无限重试。
 
