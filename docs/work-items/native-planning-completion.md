@@ -130,3 +130,32 @@ typed numeric/calendar RANGE已接Query17/Task20并通过九项所选验证，�
 不能只放开source0或用nominal Decimal38,0替代精确共同类型。分析请求必须与执行信封隔离，
 不产生Stage/Worker/Query运行状态；普通无表SELECT1的PG本地分类保持，VALUES/series本已属于business。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。
+
+## 下一批公共分析交接约束（设计，尚未实现）
+
+旧 `normalize_values` 经GraphAdapter::infer/union_type决定共同NUMERIC精度，现原生入口跳过它；
+`VALUES(NULL),(1.25),(-3000.125)`、计算VALUES和派生消费因此不能仅靠source0准入齐平。
+下一批应将VALUES与公共Describe作为同一依赖闭环：
+
+- analysis使用独立magic/入口和严格purpose校验，普通Submit/Execute拒绝分析模板；
+  master注入单独Describe resolver，复用授权/固定来源，不能调用会产生Stage的PlanResolver。
+- kernel仅Planner::CreatePlan读取绑定类型，不Optimize、不validate_fragment、不创建Stage/Task/Query运行状态。
+- bottom-up先让Binder确定整袋VALUES共同列，再由PG装配coltypes/typmods/coercion并刷新派生Var，
+  然后绑定scope最终输出。普通无表SELECT1仍归PG，VALUES/series已由business_shape识别。
+- 未定标NUMERIC literal必须保留精确值；可复用固定DuckDB `Literal` 的原生数值绑定，
+  不把nominal Decimal38,0变成实际窄化CAST，不复制commonNumericType。
+  普通无固定声明的动态分数NUMERIC参数限制不借该接口放宽。
+- 若中间表达式的OID/type改变，仅改Var与最终CAST不足以保证重组；类型必须来自Binder。
+  最终alias扫描会被no-op CAST、inline bind、重复聚合等路径丢弃，不能据此自写推导。
+- 固定DuckDB2 FunctionBinder支持analysis-only观察器：SPECIAL_HANDLING避免NULL在bind前折叠，
+  bind记录child实际type并设置returntype，bind_expression移交原child，最终图不得残留观察器。
+  collector归规划实例的ScalarFunctionInfo，不传Worker、不执行数据。
+- SELECT/GROUP BY必须按scope+完整语义结构精确intern后分配id（不能用hash充身份），
+  保持解析树相等；GroupBinder首次绑定记录，后续组引用可复用。named参数/展示alias保持原语义。
+  必需id缺失或同id类型冲突明确报analysis_incomplete，不用PG OID或父type猜测。
+- kernel type与公开输出适配分开。HUGEINT不能一概称SUM；需按既有公共合同说明边界CAST，
+  Describe宣告后实际计划落实同一边界，不能在中间表达式普遍插CAST。
+
+上述接口与观察器已只读核对固定DuckDB2 expression_binder、FunctionBinder、Group/Select/CTE/Subquery Binder，
+仍需先取得无数据绑定的合同实验、真实PG参数/Describe/ACL与严格执行拒绝证据。
+PG原函数权限列表在类型装配前保留；不增加PG业务Executor或改变来源/事务/Attempt权威。
