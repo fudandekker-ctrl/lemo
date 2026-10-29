@@ -6,19 +6,26 @@
 #include <vector>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
 inline bool operator==(const NativeHashKey &a, const NativeHashKey &b) {
     return a.port == b.port && a.field == b.field;
 }
+struct NativeBroadcastJoin {
+    uint32_t build_port = 0, probe_port = 0;
+};
+inline bool operator==(const NativeBroadcastJoin &a,const NativeBroadcastJoin &b) {
+    return a.build_port==b.build_port && a.probe_port==b.probe_port;
+}
 struct NativePartitionContract {
     NativePartitionScope scope = NativePartitionScope::Single;
     std::vector<NativeHashKey> keys;
+    std::optional<NativeBroadcastJoin> broadcast = {};
 };
 inline bool operator==(const NativePartitionContract &a, const NativePartitionContract &b) {
-    return a.scope == b.scope && a.keys == b.keys;
+    return a.scope == b.scope && a.keys == b.keys && a.broadcast == b.broadcast;
 }
 enum class NativeTopNRole { Local, Global };
 struct NativeTopNKey {
@@ -64,6 +71,7 @@ struct NativeTaskFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
+    bool join_keys = false; // Format 17: Broadcast or widened ordinary equi-Join keys.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

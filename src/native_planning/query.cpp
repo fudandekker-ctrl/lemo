@@ -807,7 +807,7 @@ std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const Boun
 }
 ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,const std::vector<NativeSourceFiles> &sources,
     const Schema &output_schema,uint32_t buckets,const std::vector<SourceSnapshot> &snapshots,bool has_outer,
-    const std::string &outer_reason,const BoundPlan *legacy) {
+    const std::string &outer_reason,const BoundPlan *legacy,JoinStrategy strategy) {
     ExecutionPlan result;
     const auto used_sources=native_fragment_sources(*plan.root);
     // Binding and permission checks above cover every declared source. Only
@@ -844,15 +844,21 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
         result.result_stage=1;result.stages.push_back(std::move(stage));
         result.strategy_reason=outer_reason;
     } else if(!legacy || legacy->native_query_version>=9)
-        result=lower_native_query(connection,plan,active_sources,output_schema,buckets);
+        result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy);
     else if(!legacy->native_order.empty() || legacy->native_has_slice)
-        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,legacy->native_aggregation);
-    else if(legacy->native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,output_schema,buckets);
-    else result=lower_native_query(connection,plan,active_sources,output_schema,buckets);
+        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,legacy->native_aggregation,strategy);
+    else if(legacy->native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,output_schema,buckets,strategy);
+    else result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy);
     for(const auto &source:active_sources)if(source.partitions && !source.partitions->reason.empty()){
         if(!result.strategy_reason.empty())result.strategy_reason+="; ";
         result.strategy_reason+="native scan source="+source.source.identity+" "+source.partitions->reason;
     }
+    if(strategy==JoinStrategy::BroadcastRight){
+        const bool applied=std::any_of(result.stages.begin(),result.stages.end(),[](const auto &stage){return stage.native_fragment && stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin;});
+        result.strategy_reason+=applied?"; requested BroadcastRight applied at eligible Join boundaries":"; requested BroadcastRight unsatisfied / preserve complete-domain or unsupported-build fallback";
+    }
+    else if(strategy==JoinStrategy::Shuffle)result.strategy_reason+="; explicit Shuffle / no Broadcast";
+    else if(strategy==JoinStrategy::Auto)result.strategy_reason+="; Auto conservative native planning / no legacy CBO threshold claim";
     result.snapshots=snapshots;
     validate_plan(result);return result;
 }
@@ -864,14 +870,21 @@ NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std:
 ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options) {
     const char *phase="query_validation", *code="invalid_native_query";
     try {
+        require(options.join_strategy==JoinStrategy::Auto || options.join_strategy==JoinStrategy::Shuffle || options.join_strategy==JoinStrategy::BroadcastRight,"unknown native Join strategy");
         require(query.native_query && !query.native_analysis_only,"native analysis template cannot execute");validate_bound_plan(query);
         if(!buckets || buckets>4096)throw NativeQueryPlanningError(phase,"invalid_buckets","native bucket count must be 1..4096");
         const auto &select=*query.relational;
+        if(options.join_strategy==JoinStrategy::BroadcastRight){
+            const bool has_join=query.native_query_version>=9?std::any_of(query.native_blocks.begin(),query.native_blocks.end(),[](const auto &block){return !block.subqueries.empty() || std::any_of(block.joins.begin(),block.joins.end(),[](const auto &join){return !join.source;});}):select.relations.size()>1;
+            require(has_join,"BroadcastRight requires a declared Join or subquery Join candidate");
+        }
         phase="native_binding";code="native_initialization_failed";
         // This database belongs exclusively to master planning. Preserve LogicalWindow
         // for distributed partition proofs; local Worker optimization is unchanged.
         d::DBConfig config;
-        config.SetDisabledOptimizers({d::OptimizerType::TOP_N_WINDOW_ELIMINATION, d::OptimizerType::WINDOW_SELF_JOIN});
+        d::set<d::OptimizerType> disabled{d::OptimizerType::TOP_N_WINDOW_ELIMINATION,d::OptimizerType::WINDOW_SELF_JOIN};
+        if(options.join_strategy==JoinStrategy::BroadcastRight){disabled.insert(d::OptimizerType::JOIN_ORDER);disabled.insert(d::OptimizerType::BUILD_SIDE_PROBE_SIDE);}
+        config.SetDisabledOptimizers(disabled);
         d::DuckDB database(nullptr, &config);d::Connection connection(database);
         phase="source_binding";code="invalid_source_contract";
         auto sources=native_query_detail::bind_sources(connection,query,fixed,options);
@@ -944,7 +957,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         const bool has_outer=query.native_join_kind!=NativeJoinKind::Inner || std::any_of(query.native_joins.begin(),query.native_joins.end(),[](const auto &join){return !join.source && join.kind!=NativeJoinKind::Inner;});
         const char *kind=query.native_query_version==8?"outer tree":query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
         return native_query_detail::finish_query(connection,plan,sources,select.output_schema,buckets,snapshots,has_outer,
-            std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback",&query);
+            std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback",&query,options.join_strategy);
     } catch(const NativeQueryPlanningError &) {throw;}
     catch(const std::invalid_argument &error) {throw NativeQueryPlanningError(phase,code,error.what());}
 }

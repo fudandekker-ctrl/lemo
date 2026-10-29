@@ -361,3 +361,7 @@ DISTINCT ON无显式ORDER时先展开再选组；有显式ORDER且未引用SRF�
 原生编译入口现可注入固定来源扫描分区callback，复用master的既有扫描策略；metadata Analyzer默认无callback。
 本批入口配置与Task25行范围已完成所选验收，职责和限制见[扫描参考](../reference/scan-planning.md)。
 这不切换raw CLI默认入口，也不扩大生成器准入或Broadcast/AQE能力。
+
+原生入口的`--join-strategy auto|shuffle|broadcast-right`已贯通，保留原SQL右侧身份及实际图能力。
+合法right-build、直接同型宽键和所选交互已验收；Auto仍保守Hash，computed/non-equi和特殊完整域不因显式策略放宽。
+精确资格、fallback及证据见[原生Join策略](../work-items/native-join-strategies.md)，不代表CBO/AQE或raw入口切换完成。

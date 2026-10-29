@@ -198,7 +198,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16), "native Stage requires format 2 through 16");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17), "native Stage requires format 2 through 17");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -287,10 +287,26 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         require(plan.partition_rule == PartitionRule::DuckDBHash, "native Stage requires DuckDB hash rule");
         for (const auto &stage : plan.stages) {
             for (const auto &exchange : stage.exchanges)
-                require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather,
+                require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Broadcast,
                     "unsupported native exchange kind");
             const auto &contract = stage.native_fragment->partitioning;
             for (const auto &task : stage.tasks) {
+                if(contract.scope==NativePartitionScope::BroadcastJoin) {
+                    require(contract.broadcast && task.input_ports.size()==2,"native Broadcast consumer input shape");
+                    for(const auto &port:task.input_ports) {
+                        const bool build=port.port==contract.broadcast->build_port,probe=port.port==contract.broadcast->probe_port;
+                        require((build && port.kind==PartitionReadKind::Broadcast) || (probe && port.kind==PartitionReadKind::Narrow),
+                            "native Broadcast build/probe read contract");
+                        require(!port.inputs.empty() && !port.read_group,"native Broadcast grouped/empty input");
+                        if(build) {
+                            const auto exchange=exchanges.find(port.exchange);
+                            require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Broadcast,
+                                "native Broadcast build exchange contract");
+                        } else require(!port.exchange,"native Broadcast probe must be Narrow without Exchange");
+                        for(auto index:port.inputs)require(task.inputs.at(index).producer.has_value(),"native Broadcast requires selected producer blocks");
+                    }
+                    continue;
+                }
                 if (contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = stage.tasks.size() == 1 && std::all_of(task.input_ports.begin(), task.input_ports.end(),
                     [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
@@ -543,9 +559,13 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const auto &sources = stage.native_fragment->sources;
                 const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto &s) { return s.port == port.port; });
                 require(source != sources.end(), "unknown native Stage input"); input_schema = &source->schema;
-                const bool row_narrow = stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal && port.kind == PartitionReadKind::Narrow;
+                const auto &contract=stage.native_fragment->partitioning;
+                const bool probe=contract.scope==NativePartitionScope::BroadcastJoin && contract.broadcast && port.port==contract.broadcast->probe_port;
+                const bool build=contract.scope==NativePartitionScope::BroadcastJoin && contract.broadcast && port.port==contract.broadcast->build_port;
+                const bool row_narrow = (contract.scope == NativePartitionScope::RowLocal || probe) && port.kind == PartitionReadKind::Narrow;
+                const bool broadcast=build && port.kind==PartitionReadKind::Broadcast;
                 require((!port.read_group || row_narrow) && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
-                    port.kind == PartitionReadKind::Gather || row_narrow), "unsupported native read kind");
+                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast), "unsupported native read kind");
             } else {
                 const auto &fragment=task.local_plan ? *task.local_plan : *stage.local_plan;
                 const auto schema = std::find_if(fragment.inputs.begin(),fragment.inputs.end(),[&](const auto &p) { return p.id == port.port; });

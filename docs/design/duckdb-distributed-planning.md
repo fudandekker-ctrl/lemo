@@ -385,3 +385,9 @@ C 的状态聚合资格失败时报告具体布局/类型或接口障碍及最�
 真实跨进程 codec、状态传输、PG Query 导出或性能实验；不把源码接口存在当作验收通过。
 原始文档阶段只要求内容、本地链接和 diff 检查，不准备依赖或运行引擎回归。
 后续首片实现及实际验证仅以链接的首片记录为准，不据此宣布整体方案完成。
+
+### 当前显式 Join 策略增量
+
+M5B已完成合法原SQL右侧Broadcast与直接同型公共宽键的所选验收，保留旧saved Single及Window/Distinct合同。
+完整build/唯一probe证明沿既有Stage和选中Attempt，Auto仍保守Hash；computed/non-equi与特殊域不扩大资格。
+源码、上游依据和证据统一见[工作项](../work-items/native-join-strategies.md)。CBO、通用复用、RangeSort、AQE及默认切换仍待完成。

@@ -23,6 +23,32 @@ std::vector<std::string> execute(const std::string &sql) {
     std::vector<std::string> rows;while(auto chunk=result->Fetch())for(duckdb::idx_t row=0;row<chunk->size();++row){std::string text;for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';const auto value=chunk->GetValue(col,row);text+=value.IsNull()?"NULL":value.ToString();}rows.push_back(std::move(text));}
     std::sort(rows.begin(),rows.end());return rows;
 }
+void join_strategies() {
+    TableDefinition source;source.schema={{1,"k",{},true}};source.files={"/missing/probe-a.parquet","/missing/probe-b.parquet"};
+    auto build=source;build.files={"/missing/build-a.parquet","/missing/build-b.parquet"};TableCatalog fixed{{"probe",source},{"build",build}};
+    NativePlanningOptions broadcast;broadcast.join_strategy=JoinStrategy::BroadcastRight;
+    for(const auto &kind:std::vector<std::string>{"JOIN","LEFT JOIN","SEMI JOIN","ANTI JOIN"}){
+        const auto plan=compile_native_sql("SELECT p.k FROM probe p "+kind+" build b ON p.k=b.k",fixed,3,broadcast);const auto &stage=plan.stages.back();
+        check(stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin && stage.native_fragment->join_keys && stage.native_fragment->format_version==17,"explicit right broadcast lost its capability/proof");
+        check(stage.tasks.size()==2,"Broadcast duplicated or collapsed probe task coverage");
+        for(const auto &task:stage.tasks){size_t narrow=0,whole=0;for(const auto &port:task.input_ports){if(port.kind==PartitionReadKind::Narrow){check(!port.exchange && port.inputs.size()==1,"probe does not own one parent block");++narrow;}if(port.kind==PartitionReadKind::Broadcast){check(port.inputs.size()==2,"build relation incomplete");++whole;}}check(narrow==1 && whole==1,"Broadcast read roles changed");}
+    }
+    for(const auto &predicate:std::vector<std::string>{"EXISTS","NOT EXISTS"}){
+        const auto plan=compile_native_sql("SELECT p.k FROM probe p WHERE "+predicate+"(SELECT 1 FROM build b WHERE b.k=p.k)",fixed,3,broadcast);
+        const bool applied=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment && stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin;});
+        check(applied || plan.strategy_reason.find("unsatisfied")!=std::string::npos,"SubLink Join candidate was neither planned nor explicitly closed");
+    }
+    NativePlanningOptions shuffle;shuffle.join_strategy=JoinStrategy::Shuffle;
+    const auto hashed=compile_native_sql("SELECT p.k FROM probe p JOIN build b ON p.k=b.k",fixed,3,shuffle);for(const auto &stage:hashed.stages)for(const auto &edge:stage.exchanges)check(edge.kind!=ExchangeKind::Broadcast,"forced Shuffle selected Broadcast");
+    const auto full=compile_native_sql("SELECT p.k FROM probe p FULL JOIN build b ON p.k=b.k",fixed,3,broadcast);check(full.strategy_reason.find("unsatisfied")!=std::string::npos,"illegal build-side fallback hid the unsatisfied request");
+    bool no_join=false;try{(void)compile_native_sql("SELECT k FROM probe",fixed,3,broadcast);}catch(const std::invalid_argument &){no_join=true;}check(no_join,"BroadcastRight without Join was silently ignored");
+    for(const auto &type:std::vector<DataType>{{TypeKind::Varchar},{TypeKind::Decimal,12,3},{TypeKind::Double},{TypeKind::Float},{TypeKind::Boolean},{TypeKind::Date},{TypeKind::Time},{TypeKind::Timestamp},{TypeKind::TimestampTz},{TypeKind::Uuid},{TypeKind::Blob}}){
+        auto typed=fixed;typed["probe"].schema[0].type=type;typed["build"].schema[0].type=type;
+        const auto plan=compile_native_sql("SELECT p.k FROM probe p JOIN build b ON p.k=b.k",typed,3,shuffle);
+        const auto &fragment=*plan.stages.back().native_fragment;check(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.join_keys && fragment.format_version==17,"direct same-type broad Join key was not gated on new capability");
+    }
+    auto mixed=fixed;mixed["build"].schema[0].type={TypeKind::Double};const auto complete=compile_native_sql("SELECT p.k FROM probe p JOIN build b ON p.k=b.k",mixed,3,shuffle);check(complete.stages.back().tasks.size()==1,"computed/mixed key was eagerly materialized before its native Join");
+}
 void scan_partitions() {
     TableDefinition source;source.schema={{1,"k",{},true}};
     source.files={"/missing/native-partition-a.parquet","/missing/native-partition-a.parquet","/missing/native-partition-b.parquet"};
@@ -79,4 +105,4 @@ void contracts() {
     auto ambiguous=fixed;ambiguous.emplace("EVENTS",source);rejected("SELECT * FROM events",ambiguous);
 }
 }
-int main(){try{contracts();scan_partitions();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{contracts();scan_partitions();join_strategies();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

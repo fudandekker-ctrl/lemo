@@ -54,7 +54,7 @@ d::unique_ptr<d::ParsedExpression> function(const char *name,d::vector<d::unique
 }
 }
 std::optional<ExecutionPlan> try_native_partial_aggregate(d::Connection &owner,const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets) {
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,JoinStrategy strategy) {
     d::Connection connection(d::DatabaseInstance::GetDatabase(*owner.context));
     for(const auto &source:native_fragment_sources(*plan.root))register_native_fragment_source(connection,source);
     register_native_state_functions(connection);
@@ -99,7 +99,7 @@ std::optional<ExecutionPlan> try_native_partial_aggregate(d::Connection &owner,c
     });
     const auto schema=native_intermediate_schema(partial.types);
     for(const auto &field:schema)partial.names.emplace_back(field.name);
-    auto result=lower_native_query(connection,partial,sources,schema,buckets);
+    auto result=lower_native_query(connection,partial,sources,schema,buckets,strategy);
     uint32_t port=1;std::set<uint32_t> occupied;
     for(const auto &source:sources)occupied.insert(source.source.port);
     while(port<=128 && occupied.count(port))++port;

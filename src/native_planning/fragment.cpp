@@ -627,7 +627,7 @@ bool window_frames_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(window_frames_graph(*child))return true;
     return false;
 }
-NativePartitionContract partition_contract(d::LogicalOperator &root) {
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     auto *op = &root;bool filtered=false;
@@ -676,7 +676,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
     if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
-    const auto requirements = native_distribution_requirements(*op, 1).front();
+    const auto requirements = native_distribution_requirements(*op, 1,broad_join_keys).front();
     NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:join_aggregate?NativePartitionScope::HashJoinAggregate:NativePartitionScope::HashJoin, {}};
     for (size_t side = 0; side < 2; ++side) {
         const auto &requirement = requirements.children.at(side);
@@ -687,6 +687,16 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
         result.keys.push_back(*key);
     }
     return result;
+}
+NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadcastJoin roles) {
+    auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
+    require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2,"native Broadcast requires ordinary equi Join");
+    auto &join=op->Cast<d::LogicalComparisonJoin>();using J=d::JoinType;
+    require(join.join_type==J::INNER || join.join_type==J::LEFT || join.join_type==J::SEMI || join.join_type==J::ANTI,"native Broadcast right build is illegal for this Join");
+    std::vector<uint32_t> probe,build;
+    require(row_local(*op->children[0],probe) && row_local(*op->children[1],build) && probe.size()==1 && build.size()==1 && probe[0]!=build[0] && roles.probe_port==probe[0] && roles.build_port==build[0],"native Broadcast build/probe source mismatch");
+    auto contract=partition_contract(root,true);require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Broadcast requires proven direct equi keys");
+    contract.scope=NativePartitionScope::BroadcastJoin;contract.broadcast=roles;return contract;
 }
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role) {
     require(role==NativeTopNRole::Local || role==NativeTopNRole::Global,"unknown native Top-N graph role");
@@ -737,7 +747,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
     result.types.assign(plan.types.begin(), plan.types.end());
     connection.context->RunFunctionInTransaction([&] {
         validate_fragment(*plan.root);
-        result.partitioning = partition_contract(*plan.root);
+        result.partitioning = partition_contract(*plan.root,true);
         result.state_codec = native_state_fragment(*plan.root);
         result.composition = composition_graph(*plan.root);
         result.window = window_graph(*plan.root);
@@ -751,6 +761,9 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.set_operations = set_operations_graph(*plan.root);
         if(result.generators || result.values || result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
+        const auto old_contract=partition_contract(*plan.root);
+        if(result.partitioning->scope!=NativePartitionScope::HashJoin && !(old_contract==*result.partitioning))result.partitioning=old_contract;
+        result.join_keys=result.partitioning->scope==NativePartitionScope::HashJoin && !(old_contract==*result.partitioning);
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
@@ -759,6 +772,11 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
     return result;
 }
 
+NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
+    auto result=serialize_native_fragment(connection,plan);
+    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && !result.state_codec,"native Broadcast requires clean ordinary Join graph");
+    result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;return result;
+}
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
@@ -814,8 +832,15 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1)) && !fragment.topn),"native composition requires complete Single domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
-        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
+        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root,fragment.join_keys);
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
+        if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
+            require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");
+            actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);
+        }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
+        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin){
+            require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
+        }
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

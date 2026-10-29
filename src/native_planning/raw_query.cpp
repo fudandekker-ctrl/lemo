@@ -57,7 +57,7 @@ public:
         d::ParsedExpressionIterator::EnumerateQueryNodeModifiers(node,expr);
     }
     std::set<std::string> used;
-    bool outer_join=false;
+    bool outer_join=false,has_join=false,has_subquery=false;
 private:
     d::identifier_map_t<std::string> available_;
     size_t nodes_=0;
@@ -82,7 +82,7 @@ private:
             const auto name=d::StringUtil::Lower(window.FunctionName().GetIdentifierName());
             try{native_window_contract(name,window.GetArguments().size(),bool(window.Filter()));}catch(const std::invalid_argument &error){require(false,error.what());}
         } else if(value.GetExpressionClass()==d::ExpressionClass::SUBQUERY){
-            auto &subquery=value.Cast<d::SubqueryExpression>();require(subquery.Subquery() && subquery.Subquery()->node,"missing scalar subquery");
+            has_subquery=true;auto &subquery=value.Cast<d::SubqueryExpression>();require(subquery.Subquery() && subquery.Subquery()->node,"missing scalar subquery");
             query(*subquery.Subquery()->node,visible,depth+1);
         }
         d::ParsedExpressionIterator::EnumerateChildren(value,[&](d::ParsedExpression &child){expression(child,visible,depth+1);});
@@ -98,7 +98,7 @@ private:
         }
         case d::TableReferenceType::SUBQUERY:query(*ref.Cast<d::SubqueryRef>().subquery->node,visible,depth+1);return;
         case d::TableReferenceType::JOIN:{
-            auto &join=ref.Cast<d::JoinRef>();require(!join.ranking_expression && join.duplicate_eliminated_columns.empty(),"unsupported Join metadata");
+            has_join=true;auto &join=ref.Cast<d::JoinRef>();require(!join.ranking_expression && join.duplicate_eliminated_columns.empty(),"unsupported Join metadata");
             outer_join|=join.type==d::JoinType::LEFT || join.type==d::JoinType::RIGHT || join.type==d::JoinType::OUTER;
             table(*join.left,visible,depth+1);table(*join.right,visible,depth+1);if(join.condition)expression(*join.condition,visible,depth+1);return;
         }
@@ -110,15 +110,19 @@ private:
 };
 }
 ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options) {
+    require(options.join_strategy==JoinStrategy::Auto || options.join_strategy==JoinStrategy::Shuffle || options.join_strategy==JoinStrategy::BroadcastRight,"unknown native Join strategy");
     require(!sql.empty() && sql.size()<=65536 && sql.find('\0')==std::string::npos,"invalid SQL bytes");
     require(buckets && buckets<=4096,"native bucket count must be 1..4096");
     auto parser=d::Parser::GetBuiltinParser();parser.ParseQuery(sql);
     require(parser.statements.size()==1 && parser.statements[0]->type==d::StatementType::SELECT_STATEMENT,"exactly one SELECT statement is required");
     Admission admission(fixed);admission.query(*parser.statements[0]->Cast<d::SelectStatement>().node);
+    require(options.join_strategy!=JoinStrategy::BroadcastRight || admission.has_join || admission.has_subquery,"BroadcastRight requires a declared Join or subquery Join candidate");
     d::DBConfig config;config.SetOptionByName(d::Identifier("enable_external_access"),d::Value::BOOLEAN(false));
     config.SetOptionByName(d::Identifier("autoload_known_extensions"),d::Value::BOOLEAN(false));
     config.SetOptionByName(d::Identifier("autoinstall_known_extensions"),d::Value::BOOLEAN(false));
-    config.SetDisabledOptimizers({d::OptimizerType::TOP_N_WINDOW_ELIMINATION,d::OptimizerType::WINDOW_SELF_JOIN});
+    d::set<d::OptimizerType> disabled{d::OptimizerType::TOP_N_WINDOW_ELIMINATION,d::OptimizerType::WINDOW_SELF_JOIN};
+    if(options.join_strategy==JoinStrategy::BroadcastRight){disabled.insert(d::OptimizerType::JOIN_ORDER);disabled.insert(d::OptimizerType::BUILD_SIDE_PROBE_SIDE);}
+    config.SetDisabledOptimizers(disabled);
     d::DuckDB database(nullptr,&config);d::Connection connection(database);
     std::vector<NativeSourceFiles> sources;std::vector<SourceSnapshot> snapshots;
     for(const auto &name:admission.used){
@@ -138,6 +142,6 @@ ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixe
     require(output.size()==plan.names.size(),"native result dimensions");
     for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();validate_schema(output);
     return native_query_detail::finish_query(connection,plan,sources,output,buckets,snapshots,admission.outer_join,
-        "native SQL outer Join eliminated input / complete-source single Task fallback");
+        "native SQL outer Join eliminated input / complete-source single Task fallback",nullptr,options.join_strategy);
 }
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/plan/plan.hpp"
+#include "cspark/plan/logical.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/plan/native_scan.hpp"
 
@@ -14,14 +15,14 @@ std::vector<std::vector<PlanInput>> native_source_partition_groups(const NativeS
 // Lower source-local pipelines or recursively split native equi Join trees.
 // The original graph is unchanged. No SQL parsing, location selection or scheduling here.
 ExecutionPlan lower_native_query(duckdb::Connection &connection, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, JoinStrategy strategy = JoinStrategy::Auto);
 // Hash a materialized group key before complete grouped aggregation; global aggregation uses Gather.
 ExecutionPlan lower_native_aggregate(duckdb::Connection &connection, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, JoinStrategy strategy = JoinStrategy::Auto);
 // Global ordering/slicing preserves the original top operator chain after a complete Gather.
 // Base rows/aggregates still use their existing distributed stages; no per-partition offset.
 ExecutionPlan lower_native_order(duckdb::Connection &connection, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate = false);
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate = false, JoinStrategy strategy = JoinStrategy::Auto);
 // Lower an explicitly bounded two-input native Join into the existing Stage graph.
 // Each source file is a producer Task; no location/Attempt is selected here.
 // left/right correspond to join.sources[0]/[1], independent of optimizer child order.

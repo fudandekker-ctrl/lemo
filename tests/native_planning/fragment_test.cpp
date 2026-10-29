@@ -569,6 +569,29 @@ void multi_join_stage_contracts() {
     require(lower_native_query(connection,bushy,sources,output,5).stages.size()==7,"bushy four-source Stage shape");
 }
 
+void join_key_capability_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource left{1,"broad-left",{{1,"k",{TypeKind::Double},true}}},right{2,"broad-right",left.schema};
+    register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
+    const auto sql="SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k IS NOT DISTINCT FROM b.k";
+    auto graph=plan_native_query(owner,parse(owner,sql));const auto fragment=serialize_native_fragment(owner,graph);
+    require(fragment.join_keys && fragment.partitioning->scope==NativePartitionScope::HashJoin,"same-type DOUBLE Join lost format17 eligibility");
+    const auto sources=native_fragment_sources(*graph.root);
+    // Raw fragment restore requires caller registration before deserialization;
+    // production restore_native_task performs this registration itself.
+    for(const auto &source:sources)register_native_fragment_source(receiver,source);
+    const auto broadcast=serialize_native_broadcast_fragment(owner,graph,{fragment.partitioning->keys[1].port,fragment.partitioning->keys[0].port});
+    require(broadcast.join_keys && broadcast.partitioning->scope==NativePartitionScope::BroadcastJoin,"native Broadcast proof missing");
+    const std::string rows="SELECT k FROM (VALUES (0.0::DOUBLE),('-0.0'::DOUBLE),('NaN'::DOUBLE),(NULL::DOUBLE),(1.25::DOUBLE),(1.25::DOUBLE)) v(k)";
+    const auto inputs=[&]{std::vector<NativeFragmentInput> result;for(const auto &source:sources)result.push_back({source,query(receiver,rows)});return result;};
+    const auto execute_fragment=[&](const NativeFragment &value){try{auto root=restore_native_fragment(receiver,value,inputs());auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));auto actual=collect(*result);std::sort(actual.begin(),actual.end());return actual;}catch(const std::exception &error){throw std::runtime_error("Join key fixture scope="+std::to_string(unsigned(value.partitioning->scope))+" join_keys="+std::to_string(value.join_keys)+": "+error.what());}};
+    const auto expected_sql="SELECT a.k,b.k FROM ("+rows+") a JOIN ("+rows+") b ON a.k IS NOT DISTINCT FROM b.k";auto expected=collect(*receiver.Query(expected_sql));std::sort(expected.begin(),expected.end());
+    require(execute_fragment(fragment)==expected && execute_fragment(broadcast)==expected,"broad/Broadcast kernel equality changed NULL/NaN/signed-zero/duplicate bag");
+    auto missing=fragment;missing.join_keys=false;fails([&]{(void)execute_fragment(missing);},"partition contract mismatch");
+    auto wrong=broadcast;std::swap(wrong.partitioning->broadcast->probe_port,wrong.partitioning->broadcast->build_port);fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
+    auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
+}
 void automatic_stage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr); d::Connection connection(database);
@@ -1714,6 +1737,7 @@ void complete_join_stage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr);d::Connection connection(database);
     register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    setup(connection);execute(connection,"INSERT INTO b VALUES (7,'x'),(8,'x')");
     const NativeTaskSource a{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
     const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
     const std::vector<NativeSourceFiles> sources{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
@@ -1742,8 +1766,19 @@ void complete_join_stage_contracts() {
             auto graph=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a "+kind+" cspark_fragment_input_2() b ON "+condition));
             const auto before=serialize_native_fragment(connection,graph).payload;
             const auto complete=lower_native_query(connection,graph,sources,output,5);
+            const auto detail=" kind="+kind+" condition="+condition+" reason="+complete.strategy_reason;
+            if(condition=="a.unused=b.label"){
+                const auto &fragment=*complete.stages.back().native_fragment;
+                require(complete.stages.back().tasks.size()==5 && fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.join_keys && fragment.format_version==17 && native_task_protocol(fragment)==26,"proved direct VARCHAR Join lost Task26 Hash contract"+detail);
+                auto wire=serialize_native_fragment(connection,graph);auto actual=run(connection,wire,bind_inputs(connection,true));auto expected=collect(*connection.Query("SELECT a.k,b.k FROM a "+kind+" b ON "+condition));std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+                require(actual==expected,"direct VARCHAR Join changed duplicate/NULL bag"+detail);
+                auto old=wire;old.join_keys=false;old.partitioning=NativePartitionContract{};auto legacy=run(connection,old,bind_inputs(connection,true));std::sort(legacy.begin(),legacy.end());require(legacy==expected,"old saved Single VARCHAR Join meaning changed"+detail);
+                require(serialize_native_fragment(connection,graph).payload==before,"wide-key lowering changed caller graph"+detail);
+                size_t files=0;for(const auto &stage:complete.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)files+=!input.file.empty();require(files==4,"wide-key Join changed fixed source coverage"+detail);
+                continue;
+            }
             require(complete.stages.back().tasks.size()==1 && complete.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
-                "unproved Join key domain was partitioned");
+                "unproved Join key domain was partitioned"+detail);
             require(complete.stages.back().tasks[0].input_ports.size()==2 &&
                 std::all_of(complete.stages.back().tasks[0].input_ports.begin(),complete.stages.back().tasks[0].input_ports.end(),[](const auto &input){return input.kind==PartitionReadKind::Gather;}),
                 "complete Join must read both complete gathered sources");
@@ -1898,6 +1933,7 @@ int main() {
         streaming_generator_contracts();
         aggregate_state_contracts();
         distribution_contracts();
+        join_key_capability_contracts();
         automatic_stage_contracts();
         multi_join_stage_contracts();
         single_source_stage_contracts();

@@ -14,6 +14,7 @@ public:
     const std::string phase, code, reason;
 };
 struct NativePlanningOptions {
+    JoinStrategy join_strategy = JoinStrategy::Auto;
     // Compile-only injection; the fixed source remains the coverage authority.
     std::function<NativeScanPartitionPlan(const TableDefinition &)> source_partitioner;
 };

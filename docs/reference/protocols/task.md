@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v25 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v26 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 25 / Remote 7；托管集群接受 Task 5..25 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 26 / Remote 7；托管集群接受 Task 5..26 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -489,3 +489,22 @@ range必须非空、begin<end<=INT64_MAX，不能用于empty或producer Exchange
 
 完整文件传输、选中Attempt、取消及Shuffle重算权威不变；range是文件内读取范围，不宣称字节网络Range读取。
 实现及已完成的本批所选验收见[原生扫描配置](../../work-items/native-source-scans.md)。
+
+### Task v26 原生 Join 分布合同
+
+实际Broadcast Join或新增普通直接同型宽键Hash资格使用图格式17/Task26；
+已有整数Hash、窗口/Distinct宽键不因前端版本或Worker库存机械升级。
+`native_join_keys`依次保存join_keys、build_port、probe_port、generators、subqueries、values、
+window_ranges、window_values、set_operations、any_join、window、window_frames、composition、state_codec。
+格式17要求join_keys=true。无Broadcast两port均0；BroadcastJoin追加scope8，携带两个实际Join键和不同的合法build/probe端口。
+历史scope0..7不变。Task能力取max(实际图、range25、table23、object17)，旧Worker25派发前拒绝。
+
+Broadcast首批仅普通等值INNER/LEFT/SEMI/ANTI的合法right build；特殊Generator/Mark/Delim仍完整Single。
+right保留原SQL右侧身份；Worker恢复时核实际Join类型、左右来源与声明角色，不能凭标志换算法。
+旧saved Single及已有Window/Distinct宽键不按新分布资格重新解释。
+Stage要求probe为无Exchange的Narrow，每个生产块在全Stage恰好一次；
+build为Broadcast，每个消费者读取完整已选生产块集合。来源Schema、完整覆盖和选中Attempt证明沿原合同，
+不能以Source/Table文件伪装已物化build。
+
+新宽键仍直接同型公共标量；不开放任意复合/不透明类型或computed key，不重解释旧Hash合同。
+实现及已完成的本批所选验收见[原生 Join 策略](../../work-items/native-join-strategies.md)。

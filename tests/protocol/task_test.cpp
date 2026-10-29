@@ -217,6 +217,27 @@ void protocol_tests(const fs::path &root) {
             cspark::encode_task_spec(cspark::decode_task_spec(version10))==version10,"reused Join aggregate Task v10 roundtrip");
         auto downgraded10=version10;downgraded10.replace(0,std::string("CSPARK_TASK 10").size(),"CSPARK_TASK 9");
         rejects([&]{cspark::decode_task_spec(downgraded10);},"reused Join aggregate accepted Task v9 downgrade");
+        auto broadcast=reused;broadcast.native_fragment->format_version=17;broadcast.native_fragment->join_keys=true;
+        broadcast.native_fragment->partitioning={cspark::NativePartitionScope::BroadcastJoin,{{1,1},{2,1}},cspark::NativeBroadcastJoin{2,1}};
+        const auto broadcast_wire=cspark::encode_task_spec(broadcast);
+        require(broadcast_wire.rfind("CSPARK_TASK 26\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(broadcast_wire))==broadcast_wire,
+            "native Broadcast Task26 roundtrip");
+        auto old_broadcast=broadcast_wire;old_broadcast.replace(0,std::string("CSPARK_TASK 26").size(),"CSPARK_TASK 25");
+        rejects([&]{cspark::decode_task_spec(old_broadcast);},"native Broadcast old Task25 downgrade");
+        for(unsigned which=0;which<5;++which) {
+            auto bad=broadcast;
+            if(which==0)bad.native_fragment->partitioning.broadcast.reset();
+            if(which==1)bad.native_fragment->partitioning.broadcast->probe_port=2;
+            if(which==2)bad.native_fragment->partitioning.broadcast->build_port=3;
+            if(which==3)bad.native_fragment->join_keys=false;
+            if(which==4)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid native Broadcast identity/scope");
+        }
+        auto wide=broadcast;wide.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;wide.native_fragment->partitioning.broadcast.reset();
+        for(auto &source:wide.native_fragment->sources)source.schema[0].type={cspark::TypeKind::Varchar};
+        require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(wide)))==cspark::encode_task_spec(wide),"native wide-key Hash Task26 roundtrip");
+        wide.table_output=cspark::TableOutput{0,wide.native_fragment->output_schema};wide.inputs[0].range=cspark::ParquetReadRange{1,3};
+        require(cspark::required_task_protocol(wide)==26,"native Join range/table max capability lost");
         auto candidates=aggregate;candidates.native_fragment->format_version=5;
         candidates.native_fragment->state_codec=true;
         candidates.native_fragment->topn=cspark::NativeTopNContract{cspark::NativeTopNRole::Local,7,0,{{0,true,false}}};

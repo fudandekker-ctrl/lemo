@@ -21,7 +21,7 @@ struct NativeOperatorRequirements {
 // Ordinary grouping may hash a direct input group key; unsupported/global shapes require Single.
 // No graph rewriting or dispatch.
 std::vector<NativeOperatorRequirements> native_distribution_requirements(
-    duckdb::LogicalOperator &root, uint32_t buckets);
+    duckdb::LogicalOperator &root, uint32_t buckets, bool broad_join_keys = false);
 // Conditional proof for the native INNER hash-join lowering: a visible group column
 // that retains its join bucket through direct projections, filters and complete grouping.
 // Returns a root output position, never an aggregate-state column or a wire identity.

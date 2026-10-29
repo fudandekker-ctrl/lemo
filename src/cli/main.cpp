@@ -396,6 +396,7 @@ void run_sql_cli(int argc, char **argv) {
             std::cout << cspark::encode_bound_plan(*public_plan);
             if(public_plan->native_query){
                 cspark::NativePlanningOptions native_options;
+                native_options.join_strategy=strategy;
                 native_options.source_partitioner=[scan](const cspark::TableDefinition &source){return cspark::plan_source_partitions(source,scan);};
                 return cspark::CompiledQuery(cspark::compile_native_query(*public_plan,tables,count,native_options));
             }
@@ -694,7 +695,7 @@ int main(int argc, char **argv) {
                       << "  cspark self-test OUTPUT_DIRECTORY\n";
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
-                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
+                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--join-strategy auto|shuffle|broadcast-right] [--optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
                       << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME|--external-iceberg NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

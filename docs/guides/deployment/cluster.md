@@ -121,6 +121,16 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 | `cost-based-join` | off | 有界 Hash/Broadcast 传输成本比较 |
 | `cost-based-reorder` | off | 有预算的左深 Join 顺序搜索 |
 
+### 原生入口的显式 Join 策略
+
+`sql` / `explain` 的原生BoundPlan入口与 `coordinator-serve` 支持 `--join-strategy auto|shuffle|broadcast-right`。
+`auto`保持保守Hash，`shuffle`显式选择可证明的Hash，`broadcast-right`保留原SQL右侧身份，
+在普通等值INNER/LEFT/SEMI/ANTI中完整广播build并唯一消费probe分区。
+不合法right-build、computed/non-equi或特殊闭合域保留explain fallback reason；无Join的显式Broadcast请求拒绝。
+Task26只按实际新图能力要求，旧saved Single和旧Window/Distinct宽键不重新解释。
+本批所选验收及范围见[工作项](../../work-items/native-join-strategies.md)；下文自动MapJoin/CBO属于旧规划链能力，
+不能据显式策略贯通推断这些自动策略已迁入原生路径。raw CLI默认切换与原生AQE仍有独立门槛。
+
 ### MapJoin、投影规范化与复合 Hash 沿用
 
 `--projection-normalization on|off` 是第二项的兼容别名，与 `--optimizer-rule projection-normalization=on|off` 修改同一字段，仍按参数顺序最后一个值生效。

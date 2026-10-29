@@ -2208,6 +2208,100 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
             "native table duplicate rows lost");
     }
 }
+void join_strategy_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    struct Key {const char *sql;DataType type;};
+    const std::vector<Key> keys{{"k::VARCHAR",{TypeKind::Varchar}},{"k::DECIMAL(12,3)",{TypeKind::Decimal,12,3}},
+        {"k::DOUBLE",{TypeKind::Double}},{"DATE '2024-01-01'+k::INTEGER",{TypeKind::Date}},
+        {"md5(k::VARCHAR)::UUID",{TypeKind::Uuid}},{"encode(k::VARCHAR)",{TypeKind::Blob}}};
+    bool capability=false;size_t case_id=0;
+    for(size_t kind=0;kind<keys.size();++kind) {
+        const auto a=root/("join-key-"+std::to_string(kind)+"-a.parquet"),b=root/("join-key-"+std::to_string(kind)+"-b.parquet");
+        auto left=std::string("SELECT ")+keys[kind].sql+" AS k,n FROM (VALUES (1,10::BIGINT),(1,20),(2,30),(NULL,40),(3,50)) t(k,n)";
+        auto right=std::string("SELECT ")+keys[kind].sql+" AS k,n FROM (VALUES (1,60::BIGINT),(1,70),(2,80),(NULL,90)) t(k,n)";
+        if(kind==2) {
+            left="SELECT * FROM (VALUES ('NaN'::DOUBLE,10::BIGINT),(0.0,20),('-0.0'::DOUBLE,30),(NULL,40),(1.25,50),(1.25,60)) t(k,n)";
+            right="SELECT * FROM (VALUES ('NaN'::DOUBLE,60::BIGINT),(0.0,70),('-0.0'::DOUBLE,80),(NULL,90),(1.25,100)) t(k,n)";
+        }
+        oracle.query("COPY ("+left+") TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+        oracle.query("COPY ("+right+") TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+        const Schema fields{{1,"k",keys[kind].type,true},{2,"n",{},true}};
+        const TableCatalog fixed{{"left_input",TableDefinition({a,a},fields)},{"right_input",TableDefinition({b,b},fields)}};
+        const auto left_scan="read_parquet(["+sql_string(a.string())+","+sql_string(a.string())+"])";
+        const auto right_scan="read_parquet(["+sql_string(b.string())+","+sql_string(b.string())+"])";
+        for(const auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
+            const std::vector<std::string> joins=strategy==JoinStrategy::BroadcastRight && kind==0?
+                std::vector<std::string>{"INNER JOIN","LEFT JOIN","SEMI JOIN","ANTI JOIN"}:std::vector<std::string>{"INNER JOIN"};
+            for(const auto &join:joins)for(const bool null_safe:{false,true}) {
+                const auto predicate=std::string("l.k")+(null_safe?" IS NOT DISTINCT FROM ":"=")+"r.k";
+                const auto sql="SELECT l.k,l.n FROM left_input l "+join+" right_input r ON "+predicate;
+                std::cout<<"native Join scenario="<<case_id<<" key="<<kind<<" strategy="<<unsigned(strategy)<<" kind="<<join<<" null_safe="<<null_safe<<std::endl;
+                NativePlanningOptions options;options.join_strategy=strategy;
+                const auto plan=compile_native_sql(sql,fixed,3,options);
+                const auto &consumer=plan.stages.back();const auto &fragment=*consumer.native_fragment;
+                require(fragment.join_keys && fragment.format_version==17 && native_task_protocol(fragment)==26,"new Join domain lost actual Task26 feature");
+                if(strategy==JoinStrategy::BroadcastRight) {
+                    require(fragment.partitioning.scope==NativePartitionScope::BroadcastJoin && fragment.partitioning.broadcast,"explicit Broadcast strategy ignored");
+                    const auto proof=*fragment.partitioning.broadcast;
+                    for(const auto &task:consumer.tasks)for(const auto &port:task.input_ports)
+                        require((port.port==proof.build_port && port.kind==PartitionReadKind::Broadcast) ||
+                            (port.port==proof.probe_port && port.kind==PartitionReadKind::Narrow),"Broadcast input roles lost");
+                    if(kind==0 && join=="INNER JOIN" && !null_safe) {
+                        auto missing=plan;auto &port=*std::find_if(missing.stages.back().tasks[0].input_ports.begin(),missing.stages.back().tasks[0].input_ports.end(),[&](const auto &p){return p.port==proof.build_port;});
+                        require(port.inputs.size()>1,"Broadcast fixture lacks multiple build blocks");port.inputs.pop_back();
+                        rejects([&]{validate_plan(missing);});
+                        auto swapped=plan;std::swap(swapped.stages.back().native_fragment->partitioning.broadcast->build_port,swapped.stages.back().native_fragment->partitioning.broadcast->probe_port);
+                        rejects([&]{validate_plan(swapped);});
+                        auto repeated=plan;auto &tasks=repeated.stages.back().tasks;require(tasks.size()>1,"Broadcast fixture lacks multiple probe partitions");
+                        const auto port0=std::find_if(tasks[0].input_ports.begin(),tasks[0].input_ports.end(),[&](const auto &p){return p.port==proof.probe_port;});
+                        const auto port1=std::find_if(tasks[1].input_ports.begin(),tasks[1].input_ports.end(),[&](const auto &p){return p.port==proof.probe_port;});
+                        tasks[1].inputs[port1->inputs[0]]=tasks[0].inputs[port0->inputs[0]];
+                        rejects([&]{validate_plan(repeated);});
+                    }
+                } else require(fragment.partitioning.scope==NativePartitionScope::HashJoin && !fragment.partitioning.broadcast,"explicit Shuffle strategy ignored");
+                if(!capability) {
+                    RemoteTask request;request.spec=plan_task_spec(plan,consumer,consumer.tasks[0],{"old-join",consumer.id,0,0},root/"old-join-output");request.files.resize(request.spec.inputs.size());
+                    NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-join-Worker");old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                        require(command==worker_rpc::inventory_command,"new Join dispatched to Task25 Worker");
+                        return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 25 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                    });old.start();bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                    require(rejected,"Task25 Worker accepted new Join domain");capability=true;
+                }
+                SchedulingHooks hooks;std::atomic<bool> removed{false};std::optional<ProducerPartition> lost;
+                if(kind==0 && strategy==JoinStrategy::BroadcastRight && join=="INNER JOIN" && !null_safe) {
+                    const auto build=fragment.partitioning.broadcast->build_port;
+                    const auto port=std::find_if(consumer.tasks[0].input_ports.begin(),consumer.tasks[0].input_ports.end(),[&](const auto &p){return p.port==build;});
+                    lost=*consumer.tasks[0].inputs[port->inputs[0]].producer;
+                    hooks.reserve=[&,consumer_id=consumer.id](const SchedulingWorker &,const TaskIdentity &identity) {
+                        if(identity.stage_id==consumer_id && identity.attempt_id==0 && !removed.exchange(true)) {
+                            const TaskIdentity producer{identity.query_id,lost->stage_id,lost->task_id,0};bool erased=false;
+                            for(const auto *worker:{&first,&second}) {
+                                const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/output_file_name(TaskOperation::LocalPlan,lost->port,lost->partition);
+                                if(fs::exists(path)){require(fs::remove(path),"Broadcast build output removal failed");erased=true;break;}
+                            }require(erased,"Broadcast selected build output missing before injection");
+                        }return true;
+                    };
+                }
+                NetworkCoordinator coordinator(root/("join-strategy-"+std::to_string(case_id++)),{first.endpoint,second.endpoint},{},hooks);
+                const auto output=coordinator.execute(decode_plan(encode_plan(plan,"join-strategy"),"join-strategy"));
+                if(lost) {
+                    size_t repaired=0,invalidated=0;bool fetched=false;
+                    for(const auto &attempt:coordinator.attempts()) {
+                        if(attempt.identity.stage_id==lost->stage_id && attempt.identity.task_id==lost->task_id) {
+                            repaired+=attempt.identity.attempt_id==1 && attempt.state=="selected";
+                            invalidated+=attempt.identity.attempt_id==0 && attempt.state=="invalidated";
+                        }
+                        fetched|=attempt.identity.stage_id==consumer.id && attempt.state=="fetch_failed";
+                    }
+                    require(removed && repaired==1 && invalidated==1 && fetched,"Broadcast build loss did not use selected-output lineage repair");
+                }
+                const auto expected="SELECT l.k,l.n FROM "+left_scan+" l "+join+" "+right_scan+" r ON "+predicate;
+                require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
+                    "Join strategy changed NULL/NaN/zero/duplicate bag");
+            }
+        }
+    }
+    require(capability,"new Join domain capability fixture absent");
+}
 void scan_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     const Schema fields{{1,"k",{},true},{2,"n",{},true}};
     const auto a=root/"scan-a.parquet",b=root/"scan-b.parquet";
@@ -2490,6 +2584,7 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
+    join_strategy_stages(root,first,second,oracle);
     scan_stages(root,first,second,oracle);
     generator_stages(root,first,second,oracle);
     native_table_outputs(root,first,oracle);
@@ -2513,7 +2608,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==25 && right.inventory(second.incarnation).task_protocol==25,
+    require(left.inventory(first.incarnation).task_protocol==26 && right.inventory(second.incarnation).task_protocol==26,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2629,11 +2724,12 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--scan-only")scan_stages(root,first,second,oracle);
+            if(std::string(argv[1])=="--join-strategy-only")join_strategy_stages(root,first,second,oracle);
+            else if(std::string(argv[1])=="--scan-only")scan_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);
             else if(std::string(argv[1])=="--raw-sql-only")raw_sql_stages(root,first,second,oracle);

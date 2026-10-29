@@ -251,3 +251,12 @@ Query22 / Composition14已接受限INTEGER/BIGINT generate_series、FROM ordinal
 已完成本批CLI配置、原生扫描网络、共用helper/协议及所选PG交互验收，见[工作项](../work-items/native-source-scans.md)。
 callback仅编译入口注入，metadata Analyzer默认无callback；本地RPC仍整文件下载/缓存，不外推带宽或生产多机收益。
 Broadcast/JoinStrategy、RangeSort、原生AQE与CLI普通SQL默认切换不据此开放。
+
+### 原生 Join 策略（M5B）
+
+入口JoinStrategy已贯通原生编译：Shuffle/Auto保守Hash，BroadcastRight对普通等值INNER/LEFT/SEMI/ANTI
+按显式probe/build角色执行；不合法形状解释为完整域fallback或明确拒绝，不能静默忽略选项。
+直接同型公共宽键Hash使用实际format17/Task26，旧窗口/Distinct宽键保持原能力。
+已完成本批CLI/两Worker网络、kernel/协议及所选PG交互验收，见[工作项](../work-items/native-join-strategies.md)。
+right保留原SQL右侧身份；旧saved Single不重新推导新资格，Auto仍保守Hash，不代表CBO迁移。
+自动成本广播、computed key、通用分布复用、RangeSort与原生AQE不据本批完成。
