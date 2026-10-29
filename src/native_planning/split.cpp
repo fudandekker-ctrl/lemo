@@ -584,12 +584,10 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         stage.native_fragment = native_task_fragment(serialize_native_fragment(connection, consumer), {input.source}, std::move(output_schema));
         PlanTask task; task.id = 0; PlanInputPort port;
         port.port = input.source.port; port.kind = PartitionReadKind::Source;
-        const auto count = std::max<size_t>(1, input.files.size()+input.object_uris.size());
-        require(count <= 10000, "complete-source child input limit");
-        for (uint32_t i = 0; i < count; ++i) {
-            PlanInput block; if (!input.object_uris.empty()) block.uri = input.object_uris[i];
-            else if (input.files.empty()) block.empty = true; else block.file = input.files[i];
-            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(block));
+        const auto groups=native_source_partition_groups(input);
+        for(const auto &group:groups)for(const auto &block:group){
+            require(task.inputs.size()<10000,"complete-source child input limit");
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(block);
         }
         task.input_ports.push_back(std::move(port)); task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
         stage.tasks.push_back(std::move(task));
@@ -607,16 +605,13 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             (fragment.partitioning.scope == NativePartitionScope::PartialAggregate && fragment.partitioning.keys.empty()),
             "requires a row-local or partial aggregate single-source pipeline");
         const auto &input = *by_port.at(actual_sources[0].port);
-        const auto count = std::max<size_t>(1, input.files.size()+input.object_uris.size());
-        require(count <= 10000, "single-source task count limit");
-        PlanStage stage; stage.id = 1; stage.native_fragment = std::move(fragment);
-        for (uint32_t i = 0; i < count; ++i) {
-            PlanTask task; task.id = i; PlanInput block;
-            if (!input.object_uris.empty()) block.uri = input.object_uris[i];
-            else if (input.files.empty()) block.empty = true; else block.file = input.files[i];
-            task.inputs.push_back(std::move(block));
-            task.input_ports = {{input.source.port, {0}, PartitionReadKind::Source, 0}};
-            task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        const auto groups=native_source_partition_groups(input);
+        require(groups.size()<=10000,"single-source task count limit");
+        PlanStage stage;stage.id=1;stage.native_fragment=std::move(fragment);
+        for(uint32_t i=0;i<groups.size();++i){
+            PlanTask task;task.id=i;task.inputs=groups[i];PlanInputPort port;port.port=input.source.port;port.kind=PartitionReadKind::Source;
+            for(uint32_t index=0;index<task.inputs.size();++index)port.inputs.push_back(index);
+            task.input_ports.push_back(std::move(port));task.output_ports={{0,OutputLayout::Single,1,0,0}};
             stage.tasks.push_back(std::move(task));
         }
         ExecutionPlan result;

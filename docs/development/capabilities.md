@@ -243,3 +243,11 @@ Query22 / Composition14已接受限INTEGER/BIGINT generate_series、FROM ordinal
 显式seed阶段实现；实际流式图为格式16/Task24、完整Single闭合。已完成本批kernel/PG/分析、两Worker网络及所选旧交互验收，
 不扩大旧多SRF/ROWS FROM zip、行相关LATERAL、嵌套生成器及其他类型范围。
 细节与上游依据见[工作项](../work-items/native-generators.md)。
+
+### 原生扫描配置（M5A）
+
+原生编译可由入口注入固定来源分区callback，复用master既有max partition bytes、open cost、minimum partitions
+与固定row-group扫描算法；纯值分区不使bridge依赖master。Task25传递原生文件行范围，实际图格式不变。
+已完成本批CLI配置、原生扫描网络、共用helper/协议及所选PG交互验收，见[工作项](../work-items/native-source-scans.md)。
+callback仅编译入口注入，metadata Analyzer默认无callback；本地RPC仍整文件下载/缓存，不外推带宽或生产多机收益。
+Broadcast/JoinStrategy、RangeSort、原生AQE与CLI普通SQL默认切换不据此开放。

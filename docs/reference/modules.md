@@ -45,7 +45,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织完整文件扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；保留兼容及 BoundPlan lowering |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend、共享 FIFO 与本地子进程调度 |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | 内存 AQE 计划状态与诊断编码；旧查询恢复实现不作为当前能力 |
@@ -65,6 +65,9 @@
 ## 公共基础
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
+纯值 `plan/native_scan.hpp` 保存扫描分区结果；扫描算法唯一归master的 `plan_source_partitions`，
+入口以编译期callback注入native编译，bridge只核固定来源覆盖，不反向依赖master。metadata Analyzer默认无callback，
+范围和验收见[原生扫描配置](../work-items/native-source-scans.md)。
 公共入口为 `native_planning/fragment.hpp`。它直接依赖固定 DuckDB 的原生规划接口，
 其 `native_planning/distribution.hpp` 提供输入分布需求分析，范围见
 [实施记录](../work-items/duckdb-native-distribution.md)。该库

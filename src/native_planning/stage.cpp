@@ -3,6 +3,14 @@
 #include <stdexcept>
 
 namespace cspark {
+std::vector<std::vector<PlanInput>> native_source_partition_groups(const NativeSourceFiles &source) {
+    if(source.partitions)return source.partitions->groups;
+    std::vector<std::vector<PlanInput>> groups;
+    for(const auto &file:source.files){PlanInput input;input.file=file;groups.push_back({std::move(input)});}
+    for(const auto &uri:source.object_uris){PlanInput input;input.uri=uri;groups.push_back({std::move(input)});}
+    if(groups.empty()){PlanInput input;input.empty=true;groups.push_back({std::move(input)});}
+    return groups;
+}
 ExecutionPlan native_hash_join_stages(const NativeTaskFragment &left,
     const std::vector<std::filesystem::path> &left_files, const NativeTaskFragment &right,
     const std::vector<std::filesystem::path> &right_files, const NativeTaskFragment &join, uint32_t buckets) {

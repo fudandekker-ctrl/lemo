@@ -146,6 +146,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         }
         if (!input || (input->empty ? !input->locations.empty() : input->locations.empty()))
             throw std::invalid_argument("invalid native file input");
+        if(!input->ranges.empty() && input->ranges.size()!=input->locations.size())
+            throw std::invalid_argument("native range binding count mismatch");
+        for(const auto &range:input->ranges)if(range && (input->empty || range->begin>=range->end || range->end>uint64_t(INT64_MAX)))
+            throw std::invalid_argument("invalid native range binding");
         d::unique_ptr<d::QueryNode> query;
         if (input->empty) {
             auto select = d::make_uniq<d::SelectNode>();
@@ -158,9 +162,45 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
             }
             query = std::move(select);
         } else {
+            const bool ranged=std::any_of(input->ranges.begin(),input->ranges.end(),[](const auto &range){return bool(range);});
             d::vector<d::Value> paths;
-            for (const auto &path : input->locations) paths.emplace_back(path);
-            query = connection.TableFunction("read_parquet", {d::Value::LIST(d::LogicalType::VARCHAR, std::move(paths))})->GetQueryNode();
+            std::vector<d::shared_ptr<d::Relation>> parts;
+            for(size_t index=0;index<input->locations.size();++index) {
+                const auto &path=input->locations[index];
+                if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
+                const auto range=input->ranges.empty()?std::optional<ParquetReadRange>{}:input->ranges[index];
+                d::named_parameter_map_t options;
+                if(range) {
+                    for(const auto &name:definition.names) {
+                        auto folded=name;for(auto &c:folded)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+                        if(folded=="file_row_number")throw std::invalid_argument("native range ordinal name collision");
+                    }
+                    options["file_row_number"]=d::Value::BOOLEAN(true);
+                }
+                auto part=connection.TableFunction("read_parquet",{d::Value(path)},options);
+                const auto &columns=part->Columns();
+                if(columns.size()!=definition.types.size()+(range?1:0))throw std::invalid_argument("native file physical schema width mismatch");
+                for(size_t column=0;column<definition.types.size();++column)
+                    if(columns[column].Name()!=definition.names[column] || columns[column].Type()!=definition.types[column])
+                        throw std::invalid_argument("native file physical schema mismatch");
+                if(range) {
+                    part=part->Filter("file_row_number >= "+std::to_string(range->begin)+" AND file_row_number < "+std::to_string(range->end));
+                    std::string projection;
+                    for(const auto &name:definition.names){if(!projection.empty())projection+=", ";projection+=sql_identifier(name);}
+                    part=part->Project(projection);
+                }
+                if(ranged)parts.push_back(std::move(part));
+                paths.emplace_back(path);
+            }
+            if(ranged) {
+                while(parts.size()>1) {
+                    const auto count=parts.size();
+                    for(size_t index=0;index<count;index+=2)
+                        parts[index/2]=index+1<count?parts[index]->Union(parts[index+1]):std::move(parts[index]);
+                    parts.resize((count+1)/2);
+                }
+                query=parts.front()->GetQueryNode();
+            } else query=connection.TableFunction("read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(paths))})->GetQueryNode();
         }
         bindings.push_back({std::move(definition), std::move(query)});
     }

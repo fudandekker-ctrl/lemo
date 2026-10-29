@@ -357,3 +357,7 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 生成器实际图完整Single闭合；分组/窗口/排序或DISTINCT ON引用决定展开阶段，切片仍在展开后。
 DISTINCT ON无显式ORDER时先展开再选组；有显式ORDER且未引用SRF时先选seed再展开。
 实现范围与已完成的所选验收见[工作项](../work-items/native-generators.md)，不据单SRF宣称zip/相关LATERAL或其他SRF已迁移。
+
+原生编译入口现可注入固定来源扫描分区callback，复用master的既有扫描策略；metadata Analyzer默认无callback。
+本批入口配置与Task25行范围已完成所选验收，职责和限制见[扫描参考](../reference/scan-planning.md)。
+这不切换raw CLI默认入口，也不扩大生成器准入或Broadcast/AQE能力。

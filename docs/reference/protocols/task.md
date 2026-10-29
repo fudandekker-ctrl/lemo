@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v24 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v25 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 24 / Remote 7；托管集群接受 Task 5..24 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 25 / Remote 7；托管集群接受 Task 5..25 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -475,3 +475,17 @@ Worker按真实图校验固定builtin身份、三BIGINT输入、seed子树和函
 若同时有table_output则要求max(Task23,实际图能力)，生成器写表仍为Task24。
 旧Worker23在派发前拒绝，Remote7/Result/Attempt/提交权威不变。
 本批Task24组合已完成所选验收；范围和证据见[整数生成器迁移](../../work-items/native-generators.md)。
+
+### Task v25 原生文件行范围
+
+Task25承载原生片段输入的既有`range 1 BEGIN END`，区间为每个物理文件的零起始半开行号，
+不是多文件全局行号。不新增原生graph format；要求max(实际图能力、table intent的23、对象输入的17、range的25)。
+无range仍沿已有选择规则，旧Worker24及以下派发前拒绝有range的原生任务；伪降级不能绕过解码后的精确版本校验。
+
+range必须非空、begin<end<=INT64_MAX，不能用于empty或producer Exchange文件。
+编译器以固定来源元数据核完整row-group边界和多重集覆盖；Worker逐location保留range，
+独立核各文件物理列名/类型，再启用DuckDB file_row_number过滤并投影原Schema；混合/多range输入按UNION ALL保留重复。
+公开来源列与file_row_number同名时不生成range，手工伪造range也拒绝，不能隐藏真实列。
+
+完整文件传输、选中Attempt、取消及Shuffle重算权威不变；range是文件内读取范围，不宣称字节网络Range读取。
+实现及已完成的本批所选验收见[原生扫描配置](../../work-items/native-source-scans.md)。

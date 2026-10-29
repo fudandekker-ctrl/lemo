@@ -1,13 +1,16 @@
 #pragma once
 #include "cspark/plan/plan.hpp"
 #include "cspark/native_planning/fragment.hpp"
+#include "cspark/plan/native_scan.hpp"
 
 namespace cspark {
 struct NativeSourceFiles {
     NativeTaskSource source;
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
+    std::optional<NativeScanPartitionPlan> partitions;
 };
+std::vector<std::vector<PlanInput>> native_source_partition_groups(const NativeSourceFiles &);
 // Lower source-local pipelines or recursively split native equi Join trees.
 // The original graph is unchanged. No SQL parsing, location selection or scheduling here.
 ExecutionPlan lower_native_query(duckdb::Connection &connection, const NativeLogicalPlan &plan,

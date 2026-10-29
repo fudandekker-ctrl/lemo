@@ -171,7 +171,11 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         const auto lower = [fixed_sources,scan,optimizer](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
-                if(plan.native_query)return cspark::CompiledQuery(cspark::compile_native_query(plan,fixed,partitions));
+                if(plan.native_query){
+                    cspark::NativePlanningOptions native_options;
+                    native_options.source_partitioner=[scan](const cspark::TableDefinition &source){return cspark::plan_source_partitions(source,scan);};
+                    return cspark::CompiledQuery(cspark::compile_native_query(plan,fixed,partitions,native_options));
+                }
                 return cspark::compile_feedback_query(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,member_lease_ms,

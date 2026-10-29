@@ -133,10 +133,19 @@ void protocol_tests(const fs::path &root) {
         rejects([&]{cspark::decode_task_spec(downgraded_object);},"object native Task downgrade accepted");
         auto fake_object=wire;fake_object.replace(0,std::string("CSPARK_TASK 6").size(),"CSPARK_TASK 17");
         rejects([&]{cspark::decode_task_spec(fake_object);},"object protocol without object accepted");
+        auto object_range=object;object_range.inputs[0].range=cspark::ParquetReadRange{0,1};
+        const auto object_range_wire=cspark::encode_task_spec(object_range);
+        require(object_range_wire.rfind("CSPARK_TASK 25\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(object_range_wire))==object_range_wire,
+            "native object range Task25 roundtrip");
+        for(const auto version:{17u,24u}) {
+            auto old=object_range_wire;old.replace(0,std::string("CSPARK_TASK 25").size(),"CSPARK_TASK "+std::to_string(version));
+            rejects([&]{cspark::decode_task_spec(old);},"native object range old Task downgrade accepted");
+        }
         for(unsigned which=0;which<4;++which) {
             auto bad=object;
             if(which==0)bad.inputs[0].path=root/"both";
-            if(which==1)bad.inputs[0].range=cspark::ParquetReadRange{0,1};
+            if(which==1)bad.inputs[0].range=cspark::ParquetReadRange{1,1};
             if(which==2)bad.inputs[0].uri="s3://bucket/prefix/*";
             if(which==3)bad.inputs[0].empty=true;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native object input");
@@ -406,12 +415,23 @@ void protocol_tests(const fs::path &root) {
             if(which==1)bad.native_fragment->build_id="another-build";
             if(which==2)bad.native_fragment->sources[0].identity.clear();
             if(which==3)bad.input_ports[0].inputs.push_back(0);
-            if(which==4)bad.inputs[0].range=cspark::ParquetReadRange{0,2};
+            if(which==4)bad.inputs[0].range=cspark::ParquetReadRange{2,2};
             if(which==5)bad.output_ports[0].layout=cspark::OutputLayout::Hash;
             if(which==6)bad.native_fragment->payload.assign(1024*1024+1,'x');
             if(which==7)bad.table_output=cspark::TableOutput{1,columns};
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native task contract");
         }
+        auto ranged=native;ranged.inputs[0].range=cspark::ParquetReadRange{1,3};
+        const auto ranged_wire=cspark::encode_task_spec(ranged);
+        require(ranged_wire.rfind("CSPARK_TASK 25\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(ranged_wire))==ranged_wire,
+            "native range Task25 roundtrip");
+        auto old_range=ranged_wire;old_range.replace(0,std::string("CSPARK_TASK 25").size(),"CSPARK_TASK 24");
+        rejects([&]{cspark::decode_task_spec(old_range);},"native range Task24 downgrade");
+        ranged.table_output=cspark::TableOutput{0,ranged.native_fragment->output_schema};
+        require(cspark::required_task_protocol(ranged)==25,"native range table output capability lost");
+        ranged.inputs[0].path.clear();ranged.inputs[0].bytes=0;ranged.inputs[0].uri="s3://bucket/fixed.parquet";
+        require(cspark::required_task_protocol(ranged)==25 && cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(ranged)))==cspark::encode_task_spec(ranged),
+            "native object range table Task25 roundtrip");
         auto generator=native;generator.native_fragment->format_version=16;generator.native_fragment->generators=true;
         const auto generator_wire=cspark::encode_task_spec(generator);
         require(generator_wire.rfind("CSPARK_TASK 24\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(generator_wire))==generator_wire,

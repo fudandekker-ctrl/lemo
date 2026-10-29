@@ -7,7 +7,7 @@ std::vector<OutputFile> execute_native_fragment(const NativeTaskFragment &fragme
     const std::vector<LocalInputBinding> &inputs, const TaskOutputPort &output,
     DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed, const std::optional<TableOutput> &table_output, PartitionWriteMode mode) {
     std::vector<NativeFileInput> bindings;
-    for (const auto &input : inputs) bindings.push_back({input.port, input.locations, input.empty});
+    for (const auto &input : inputs) bindings.push_back({input.port, input.locations, input.empty, input.ranges});
     auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : fragment.output_schema, output, temporary, committed,
         table_output.has_value(), table_output ? PartitionWriteMode::Immediate : mode);
     executor.set_stop_handler([writer] { writer->request_stop(); });

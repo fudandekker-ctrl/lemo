@@ -2,6 +2,7 @@
 #include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
+#include "cspark/plan/native_scan.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/relational_optimizer.hpp"
 #include <set>
@@ -19,6 +20,7 @@ struct ScanPlanningOptions {
     uint32_t minimum_partitions = 0; // Hint; zero preserves fixed-size planning.
     void validate() const;
 };
+NativeScanPartitionPlan plan_source_partitions(const TableDefinition &source, const ScanPlanningOptions &options);
 uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
     const std::map<std::string, TableStatistics> &file_statistics = {});
 

@@ -109,7 +109,7 @@ private:
     }
 };
 }
-ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixed,uint32_t buckets) {
+ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options) {
     require(!sql.empty() && sql.size()<=65536 && sql.find('\0')==std::string::npos,"invalid SQL bytes");
     require(buckets && buckets<=4096,"native bucket count must be 1..4096");
     auto parser=d::Parser::GetBuiltinParser();parser.ParseQuery(sql);
@@ -128,7 +128,7 @@ ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixe
         NativeTaskSource source{static_cast<uint32_t>(sources.size()+1),name,definition.schema};
         register_native_fragment_source(connection,native_source_definition(source));
         connection.TableFunction(native_source_function(source.port))->CreateView(d::Identifier(name),false,true);
-        sources.push_back({std::move(source),definition.files,definition.object_uris});if(definition.snapshot)snapshots.push_back(*definition.snapshot);
+        sources.push_back({std::move(source),definition.files,definition.object_uris});native_query_detail::partition_source(sources.back(),definition,options);if(definition.snapshot)snapshots.push_back(*definition.snapshot);
     }
     auto plan=plan_native_query(connection,std::move(parser.statements[0]));
     Schema output;

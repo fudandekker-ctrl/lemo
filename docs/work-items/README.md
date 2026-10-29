@@ -89,6 +89,7 @@
 - [PG Query 接入 DuckDB 原生规划首片](pg-native-query.md)
 - [原生 INSERT SELECT 与 Task23 表输出](native-insert-select.md)
 - [原生流式整数生成器与 ProjectSet](native-generators.md)
+- [原生固定来源扫描配置与 Task25 行范围](native-source-scans.md)
 - [PG 原生表达式与参数](pg-native-expressions-parameters.md)
 - [PG 原生聚合与 Gather](pg-native-aggregate-gather.md)
 - [PG 原生分组 Hash 完整聚合](pg-native-grouped-hash.md)

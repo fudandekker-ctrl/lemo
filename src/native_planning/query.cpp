@@ -735,7 +735,55 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
 }
 namespace native_query_detail {
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const BoundPlan &query) {return composition_query(connection,query);}
-std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const BoundPlan &query,const TableCatalog &fixed) {
+void partition_source(NativeSourceFiles &source,const TableDefinition &fixed,const NativePlanningOptions &options) {
+    if(!options.source_partitioner)return;
+    auto plan=options.source_partitioner(fixed);
+    require(!plan.groups.empty() && plan.groups.size()<=10000 && (!plan.target_bytes || *plan.target_bytes),"native scan partition dimensions");
+    const auto local=[](const std::filesystem::path &path){return std::filesystem::absolute(path).lexically_normal().string();};
+    std::map<std::string,uint64_t> expected,whole;
+    std::map<std::string,std::map<uint64_t,int64_t>> events;
+    for(const auto &file:fixed.files)++expected["f:"+local(file)];
+    for(const auto &uri:fixed.object_uris)++expected["u:"+uri];
+    size_t count=0,empty=0;
+    for(auto &group:plan.groups){
+        require(!group.empty() && group.size()<=10000,"native scan empty/oversized task group");
+        for(auto &input:group){
+            require(++count<=10000 && !input.producer,"native scan input count/producer");
+            if(input.empty){require(input.file.empty() && input.uri.empty() && !input.range,"native scan typed-empty input");++empty;continue;}
+            require(input.file.empty()!=input.uri.empty(),"native scan input identity");
+            if(!input.file.empty())input.file=local(input.file);
+            const auto identity=input.uri.empty()?input.file.string():input.uri;
+            const auto key=(input.uri.empty()?"f:":"u:")+identity;
+            require(expected.count(key),"native scan foreign fixed source");
+            if(!input.range){++whole[key];continue;}
+            const auto metadata=fixed.file_row_groups.find(identity);const auto stats=fixed.file_statistics.find(identity);
+            require(metadata!=fixed.file_row_groups.end() && stats!=fixed.file_statistics.end() && stats->second.rows_known,"native scan range needs fixed row-group/row-count evidence");
+            std::set<uint64_t> boundaries{0};uint64_t next=0;
+            for(const auto &rowgroup:metadata->second){require(rowgroup.row_start==next && rowgroup.rows<=uint64_t(INT64_MAX)-next,"native scan invalid row-group coverage");next+=rowgroup.rows;boundaries.insert(next);}
+            require(next==stats->second.rows && input.range->begin<input.range->end && input.range->end<=next && boundaries.count(input.range->begin) && boundaries.count(input.range->end),"native scan range boundary/row-count mismatch");
+            ++events[key][input.range->begin];--events[key][input.range->end];
+        }
+    }
+    if(fixed.empty_source){require(expected.empty() && count==1 && empty==1,"native scan typed-empty coverage");}
+    else {
+        require(!empty && !expected.empty(),"native scan unexpected typed-empty");
+        for(const auto &[key,copies]:expected){
+            require(whole[key]<=copies,"native scan duplicate whole-file coverage");
+            const auto remaining=copies-whole[key];auto found=events.find(key);
+            if(!remaining){require(found==events.end(),"native scan overlapping whole/range coverage");continue;}
+            require(found!=events.end(),"native scan missing fixed source coverage");
+            const auto identity=key.substr(2);const auto rows=fixed.file_statistics.at(identity).rows;
+            int64_t active=0;uint64_t previous=0;
+            for(const auto &[position,delta]:found->second){
+                if(position>previous)require(active==int64_t(remaining),"native scan range gap/overlap/multiplicity");
+                active+=delta;previous=position;
+            }
+            require(previous==rows && !active,"native scan incomplete range coverage");
+        }
+    }
+    source.partitions=std::move(plan);
+}
+std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const BoundPlan &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
     std::vector<NativeSourceFiles> sources;
     for(size_t i=0;i<query.relational->relations.size();++i) {
         const auto &relation=query.relational->relations[i];const auto found=fixed.find(relation.table);
@@ -753,7 +801,7 @@ std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const Boun
             throw NativeQueryPlanningError("source_binding","unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
         NativeTaskSource source{relation.id,relation.table,actual.schema};
         register_native_fragment_source(connection,native_source_definition(source));
-        sources.push_back({std::move(source),actual.files,actual.object_uris});
+        sources.push_back({std::move(source),actual.files,actual.object_uris});partition_source(sources.back(),actual,options);
     }
     return sources;
 }
@@ -786,11 +834,10 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
         PlanStage stage;stage.id=1;
         stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{input->source},output_schema);
         PlanTask task;task.id=0;PlanInputPort port;port.port=input->source.port;port.kind=PartitionReadKind::Source;
-        const auto count=std::max<size_t>(1,input->files.size()+input->object_uris.size());
-        require(count<=10000,"optimized outer Join source input limit");
-        for(size_t i=0;i<count;++i) {
-            PlanInput block;if(!input->files.empty())block.file=input->files[i];else if(!input->object_uris.empty())block.uri=input->object_uris[i];else block.empty=true;
-            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(std::move(block));
+        const auto groups=native_source_partition_groups(*input);
+        for(const auto &group:groups)for(const auto &block:group){
+            require(task.inputs.size()<10000,"optimized outer Join source input limit");
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(block);
         }
         task.input_ports.push_back(std::move(port));task.output_ports={{0,OutputLayout::Single,1,0,0}};
         stage.tasks.push_back(std::move(task));result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
@@ -802,6 +849,10 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
         result=lower_native_order(connection,plan,active_sources,output_schema,buckets,legacy->native_aggregation);
     else if(legacy->native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,output_schema,buckets);
     else result=lower_native_query(connection,plan,active_sources,output_schema,buckets);
+    for(const auto &source:active_sources)if(source.partitions && !source.partitions->reason.empty()){
+        if(!result.strategy_reason.empty())result.strategy_reason+="; ";
+        result.strategy_reason+="native scan source="+source.source.identity+" "+source.partitions->reason;
+    }
     result.snapshots=snapshots;
     validate_plan(result);return result;
 }
@@ -810,7 +861,7 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
 NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
     : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
       phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
-ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fixed,uint32_t buckets) {
+ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options) {
     const char *phase="query_validation", *code="invalid_native_query";
     try {
         require(query.native_query && !query.native_analysis_only,"native analysis template cannot execute");validate_bound_plan(query);
@@ -823,7 +874,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         config.SetDisabledOptimizers({d::OptimizerType::TOP_N_WINDOW_ELIMINATION, d::OptimizerType::WINDOW_SELF_JOIN});
         d::DuckDB database(nullptr, &config);d::Connection connection(database);
         phase="source_binding";code="invalid_source_contract";
-        auto sources=native_query_detail::bind_sources(connection,query,fixed);
+        auto sources=native_query_detail::bind_sources(connection,query,fixed,options);
         d::vector<d::unique_ptr<d::TableRef>> inputs(select.relations.size());
         for(size_t i=0;i<select.relations.size();++i)inputs[i]=connection.TableFunction(native_source_function(select.relations[i].id))->Alias("s"+std::to_string(select.relations[i].id))->GetTableRef();
         phase="expression_adapter";code="unsupported_expression";

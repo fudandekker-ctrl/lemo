@@ -23,6 +23,32 @@ std::vector<std::string> execute(const std::string &sql) {
     std::vector<std::string> rows;while(auto chunk=result->Fetch())for(duckdb::idx_t row=0;row<chunk->size();++row){std::string text;for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';const auto value=chunk->GetValue(col,row);text+=value.IsNull()?"NULL":value.ToString();}rows.push_back(std::move(text));}
     std::sort(rows.begin(),rows.end());return rows;
 }
+void scan_partitions() {
+    TableDefinition source;source.schema={{1,"k",{},true}};
+    source.files={"/missing/native-partition-a.parquet","/missing/native-partition-a.parquet","/missing/native-partition-b.parquet"};
+    const TableCatalog fixed{{"events",source},{"rhs",source}};
+    NativePlanningOptions grouped;grouped.source_partitioner=[](const TableDefinition &value){NativeScanPartitionPlan plan;plan.reason="injected groups";std::vector<PlanInput> group;for(const auto &file:value.files){PlanInput input;input.file=file;group.push_back(input);}plan.groups.push_back(std::move(group));return plan;};
+    const auto count_sources=[](const ExecutionPlan &plan){size_t count=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)if(port.kind==PartitionReadKind::Source){check(port.inputs.size()==3,"native scan lost grouped inputs or duplicate file");++count;}return count;};
+    check(count_sources(compile_native_sql("SELECT k FROM events",fixed,3,grouped))==1,"scan callback did not group row-local tasks");
+    check(count_sources(compile_native_sql("SELECT CAST(sum(k) AS BIGINT) FROM events",fixed,3,grouped))==1,"partial aggregate dropped scan groups");
+    check(count_sources(compile_native_sql("SELECT e.k FROM events e JOIN rhs r ON e.k=r.k",fixed,3,grouped))==2,"join producers dropped scan groups");
+    check(count_sources(compile_native_sql("SELECT e.k FROM events e LEFT JOIN rhs r ON FALSE",fixed,3,grouped))==1,"complete outer fallback dropped grouped source coverage");
+    auto invalid=[&](NativeScanPartitionPlan replacement,const TableDefinition &definition=TableDefinition{}){NativePlanningOptions options;options.source_partitioner=[replacement](const auto &){return replacement;};bool failed=false;try{(void)compile_native_sql("SELECT k FROM events",{{"events",definition.files.empty()?source:definition}},3,options);}catch(const std::invalid_argument &){failed=true;}check(failed,"invalid native scan coverage accepted");};
+    NativeScanPartitionPlan missing;PlanInput a;a.file=source.files[0];PlanInput b;b.file=source.files[2];missing.groups={{a,b}};invalid(missing);
+    auto excess=missing;excess.groups={{a,a,a,b}};invalid(excess);
+    auto foreign=missing;foreign.groups[0][0].file="/missing/foreign.parquet";invalid(foreign);
+    TableDefinition ranged=source;ranged.files.resize(1);TableStatistics stats;stats.rows=12;ranged.file_statistics[ranged.files[0].string()]=stats;ranged.file_row_groups[ranged.files[0].string()]={{0,4,10},{4,8,10}};
+    NativeScanPartitionPlan split;auto first=a;first.range=ParquetReadRange{0,4};auto second=a;second.range=ParquetReadRange{4,12};split.groups={{first},{second}};
+    NativePlanningOptions ranges;ranges.source_partitioner=[split](const auto &){return split;};const auto planned=compile_native_sql("SELECT k FROM events",{{"events",ranged}},3,ranges);
+    size_t range_count=0;for(const auto &stage:planned.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)range_count+=bool(input.range);check(range_count==2,"native row-group range plan not consumed");
+    auto repeated=ranged;repeated.files.push_back(repeated.files[0]);auto repeated_split=split;repeated_split.groups.push_back(split.groups[0]);repeated_split.groups.push_back(split.groups[1]);NativePlanningOptions repeated_options;repeated_options.source_partitioner=[repeated_split](const auto &){return repeated_split;};const auto repeated_plan=compile_native_sql("SELECT k FROM events",{{"events",repeated}},3,repeated_options);check(repeated_plan.stages[0].tasks.size()==4,"duplicate fixed range multiplicity was deduplicated");
+    auto gap=split;gap.groups.pop_back();invalid(gap,ranged);
+    auto overlap=split;overlap.groups[1][0].range=ParquetReadRange{0,12};invalid(overlap,ranged);
+    auto unaligned=split;unaligned.groups[0][0].range=ParquetReadRange{0,5};invalid(unaligned,ranged);
+    auto unknown=ranged;unknown.file_statistics.clear();invalid(split,unknown);
+    TableDefinition empty;empty.schema=source.schema;empty.empty_source=true;NativePlanningOptions empty_options;empty_options.source_partitioner=[](const auto &){NativeScanPartitionPlan p;PlanInput input;input.empty=true;p.groups={{input}};return p;};
+    const auto empty_plan=compile_native_sql("SELECT k FROM events",{{"events",empty}},3,empty_options);check(empty_plan.stages[0].tasks[0].inputs[0].empty,"typed empty scan callback changed");
+}
 void contracts() {
     check(execute("SELECT 3/2 AS fraction")==std::vector<std::string>{"1.5"},"native raw arithmetic changed");
     check(execute("SELECT CAST(sum(n) AS DECIMAL(38,0)) AS total FROM (VALUES (1::BIGINT),(2::BIGINT)) v(n)")==std::vector<std::string>{"3"},"opaque intermediate did not survive to its explicit public CAST");
@@ -53,4 +79,4 @@ void contracts() {
     auto ambiguous=fixed;ambiguous.emplace("EVENTS",source);rejected("SELECT * FROM events",ambiguous);
 }
 }
-int main(){try{contracts();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{contracts();scan_partitions();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

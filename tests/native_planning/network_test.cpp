@@ -4,6 +4,7 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -2207,6 +2208,73 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
             "native table duplicate rows lost");
     }
 }
+void scan_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const Schema fields{{1,"k",{},true},{2,"n",{},true}};
+    const auto a=root/"scan-a.parquet",b=root/"scan-b.parquet";
+    oracle.query("COPY (SELECT CASE WHEN i%7=0 THEN NULL ELSE i%9 END::BIGINT k,i::BIGINT n FROM range(6000) t(i)) TO "+sql_string(a.string())+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,1::BIGINT),(1,1),(NULL,NULL)) t(k,n)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    TableDefinition source({a,a,b},fields);
+    for(const auto &file:{a,b}) {
+        uint64_t start=0;
+        oracle.query("SELECT row_group_id,min(row_group_num_rows),sum(total_compressed_size)::UBIGINT FROM parquet_metadata("+sql_string(file.string())+") GROUP BY row_group_id ORDER BY row_group_id",[&](duckdb_data_chunk raw) {
+            auto &chunk=*reinterpret_cast<duckdb::DataChunk *>(raw);
+            for(duckdb::idx_t row=0;row<chunk.size();++row) {
+                const auto rows=chunk.GetValue(1,row).GetValue<uint64_t>();
+                source.file_row_groups[file.string()].push_back({start,rows,chunk.GetValue(2,row).GetValue<uint64_t>()});start+=rows;
+            }return true;
+        });
+        source.file_statistics[file.string()]=TableStatistics{start,fs::file_size(file)};
+    }
+    require(source.file_row_groups[a.string()].size()>=3,"native scan fixture lacks multiple row groups");
+    const auto scan="read_parquet(["+sql_string(a.string())+","+sql_string(a.string())+","+sql_string(b.string())+"])";
+    const std::vector<std::string> queries{"SELECT k,n FROM scan","SELECT k,count(*) AS n FROM scan GROUP BY k","SELECT k,n FROM scan ORDER BY n NULLS LAST LIMIT 7"};
+    const char *scenarios[]={"row-local-ranges","grouped-count-ranges","ordered-prefix-ranges"};
+    for(size_t number=0;number<queries.size();++number) {
+        std::cout<<"native scan scenario="<<scenarios[number]<<std::endl;
+        NativePlanningOptions options;ScanPlanningOptions policy;policy.max_partition_bytes=1;policy.open_cost_bytes=0;
+        options.source_partitioner=[&](const TableDefinition &fixed){return plan_source_partitions(fixed,policy);};
+        auto plan=compile_native_sql(queries[number],{{"scan",source}},5,options);
+        size_t ranged=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)ranged+=bool(input.range);
+        require(ranged>=6,"native scan ignored row-group policy or duplicate file occurrences");
+        if(number==0) {
+            const auto &stage=plan.stages.front();
+            const auto task_it=std::find_if(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return !task.inputs.empty() && task.inputs[0].range.has_value();});
+            require(task_it!=stage.tasks.end(),"native range Task fixture absent");
+            RemoteTask request;request.spec=plan_task_spec(plan,stage,*task_it,{"old-range",stage.id,task_it->id,0},root/"old-range-output");
+            request.files.resize(request.spec.inputs.size());require(required_task_protocol(request.spec)==25,"native range lost Task25");
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-range-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"native range dispatched to Task24 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 24 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task24 Worker accepted native row ranges");
+        }
+        NetworkCoordinator coordinator(root/("scan-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        const auto output=coordinator.execute(decode_plan(encode_plan(plan,"scan"),"scan"));
+        auto expected=queries[number];expected.replace(expected.find("scan"),4,scan);
+        require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
+            "native row range changed bag/NULL/aggregate/order result");
+    }
+    std::cout<<"native scan scenario=whole-file-packing"<<std::endl;
+    NativePlanningOptions packed;ScanPlanningOptions policy;policy.max_partition_bytes=UINT64_MAX;policy.open_cost_bytes=0;
+    packed.source_partitioner=[&](const TableDefinition &fixed){return plan_source_partitions(fixed,policy);};
+    const auto plan=compile_native_sql("SELECT k,n FROM scan",{{"scan",source}},5,packed);
+    require(plan.stages.front().tasks.size()==1 && plan.stages.front().tasks[0].inputs.size()==3,"native scan did not pack whole files and duplicates");
+    NetworkCoordinator coordinator(root/"scan-packed",{first.endpoint,second.endpoint});
+    const auto output=coordinator.execute(plan);
+    require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(output.string())+")")==12003,"native packed scan lost duplicate files");
+    std::cout<<"native scan scenario=restore-contract-rejections"<<std::endl;
+    const auto wrong=root/"scan-wrong-type.parquet";
+    oracle.query("COPY (SELECT 1::INTEGER k,2::BIGINT n) TO "+sql_string(wrong.string())+" (FORMAT PARQUET)");
+    NativeTaskSource fixed{1,"scan-restore",fields};
+    const auto fragment=compile("SELECT k,n FROM cspark_fragment_input_1()",{fixed},fields);
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    rejects([&]{restore_native_task(connection,fragment,{{1,{a.string(),b.string()},false,{ParquetReadRange{0,4}}}});});
+    rejects([&]{restore_native_task(connection,fragment,{{1,{a.string()},false,{ParquetReadRange{4,4}}}});});
+    rejects([&]{restore_native_task(connection,fragment,{{1,{a.string(),wrong.string()},false,{}}});});
+
+}
 void generator_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     const Schema result_schema{{1,"k",{},true},{2,"n",{},true}},series_schema{{1,"n",{},false}};
     const auto file=root/"generator-seed.parquet";
@@ -2422,6 +2490,7 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
+    scan_stages(root,first,second,oracle);
     generator_stages(root,first,second,oracle);
     native_table_outputs(root,first,oracle);
     raw_sql_stages(root,first,second,oracle);
@@ -2444,7 +2513,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==24 && right.inventory(second.incarnation).task_protocol==24,
+    require(left.inventory(first.incarnation).task_protocol==25 && right.inventory(second.incarnation).task_protocol==25,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2560,11 +2629,12 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
+            if(std::string(argv[1])=="--scan-only")scan_stages(root,first,second,oracle);
+            else if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);
             else if(std::string(argv[1])=="--raw-sql-only")raw_sql_stages(root,first,second,oracle);
             else subquery_stages(root,first,second,oracle);

@@ -394,7 +394,11 @@ void run_sql_cli(int argc, char **argv) {
     const auto compiled = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            if(public_plan->native_query)return cspark::CompiledQuery(cspark::compile_native_query(*public_plan,tables,count));
+            if(public_plan->native_query){
+                cspark::NativePlanningOptions native_options;
+                native_options.source_partitioner=[scan](const cspark::TableDefinition &source){return cspark::plan_source_partitions(source,scan);};
+                return cspark::CompiledQuery(cspark::compile_native_query(*public_plan,tables,count,native_options));
+            }
             return cspark::compile_feedback_query(*public_plan, tables, count, strategy, scan, optimizer);
         }
         const auto logical = cspark::bind_sql(sql, tables);

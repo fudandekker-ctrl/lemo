@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/protocol/native_fragment.hpp"
+#include "cspark/protocol/task.hpp"
 
 namespace cspark {
 NativeFragmentSource native_source_definition(const NativeTaskSource &source);
@@ -13,6 +14,7 @@ struct NativeFileInput {
     uint32_t port = 0;
     std::vector<std::string> locations;
     bool empty = false;
+    std::vector<std::optional<ParquetReadRange>> ranges = {}; // Empty means whole files.
 };
 // Staged file/empty inputs only; no SQL generation or resolution of latest sources.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
