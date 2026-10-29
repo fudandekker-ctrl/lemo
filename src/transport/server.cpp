@@ -250,9 +250,21 @@ void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()
     impl_->handler = std::move(handler); impl_->execution_count = std::move(executions);
 }
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
-    require(valid_key(key) && fs::is_regular_file(file), "invalid published file");
+    publish_batch({{key, file}});
+}
+void NetworkServer::publish_batch(const std::vector<std::pair<std::string, fs::path>> &files) {
+    require(!files.empty(), "empty publication batch");
+    // Allocate and validate before activation. Transferring these map nodes
+    // under the reader lock needs no allocation and exposes the complete set.
+    std::map<std::string, Impl::Artifact> staged;
+    for (const auto &file : files) {
+        require(valid_key(file.first) && fs::is_regular_file(file.second), "invalid published file");
+        require(staged.emplace(file.first, Impl::Artifact{file.second}).second, "duplicate artifact key in batch");
+    }
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    require(impl_->objects.emplace(key, Impl::Artifact{file}).second, "artifact key already registered");
+    for (const auto &file : staged)
+        require(!impl_->objects.count(file.first), "artifact key already registered");
+    impl_->objects.merge(staged);
 }
 bool NetworkServer::erase_artifacts(const std::string &prefix) {
     std::lock_guard<std::mutex> lock(impl_->mutex);

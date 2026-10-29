@@ -141,6 +141,31 @@ int main() {
         server.publish("payload", source);
         RpcClient(server.endpoint()).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact bytes changed");
+        const auto unavailable = [&](const std::string &key) {
+            bool rejected=false;
+            try {RpcClient(server.endpoint()).download(key,200000,root/(key+"-download"));}
+            catch (const NetworkError &error) {rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+            check(rejected,"failed publication exposed an artifact");
+        };
+        bool rejected=false;
+        try {server.publish_batch({{"batch-conflict",source},{"payload",source}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch overwrote an existing artifact");unavailable("batch-conflict");
+        rejected=false;
+        try {server.publish_batch({{"batch-missing",source},{"batch-last",root/"missing"}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch accepted a missing later file");unavailable("batch-missing");
+        rejected=false;
+        try {server.publish_batch({{"batch-duplicate",source},{"batch-duplicate",source}});}
+        catch (const std::exception &) {rejected=true;}
+        check(rejected,"batch accepted duplicate keys");unavailable("batch-duplicate");
+        server.publish_batch({{"batch-first",source},{"batch-second",source}});
+        for (const auto &key : {"payload","batch-first","batch-second"}) {
+            RpcClient(server.endpoint()).download(key,200000,root/(std::string(key)+"-verified"));
+            check(fs::file_size(root/(std::string(key)+"-verified"))==200000,"batch changed existing or new artifact");
+        }
+        check(server.erase_artifacts("batch-"),"batch artifacts did not retire");
+        unavailable("batch-first");unavailable("batch-second");
         unsigned checks = 0; bool cancelled = false;
         try { RpcClient(server.endpoint()).download("payload", 200000, root / "cancelled", [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }

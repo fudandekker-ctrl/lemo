@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace cspark {
 struct RpcResponse {
@@ -27,6 +29,9 @@ public:
     ConnectionStats connection_stats() const;
     void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
     void publish(const std::string &key, const std::filesystem::path &file);
+    // Validate and register all files atomically against readers and revocation.
+    // Failure preserves existing registrations and exposes none of this batch.
+    void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.
     bool erase_artifacts(const std::string &prefix);

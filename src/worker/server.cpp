@@ -938,11 +938,14 @@ struct WorkerServer::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();
+            std::vector<std::pair<std::string, fs::path>> artifacts;
+            artifacts.reserve(result.outputs.size());
             for (auto &file : result.outputs) {
                 const auto object = key + output_suffix(result.operation, file.port, file.partition);
-                transport.publish(object, file.path);
+                artifacts.emplace_back(object, file.path);
                 file.path = fs::path("/objects") / object;
             }
+            transport.publish_batch(artifacts);
             entry->result = std::move(result);
             entry->state = "succeeded";
         }
