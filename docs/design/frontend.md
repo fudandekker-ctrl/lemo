@@ -336,6 +336,8 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 内部表使用已有 Foreign Table 映射及固定读取上下文，来源解析由入口层选择自有 InternalTableFormat。INSERT 首期只接受完整有序目标列、精确类型的受支持 SELECT；目标必须注册为内部表。PG 解析绑定原始 INSERT，检查目标 INSERT 和输入 SELECT 权限；adapter 规划输入 SELECT，保存只含逻辑名称、Schema 和固定版本的目标 binding，目标权限追加到 PlannedStmt 并在实际 Execute 复核。目标 trigger/rule/check constraint、默认/生成列展开、RETURNING、ON CONFLICT、VALUES 和行级修改明确拒绝，不落回 PG Executor/FDW writer。
 
+原生输入 SELECT 已接入相同写入链：输入保留实际计算签名，目标 Schema 独立映射，Worker以Task23表输出组合写出；当前实现及验证范围见[原生 INSERT SELECT](../work-items/native-insert-select.md)。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
+
 公共 StatementPlan 包含输入 BoundPlan 和可选单一 INSERT target；SELECT 保持原 wire。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，新的 PREPARE Execute 使用新操作身份。
 
 内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。

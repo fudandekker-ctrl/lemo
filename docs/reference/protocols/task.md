@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v22 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v23 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 22 / Remote 7；托管集群接受 Task 5..22 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 23 / Remote 7；托管集群接受 Task 5..23 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -444,3 +444,21 @@ cardinality guard 的签名/身份也须重验，不顺带开放任意 error 函
 Remote7、Attempt 选择、输入覆盖、取消与完整输出验收继续沿原合同，不新增恢复权威。
 Query 值和词法关系见[SubLinks 协议](frontend-master.md#原生-sublinks-与词法作用域)，
 实现及选定证据见[迁移记录](../../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
+
+### Task v23 原生片段表输出
+
+Task23 仅新增 `native_fragment` 与 `table_output` 的组合，不新增原生图格式；
+图继续按实际算子使用格式1..15。普通原生 SELECT 仍按实际图及对象输入选择原协议，
+Task17 仍表示原生对象输入兼容能力，不表示表写出。组合任务必须在派发前确认 Worker 能力至少23；
+Task22及更旧 Worker 拒绝，不能降级成普通查询输出。
+
+外壳保存 `table_output 1`、`table_port 0` 与 `table_schema`，随后为已有原生片段和输入输出字段。
+只允许一个 port=0 的 Single 文件输出；目标列数、逐位置精确类型与合法字段 ID 必须匹配。
+`native_output` 保留真实计算列名、字段 ID、类型及可空性，目标 Schema 独立保存；
+不能通过修改计算签名伪装目标类型或 NOT NULL。
+Worker先恢复并验证原生图和计算chunk，再由既有 Parquet writer 按位置写目标名称和字段 ID，
+使用 Immediate 模式；目标 NOT NULL 在写出验收。空结果仍生成带目标 Schema 的完整文件。
+
+Result仍使用表用途的v3，Remote仍v7；完整文件与Manifest发布、取消、Attempt选择及内部表
+prepare/seal/commit权威均不变。`NativeTableWriter`仍是已有Hudi落地后回调，不是新的原生chunk sink。
+实现及待验证项目见[原生 INSERT SELECT](../../work-items/native-insert-select.md)。

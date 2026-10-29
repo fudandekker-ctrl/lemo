@@ -284,6 +284,10 @@ int main(){
             CsparkPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.aliases=aliases;compose.outputs=1;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
             Handle value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(value),error.message);const std::string wire=cspark_pg_plan_wire(value.get());
             check(decode_bound_plan(wire).native_blocks.size()==2 && cspark_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
+            auto binder_compose=compose;binder_compose.native_binder_types=1;
+            Handle binder_value(cspark_pg_adapt_native_query(&binder_compose,&error),cspark_pg_plan_free);check(bool(binder_value),error.message);
+            check(decode_bound_plan(cspark_pg_plan_wire(binder_value.get())).native_query_version==19 && !cspark_pg_native_signature(wire.c_str(),binder_value.get(),&error),"source-only Binder type ABI did not preserve the old version boundary");
+            binder_compose.native_binder_types=2;Handle invalid_binder(cspark_pg_adapt_native_query(&binder_compose,&error),cspark_pg_plan_free);check(!invalid_binder,"invalid Binder type marker accepted");
             blocks[1].distinct=0;Handle changed(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed),error.message);check(!cspark_pg_native_signature(wire.c_str(),changed.get(),&error),"cached DISTINCT changed silently");
             CsparkPgNativeBlock set_blocks[3]{blocks[0],blocks[1],{}};
             set_blocks[1].distinct=0;set_blocks[2].left=1;set_blocks[2].right=2;set_blocks[2].outputs=1;set_blocks[2].schema=&output;
@@ -438,6 +442,10 @@ int main(){
             CsparkPgQuery query{};query.outputs=1;query.native_blocks=query.native_root=2;query.native_block=blocks;
             Handle scalar(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(scalar),error.message);
             const auto plan=decode_bound_plan(cspark_pg_plan_wire(scalar.get()));check(plan.native_query_version==20 && plan.native_blocks[0].parent==2 && plan.native_blocks[1].subqueries.size()==1,"native lexical scalar ABI/codec");
+            TableDefinition scoped_target;scoped_target.schema=statement_query_schema(plan);scoped_target.snapshot=target_table.snapshot;
+            const auto scoped_binding=encode_bound_plan(source_binding("native_orders",scoped_target));
+            Handle scoped_insert(cspark_pg_insert_plan(cspark_pg_plan_wire(scalar.get()),scoped_binding.c_str(),&error),cspark_pg_plan_free);check(bool(scoped_insert),error.message);
+            const auto scoped_statement=decode_statement(cspark_pg_plan_wire(scoped_insert.get()));check(scoped_statement.query.native_root==2 && scoped_statement.query.native_blocks.size()==2 && statement_query_schema(scoped_statement.query)==scoped_target.schema,"scoped native INSERT lost root schema");
             subquery.kind=1;reference.type=2;blocks[1].schema=&boolean;Handle exists(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(exists),error.message);
             CsparkPgExpr rhs_column{CSPARK_PG_SCALAR,0,0,1,0,"__cspark_native_subquery_column",nullptr};const CsparkPgExpr *predicate_args[]={&one,&rhs_column};CsparkPgExpr predicate{CSPARK_PG_COMPARE,2,0,0,2,"=",predicate_args};
             subquery.kind=2;subquery.test=&predicate;Handle any(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(any),error.message);
@@ -453,8 +461,18 @@ int main(){
         Handle expression_plan(cspark_pg_adapt_native_query(&extended,&error),cspark_pg_plan_free);check(bool(expression_plan),error.message);
         check(decode_bound_plan(cspark_pg_plan_wire(expression_plan.get())).relational->projections[0].expression->kind==ExpressionKind::Add,"native expression projection missing");
         check(!cspark_pg_native_signature(native_wire.c_str(),expression_plan.get(),&error),"native Describe signature changed silently");
-        bool native_write_rejected=false;try{validate_statement({native_value,decode_bound_plan(seed)});}catch(const std::exception &e){native_write_rejected=std::string(e.what()).find("native Query INSERT unsupported")!=std::string::npos;}
-        check(native_write_rejected,"native Query accepted INSERT statement");
+        {
+            TableDefinition native_target=target_table;native_target.schema=statement_query_schema(native_value);
+            const auto target_wire=encode_bound_plan(source_binding("native_orders",native_target));
+            Handle inserted_native(cspark_pg_insert_plan(native_wire.c_str(),target_wire.c_str(),&error),cspark_pg_plan_free);
+            check(bool(inserted_native) && cspark_pg_field_count(inserted_native.get())==0,"native INSERT exposed result rows");
+            const std::string wire=cspark_pg_plan_wire(inserted_native.get());const auto inserted_statement=decode_statement(wire);
+            check(inserted_statement.query.native_query && inserted_statement.insert_target && encode_bound_plan(inserted_statement.query)==native_wire && encode_statement(inserted_statement)==wire,"native INSERT statement changed source/target envelope");
+            Handle decoded(cspark_pg_decode_plan(wire.c_str(),&error),cspark_pg_plan_free);check(bool(decoded) && !cspark_pg_field_count(decoded.get()),"native INSERT decode exposed source schema");
+            Handle unversioned(cspark_pg_insert_plan(native_wire.c_str(),seed.c_str(),&error),cspark_pg_plan_free);check(!unversioned,"native INSERT accepted nonfixed target");
+            native_target.schema[0].type={TypeKind::BigInt};const auto incompatible=encode_bound_plan(source_binding("native_orders",native_target));
+            Handle mismatch(cspark_pg_insert_plan(native_wire.c_str(),incompatible.c_str(),&error),cspark_pg_plan_free);check(!mismatch,"native INSERT accepted mismatched target type");
+        }
         auto grouped=q;grouped.aggregation=1;
         const CsparkPgExpr *group_args[]={&id};grouped.native_groups=1;grouped.native_group=group_args;
         CsparkPgExpr native_count{CSPARK_PG_AGGREGATE,0,0,0,0,"count_star",nullptr};

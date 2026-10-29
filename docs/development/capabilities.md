@@ -229,3 +229,10 @@ CLI 原生 `--bound-plan` 也进入相同编译器。选定验证及未验证范
 参数化及嵌套切片沿 v67/v68 消费守卫和生成状态执行，基数、负 OFFSET、负 LIMIT 与实际需求分别保持；ProjectSet 的零步长初始化使用 v70 状态 4。守卫不是通用异常捕获，未证明的生产位置、聚合需求或共享域仍拒绝，见[延迟错误契约](../reference/sql-foundations.md#按需消费延迟错误与缓存)。
 
 安全 SQL 表达式 UDF 仅限 PG 完成安全内联并保留 ACL/缓存依赖的白名单表达式；一般原生/Python UDF、UDAF、递归 CTE、多目标 SRF 与 ROWS FROM zip 未开放。受控单目标整数 generate_series 的种子和初始化边界见[序列契约](../reference/sql-foundations.md#整数序列与-projectset)。
+
+### 原生 INSERT SELECT 接入
+
+原生源查询与既有 StatementPlan INSERT target、终端表输出已接通实现；使用Task23组合能力，
+原生计算图版本按实际算子保留。目标字段映射、NOT NULL验收、固定来源/目标与选中Attempt后提交
+沿既有合同；原生INSERT已完成所选端到端验证。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
+范围、源码证据和验收缺口见[原生 INSERT SELECT](../work-items/native-insert-select.md)。

@@ -409,9 +409,20 @@ void protocol_tests(const fs::path &root) {
             if(which==4)bad.inputs[0].range=cspark::ParquetReadRange{0,2};
             if(which==5)bad.output_ports[0].layout=cspark::OutputLayout::Hash;
             if(which==6)bad.native_fragment->payload.assign(1024*1024+1,'x');
-            if(which==7)bad.table_output=cspark::TableOutput{0,columns};
+            if(which==7)bad.table_output=cspark::TableOutput{1,columns};
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native task contract");
         }
+        auto sink=native;sink.table_output=cspark::TableOutput{0,native.native_fragment->output_schema};
+        for(auto &field:sink.table_output->schema){field.id+=100;field.name="target_"+field.name;field.nullable=false;}
+        const auto sink_wire=cspark::encode_task_spec(sink);
+        require(sink_wire.rfind("CSPARK_TASK 23\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(sink_wire))==sink_wire,
+            "native table intent Task23 roundtrip");
+        auto old_sink=sink_wire;old_sink.replace(0,std::string("CSPARK_TASK 23").size(),"CSPARK_TASK 22");
+        rejects([&]{cspark::decode_task_spec(old_sink);},"native table intent Task22 downgrade");
+        auto bad_sink=sink;bad_sink.table_output->schema[0].type={cspark::TypeKind::Varchar};
+        rejects([&]{cspark::encode_task_spec(bad_sink);},"native table target type mismatch");
+        bad_sink=sink;bad_sink.table_output->schema.pop_back();
+        rejects([&]{cspark::encode_task_spec(bad_sink);},"native table target width mismatch");
         auto broken=wire;broken.replace(0,std::string("CSPARK_TASK 6").size(),"CSPARK_TASK 5");
         rejects([&]{cspark::decode_task_spec(broken);},"native payload downgraded to old protocol");
         broken=wire;const auto start=broken.find("00ff");require(start!=std::string::npos,"hex fixture absent");broken[start]='g';

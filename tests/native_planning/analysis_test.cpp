@@ -196,6 +196,22 @@ void contracts() {
         auto result=receiver.Query(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(logical)));require(!result->HasError(),result->GetError());
         std::vector<std::string> rows;while(auto chunk=result->Fetch())for(duckdb::idx_t row=0;row<chunk->size();++row){std::string text;for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';const auto value=chunk->GetValue(col,row);text+=value.IsNull()?"NULL":value.ToString();}rows.push_back(std::move(text));}std::sort(rows.begin(),rows.end());return rows;
     };
+    { // Keep native SUM's HUGEINT intermediate; adapt only the public boundary.
+        auto sum_request=scalar(null_expression({TypeKind::Decimal,38,0}));auto &sum_query=sum_request.query;sum_query.native_query_version=21;
+        auto &sum_block=sum_query.native_blocks[0];Schema input_schema{{1,"v",{},true}};
+        NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema=input_schema;input.rows={{integer_expression(INT64_MAX)},{integer_expression(INT64_MAX)}};
+        sum_block.inputs={input};sum_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};sum_block.join_root=1;sum_block.aggregation=true;
+        NativeQueryAggregate sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};sum.arguments={bind_column(1,"s1",input_schema,"v")};sum_block.aggregates={sum};
+        auto value=private_value("__cspark_native_aggregate",1,{TypeKind::Decimal,38,0});sum_block.projections={{"value",value}};
+        const auto opaque=analyze_native_query(sum_request,{});require(opaque.fields[0].type.kernel_type=="HUGEINT" && !opaque.fields[0].type.public_type,"SUM HUGEINT was falsely mapped to a public Decimal");
+        BoundExpression boundary{ExpressionKind::Cast,{TypeKind::Decimal,38,0},true};boundary.children={value};auto checked=std::make_shared<const BoundExpression>(boundary);sum_block.projections[0].expression=checked;
+        const auto described=analyze_native_query(sum_request,{});require(described.fields[0].type.public_type && *described.fields[0].type.public_type==DataType{TypeKind::Decimal,38,0},"checked SUM boundary did not describe Decimal38");
+        require(execute_owned(sum_query)==std::vector<std::string>{"18446744073709551614"},"bounded SUM narrowed to BIGINT");
+        sum_block.filter=boolean(ExpressionKind::BooleanLiteral,{});require(execute_owned(sum_query)==std::vector<std::string>{"NULL"},"empty SUM public boundary changed NULL");sum_block.filter={};
+        sum_block.inputs[0].rows={{null_expression({})}};require(execute_owned(sum_query)==std::vector<std::string>{"NULL"},"NULL SUM public boundary changed NULL");
+        sum_block.inputs[0].rows=input.rows;BoundExpression product{ExpressionKind::Multiply,{},true};product.children={value,integer_expression(9000000000000000000LL)};boundary.children={std::make_shared<const BoundExpression>(product)};sum_block.projections[0].expression=std::make_shared<const BoundExpression>(boundary);
+        fails([&]{(void)execute_owned(sum_query);},"DECIMAL(38,0)");
+    }
     auto complex_owner=direct_aggregate.query;auto &complex_rhs=complex_owner.native_blocks[0];auto &complex_scope=complex_owner.native_blocks[1];
     Schema pair_schema{{1,"x",{},true},{2,"y",{},true}};NativeQueryInput pair_input;pair_input.kind=NativeQueryInputKind::Values;pair_input.alias="r";pair_input.schema=pair_schema;
     pair_input.rows={{integer_expression(2),null_expression()},{integer_expression(3),integer_expression(2)}};

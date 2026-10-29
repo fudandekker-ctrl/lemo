@@ -5,10 +5,11 @@
 namespace cspark::worker_detail {
 std::vector<OutputFile> execute_native_fragment(const NativeTaskFragment &fragment,
     const std::vector<LocalInputBinding> &inputs, const TaskOutputPort &output,
-    DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed, PartitionWriteMode mode) {
+    DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed, const std::optional<TableOutput> &table_output, PartitionWriteMode mode) {
     std::vector<NativeFileInput> bindings;
     for (const auto &input : inputs) bindings.push_back({input.port, input.locations, input.empty});
-    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, fragment.output_schema, output, temporary, committed, false, mode);
+    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : fragment.output_schema, output, temporary, committed,
+        table_output.has_value(), table_output ? PartitionWriteMode::Immediate : mode);
     executor.set_stop_handler([writer] { writer->request_stop(); });
     struct WriterRegistration {
         DuckDBExecutor &executor;
@@ -19,6 +20,7 @@ std::vector<OutputFile> execute_native_fragment(const NativeTaskFragment &fragme
     }};
     executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
+        validate_chunk(chunk,fragment.output_schema);
         writer->append(chunk);
         return true;
     });

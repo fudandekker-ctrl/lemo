@@ -1915,6 +1915,17 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
 
     cspark_pg_phase_record("query_convert",phase_started);
 }
+/* Existing public SUM is bounded DECIMAL(38,0) for integer input. Keep
+ * HUGEINT opaque inside the kernel; only an actual HUGEINT public result
+ * containing this SUM receives that checked boundary after Describe. */
+static bool native_integer_sum(Node *node,void *unused){
+    if(!node)return false;check_stack_depth();List *args=NIL;Oid function=InvalidOid;
+    if(IsA(node,Aggref)){Aggref *sum=(Aggref *)node;function=sum->aggfnoid;if(list_length(sum->args)==1)args=list_make1(((TargetEntry *)linitial(sum->args))->expr);}
+    else if(IsA(node,WindowFunc)){WindowFunc *sum=(WindowFunc *)node;if(sum->winagg){function=sum->winfnoid;args=sum->args;}}
+    if(OidIsValid(function) && get_func_namespace(function)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(function),"sum") && list_length(args)==1){Oid type=exprType(linitial(args));if(type==INT2OID || type==INT4OID || type==INT8OID)return true;}
+    if(IsA(node,Query))return query_tree_walker((Query *)node,native_integer_sum,NULL,QTW_EXAMINE_SORTGROUP);
+    return expression_tree_walker(node,native_integer_sum,unused);
+}
 static void native_prepare_query_types(ParseState *pstate,Query *query);
 void cspark_pg_prepare_native_query(ParseState *pstate,Query *query) {
     if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);
@@ -2489,7 +2500,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
     seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     context->native_query=true;context->native_composition=true;NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.aliases=context->aliases;out.outputs=build.blocks[root-1].outputs;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;out.native_relations=native_relation_feature((Node *)query,NULL);seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.aliases=context->aliases;out.outputs=build.blocks[root-1].outputs;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;out.native_relations=native_relation_feature((Node *)query,NULL);seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=native_integer_sum((Node *)query,NULL);
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response.
@@ -2501,6 +2512,18 @@ static Node *native_declared_boundary(ParseState *pstate,Node *value,const Cspar
     if(exprType(value)==oid && exprTypmod(value)==typmod)return value;
     Node *mapped=coerce_to_target_type(pstate,value,exprType(value),oid,typmod,COERCION_EXPLICIT,COERCE_EXPLICIT_CAST,-1);
     if(!mapped)native_unsupported("unsupported_public_boundary","native Binder result cannot be represented by a PG declaration");assign_expr_collations(pstate,mapped);return mapped;
+}
+static bool native_sum_public_boundary(Node *value,const char *kernel,CsparkPgField *field){
+    if(!kernel || strcmp(kernel,"HUGEINT") || !native_integer_sum(value,NULL))return false;
+    field->type=1;field->precision=38;field->scale=0;return true;
+}
+static void native_read_scope_fields(void *result,Query *query,uint32 count,CsparkPgField *fields){
+    if(cspark_pg_native_analysis_field_count(result)!=count)native_unsupported("analysis_result_width","native Binder result width changed");
+    uint32 i=0;ListCell *cell;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;const char *kernel=NULL;int public_type=0;
+        if(!cspark_pg_native_analysis_field(result,i,&fields[i],&kernel,&public_type))cspark_pg_unsupported("missing native analysis result field");
+        if(!public_type && !native_sum_public_boundary((Node *)target->expr,kernel,&fields[i]))native_unsupported("unsupported_public_type",psprintf("native result type %s needs an explicit public CAST",kernel));
+        fields[i].name=pstrdup(fields[i].name);++i;
+    }
 }
 static void native_read_fields(void *result,uint32 count,CsparkPgField *fields){
     if(cspark_pg_native_analysis_field_count(result)!=count)native_unsupported("analysis_result_width","native Binder result width changed");
@@ -2568,7 +2591,7 @@ static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool o
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,NIL,context);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);
     context->validating=true;context->native_query=true;context->native_composition=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.aliases=context->aliases;query.outputs=build.blocks[root-1].outputs;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;query.native_relations=native_relation_feature((Node *)scope->query,NULL);seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.aliases=context->aliases;query.outputs=build.blocks[root-1].outputs;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;query.native_relations=native_relation_feature((Node *)scope->query,NULL);seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=native_integer_sum((Node *)scope->query,NULL);
     return cspark_pg_describe_native(&query);
 }
 static Node *native_apply_expression(Node *node,void *opaque){
@@ -2624,7 +2647,7 @@ static void native_prepare_set_types(ParseState *pstate,Query *query,Node *node)
 }
 static bool native_scope_needs_analysis(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);bool values=false;ListCell *cell;
-    values=scope->query->hasSubLinks || native_relation_feature((Node *)scope->query,NULL);
+    values=native_integer_sum((Node *)scope->query,NULL) || scope->query->hasSubLinks || native_relation_feature((Node *)scope->query,NULL);
     foreach(cell,scope->query->rtable)if(((RangeTblEntry *)lfirst(cell))->rtekind==RTE_VALUES)values=true;
     foreach(cell,scope->native_sublinks)values|=native_scope_needs_analysis(((NativeSubLinkScope *)lfirst(cell))->scope,seen);foreach(cell,scope->ctes)values|=native_scope_needs_analysis(lfirst(cell),seen);for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])values|=native_scope_needs_analysis(scope->children[i],seen);return values;
 }
@@ -2644,10 +2667,10 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
     if(query->setOperations){native_prepare_set_types(pstate,query,query->setOperations);SetOperationStmt *set=(SetOperationStmt *)query->setOperations;uint32 col=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;if(!IsA(entry->expr,Var))native_unsupported("analysis_set_output","native set output must be positional");Var *v=(Var *)entry->expr;v->vartype=list_nth_oid(set->colTypes,col);v->vartypmod=list_nth_int(set->colTypmods,col);v->varcollid=list_nth_oid(set->colCollations,col++);}}
     PlanContext context;memset(&context,0,sizeof(context));uint32 outputs=0;foreach(cell,query->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++outputs;CsparkPgField *fields=palloc0(sizeof(*fields)*outputs);void *volatile result=native_describe_scope(scope,&context,true);
     PG_TRY();{
-        if(!sublinks || scope==lexical_root)native_read_fields(result,outputs,fields);
+        if(!sublinks || scope==lexical_root)native_read_scope_fields(result,query,outputs,fields);
         for(uint32 i=0;i<cspark_pg_native_analysis_expression_count(result);++i){CsparkPgField field;const char *kernel=NULL;int public_type=0;if(!cspark_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))cspark_pg_unsupported("native expression analysis response");ListCell *item;foreach(item,context.observations){NativeObservation *observation=lfirst(item);if(observation->id==field.id){observation->field=field;observation->public_type=public_type!=0;observation->kernel_type=pstrdup(kernel);}}}
     }PG_FINALLY();{cspark_pg_native_analysis_result_free(result);}PG_END_TRY();
-    if(sublinks && scope!=lexical_root){uint32 position=0;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;NativeObservation *found=NULL;ListCell *item;foreach(item,context.observations){NativeObservation *candidate=lfirst(item);if(candidate->node==(Node *)target->expr){found=candidate;break;}}if(!found || !found->public_type)native_unsupported("unsupported_subquery_public_type","native subquery output needs an explicit public CAST");fields[position++]=found->field;}}
+    if(sublinks && scope!=lexical_root){uint32 position=0;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;NativeObservation *found=NULL;ListCell *item;foreach(item,context.observations){NativeObservation *candidate=lfirst(item);if(candidate->node==(Node *)target->expr){found=candidate;break;}}if(!found || (!found->public_type && !native_sum_public_boundary((Node *)target->expr,found->kernel_type,&found->field)))native_unsupported("unsupported_subquery_public_type","native subquery output needs an explicit public CAST");fields[position++]=found->field;}}
     NativeApplyContext apply={pstate,scope,context.observations};updated=query_tree_mutator(query,native_apply_expression,&apply,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*updated;
     uint32 position=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)entry->expr=(Expr *)native_declared_boundary(pstate,(Node *)entry->expr,&fields[position++]);}
     List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));foreach(cell,clauses){SortGroupClause *key=lfirst(cell);TargetEntry *target=get_sortgroupclause_tle(key,query->targetList);bool descending=OidIsValid(key->sortop) && !strcmp(get_opname(key->sortop),">");Oid lt,eq,gt;get_sort_group_operators(exprType((Node *)target->expr),true,true,true,&lt,&eq,&gt,&key->hashable);key->eqop=eq;if(OidIsValid(key->sortop))key->sortop=descending?gt:lt;}
@@ -2658,7 +2681,7 @@ static void native_prepare_query_types(ParseState *pstate,Query *query){
 }
 
 static bool native_composed_query(Query *q) {
-    if(native_relation_feature((Node *)q,NULL))return true;
+    if(native_relation_feature((Node *)q,NULL) || native_integer_sum((Node *)q,NULL))return true;
     ListCell *cell;if(q->hasSubLinks || q->groupingSets || q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause || native_extended_aggregate((Node *)q,NULL))return true;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE || r->rtekind==RTE_VALUES)return true;}return false;
 }
@@ -2712,13 +2735,13 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     if(!q->externalFunctionChecksSet)cspark_pg_unsupported("business query lacks original function permission metadata");
     check_function_permissions(q->externalFunctionChecks);
+    if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(cspark_native_planning) {
         if(XactIsoLevel!=XACT_READ_COMMITTED || (IsTransactionBlock() && !XactReadOnly))
             cspark_pg_unsupported("native business reads require READ COMMITTED and autocommit or BEGIN READ ONLY");
         ExecCheckPermissions(q->rtable,q->rteperminfos,true);
         return plan_native_query(q);
     }
-    if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     phase_started=cspark_pg_phase_clock();
@@ -3415,6 +3438,21 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal ownership");
     check_function_permissions(planned->externalFunctionChecks);
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);memset(&context,0,sizeof(context));context.params=params;context.child_refs=true;
+    if(planned->commandType==CMD_INSERT && IsA(linitial(planned->externalBindings),String) &&
+       !strncmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY",strlen("CSPARK_NATIVE_QUERY"))){
+        /* The fixed target is an INSERT envelope trailer, never a source
+         * seed or cached Query. Rebind the unchanged SELECT envelope first. */
+        int size=list_length(planned->externalBindings);
+        if(size<2 || !IsA(llast(planned->externalBindings),String) || !planned->rtable || !planned->permInfos)cspark_pg_unsupported("invalid native INSERT target envelope");
+        const char *target=strVal(llast(planned->externalBindings));PlannedStmt source=*planned;source.commandType=CMD_SELECT;
+        source.externalBindings=list_truncate(list_copy(planned->externalBindings),size-1);
+        source.rtable=list_truncate(list_copy(planned->rtable),list_length(planned->rtable)-1);
+        source.permInfos=list_truncate(list_copy(planned->permInfos),list_length(planned->permInfos)-1);
+        void *volatile input=NULL;
+        PG_TRY();{input=cspark_pg_adapt_owned_plan(&source,params);wire=pstrdup(cspark_pg_plan_wire(input));}
+        PG_FINALLY();{cspark_pg_plan_free(input);}PG_END_TRY();
+        owned=cspark_pg_insert_plan(wire,target,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
+    }
     if(IsA(linitial(planned->externalBindings),String) && !strcmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY_4")) {
         int size=list_length(planned->externalBindings);
         if(size<3 || size>131 || !IsA(llast(planned->externalBindings),Query))cspark_pg_unsupported("invalid native scoped cached Query");

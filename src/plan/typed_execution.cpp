@@ -152,8 +152,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(plan.result_sql == "SELECT * FROM input", "typed result collection cannot compute SQL");
     const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
     if (native) require(std::all_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
-        return s.native_fragment && !s.local_plan && !s.table_output;
-    }), "native Stage graph cannot mix legacy/local/table computation");
+        return s.native_fragment && !s.local_plan;
+    }), "native Stage graph cannot mix legacy/local computation");
     auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
     if(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable){
         require(plan.result_port==0 && sink->tasks.size()==1 && !sink->table_output && !sink->local_plan && sink->exchanges.empty() &&
@@ -186,6 +186,15 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
                 "table output must be a terminal result port");
+            if(stage.native_fragment) {
+                const auto &source=stage.native_fragment->output_schema;const auto &target=stage.table_output->schema;
+                validate_schema(target);
+                require(stage.table_output->port==0 && source.size()==target.size(),"native table output width/port mismatch");
+                for(size_t i=0;i<target.size();++i)
+                    require(source[i].type==target[i].type && target[i].id<=INT32_MAX,"native table output target type/field ID mismatch");
+                for(const auto &task:stage.tasks)
+                    require(task.output_ports.size()==1 && task.output_ports[0].port==0 && task.output_ports[0].layout==OutputLayout::Single,"native table output requires one complete file per task");
+            }
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||

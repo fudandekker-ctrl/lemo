@@ -618,6 +618,55 @@ std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const Boun
     }
     return sources;
 }
+ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,const std::vector<NativeSourceFiles> &sources,
+    const Schema &output_schema,uint32_t buckets,const std::vector<SourceSnapshot> &snapshots,bool has_outer,
+    const std::string &outer_reason,const BoundPlan *legacy) {
+    ExecutionPlan result;
+    const auto used_sources=native_fragment_sources(*plan.root);
+    // Binding and permission checks above cover every declared source. Only
+    // surviving proxies participate in distributed input coverage after optimization.
+    std::vector<NativeSourceFiles> active_sources;
+    for(const auto &source:sources) if(std::any_of(used_sources.begin(),used_sources.end(),[&](const auto &used) {
+        return used.port==source.source.port;
+    })) active_sources.push_back(source);
+    if(used_sources.empty()) {
+        // Source-free plans include empty results and scalar aggregates over an empty input.
+        require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
+        PlanStage stage;stage.id=1;stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{},output_schema);
+        PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
+        result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
+        result.strategy_reason="native source-free plan / complete result";
+    } else if(has_outer && used_sources.size()==1) {
+        // DuckDB can eliminate an impossible RHS into NULL extension. Keep
+        // the complete native graph, including global operators, in one
+        // Task rather than treating that shape as a per-file pipeline.
+        const auto input=std::find_if(sources.begin(),sources.end(),[&](const auto &source) {
+            return source.source.port==used_sources[0].port;
+        });
+        require(input!=sources.end(),"optimized outer Join source missing");
+        PlanStage stage;stage.id=1;
+        stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{input->source},output_schema);
+        PlanTask task;task.id=0;PlanInputPort port;port.port=input->source.port;port.kind=PartitionReadKind::Source;
+        const auto count=std::max<size_t>(1,input->files.size()+input->object_uris.size());
+        require(count<=10000,"optimized outer Join source input limit");
+        for(size_t i=0;i<count;++i) {
+            PlanInput block;if(!input->files.empty())block.file=input->files[i];else if(!input->object_uris.empty())block.uri=input->object_uris[i];else block.empty=true;
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(std::move(block));
+        }
+        task.input_ports.push_back(std::move(port));task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        stage.tasks.push_back(std::move(task));result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
+        result.result_stage=1;result.stages.push_back(std::move(stage));
+        result.strategy_reason=outer_reason;
+    } else if(!legacy || legacy->native_query_version>=9)
+        result=lower_native_query(connection,plan,active_sources,output_schema,buckets);
+    else if(!legacy->native_order.empty() || legacy->native_has_slice)
+        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,legacy->native_aggregation);
+    else if(legacy->native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,output_schema,buckets);
+    else result=lower_native_query(connection,plan,active_sources,output_schema,buckets);
+    result.snapshots=snapshots;
+    validate_plan(result);return result;
+}
+
 }
 NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
     : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
@@ -701,55 +750,11 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         phase="native_binding";code="invalid_native_plan";
         auto plan=plan_native_query(connection,std::move(statement));
         phase="distributed_planning";code="unsupported_distributed_plan";
-        ExecutionPlan result;
-        const auto used_sources=native_fragment_sources(*plan.root);
-        // Binding and permission checks above cover every declared source. Only
-        // surviving proxies participate in distributed input coverage after optimization.
-        std::vector<NativeSourceFiles> active_sources;
-        for(const auto &source:sources) if(std::any_of(used_sources.begin(),used_sources.end(),[&](const auto &used) {
-            return used.port==source.source.port;
-        })) active_sources.push_back(source);
-        const bool has_outer=query.native_join_kind!=NativeJoinKind::Inner ||
-            std::any_of(query.native_joins.begin(),query.native_joins.end(),[](const auto &join) {
-                return !join.source && join.kind!=NativeJoinKind::Inner;
-            });
-        if(used_sources.empty()) {
-            // Source-free plans include empty results and scalar aggregates over an empty input.
-            require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
-            PlanStage stage;stage.id=1;stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{},select.output_schema);
-            PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
-            result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
-            result.strategy_reason="native source-free plan / complete result";
-        } else if(has_outer && used_sources.size()==1) {
-            // DuckDB can eliminate an impossible RHS into NULL extension. Keep
-            // the complete native graph, including global operators, in one
-            // Task rather than treating that shape as a per-file pipeline.
-            const auto input=std::find_if(sources.begin(),sources.end(),[&](const auto &source) {
-                return source.source.port==used_sources[0].port;
-            });
-            require(input!=sources.end(),"optimized outer Join source missing");
-            PlanStage stage;stage.id=1;
-            stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{input->source},select.output_schema);
-            PlanTask task;task.id=0;PlanInputPort port;port.port=input->source.port;port.kind=PartitionReadKind::Source;
-            const auto count=std::max<size_t>(1,input->files.size());
-            require(count<=10000,"optimized outer Join source input limit");
-            for(size_t i=0;i<count;++i) {
-                PlanInput block;if(input->files.empty())block.empty=true;else block.file=input->files[i];
-                port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(std::move(block));
-            }
-            task.input_ports.push_back(std::move(port));task.output_ports={{0,OutputLayout::Single,1,0,0}};
-            stage.tasks.push_back(std::move(task));result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
-            result.result_stage=1;result.stages.push_back(std::move(stage));
-            const char *kind=query.native_query_version==8?"outer tree":query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
-            result.strategy_reason=std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback";
-        } else if(query.native_query_version>=9)
-            result=lower_native_query(connection,plan,active_sources,select.output_schema,buckets);
-        else if(!query.native_order.empty() || query.native_has_slice)
-            result=lower_native_order(connection,plan,active_sources,select.output_schema,buckets,query.native_aggregation);
-        else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,select.output_schema,buckets);
-        else result=lower_native_query(connection,plan,active_sources,select.output_schema,buckets);
-        for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
-        validate_plan(result);return result;
+        std::vector<SourceSnapshot> snapshots;for(const auto &relation:select.relations)if(relation.definition.snapshot)snapshots.push_back(*relation.definition.snapshot);
+        const bool has_outer=query.native_join_kind!=NativeJoinKind::Inner || std::any_of(query.native_joins.begin(),query.native_joins.end(),[](const auto &join){return !join.source && join.kind!=NativeJoinKind::Inner;});
+        const char *kind=query.native_query_version==8?"outer tree":query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
+        return native_query_detail::finish_query(connection,plan,sources,select.output_schema,buckets,snapshots,has_outer,
+            std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback",&query);
     } catch(const NativeQueryPlanningError &) {throw;}
     catch(const std::invalid_argument &error) {throw NativeQueryPlanningError(phase,code,error.what());}
 }

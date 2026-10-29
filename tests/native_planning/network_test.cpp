@@ -8,6 +8,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/server.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/main/config.hpp>
@@ -2165,6 +2166,47 @@ void values_stages(const fs::path &root,const Worker &first,const Worker &second
     }
     require(feature,"VALUES execution capability fixture was optimized away");
 }
+void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecutor &oracle) {
+    const Schema computed{{1,"computed",{},true}},target{{107,"target_value",{},true}};
+    for(uint32_t i=0;i<3;++i) {
+        auto sql=std::string("SELECT * FROM (VALUES (7::BIGINT),(7),(NULL)) v(computed)");
+        if(i==1)sql+=" WHERE false";
+        auto fragment=compile(sql,{},computed);
+        auto request=task(root,"native-table-"+std::to_string(i),1,fragment,{},{});
+        request.spec.input_ports.clear();request.spec.table_output=TableOutput{0,target};
+        if(i==2)request.spec.table_output->schema[0].nullable=false;
+        require(required_task_protocol(request.spec)==23,"native table output capability missing");
+        if(i==0) {
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-table-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"native table output dispatched to Task22 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 22 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task22 Worker accepted native table output");
+        }
+        NetworkClient(worker.endpoint).submit(worker.incarnation,request);
+        if(i==2) {
+            const auto status=await(worker,request.spec.identity);
+            require(status.state=="failed" && !status.result,"native target NOT NULL accepted NULL");
+            continue;
+        }
+        const auto result=success(worker,request);require(result.table_output,"native table manifest lost intent");
+        const auto downloaded=root/("native-table-"+std::to_string(i)+".parquet");
+        NetworkClient client(worker.endpoint);
+        const auto hashes=client.output_hashes(worker.incarnation,result);
+        require(hashes.size()==1,"native table output hash coverage mismatch");
+        client.download(key(result),result.outputs[0].bytes,downloaded);
+        const auto digest=fingerprint_local_file(downloaded);
+        require(digest.bytes==result.outputs[0].bytes && digest.sha256==hashes[0],"native table output download digest mismatch");
+        const auto path=sql_string(downloaded.string());
+        require(scalar(oracle,"SELECT count(*) FROM read_parquet("+path+")")== (i==1?0:3),"native table output bag/empty mismatch");
+        require(scalar(oracle,"SELECT count(*) FROM parquet_schema("+path+") WHERE name='target_value' AND field_id=107")==1,
+            "native table output target name/field ID lost");
+        if(i==0)require(scalar(oracle,"SELECT count(*) FROM read_parquet("+path+") WHERE target_value=7")==2,
+            "native table duplicate rows lost");
+    }
+}
 void subquery_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     auto lhs=source("subquery-left"),rhs=source("subquery-right");rhs.port=2;
     std::vector<fs::path> files;std::string scan="read_parquet([";
@@ -2261,6 +2303,34 @@ void subquery_stages(const fs::path &root,const Worker &first,const Worker &seco
     }
     require(checked,"subquery feature fixture was optimized away");
 }
+void raw_sql_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const auto events=root/"raw-events.parquet",labels=root/"raw-labels.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,NULL),(NULL,30),(2,40),(1,10)) r(k,v)) TO "+sql_string(events.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,'one'::VARCHAR),(2,'two'),(NULL,'null')) r(k,label)) TO "+sql_string(labels.string())+" (FORMAT PARQUET)");
+    oracle.query("CREATE TEMP VIEW events AS SELECT * FROM read_parquet("+sql_string(events.string())+")");
+    oracle.query("CREATE TEMP VIEW labels AS SELECT * FROM read_parquet("+sql_string(labels.string())+")");
+    TableDefinition e;e.schema={{1,"k",{},true},{2,"v",{},true}};e.files={events};
+    TableDefinition l;l.schema={{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}};l.files={labels};
+    const TableCatalog fixed{{"events",e},{"labels",l}};size_t index=0;
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT k,CAST(sum(v) AS DECIMAL(38,0)) AS total FROM events GROUP BY k ORDER BY k NULLS FIRST",
+        "SELECT e.k,l.label FROM events e LEFT JOIN labels l ON e.k=l.k ORDER BY e.k NULLS FIRST,l.label NULLS FIRST",
+        "SELECT k,v,lag(v) OVER (PARTITION BY k ORDER BY v NULLS FIRST) AS previous FROM events ORDER BY k NULLS FIRST,v NULLS FIRST",
+        "WITH c AS (SELECT k,count(*) AS n FROM events GROUP BY k) SELECT k,n FROM c WHERE n>1 ORDER BY k NULLS FIRST",
+        "SELECT e.k,e.v=ANY(SELECT q.v FROM events q WHERE q.k=e.k) AS marker FROM events e ORDER BY e.k NULLS FIRST,e.v NULLS FIRST"
+    }) {
+        const auto plan=compile_native_sql(sql,fixed,3);const auto wire=encode_plan(plan,"raw-sql");
+        NetworkCoordinator coordinator(root/("raw-sql-"+std::to_string(index++)),{first.endpoint,second.endpoint});
+        const auto actual=coordinator.execute(decode_plan(wire,"raw-sql"));
+        require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw native SQL diverged from fixed DuckDB oracle: "+sql);
+    }
+    auto objects=fixed;objects["events"].files.clear();objects["events"].object_uris={"file://"+events.string()};
+    const std::string sql="SELECT e.k,e.v FROM events e LEFT JOIN labels l ON FALSE ORDER BY e.k NULLS FIRST,e.v NULLS FIRST";
+    const auto plan=compile_native_sql(sql,objects,3);size_t uris=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)uris+=!input.uri.empty() && !input.empty;
+    require(uris==1,"raw outer Join fallback dropped its fixed object URI");
+    NetworkCoordinator coordinator(root/"raw-sql-outer-object",{first.endpoint,second.endpoint});const auto actual=coordinator.execute(plan);
+    require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw SQL outer object fallback lost rows");
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -2274,6 +2344,8 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
+    native_table_outputs(root,first,oracle);
+    raw_sql_stages(root,first,second,oracle);
     subquery_stages(root,first,second,oracle);
     values_stages(root,first,second,oracle);
     hash_stages(root,first,second,a,b,oracle);
@@ -2293,7 +2365,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==22 && right.inventory(second.incarnation).task_protocol==22,
+    require(left.inventory(first.incarnation).task_protocol==23 && right.inventory(second.incarnation).task_protocol==23,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2409,12 +2481,14 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && std::string(argv[1])=="--subqueries-only") {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            subquery_stages(root,first,second,oracle);
-            std::cout<<"PASS native subquery complete domains, NULL/cardinality, capability and selected-input repair\n";
+            if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);
+            else if(std::string(argv[1])=="--raw-sql-only")raw_sql_stages(root,first,second,oracle);
+            else subquery_stages(root,first,second,oracle);
+            std::cout<<"PASS native focused network "<<argv[1]<<"\n";
         } else {
             require(argc==1,"unknown native network test arguments");
             run(fs::canonical(argv[0]),root);

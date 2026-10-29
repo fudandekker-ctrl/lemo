@@ -24,7 +24,7 @@ projections 之前追加 aggregation 布尔、groups 数量与表达式、having
 显式分组列表允许零或多个键。该版本使用 DuckDB 完整聚合语义，不编码 partial 状态。
 v2 复用来源/字段/表达式的值布局，独立校验结构、白名单及声明签名，不调用旧逻辑计划
 的列投影限制或算术类型推断。v1/v2/v3 内部头不能混用，不允许降级重解释。载荷不携带
-PG 对象、业务 SQL、文件或 DuckDB 对象；`BoundPlan.native_query` 保留路线标记。信封不允许递归包装或 INSERT；旧 v1/v2 不接受聚合，
+PG 对象、业务 SQL、文件或 DuckDB 对象；`BoundPlan.native_query` 保留路线标记。查询信封不允许递归包装或内嵌 INSERT；写入用途由外层 StatementPlan 承载，见[原生 INSERT SELECT](../../work-items/native-insert-select.md)；旧 v1/v2 不接受聚合，
 旧格式编码不变，未知版本、尾随字段与不符形状拒绝。它不是任意 DuckDB AST 的 wire ABI。
 
 单源计划使用独立 `CSPARK_NATIVE_QUERY 4 "CSPARK_NATIVE_VALUES 3 ..."`。
@@ -556,6 +556,8 @@ Attempt events 保持原五个字段和 `round=`，新增可选 `started_ms=`、
 ## 内部表写入提交与确认（T02）
 
 新增 `submit_write_plan 1 "request-id" PARTITIONS "principal" "CSPARK_STATEMENT 1 INSERT …"`，以及 `write_result 1 "request-id"`。Statement 内携带两个 quoted BoundPlan：输入查询和 identity target binding。target 只有稳定身份、Schema 和固定版本，不带数据文件或 SQL 文本；现有 SELECT 的 submit_plan/BoundPlan wire 不变。Statement 总大小仍限 512 KiB；master 入口验证目标必须是已注册内部表，并注入 Writer sink 和事务发布回调。相同身份绑定完整 Statement、角色与分区配置，重发不重复执行。
+
+输入查询可使用原生Query信封；目标binding仍独立，Statement与写入确认wire不变。原生终端表输出要求[Task23](task.md#task-v23-原生片段表输出)，不提升原生图格式。该组合已实现并完成所选端到端验证，见[工作项](../../work-items/native-insert-select.md)。
 
 write_result 只对已确认成功的写入返回 `CSPARK_WRITE_RESULT 1 "operation" "table-id" "metadata" ROWS REVISION`。PG 校验操作/目标身份和提交版本，返回 INSERT 0 ROWS，不打开结果游标。写入提交未知为 08007，明确版本冲突为 40001；不根据异常字符串猜错误码。
 

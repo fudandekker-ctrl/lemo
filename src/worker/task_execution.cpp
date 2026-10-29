@@ -103,7 +103,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
             }
             if (spec.native_fragment)
                 manifest.outputs = worker_detail::execute_native_fragment(*spec.native_fragment, bindings,
-                    spec.output_ports.front(), executor, temporary, committed, mode);
+                    spec.output_ports.front(), executor, temporary, committed, spec.table_output, mode);
             else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
                 executor, temporary, committed, hdfs, pipeline, spec.table_output, mode);
         } else {

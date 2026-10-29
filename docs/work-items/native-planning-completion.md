@@ -57,7 +57,7 @@
 | M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
 | M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES已接并验收；Cross/USING/DISTINCT ON本批已接并验收；series/ProjectSet待补 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | Query20首批已接词法SubLinks和Mark/Single/Delim闭合域并完成首批验收；直接/复杂量化owner阶段及VALUES单元格组合已接并取得所选证据；旧子查询矩阵全覆盖审计仍待完成，RowCompareExpr保持原拒绝 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
-| M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
+| M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | 原生INSERT SELECT与Task23已完成所选验收；raw公共API已验证，CLI入口仍待配置贯通后切换 | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
 | M6 默认切换 | PG、CLI新业务请求统一原生编译内核 | `resident.c` GUC默认false；普通SQL与旧BoundPlan仍分流 | 全能力矩阵明确，原生模式下跑受影响既有专项，缓存/权限/取消/写入交接验收后切默认 |
 | M7 兼容隔离与旧链退出 | 旧reader显式保留；重复PG Plan→自有图及自有语义lowering退出正常路径 | `cspark_pg_adapt_plan` PG图导出、`master/planning/relational.cpp` 自有lowering链及旧SQL binder | 查清全部生产消费者后隔离/删除；正常请求不依赖旧链；最终制品验收与文档闭环 |
@@ -69,8 +69,8 @@ Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，
 
 ## 已核对的切换阻塞
 
-- `src/frontend/pg/plan_adapter.c::cspark_pg_plan_business` 先选native只读入口，再处理CMD_INSERT；
-  直接打开默认会使现支持INSERT退化。源查询应进入native，target/提交继续归现有StatementPlan与事务。
+- 原生INSERT SELECT源与独立target已完成所选端到端验收，见[工作项](native-insert-select.md)；
+  target/提交继续归现有StatementPlan与事务，CLI普通SQL入口仍待补。
 - `src/cli/main.cpp` 和 `src/cli/cluster.cpp` 已将native信封送同一`compile_native_query`，
   但普通SQL仍经过旧`bind_sql/compile_feedback_query`，不能只切PG开关就宣称统一。
   新raw入口须在绑定前限制外部读/未准入table function，固定来源用结构化catalog view注册，
@@ -500,3 +500,34 @@ RowCompareExpr、一般 LATERAL 等原拒绝保持；不通过 ROW/相关多列 
 
 复用同生产制品的前轮 bound_plan/pg_adapter 通过证据，不按提交重复运行无关套件。
 最终源码摘要、交付与提交状态由主线收尾；未承诺生产容量、物理多机或 HA，M3 矩阵审计仍须继续。
+
+## 原生 INSERT SELECT
+
+M4 INSERT部分已实现并完成所选验收；Task23表用途不改变实际图版本和事务/Attempt权威。
+具体范围、上游依据与验收证据统一维护于[原生 INSERT SELECT](native-insert-select.md)。
+M4的CLI公共builder尚未完成，不据此标记M4整体完成。
+
+## 原生 raw SQL 公共 API（入口切换前）
+
+`compile_native_sql(sql, fixed, buckets)`直接采用固定DuckDB2内置Parser，先遍历单条SELECT的
+CTE/派生表/VALUES/子查询及全部表达式、FILTER和结果修饰符；未准入table function、未知来源、
+原始外部文件、非查询语句、参数及未知函数在Binder前拒绝。首版固定来源只接受未限定表名，
+临时视图由结构化Relation::CreateView注册至已有metadata-only source proxy，绝不注册业务文件扫描。
+规划数据库关闭external access及extension autoload/autoinstall，Binder/Optimizer继续唯一拥有类型与关系语义。
+
+公共输出根据实际kernel types映射，保留精确DECIMAL参数，终态HUGEINT等未映射类型要求显式CAST；
+内部宽类型不提前窄化。输出名仍须满足公共Schema唯一名合同，不能据此宣称全部DuckDB SQL均准入。
+owned Query与raw API复用同一末端lowering，保留固定快照、实际源覆盖及完整域；本批修复既有
+outer-Join消去至单来源时遗漏object URI的分支，files/URI互斥、typed empty仅对应真正空来源。
+CLI默认及cluster raw SQL编译入口尚未切换，显式策略/scan/AQE选项仍须M5贯通。
+
+实际源码证据：固定DuckDB2 `parser.hpp`/`Parser::GetBuiltinParser`、
+`parsed_expression_iterator.cpp`、`bind_basetableref.cpp`（replacement scan/autoload）、
+`bind_table_function.cpp`（bind回调发生在执行前）、`relation.cpp`/`create_view_relation.cpp`；
+上游测试读取`cte_with_replacement_scan.test`、`parquet_external_access.test`、
+`test_external_access_metadata.test`，未运行上游套件。
+新增`native_raw_query`覆盖前置拒绝、fixed缺失文件仅metadata规划、公共类型和source-free
+codec→Task恢复执行；`native_raw_query_network`复用两Worker及原Coordinator验证固定来源
+聚合、Join、窗口、CTE、相关ANY及outer file-URI来源。准备报告`20261029T202855Z-f8f3d1ad`与
+统一报告`20261029T202915Z-7407a357`通过，后者还覆盖transport、端点重建、旧typed执行、
+原生INSERT及特殊子查询网络交互、模块和文档检查。CLI入口和M5配置贯通仍待完成。

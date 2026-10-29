@@ -9,7 +9,7 @@ namespace cspark::worker_detail {
 bool supports_input_pipeline(const LocalPlan &plan);
 std::vector<OutputFile> execute_native_fragment(const NativeTaskFragment &fragment,
     const std::vector<LocalInputBinding> &inputs, const TaskOutputPort &output,
-    DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed, PartitionWriteMode mode);
+    DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed, const std::optional<TableOutput> &table_output, PartitionWriteMode mode);
 std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vector<LocalInputBinding> &inputs,
     const std::vector<TaskOutputPort> &outputs, DuckDBExecutor &executor,
     const std::filesystem::path &temporary, const std::filesystem::path &committed,
