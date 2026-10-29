@@ -15,6 +15,8 @@
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/optimizer.hpp"
+#include <set>
 #include "cspark/native_planning/adaptive.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/catalog/catalog_service.hpp"
@@ -265,6 +267,8 @@ void run_sql_cli(int argc, char **argv) {
     cspark::JoinStrategy strategy = cspark::JoinStrategy::Auto;
     cspark::ScanPlanningOptions scan;
     cspark::RelationalOptimizerOptions optimizer;
+    cspark::NativeOptimizerOptions native_optimizer;
+    std::set<std::string> explicit_legacy_optimizer;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");
@@ -281,10 +285,17 @@ void run_sql_cli(int argc, char **argv) {
             const auto equal=value.find('=');
             if(equal==std::string::npos || (value.substr(equal+1)!="on" && value.substr(equal+1)!="off"))throw std::invalid_argument("--optimizer-rule requires NAME=on|off");
             cspark::set_optimizer_rule(optimizer,value.substr(0,equal),value.substr(equal+1)=="on");
+            explicit_legacy_optimizer.insert(value.substr(0,equal));
+        }
+        else if (key == "--native-optimizer-rule") {
+            const auto equal=value.find('=');
+            if(equal==std::string::npos || (value.substr(equal+1)!="on" && value.substr(equal+1)!="off"))throw std::invalid_argument("--native-optimizer-rule requires NAME=on|off");
+            cspark::set_native_optimizer_rule(native_optimizer,value.substr(0,equal),value.substr(equal+1)=="on");
         }
         else if (key == "--projection-normalization") {
             if(value!="on" && value!="off")throw std::invalid_argument("--projection-normalization requires on or off");
             optimizer.projection_normalization=value=="on";
+            explicit_legacy_optimizer.insert("projection-normalization");
         }
         else if (key == "--aqe-rule") {
             const auto equal = value.find('=');
@@ -396,13 +407,17 @@ void run_sql_cli(int argc, char **argv) {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
             if(public_plan->native_query){
+                if(!explicit_legacy_optimizer.empty())throw std::invalid_argument("legacy optimizer rule is not supported for native planning: "+*explicit_legacy_optimizer.begin()+"; use --native-optimizer-rule for fixed DuckDB rules");
                 cspark::NativePlanningOptions native_options;
                 native_options.join_strategy=strategy;
+                native_options.optimizer=native_optimizer;
                 native_options.source_partitioner=[scan](const cspark::TableDefinition &source){return cspark::plan_source_partitions(source,scan);};
                 return cspark::CompiledQuery(cspark::compile_native_query(*public_plan,tables,count,native_options));
             }
+            if(!native_optimizer.rules.empty())throw std::invalid_argument("--native-optimizer-rule requires native planning");
             return cspark::compile_feedback_query(*public_plan, tables, count, strategy, scan, optimizer);
         }
+        if(!native_optimizer.rules.empty())throw std::invalid_argument("--native-optimizer-rule requires native planning");
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
         return cspark::compile_feedback_query(logical, tables, count, strategy, scan, optimizer);
@@ -698,7 +713,7 @@ int main(int argc, char **argv) {
                       << "  cspark self-test OUTPUT_DIRECTORY\n";
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
-                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--join-strategy auto|shuffle|broadcast-right] [--optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
+                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--join-strategy auto|shuffle|broadcast-right] [--optimizer-rule NAME=on|off] [--native-optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
                       << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME|--external-iceberg NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

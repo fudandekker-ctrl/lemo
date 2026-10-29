@@ -1,5 +1,6 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/optimizer.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <duckdb/main/config.hpp>
 extern char **environ;
 namespace fs=std::filesystem;
 using namespace cspark;
@@ -28,6 +30,30 @@ std::pair<int,std::string> launch(std::vector<std::string> args,const fs::path &
     posix_spawn_file_actions_destroy(&actions);check(error==0,"cannot launch native Join CLI");int status=0;pid_t waited;
     do{waited=waitpid(pid,&status,0);}while(waited<0 && errno==EINTR);
     check(waited==pid && WIFEXITED(status),"native Join CLI terminated abnormally");return {WEXITSTATUS(status),read(log)};
+}
+void optimizer_contract(){
+    NativeOptimizerOptions options;duckdb::DBConfig config;
+    apply_native_optimizer_options(config,options,false);
+    check(config.IsOptimizerDisabled(duckdb::OptimizerType::WINDOW_SELF_JOIN) &&
+        config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
+        !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
+    const std::vector<std::pair<std::string,duckdb::OptimizerType>> rules{
+        {"filter-pushdown",duckdb::OptimizerType::FILTER_PUSHDOWN},{"unused-columns",duckdb::OptimizerType::UNUSED_COLUMNS},
+        {"join-order",duckdb::OptimizerType::JOIN_ORDER},{"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
+        {"top-n",duckdb::OptimizerType::TOP_N}};
+    for(const auto &[name,type]:rules){
+        set_native_optimizer_rule(options,name,false);apply_native_optimizer_options(config,options,false);
+        check(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
+        set_native_optimizer_rule(options,name,true);apply_native_optimizer_options(config,options,false);
+        check(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
+    }
+    apply_native_optimizer_options(config,options,true);
+    check(config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER) &&
+        config.IsOptimizerDisabled(duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE),"explicit on bypassed right-build protection");
+    check(describe_native_optimizer_options(options,true).find("mandatory right-build protection")!=std::string::npos,
+        "effective native optimizer protection was hidden");
+    bool rejected=false;try{set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
+    check(rejected,"legacy rule was falsely mapped to a native optimizer stage");
 }
 BoundPlan query(const Schema &source,NativeJoinKind kind){
     TableDefinition definition;definition.schema=source;BoundPlan plan;plan.format_version=3;plan.native_query=true;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
@@ -46,6 +72,7 @@ std::pair<size_t,size_t> exchanges(const std::string &text){
 int main(int argc,char **argv){
     const auto root=fs::temp_directory_path()/("cspark-native-join-cli-"+std::to_string(getpid()));
     try{
+        optimizer_contract();
         check(argc==2,"native_join_cli requires cspark executable");check(fs::create_directory(root),"test directory exists");
         DuckDBExecutor oracle((root/"oracle").string());const auto left=root/"left.parquet",right=root/"right.parquet",empty=root/"empty.parquet";
         const std::string left_rows="(VALUES (1::BIGINT,10::BIGINT),(1,10),(2,11),(NULL,12),(3,NULL)) t(k,v)";
@@ -56,10 +83,11 @@ int main(int argc,char **argv){
         const auto schema=discover_parquet_table({left}).schema;
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"first"),second({"127.0.0.1",0},"127.0.0.1",root/"second");first.start();second.start();
-            const auto run=[&](NativeJoinKind kind,const std::string &strategy,bool empty_build,const std::string &name){
+            const auto run=[&](NativeJoinKind kind,const std::string &strategy,bool empty_build,const std::string &name,const std::vector<std::string> &extra=std::vector<std::string>{}){
                 const auto bound=root/(name+".bound");{std::ofstream out(bound);out<<encode_bound_plan(query(schema,kind));}
                 const auto build=empty_build?empty:right;
-                const std::vector<std::string> options{"--bound-plan",bound.string(),"--table","left_input="+left.string(),"--table","left_input="+left.string(),"--table","right_input="+build.string(),"--partitions","3","--scan-max-bytes","1","--scan-open-cost-bytes","0","--join-strategy",strategy};
+                std::vector<std::string> options{"--bound-plan",bound.string(),"--table","left_input="+left.string(),"--table","left_input="+left.string(),"--table","right_input="+build.string(),"--partitions","3","--scan-max-bytes","1","--scan-open-cost-bytes","0","--join-strategy",strategy};
+                options.insert(options.end(),extra.begin(),extra.end());
                 std::vector<std::string> explain{argv[1],"explain"};explain.insert(explain.end(),options.begin(),options.end());const auto shown=launch(explain,root/(name+"-explain.log"));check(shown.first==0,"native Join explain failed: "+shown.second);
                 if(!empty_build && (kind==NativeJoinKind::Inner || kind==NativeJoinKind::Left)){
                     const auto counts=exchanges(shown.second);if(strategy=="broadcast-right")check(counts.second>=1 && !counts.first,"forced broadcast not reflected in Exchanges: "+shown.second);else check(counts.first>=2 && !counts.second,"forced Shuffle not reflected in Exchanges: "+shown.second);
@@ -73,6 +101,23 @@ int main(int argc,char **argv){
             };
             for(const auto &strategy:{"shuffle","broadcast-right"})for(const auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left})run(kind,strategy,false,std::string(strategy)+(kind==NativeJoinKind::Inner?"-inner":"-left"));
             const auto automatic=run(NativeJoinKind::Inner,"auto",false,"auto-inner");check(automatic.find("Auto")!=std::string::npos && automatic.find("conservative")!=std::string::npos,"Auto Join implied an unimplemented size threshold");
+            const auto protected_rules=run(NativeJoinKind::Inner,"broadcast-right",false,"native-optimizer-protected",
+                {"--native-optimizer-rule","join-order=on","--native-optimizer-rule","build-side-probe-side=on","--native-optimizer-rule","filter-pushdown=off"});
+            check(protected_rules.find("mandatory right-build protection")!=std::string::npos &&
+                protected_rules.find("filter-pushdown=off")!=std::string::npos,"CLI native optimizer effective settings missing");
+            for(const auto &request:std::vector<std::pair<std::string,std::string>>{{"--optimizer-rule","range-sort=on"},{"--projection-normalization","off"}}){
+                const auto denied=launch({argv[1],"explain","--bound-plan",(root/"shuffle-inner.bound").string(),"--table","left_input="+left.string(),"--table","right_input="+right.string(),request.first,request.second},root/(request.first+"-native.log"));
+                check(denied.first!=0 && denied.second.find("legacy optimizer rule")!=std::string::npos,"explicit legacy default-valued rule silently ignored by native entry");
+            }
+            // main's SQL frontend requires a resident PG service; --sql-compat
+            // belongs to coordinator-serve. Select the legacy compiler directly
+            // with a saved ordinary source plan, independent of frontend DSN.
+            const auto legacy_bound=root/"legacy-source.bound";
+            {std::ofstream out(legacy_bound);out<<encode_bound_plan(source_binding("left_input",TableDefinition({left},schema)));}
+            const auto legacy=launch({argv[1],"explain","--table","left_input="+left.string(),"--bound-plan",legacy_bound.string(),"--optimizer-rule","range-sort=on","--projection-normalization","off"},root/"legacy-optimizer.log");
+            check(legacy.first==0,"legacy optimizer option behavior changed: "+legacy.second);
+            const auto wrong_entry=launch({argv[1],"explain","--table","left_input="+left.string(),"--bound-plan",legacy_bound.string(),"--native-optimizer-rule","top-n=off"},root/"legacy-native-optimizer.log");
+            check(wrong_entry.first!=0 && wrong_entry.second.find("requires native planning")!=std::string::npos,"native optimizer flag silently ignored by legacy entry");
             run(NativeJoinKind::Inner,"broadcast-right",true,"empty-inner");run(NativeJoinKind::Left,"broadcast-right",true,"empty-left");
             for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){const auto shown=run(kind,"broadcast-right",false,kind==NativeJoinKind::Right?"right-fallback":"full-fallback");check(!exchanges(shown).second,"illegal right build used broadcast");check((shown.find("BroadcastRight")!=std::string::npos || shown.find("broadcast-right")!=std::string::npos) && shown.find("fallback")!=std::string::npos,"illegal right-build hint lost its fallback explanation");}
             auto single=query(schema,NativeJoinKind::Inner);single.relational->relations.resize(1);auto &single_block=single.native_blocks[0];single_block.inputs.resize(1);single_block.joins.resize(1);single_block.join_root=1;single_block.projections.resize(2);single_block.output_schema.resize(2);single.relational->output_schema=single_block.output_schema;

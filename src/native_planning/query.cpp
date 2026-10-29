@@ -6,6 +6,7 @@
 #include "cspark/plan/native_subquery.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/stage.hpp"
+#include "cspark/native_planning/optimizer.hpp"
 #include "cspark/protocol/local_plan.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
@@ -882,9 +883,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         // This database belongs exclusively to master planning. Preserve LogicalWindow
         // for distributed partition proofs; local Worker optimization is unchanged.
         d::DBConfig config;
-        d::set<d::OptimizerType> disabled{d::OptimizerType::TOP_N_WINDOW_ELIMINATION,d::OptimizerType::WINDOW_SELF_JOIN};
-        if(options.join_strategy==JoinStrategy::BroadcastRight){disabled.insert(d::OptimizerType::JOIN_ORDER);disabled.insert(d::OptimizerType::BUILD_SIDE_PROBE_SIDE);}
-        config.SetDisabledOptimizers(disabled);
+        apply_native_optimizer_options(config,options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);
         d::DuckDB database(nullptr, &config);d::Connection connection(database);
         phase="source_binding";code="invalid_source_contract";
         auto sources=native_query_detail::bind_sources(connection,query,fixed,options);
@@ -956,8 +955,9 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         std::vector<SourceSnapshot> snapshots;for(const auto &relation:select.relations)if(relation.definition.snapshot)snapshots.push_back(*relation.definition.snapshot);
         const bool has_outer=query.native_join_kind!=NativeJoinKind::Inner || std::any_of(query.native_joins.begin(),query.native_joins.end(),[](const auto &join){return !join.source && join.kind!=NativeJoinKind::Inner;});
         const char *kind=query.native_query_version==8?"outer tree":query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
-        return native_query_detail::finish_query(connection,plan,sources,select.output_schema,buckets,snapshots,has_outer,
+        auto result=native_query_detail::finish_query(connection,plan,sources,select.output_schema,buckets,snapshots,has_outer,
             std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback",&query,options.join_strategy);
+        result.strategy_reason+="; "+describe_native_optimizer_options(options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);return result;
     } catch(const NativeQueryPlanningError &) {throw;}
     catch(const std::invalid_argument &error) {throw NativeQueryPlanningError(phase,code,error.what());}
 }

@@ -1,4 +1,5 @@
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/optimizer.hpp"
 #include "query_internal.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/plan/native_aggregate.hpp"
@@ -121,9 +122,7 @@ ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixe
     d::DBConfig config;config.SetOptionByName(d::Identifier("enable_external_access"),d::Value::BOOLEAN(false));
     config.SetOptionByName(d::Identifier("autoload_known_extensions"),d::Value::BOOLEAN(false));
     config.SetOptionByName(d::Identifier("autoinstall_known_extensions"),d::Value::BOOLEAN(false));
-    d::set<d::OptimizerType> disabled{d::OptimizerType::TOP_N_WINDOW_ELIMINATION,d::OptimizerType::WINDOW_SELF_JOIN};
-    if(options.join_strategy==JoinStrategy::BroadcastRight){disabled.insert(d::OptimizerType::JOIN_ORDER);disabled.insert(d::OptimizerType::BUILD_SIDE_PROBE_SIDE);}
-    config.SetDisabledOptimizers(disabled);
+    apply_native_optimizer_options(config,options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);
     d::DuckDB database(nullptr,&config);d::Connection connection(database);
     std::vector<NativeSourceFiles> sources;std::vector<SourceSnapshot> snapshots;
     for(const auto &name:admission.used){
@@ -142,7 +141,9 @@ ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixe
     }
     require(output.size()==plan.names.size(),"native result dimensions");
     for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();validate_schema(output);
-    return native_query_detail::finish_query(connection,plan,sources,output,buckets,snapshots,admission.outer_join,
+    auto result = native_query_detail::finish_query(connection,plan,sources,output,buckets,snapshots,admission.outer_join,
         "native SQL outer Join eliminated input / complete-source single Task fallback",nullptr,options.join_strategy);
+    result.strategy_reason += "; " + describe_native_optimizer_options(options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);
+    return result;
 }
 }

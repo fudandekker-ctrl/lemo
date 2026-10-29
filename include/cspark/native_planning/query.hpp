@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <functional>
 #include "cspark/plan/native_scan.hpp"
+#include "cspark/plan/native_optimizer.hpp"
 
 namespace cspark {
 // Planning diagnostics only. These codes do not authorize fallback or retries.
@@ -15,6 +16,7 @@ public:
 };
 struct NativePlanningOptions {
     JoinStrategy join_strategy = JoinStrategy::Auto;
+    NativeOptimizerOptions optimizer;
     // Compile-only injection; the fixed source remains the coverage authority.
     std::function<NativeScanPartitionPlan(const TableDefinition &)> source_partitioner;
 };

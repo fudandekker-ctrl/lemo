@@ -92,6 +92,7 @@
 - [原生固定来源扫描配置与 Task25 行范围](native-source-scans.md)
 - [原生计划的自适应分区与能力门禁](native-adaptive-planning.md)
 - [原生入口的安全 SQL UDF 展开](native-sql-udf.md)
+- [原生优化器配置](native-optimizer-options.md)
 - [原生 Join 策略、Broadcast 与宽键](native-join-strategies.md)
 - [PG 原生表达式与参数](pg-native-expressions-parameters.md)
 - [PG 原生聚合与 Gather](pg-native-aggregate-gather.md)

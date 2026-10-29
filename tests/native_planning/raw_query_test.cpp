@@ -1,5 +1,6 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/optimizer.hpp"
 #include <duckdb.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <algorithm>
@@ -13,8 +14,8 @@ void rejected(const std::string &sql,const TableCatalog &fixed={}) {
     try{(void)compile_native_sql(sql,fixed,3);}catch(const NativeQueryPlanningError &error){check(error.phase=="sql_admission","unsafe SQL reached binding: "+std::string(error.what()));return;}
     throw std::runtime_error("unsafe SQL was admitted: "+sql);
 }
-std::vector<std::string> execute(const std::string &sql) {
-    const auto plan=compile_native_sql(sql,{},3);
+std::vector<std::string> execute(const std::string &sql,const NativePlanningOptions &options = {}) {
+    const auto plan=compile_native_sql(sql,{},3,options);
     check(plan.stages.size()==1 && plan.stages[0].native_fragment,"source-free raw SQL did not produce a complete native Task");
     const auto wire=encode_plan(plan,"raw-query");const auto restored=decode_plan(wire,"raw-query");
     duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
@@ -22,6 +23,23 @@ std::vector<std::string> execute(const std::string &sql) {
     auto result=receiver.Query(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)));check(!result->HasError(),result->GetError());
     std::vector<std::string> rows;while(auto chunk=result->Fetch())for(duckdb::idx_t row=0;row<chunk->size();++row){std::string text;for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';const auto value=chunk->GetValue(col,row);text+=value.IsNull()?"NULL":value.ToString();}rows.push_back(std::move(text));}
     std::sort(rows.begin(),rows.end());return rows;
+}
+void optimizer_options() {
+    const std::string sql="SELECT n FROM (VALUES (3::BIGINT),(1),(2)) t(n) ORDER BY n LIMIT 2";
+    for(bool enabled:{false,true}) {
+        NativePlanningOptions options;set_native_optimizer_rule(options.optimizer,"top-n",enabled);
+        const auto plan=compile_native_sql(sql,{},3,options);
+        duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+        auto restored=restore_native_task_plan(connection,*plan.stages.back().native_fragment);
+        bool top_n=false;
+        std::function<void(duckdb::LogicalOperator &)> visit=[&](auto &node){
+            top_n=top_n || node.type==duckdb::LogicalOperatorType::LOGICAL_TOP_N;
+            for(auto &child:node.children)visit(*child);
+        };visit(*restored.root);
+        check(top_n==enabled,"raw compiler ignored native TopN optimizer setting");
+        check(execute(sql,options)==std::vector<std::string>({"1","2"}),"TopN setting changed raw query result");
+        check(plan.strategy_reason.find(enabled?"top-n=on":"top-n=off")!=std::string::npos,"raw compiler lost effective optimizer diagnostics");
+    }
 }
 void join_strategies() {
     TableDefinition source;source.schema={{1,"k",{},true}};source.files={"/missing/probe-a.parquet","/missing/probe-b.parquet"};
@@ -105,4 +123,4 @@ void contracts() {
     auto ambiguous=fixed;ambiguous.emplace("EVENTS",source);rejected("SELECT * FROM events",ambiguous);
 }
 }
-int main(){try{contracts();scan_partitions();join_strategies();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{contracts();scan_partitions();optimizer_options();join_strategies();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
