@@ -100,19 +100,16 @@ void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalPrope
     const bool inner=node.kind==LocalNodeKind::InnerJoin;
     if(!inner && node.kind!=LocalNodeKind::LeftSemiJoin)return;
     if(!node.predicate || !equi_join_keys(*node.predicate))return;
-    std::optional<unsigned> build;
-    for(unsigned side=inner?0:1;side<2;++side) {
-        const auto &hint=hints.at(node.children[side]);
-        if(!hint || !hint->rows_known || !hint->data_bytes_known || hint->data_bytes>8*1024*1024 || hint->rows>100000 ||
-            hint->data_bytes>(64*1024*1024)/partitions)continue;
-        if(!build || std::tie(hint->data_bytes,hint->rows)<
-            std::tie(hints.at(node.children[*build])->data_bytes,hints.at(node.children[*build])->rows))build=side;
-    }
-    if(!build)return;
-    const unsigned probe=1-*build;const auto &size=*hints.at(node.children[*build]);
+    NativeJoinFacts facts;facts.buckets=partitions;
+    for(unsigned side=0;side<2;++side)
+        facts.sides[side]={side+1,hints.at(node.children[side]),inner || side==1};
+    const auto selection=select_native_join_build(facts);
+    if(!selection)return;
+    const unsigned build=selection->build_port-1,probe=1-build;
+    const auto &size=*facts.sides[build].statistics;
     decision.implementation=inner?RelationalImplementation::BroadcastHashJoin:RelationalImplementation::BroadcastLeftJoin;
     decision.inputs={{DataDistribution::Preserve,0},{DataDistribution::Preserve,0}};
-    decision.inputs[*build].distribution=DataDistribution::Broadcast;
+    decision.inputs[build].distribution=DataDistribution::Broadcast;
     decision.output={};
     if(single(inputs[probe]))decision.output.partitioning=OutputPartitioning::Single;
     else if(inputs[probe].partitioning==OutputPartitioning::Hash) {
@@ -123,7 +120,7 @@ void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalPrope
             }
         }
     }
-    decision.reason="auto MapJoin build="+std::to_string(*build)+" stored_bytes="+std::to_string(size.data_bytes)+
+    decision.reason="auto MapJoin build="+std::to_string(build)+" stored_bytes="+std::to_string(size.data_bytes)+
         " rows_upper="+std::to_string(size.rows)+" limits=8388608_stored_bytes,100000_rows,67108864_estimated_transfer_bytes; preserve probe distribution";
 }
 void choose_cost_join(const BoundGraphView &view, const LocalPlanNode &node,

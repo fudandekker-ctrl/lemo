@@ -73,7 +73,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp src/worker/native_fragment.cpp
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning)
-cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
+cspark_module(cspark_master_planning src/master/planning/native_join.cpp src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
   src/master/planning/bound_plan.cpp src/master/planning/subquery_lowering.cpp src/master/planning/semantic_demand.cpp src/master/planning/unique_lowering.cpp
   src/master/planning/aggregate_semantics.cpp src/master/planning/window_semantics.cpp src/master/planning/series_semantics.cpp
   src/master/planning/mark_lowering.cpp src/master/planning/subquery_consumer_lowering.cpp
@@ -436,6 +436,10 @@ if(BUILD_TESTING)
   target_compile_options(catalog_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME catalog COMMAND catalog_test)
   set_tests_properties(catalog PROPERTIES TIMEOUT 30)
+  add_executable(native_join_policy_test tests/master/native_join_policy_test.cpp)
+  target_link_libraries(native_join_policy_test PRIVATE cspark_master)
+  add_test(NAME native_join_policy COMMAND native_join_policy_test)
+  set_tests_properties(native_join_policy PROPERTIES TIMEOUT 30)
   add_executable(native_join_cli_test tests/cli/native_join_test.cpp)
   target_link_libraries(native_join_cli_test PRIVATE cspark_master cspark_duckdb_planning cspark_worker cspark_table cspark_executor)
   target_compile_options(native_join_cli_test PRIVATE -Wall -Wextra -Wpedantic)

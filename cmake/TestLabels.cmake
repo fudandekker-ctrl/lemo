@@ -17,7 +17,7 @@ cspark_label_tests(core
   catalog_gc immutable_file console_diagnostics catalog_service catalog insert_context
   coordinator_checkpoint stage_statistics dataset result_batch result_stream pg_gateway
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
-  native_plan native_fragment native_analysis native_adaptive native_raw_query task_protocol local_plan)
+  native_join_policy native_plan native_fragment native_analysis native_adaptive native_raw_query task_protocol local_plan)
 cspark_label_tests(integration
   native_adaptive_network native_adaptive_skew_network
   native_join_cli native_join_network
@@ -129,6 +129,9 @@ cspark_label_tests(master native_adaptive_network native_adaptive_skew_network)
 cspark_label_tests(worker native_adaptive_network native_adaptive_skew_network)
 cspark_label_tests(plan native_adaptive_network native_adaptive_skew_network)
 cspark_label_tests(protocol native_adaptive_network native_adaptive_skew_network)
+cspark_label_tests(master native_join_policy)
+cspark_label_tests(plan native_join_policy)
+
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 
 get_property(registered_tests DIRECTORY PROPERTY TESTS)

@@ -95,6 +95,7 @@
 - [原生 FETCH WITH TIES](native-with-ties.md)
 - [原生前端生命周期与类型边界](native-frontend-lifecycle.md)
 - [原生优化器配置](native-optimizer-options.md)
+- [原生 Auto Join 策略](native-auto-join.md)
 - [原生 Join 策略、Broadcast 与宽键](native-join-strategies.md)
 - [PG 原生表达式与参数](pg-native-expressions-parameters.md)
 - [PG 原生聚合与 Gather](pg-native-aggregate-gather.md)

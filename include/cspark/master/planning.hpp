@@ -3,6 +3,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/plan/native_scan.hpp"
+#include "cspark/plan/native_join.hpp"
 #include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/relational_optimizer.hpp"
@@ -10,6 +11,8 @@
 #include "cspark/master/adaptive_options.hpp"
 
 namespace cspark {
+// Fixed-source Auto policy; native bridge receives this via compile-only injection.
+std::optional<NativeJoinDecision> select_native_join_build(const NativeJoinFacts &);
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
