@@ -1,0 +1,85 @@
+# adapter / 原生逻辑规划 / 分布式物理规划整体迁移
+
+## 目标与基线
+
+2026-10-29 用户将整个迁移明确设为持续目标。实现基线 `4a71f6a`；目标方案以
+[DuckDB 规划复用设计](../design/duckdb-distributed-planning.md)为准，本文维护剩余阶段与验收证据，
+不另建一份架构规范。原生入口仍默认关闭，当前原生能力见[能力矩阵](../development/capabilities.md)。
+
+完成指主链路与职责迁移完成，不以新增若干原生算子、一个开关或单条 SQL 成功代替。
+范围是项目已支持的计算能力及已确认的角色合同；不是完整实现所有 PostgreSQL/DuckDB 语法，
+也不重写 Catalog、表事务、调度与恢复权威。DuckDB 是计算语义和局部执行基准，
+前端协议、权限、缓存/Portal 与明确登记的方言适配继续保留；既有 PG 本地算法和偶然求值顺序
+不能自动成为新计算内核的实现要求。差异必须进入既有语义契约，不能靠静默回退掩盖。
+
+## 整体完成门槛
+
+- [ ] **前端边界**：受支持业务查询从 PG analyze/rewrite 后 Query 接入；正常路径不依赖业务
+  `standard_planner` 的物理树。所有原查询来源/函数权限、缓存失效、Describe/参数签名、
+  Portal 重绑定和取消仍有效。非业务系统查询、DDL、写入提交按各自原合同处理。
+- [ ] **公共逻辑内核**：owned 输入只承载作用域、字段、函数/类型、兼容映射与参数值；
+  DuckDB Binder/Planner/Optimizer 统一承担绑定、定型、去关联和关系改写。
+  主链路不再重复维护另一套通用 Analyzer/关系优化图。
+- [ ] **分布式物理计划**：对全部准入原生图明确证明来源、字段及完整计算域；
+  Hash/Broadcast/Gather/状态合并等按实际合同选择，不能把本地计划直接复制到每个分区。
+  合法完整 Gather 是正确策略，但必须遵守资源限制，不能将其宣传为已分布式扩展全部算子。
+- [ ] **Worker 交接**：固定来源/端口、类型与图能力可跨实例恢复；本地绑定/优化/物理生成由
+  固定 DuckDB 执行；未知图、旧能力、错来源/覆盖在正确边界拒绝，沿用既有 Attempt 选择与重算。
+- [ ] **覆盖与切换**：对现有支持能力建立逐类矩阵，每项有原生路径或明确的独立非查询边界；
+  新路径端到端与差异验证通过后切换默认。拒绝或执行失败不自动转旧计算链重试。
+- [ ] **旧链退出**：正常新业务查询不再生成旧自有关系/局部算子计算图；
+  删除已无生产消费者的重复转换/优化实现；必要历史 reader/运维入口明确标识并隔离。
+- [ ] **最终制品**：基于最终差异选择一次完整匹配范围验收，覆盖组合、参数/权限/失效、
+  多分区/空/NULL/重复、协议拒绝、取消/错误清理与受影响的输出丢失重算。
+  本地提交与文档保持一致，未验证的生产多机、容量、HA 不作完成承诺。
+
+## 推进原则
+
+1. 先按源码和现有测试核对能力矩阵，再按独立完整行为批量迁移；审计项不等于已实现。
+2. 成熟机制先读固定上游源码及测试，DuckDB 负责关系/本地计算，Spark 负责分布式参照，
+   PG 负责前端协议与绑定/权限接入；记录实际版本与保留差异。
+3. 功能迁移阻塞、职责/入口切换阻塞与可后续性能优化分开列，避免为无限优化拖延退出旧链。
+4. 每批最小完整闭环，聚焦验证与本地提交；不推送。核心职责/状态权威变更先讨论。
+5. 验证统一走测试 runner，沿用有效证据，不因提交或文档收尾重复运行测试。
+
+## 阶段与差距
+
+已只读核对 frontend、distributed physical 与 cutover 三条调用链。下一步不再只沿窗口函数
+逐项扩展，而按以下依赖顺序推进；相互独立的实现可并行，触及相同接口时统一交接。
+
+| 阶段 | 待完成行为 | 现有源码缺口 | 验收出口 |
+|---|---|---|---|
+| M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | `plan_adapter.c::native_parameter` 只收5类PG类型；`pg_adapter.cpp::native_expression` 与 `query.cpp::expression` 为窄白名单 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
+| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | `query.cpp` 拒绝object_uris；`split.cpp` Join强制双侧Hash；`native_scope_check/native_set_value` 仍拒绝多种旧能力 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
+| M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | PG `hasSubLinks` 拒绝；原生切分尚无完整依赖闭合区域与Mark完整域 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
+| M4 写入与入口齐平 | INSERT SELECT/VALUES源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
+| M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
+| M6 默认切换 | PG、CLI新业务请求统一原生编译内核 | `resident.c` GUC默认false；普通SQL与旧BoundPlan仍分流 | 全能力矩阵明确，原生模式下跑受影响既有专项，缓存/权限/取消/写入交接验收后切默认 |
+| M7 兼容隔离与旧链退出 | 旧reader显式保留；重复PG Plan→自有图及自有语义lowering退出正常路径 | `cspark_pg_adapt_plan` PG图导出、`master/planning/relational.cpp` 自有lowering链及旧SQL binder | 查清全部生产消费者后隔离/删除；正常请求不依赖旧链；最终制品验收与文档闭环 |
+
+M2内聚合/集合、窗口剩余及来源可以独立批次推进，但不跳过M1共用表达式基础。
+Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，不必阻塞首次原生语义闭环；
+既有显式策略/配置及AQE的迁移结果必须在整体旧链退役前明确，不能以默认bypass宣称完成。
+中间HUGEINT等不可公开类型可先保留原生完整区域，不为切分而偷偷窄化类型。
+
+## 已核对的切换阻塞
+
+- `src/frontend/pg/plan_adapter.c::cspark_pg_plan_business` 先选native只读入口，再处理CMD_INSERT；
+  直接打开默认会使现支持INSERT退化。源查询应进入native，target/提交继续归现有StatementPlan与事务。
+- `src/cli/main.cpp` 和 `src/cli/cluster.cpp` 已将native信封送同一`compile_native_query`，
+  但普通SQL仍经过旧`bind_sql/compile_feedback_query`，不能只切PG开关就宣称统一。
+- `src/native_planning/query.cpp` 只接固定local files/typedempty，尚未接现有object URI固定输入准备。
+- `src/native_planning/distribution.cpp` 与`split.cpp` 的Hash-only Join门禁会拒绝现有非整数键/非等值形状；
+  完整Gather可先补语义，不能把输入子集当完整outer/Mark域。
+- 现有默认路径专项没有自动切native。新入口增加少量SQL通过，不等于旧能力已全部迁移；
+  必须建立按功能族选择原生入口的专项覆盖。
+
+保留本地系统/元信息查询的PG处理，不开放未支持的COPY/CTAS/RETURNING/ON CONFLICT等；
+旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。BoundPlan仍作为native信封容器，
+不以删除整个类型作为完成指标。
+
+## 当前下一批
+
+先实施M1的公共类型字面值与参数闭环，随后扩大现有基础表达式；并行准备M2完整域执行与能力矩阵。
+实现前逐项读取现有数据转换及固定PG/DuckDB源码；在该批拥有文档中记录准确来源、字段变化与测试。
+当前本文件只记录目标/源码审计，无新增运行时实现或测试结论。

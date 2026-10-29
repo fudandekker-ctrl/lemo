@@ -25,6 +25,9 @@ finalize；不符合条件的聚合保留完整路径，见[分段聚合记录](
 现行入口、依赖和协议仍按[总体设计](README.md)、[frontend](frontend.md)及
 [模块参考](../reference/modules.md)执行。本提案不把尚未完成的迁移记为当前能力。
 
+整体迁移已作为持续目标推进，当前剩余阶段、能力缺口与完成门槛见
+[整体迁移跟踪](../work-items/native-planning-completion.md)。
+
 ## 1. 决策与范围
 
 1. 不再以自建完整 LogicalPlan、Analyzer、表达式及单机优化器为默认路线。
