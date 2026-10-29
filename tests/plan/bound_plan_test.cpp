@@ -1449,6 +1449,22 @@ void scan_grouping() {
 }
 int main() {
     try {
+        {
+            const Schema fields{{1,"k",{},true}};LogicalPlan query;
+            query.relations={{1,"left","l",TableDefinition({},fields)},{2,"right","r",TableDefinition({},fields)}};
+            auto left=bind_column(1,"l",fields,"k"),right=bind_column(2,"r",fields,"k");
+            query.join_condition=comparison_expression("=",left,right);query.projections={{"k",left}};query.output_schema=fields;
+            BoundPlan value;value.format_version=3;value.relational=query;value.native_query=true;
+            const auto wire=encode_bound_plan(value);check(decode_bound_plan(wire).native_query);
+            check(encode_bound_plan(decode_bound_plan(wire))==wire);
+            bool native_rejected=false;try{lower_bound_plan(value,{},2);}catch(const std::exception &e){native_rejected=std::string(e.what()).find("native Query must use native binding")!=std::string::npos;}
+            check(native_rejected);
+            auto bad=wire;bad.replace(0,std::string("CSPARK_NATIVE_QUERY 1").size(),"CSPARK_NATIVE_QUERY 2");
+            rejects([&]{decode_bound_plan(bad);});
+            rejects([&]{decode_bound_plan(wire+" trailing");});
+            value.relational->projections[0].aggregate=AggregateFunction::Sum;
+            rejects([&]{encode_bound_plan(value);});
+        }
         finite_partition_window_distribution();
         legacy_source_binding_contract();
         source_descriptor_contract();

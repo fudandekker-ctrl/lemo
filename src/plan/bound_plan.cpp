@@ -1,6 +1,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/bound_semantics.hpp"
 #include "source_binding_validation.hpp"
+#include "cspark/common/wire_text.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -145,6 +146,11 @@ BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
     seed.nodes={scan,project};validate_bound_plan(seed);return seed;
 }
 void validate_bound_plan(const BoundPlan &p) {
+    if (p.native_query) {
+        require(p.format_version == 3 && p.relational && !p.relational->group_key, "native Query requires two-source SELECT");
+        for (const auto &projection : p.relational->projections)
+            require(projection.aggregate == AggregateFunction::None, "native Query aggregate unsupported");
+    }
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7){validate_graph_bound_plan(p);return;}
     require(!p.graph,"operator graph on legacy plan");
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
@@ -194,6 +200,10 @@ void validate_bound_plan(const BoundPlan &p) {
     }
 }
 std::string encode_bound_plan(const BoundPlan &p) {
+    if (p.native_query) {
+        validate_bound_plan(p); auto value = p; value.native_query = false;
+        std::ostringstream out; out << "CSPARK_NATIVE_QUERY 1 " << std::quoted(encode_bound_plan(value)); return out.str();
+    }
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7)return encode_graph_bound_plan(p);
     if(p.format_version==3)return encode_relational_bound_plan(p);
     validate_bound_plan(p); std::ostringstream out;
@@ -225,6 +235,14 @@ std::string encode_bound_plan(const BoundPlan &p) {
     out << "end\n"; return out.str();
 }
 BoundPlan decode_bound_plan(const std::string &text) {
+    if (text.rfind("CSPARK_NATIVE_QUERY", 0) == 0) {
+        require(text.size() <= 4 * 1024 * 1024 && text.find('\0') == std::string::npos, "native Query envelope limit/NUL");
+        std::istringstream in(text); std::string magic, version; in >> magic >> version;
+        require(magic == "CSPARK_NATIVE_QUERY" && version == "1", "native Query envelope version");
+        const auto payload = wire_text::quoted(in); wire_text::finish(in);
+        require(payload.rfind("CSPARK_BOUND_PLAN 3", 0) == 0, "native Query requires flat value description");
+        auto result = decode_bound_plan(payload); result.native_query = true; validate_bound_plan(result); return result;
+    }
     require(text.size() <= 4 * 1024 * 1024, "protocol exceeds 4 MiB"); Reader r(text); BoundPlan p;
     r.tag("CSPARK_BOUND_PLAN"); p.format_version = r.number(); if(p.format_version==3)return decode_relational_bound_plan(text);
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7)return decode_graph_bound_plan(text);

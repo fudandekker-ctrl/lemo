@@ -16,6 +16,7 @@ Schema statement_query_schema(const BoundPlan &p) {
     return schema;
 }
 void validate_statement(const StatementPlan &s) {
+    require(!s.query.native_query || !s.insert_target, "native Query INSERT unsupported");
     const auto output = statement_query_schema(s.query);
     if (!s.insert_target) return;
     const auto &target = *s.insert_target;

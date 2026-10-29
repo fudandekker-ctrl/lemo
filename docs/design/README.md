@@ -48,10 +48,11 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
-**目标改造（未实现）：** 用户确认优先复用 DuckDB 规划内核，只为分布式计算补充必要机制。
+**目标改造（部分实现）：** 用户确认优先复用 DuckDB 规划内核，只为分布式计算补充必要机制。
 PG Query 接入、adapter、原生计划切分、BoundPlan 演进和实施门槛见
 [DuckDB 规划复用方案](duckdb-distributed-planning.md)。以下为当前链路；
-新方案尚未改变现有入口、依赖、协议和已验证能力。
+新方案已有可选的原生 Query/自动 Stage 首片，见[PG 原生入口](frontend.md#原生-query-入口)；
+默认入口仍使用以下链路，不表示整体迁移完成。
 
 ```text
 PG Query/Plan → owned 关系语义 → C++ 关系优化和物理策略

@@ -5,6 +5,7 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
+#include "cspark/native_planning/query.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/catalog/metadata_client.hpp"
@@ -167,6 +168,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
+                if(plan.native_query)return cspark::CompiledQuery(cspark::compile_native_query(plan,fixed,partitions));
                 return cspark::compile_feedback_query(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,

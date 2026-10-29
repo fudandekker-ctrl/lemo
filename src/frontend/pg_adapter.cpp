@@ -169,6 +169,10 @@ void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::gu
     auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(plan)));p->schema=p->plan.source_schema;return p.release();
 });}
 void *cspark_pg_adapt(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(q,"missing query");return cspark::handle(cspark::Adapter(*q).build());});}
+void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
+    cspark::require(q && q->sources==2 && !q->aggregation && !q->group && !q->having,"native Query requires two-source SELECT");
+    auto plan=cspark::Adapter(*q).build();plan.native_query=true;return cspark::handle(std::move(plan));
+});}
 const char *cspark_pg_plan_wire(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->wire.c_str():nullptr;}
 const char *cspark_pg_source_name(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->plan.source_name.c_str():nullptr;}
 uint32_t cspark_pg_field_count(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->schema.size():0;}

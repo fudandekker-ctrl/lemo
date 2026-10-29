@@ -17,6 +17,7 @@ const ColumnField &field(const Schema &schema, uint32_t id) {
 }
 }
 DatasetGraph build_bound_dataset(const BoundPlan &p, const TableCatalog &sources, uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
+    require(!p.native_query, "native Query must use native binding, not legacy lowering");
     validate_bound_plan(p);
     if(p.graph) return plan_bound_graph(p,sources,partitions,strategy).graph;
     if(p.format_version==3) {

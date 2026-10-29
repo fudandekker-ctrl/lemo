@@ -17,6 +17,7 @@ cspark_label_tests(core
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
   native_plan native_fragment task_protocol local_plan)
 cspark_label_tests(integration
+  pg_native_query
   native_fragment_network
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
   internal_tables pg_internal worker_resources hdfs_transport metadata_loop console_resident file_tables
@@ -76,6 +77,11 @@ cspark_label_tests(recovery
 
 cspark_label_tests(master project_set_demand domain_prefix domain_demand slice_semantics aggregate_semantics window_semantics series_semantics mark_lowering subquery_consumer_lowering domain_lowering scoped_cte_domain)
 cspark_label_tests(plan bound_graph_metadata)
+
+cspark_label_tests(frontend pg_native_query)
+cspark_label_tests(master pg_native_query)
+cspark_label_tests(plan pg_native_query)
+cspark_label_tests(protocol pg_native_query)
 
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
 set(CSPARK_TEST_PARALLEL_JOBS 8 CACHE STRING "Test runner resource slots; independent of build jobs")

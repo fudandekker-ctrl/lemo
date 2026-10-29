@@ -115,6 +115,8 @@ struct BoundPlan {
     // Files, object locations and statistics are resolved by master, not sent by PG.
     std::optional<LogicalPlan> relational = {};
     std::optional<BoundOperatorGraph> graph = {};
+    // Transitional Query-value carrier: master binds DuckDB QueryNode, never old LP lowering.
+    bool native_query = false;
 };
 const std::vector<BoundRelation> *bound_relations(const BoundPlan &plan);
 std::vector<BoundRelation> *bound_relations(BoundPlan &plan);

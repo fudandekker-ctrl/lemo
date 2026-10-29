@@ -208,6 +208,14 @@ int main(){
         q={2,2,0,bindings,aliases,&join,nullptr,nullptr,nullptr,joined_outputs};
         Handle joined(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(bool(joined),error.message);
         auto relational=decode_bound_plan(cspark_pg_plan_wire(joined.get()));check(relational.relational && relational.relational->relations.size()==2 && relational.relational->relations[1].table=="orders","self Join identity");
+        Handle native(cspark_pg_adapt_native_query(&q,&error),cspark_pg_plan_free);check(bool(native),error.message);
+        const std::string native_wire=cspark_pg_plan_wire(native.get());
+        check(native_wire.rfind("CSPARK_NATIVE_QUERY 1",0)==0,"native Query marker absent");
+        const auto native_value=decode_bound_plan(native_wire);
+        check(native_value.native_query && encode_bound_plan(native_value)==native_wire &&
+            native_value.relational->output_schema==relational.relational->output_schema,"native Query value roundtrip");
+        bool native_write_rejected=false;try{validate_statement({native_value,decode_bound_plan(seed)});}catch(const std::exception &e){native_write_rejected=std::string(e.what()).find("native Query INSERT unsupported")!=std::string::npos;}
+        check(native_write_rejected,"native Query accepted INSERT statement");
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
         Handle malformed(cspark_pg_binding("malformed",&error),cspark_pg_plan_free);check(!malformed,"malformed binding accepted");
         {
