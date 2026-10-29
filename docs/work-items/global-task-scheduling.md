@@ -14,8 +14,8 @@
 |---|---|---|
 | 每个就绪任务复制全部候选，前序资格反复扫描全部候选 | `ready_batch`一次发布本查询本轮的任务身份，同批FIFO项共享不可变候选视图，并预计算明确不可用注册；保留逐任务入口 | Query每轮共享一个SchedulingOfferBatch，接纳/释放/失联增量更新可用槽位索引；仍每轮发布全部pending身份，独立逐任务兼容入口不承诺批量共享 |
 | 状态通知遍历全部查询和任务 | Query弱引用索引直接路由；TaskSet持有不可变分区ID索引，再核对当前Attempt、active/selected及注册身份 | 仍扫描该查询的TaskSet匹配Stage，仍由原状态所有者应用更新；不是完整事件驱动调度 |
-| FIFO每次placement遍历前序任务 | 就绪项增加按原接纳顺序排列的派生索引，前序检查在当前项前停止；队头不再扫描后方积压任务 | 跨查询或非队头的真实前序证明仍逐项生成；预留被拒绝仍可扫描本批可用候选，未改Registry原子裁决 |
-| 查询级准备、发送和验收串行 | 普通准备显式选择每查询最多2路，独立结果读取最多2路；原生/旧准备和结果确认各自保持串行 | 派发取消围栏仍覆盖网络等待；原生格式摘要仍在原生确认之后取得，不扩大外部回调的并发保证 |
+| FIFO每次placement遍历前序任务 | 就绪项增加按原接纳顺序排列的派生索引，前序检查在当前项前停止；队头不再扫描后方积压任务 | 真实前序改为借用视图按需遍历，首个可运行前序即短路；旧列表hook保留兼容，未改Registry原子裁决 |
+| 查询级准备、发送和验收串行 | 普通准备显式选择每查询最多2路，独立结果读取最多2路；原生/旧准备和结果确认各自保持串行 | 派发在短临界区登记许可，锁外同步发送；每查询发送2路、准备至发送回交管线4项；原生格式摘要仍在原生确认之后取得 |
 | 单控制线程全量推进、无每轮预算 | 托管TaskSet使用去重待处理队列、异步回执邮箱、就绪索引和截止时间索引；Query每轮最多256任务步骤、TaskSet最多64并轮转 | 成员刷新与容量重试保留周期入口，旧Worker按原5ms状态读取节奏使用定时工作；批量失效和最终收集不是硬实时预算 |
 
 批量更新保留原任务接纳顺序及ready_since；更新同一物理任务的Attempt不重新排到队尾，旧Attempt撤销不能删除新Attempt。共享视图不可随调用方修改；明确不可用的注册仍排除，新加入注册仍按既有规则可竞争。优先级与容量仍在原Registry锁下原子检查；没有新增容量或输出权威。通知索引只是定位辅助，旧轮次/旧Attempt/旧注册、重复和已完成通知仍由原核对路径拒绝，退役任务仍可接收确认终止所需的通知。
@@ -28,11 +28,23 @@
 
 资源批次适配继续依据上述固定Spark的`resourceOffers`共享资源数组、`resourceOfferSingleTaskSet`逐次扣减、`TaskSetManager::resourceOffer/dequeueTaskFromList`从pending集合选择工作及对应资源不足/轮换测试；没有执行上游测试或完整迁移其locality、ResourceProfile、barrier和推测执行。不同于Spark的应用级Driver，本项目批次归单个Query控制轮次所有，多个TaskSet共享，跨Query资源仍由原Registry负责。候选数组只构建一次，按可用下标有序集合保留原旋转选择顺序；接纳、结果释放、退役确认及失联更新派生索引，原循环继续应用Attempt状态。不做尚不能准备/发送任务的提前预留，不改变有状态回调的串行保证、取消围栏或未知占用；独立工作拆分见下节。
 
-FIFO的`ready`仍拥有任务身份、order及等待起点；`ready_order`仅按order索引原条目，不拥有第二份资格。更新Attempt不改变order，成功派发/精确withdraw同时移除两个索引，close整体移除；因此能在当前项处停止检查后继，仍把全部真实前序身份送原`reserve_prioritized`。不会缓存优先级裁决结果或因一次预留失败就删除候选；容量在检查与预留之间变化时，原账本依然原子裁决。逐任务vector/hook兼容入口保留，同一轮共享的offer不是容量权威。
+FIFO的`ready`仍拥有任务身份、order及等待起点；`ready_order`仅按order索引原条目，不拥有第二份资格。更新Attempt不改变order，成功派发/精确withdraw同时移除两个索引，close整体移除；因此能在当前项处停止检查后继，真实前序由Registry持锁按需遍历；旧`reserve_prioritized`列表hook保留兼容。不会缓存优先级裁决结果或因一次预留失败就删除候选；容量在检查与预留之间变化时，原账本依然原子裁决。逐任务vector/hook兼容入口保留，同一轮共享的offer不是容量权威。
 
 完整周期基线用确定性同步Backend、真实TaskSchedulerQuery/TaskSet/FIFO/选中与释放路径：1024任务/256候选，4波容量，从TaskSet接纳至所有结果选中并释放，改进前单次65078微秒。首次fixture误把一次poll当作派发与终态均完成，失败保存在`runs/test-runner/20261029T103505Z-0c46d0e6/report.json`；修正fixture循环消费全部控制轮次后，原实现基线通过（`20261029T103538Z-845526b3`），没有先改实现获得基线。基线patch、日志在`runs/task-scheduling-scale/offer-batch/`。最终同场景继续断言本轮所有placement使用同一候选数组，拒绝退回逐任务vector分配，每个任务恰好接纳/选中/释放一次，另检查旋转/拒绝、空/满批次和同批释放再用。
 
-此fixture不执行RPC、DuckDB计算、物理万节点或稳态吞吐；组件计时不代表常驻master端到端加速。真实异步交接由所选cluster_service等入口补充验证。Registry前序检查本身和派发取消围栏仍未改；任务事件推进和独立回调并发见下节，不能把资源批次本身描述成完整offer驱动调度器。
+此fixture不执行RPC、DuckDB计算、物理万节点或稳态吞吐；组件计时不代表常驻master端到端加速。真实异步交接由所选cluster_service等入口补充验证。资源批次本身不处理前序证明或派发围栏；前序按需遍历、派发许可、任务事件推进和独立回调并发分别见下节，不能把资源批次本身描述成完整offer驱动调度器。
+
+### FIFO前序证明按需遍历
+
+针对跨机控制面负载暴露的多Query前序列表重复构造，重新实际核对固定Spark v4.0.1的`TaskSchedulerImpl::resourceOffers/resourceOfferSingleTaskSet`、`Pool::getSortedTaskSetQueue`、`TaskSetManager::dequeueTaskFromList`及`PoolSuite`的FIFO Scheduler Test、`TaskSchedulerImplSuite`的多CPU/零资源供给测试。上游按排序TaskSet供给资源，资源不足不取任务，pending集合保留资格，没有为每次派发复制所有前序任务的做法；原文和SHA256沿用本节upstream清单。未运行上游测试，未检查或迁移其全部locality、barrier、ResourceProfile或失败归还行为。
+
+本项目的跨Query FIFO与独立Registry原子预留没有一一对应的Spark接口。本次只把原前序集合改为借用的同步`SchedulingPredecessorView`，不改变优先级谓词或状态权威：FIFO先持有队列锁，固定当前Attempt、order及候选视图；Registry在同一容量锁下核对目标注册、已预留Attempt的幂等和容量，之后才调用view。目标已满不访问前序；遇到第一个当前可运行前序立即停止且拒绝后序，不预先分配/复制完整列表。此前序明确不可用时继续检查后续前序；全部排除才提交预留。没有缓存可运行性或基于旧资源快照提前放行。
+
+view/check只在本次同步调用中借用身份及不可用注册引用，不保存引用、不执行I/O、不重入队列/账本。队列到Registry的锁顺序沿用原路径；遍历与最终预留之间不释放容量锁，槽位释放、drain/resume、成员更新仍不能插入裁决窗口。未知执行占用、取消撤销、Attempt精确匹配及ready_since/order保持。Registry仍接受旧vector接口并委托相同裁决；FIFO优先使用新view hook，仅旧hook的兼容账本继续物化列表，没有原子hook的兼容探测路径保持原行为。
+
+确定性检查覆盖10000前序积压下首个有效项即停止、显式排除后继续检查后继、重试保留order、旧Attempt撤销不能删新Attempt、关闭前序查询后后序推进。真实Registry覆盖满目标不访问view、已有预留幂等、不可用注册及旧注册排除、原容量释放竞争；跨机仍以相同合成执行端、1024/10000任务、1/8查询各3轮比较，并把额外hook计量组单独记录。所有前序确实不可运行时仍可能遍历完整前缀及当前成员，不声称消除全部线性工作或已证明物理万节点容量。
+
+验证选择master_control、cluster_registry、scheduler_scale及真实共享调度/取消/重试/消费交接；原生PG交接、模块边界和documentation补充相关约束。没有修改节点注册、心跳或Worker协议，不扩大对应专项。具体制品、前后数据、通过结果及未测范围由当次runner和计量附件给出。
 
 ### 按任务事件推进
 
@@ -65,6 +77,20 @@ Query每轮最多处理256个任务步骤，每个TaskSet最多64个，保留循
 新增确定性门闩验证准备2路、结果读取2路和确认1路，并在三个阶段阻塞时分别要求另一个Query完成；没有用耗时阈值冒充吞吐收益。兼容/显式有状态准备验证同query不重叠；另外覆盖纯读取异常、部分回调拒绝、取消中读回交、旧轮次读未结束而新轮次完成且不确认旧候选。旧有迟到验收、FetchFailed、通知洪峰、超时和输出选择测试继续保留。
 
 最终所选集合为master_control、cluster_registry、scheduler_retry、cluster_service、network_cluster、network_lifecycle、consumption、pg_internal、module_boundaries和documentation。pg_internal补充常驻PG到真实Worker的内部表INSERT、回执、取消与未知提交确认；不扩大为SQL全量或表格式全量回归。Hudi分布式原生写入回调源码仅用于核对保守顺序，未执行其真实表格式专项，不能把合成门闩验证外推为所有原生连接器的并发能力。
+
+### 派发许可与取消排空
+
+以`e3a1eea`为基线，实际复核上述固定Spark v4.0.1的`CoarseGrainedSchedulerBackend::launchTasks`、DriverEndpoint的KillTask/StatusUpdate及`killTask`，以及`TaskSchedulerImpl::killAllTaskAttempts`和`TaskSchedulerImplSuite`同名取消测试。源码仍在上述两个upstream目录及其SHA256清单。Spark向ExecutorEndpoint投递LaunchTask，不在调度临界区等待执行器确认；取消停止TaskSet后续接纳，资源按状态回交处理。本项目保留同步RPC及原资源权威，用本地在途许可适配，未迁移Spark RPC/mailbox实现、未运行上游测试。
+
+`DispatchFence`使用Coordinator原终态mutex，仅管理派发入口及已接纳发送的生命周期。发送在短临界区核对取消并登记许可，随后锁外执行，正常、WorkerBusy、网络异常及其他异常均通过RAII退出许可。取消仍在同一终态锁下裁决，先设置取消并关闭派发入口，再释放锁等待全部已接纳动作退出。并发或重复取消也必须等待；关闭后尚在共享池队列中的动作不能开始RPC。锁外等待允许其他终态检查取得锁，取消后的结果仍由原选择/发布检查拒绝；不把许可当作第二份查询终态。
+
+每个托管Query最多2个发送future、4个已接纳但尚未确认发送的任务（含准备及等待发送），由原控制线程按Attempt核销，避免一个慢查询排满共享池或无界预留。原准备2路/有状态串行限制继续独立生效。WorkerBusy沿原Attempt和截止时间重试；丢失发送回复仍最多重发同一Attempt一次，每次发送均重新经过入口检查，取消可以阻止第二次发送。额度不拥有远端槽位，发送退出、超时和取消都不能据此释放未知占用；确认终止、关闭或注册失效仍走原账本路径。detach继续等待所有回调，再关闭Worker查询和销毁输出。
+
+成功发布和失败后的取消仍返回terminal。表输出已交接但原生提交尚未开始时，`before_table_commit`仍只允许QueryService阻止随后提交，不改写已成功交接的执行结果；QueryService原cancellation_checks等待保持。取消等待最多受已开始同步调用及其既有超时约束，不承诺瞬时取消或所有查询的硬公平。
+
+新增master_control验证两次发送并行且不持有终态锁、两个取消调用均排空、关闭后拒绝新发送、异常退出不泄漏许可；真实TaskScheduler路径验证丢失回复保持Attempt身份、取消阻止重发及不释放未知预留。另用真实Coordinator/NetworkServer同步RPC门闩，12个源任务只允许2次发送、最多4项管线预留，阻塞期间同一调度宿主的另一Query完成，取消后不启动排队发送。门闩只存在于测试服务。network_cluster的真实Worker补充丢弃提交回复后重复同Attempt仅执行一次、关闭清理、成功和失败终态不被迟到取消覆盖。
+
+验证选择为master_control、cluster_registry、scheduler_retry、cluster_service、network_cluster、network_lifecycle、consumption、pg_internal、module_boundaries和documentation；覆盖共享调度、取消/重试/退役、真实Worker去重与PG原生提交前取消。未改变Worker协议、节点机制或表格式提交机制，不扩展对应全量专项；未执行物理万节点、跨机吞吐或长时间压力验证，最终结果以交付报告为准。
 
 ## 授权与交付边界
 

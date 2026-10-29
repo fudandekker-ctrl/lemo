@@ -76,7 +76,8 @@ public:
     // May run concurrently with execute. True means cancellation is accepted
     // (including repeated cancellation); false means publication or failure already
     // won the terminal decision. Callers must preserve that execution outcome.
-    // Accepted cancellation fences further submissions and final publication.
+    // Accepted cancellation fences further submissions and final publication,
+    // and waits for already admitted submission calls to exit.
     // Execution exit sends best-effort remote cancellation; unreachable workers
     // may continue running.
     // QueryService may still prevent native commit after a successful local

@@ -137,6 +137,41 @@ int main(int argc,char **argv) {
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             check(bool(hooks.reserve_prioritized),"missing atomic priority reservation");
+            check(bool(hooks.reserve_prioritized_view), "missing lazy atomic priority reservation");
+            {
+                unsigned visits = 0;
+                const SchedulingPredecessorView front = [&](const SchedulingPredecessorCheck &check_prior) {
+                    for (unsigned i = 0; i < 10000; ++i) {
+                        ++visits;
+                        if (!check_prior({"lazy-front", 0, i, 0}, {})) return false;
+                    }
+                    return true;
+                };
+                check(hooks.reserve(node, a) && hooks.reserve(node, b), "lazy fixture did not fill slots");
+                check(!hooks.reserve_prioritized_view(node, c, front) && visits == 0,
+                    "full target traversed lazy predecessors");
+                // An exact already-reserved Attempt remains idempotent even
+                // with no free capacity and an otherwise blocking predecessor.
+                check(hooks.reserve_prioritized_view(node, a, front) && visits == 0,
+                    "lazy priority broke idempotent reservation");
+                hooks.release(node, a);
+                check(!hooks.reserve_prioritized_view(node, c, front) && visits == 1,
+                    "lazy priority ignored first eligible predecessor or scanned its tail");
+                const SchedulingPredecessorView excluded = [&](const SchedulingPredecessorCheck &check_prior) {
+                    return check_prior({"lazy-excluded", 0, 0, 0}, {node});
+                };
+                check(hooks.reserve_prioritized_view(node, c, excluded), "explicitly unavailable predecessor blocked capacity");
+                hooks.release(node, c);
+                check(!hooks.reserve_prioritized_view(node, c, [&](const SchedulingPredecessorCheck &check_prior) {
+                    return check_prior({"lazy-excluded", 0, 0, 0}, {node}) &&
+                        check_prior({"lazy-eligible", 0, 1, 0}, {});
+                }), "lazy priority skipped a later eligible predecessor");
+                auto stale = node; stale.registration = "stale-registration";
+                check(!hooks.reserve_prioritized_view(node, c, [&](const SchedulingPredecessorCheck &check_prior) {
+                    return check_prior({"lazy-stale", 0, 0, 0}, {stale});
+                }), "stale exclusion bypassed current registration priority");
+                hooks.release(node, b);
+            }
             {
                 FifoTaskQueue fifo;const auto first=fifo.admit("first"),second=fifo.admit("second");
                 const TaskIdentity head{"fifo-head",0,0,0},tail{"fifo-tail",0,0,0};

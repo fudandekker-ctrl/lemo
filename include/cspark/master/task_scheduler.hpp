@@ -19,7 +19,8 @@ struct PreparedTaskResult {
 };
 struct NetworkSchedulingCallbacks {
     std::function<void()> check_cancelled;
-    // Must serialize the action with query cancellation acceptance.
+    // Admit an exact send before cancellation closes admission. Accepted
+    // cancellation must drain all admitted actions before returning.
     std::function<void(const std::function<void()> &)> submit_fenced;
     std::function<void(RemoteTask &)> prepare_attempt;
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> prepare_result;
@@ -27,7 +28,7 @@ struct NetworkSchedulingCallbacks {
     std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
     std::function<void(const TaskIdentity &, const SchedulingWorker &)> profile;
     // Nonblocking cancellation fence for selection on the control thread.
-    // false means a concurrent submit owns the fence; retry the same candidate.
+    // false means the outcome lock is busy; retry the same candidate.
     std::function<bool(const std::function<void()> &)> select_fenced;
     // Query-specific immutable capability checks, after reservation and before
     // request preparation/submission. Managed queries run this on the I/O pool.
@@ -116,6 +117,8 @@ private:
     bool preparation_busy_ = false, validation_busy_ = false;
     static constexpr size_t preparation_limit_ = 2, result_read_limit_ = 2;
     size_t preparations_ = 0, result_reads_ = 0;
+    static constexpr size_t submission_limit_ = 2, dispatch_pipeline_limit_ = 4;
+    size_t submissions_ = 0, dispatch_pending_ = 0;
     std::vector<std::future<void>> background_;
     std::exception_ptr failure_;
     std::vector<TaskSetEvent> delivered_;

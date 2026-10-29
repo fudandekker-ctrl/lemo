@@ -70,34 +70,53 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
             query->second.waiting = "waiting_capacity";
             return std::nullopt;
         }
-        const auto workers = !resources.reserve_prioritized && resources.discover ? resources.discover() : std::vector<SchedulingWorker>{};
-        std::vector<SchedulingPredecessor> predecessors;
-        for (auto prior = queries_.begin(); prior != queries_.end() && prior->first <= ticket; ++prior) {
-            for (const auto &item : prior->second.ready_order) {
-                if (prior->first == ticket && item.first >= current->second.order) break;
-                const auto &entry = prior->second.ready.at(item.second);
-                if(resources.reserve_prioritized){
-                    SchedulingPredecessor predecessor;predecessor.identity=entry.identity;
-                    predecessor.unavailable = entry.candidates->unavailable;
-                    predecessors.push_back(std::move(predecessor));continue;
+        // The queue lock pins entries/views through the synchronous ledger call.
+        // The ledger checks live capacity first, then visits only the prefix
+        // needed to prove precedence while retaining its reservation lock.
+        const SchedulingPredecessorView predecessors = [&](const SchedulingPredecessorCheck &check) {
+            for (auto prior = queries_.begin(); prior != queries_.end() && prior->first <= ticket; ++prior) {
+                for (const auto &item : prior->second.ready_order) {
+                    if (prior->first == ticket && item.first >= current->second.order) break;
+                    const auto &entry = prior->second.ready.at(item.second);
+                    if (!check(entry.identity, entry.candidates->unavailable)) return false;
                 }
-                for (const auto &worker : workers) {
-                    const auto &view = entry.candidates->candidates;
-                    const auto known = std::find_if(view.begin(), view.end(), [&](const auto &candidate) {
-                        return candidate.worker.endpoint.str() == worker.endpoint.str() &&
-                            candidate.worker.incarnation == worker.incarnation && candidate.worker.registration == worker.registration;
-                    });
-                    // New membership is eligible even before this query's next
-                    // poll. Explicitly failed instances remain excluded.
-                    if ((known == view.end() || known->available) && resources.can_reserve(worker, entry.identity)) {
-                        query->second.waiting = "fifo_predecessor";
-                        return std::nullopt;
+            }
+            return true;
+        };
+        auto authoritative = resources;
+        std::vector<SchedulingPredecessor> materialized;
+        if (resources.reserve_prioritized_view) {
+            authoritative.reserve = [&](const auto &worker, const auto &identity) {
+                return resources.reserve_prioritized_view(worker, identity, predecessors);
+            };
+        } else if (resources.reserve_prioritized) {
+            // Compatibility for external/isolated ledgers with the old hook.
+            predecessors([&](const auto &identity, const auto &unavailable) {
+                materialized.push_back({identity, unavailable}); return true;
+            });
+            authoritative.reserve = [&](const auto &worker, const auto &identity) {
+                return resources.reserve_prioritized(worker, identity, materialized);
+            };
+        } else {
+            const auto workers = resources.discover ? resources.discover() : std::vector<SchedulingWorker>{};
+            for (auto prior = queries_.begin(); prior != queries_.end() && prior->first <= ticket; ++prior) {
+                for (const auto &item : prior->second.ready_order) {
+                    if (prior->first == ticket && item.first >= current->second.order) break;
+                    const auto &entry = prior->second.ready.at(item.second);
+                    for (const auto &worker : workers) {
+                        const auto &view = entry.candidates->candidates;
+                        const auto known = std::find_if(view.begin(), view.end(), [&](const auto &candidate) {
+                            return candidate.worker.endpoint.str() == worker.endpoint.str() &&
+                                candidate.worker.incarnation == worker.incarnation && candidate.worker.registration == worker.registration;
+                        });
+                        if ((known == view.end() || known->available) && resources.can_reserve(worker, entry.identity)) {
+                            query->second.waiting = "fifo_predecessor";
+                            return std::nullopt;
+                        }
                     }
                 }
             }
         }
-        auto authoritative=resources;
-        if(resources.reserve_prioritized)authoritative.reserve=[&](const auto &worker,const auto &identity){return resources.reserve_prioritized(worker,identity,predecessors);};
         const auto placement = offers.reserve(start, task, authoritative.reserve);
         if (placement) {
             const auto wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(

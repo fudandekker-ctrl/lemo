@@ -4,11 +4,18 @@
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/stage_execution.hpp"
+#include "cspark/master/dispatch_fence.hpp"
+#include "cspark/master/coordinator.hpp"
+#include "cspark/transport/server.hpp"
+#include "cspark/protocol/rpc_commands.hpp"
 #include <filesystem>
 #include <atomic>
 #include <future>
 #include <algorithm>
 #include <iostream>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
 #include <set>
 #include <thread>
 #include <unistd.h>
@@ -79,6 +86,46 @@ void fifo_batch() {
     check(!hooks.place(candidates, 0, second), "batch retry lost its original FIFO position");
     check(hooks.place(candidates, 0, retry).has_value(), "batch retry was removed by stale withdrawal");
     check(hooks.place(candidates, 0, second).has_value(), "batch successor did not proceed");
+}
+void fifo_predecessor_view() {
+    FifoTaskQueue fifo;
+    SchedulingWorker worker{{"worker", 1}, "instance", "generation", 1};
+    SchedulingHooks ledger;
+    ledger.reserve = ledger.can_reserve = [](const auto &, const auto &) { return true; };
+    ledger.release = [](const auto &, const auto &) {};
+    ledger.reserve_prioritized = [](const auto &, const auto &, const auto &) -> bool {
+        throw std::runtime_error("FIFO materialized the legacy predecessor list");
+    };
+    unsigned visits = 0;
+    TaskIdentity seen;
+    ledger.reserve_prioritized_view = [&](const auto &, const auto &, const SchedulingPredecessorView &view) {
+        return view([&](const TaskIdentity &identity, const auto &unavailable) {
+            ++visits; seen = identity;
+            return !unavailable.empty(); // Only explicitly unavailable work may be bypassed.
+        });
+    };
+    const auto first = fifo.admit("view-head");
+    auto head = fifo.scheduling(first, ledger);
+    auto tail = fifo.scheduling(fifo.admit("view-tail"), ledger);
+    std::vector<TaskIdentity> tasks;
+    for (unsigned i = 0; i < 10000; ++i) tasks.push_back({"view-head", 1, i, 0});
+    const std::vector<SchedulingCandidate> available{{worker, true, 0}}, unavailable{{worker, false, 0}};
+    const TaskIdentity last{"view-tail", 1, 0, 0}, retry{"view-head", 1, 0, 1};
+    head.ready_batch(tasks, available); tail.ready(last, available);
+    for (unsigned i = 0; i < 20; ++i) {
+        visits = 0;
+        check(!tail.place(available, 0, last) && visits == 1 && seen == tasks[0],
+            "FIFO traversed beyond its first eligible predecessor");
+    }
+    head.ready(retry, unavailable); head.withdraw(tasks[0]); visits = 0;
+    check(!tail.place(available, 0, last) && visits == 2 && seen == tasks[1],
+        "lazy view lost exact stale withdrawal or availability updates");
+    head.ready(retry, available); visits = 0;
+    check(!tail.place(available, 0, last) && visits == 1 && seen == retry,
+        "retry changed predecessor order or returned a stale Attempt");
+    fifo.close(first); visits = 0;
+    check(tail.place(available, 0, last).has_value() && visits == 0,
+        "closed predecessor retained lazy FIFO priority");
 }
 void offer_batch_contract() {
     const SchedulingWorker worker{{"worker", 1}, "instance", "generation", 1};
@@ -637,6 +684,200 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void dispatch_fence_contract() {
+    std::mutex terminal;
+    DispatchFence fence(terminal);
+    AsyncGate first, second;
+    auto a = std::async(std::launch::async, [&] { fence.run([&] { first.wait(); }); });
+    auto b = std::async(std::launch::async, [&] { fence.run([&] { second.wait(); }); });
+    std::future<void> cancel_a, cancel_b;
+    struct Release { AsyncGate &a, &b; ~Release() { a.open(); b.open(); } } release{first, second};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!first.entered || !second.entered) {
+        check(std::chrono::steady_clock::now() < deadline, "dispatch calls serialized under terminal lock");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(terminal.try_lock(), "network wait retained terminal lock"); terminal.unlock();
+    std::promise<void> closing;
+    cancel_a = std::async(std::launch::async, [&] {
+        std::unique_lock<std::mutex> lock(terminal);
+        closing.set_value(); fence.close_and_wait(lock);
+    });
+    closing.get_future().get();
+    // Taking this lock observes the first caller having closed admission and
+    // released the mutex in its condition-variable wait.
+    { std::lock_guard<std::mutex> lock(terminal); }
+    std::promise<void> closing_again;
+    cancel_b = std::async(std::launch::async, [&] {
+        std::unique_lock<std::mutex> lock(terminal);
+        closing_again.set_value(); fence.close_and_wait(lock);
+    });
+    closing_again.get_future().get();
+    { std::lock_guard<std::mutex> lock(terminal); }
+    bool denied = false;
+    try { fence.run([] {}); } catch (const Cancelled &) { denied = true; }
+    check(denied, "closed dispatch fence admitted a new send");
+    check(!reply_ready(cancel_a) && !reply_ready(cancel_b), "cancel returned with admitted sends in flight");
+    first.open(); a.get();
+    check(!reply_ready(cancel_a) && !reply_ready(cancel_b), "cancel drained only one of two sends");
+    second.open(); b.get(); cancel_a.get(); cancel_b.get();
+    rejects([&] { fence.run([] {}); });
+    std::mutex other_terminal;
+    DispatchFence exceptional(other_terminal);
+    rejects([&] { exceptional.run([] { throw NetworkError("lost reply"); }); });
+    rejects([&] { exceptional.run([] { throw WorkerBusy("capacity"); }); });
+    rejects([&] { exceptional.run([] { throw std::runtime_error("send failed"); }); });
+    std::unique_lock<std::mutex> lock(other_terminal); exceptional.close_and_wait(lock);
+}
+class RetrySubmitBackend final : public AsyncBackend {
+public:
+    std::atomic<unsigned> calls{0};
+    std::vector<std::string> identities;
+    AsyncGate *first = nullptr;
+    void submit(size_t, const RemoteTask &task) override {
+        identities.push_back(remote_task_key(task.spec.identity));
+        if (++calls == 1) {
+            if (first) first->wait();
+            throw NetworkError("fixture lost submit reply");
+        }
+    }
+};
+void dispatch_retry(const fs::path &root, bool cancel) {
+    TaskSchedulerImpl owner;
+    std::mutex terminal;
+    DispatchFence fence(terminal);
+    AsyncGate gate;
+    std::atomic<bool> cancelled{false}, selected{false};
+    std::atomic<unsigned> released{0};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [&] { if (cancelled) throw Cancelled(); };
+    callbacks.submit_fenced = [&](const auto &send) { fence.run(send); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { selected = true; }};
+    };
+    SchedulingHooks hooks;
+    hooks.reserve = [](const auto &, const auto &) { return true; };
+    hooks.release = [&](const auto &, const auto &) { ++released; };
+    auto backend = std::make_unique<RetrySubmitBackend>();
+    auto *remote = backend.get(); if (cancel) remote->first = &gate;
+    auto query = owner.create_query("dispatch-retry", root, {}, hooks, callbacks, std::move(backend));
+    std::future<void> cancellation;
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task("dispatch-retry", 1, 0)});
+    const auto wait = [](const auto &predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now() < deadline, "dispatch retry test deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    if (cancel) {
+        wait([&] { return gate.entered.load(); });
+        std::promise<void> closing;
+        cancellation = std::async(std::launch::async, [&] {
+            std::unique_lock<std::mutex> lock(terminal);
+            cancelled = true; closing.set_value(); fence.close_and_wait(lock);
+        });
+        closing.get_future().get();
+        { std::lock_guard<std::mutex> lock(terminal); }
+        check(!reply_ready(cancellation), "cancel ignored admitted retry call");
+        gate.open(); cancellation.get();
+        bool observed = false;
+        wait([&] { try { query->poll(); } catch (const Cancelled &) { observed = true; } return observed; });
+        query->detach();
+        check(remote->calls == 1 && !selected && released == 0,
+            "cancel resubmitted or selected an ambiguous attempt, or freed unknown occupancy");
+    } else {
+        wait([&] { return selected.load(); }); query->detach();
+        check(remote->calls == 2 && remote->identities.size() == 2 &&
+            remote->identities[0] == remote->identities[1] && released == 1,
+            "lost reply did not retry the same Attempt exactly once");
+    }
+}
+void coordinator_dispatch(const fs::path &root) {
+    fs::create_directories(root);
+    AsyncGate gate;
+    std::atomic<unsigned> sends{0}, reservations{0}, maximum{0}, releases{0};
+    std::set<std::string> held;
+    std::mutex ledger;
+    NetworkServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+    worker.set_rpc_handler([&](uint8_t command, const std::string &payload) -> RpcResponse {
+        if (command == worker_rpc::submit_command) {
+            std::istringstream in(payload); std::string incarnation, separator;
+            in >> std::quoted(incarnation); std::getline(in, separator);
+            const auto task = decode_remote_task({std::istreambuf_iterator<char>(in), {}});
+            check(incarnation == worker.incarnation() && !task.spec.identity.query_id.empty(), "invalid real dispatch request");
+            ++sends; gate.wait(); return {0, "accepted"};
+        }
+        if (command == worker_rpc::status_command) return {0, "running 1 \"\" \"\""};
+        if (command == worker_rpc::cancel_command) return {0, "accepted"};
+        if (command == worker_rpc::close_query_command) return {0, "closed"};
+        return {1, "fixture has no diagnostic RPC"};
+    });
+    worker.start();
+    SchedulingWorker descriptor{worker.endpoint(), worker.incarnation(), "generation", 8};
+    SchedulingHooks hooks;
+    hooks.discover = [&] { return std::vector<SchedulingWorker>{descriptor}; };
+    hooks.valid = [](const auto &) { return true; };
+    hooks.reserve = [&](const auto &, const TaskIdentity &id) {
+        std::lock_guard<std::mutex> lock(ledger);
+        held.insert(remote_task_key(id)); reservations = held.size();
+        maximum = std::max(maximum.load(), reservations.load()); return true;
+    };
+    hooks.release = [&](const auto &, const TaskIdentity &id) {
+        std::lock_guard<std::mutex> lock(ledger); held.erase(remote_task_key(id)); ++releases;
+    };
+    hooks.accept = [](const auto &, const auto &publish) { publish(); return true; };
+    hooks.finish_query = [&](const auto &, const auto &, bool closed) {
+        if (closed) { std::lock_guard<std::mutex> lock(ledger); held.clear(); }
+    };
+    auto owner = std::make_shared<TaskSchedulerImpl>();
+    NetworkOptions options; options.rpc_timeout_ms = 5000;
+    NetworkCoordinator coordinator(root / "query", {}, options, hooks, owner);
+    std::vector<fs::path> inputs;
+    for (unsigned i = 0; i < 12; ++i) {
+        inputs.push_back(root / ("source-" + std::to_string(i)));
+        std::ofstream(inputs.back()) << "fixture input is never executed";
+    }
+    const auto plan = legacy::aggregate_plan(inputs, 2);
+    auto execution = std::async(std::launch::async, [&] {
+        try { coordinator.execute(plan); return false; } catch (const Cancelled &) { return true; }
+    });
+    std::future<bool> first_cancel, second_cancel;
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    const auto wait = [](const auto &predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now() < deadline, "coordinator dispatch fixture deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    wait([&] { return sends == 2 && reservations >= 4; });
+    // An unrelated query on the same owner can use transport workers while
+    // both synchronous Coordinator submissions remain blocked.
+    std::atomic<bool> selected{false};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &send) { send(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { selected = true; }};
+    };
+    auto peer = owner->create_query("dispatch-peer", root / "peer", {}, {}, callbacks, std::make_unique<AsyncBackend>());
+    peer->initialize({}, false); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
+    wait([&] { return selected.load(); }); peer->detach();
+    check(sends == 2 && maximum <= 4 && releases == 0, "blocked dispatch exceeded local permits or released remote occupancy");
+    first_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
+    second_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
+    check(first_cancel.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout &&
+        second_cancel.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout,
+        "Coordinator cancellation returned before admitted RPCs finished");
+    gate.open();
+    check(first_cancel.get() && second_cancel.get() && execution.get(), "Coordinator lost cancellation outcome");
+    check(sends == 2 && maximum <= 4 && releases == 0, "cancellation launched queued work or released unknown attempts");
+    { std::lock_guard<std::mutex> lock(ledger); check(held.empty(), "confirmed query close failed to reconcile occupancy"); }
+}
 void callback_concurrency(const fs::path &root) {
     TaskSchedulerImpl owner;
     AsyncGate prepare_gate, read_gate, confirm_gate;
@@ -1296,6 +1537,10 @@ int main(int argc,char **argv) {
         pushed_task_status(root/"pushed-status");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS pushed status, duplicate/stale fences, retirement and loss\n";return 0;}
         async_completion_notification();
+        dispatch_fence_contract();
+        dispatch_retry(root / "dispatch-retry", false);
+        dispatch_retry(root / "dispatch-cancel-retry", true);
+        coordinator_dispatch(root / "coordinator-dispatch");
         callback_concurrency(root / "callback-concurrency");
         serial_prepare_callbacks(root / "legacy-preparation", false);
         serial_prepare_callbacks(root / "stateful-preparation", true);
@@ -1309,6 +1554,7 @@ int main(int argc,char **argv) {
         fifo_scale(256, 1024);
         fifo_scale(10000, 10000);
         fifo_batch();
+        fifo_predecessor_view();
         offer_batch_contract();
         detached_readiness(root / "detach-ready");
         completed_readiness(root / "completed-ready");

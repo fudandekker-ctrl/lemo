@@ -25,6 +25,11 @@ struct SchedulingPredecessor {
     TaskIdentity identity;
     std::vector<SchedulingWorker> unavailable;
 };
+// Borrowed synchronous traversal: false stops at the first rejected predecessor.
+// The resource owner calls the view while holding its reservation lock. Neither
+// callback may retain references, perform I/O, or re-enter the queue/ledger.
+using SchedulingPredecessorCheck = std::function<bool(const TaskIdentity &, const std::vector<SchedulingWorker> &)>;
+using SchedulingPredecessorView = std::function<bool(const SchedulingPredecessorCheck &)>;
 
 // Cluster-owned resource boundary. Callbacks must outlive the coordinator.
 // reserve/release are identity-based and idempotent; accept fences publication
@@ -48,6 +53,9 @@ struct SchedulingHooks {
     // Reuse one control turn's resource offers; the queue still reserves only
     // the exact Attempt being admitted, through the authoritative ledger.
     std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
+    // Prefer short-circuit traversal over materializing every predecessor.
+    // Precedence and reservation still share the same authoritative lock.
+    std::function<bool(const SchedulingWorker &, const TaskIdentity &, const SchedulingPredecessorView &)> reserve_prioritized_view = {};
 };
 
 } // namespace cspark

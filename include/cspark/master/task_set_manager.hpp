@@ -35,6 +35,7 @@ public:
         std::future<std::vector<std::string>> reading_result;
         std::optional<std::vector<std::string>> output_hashes;
         bool preparation_counted = false, serial_preparation = false, result_read_counted = false;
+        bool submission_counted = false, dispatch_counted = false;
         std::optional<ResultManifest> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
         std::future<RemoteStatus> retiring;
@@ -64,6 +65,8 @@ private:
     void refresh_task(size_t index);
     void release_preparation(Task &task, TaskSchedulerQuery &scheduler);
     void release_result_read(Task &task, TaskSchedulerQuery &scheduler);
+    void release_submission(Task &task, TaskSchedulerQuery &scheduler);
+    void release_dispatch(Task &task, TaskSchedulerQuery &scheduler);
     void reschedule(size_t index, TaskSchedulerQuery &scheduler);
     std::function<void()> completion(size_t index, TaskSchedulerQuery &scheduler);
     std::vector<size_t> take_work(TaskSchedulerQuery &scheduler, SchedulingOfferBatch &offers, size_t &budget);

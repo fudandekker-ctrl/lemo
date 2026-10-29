@@ -112,6 +112,18 @@ void TaskSetManager::release_result_read(Task &task, TaskSchedulerQuery &schedul
     --scheduler.result_reads_; task.result_read_counted = false;
     if (scheduler.wake_scheduler_) scheduler.wake_scheduler_();
 }
+void TaskSetManager::release_submission(Task &task, TaskSchedulerQuery &scheduler) {
+    if (!task.submission_counted) return;
+    check(scheduler.submissions_ > 0, "submission accounting underflow");
+    --scheduler.submissions_; task.submission_counted = false;
+    if (scheduler.wake_scheduler_) scheduler.wake_scheduler_();
+}
+void TaskSetManager::release_dispatch(Task &task, TaskSchedulerQuery &scheduler) {
+    if (!task.dispatch_counted) return;
+    check(scheduler.dispatch_pending_ > 0, "dispatch accounting underflow");
+    --scheduler.dispatch_pending_; task.dispatch_counted = false;
+    if (scheduler.wake_scheduler_) scheduler.wake_scheduler_();
+}
 void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     if (!event_driven_) return;
     auto &task = tasks_[index];
@@ -172,7 +184,8 @@ std::vector<size_t> TaskSetManager::take_work(TaskSchedulerQuery &scheduler, Sch
         if (requests_[i].spec.identity.attempt_id == event.second) queue_task(i);
     }
     if (!zombie_ && !scheduler.preparation_busy_ && !offers.empty()) {
-        auto permits = TaskSchedulerQuery::preparation_limit_ - scheduler.preparations_;
+        auto permits = std::min(TaskSchedulerQuery::preparation_limit_ - scheduler.preparations_,
+            TaskSchedulerQuery::dispatch_pipeline_limit_ - scheduler.dispatch_pending_);
         for (auto i : pending_) { if (!permits) break; --permits; queue_task(i); }
     }
     while (!runnable_.empty() && work.size() < limit) {
@@ -232,6 +245,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if (task.submitting.valid()) {
                     if (!reply_ready(task.submitting)) continue;
                     try { task.submitting.get(); } catch (...) {}
+                    release_submission(task, scheduler);
                 }
                 if (task.reading.valid()) {
                     if (!reply_ready(task.reading)) continue;
@@ -252,6 +266,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 // custom Backend call still owns its lifetime is unsafe.
                 if (task.retiring.valid() && !reply_ready(task.retiring)) continue;
                 release_preparation(task, scheduler);
+                release_dispatch(task, scheduler);
                 task.output_hashes.reset();
                 if (std::chrono::steady_clock::now() > task.deadline ||
                     (scheduler.scheduling_.valid && !scheduler.scheduling_.valid(nodes[task.node].descriptor())))
@@ -342,6 +357,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // them by Attempt identity, including a validity race after refresh;
         // never let a retry inherit an old submit/status/validation reply.
         if (state.submitting.valid()) { try { state.submitting.get(); } catch (...) {} }
+        release_submission(state, scheduler); release_dispatch(state, scheduler);
         if (state.reading.valid()) { try { state.reading.get(); } catch (...) {} }
         if (state.reading_result.valid()) {
             release_result_read(state, scheduler);
@@ -413,6 +429,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (state.validating.valid() && !reply_ready(state.validating)) continue;
         if (state.active && nodes_[state.node].outputs_lost) {
             if (state.submitting.valid()) { try { state.submitting.get(); } catch (...) {} }
+            release_submission(state, scheduler);
             if (state.reading.valid()) { try { state.reading.get(); } catch (...) {} }
             if (state.validating.valid()) { try { state.validating.get(); } catch (...) {} scheduler.validation_busy_ = false; }
             state.candidate.reset(); state.prepared_result.reset();
@@ -422,7 +439,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         auto &request = requests[i];
         if (!state.active) {
             if (scheduler.transport_pool_ && (scheduler.preparation_busy_ ||
-                scheduler.preparations_ >= TaskSchedulerQuery::preparation_limit_)) continue;
+                scheduler.preparations_ >= TaskSchedulerQuery::preparation_limit_ ||
+                scheduler.dispatch_pending_ >= TaskSchedulerQuery::dispatch_pipeline_limit_)) continue;
             check(state.tries < options_.max_attempts, "attempt limit reached");
             auto &attempt = next_attempt_[{request.spec.identity.stage_id, request.spec.identity.task_id}];
             if (attempt >= options_.max_attempts) {
@@ -470,6 +488,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 // bounded queue is full, keep the reservation and retry enqueue.
                 state.serial_preparation = serial_preparation;
                 state.preparation_counted = true; ++scheduler.preparations_;
+                state.dispatch_counted = true; ++scheduler.dispatch_pending_;
                 if (serial_preparation) scheduler.preparation_busy_ = true;
             }
         }
@@ -502,6 +521,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             bool submitted = false, busy = false;
             if (scheduler.transport_pool_) {
                 if (!state.submitting.valid()) {
+                    if (scheduler.submissions_ >= TaskSchedulerQuery::submission_limit_) continue;
                     auto send = backend_->send(selected, request);
                     auto fence = callbacks_.submit_fenced;
                     auto work = scheduler.transport_pool_->submit([send, fence, control] {
@@ -513,9 +533,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         }
                         return 2;
                     }, completion(i, scheduler));
-                    if (work) state.submitting = std::move(*work);
+                    if (work) {
+                        state.submitting = std::move(*work);
+                        state.submission_counted = true; ++scheduler.submissions_;
+                    }
                     continue;
                 }
+                release_submission(state, scheduler);
                 const auto outcome = state.submitting.get();
                 submitted = outcome == 0; busy = outcome == 1;
             }
@@ -538,6 +562,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             if (!submitted) { lose(i, "submit unreachable/timeout"); continue; }
             state.submitted = true;
+            release_dispatch(state, scheduler);
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.task_timeout_ms);
             record(state.history_index, "running");
             // A push-capable Worker will notify the terminal transition. Only

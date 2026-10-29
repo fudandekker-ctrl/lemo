@@ -41,6 +41,7 @@ private:
     static uint32_t occupied(const Record &record);
     bool reserve(const SchedulingWorker &, const TaskIdentity &);
     bool reserve_prioritized(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &);
+    bool reserve_prioritized_view(const SchedulingWorker &, const TaskIdentity &, const SchedulingPredecessorView &);
     void release(const SchedulingWorker &, const TaskIdentity &);
     bool valid(const SchedulingWorker &);
     void finish_query(const SchedulingWorker &, const std::string &, bool);

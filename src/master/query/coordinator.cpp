@@ -3,6 +3,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
+#include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -61,6 +62,7 @@ struct NetworkCoordinator::Impl {
     bool used = false;
     std::atomic<bool> cancelled{false};
     std::mutex terminal_mutex;
+    DispatchFence dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool preserve_publication_staging = false;
     bool table_mode = false, partitioned_result = false;
@@ -166,12 +168,17 @@ struct NetworkCoordinator::Impl {
     }
 
     bool request_cancel(bool before_table_commit = false) {
-        std::lock_guard<std::mutex> lock(terminal_mutex);
-        if (cancelled.load()) return true;
-        if (terminal) return before_table_commit && table_handoff_published;
+        std::unique_lock<std::mutex> lock(terminal_mutex);
+        if (cancelled.load()) { dispatch_fence.close_and_wait(lock); return true; }
+        if (terminal) {
+            const bool accepted = before_table_commit && table_handoff_published;
+            if (accepted) dispatch_fence.close_and_wait(lock);
+            return accepted;
+        }
         if (table_mode) write_query_fence(job, query, QueryFence::Cancelled);
         cancelled.store(true);
         if (final_executor) final_executor->request_stop();
+        dispatch_fence.close_and_wait(lock);
         return true;
     }
 
@@ -193,9 +200,7 @@ struct NetworkCoordinator::Impl {
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
-            std::lock_guard<std::mutex> lock(terminal_mutex);
-            check_cancelled();
-            submit();
+            dispatch_fence.run(submit, [this] { check_cancelled(); });
         };
         callbacks.select_fenced = [this](const std::function<void()> &select) {
             std::unique_lock<std::mutex> lock(terminal_mutex, std::try_to_lock);
