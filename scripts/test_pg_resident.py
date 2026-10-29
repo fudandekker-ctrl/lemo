@@ -61,7 +61,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'native-query', 'native-values', 'native-relations', 'native-subqueries',
+    'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
@@ -78,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -7840,7 +7840,8 @@ def main():
             (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_supported':duplicate_sql,'status':'single ROW remains rejected; multi-argument COUNT covered by multi-count acceptance'},indent=2)+'\n')
             print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
-        if args.case in ('sql-udf-contract','extension-assessment'):
+        if args.case in ('native-sql-udf','sql-udf-contract','extension-assessment'):
+            if args.case=='native-sql-udf':query('SET cspark.native_planning=on')
             query('CREATE SEQUENCE public.udf_calls')
             definitions=[
                 "CREATE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+1'",
@@ -7874,6 +7875,25 @@ def main():
             query("CREATE OR REPLACE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+5'")
             assert query('EXECUTE udf_cached')==[['7']]
             query('DEALLOCATE udf_cached')
+            if args.case=='native-sql-udf':
+                for mode in ['force_generic_plan','force_custom_plan']:
+                    query('SET plan_cache_mode='+mode)
+                    statement=('native_udf_'+mode).encode()
+                    client.socket.sendall(packet(b'P',statement+b'\0SELECT public.udf_nested($1::integer),public.udf_args(b=>5,a=>$1::integer) FROM business.items WHERE id=0\0'+struct.pack('!H',1)+struct.pack('!I',23))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                    _,errors,description,_=client.read_until(b'Z');assert not errors and description,(mode,errors,description)
+                    offset=2;oids=[]
+                    for _ in range(struct.unpack('!H',description[:2])[0]):
+                        offset=description.index(b'\0',offset)+1;oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
+                    assert oids==[23,23],(mode,oids,description)
+                    for value,wanted in [(b'1',[['8','6']]),(None,[[None,None]])]:
+                        portal=(mode+('_null' if value is None else '_one')).encode()
+                        encoded=struct.pack('!i',-1) if value is None else struct.pack('!I',len(value))+value
+                        client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HH',0,1)+encoded+struct.pack('!H',0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                        rows,errors,actual_description,_=client.read_until(b'Z');assert not errors and rows==wanted and actual_description==description,(mode,value,rows,errors,actual_description,description)
+                        client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+                    query('DEALLOCATE '+statement.decode())
+                query('SET plan_cache_mode=auto')
+
             query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
             query('PREPARE udf_acl AS SELECT public.udf_nested(id) FROM business.items WHERE id=0');assert query('EXECUTE udf_acl')==[['7']]
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION public.udf_strict(integer) FROM PUBLIC; SET ROLE cspark_reader')
@@ -7885,6 +7905,9 @@ def main():
                 assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
             (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'argument_results':argument_results,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions including default/named arguments; extended argument demand not checked'},indent=2)+'\n')
+            if args.case=='native-sql-udf':
+                print('PASS native immutable SQL UDF strict/default/named/nested/cache/ACL/Describe',root)
+                return
             udf_supported=supported
             if args.case=='extension-assessment':
                 probes=[

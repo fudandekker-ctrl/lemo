@@ -1934,7 +1934,11 @@ void cspark_pg_prepare_native_query(ParseState *pstate,Query *query) {
         if(list_length(functions)>10000)cspark_pg_unsupported("function permission identity limit");
         query->externalFunctionChecks=functions;query->externalFunctionChecksSet=true;}
     check_function_permissions(query->externalFunctionChecks);
-    if(query->commandType==CMD_SELECT)native_prepare_query_types(pstate,query);
+    if(query->commandType==CMD_SELECT){
+        SqlInlineContext expansion={&query->externalFunctionChecks,NIL,0};
+        expand_sql_functions((Node *)query,&expansion);
+        native_prepare_query_types(pstate,query);
+    }
     else if(query->commandType==CMD_INSERT){ListCell *cell;foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY)cspark_pg_prepare_native_query(pstate,r->subquery);}}
 }
 static void validate_from(Node *node,PlanContext *context) {

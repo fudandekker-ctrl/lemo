@@ -365,3 +365,7 @@ DISTINCT ON无显式ORDER时先展开再选组；有显式ORDER且未引用SRF�
 原生入口的`--join-strategy auto|shuffle|broadcast-right`已贯通，保留原SQL右侧身份及实际图能力。
 合法right-build、直接同型宽键和所选交互已验收；Auto仍保守Hash，computed/non-equi和特殊完整域不因显式策略放宽。
 精确资格、fallback及证据见[原生Join策略](../work-items/native-join-strategies.md)，不代表CBO/AQE或raw入口切换完成。
+
+
+原生Query prepare同样复用既有immutable inline-only SQL scalar UDF展开：先保留原函数ACL身份，安全展开后交公共Analyzer定型，
+定义/ACL失效及参数签名沿现合同。范围和聚焦证据见[工作项](../work-items/native-sql-udf.md)，不表示通用Worker UDF注册已开放。
