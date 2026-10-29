@@ -23,6 +23,8 @@
 
 status 成功时返回服务登记的结果对象 key，文件通过现有 command 4 获取，不接受客户端路径。未成功的 key/hash 为空、bytes 为零。错误使用现有 RPC error，不伪装成成功正文。
 
+注册在 Registry 锁外读取 inventory；开始读取时记录成员是否存在、registration 和租约失效状态，安装时在锁内重新核对。期间已有新注册生效或租约失效状态变化时，拒绝旧读取结果，调用方须重新读取后重试；迟到请求不能覆盖新 incarnation 或清空新预留。同一有效注册关系的顺序重试仍返回原 registration，不重建容量账本。
+
 Worker inventory command 16 仍要求最前的 incarnation 信封；旧 v1 响应为 `CSPARK_WORKER_INVENTORY 1 "worker_id" "duckdb_version" task_protocol remote_protocol "hash_semantics" slots threads memory_bytes active_count "attempt_key"...`，活动 key 唯一且数量最多 4096。Remote v5 沿用 v4 全部输入来源和 publication 字段，末尾新增 `registration "token"`，托管 Worker submit 验证该 token。旧独立 Worker/静态入口仍支持 Remote v1–v4，不隐式依赖成员服务。
 
 inventory v3 在 v2 的资源 revision/ready/config 后追加 result_lease_protocol，当前 Worker 通告 1；客户端仍读 v1/v2，缺失能力明确为 0，不从 Task/Remote 版本推断。结果保留能力在同一进程代内固定，Registry 在同代资源更新时拒绝改变。远端游标查询在每个选中 Worker 的第一次任务准备中读取该能力（每查询最多缓存 256 个 endpoint/incarnation），要求精确版本 1；不支持时在该节点实际 Submit 前以 0A000 使查询失败，不会等到结果发布才发现。旧整文件查询不要求该能力，原注册兼容检查保持；混合能力集群尚未增加自动过滤/路由池，不会自动降级重提查询。托管检查在已有有界 I/O 池中执行，静态入口用相同准备顺序；记录 Attempt/预留并通过原关闭确认清理，不新增能力权威。

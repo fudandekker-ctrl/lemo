@@ -48,9 +48,27 @@ ClusterRegistry::Record *ClusterRegistry::find_locked(const SchedulingWorker &wo
 }
 std::string ClusterRegistry::register_worker(const std::string &id, const std::string &incarnation, const Endpoint &endpoint) {
     identity(id); identity(incarnation);
+    bool observed_member = false, observed_lost = false;
+    std::string observed_registration;
+    {
+        std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+        const auto found = records_.find(id);
+        observed_member = found != records_.end();
+        if (observed_member) {
+            observed_registration = found->second.member.worker.registration;
+            observed_lost = found->second.member.state == "lost";
+        }
+    }
     const auto inventory=NetworkClient(endpoint,rpc_timeout_ms_).inventory(incarnation);
     compatible(inventory,id);
     std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+    const auto current = records_.find(id);
+    // Network I/O stays outside the lock. A late reply cannot replace a newer
+    // registration or revive a lease that expired while inventory was read.
+    require(observed_member == (current != records_.end()) &&
+        (!observed_member || (current->second.member.worker.registration == observed_registration &&
+            (current->second.member.state == "lost") == observed_lost)),
+        "membership changed during registration");
     require(records_.count(id) || records_.size()<1024,"member registry full");
     for (const auto &entry:records_) if (entry.first!=id)
         require(entry.second.member.worker.endpoint.str()!=endpoint.str(),"endpoint already belongs to another Worker");

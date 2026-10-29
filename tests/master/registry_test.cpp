@@ -83,12 +83,60 @@ void worker_status_outbox(const fs::path &root) {
             "lost notification ACK changed registration or replayed execution");
     }
 }
+void concurrent_registration(const fs::path &root) {
+    for (const bool existing : {false,true}) {
+        ClusterRegistry registry(5000,2000);
+        std::promise<void> entered,release;auto reading=entered.get_future();auto resume=release.get_future().share();
+        std::atomic<bool> pause_old{false};
+        std::ostringstream inventory;
+        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+            << std::quoted(encode_worker_resources(WorkerResourceConfig{})) << " 1 1";
+        NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/(existing?"existing":"initial"));
+        fixture.set_rpc_handler([&](uint8_t command,const std::string &payload) {
+            check(command==worker_rpc::inventory_command,"unexpected registration race request");
+            std::istringstream in(payload);std::string incarnation;in>>std::quoted(incarnation);in>>std::ws;
+            check(bool(in.eof()) && (incarnation=="old" || incarnation=="new"),"invalid race fixture incarnation");
+            // Model an old inventory read still in flight when a new process
+            // registers at the same endpoint. Fault injection is fixture-only.
+            if(incarnation=="old" && pause_old.load()) {
+                entered.set_value();
+                check(resume.wait_for(std::chrono::seconds(5))==std::future_status::ready,"registration fixture gate expired");
+            }
+            return RpcResponse{0,inventory.str()};
+        });fixture.start();
+        if(existing)registry.register_worker("registration-race","old",fixture.endpoint());
+        pause_old=true;
+        auto stale=std::async(std::launch::async,[&] {
+            try {registry.register_worker("registration-race","old",fixture.endpoint());}
+            catch(const std::exception &error) {
+                return std::string(error.what()).find("membership changed during registration")!=std::string::npos;
+            }
+            return false;
+        });
+        struct Release {std::promise<void> &gate;~Release(){try{gate.set_value();}catch(const std::future_error &){}}} unblock{release};
+        check(reading.wait_for(std::chrono::seconds(1))==std::future_status::ready,"old inventory did not enter fixture");
+        const auto generation=registry.register_worker("registration-race","new",fixture.endpoint());
+        auto hooks=registry.scheduling();const auto worker=hooks.discover().at(0);
+        const TaskIdentity task{"registration-survivor",0,0,0};
+        check(worker.incarnation=="new" && hooks.reserve(worker,task),"new incarnation could not reserve work");
+        release.set_value();
+        check(stale.get(),"late old inventory was not explicitly fenced");
+        const auto member=registry.members().at(0);
+        check(member.worker.incarnation=="new" && member.worker.registration==generation && member.reserved==1 && member.occupied==1,
+            "late registration replaced the new incarnation or cleared its reservation");
+        check(hooks.valid(worker) && registry.task_status_sender("registration-race","new",generation).registration==generation,
+            "late registration invalidated the current sender");
+        check(registry.register_worker("registration-race","new",fixture.endpoint())==generation &&
+            registry.members().at(0).reserved==1,"same-generation retry was not idempotent");
+    }
+}
 int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
         fs::create_directory(root);
         worker_status_outbox(root/"status-outbox");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
+        concurrent_registration(root/"registration-race");
         {
             std::mutex wire_mutex;std::string inventory_wire;
             const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
