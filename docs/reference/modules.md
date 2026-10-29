@@ -127,8 +127,12 @@ opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角
 `master/query/query_service.cpp` 的 `describe_native` 仅分派到单独注入的 Describe resolver；
 CLI 组合层授权/固定来源后调用桥接库，未把 DuckDB 依赖引入 PG/frontend。
 `pg_adapter.cpp` 拥有分析模板与结果 C ABI handle，`pg_gateway.cpp` 只做有界异步 RPC。
-PG prepare/analyze 的 OID/typmod/coercion 装配尚未消费它，不能据 codec/服务存在宣称 VALUES 运行入口已接通。
-详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析-v1)。
+`pg/resident.c::cspark_pg_describe_native` 在 PG 侧持有请求/异步 RPC/结果生命周期，
+`plan_adapter.c::native_prepare_scope` 在含 VALUES 的 scope 树中消费结果，自底向上装配 PG
+OID/typmod/coercion、派生 Var 与缓存结果签名；不在 frontend 复制通用类型推导。
+Query18 分析与生产共用 builder 的 Binder 定型规则，内部 LogicalExpressionGet 跨 Worker
+能力用格式14/Task21 隔离，原有调度/输出权威不变。
+详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析-v1)和[VALUES 交接](protocols/frontend-master.md#原生-values-与-pg-类型交接)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

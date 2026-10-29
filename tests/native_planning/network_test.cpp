@@ -1,6 +1,7 @@
 // Read the platform declaration before DuckDB's internal __restrict macro.
 #include <spawn.h>
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/executor/executor.hpp"
@@ -2127,6 +2128,43 @@ void object_source_stages(const fs::path &root,const Worker &first,const Worker 
     }
     std::cout<<"PASS fixed shared object URI bags, direct Worker reads, typed empty, missing-object failure and selected-output repair\n";
 }
+void values_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const Schema output{{1,"k",{},true},{2,"n",{TypeKind::Decimal,12,3},true}};
+    bool feature=false;
+    for(uint32_t number=0;number<3;++number) {
+        auto sql=std::string("SELECT * FROM (VALUES (1::BIGINT,1.500::DECIMAL(12,3)),(NULL,0.125),(1,1.500)) v(k,n)");
+        if(number==1)sql+=" WHERE false";
+        if(number==2)sql="WITH q AS ("+sql+") SELECT k,n FROM (SELECT k,n FROM q) nested";
+        BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=18;owned.native_root=1;owned.relational=LogicalPlan{};
+        NativeQueryInput literal;literal.kind=NativeQueryInputKind::Values;literal.alias="s1";literal.schema=output;
+        literal.rows={{integer_expression(1),cast_expression(decimal_expression("1.500"),{TypeKind::Decimal,12,3})},
+            {null_expression({}),cast_expression(decimal_expression("0.125"),{TypeKind::Decimal,12,3})},
+            {integer_expression(1),cast_expression(decimal_expression("1.500"),{TypeKind::Decimal,12,3})}};
+        NativeQueryBlock block;block.inputs={literal};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=output;
+        block.projections={{"k",bind_column(1,"s1",output,"k")},{"n",bind_column(1,"s1",output,"n")}};
+        if(number==1)block.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+        owned.native_blocks={block};owned.relational->output_schema=output;
+        if(number==2){auto outer=block;outer.inputs={{0,1,"s1",output}};owned.native_blocks.push_back(outer);owned.native_root=2;}
+        auto plan=compile_native_query(owned,{},5);
+        for(const auto &stage:plan.stages)if(stage.native_fragment->values && !feature) {
+            feature=true;
+            require(stage.native_fragment->format_version==14 && native_task_protocol(*stage.native_fragment)==21,"VALUES capability mismatch");
+            auto request=task(root,"old-values",stage.id,*stage.native_fragment,{},{});request.spec.input_ports.clear();
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-values-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"VALUES dispatched to Task20 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 20 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task20 Worker accepted VALUES");
+        }
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)require(task.inputs.empty(),"source-free VALUES acquired file input");
+        NetworkCoordinator coordinator(root/("values-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(decode_plan(encode_plan(plan,"values"),"values"));
+        require(scalar(oracle,"WITH expected AS ("+sql+"), actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) d")==0,"VALUES Worker bag/type mismatch");
+    }
+    require(feature,"VALUES execution capability fixture was optimized away");
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -2140,6 +2178,7 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
+    values_stages(root,first,second,oracle);
     hash_stages(root,first,second,a,b,oracle);
     automatic_stages(root,first,second,a,b,oracle);
     aggregate_stages(root,first,second,a,b,oracle);
@@ -2157,7 +2196,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==20 && right.inventory(second.incarnation).task_protocol==20,
+    require(left.inventory(first.incarnation).task_protocol==21 && right.inventory(second.incarnation).task_protocol==21,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

@@ -1,3 +1,4 @@
+#include <duckdb/planner/operator/logical_expression_get.hpp>
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/state.hpp"
@@ -207,6 +208,16 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     require(depth < 128, "native fragment depth limit");
     using K = d::LogicalOperatorType;
     switch (op.type) {
+    case K::LOGICAL_EXPRESSION_GET: {
+        const auto &values=op.Cast<d::LogicalExpressionGet>();
+        require(op.children.size()==1 && !values.expr_types.empty() && values.expr_types.size()<=10000 &&
+            values.expressions.size()<=10000 && values.expressions.size()*values.expr_types.size()<=10000,"native VALUES input shape/budget");
+        for(const auto &row:values.expressions) {
+            require(row.size()==values.expr_types.size(),"native VALUES row width");
+            for(size_t i=0;i<row.size();++i)require(row[i] && row[i]->GetReturnType()==values.expr_types[i],"native VALUES cell type");
+        }
+        break;
+    }
     case K::LOGICAL_GET: {
         auto &get = op.Cast<d::LogicalGet>();
         require(get.function.bind == bind_source && get.bind_data && get.children.empty(),
@@ -300,6 +311,7 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
+    require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
     require(found != inputs.end(), "missing native fragment input");
@@ -344,7 +356,9 @@ std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &ro
     std::map<uint32_t, NativeFragmentSource> sources;
     std::function<void(d::LogicalOperator &)> visit = [&](d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
-            const auto &source = op.Cast<d::LogicalGet>().bind_data->Cast<SourceData>().source;
+            const auto &get=op.Cast<d::LogicalGet>();
+            require(get.function.bind==bind_source && get.bind_data,"native source collection requires source proxy");
+            const auto &source = get.bind_data->Cast<SourceData>().source;
             const auto inserted = sources.emplace(source.port, source);
             if (!inserted.second) check_source(inserted.first->second, source);
         }
@@ -420,6 +434,7 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
     const auto index = static_cast<size_t>(found - bindings.begin());
     if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
         auto &get = op.Cast<d::LogicalGet>();
+        if(get.function.bind!=bind_source || !get.bind_data)return {};
         auto scan = get.projection_ids.empty() ? index : get.projection_ids.at(index).GetIndex();
         const auto &column = get.GetColumnIds().at(scan);
         if (!column.HasPrimaryIndex() || column.IsVirtualColumn()) return {};
@@ -455,6 +470,11 @@ bool window_graph(d::LogicalOperator &root) {
 bool any_join_graph(d::LogicalOperator &root) {
     if(root.type==d::LogicalOperatorType::LOGICAL_ANY_JOIN)return true;
     for(auto &child:root.children)if(any_join_graph(*child))return true;
+    return false;
+}
+bool values_graph(d::LogicalOperator &root) {
+    if(root.type==d::LogicalOperatorType::LOGICAL_EXPRESSION_GET)return true;
+    for(auto &child:root.children)if(values_graph(*child))return true;
     return false;
 }
 bool window_ranges_graph(d::LogicalOperator &root) {
@@ -619,6 +639,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.window_frames = window_frames_graph(*plan.root);
         result.window_values = window_values_graph(*plan.root);
         result.window_ranges = window_ranges_graph(*plan.root);
+        result.values = values_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
         if(result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
@@ -666,6 +687,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
+        require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
         require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");

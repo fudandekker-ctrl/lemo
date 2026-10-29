@@ -121,6 +121,17 @@ Native Query v17补数值/日历RANGE偏移元数据，精确NUMERIC与INTERVAL�
 不得把局部候选裁剪越过窗口改变完整分区。含窗口的物化 CTE 当前不作总性提取证明，保留原生区域回退。
 窗口边界偏移的前端值校验和当前支持 frame 详见[窗口实施记录](../work-items/native-window.md)。
 
+原生 VALUES 已通过 Query18/Composition10 接入共享 Binder 分析与运行交接。
+含 VALUES 的 scope 树在 PG 冻结 Describe 前自底向上请求 `describe_native`，
+先固定共同列类型，再装配派生 Var/CTE/集合和当前表达式的 OID/typmod/coercion 及结果签名。
+类型来自同一 DuckDB builder，frontend 不重写另一套共同类型公式；
+Query18 的 `/` 和多态标量按原生定型，必要公开 INTEGER ABI 与显式声明边界仍保持。
+普通无表 SELECT1 的 PG 分类、未定标动态分数参数及相关/lateral/SubLinks 限制不由此放宽。
+内部 ExpressionGet 图采用格式14/Task21 的完整域，不能按源分区复制 VALUES。
+普通 Analyze/Describe 请求不执行数据，实际执行仍走正常 Stage/Task 和原权限/参数生命周期。
+具体版本、类型及 purpose 边界见[VALUES 协议](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)，
+实现和所选验证分别见[迁移记录](../work-items/native-planning-completion.md#原生-values-接入)。
+
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务
 `standard_planner`，也不进入 PG Executor。Portal 仍复查权限、映射及固定 Schema，

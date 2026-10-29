@@ -150,6 +150,32 @@ Rows run(d::Connection &connection, const NativeFragment &fragment,
     auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
     return collect(*result);
 }
+void values_runtime_contracts() {
+    d::DuckDB database(nullptr),other_database(nullptr);
+    d::Connection owner(database),receiver(other_database);
+    bool feature=false;
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT * FROM (VALUES (1::BIGINT,1.500::DECIMAL(12,3)),(NULL,0.125),(1,1.500)) v(k,n)",
+        "SELECT * FROM (VALUES (1::BIGINT),(NULL)) v(k) WHERE false",
+        "WITH v AS (SELECT * FROM (VALUES (1::BIGINT),(2),(NULL)) q(k)) SELECT k FROM (SELECT k FROM v) nested"}) {
+        auto plan=cspark::plan_native_query(owner,parse(owner,sql));
+        const auto fragment=cspark::serialize_native_fragment(owner,plan);
+        require(cspark::native_fragment_sources(*plan.root).empty(),"VALUES became a fixed source proxy");
+        require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"VALUES cross-instance bag or NULL/decimal mismatch");
+        if(fragment.values) {
+            feature=true;
+            auto schema=cspark::native_intermediate_schema(plan.types);
+            for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names.at(i);
+            const auto task=cspark::native_task_fragment(fragment,{},schema);
+            require(task.format_version==14 && cspark::native_task_protocol(task)==21,"actual VALUES graph lost Task21");
+            const auto decoded=cspark::decode_native_task_fragment(cspark::encode_native_task_fragment(task));
+            require(decoded.values && decoded.sources.empty(),"VALUES Task codec lost zero-source capability");
+            auto old=fragment;old.values=false;
+            fails([&]{(void)cspark::restore_native_fragment(receiver,old,{});},"VALUES graph capability mismatch");
+        }
+    }
+    require(feature,"VALUES capability fixture was optimized away");
+}
 void roundtrip_contracts() {
     const std::string sql = "SELECT x.k AS renamed, x.v+1 AS adjusted, upper(y.label) AS tag "
         "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
@@ -1798,6 +1824,7 @@ int main() {
         roundtrip_contracts();
         intermediate_batches_contract();
         rejection_contracts();
+        values_runtime_contracts();
         aggregate_state_contracts();
         distribution_contracts();
         automatic_stage_contracts();

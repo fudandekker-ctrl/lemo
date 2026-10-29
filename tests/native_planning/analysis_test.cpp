@@ -1,5 +1,7 @@
 #include "cspark/native_planning/analysis.hpp"
 #include "cspark/native_planning/query.hpp"
+#include <duckdb.hpp>
+#include <cmath>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -34,6 +36,27 @@ void contracts() {
     require(result.fields.size()==1 && result.fields[0].name=="value" && result.expressions.size()==2,"no-op cast lost observer or output name");
     const auto null=analyze_native_query(scalar(observe(1,null_expression({}))),{});
     require(null.expressions.size()==1,"NULL bypassed observer binding");
+    BoundExpression divide{ExpressionKind::Divide,{},true};divide.children={integer_expression(1),integer_expression(2)};
+    const auto division=analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(divide))),{});
+    require(division.fields[0].type.public_type==std::optional<DataType>(DataType{TypeKind::Double}),"nominal integer division replaced native DOUBLE result");
+    divide.children[1]=null_expression();
+    require(analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(divide))),{}).fields[0].type.kernel_type=="DOUBLE",
+        "NULL divisor changed native division type");
+    divide.children[1]=integer_expression(0);
+    require(analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(divide))),{}).fields[0].type.kernel_type=="DOUBLE",
+        "zero divisor changed native division type");
+    duckdb::DuckDB oracle_database(nullptr);duckdb::Connection oracle(oracle_database);
+    auto division_values=oracle.Query("SELECT 1::BIGINT/2::BIGINT,1::BIGINT/NULL::BIGINT,1::BIGINT/0::BIGINT");
+    require(!division_values->HasError(),division_values->GetError());auto division_chunk=division_values->Fetch();
+    require(division_chunk && division_chunk->GetValue(0,0).GetValue<double>()==0.5 && division_chunk->GetValue(1,0).IsNull() &&
+        std::isinf(division_chunk->GetValue(2,0).GetValue<double>()),"pinned DuckDB division oracle differs from adopted semantics");
+    BoundExpression absolute{ExpressionKind::Scalar,{},false};absolute.name="abs";absolute.children={numeric("-1.250")};
+    const auto inferred_absolute=analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(absolute))),{});
+    require(inferred_absolute.fields[0].type.public_type && inferred_absolute.fields[0].type.public_type->kind==TypeKind::Decimal &&
+        inferred_absolute.fields[0].type.public_type->scale==3,"nominal scalar result narrowed actual Decimal");
+    BoundExpression explicit_cast{ExpressionKind::Cast,{},false};explicit_cast.children={std::make_shared<const BoundExpression>(absolute)};
+    require(analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(explicit_cast))),{}).fields[0].type.kernel_type=="BIGINT",
+        "explicit CAST was removed with nominal hints");
     const auto numeric_null=analyze_native_query(scalar(observe(1,numeric(""))),{});
     require(numeric_null.expressions.size()==1,"NULL numeric metadata was not observed");
     const auto whole=analyze_native_query(scalar(observe(1,numeric("12345678901234567890123456789012345678"))),{});
@@ -74,6 +97,17 @@ void contracts() {
     require(opaque.fields[0].type.kernel_type=="HUGEINT" && !opaque.fields[0].type.public_type,"opaque HUGEINT was silently mapped to a public type");
     group.projections.push_back({"other",observe(2,sum)});group.output_schema.push_back({2,"other",{},true});source.query.relational->output_schema=group.output_schema;
     require(analyze_native_query(source,fixed).expressions.size()==1,"duplicate aggregates lost observer identities");
+    auto average=source;auto &average_block=average.query.native_blocks[0];
+    average_block.projections.resize(1);average_block.output_schema.resize(1);average.query.relational->output_schema=average_block.output_schema;
+    average_block.aggregates[0].function="avg";average_block.aggregates[0].type={};
+    require(analyze_native_query(average,fixed).fields[0].type.kernel_type=="DOUBLE","aggregate descriptor nominal type replaced native AVG result");
+    auto window=source;auto &window_block=window.query.native_blocks[0];window_block.aggregation=false;window_block.aggregates.clear();
+    NativeQueryWindow average_window;average_window.function="avg";average_window.type={TypeKind::Decimal,38,0};
+    average_window.arguments={bind_column(1,"s1",schema,"k")};window_block.windows={average_window};
+    BoundExpression window_reference{ExpressionKind::Scalar,average_window.type,true};window_reference.name="__cspark_native_window";window_reference.integer=1;
+    window_block.projections={{"average",observe(7,std::make_shared<const BoundExpression>(window_reference))}};
+    window_block.output_schema={{1,"average",average_window.type,true}};window.query.relational->output_schema=window_block.output_schema;
+    require(analyze_native_query(window,fixed).fields[0].type.kernel_type=="DOUBLE","window descriptor nominal type replaced native AVG result");
     auto missing=source;auto &unused=missing.query.native_blocks[0];unused.projections={{"value",integer_expression(1)}};
     unused.output_schema={{1,"value",{},false}};missing.query.relational->output_schema=unused.output_schema;
     unused.aggregates[0].arguments={observe(99,bind_column(1,"s1",schema,"k"))};

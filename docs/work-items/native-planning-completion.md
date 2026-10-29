@@ -55,7 +55,7 @@
 | 阶段 | 待完成行为 | 现有源码缺口 | 验收出口 |
 |---|---|---|---|
 | M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
-| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合及分组集合已接；仍缺typed RANGE、COUNT兼容、VALUES/series/ProjectSet、Cross/USING/DISTINCT ON | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
+| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES本批生产交接已实现、验证中；series/ProjectSet、Cross/USING/DISTINCT ON待补 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | PG `hasSubLinks` 拒绝；原生切分尚无完整依赖闭合区域与Mark完整域 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
 | M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
@@ -76,7 +76,8 @@ Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，
   新raw入口须在绑定前限制外部读/未准入table function，固定来源用结构化catalog view注册，
   共享原生内部编译管线；不能先旧BoundPlan再转原生。
 - 固定对象URI及非整数/非等值Join已有原生完整Gather闭环，已不属于最初切换阻塞；
-  VALUES/常量、generator/ProjectSet、Cross/USING与DISTINCT ON及SubLinks仍需原生接入。
+  VALUES 本批已接共享类型分析与生产交接，选定组合验证尚在收尾；
+  generator/ProjectSet、Cross/USING与DISTINCT ON及SubLinks仍需原生接入。
   Mark/Delim必须保留完整相关域，不能从普通outer Join能力自动推导。
 - 现有默认路径专项没有自动切native。新入口增加少量SQL通过，不等于旧能力已全部迁移；
   必须建立按功能族选择原生入口的专项覆盖。
@@ -126,15 +127,15 @@ REGR_COUNT采用明确的BIGINT宽度兼容映射，见[计数记录](native-agg
 typed numeric/calendar RANGE已接Query17/Task20并通过九项所选验证，见[帧记录](native-window-frames.md#有类型range偏移)。
 公共 NativeAnalysis 的值合同、无数据 Binder 分析器、独立 Describe resolver/RPC 及 C ABI 已实现，
 Query18/Composition10 承载分析模板与 VALUES 类型元数据，具体边界见下节。
-PG prepare/analyze 尚未消费公共分析结果，原生 VALUES 运行入口仍未开放；下一步完成冻结 Describe 前的
-OID/typmod/coercion 和派生 Var 装配，再接运行入口及真实 PG 参数/缓存/权限验证。
+PG prepare/analyze 已在含 VALUES 的 scope 树中消费公共分析结果，生产载荷和 Worker ExpressionGet 已接通；
+本批仍须完成真实 PG 参数/Describe、组合及能力拒绝的最终验证，见[VALUES 接入](#原生-values-接入)。
 其后继续 series/ProjectSet、Join 语法及 DISTINCT ON，继而 SubLinks 与入口切换。
 普通无表 SELECT1 的 PG 本地分类保持，VALUES/series 本已属于 business；
 默认切换、写入入口和旧链退出门槛仍未达成，整体目标继续进行。
 
 ## 共享原生分析交接
 
-本批实现 metadata-only 的公共 NativeAnalysis，未完成 PG prepare/runtime 的类型装配闭环。
+共享 NativeAnalysis 首批实现 metadata-only 合同；后续 PG 生产类型装配已接入，分别记录如下。
 当前协议的唯一维护位置是[共享原生类型分析](../reference/protocols/frontend-master.md#共享原生类型分析-v1)，
 模块归属见[模块参考](../reference/modules.md)；这里区分已经实现的内核交接与剩余迁移。
 
@@ -151,18 +152,12 @@ opaque 内核类型保留，不为适配已有 DataType 隐式窄化。
 固定 DuckDB `CreatePlan(unique_ptr)` 仍先经 `OptimizeStatement`；隔离实例没有 remote catalog，
 本批不执行 logical-plan 优化，但不能扩张成“没有进入任何名为 Optimizer 的入口”。
 
-### PG 侧剩余闭环
+### PG 生产交接
 
-旧 `normalize_values` 仍经 GraphAdapter::infer/union_type 决定共同 NUMERIC 精度；
-原生入口跳过该转换，不能仅靠 source0 或 nominal Decimal38,0 宣称 VALUES 齐平。
-尚须在 PG 冻结 Describe 前 bottom-up 调用公共 Binder 分析，先装配整袋 VALUES 列的
-coltypes/typmods/coercion、刷新派生 Var，再绑定 scope 最终输出。
-若中间表达式类型改变，必须按 Binder 结果重组，不能只改 Var 和最终 CAST；
-SELECT/GROUP BY 的精确 intern 身份、命名参数及 alias 语义也须由真实 PG 链路验证。
-Describe 宣告的公共边界 CAST 必须由实际执行计划落实，不能普遍给中间表达式插 CAST。
-未定标动态分数 NUMERIC 参数限制不因该分析接口放宽。
-PG 原函数权限列表须在类型装配前保留；缓存签名/失效、text/binary 参数、ACL 与取消仍待真实交接证据。
-本批未改 PG prepare/analyze 调用方，未开放原生 PG VALUES runtime，也未切换默认入口。
+共享分析首批没有改 PG prepare/analyze，也没有开放原生 VALUES runtime；
+后续接入已消费同一合同，见[原生 VALUES 接入](#原生-values-接入)。
+分析 magic、响应及 no-execution 约束继续由[协议文档](../reference/protocols/frontend-master.md#共享原生类型分析-v1)维护，
+不因 PG 接入而允许把分析模板作为执行计划提交。
 
 ### 源码与验证范围
 
@@ -185,3 +180,70 @@ pg_adapter、bound_plan、module_boundaries 通过；新分析测试暴露 ID �
 `20261029T184425Z-6e41154d` 的 native_analysis_network、module_boundaries 和 documentation 全部通过。
 初次增量编译曾错误调用 private Planner 重载，已恢复公开 API；这是编译错误，非环境依赖故障。
 不能据无数据 Binder 合同宣布 PG Prepare/VALUES 全链验收完成。
+
+## 原生 VALUES 接入
+
+本批在共享分析基线 `9655531` 上接生产链：`native_prepare_scope` 自底向上处理 VALUES、
+派生/CTE/集合与当前 scope 的结构化表达式，在缓存 Describe 前通过公共 Binder 分析落实
+PG OID/typmod/coercion、合法表达式重绑及最终公开边界；`resident.c` 负责 PG 侧异步请求和清理。
+该过程保留原函数 ACL，不调用旧 GraphAdapter 类型公式或 PG 业务 Executor。
+生产 Query18 和分析模板共用 `binder_types`：除法使用 `/`，多态内核返回类型不被 nominal hint
+窄化；既有 TextMeasure/TextPosition INTEGER ABI 和用户显式 CAST 保持。旧 Query<=17 不重解释。
+具体值/类型规范只维护在[VALUES 协议](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)。
+
+Worker 合同新增真实 LogicalExpressionGet 的格式14/Task21，保留完整 Single 域；
+纯 VALUES 不伪造源文件或把整袋复制进各分区，优化消去后按实际剩余图选协议。
+图恢复重验 VALUES 标志及单 child/行宽/类型/预算，不顺带开放任意 ChunkGet 等节点。
+旧 Worker20 在派发前拒绝，Remote7、Attempt/有效输出与恢复权威不变。
+协议细节见[Task21](../reference/protocols/task.md#task-v21-原生-values-图)。
+
+当前实现不代表整体迁移完成：series/ProjectSet、Join 语法/DISTINCT ON、SubLinks、写入与默认切换仍待后续。
+普通无表 SELECT1 继续 PG 本地分类；lateral/相关 VALUES、单元格 SubLinks、超精度/无限 NUMERIC
+与未定标动态分数参数不因本批放宽。公开输出无适配时仍需明确边界 CAST 或拒绝。
+
+### 源码依据与适配差异
+
+本批 Worker 实现实际只读核对固定 DuckDB 2.0.0 归档中的
+`src/include/duckdb/planner/operator/logical_expression_get.hpp`、
+`src/planner/binder/tableref/bind_expressionlistref.cpp` 及 parser 的
+`values_list_without_brackets.test` / `values_list_error.test`：
+保留原生整列共同定型、expected names/types 和 ExpressionGet+DummyScan 形状。
+另核对 common_subplan_optimizer、join_order/relation_manager、
+relation_statistics/relation_statistics_operator、window_self_join 的相关路径；
+未因这些路径未见 ChunkGet 就推断所有 optimizer 都无该节点，也未预开其他节点能力。
+PG 接入实现实际核对 PostgreSQL **17.4** 的以下具名源码与测试：
+
+- `src/backend/parser/parse_coerce.c::coerce_to_target_type` / `coerce_type_typmod`：合法类型与 typmod coercion；
+  `parse_oper.c::make_op`、`parse_func.c::ParseFuncOrColumn`：类型改变后按 PG API 重绑调用签名。
+- `src/backend/nodes/nodeFuncs.c::query_tree_mutator_impl`：在明确 scope 边界内更新表达式及派生引用；
+  `src/backend/utils/cache/plancache.c::CompleteCachedPlan` → `PlanCacheComputeResultDesc`：
+  必须在 PG 冻结缓存结果描述前装配类型，不能只在 Execute 改返回值。
+- `src/test/regress/sql/select.sql` 119–144 的 VALUES Join、派生及 UNION ALL；
+  `src/test/regress/sql/with.sql` 1044–1056 的 typmod 签名边界，仅作前端定型约束参照，
+  不据此开放递归 CTE。上游测试未在本批运行。
+
+采用差异是共同类型与表达式类型由 DuckDB 决定；PG 只按合法机制装配 coercion、调用签名、
+排序元数据及 Describe，原函数 ACL 身份保留。不新增 PG 业务执行或状态权威。
+当前只有 VALUES 及其受影响 scope 接入这个 Describe 定型流程，其余 scope 尚未全量迁移，
+不能据本批声明所有 PG 分析/表达式都已采用该公共内核。
+
+### 验证状态
+
+新增 `pg_native_values` 专项按 Simple/Extended、Statement/Portal Describe、固定 NUMERIC 参数、
+泛型/custom 计划、纯 VALUES 与派生/CTE/集合/混合来源/聚合/窗口选择用例验证生产交接；
+原生片段/网络检查跨实例数值/NULL/重复与旧 Worker20 拒绝，分析检查 Query18 生产定型与无数据合同。
+本批基线 `9655531`，最终范围证据如下（均经统一 runner）：
+
+- `20261029T185255Z-318f54e0`：PG 扩展、CLI 及所选测试构建和注册预检通过。
+- `20261029T185323Z-c45e4a22`：native_analysis、task_protocol、pg_gateway 通过；
+  此报告整体失败，暴露生产 format14 Stage gate、Registry 测试写死旧能力版本、
+  新 VALUES 恢复 fixture 的列名签名错误，均已修正。资源机制和类型比较没有放宽。
+- `20261029T185502Z-f7786b45`：native_fragment 与 cluster_registry 通过；
+  新 PG VALUES 场景的全部断言及验收文件已经完成，但脚本漏 return 误入其他场景，已修正测试控制流。
+- `20261029T185600Z-a1b274d3`：pg_native_values、既有 pg_native_query、
+  native_fragment_network、module_boundaries、documentation 全部通过。
+  覆盖 Statement/Portal Describe 一致、generic/custom、纯/混合来源、完整域、跨实例恢复及 Worker20 拒绝。
+
+没有按提交重复运行已覆盖的入口；这是本批聚焦验证，不替代整体切换后的最终回归。
+源码证据不等于运行了上游测试；未承诺物理多机、容量或生产 HA。
+本批本地提交，不推送，整体迁移及 main 集成门槛仍未完成。

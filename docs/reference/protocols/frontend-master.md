@@ -284,9 +284,34 @@ Describe 结果不授权执行、隐式 CAST 或能力回退。
 分配失败为 53200、其他已捕获标准异常为 XX000。异步 C ABI 的
 `cspark_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
 普通 plan field reader 不暴露分析模板字段。
-**当前 PG prepare/analyze 尚未调用这个公共分析交接，PG VALUES 运行入口仍未开放**；
-该接口不代表已经完成 OID/typmod/coercion、派生 Var 及缓存 Describe 的装配。
-剩余交接及本批证据见[迁移记录](../../work-items/native-planning-completion.md#共享原生分析交接)。
+PG native prepare 已在含 VALUES 的作用域树中调用该交接；运行载荷不携带观察器或未定型列提示。
+生产接入范围见[VALUES 类型交接](#原生-values-与-pg-类型交接)，分析内核证据见
+[迁移记录](../../work-items/native-planning-completion.md#共享原生分析交接)。
+
+### 原生 VALUES 与 PG 类型交接
+
+PG 原生路径的 VALUES 使用 Native Query18 / Composition10，不另增分析 wire 版本。
+`input_kind 1` 保留每行表达式和列顺序；共同列类型先由独立 `describe_native` 决定，
+执行载荷中的 `infer_numeric_columns` 必须为空，逐列按已固定 Schema 交给原生 VALUES Binder。
+不放开相关/lateral VALUES、单元格 SubLinks、series/ProjectSet 或无限/超精度 NUMERIC。
+普通无表 `SELECT 1` 保持 PG 本地分类，不因零来源分析能力改走业务执行。
+
+`cspark_pg_prepare_native_query(ParseState *, Query *)` 对含 VALUES 的 scope 树自底向上处理：
+先分析每个 VALUES input 的整袋共同类型，用合法 PG coercion 装配 coltypes/typmods/collations；
+再刷新派生 Var、CTE 和集合公共列，对当前 scope 的结构化表达式请求真实类型。
+观察结果用于按 PG API 重绑受影响运算符/函数、CASE 等表达式及 sort/group 元数据，
+最后落实公开结果的 OID/NUMERIC typmod 与声明边界。opaque 中间类型留在内核，
+不能映射成任意 PG 标量；最终输出无公开适配时明确拒绝，必要边界仍需显式 CAST。
+原函数权限列表在装配前保留，仍按既有缓存/Portal 生命周期核验权限与参数签名。
+该流程只作用于 VALUES 及受影响 scope，其余 scope 的分析尚未全量迁移。
+
+Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多态标量返回类型由 DuckDB 决定，
+不根据 PG nominal 类型给中间结果加提示 CAST；`/` 使用原生除法并定型为 DOUBLE，
+TextMeasure/TextPosition 的公开 INTEGER ABI 仍显式保持，用户声明的 CAST 也仍保留。
+旧 Query1..17 继续按原编码和表达式合同解释，不以新 Describe 重解释历史计划。
+Statement Describe、Portal Describe 和实际返回共用已冻结签名；不能根据本次参数值偷偷改类型。
+实际 VALUES 图需[格式14 / Task21](task.md#task-v21-原生-values-图)，优化消除后按剩余图选协议。
+实现与尚待完成的场景验证见[迁移记录](../../work-items/native-planning-completion.md#原生-values-接入)。
 
 ### 只规划解释 v1
 

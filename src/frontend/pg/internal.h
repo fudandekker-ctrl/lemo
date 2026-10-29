@@ -68,5 +68,6 @@ char *cspark_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
 void *cspark_pg_adapt_owned_plan(PlannedStmt *plan, ParamListInfo params);
 void cspark_pg_register_runtime(void);
 void cspark_pg_convert_query(ParseState *pstate,Query *query);
-void cspark_pg_prepare_native_query(Query *query);
+void cspark_pg_prepare_native_query(ParseState *pstate,Query *query);
+void *cspark_pg_describe_native(const CsparkPgQuery *query);
 #endif

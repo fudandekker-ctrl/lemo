@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v18 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v21 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 18 / Remote 7；托管集群接受 Task 5..18 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 21 / Remote 7；托管集群接受 Task 5..21 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -48,7 +48,7 @@
 已有 input_ports/output_ports/inputs。每个输入仍显式编码 `range 0`。
 原生二进制逐字节转成小写 hex 后再引用，不以 NUL 结尾、不使用 SQL 或修改旧 LocalPlan codec。
 
-当前原生格式为 1、引擎 v2.0.0，build identity 固定源归档 SHA-256 和 cspark 原生接口版本；
+格式 1 使用引擎 v2.0.0，build identity 固定源归档 SHA-256 和 cspark 原生接口版本；
 不匹配在解码/执行前拒绝。原生 payload 最多 1 MiB（hex 2 MiB），来源最多 128，
 port 限于 1..128，identity 非空、无 NUL、最多 4096 字节；Schema 沿公共合同校验。
 接收后还须由原生 codec 检查实际函数、来源标签、输入类型/列序及结果签名。
@@ -400,3 +400,24 @@ Worker重验单个ORDER键、实际字段身份/原生加减、offset类型与�
 零偏移和typed NULL优化仍按固定内核合同保留。旧Worker19在派发前拒绝，
 对象URI与其他图能力同时保留，Remote7和Attempt/选中输出权威保持。
 详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。
+
+### Task v21 原生 VALUES 图
+
+原生格式14新增内部 `LogicalExpressionGet` 能力，保存：
+
+```text
+native_values VALUES RANGE WINDOW_VALUES SET ANY WINDOW WINDOW_FRAMES COMPOSITION STATE_CODEC
+```
+
+VALUES 必须为 1，其他位反映实际图能力，沿用原来源、Schema、分区和 payload 字段。
+格式14要求 Single 完整输入域，不携带 Top-N 候选元数据；不将 VALUES 复制到每个来源分区。
+纯 VALUES 图可为零来源、零输入的完整 Task，混合来源沿既有完整 Gather 交接。
+实际图若已消去 ExpressionGet，则根据剩余图选择原格式，不由 Query18 强制升档。
+
+Worker 恢复时重新核对真实图的 VALUES 标志、单 child、列类型/行宽，以及最多10000行、
+10000列和10000单元格预算；逐单元表达式沿已有类型化原生检查。
+该门槛只开放 LogicalExpressionGet，不因名字相近放开任意 ChunkGet、TableFunction 或相关输入。
+旧 Worker20 在派发前拒绝，不能降级删标记；对象输入及窗口/集合等实际图能力同时保留。
+Task21 不改变 Remote7、Attempt 选择、完整输出验收、取消和恢复权威。
+PG 值描述与 Describe 类型交接见[原生 VALUES 协议](frontend-master.md#原生-values-与-pg-类型交接)，
+实现证据见[整体迁移记录](../../work-items/native-planning-completion.md#原生-values-接入)。

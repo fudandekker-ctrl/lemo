@@ -156,7 +156,9 @@ struct Session {
         else names.push_back(plan.source_name);
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         if(names.empty()) {
-            require(plan.graph && plan.graph->operators.version>=35 && plan.graph->operators.inputs.empty(),"source-less plan requires owned literal/empty relation");
+            require((plan.graph && plan.graph->operators.version>=35 && plan.graph->operators.inputs.empty()) ||
+                (plan.native_query && plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
+                "source-less plan requires owned literal/empty relation");
             return; // Submission still checks the principal; there is no source to refresh.
         }
         std::string request="read_context 1 "+quote(principal)+" "+std::to_string(names.size());for(const auto &name:names)request+=' '+quote(name);
