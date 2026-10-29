@@ -141,6 +141,19 @@ int main() {
         server.publish("payload", source);
         RpcClient(server.endpoint()).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact bytes changed");
+        for (const uint64_t expected : {199999ULL,200001ULL}) {
+            const auto destination=root/("length-mismatch-"+std::to_string(expected));
+            bool remote_failure=false;
+            try {RpcClient(server.endpoint()).download("payload",expected,destination);}
+            catch (const NetworkError &error) {remote_failure=std::string(error.what()).find("artifact size mismatch")!=std::string::npos;}
+            check(remote_failure && !fs::exists(destination) && !fs::exists(destination.string()+".download"),
+                "remote length mismatch lost its failure type or created partial output");
+        }
+        bool local_failure=false;
+        try {RpcClient(server.endpoint()).download("payload",200000,source);}
+        catch (const NetworkError &) {throw std::runtime_error("local destination error became a remote read failure");}
+        catch (const std::runtime_error &) {local_failure=true;}
+        check(local_failure,"existing local destination was overwritten");
         const auto unavailable = [&](const std::string &key) {
             bool rejected=false;
             try {RpcClient(server.endpoint()).download(key,200000,root/(key+"-download"));}

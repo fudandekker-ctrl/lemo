@@ -25,7 +25,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
     request(socket.fd, file_command, key);
     const auto response = read_header(socket.fd);
     if (response.first != 0) throw NetworkError(body(socket.fd, response.second));
-    require(response.second == bytes, "artifact size mismatch");
+    if (response.second != bytes) throw NetworkError("artifact size mismatch");
     const fs::path temporary = destination.string() + ".download";
     require(!fs::exists(destination), "download destination exists");
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);

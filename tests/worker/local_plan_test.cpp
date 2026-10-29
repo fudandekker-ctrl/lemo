@@ -596,6 +596,28 @@ void reader_contract(const std::filesystem::path &directory) {
     reader.fetch(7,file,output,[]{});
     require(fingerprint_local_file(output).sha256==fingerprint_local_file(source).sha256,"Reader fallback changed bytes");
     {
+        const auto short_file=directory/"reader-short",long_file=directory/"reader-long";
+        {std::ofstream bytes(short_file);bytes<<"short";}
+        {std::ofstream bytes(long_file);bytes<<"complete-block-with-extra-bytes";}
+        depot.publish("short",short_file);depot.publish("long",long_file);
+        ShuffleReadBudget lengths(100,1,1);
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        const auto check=[&]{require(std::chrono::steady_clock::now()<until,"length mismatch retained a read permit");};
+        for(const auto &key:{"short","long"}) {
+            auto mirrored=file;mirrored.key=key;
+            const auto destination=directory/(std::string("length-mirror-")+key);
+            auto lease=reader.fetch(41,mirrored,destination,check,&lengths,fingerprint_local_file(source).sha256);
+            require(bool(lease) && fingerprint_local_file(destination).sha256==fingerprint_local_file(source).sha256,
+                "wrong-length primary did not recover from its intact mirror");
+        }
+        auto broken=file;broken.key="short";broken.fallback_key="long";bool length_rejected=false;
+        const auto destination=directory/"both-wrong-length";
+        try {reader.fetch(42,broken,destination,check,&lengths);}
+        catch(const ShuffleFetchFailure &failure){length_rejected=failure.input==42;}
+        require(length_rejected && !std::filesystem::exists(destination) && !std::filesystem::exists(destination.string()+".download"),
+            "wrong-length replicas lost failed input identity or retained partial files");
+        auto permit=lengths.reserve_read(depot.endpoint(),check);
+        require(bool(permit),"wrong-length replicas retained the owner's read permit");
         const auto corrupt=directory/"reader-corrupt";
         {std::ofstream bytes(corrupt);bytes<<"corrupt!-block";}
         require(std::filesystem::file_size(corrupt)==std::filesystem::file_size(source),"corruption fixture must retain byte count");
@@ -1890,6 +1912,33 @@ int main(int argc,char **argv) {
                     "failed publication overwrote the preexisting artifact");
                 while(!client.close_query(server.incarnation(),failing.spec.identity.query_id)) {
                     require(std::chrono::steady_clock::now()<until,"failed publication did not drain on close");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            {
+                const auto short_file=directory/"worker-short-input",long_file=directory/"worker-long-input";
+                {std::ofstream bytes(short_file);bytes<<"short";}
+                {std::ofstream bytes(long_file);bytes<<"longer";}
+                require(fs::file_size(long_file)!=remote.files[0].bytes && fs::file_size(short_file)!=remote.files[0].bytes,
+                    "length failure fixture matched the expected Parquet size");
+                server.publish("wrong-length-primary",short_file);server.publish("wrong-length-mirror",long_file);
+                auto failing=remote;failing.spec.identity.query_id="wrong-length-input";
+                failing.files[0].key="wrong-length-primary";failing.files[0].fallback=server.endpoint();
+                failing.files[0].fallback_key="wrong-length-mirror";
+                client.submit(server.incarnation(),failing);
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                RemoteStatus failed;
+                do {
+                    failed=client.status(server.incarnation(),failing.spec.identity);
+                    if(terminal_task_status(failed.state))break;
+                    require(std::chrono::steady_clock::now()<until,"wrong-length Worker task deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                } while(true);
+                require(failed.state=="fetch_failed" && failed.failed_input==0 && !failed.result &&
+                    failed.detail.find("artifact size mismatch")!=std::string::npos,
+                    "Worker did not preserve the wrong-length input's fetch failure classification");
+                while(!client.close_query(server.incarnation(),failing.spec.identity.query_id)) {
+                    require(std::chrono::steady_clock::now()<until,"wrong-length task cleanup deadline");
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
             }
