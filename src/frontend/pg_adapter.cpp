@@ -214,7 +214,7 @@ struct Adapter {
             if(!b.kind)for(uint32_t i=0;i<b.outputs;++i)out.projections.push_back({text(b.target[i].name),native_expression(b.target[i].expression)});
             require(b.windows<=10000 && (!b.windows || b.window),"native window ABI dimensions");
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
-                require(w.arguments<=3 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
+                require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
                 window.function=text(w.function);window.type=type(w.type);if(w.type==1)window.type={TypeKind::Decimal,w.precision?w.precision:38,w.scale};
                 for(uint32_t j=0;j<w.arguments;++j)window.arguments.push_back(native_expression(w.argument[j]));
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
@@ -223,18 +223,19 @@ struct Adapter {
                 window.frame_unit=static_cast<NativeWindowFrameUnit>(w.frame_unit);window.exclusion=static_cast<NativeWindowExclusion>(w.exclusion);
                 if(w.filter)window.filter=native_expression(w.filter);
                 const bool extended=w.frame_unit || w.exclusion || window.function=="percent_rank" || window.function=="cume_dist";
-                result.native_query_version=std::max(result.native_query_version,native_extended_window(window.function,bool(window.filter))?15u:extended?11u:10u);
+                result.native_query_version=std::max(result.native_query_version,native_count_compat(window.function,window.arguments.size())?16u:native_extended_window(window.function,bool(window.filter))?15u:extended?11u:10u);
                 out.windows.push_back(std::move(window));
             }
             require(b.aggregates<=10000 && (!b.aggregates || b.aggregate),"native aggregate ABI dimensions");
             for(uint32_t i=0;i<b.aggregates;++i){const auto &a=b.aggregate[i];NativeQueryAggregate aggregate;
-                require(a.arguments<=2 && (!a.arguments || a.argument),"native aggregate ABI arrays");
+                require(a.arguments<=100 && (!a.arguments || a.argument),"native aggregate ABI arrays");
                 aggregate.function=text(a.function);aggregate.type=type(a.type);
                 if(a.type==1)aggregate.type={TypeKind::Decimal,a.precision?a.precision:38,a.scale};
                 aggregate.distinct=bool(a.distinct);
                 for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
                 if(a.filter)aggregate.filter=native_expression(a.filter);
-                out.aggregates.push_back(std::move(aggregate));result.native_query_version=std::max(result.native_query_version,13u);
+                const bool compatible=native_count_compat(aggregate.function,aggregate.arguments.size());
+                out.aggregates.push_back(std::move(aggregate));result.native_query_version=std::max(result.native_query_version,compatible?16u:13u);
             }
             require(b.grouping_sets<=4096 && (!b.grouping_sets || (b.grouping_set_sizes && b.grouping_set)),"native grouping sets ABI dimensions");
             for(uint32_t i=0;i<b.grouping_sets;++i){require(b.grouping_set_sizes[i]<=b.groups && (!b.grouping_set_sizes[i] || b.grouping_set[i]),"native grouping set ABI array");std::vector<uint32_t> set;for(uint32_t j=0;j<b.grouping_set_sizes[i];++j)set.push_back(b.grouping_set[i][j]);out.grouping_sets.push_back(std::move(set));}

@@ -57,7 +57,7 @@
 | M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
 | M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合及分组集合已接；仍缺typed RANGE、COUNT兼容、VALUES/series/ProjectSet、Cross/USING/DISTINCT ON | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | PG `hasSubLinks` 拒绝；原生切分尚无完整依赖闭合区域与Mark完整域 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
-| M4 写入与入口齐平 | INSERT SELECT/VALUES源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
+| M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
 | M6 默认切换 | PG、CLI新业务请求统一原生编译内核 | `resident.c` GUC默认false；普通SQL与旧BoundPlan仍分流 | 全能力矩阵明确，原生模式下跑受影响既有专项，缓存/权限/取消/写入交接验收后切默认 |
 | M7 兼容隔离与旧链退出 | 旧reader显式保留；重复PG Plan→自有图及自有语义lowering退出正常路径 | `cspark_pg_adapt_plan` PG图导出、`master/planning/relational.cpp` 自有lowering链及旧SQL binder | 查清全部生产消费者后隔离/删除；正常请求不依赖旧链；最终制品验收与文档闭环 |
@@ -73,11 +73,17 @@ Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，
   直接打开默认会使现支持INSERT退化。源查询应进入native，target/提交继续归现有StatementPlan与事务。
 - `src/cli/main.cpp` 和 `src/cli/cluster.cpp` 已将native信封送同一`compile_native_query`，
   但普通SQL仍经过旧`bind_sql/compile_feedback_query`，不能只切PG开关就宣称统一。
+  新raw入口须在绑定前限制外部读/未准入table function，固定来源用结构化catalog view注册，
+  共享原生内部编译管线；不能先旧BoundPlan再转原生。
 - 固定对象URI及非整数/非等值Join已有原生完整Gather闭环，已不属于最初切换阻塞；
   VALUES/常量、generator/ProjectSet、Cross/USING与DISTINCT ON及SubLinks仍需原生接入。
   Mark/Delim必须保留完整相关域，不能从普通outer Join能力自动推导。
 - 现有默认路径专项没有自动切native。新入口增加少量SQL通过，不等于旧能力已全部迁移；
   必须建立按功能族选择原生入口的专项覆盖。
+
+`cspark_pg_adapt_plan`作为通用owned转wire入口仍有正常消费者，M7退出的是后半段PG Plan→旧图生成器，
+不是按函数名删除native参数重绑/ACL/EXPLAIN路径。原PG专项含历史按需guard和计划文本断言，
+默认切换验收按DuckDB计算、明确PG协议例外和历史reader分别核对；原生失败不得切旧路径。
 
 保留本地系统/元信息查询的PG处理，不开放未支持的COPY/CTAS/RETURNING/ON CONFLICT等；
 旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。BoundPlan仍作为native信封容器，
@@ -115,5 +121,7 @@ M2聚合独立描述已接v13：DISTINCT/FILTER、stddev/var、covar/corr、regr
 退化CORR按DuckDB为NaN的差异已明确，不沿旧PG额外guard。
 GROUPING SETS/ROLLUP/CUBE与GROUPING已接v14，已补齐混合聚合暴露内部HUGEINT的切分保护，
 证据见[分组集合记录](native-grouping-sets.md)。取值/偏移窗口、窗口FILTER与已有统计函数已完成实现及九项所选验证（Query15/Task19），
-随后补COUNT适配和typed RANGE；多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
+COUNT参数向量与REGR_COUNT已接Query16/Composition8并通过七项所选验证，
+REGR_COUNT采用明确的BIGINT宽度兼容映射，见[计数记录](native-aggregate-expressions.md#count参数向量与regr_count)。
+下一批typed RANGE，再补VALUES/series/ProjectSet、Join语法及DISTINCT ON，继而SubLinks与入口切换。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。

@@ -17,6 +17,10 @@ inline void native_aggregate_contract(const std::string &name, size_t arguments,
     if((pair && arguments==2) || (single && arguments==1))return;
     throw std::invalid_argument("unsupported native aggregate name/arity");
 }
+// Metadata compatibility only; actual DuckDB aggregate/window contracts stay unchanged.
+inline bool native_count_compat(const std::string &name, size_t arguments) {
+    return (name=="count" && arguments>=2 && arguments<=100) || (name=="regr_count" && arguments==2);
+}
 inline bool native_value_window(const std::string &name) {
     return name=="lag" || name=="lead" || name=="first_value" || name=="last_value" || name=="nth_value" || name=="ntile";
 }

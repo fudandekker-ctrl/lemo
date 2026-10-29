@@ -2018,7 +2018,7 @@ static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *conte
     if(name && !strcmp(name,"stddev"))name="stddev_samp";
     if(name && !strcmp(name,"variance"))name="var_samp";
     if(name && !strcmp(name,"every"))name="bool_and";
-    const bool pair=pair_statistical_name(name);
+    const bool pair=pair_statistical_name(name) || (name && !strcmp(name,"regr_count"));
     const bool single=name && (!strcmp(name,"count") || !strcmp(name,"sum") || !strcmp(name,"min") || !strcmp(name,"max") || !strcmp(name,"avg") ||
         !strcmp(name,"stddev_samp") || !strcmp(name,"stddev_pop") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"bool_and") || !strcmp(name,"bool_or"));
     if(get_func_namespace(aggregate->aggfnoid)!=PG_CATALOG_NAMESPACE || !name || (!pair && !single) ||
@@ -2026,7 +2026,7 @@ static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *conte
         native_unsupported("unsupported_aggregate","native aggregate requires supported plain/distinct/filter pg_catalog call");
     List *args=NIL;foreach(cell,aggregate->args){TargetEntry *entry=lfirst_node(TargetEntry,cell);if(entry->resjunk)native_unsupported("unsupported_aggregate","native aggregate junk argument");args=lappend(args,entry->expr);}
     if(aggregate->aggstar){if(strcmp(name,"count") || args || aggregate->aggdistinct)native_unsupported("unsupported_aggregate","native star aggregate");name="count_star";}
-    else if(list_length(args)!=(pair?2:1))native_unsupported("unsupported_aggregate","native aggregate argument arity");
+    else if(!strcmp(name,"count")?(list_length(args)<1 || list_length(args)>100):list_length(args)!=(pair?2:1))native_unsupported("unsupported_aggregate","native aggregate argument arity");
     CsparkPgNativeAggregate *value=&context->native_aggregates[context->native_aggregate_count];
     value->function=pstrdup(name);value->type=out->type;value->precision=out->precision;value->scale=out->scale;
     value->arguments=list_length(args);value->distinct=aggregate->aggdistinct!=NIL;
@@ -2042,7 +2042,7 @@ static bool native_extended_aggregate(Node *node,void *opaque) {
     (void)opaque;if(!node)return false;check_stack_depth();
     if(IsA(node,GroupingFunc))return true;
     if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;const char *name=get_func_name(a->aggfnoid);
-        return a->aggdistinct || a->aggfilter || a->aggorder || !name ||
+        return (name && !strcmp(name,"count") && list_length(a->args)>1) || a->aggdistinct || a->aggfilter || a->aggorder || !name ||
             (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"));}
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_extended_aggregate,NULL,0);
     return expression_tree_walker(node,native_extended_aggregate,NULL);
@@ -2063,12 +2063,12 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
         int32 typmod=exprTypmod(linitial(window->args));
         if(typmod>=VARHDRSZ){typmod-=VARHDRSZ;out->precision=(typmod>>16)&65535;out->scale=typmod&2047;}
     }
-    bool pair=window->winagg && name && pair_statistical_name(name);
+    bool pair=window->winagg && name && (pair_statistical_name(name) || !strcmp(name,"regr_count"));
     bool single=window->winagg && name && (!strcmp(name,"count") || !strcmp(name,"sum") || !strcmp(name,"min") || !strcmp(name,"max") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"stddev_pop") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"bool_and") || !strcmp(name,"bool_or"));
     if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->runCondition || (!ranking && !lag_lead && !value_window && !pair && !single) || (window->aggfilter && !window->winagg))
         native_unsupported("unsupported_window_function","native window requires supported pg_catalog window or aggregate call");
     int arity=list_length(window->args);
-    if((ranking && arity) || (lag_lead && (arity<1 || arity>3)) || (value_window && arity!=(!strcmp(name,"nth_value")?2:1)) || (window->winagg && arity!=(window->winstar?0:pair?2:1)) || (window->winstar && strcmp(name,"count")))
+    if((ranking && arity) || (lag_lead && (arity<1 || arity>3)) || (value_window && arity!=(!strcmp(name,"nth_value")?2:1)) || (window->winagg && (window->winstar?arity!=0:!strcmp(name,"count")?(arity<1 || arity>100):arity!=(pair?2:1))) || (window->winstar && strcmp(name,"count")))
         native_unsupported("unsupported_window_function","native window argument count");
     if(slot<=context->native_window_count)return out;
     if(context->native_window_count>=10000)native_unsupported("unsupported_window_count","native window call limit");

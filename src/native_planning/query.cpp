@@ -1,5 +1,6 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/plan/native_scalar.hpp"
+#include "cspark/plan/native_aggregate.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include <duckdb/main/relation.hpp>
@@ -33,6 +34,22 @@ namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
 d::LogicalType value_type(DataType type) {return native_source_definition({1,"value",{{1,"v",type,true}}}).types[0];}
+// Keep COUNT compatibility inside native aggregate inputs. Filtering the
+// relation itself would remove groups whose arguments are all NULL.
+void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &arguments,
+    d::unique_ptr<d::ParsedExpression> &filter,bool distinct) {
+    for(const auto &argument:arguments) {
+        d::vector<d::unique_ptr<d::ParsedExpression>> child;child.push_back(argument->Copy());
+        auto present=d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL,std::move(child));
+        if(filter)filter=d::make_uniq<d::ConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,std::move(filter),std::move(present));
+        else filter=std::move(present);
+    }
+    if(distinct) {
+        d::vector<d::FunctionArgument> fields;
+        for(size_t i=0;i<arguments.size();++i)fields.emplace_back(d::Identifier("__cspark_count_"+std::to_string(i+1)),std::move(arguments[i]));
+        arguments.clear();arguments.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("struct_pack"),std::move(fields)));
+    } else arguments.clear();
+}
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
@@ -43,14 +60,22 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         d::vector<d::unique_ptr<d::ParsedExpression>> children;
         for(const auto &arg:call.arguments)children.push_back(expression(arg,unqualified));
         auto filter=call.filter?expression(call.filter,unqualified):nullptr;
-        return d::make_uniq<d::FunctionExpression>(d::Identifier(call.function),std::move(children),std::move(filter),nullptr,call.distinct);
+        const bool compatible=native_count_compat(call.function,call.arguments.size());
+        if(compatible)count_compat_arguments(children,filter,call.distinct);
+        const auto name=compatible?(call.distinct?"count":"count_star"):call.function;
+        return d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(children),std::move(filter),nullptr,call.distinct);
     }
     if(value->kind==E::Scalar && value->name=="__cspark_native_window") {
         require(windows && value->integer>0 && uint64_t(value->integer)<=windows->size(),"native window reference");
         const auto &call=windows->at(static_cast<size_t>(value->integer-1));
-        auto result=d::make_uniq<d::WindowExpression>("","",call.function);
-        for(const auto &arg:call.arguments)result->GetArgumentsMutable().emplace_back(expression(arg,unqualified,windows,aggregates));
-        if(call.filter)result->FilterMutable()=expression(call.filter,unqualified,windows,aggregates);
+        const bool compatible=native_count_compat(call.function,call.arguments.size());
+        auto result=d::make_uniq<d::WindowExpression>("","",compatible?"count_star":call.function);
+        d::vector<d::unique_ptr<d::ParsedExpression>> arguments;
+        for(const auto &arg:call.arguments)arguments.push_back(expression(arg,unqualified,windows,aggregates));
+        auto filter=call.filter?expression(call.filter,unqualified,windows,aggregates):nullptr;
+        if(compatible)count_compat_arguments(arguments,filter,false);
+        for(auto &argument:arguments)result->GetArgumentsMutable().emplace_back(std::move(argument));
+        result->FilterMutable()=std::move(filter);
         for(const auto &partition:call.partitions)result->PartitionsMutable().push_back(expression(partition,unqualified,windows,aggregates));
         for(const auto &order:call.order)result->OrderByMutable().emplace_back(
             order.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,

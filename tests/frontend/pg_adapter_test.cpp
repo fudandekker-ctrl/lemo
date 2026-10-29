@@ -309,6 +309,11 @@ int main(){
                 check(aggregate_plan.native_query_version==13 && aggregate_plan.native_blocks[0].aggregates.size()==1 &&
                     aggregate_plan.native_blocks[0].aggregates[0].distinct && aggregate_plan.native_blocks[0].aggregates[0].filter &&
                     cspark_pg_native_signature(aggregate_wire.c_str(),aggregate_value.get(),&error),"native aggregate ABI/version/signature");
+                {
+                    const CsparkPgExpr *pair_args[]={&id,&id};aggregate.arguments=2;aggregate.argument=pair_args;
+                    for(const auto &name:{"count","regr_count"}){aggregate.function=name;Handle compatible(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);check(bool(compatible),error.message);check(decode_bound_plan(cspark_pg_plan_wire(compatible.get())).native_query_version==16,"native compatible count ABI version");}
+                    aggregate.function="count";aggregate.arguments=1;aggregate.argument=arguments;
+                }
                 aggregate.distinct=0;Handle changed_aggregate(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);
                 check(bool(changed_aggregate) && !cspark_pg_native_signature(aggregate_wire.c_str(),changed_aggregate.get(),&error),"cached aggregate DISTINCT changed silently");
                 aggregate.distinct=1;aggregate.filter=nullptr;Handle changed_filter(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);
@@ -351,6 +356,8 @@ int main(){
                 rank.function="count";rank.arguments=1;const CsparkPgExpr *condition_args[]={&id};CsparkPgExpr condition{CSPARK_PG_IS_NOT_NULL,2,0,0,1,nullptr,condition_args};rank.filter=&condition;
                 Handle filtered(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(filtered),error.message);const auto filter_wire=std::string(cspark_pg_plan_wire(filtered.get()));check(decode_bound_plan(filter_wire).native_blocks[1].windows[0].filter!=nullptr,"window FILTER missing");
                 rank.filter=nullptr;Handle unfiltered(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(unfiltered) && !cspark_pg_native_signature(filter_wire.c_str(),unfiltered.get(),&error),"window FILTER signature changed silently");
+                rank.arguments=2;rank.argument=args;rank.filter=&condition;
+                for(const auto &name:{"count","regr_count"}){rank.function=name;Handle compatible(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(compatible),error.message);check(decode_bound_plan(cspark_pg_plan_wire(compatible.get())).native_query_version==16,"native compatible window count ABI version");}
                 rank.function="row_number";rank.arguments=0;rank.filter=&condition;Handle invalid_filter(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid_filter,"ranking FILTER accepted");rank.filter=nullptr;
             }
             derived.query=2;Handle invalid(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid,"cyclic native scope accepted");cspark_pg_plan_free(binding);

@@ -180,8 +180,8 @@ ExecutionPlan complete_native_region(d::Connection &connection,NativeLogicalPlan
     }
     PlanStage final;final.id=result.stages.empty()?1:result.stages.back().id+1;
     final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),std::move(inputs),std::move(output));
-    require(final.native_fragment->partitioning.scope==NativePartitionScope::Single,
-        "retained native region requires complete Single domain");
+    // Preserve the native graph's existing contract. This single Task receives
+    // every source row via Gather, which also satisfies any inferred Hash domain.
     task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
     result.result_stage=final.id;result.stages.push_back(std::move(final));
     result.strategy_reason=reason;
@@ -630,6 +630,9 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         (native_fragment_sources(*extension->children[0]).empty() || native_fragment_sources(*extension->children[1]).empty())) {
         const size_t live = native_fragment_sources(*extension->children[0]).empty() ? 1 : 0;
         auto &child = extension->children[live];
+        if(!exchange_types_supported(child->types))
+            return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+                "native outer extension region / complete Gather / internal types retained until public projection");
         const auto old_bindings = child->GetColumnBindings();
         NativeLogicalPlan producer; producer.types = child->types;
         const auto schema = native_intermediate_schema(producer.types);
@@ -691,6 +694,12 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
             "native complete Join region / complete Gather / unsupported Hash domain");
     }
+
+    // Preflight both sides before moving either child: a later failure must
+    // retain a complete graph, including its final public projection.
+    for(const auto &child:join->children)if(!exchange_types_supported(child->types))
+        return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+            "native Join region / complete Gather / internal types retained until public projection");
 
     ExecutionPlan producers[2];
     std::vector<NativeTaskSource> exchanges;

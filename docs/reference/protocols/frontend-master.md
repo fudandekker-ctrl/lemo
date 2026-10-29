@@ -197,6 +197,19 @@ PG INTEGER的NTILE由master在原生窗口结果外显式CAST；其他绑定、N
 旧版本不得夹带新窗口或FILTER。Portal签名保存函数、arity、FILTER结构和结果类型，当前参数值独立重绑。
 有偏移RANGE、窗口DISTINCT、IGNORE NULLS、多参数COUNT和REGR_COUNT继续按原准入边界处理。
 
+### 原生 COUNT 参数向量与 BIGINT 兼容
+
+Native Query v16 / Composition8仅在出现COUNT的2..100参数或双参数REGR_COUNT描述时使用；
+保持现有aggregate/window参数向量和FILTER字段，旧版本不接受新arity/函数，未知版本不降级。
+COUNT按所有参数非NULL计数，DISTINCT按完整参数元组；FILTER仍属于聚合或窗口，不能变成输入WHERE丢组。
+master构造原生BIGINT COUNT、IS NOT NULL过滤及必要的具名struct_pack去重；STRUCT仅在原生内部，
+不可进入公共Exchange Schema。REGR_COUNT保留原DOUBLE双参数、BIGINT/OID20及原函数权限，
+这是公开结果宽度兼容映射：DuckDB原REGR_COUNT返回UINTEGER，先调用再CAST不能恢复其计数域。
+
+不新增Task格式：实际图仍由已有COUNT/FILTER/原生scalar codec执行，窗口FILTER需要Task19；
+普通聚合按实际图沿既有最低能力。窗口DISTINCT仍未开放。
+实现与验证范围见[聚合记录](../../work-items/native-aggregate-expressions.md#count参数向量与regr_count)。
+
 ### 只规划解释 v1
 
 ```text

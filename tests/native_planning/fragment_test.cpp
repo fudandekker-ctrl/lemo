@@ -1285,6 +1285,73 @@ void native_aggregate_expression_contracts() {
     }
 }
 
+void count_compatibility_contracts() {
+    using namespace cspark;
+    const Schema source{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}};
+    const auto k=bind_column(1,"s1",source,"k"),v=bind_column(1,"s1",source,"v");
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=16;owned.native_root=1;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"count-source","s1",TableDefinition({},source)}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.aggregation=true;block.groups={k};block.output_schema={{1,"k",{},true},{2,"n",{},false}};
+    BoundExpression aggregate{ExpressionKind::Scalar,{},false};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    block.projections={{"k",k},{"n",std::make_shared<const BoundExpression>(aggregate)}};
+    owned.native_blocks={block};owned.relational->output_schema=block.output_schema;
+    const TableCatalog fixed{{"count-source",TableDefinition({"/count-a.parquet","/count-b.parquet"},source)}};
+    for(const auto &name:std::vector<std::string>{"count","regr_count"})for(bool distinct:{false,true}) {
+        auto input=owned;auto &query=input.native_blocks[0];
+        auto args=std::vector<Expression>{v,k};
+        if(name=="regr_count")for(auto &arg:args)arg=cast_expression(arg,{TypeKind::Double});
+        query.aggregates={{name,{},args,distinct,comparison_expression(">",v,integer_expression(20))}};
+        const auto encoded=encode_bound_plan(input);const auto decoded=decode_bound_plan(encoded);
+        require(encode_bound_plan(decoded)==encoded,"COUNT compatibility descriptor codec changed values");
+        const auto compiled=compile_native_query(decoded,fixed,5);validate_plan(compiled);
+        for(const auto &stage:compiled.stages) {
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(*stage.native_fragment));
+            d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+            auto restored=restore_native_task_plan(receiver,fragment);
+            const auto expected=native_source_definition({1,"result",fragment.output_schema});
+            require(std::vector<d::LogicalType>(restored.root->types.begin(),restored.root->types.end())==expected.types,
+                "COUNT compatibility exposed STRUCT or changed BIGINT result");
+        }
+        if(distinct)continue; // Window DISTINCT remains outside this capability.
+        auto window=input;auto &window_block=window.native_blocks[0];
+        window_block.aggregation=false;window_block.groups.clear();window_block.aggregates.clear();
+        NativeQueryWindow call;call.function=name;call.arguments=args;call.filter=comparison_expression(">",v,integer_expression(20));call.partitions={k};
+        window_block.windows={call};auto reference=aggregate;reference.name="__cspark_native_window";
+        window_block.projections[1].expression=std::make_shared<const BoundExpression>(reference);
+        const auto window_plan=compile_native_query(decode_bound_plan(encode_bound_plan(window)),fixed,5);
+        require(window_plan.stages.back().native_fragment->window_values &&
+            window_plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
+            "COUNT compatibility window lost its FILTER or complete partition");
+    }
+    auto wide=owned;wide.native_blocks[0].aggregates={{"count",{},std::vector<Expression>(100,v),true,{}}};
+    validate_plan(compile_native_query(decode_bound_plan(encode_bound_plan(wide)),fixed,5));
+
+    // Exercise the actual Join cut with a private STRUCT below the final
+    // public projection. Neither side may be moved before both are preflighted.
+    d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);execute(connection,"PRAGMA disable_optimizer");
+    register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    const NativeTaskSource a{1,source_a().identity,source};
+    const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> files{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
+    for(const auto &join:std::vector<std::string>{"JOIN","LEFT JOIN"}) {
+        const auto body="SELECT q.s.a AS n FROM (SELECT k,struct_pack(a:=v,b:=k) AS s FROM cspark_fragment_input_1()) q "+join+
+            " cspark_fragment_input_2() b ON q.k=b.k";
+        auto graph=plan_native_query(connection,parse(connection,body));
+        const auto compiled=lower_native_query(connection,graph,files,{{1,"n",{},true}},5);validate_plan(compiled);
+        require(compiled.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
+            compiled.stages.back().tasks.size()==1 && std::all_of(compiled.stages.back().tasks[0].input_ports.begin(),
+                compiled.stages.back().tasks[0].input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Gather;}),
+            "private STRUCT Join input did not retain native contract with complete Gather domain");
+        auto restored=restore_native_task_plan(connection,*compiled.stages.back().native_fragment);
+        auto actual=run(connection,serialize_native_fragment(connection,restored),bind_inputs(connection,true));
+        auto expected=connection.Query("SELECT a.v AS n FROM a "+join+" b ON a.k=b.k");
+        require(!expected->HasError(),expected->GetError().c_str());auto reference=collect(*expected);
+        std::sort(actual.begin(),actual.end());std::sort(reference.begin(),reference.end());
+        require(actual==reference,"complete STRUCT Join fallback changed NULL or duplicate semantics");
+    }
+}
+
 void grouping_sets_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);
@@ -1620,6 +1687,7 @@ int main() {
         single_source_stage_contracts();
         native_query_compile_contracts();
         native_aggregate_expression_contracts();
+        count_compatibility_contracts();
         grouping_sets_contracts();
         set_operation_stage_contracts();
         complete_join_stage_contracts();

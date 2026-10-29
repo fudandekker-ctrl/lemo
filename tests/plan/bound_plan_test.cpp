@@ -1658,6 +1658,13 @@ int main() {
                     check(encode_bound_plan(decode_bound_plan(encode_bound_plan(grouping)))==encode_bound_plan(grouping));
                     auto misplaced_group=grouping;misplaced_group.native_blocks[0].filter=gb.projections[0].expression;rejects([&]{encode_bound_plan(misplaced_group);});
                     misplaced_group=grouping;misplaced_group.native_blocks[0].groups={gb.projections[0].expression};rejects([&]{encode_bound_plan(misplaced_group);});
+                    for(const auto &name:{"count","regr_count"}){
+                        auto compatible=aggregated;compatible.native_query_version=16;auto &call=compatible.native_blocks[0].aggregates[0];call.function=name;call.arguments={left,left};
+                        const auto wire=encode_bound_plan(compatible);check(wire.find("CSPARK_NATIVE_COMPOSITION 8")!=std::string::npos && encode_bound_plan(decode_bound_plan(wire))==wire);
+                        auto old=compatible;old.native_query_version=15;rejects([&]{encode_bound_plan(old);});
+                        if(call.function=="count"){call.arguments.assign(100,left);check(encode_bound_plan(decode_bound_plan(encode_bound_plan(compatible)))==encode_bound_plan(compatible));call.arguments.push_back(left);rejects([&]{encode_bound_plan(compatible);});}
+                        else {call.arguments.pop_back();rejects([&]{encode_bound_plan(compatible);});}
+                    }
                     auto unnecessary_v13=composed;unnecessary_v13.native_query_version=13;rejects([&]{encode_bound_plan(unnecessary_v13);});
                 }
                 auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;
@@ -1713,6 +1720,12 @@ int main() {
                     w.filter=ref;rejects([&]{encode_bound_plan(filtered);});w.filter=integer_expression(1);rejects([&]{encode_bound_plan(filtered);});
                     w.filter={};rejects([&]{encode_bound_plan(filtered);});
                     auto bad_rank=windowed;bad_rank.native_query_version=15;bad_rank.native_blocks[0].windows[0].filter=comparison_expression(">",left,integer_expression(0));rejects([&]{encode_bound_plan(bad_rank);});
+                }
+                for(const auto &name:{"count","regr_count"}){
+                    auto compatible=windowed;compatible.native_query_version=16;auto &w=compatible.native_blocks[0].windows[0];w.function=name;w.arguments={left,left};w.filter=comparison_expression(">",left,integer_expression(0));
+                    const auto wire=encode_bound_plan(compatible);check(encode_bound_plan(decode_bound_plan(wire))==wire);
+                    auto old=compatible;old.native_query_version=15;rejects([&]{encode_bound_plan(old);});
+                    w.arguments.assign(101,left);rejects([&]{encode_bound_plan(compatible);});
                 }
                 auto invalid_window=windowed;invalid_window.native_query_version=9;rejects([&]{encode_bound_plan(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].function="lag";rejects([&]{encode_bound_plan(invalid_window);});

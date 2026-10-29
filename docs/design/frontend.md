@@ -88,6 +88,10 @@ Native Query v13增加独立聚合描述与块内调用引用，DISTINCT/FILTER�
 交原生Binder。原生去重改写可先完成全域去重，再对普通聚合应用已有state资格，
 不能按SQL表面标志禁止所有partial，也不能按函数名直接拆状态；见[聚合记录](../work-items/native-aggregate-expressions.md)。
 
+Native Query v16补多参数COUNT及REGR_COUNT，adapter保留原参数/权限与BIGINT结果合同，
+master用原生COUNT、聚合内非NULL过滤和元组DISTINCT构造等价计算。
+内部STRUCT保留在原生区域，不扩公共Schema，见[COUNT兼容](../work-items/native-aggregate-expressions.md#count参数向量与regr_count)。
+
 Native Query v14保存PG展开后的GROUPING SETS/ROLLUP/CUBE与GROUPING调用，master构造
 DuckDB GroupByNode和GROUPING_FUNCTION operator。集合位置、重复集合、显式空集、
 GROUPING参数位序及PG INTEGER结果沿明确合同保存；完整域和真实优化图决定分布资格，

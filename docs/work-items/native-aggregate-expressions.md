@@ -103,3 +103,31 @@ native_fragment与native_fragment_network通过，PG新增聚合/参数/原OID�
 七项选定入口均有有效通过证据：原四项组件复用首轮，规划/网络用结构修正后的三项补验，PG用最终报告。
 生产实现自首轮后未变；之后均为真实优化形状与新准入测试预期修正，不重复无关通过项。
 本记录与实现本地提交，不推送；未切默认或合并main。
+
+
+## COUNT参数向量与REGR_COUNT
+
+基线 `c313dfa`。Query16/Composition8补普通COUNT2..100参数与REGR_COUNT双参数，
+聚合保留DISTINCT/FILTER，窗口保留plain/FILTER；窗口DISTINCT另行准入。
+plain调用映射为原生count_star FILTER(original_filter AND每arg IS NOT NULL)，
+DISTINCT映射为count(DISTINCT struct_pack(具名参数))并保留同一filter。
+STRUCT外层非NULL不代表全部字段非NULL，故不能省略参数NULL条件；不将FILTER下推成关系WHERE。
+
+固定源码：项目 `scripts/pg_frontend.py` 注册count(any,VARIADIC any)，结果/状态BIGINT；
+PG17.4 `pg_proc.dat` 的REGR_COUNT公开int8、FUNC_MAX_ARGS100及原绑定/函数权限保留。
+DuckDB2 `count.cpp` 的BIGINT state/result；`regr_count.cpp`与header使用uint64状态但UINTEGER输出，
+Finalize超UINT32报错；原生 `combine_aggr_count_overflow.test`亦覆盖该边界。
+因此REGR_COUNT明确采用BIGINT COUNT兼容映射，不宣称与窄kernel全值域相同，不靠外层CAST掩盖。
+已读 `struct_pack.cpp`、`distinct_aggregate_data.cpp`与struct/distinct/NULL相关测试，
+采用原生字段类型比较及去重，不做文本拼接key或旧PG求值guard。
+
+内部STRUCT不开放公共类型。Join左右及outer-extension候选均在移动子树前预检Exchange类型，
+不支持则保留完整原生区域；1个最终Task以Gather取得全部来源，保留原图自然Hash契约，
+复用typed execution已有完整输入分支与旧Worker验证，不重新解释Single/Hash标签或增加Task能力。
+
+准备 `runs/test-runner/20261029T173133Z-429426b4/report.json` 通过；
+所选 `native_fragment/native_fragment_network/pg_adapter/bound_plan/pg_native_query/module_boundaries/documentation`
+报告 `runs/test-runner/20261029T173422Z-ed034e98/report.json` 全部通过。
+网络11例含真实NULL/tuple去重/组合/窗口及丢输出重算；PG20例含100/101参数边界、
+generic/custom、BIGINT Describe及原COUNT/REGR_COUNT撤权；独立片段与Exchange不公开STRUCT。
+小数据与类型/状态边界证据不代表实际40亿行容量验收。

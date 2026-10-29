@@ -1689,7 +1689,7 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
     struct Case {std::string sql;Schema output;bool empty=false,join=false,recovery=false;};
     auto global_statistics=statistics;global_statistics.erase(global_statistics.begin());
     auto global_distinct=distinct;global_distinct.erase(global_distinct.begin());
-    const std::vector<Case> cases{
+    std::vector<Case> cases{
         {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g",distinct},
         {"SELECT "+dedup+" FROM "+a,global_distinct},
         {"SELECT g,"+statistical+" FROM "+a+" GROUP BY g",statistics},
@@ -1732,10 +1732,38 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
         {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY GROUPING SETS ((g))",
             Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}}}
     };
+    // Public multi-COUNT/REGR_COUNT are built as these native COUNT forms;
+    // STRUCT is internal tuple identity, while every public count stays BIGINT.
+    const Schema counted{{1,"g",{},true},{2,"n",{},false},{3,"paired",{},false},{4,"triples",{},false}},
+        global_counted{{1,"n",{},false},{2,"paired",{},false},{3,"triples",{},false}};
+    const std::string multi_count="count(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL) AS n,"
+        "count(DISTINCT struct_pack(a:=x,b:=y)) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL) AS paired,"
+        "count(DISTINCT struct_pack(a:=g,b:=x,c:=p)) FILTER (WHERE g IS NOT NULL AND x IS NOT NULL AND p IS NOT NULL) AS triples";
+    cases.push_back({"SELECT g,"+multi_count+" FROM "+a+" GROUP BY g",counted,false,false,true});
+    cases.push_back({"SELECT "+multi_count+" FROM "+a,global_counted});
+    cases.push_back({"SELECT "+multi_count+" FROM "+a,global_counted,true});
+    cases.push_back({"SELECT g,count(*) FILTER (WHERE p AND x IS NOT NULL AND y IS NOT NULL) AS n,count(*) FILTER (WHERE false AND x IS NOT NULL AND y IS NOT NULL) AS paired,count(*) FILTER (WHERE NULL::BOOLEAN AND g IS NOT NULL AND x IS NOT NULL AND p IS NOT NULL) AS triples FROM "+a+" GROUP BY g",counted});
+    cases.push_back({"SELECT g,"+multi_count+" FROM "+a+" GROUP BY ROLLUP(g)",counted});
+    cases.push_back({"WITH q AS MATERIALIZED (SELECT g,"+multi_count+" FROM "+a+" GROUP BY g) SELECT * FROM q",counted});
+    cases.push_back({"SELECT g,"+multi_count+" FROM "+a+" GROUP BY g EXCEPT ALL SELECT g,"+multi_count+" FROM "+b+" GROUP BY g HAVING count(*)>999999",counted,false,true});
+    cases.push_back({"SELECT g,"+multi_count+" FROM "+a+" GROUP BY g ORDER BY paired DESC,g NULLS LAST LIMIT 2",counted});
+    cases.push_back({"SELECT l.g,count(*) FILTER (WHERE l.x IS NOT NULL AND r.y IS NOT NULL) AS n,count(DISTINCT struct_pack(a:=l.x,b:=r.y)) FILTER (WHERE l.x IS NOT NULL AND r.y IS NOT NULL) AS paired,count(DISTINCT struct_pack(a:=l.g,b:=r.x,c:=r.p)) FILTER (WHERE l.g IS NOT NULL AND r.x IS NOT NULL AND r.p IS NOT NULL) AS triples FROM "+a+" l JOIN "+b+" r ON l.g=r.g GROUP BY l.g",counted,false,true});
+    const std::string count_frame="(PARTITION BY g ORDER BY x NULLS FIRST,y NULLS FIRST,p NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP)";
+    cases.push_back({"SELECT g,count(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL) OVER "+count_frame+" AS n,count(*) FILTER (WHERE p AND x IS NOT NULL AND y IS NOT NULL) OVER "+count_frame+" AS paired,count(*) FILTER (WHERE g IS NOT NULL AND x IS NOT NULL AND p IS NOT NULL) OVER "+count_frame+" AS triples FROM "+a,counted});
+    cases.push_back({"SELECT g,count(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL) OVER (PARTITION BY g ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS n,count(*) FILTER (WHERE p AND x IS NOT NULL AND y IS NOT NULL) OVER (PARTITION BY g) AS paired,count(*) FILTER (WHERE g IS NOT NULL AND x IS NOT NULL AND p IS NOT NULL) OVER (PARTITION BY g) AS triples FROM "+a,counted});
     for(uint32_t number=0;number<cases.size();++number) {
         const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
         std::vector<NativeSourceFiles> inputs{fixed};if(item.join){auto rhs=source_files;rhs.source.port=2;rhs.source.identity="advanced-aggregate-rhs";inputs.push_back(rhs);}
         auto plan=compile_automatic(item.sql,inputs,item.output);
+        // No nested tuple may become a public Task source/output field.
+        for(const auto &stage:plan.stages) {
+            for(const auto &source:stage.native_fragment->sources)validate_schema(source.schema);
+            validate_schema(stage.native_fragment->output_schema);
+            duckdb::DuckDB exchange_database(nullptr);duckdb::Connection exchange_connection(exchange_database);
+            const auto restored=restore_native_task_plan(exchange_connection,*stage.native_fragment);
+            require(native_intermediate_schema(restored.root->types).size()==stage.native_fragment->output_schema.size(),
+                "internal COUNT tuple escaped the public Exchange schema");
+        }
         // Check actual restored operators: optimizer rewrites may produce
         // ordinary groups with a valid Hash proof from grouping-set SQL.
         for(const auto &stage:plan.stages)if(stage.native_fragment) {
@@ -1820,6 +1848,9 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
         if(item.sql=="SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY ROLLUP(g)" && !item.empty)
             require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(result.string())+") WHERE g IS NULL AND ((mask=0 AND n=3) OR (mask=1 AND n=18))")==2,
                 "GROUPING confused actual NULL group with synthetic grand total");
+        if(item.sql=="SELECT "+multi_count+" FROM "+a && !item.empty)
+            require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(result.string())+") WHERE n=12 AND paired=4 AND triples=3")==1,
+                "multi-COUNT lost NULL exclusion, duplicate tuple identity or input bag multiplicity");
         if(number==2)require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(result.string())+") WHERE g=1 AND "
             "abs(v_pop-2.0/3)<1e-12 AND abs(v_samp-0.75)<1e-12 AND abs(c_pop-4.0/3)<1e-12 AND abs(c_samp-1.5)<1e-12 "
             "AND abs(corr-1)<1e-12 AND abs(mean_x-2)<1e-12 AND abs(mean_y-5)<1e-12")==1,
