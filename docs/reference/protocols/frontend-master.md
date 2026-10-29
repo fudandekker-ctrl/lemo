@@ -70,7 +70,7 @@ Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的
 
 ## 结构化 Query 状态 v1
 
-`CSPARK_CLUSTER 1 query_status "request-id"` 返回 `CSPARK_QUERY_STATUS 1 "id" state phase "sqlstate" "message"`，并续消费租约。phase 为 admission/planning/execution/publication/result；非错误状态 SQLSTATE 为空，cancelled 为 57014；当前不能结构化归因的规划/Worker 异常明确返回 XX000，保留最多 4096 字节诊断，不通过错误字符串猜测数据库错误码，也不承诺这些错误可重试。PG 自身解析/绑定/权限/取消的原生 SQLSTATE 应由 PG 保持。协议畸形/身份冲突及传输不可达仍是 RPC 错误，不冒充 Query 已经失败。旧 status 文件接口保留兼容。
+`CSPARK_CLUSTER 1 query_status "request-id"` 返回 `CSPARK_QUERY_STATUS 1 "id" state phase "sqlstate" "message"`，并续消费租约。phase 为 admission/planning/execution/publication/result；非错误状态 SQLSTATE 为空，cancelled 为 57014；规划阶段的 `std::invalid_argument`（不支持的计划/表达式）与 Worker 能力拒绝返回 0A000，保持前端相同异常的分类；当前不能结构化归因的其他规划/Worker 异常明确返回 XX000，保留最多 4096 字节诊断，不通过错误字符串猜测数据库错误码，也不承诺这些错误可重试。PG 自身解析/绑定/权限/取消的原生 SQLSTATE 应由 PG 保持。协议畸形/身份冲突及传输不可达仍是 RPC 错误，不冒充 Query 已经失败。旧 status 文件接口保留兼容。
 
 
 

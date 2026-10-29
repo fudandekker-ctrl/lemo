@@ -131,30 +131,18 @@ def main():
             wait_for(marker.exists, child)
             orphan = int(marker.read_text().splitlines()[0])
             epoch = next(operation.glob('[0-9]*'))
-            requests = list((epoch / 'dispatch/tasks').glob('*.remote'))
-            # Repeated submit of a running attempt is idempotent in the real Worker.
-            # Pick the exact running entry on this Worker; other task could be on healthy.
-            for f in requests:
-                remote = f.read_text()
-                fields = shlex.split(remote)
-                spec = shlex.split(fields[2])
-                if 'table_output' not in spec:
-                    continue
-                stage = spec[spec.index('stage') + 1]
-                query = spec[spec.index('query') + 1]
-                tid = spec[spec.index('task') + 1]
-                attempt = spec[spec.index('attempt') + 1]
-                key = 'q' + query.encode().hex() + f'-stage-{stage}-task-{tid}-attempt-{attempt}'
-                try:
-                    status = faulty.call(3, key)
-                except AssertionError:
-                    continue
-                assert status.startswith('running 1 '), status
-                faulty.call(2, remote)
-                assert faulty.call(3, key).startswith('running 1 ')
-                break
-            else:
-                raise AssertionError('no active native attempt found')
+            # Observe the active native attempt through the Worker's live
+            # inventory; master dispatch no longer writes request checkpoints.
+            inventory = shlex.split(faulty.call(16, ''))
+            assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '3'], inventory
+            active = inventory[11:11 + int(inventory[10])]
+            assert len(active) == 1, inventory
+            key = active[0]
+            attempt = int(key.rsplit('-attempt-', 1)[1])
+            status = faulty.call(3, key)
+            assert status.startswith('running 1 '), status
+            assert faulty.call(3, key).startswith('running 1 ')
+            assert not (epoch / 'dispatch/tasks').exists()
             # Kill actual Worker daemon; the Java writer can outlive it.
             faulty.process.kill(); faulty.process.wait(timeout=5)
             if phase == 'native-receipt':

@@ -22,6 +22,8 @@ cmake --build build
 
 Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/reference/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
 
+开发与验收的环境准备、注册检查和测试统一使用 `python3 scripts/run_tests.py`；上面的 bootstrap 命令用于部署说明，不代替测试入口。先用 `--list` 检查选择，再通过 `--suite ut|it|system|all`、`--tests`、`--jobs` 和 `--build-jobs` 控制范围与并发。完整参数、隔离与报告规则见[统一测试入口](docs/testing/runner.md)。
+
 依赖下载支持 macOS 和 Linux amd64/arm64；Linux 环境准备见[验证指南](docs/testing/environments/linux.md)，历史 Ubuntu ARM64 证据见[记录](docs/history/linux-validation.md)。平台下载支持不等于当前制品已在全部平台验证，Windows 进程启动尚不支持。
 
 ## 常驻集群示例

@@ -40,6 +40,7 @@ int main() {
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal) {
                 ++resolutions;
+                if(principal=="unsupported")throw std::invalid_argument("fixture unsupported planning expression");
                 if(principal=="reject")throw std::runtime_error("fixture planning failure \"quoted\"\nsecond line");
                 if(principal=="broken") {
                     const auto broken=source_binding("orders",TableDefinition({root/"broken.parquet"},raw_schema()));
@@ -241,10 +242,16 @@ int main() {
         call("release \"async-result\"");
         // Fail a real Worker read, then release the QueryService payload. The
         // separate archive must retain its original error and advisory snapshot.
+        call("submit_plan 1 \"unsupported-plan\" 3 \"unsupported\" "+quote(wire));
+        const auto unsupported=await_terminal("unsupported-plan");
+        check(unsupported.state=="failed" && unsupported.sqlstate=="0A000" &&
+            unsupported.message=="fixture unsupported planning expression",
+            "unsupported planner expression lost SQLSTATE");
+        call("release \"unsupported-plan\"");
         {std::ofstream corrupt(root/"broken.parquet");corrupt<<"invalid parquet fixture";}
         call("submit_plan 1 \"worker-failure\" 3 \"broken\" "+quote(wire));
         const auto failure=await_terminal("worker-failure");
-        check(failure.state=="failed" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
+        check(failure.state=="failed" && failure.sqlstate=="XX000" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
         const auto archive=session/".failure-diagnostics";
         auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
         const auto original_aqe=read_file(session/"worker-failure"/"aqe-diagnostics.json");

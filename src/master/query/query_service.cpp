@@ -657,6 +657,7 @@ struct ClusterQueryService::Impl {
             q->finished_ms=now_ms();
             if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
             else if(dynamic_cast<const WorkerCapabilityError *>(&e))q->sqlstate="0A000";
+            else if(q->phase=="planning" && dynamic_cast<const std::invalid_argument *>(&e))q->sqlstate="0A000";
             else if(q->publishing)q->sqlstate="08007";
             q->publishing=false;
             q->state=(q->cancel_accepted || dynamic_cast<const Cancelled *>(&e)) ? "cancelled" : "failed";

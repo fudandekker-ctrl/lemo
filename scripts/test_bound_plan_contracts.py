@@ -86,7 +86,7 @@ def main():
         names = ['id','amount','label','active','day']
         schema = Schema(*[NestedField(i+1,name,typ,required=False) for i,(name,typ) in enumerate(zip(names,types))])
         table = fixture.create_table('test.orders', schema=schema, properties={'format-version':'2'})
-        table.append(db.execute('SELECT * FROM orders').fetch_arrow_table())
+        table.append(db.execute('SELECT * FROM orders').to_arrow_table())
         snapshot = {'table_id': str(table.metadata.table_uuid), 'catalog_revision': 1,
                     'metadata_uri': table.metadata_location, 'snapshot_id': table.current_snapshot().snapshot_id}
         service = root/'catalog'
