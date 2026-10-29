@@ -24,6 +24,8 @@ endif()
 set(CSPARK_ICEBERG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../.deps/iceberg-pinned" CACHE PATH "Checksum-pinned iceberg-cpp sources")
 set(ICEBERG_CXX20_COMPAT ON CACHE BOOL "" FORCE)
 set(ICEBERG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+# CRoaring is a library-only dependency here; its CPM test/benchmark bootstrap is unnecessary.
+set(ROARING_USE_CPM OFF CACHE BOOL "" FORCE)
 set(ICEBERG_BUILD_BUNDLE ON CACHE BOOL "" FORCE)
 set(ICEBERG_BUILD_REST OFF CACHE BOOL "" FORCE)
 set(ICEBERG_BUILD_SQL_CATALOG ON CACHE BOOL "" FORCE)

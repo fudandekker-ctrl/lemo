@@ -245,6 +245,56 @@ cspark_label_tests(tooling ok bad)
             result = instance.run()
         return result, instance
 
+    def test_jvm_resource_lock_serializes_only_its_group(self):
+        names = ('external_catalog', 'hudi_cow', 'hudi_distributed', 'background')
+        fixture = self.root / 'resource_fixture.py'
+        fixture.write_text("""import json,pathlib,sys,time
+root=pathlib.Path(sys.argv[1]); name=sys.argv[2]
+active=root/'jvm-active'; ready=root/'background-ready'
+started=time.monotonic(); deadline=started+5
+if name=='background':
+    while not active.exists():
+        assert time.monotonic()<deadline, 'JVM fixture never started'
+        time.sleep(.005)
+    ready.write_text('ready')
+    while active.exists():
+        assert time.monotonic()<deadline, 'JVM fixture never completed'
+        time.sleep(.005)
+else:
+    active.mkdir()  # Fails if another JVM fixture is running.
+    try:
+        while not ready.exists():
+            assert time.monotonic()<deadline, 'background was globally serialized'
+            time.sleep(.005)
+        time.sleep(.05)
+    finally:
+        active.rmdir()
+(root/(name+'.json')).write_text(json.dumps([started,time.monotonic()]))
+""")
+        shutil.copyfile(runner.ROOT / 'cmake/TestResources.cmake', self.root / 'cmake/TestResources.cmake')
+        (self.root / 'CMakeLists.txt').write_text(
+            'cmake_minimum_required(VERSION 3.20)\nproject(resource_fixture NONE)\nenable_testing()\n'
+            + ''.join('add_test(NAME %s COMMAND "%s" "%s" "%s" %s)\n' %
+                      (n, sys.executable, fixture, self.root, n) for n in names)
+            + 'include(cmake/TestResources.cmake)\ninclude(cmake/TestLabels.cmake)\n')
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text().replace('core ok bad', 'core ' + ' '.join(names))
+                          .replace('tooling ok bad', 'tooling ' + ' '.join(names)))
+        result, instance = self.invoke('--tests', *names)
+        self.assertEqual(result, 0)
+        intervals = [json.loads((self.root / (n + '.json')).read_text()) for n in names]
+        for i in range(3):
+            for j in range(i+1, 3):
+                self.assertGreaterEqual(max(intervals[i][0], intervals[j][0]),
+                                        min(intervals[i][1], intervals[j][1]))
+        self.assertTrue(any(max(a[0], intervals[3][0]) < min(a[1], intervals[3][1])
+                            for a in intervals[:3]))
+        for test in instance.report['main_registration']:
+            properties = {p['name']: p['value'] for p in test['properties']}
+            self.assertFalse(properties.get('RUN_SERIAL', False))
+            if test['name'] != 'background':
+                self.assertIn('cspark_hudi_oracle', properties['RESOURCE_LOCK'])
+
     def test_real_failure_report_and_only_failed_rerun(self):
         result, first = self.invoke('--tests', 'ok', 'bad')
         self.assertEqual(result, 1)
@@ -348,6 +398,7 @@ cspark_label_tests(tooling ok bad)
     def test_parallel_slots_and_run_serial_with_real_ctest(self):
         root = self.root / 'parallel'; (root / 'cmake').mkdir(parents=True)
         shutil.copyfile(runner.ROOT / 'cmake/TestLabels.cmake', root / 'cmake/TestLabels.cmake')
+        shutil.copyfile(runner.ROOT / 'cmake/TestResources.cmake', root / 'cmake/TestResources.cmake')
         script = root / 'overlap.py'; events = root / 'events.jsonl'
         script.write_text('''import json,os,sys,time
 def emit(phase):

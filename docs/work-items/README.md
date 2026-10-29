@@ -18,6 +18,8 @@
 
 ## 前端与 SQL 接入
 
+- [测试资源隔离与全局串行约束审计](test-resource-isolation-20261029.md)
+
 - [resident 专项夹具与公共检查去重](resident-fixture-speedup-20261029.md)
 
 - [PG 全仓观察后的标量断言修正与目录连接观测](pg-regression-observations-20261029.md)

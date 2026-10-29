@@ -52,7 +52,7 @@ python3 scripts/run_tests.py --suite tooling
 
 默认测试槽位 `min(8, CPU 数, max(1, 物理内存 GiB / 2))`；默认构建并发使用同样的内存约束、上限 12。内存探测失败时按 4 GiB 保守处理，可通过参数覆盖。此值是防止默认串行或无上限并发的启发式起点，不是已有性能校准结果，也不保证系统此刻的空闲内存。
 
-CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽，system 占 4 槽；占用按本次 `--jobs` 上限截断，避免小机器无法调度。已有 `RUN_SERIAL` 保持，由 CTest 决定排队。增加并发不会减少断言、故障等待或数据规模，也不会取消原有串行隔离。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
+CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽，system 占 4 槽；占用按本次 `--jobs` 上限截断，避免小机器无法调度。JVM较重的 `external_catalog`、`hudi_cow`、`hudi_distributed` 共享 `cspark_hudi_oracle` 资源锁，彼此互斥但允许无关测试使用剩余槽位。已核对私有目录、动态端口和自有进程的 `internal_tables`、`metadata_loop`、`pg_internal`、`pg_domain_adoption` 沿槽位正常并发，不再全局串行。策略由 `cmake/TestResources.cmake` 维护；其他显式 `RUN_SERIAL` 仍由 CTest 遵守。增加并发不会减少断言、故障等待或数据规模，审计和验证见[资源隔离记录](../work-items/test-resource-isolation-20261029.md)。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
 
 ## 环境与隔离
 
