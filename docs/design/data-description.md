@@ -68,6 +68,49 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 
 运行时统计通过 Master AQE 反馈到剩余物理计划；初始广播、分布满足和复用不能全部推迟到调度时处理。统计估计、可复用输出身份与实际 Attempt 输出选择仍是三种不同事实。
 
+## 规划阶段的准入与失败边界
+
+规划结果只定义工作，不代表资源已预留、输出已存在或候选已被运行时采纳。沿现有编译链区分以下关口：
+
+| 关口 | 交付条件 | 不能作为通过依据的事实 |
+|---|---|---|
+| 原始语义 → 可执行关系图 | 必须降低处理完编译期子查询/作用域及消费描述，清理已消费的证明，再校验图 | 关闭可选优化器不能跳过必须降低；PG 已绑定不等于后端可执行 |
+| 关系改写 → 物理选择 | 改写后保留公共 Schema、固定来源、共享与求值边界；预算停止返回最后有效图 | 规则返回“有改写”或输出列名相同，均不是语义等价证明 |
+| Dataset → RDD | 上层物理要求/保证落实到实际 Split、分区域、桶数和父映射，并通过 RDD 校验 | 初步 RelationalDecision、点估计或单文件不能证明具体布局满足 |
+| RDD → Stage/Task | 编译固定边界、逐端口输入输出、字段映射与局部片段，校验最终执行图 | 窄依赖融合或 Exchange 复用不能丢失完整计算域及消费次数 |
+| 编译结果 → 运行时 | 交付计划与本次编译的来源/字段证据；运行时另行绑定 Attempt 和选中位置 | explain、编译诊断和逻辑到片段的链接不能授权物化复用 |
+
+合法但尚无 lowering 的形状可明确报告能力缺口；损坏图、字段丢失及非法改写不能靠重试或静默回退掩盖。未知统计或分布前提不足可以保守选择已有合法方案，但不能把非法候选当成“优化未命中”。对外错误分类由[查询协议](../reference/protocols/frontend-master.md)维护，计划版本由[BoundPlan 参考](../reference/protocols/bound-plan.md)维护。
+
+尚待完善的是各关口的统一说明与能力交接，以及更多属性的证明覆盖；不据此预定复制一套新 AST。新增能力须验证关闭优化、预算耗尽、字段改名/重复名、共享根和不兼容布局下的拒绝或保守行为。当前源码核对入口见[模块参考](../reference/modules.md#模块生命周期补充核对)。
+
+## 计划、执行与交付能力的交接
+
+能力不是一个可比较的总版本号。接受公共语义、能够降低关系、能够读取 Task/Remote、能够绑定局部算子以及能够交付结果分别核对；某个外壳版本较新，不能推出其内嵌表达式或表格式能力已具备。
+
+| 能力域 | 当前检查位置 | 拒绝或回退边界 |
+|---|---|---|
+| 关系语义与 BoundPlan 编码 | frontend 生成，公共 codec 校验，master 必须降低 | 未知编码或非法描述拒绝；合法但 lowering 未覆盖的语义报告能力缺口，不转发给 Worker 试运行 |
+| 局部表达式/类型与 LocalPlan | 公共校验器核对完整字段/类型、逐项最低版本及结构，Worker 再绑定固定 DuckDB | 外层 BoundPlan/Task 版本不能替代内层最低要求；删除版本字段或守卫不是降级方式 |
+| Task/Remote、引擎及 Hash | 托管 Registry 注册时严格匹配其固定合同，当前代次资源更新另行核对 | 老编码 reader 可用不表示旧 Worker 可以加入当前集群；完整支持范围由[协议参考](../reference/protocols/task.md)维护 |
+| 查询结果交付 | Coordinator 的 Worker 准备回调核对游标所需结果保留能力 | 当前在选中 Worker 预留后、实际 Submit 前拒绝，不自动改选或降级到另一提交方式 |
+| 任务状态上报 | inventory 明确通告，Backend/调度按能力选择通知或保留的状态读取路径 | 这是已定义的控制路径兼容，不改变计算、结果交付和幂等身份，不能推广为任意功能可降级 |
+| 来源/表格式 | 来源适配固定 Schema、快照和合法读取形状；Writer/transaction 单独检查写入能力 | 元信息 describe 成功不等于可 scan/write；不能凭 Worker 能读 Parquet 绕过 delete files、类型或原生事务限制 |
+
+当前 inventory 没有完整的逐 LocalPlan 算子、类型、函数或最高内层版本能力清单。严格托管准入与共享 codec 是现有边界，不是通用能力协商。静态 CLI 的兼容读取路径也不能用来证明托管集群具备相同混部能力。具体取值、能力缺省值及缓存作用域统一由[能力准入参考](../reference/protocols/cluster.md#能力准入的检查层次)维护。
+
+### 能力缺口、策略回退与执行未知
+
+缺少统计或属性证明时，可以选择已有合法 Hash/Exchange 等保守策略；缺少 codec、算子、类型或结果交付能力时，不能把语义缺失解释成普通策略未命中。损坏计划与合法但未实现的语义仍分开处理；对外 SQLSTATE 不能仅凭“unsupported”诊断文字推断。
+
+Submit 前在某节点拒绝，仅证明未向该节点提交本次任务，不保证查询内其他任务尚未运行。查询失败仍须沿原取消、退役、Worker 关闭和预留核对路径退出。Submit 已发送而结果未知后，只能按原身份核对，不能降低协议、改变输出用途、重新解析 latest 或换请求重提来“兼容”。
+
+### 后续能力路由的前置条件（目标，未实现）
+
+若要支持按能力重选节点，应在最终必须降低及物理输出确定后收集真实 Task 要求，与成员能力快照比对，再沿原 offers/reserve/注册围栏接纳；不能仅从原 SQL 或最高外壳版本推测。能力变化、无匹配成员、暂时无容量与已派发未知分别处理，缓存绑定其声明的有效身份，不建立独立的资源或输出权威。
+
+这只规定设计前提，不引入需求汇总字段、自动路由池或协商协议。实现前还需决定能力声明粒度、版本更新/撤销、显式策略优先级与诊断分类；降级候选必须先证明相同输入域、Schema、键语义及输出/提交合同。当前继续明确拒绝，所读测试只证明其具体拒绝路径。
+
 ## 当前实现与剩余差距
 
 - [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
@@ -88,41 +131,20 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 
 复用位置仍只限已有 Hash/Broadcast/Gather 输出；Gather 不改变所有生产分区的完整读取要求。字段别名与消费映射由编译证据重验，实际读取由当前执行图和内存选中输出权威检查。Sort/Limit/TopK/窗口等顺序敏感形状缺少完整规范化证明时保守不复用，Range 未开放；这不构成对 AVG/SUM 的类型禁令。
 
-## 可关闭的安全投影规范化
+<a id="可关闭的安全投影规范化"></a>
+<a id="首个-rbo-规则切片"></a>
+## 关系改写的安全边界
 
-`RelationalOptimizerOptions::projection_normalization` 默认 false。关系优化阶段在已有规则批次之前，有界合并单消费者的连续纯投影，整体仍受既有 `max_changes` 上限约束；不开启时不进入该批处理，不提高原有16轮/256改动预算，不关闭既有 Exchange 复用。服务及 SQL/explain 入口通过 `--projection-normalization on|off` 传入同一编译选项。
+关系规则只在可证明安全的区域改写，保留稳定字段、完整类型/NULL、行袋、作用域、共享消费者与显式兼容求值边界。纯投影规范化不产生独立执行或发布边界，已有 Exchange 是否复用仍由物理准备证明。改写后须校验图和公共结果 Schema；达到预算时交付最后一个有效计划，不宣称达到不动点。
 
-该规范化仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由该规范化处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
+具体投影准入见[安全投影规范化](../reference/optimizer-framework.md#可关闭的安全投影规范化)，Filter/Join/裁列规则见[基础 RBO 边界](../reference/optimizer-framework.md#基础-rbo-规则的适用边界)，预算及编译期诊断由[优化器参考](../reference/optimizer-framework.md)维护；开关和默认值见[编译规则清单](../guides/deployment/cluster.md#编译规则清单)。
 
-复用原 `substitute` 的稳定字段映射、完整类型和精确 nullable 检查；保守 nullable 与实际非空常量不一致时保留边界。多消费者或显式共享根不能被删除/裁窄，公共输出 Schema 保持。每次改写重验 BoundPlan；记录 `normalize_projection` 改写及计划中的有效开关、次数和预算状态。纯函数规范化本身不产生新的执行/发布边界，后续 Dataset 等价识别继续决定已有 Exchange 是否共享。
-
-开关是编译设置，不加入运行时调度选项或公共 wire 版本。已编译执行图包含确定的 Stage/Task 和计划说明，活跃查询保持该选择；导出的计划文本仅用于诊断和 codec 校验，不授权查询重启续跑。固定制品的执行验证见[交付记录](../work-items/q14-q64-exchange-closeout.md)。
-
-## 首个 RBO 规则切片
-
-对照 Spark 4.0.1 的 [CombineFilters / PushPredicateThroughJoin / ColumnPruning](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala) 和 [ReorderJoin](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)，沿现有 `optimize_bound_graph` 增加四项默认开启的编译规则，不引入平行计划、动态插件 ABI、成本模型或运行时调度策略。
-
-有界轮次依次执行清理/Filter 合并与投影下推、Join 谓词下推、原有受限重关联及一般 InnerJoin 规则重排、需求裁列、连接键准备；下一轮继续清理新增投影。默认仍最多16轮、256次改写，四项规则共用预算。每个改写独立验证 BoundPlan，最终保留公共结果 Schema；规则、开关和预算耗尽状态继续进入现有编译说明。达到预算时交付最后一个有效计划，不承诺已到不动点。
-
-`reassociate-join` 另覆盖受限保留侧重关联：`(A LEFT JOIN B) INNER JOIN C` 在上层条件只依赖A/C时，可改为`(A INNER JOIN C) LEFT JOIN B`。输入、Join条件及共享边界必须通过严格安全证明；最终投影保持原候选行求值与NULL/重复行语义，不推广到nullable侧或其他outer类型。合同、上游identity及验证见[Q75记录](../work-items/q75-left-join-reassociation.md)。
-
-| 规则 | 当前适用条件与边界 |
-|---|---|
-| `combine-filters` | 单消费者相邻 Filter，两个谓词均不要求错误验收；保持 SQL 三值逻辑。共享根不删除。 |
-| `push-join-predicates` | 对 InnerJoin 条件及其上方单消费者 Filter，按完整 AND 项的字段引用分为左右单侧和剩余条件。单侧条件放到对应输入，跨侧及常量条件保留在 Join；OR 不拆分。先按 Join 输出表达式恢复输入字段，严格核对类型、NULL 和局部字段身份。 |
-| `prune-columns` | 从结果及共享根的完整 Schema 反向传播需求，裁剪 Project/InnerJoin 的未使用安全输出；先清理消费者表达式，再缩窄生产者。Filter 的谓词列仍保留，Schema 随子节点更新。聚合保留全部分组/聚合参数；其他算子作为完整输入需求边界。另在 Join/聚合输入增加必要的直接投影，以缩小 Exchange 输入；不修改来源 Schema 或固定读取域。 |
-| `reorder-inner-joins` | 展开单消费者 InnerJoin 和直接字段投影，按原叶序优先挑选存在连接条件的下一关系；只有无连接条件的中间 Join 数量严格减少才接纳。最多16个叶关系、32层展开、100000表达式处理预算，中间 Schema 不超过10000列；保持根 Schema、重复行和所有谓词。不是成本 Join 重排，也不保证消除非等值 Join。 |
-
-Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter/InnerJoin 区域；LIMIT、排序、聚合、外连接、子查询和显式共享根等均阻断该区域。算术、窄化 CAST 及其他未证明安全的可失败表达式保留原求值边界；沿用现有 `movable` 的安全整数常量和固定 substring 前缀证明，不扩大 Worker 的错误验收豁免。裁列保留所有需要验收的输出表达式；常量输出及 COUNT(*) 仍保留至少一个输入字段以保持行袋基数。多消费者需求取并集，公共输出及共享根不裁窄。
-
-开关入口见[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。实现与验证记录见[RBO 首片](../work-items/rbo-first-slice.md)；本节不宣称完整 Spark RBO、CBO 或通用 AQE 已完成。
-
-## 落地顺序与验收
+## 物理属性演进与验证约束
 
 1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。
 2. 当前支持的 Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键已在 Dataset 推导；后续复合键和集合输出仍需各自证明，来源无布局证明时保持未知。
 3. RDD 保留 Split、实际分区域、依赖映射及桶兼容校验，执行层继续沿用现有 Stage/Task、Attempt 和输出权威。统计反馈通过 Master AQE 修订剩余物理计划，不由 Worker 或 Table 层另行决策。
-4. 用单边与双边满足、字段改名、不同键、计算键、NULL 和不兼容布局检查行为；原 SQL 结果与字段契约保持，符合条件时少生成 Exchange。按当前任务约束采用基本功能和 Q14/Q64 验证，不为文档整理运行引擎回归。
+4. 用单边与双边满足、字段改名、不同键、计算键、NULL 和不兼容布局检查行为；原 SQL 结果与字段契约保持，符合条件时少生成 Exchange。验证范围按[测试选择规则](../testing/README.md#1-选择规则)及受影响行为确定；Q14/Q64 的历史验收不替代当前制品验证。
 
 本文规定职责与契约，具体类型字段、迁移切片和测试选择由实施时核对当前源码确定。它不将所有聚合、复合键、来源 Bucket 或自适应能力宣称为当前支持。
 
