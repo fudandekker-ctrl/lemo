@@ -1,8 +1,8 @@
 # 优化器框架审计与实施顺序
 
-审计基线 `70b03a0`；后续规则执行与诊断已按下文落地，验收见[执行框架记录](../work-items/optimizer-rule-execution.md)。本页区分现有实现、框架缺口和按需策略；未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，本轮实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
+审计基线 `70b03a0`；后续规则执行与诊断已按下文落地，验收见[执行框架记录](../work-items/optimizer-rule-execution.md)。本页区分现有实现、框架缺口和按需策略；未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，固定基线实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
 
-当前策略、Spark 4.0.1 对照与后续依赖统一见[策略迁移顺序](../development/optimizer-strategy-migration.md)。
+当前策略、Spark 4.0.1 对照与后续依赖统一见[策略迁移顺序](../development/roadmap.md)。
 
 ## 优先原则
 
@@ -19,10 +19,10 @@
 | CBO候选 | Join顺序复用纯Join估计；`relational.cpp`明确Hash/Broadcast选择；显式策略优先，缺失/溢出保守回退 | Hash/Broadcast已抽出纯候选评估，区分合法性、成本资格、输入统计质量、单位和最终选择；Join顺序补充区域/搜索汇总与回退原因，算法及阈值不变。详见下文CBO契约 |
 | 物理要求 | Dataset推导分布、落实Exchange，RDD核对实际分区域；统计不证明分布满足 | 所有新策略须经过同一物理准备及RDD校验，不能靠新策略旁路强制契约 |
 | AQE候选 | `dataset.cpp::select_adaptive_plan`组合纯候选，目前按skew→broadcast→coalesce顺序首个可用；选中物化输出提供实际规模 | 已补固定三项候选结果及跳过/稀疏/优先覆盖诊断，原优先级不变，不等于通用成本最优。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断) |
-| AQE激活/恢复 | `query/coordinator.cpp`依赖有效输出、保存证明及持久修订后激活；恢复核对修订链，规则不在恢复时重跑 | 已在原提案、证明核验、writer发布和各owner安装边界加入有界诊断；completed/failed/stopped分开，诊断不授权恢复。多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
+| AQE激活与失效 | `query/coordinator.cpp`依赖有效输出与证明核验，在查询内存中安装修订并激活；master 重启不接管旧查询 | 已在原提案、证明核验、writer发布和各owner安装边界加入有界诊断；completed/failed/stopped分开，诊断不授权恢复。多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
 | 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。CBO已补候选/搜索汇总；AQE已补候选/核验/激活结果；更细规则内部原因及预计/实际校准仍待按需推进；文本explain不是长期机器API |
 
-现有开关表共26项，混合逻辑规则、成本策略及物理准备策略；独立开关已存在，不能据此宣称统一插件框架完成。执行器的强制图/类型/输出检查和持久恢复核验不属于这26项可关闭策略。
+规则名称与默认值统一见[编译规则清单](../guides/deployment/cluster.md#编译规则清单)。逻辑规则、成本策略、物理准备与 AQE 分别保留职责；独立开关不代表通用插件框架完成。强制图、类型、输出和运行时修订核验不可关闭。
 
 ## RBO已有能力及暂缓项
 
@@ -46,7 +46,7 @@
 - [RuleExecutor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/RuleExecutor.scala)：具名Batch、Once/FixedPoint、改写完整性校验和规则诊断，作为阶段/生命周期参考。
 - [Optimizer](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)：规则按批次编排，并区分不可排除规则；用于审计缺口，不据此批量移植全部策略。
 - [CostBasedJoinReorder](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/CostBasedJoinReorder.scala)：搜索资格与行数/大小成本；cspark当前只有有界左深模型，不等同其搜索覆盖。
-- [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)：物化边界、剩余计划及分布要求；cspark保留自己的Attempt和持久恢复权威。
+- [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)：物化边界、剩余计划及分布要求；cspark保留自己的 Attempt 选择与查询内存状态权威。
 
 上述是源码机制对照，不是Spark运行对照，也不引入JVM生产规划链路。
 
@@ -88,7 +88,7 @@ fragment link 只证明分区内关系。反馈仅接纳同一逻辑节点在同
 
 成功发布计算输出后，Coordinator 从最终选中完整 ResultManifest 集合生成 `optimizer-feedback.txt`，绑定 query ID 和原 `execution.plan` SHA-256，校验实际身份、输出布局、重复 Task/Attempt 和溢出。只统计选中 Attempt，不把失败、被替换或失效输出累加。报告是计算诊断，不证明 Catalog 事务已提交、PG 已消费全部结果或数据可用于恢复。
 
-本切片对发生 AQE 定义变化的 Stage 保守标 `effective-stage-changed`；Stage 本身未变但上游生产谱系变化时标 `effective-input-lineage-changed`，固定来源上下文变化时标 `effective-source-context-changed`。只有本身及传递输入谱系保持不变的 Stage 才继续关联。即使实际变换保持全关系语义，也不凭 Stage ID 相同沿用旧 Task 覆盖证明。缺选中 Stage/port 分别标未知。恢复不重新编译、不加载旧反馈授权读取；先删除崩溃残留，成功后标 `missing-compilation-evidence`。更广的 AQE 修订映射需要沿已验证修订另补证明，不在本轮猜测。
+反馈关联对发生 AQE 定义变化的 Stage 保守标 `effective-stage-changed`；Stage 本身未变但上游生产谱系变化时标 `effective-input-lineage-changed`，固定来源上下文变化时标 `effective-source-context-changed`。只有本身及传递输入谱系保持不变的 Stage 才继续关联。即使实际变换保持全关系语义，也不凭 Stage ID 相同沿用旧 Task 覆盖证明。缺选中 Stage/port 分别标未知。反馈文件不授权恢复或结果复用；master 退出后旧查询失败。缺编译关联证据时标 `missing-compilation-evidence`。更广的 AQE 修订映射仍需沿有效修订补充证明。
 
 实际值分开表达 `actual_rows` 和 `actual_stored_bytes`（被观测 Stage 输出 Parquet 文件字节）；它不是原文件输入量、解压后逻辑有效载荷或 Hash 内存。manifest 不测逻辑字节，`actual_logical_bytes` 固定标未知，不计算跨单位字节偏差。行数比较区分 `exact-match/mismatch`、`within/exceeds-upper`、`estimate-unknown`；仅 Estimated 行数计算 q-error=max(预计,实际)/min(预计,实际)。均为零时 q-error=1；恰一侧为零标 `zero-mismatch`、q-error 未知，不生成无穷值。独立 rows 上界也有核验结果；违反证明只记录诊断，不改变计划或查询结果。
 

@@ -612,7 +612,7 @@ and independently decoded saved-request objects within one Attempt's query lease
 The ordinary caller/recovery file readers remain unchanged. Status renewal uses
 a per-Attempt minimum 5ms launch interval and can renew a running reply in the same
 turn; managed DAG polling has no additional post-poll sleep. See the bounded
-[SQL framework comparison](../work-items/framework-sql-overhead.md) for full timings,
+SQL framework comparison for full timings,
 preserved durability/selection checks, interference exclusions and recovery evidence.
 
 ### Frontend source and scheduler detail

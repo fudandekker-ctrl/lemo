@@ -23,7 +23,7 @@ This file defines how agents work in this repository. Project architecture, inte
 - Make the smallest complete change that satisfies the task. Explain any necessary scope expansion before proceeding beyond the assigned scope.
 - Work within the established architecture and technology choices. Do not independently change core responsibilities, the main execution path, public contracts or core runtime dependencies. If such a change is necessary, present source or reproduction evidence, impact and the smallest compatible alternative, then discuss it with the user.
 - Investigate missing capabilities along the existing implementation before proposing structural changes. Ordinary compatible implementation work within the authorized scope does not require repeated approval.
-- Follow the [document maintenance rules](docs/README.md#内容维护规则). Update the owning document when behavior or contracts change; link to existing conclusions instead of copying them.
+- Follow the [document maintenance rules](docs/README.md#内容维护规则). Update the owning document when behavior or contracts change; link to existing conclusions instead of copying them. Prefer editing the existing owner; add a document only for a durable question it cannot hold. Remove superseded conclusions and disposable process records instead of appending updates or automatically archiving them. Review duplicate ownership and distinguish experiments from current capabilities at delivery.
 
 ## Protecting work and artifacts
 
@@ -38,7 +38,7 @@ This file defines how agents work in this repository. Project architecture, inte
 - Select verification by affected behavior and contracts using the [testing rules](docs/testing/README.md). During iteration, run focused affected tests; prepare code, documentation, build and environment before one final scope-appropriate regression.
 - Before running tests, name the changed behavior, selected scenarios and reusable evidence. At delivery or merge, fill only evidence gaps for the final artifact and affected interactions; do not run whole module tiers or repeat suites merely because a commit or merge occurred. Use full regression when the impact cannot be reliably bounded, and record why.
 - Preview test registration and labels. Do not repeat quick checks covered by acceptance; broaden verification only for changed artifacts, failures, unresolved risks or an explicit repository requirement.
-- Separate environment/bootstrap failures from product failures. Documentation-only changes require content, local-link and diff checks, not engine regression. Run the module-boundary check when changing ownership or includes, as specified in the module reference.
+- Separate environment/bootstrap failures from product failures. Documentation-only changes require content, local-link and diff checks, not engine regression. Use the runner’s `documentation` check and review its advisory findings; it does not prove source/document agreement. Run the module-boundary check when changing ownership or includes, as specified in the module reference.
 - Report the actual artifact, selected verification scope, results, remaining uncertainty and commit/push status. Distinguish design from implementation, and implementation from validation; do not extrapolate beyond the tested artifact or environment.
 - Keep commits focused on complete behavior boundaries and use imperative subjects.
 

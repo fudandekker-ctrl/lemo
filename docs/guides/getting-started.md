@@ -25,7 +25,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j 2
 ```
 
-预期得到 `build/cspark`、`build/cspark_pg.so`，以及 `.deps/pg-portal/install/bin/psql`。DuckDB 固定为 v1.4.3，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。`--cpp` 同时准备 Worker 原生计划绑定所需的匹配头文件。
+预期得到 `build/cspark`、`build/cspark_pg.so`，以及 `.deps/pg-portal/install/bin/psql`。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。`--cpp` 同时准备 Worker 原生计划绑定所需的匹配头文件。
 
 这里使用 Debug 与现有首次构建入口保持一致，不作为性能测量配置。构建失败先检查系统依赖和 `.deps/pg-portal/` 中的构建日志，不进入后续启动步骤。已有 PG 安装的补丁不匹配时，按[升级隔离](deployment/frontend.md#升级与部署隔离)使用新依赖目录，保留原安装。
 

@@ -144,7 +144,7 @@
 - 源码参照 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`**：实际检查 `partitioning.scala::Partitioning.satisfies0/SinglePartition`、`EnsureRequirements.scala::ensureDistributionAndOrdering`、`WindowExecBase.scala::requiredChildDistribution`（无 PARTITION BY 要求 AllTuples）与 `ExchangeSuite.scala` 的 SinglePartition 交换结果测试。采用“完整 Single 可满足 AllTuples/聚簇要求”的约束；cspark 用自身持久化块集合复核，不引入 Spark RDD 运行时。不宣称执行过 Spark 测试。
 - **窗口帧（2 个首错）**：实际检查当前 pinned PG **17.4** 的 `planner.c::optimize_window_clauses`、`windowfuncs.c::window_ntile_support`、`nodeWindowAgg.c` offset 初始化及 `src/test/regress/sql/window.sql` 的帧优化回归。PG 仅改 frameOptions，保留旧 offset 指针；原 adapter 将旧指针误当有效边界。现使用 WindowAgg 的局部副本按 START_OFFSET/END_OFFSET 标志裁掉失效指针；不修改 PG 原计划。LocalPlan 仍保留全部约束，只拆分错误信息以标明失败条件。
 - **测试契约**：5 个类型用例检查共享 Hash Exchange 的两个逻辑输入和三桶读取；LIMIT 0 检查 Empty、无排序/输入初始化；恢复检查全部非结果 Stage 的精确任务集合而非旧固定数量。独立 Exchange-equivalence diamond 单测关闭 Hash satisfaction，以保留它要验证的交换边界；真实恢复仍使用默认优化。SIGKILL、Worker 重启、丢输出、预算与重复行比较保持。
-- 越过首错后检查到后续旧断言：NTILE 的 Filter/分区有限消费者已在现有前端与 Worker 需求掩码中实现，改验实际返回与未请求行错误隔离；相关来源见 [SQL 基础闭环](sql-foundations.md)。DuckDB 2.0 为 joined-table alias 自动去重列名，与 PG 重复显示标签不同；仅移除 oracle 中未引用的 alias，保留原 SQL 和严格标签、类型、行袋检查。另将原生零 FOLLOWING peer 诊断更新为 2.0.0 已修复的完整 peer 计数；LAG 有效帧 offset 的窄化表达式按已有 v65 初始化能力检查运行时溢出与正常结果，不再期待“不支持”。
+- 越过首错后检查到后续旧断言：NTILE 的 Filter/分区有限消费者已在现有前端与 Worker 需求掩码中实现，改验实际返回与未请求行错误隔离；相关来源见 SQL 基础闭环。DuckDB 2.0 为 joined-table alias 自动去重列名，与 PG 重复显示标签不同；仅移除 oracle 中未引用的 alias，保留原 SQL 和严格标签、类型、行袋检查。另将原生零 FOLLOWING peer 诊断更新为 2.0.0 已修复的完整 peer 计数；LAG 有效帧 offset 的窄化表达式按已有 v65 初始化能力检查运行时溢出与正常结果，不再期待“不支持”。
 
 ### 验证
 

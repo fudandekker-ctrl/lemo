@@ -1,613 +1,93 @@
-# 基准方法、计时与观测口径
+# 性能计量与诊断方法
 
-## TPC-DS / Spark SQL 对比基线
+源码核对：2026-10-29，`e326dd4`。本文说明当前查询、Worker 和 AQE 观测的范围及比较方法，不保存实验成绩、旧制品通过数或一次性输出目录。部署与优化开关见[使用手册](../guides/README.md)，测试准备与执行统一遵循[测试入口](runner.md)。
 
-2026-10-28 确定后续对比统一使用 TPC-DS、Parquet，以 Spark SQL 为主要比较对象，每次生成可独立打开的 HTML 报告。下文既有合成聚合、单机 DuckDB 和专项诊断仍可用于定位，不代替这套性能基线。
+## 测量前固定条件
 
-- 默认从 SF10 开始；扩展性观察使用 SF100，执行前核对节点可用资源。SF 是生成规模参数，不是压缩后 Parquet 的实际 GB 数；报告记录各表行数、文件数、文件字节、生成器/查询版本及摘要。同一数据集生成一次、核验后复用，不覆盖历史输入。
-- 完整基线覆盖固定原始 99 条 SQL；开发聚焦可以选取具名子集，报告必须注明选择范围，不能将子集写成全套通过。不能静默改写 SQL、类型或剔除不支持/失败/超时/结果不同的查询。
-- 固定两边准确代码/构建版本、机器、CPU/内存上限、节点数、分区和 AQE/优化设置。同一 Parquet 字节及 SQL 输入，明确共享/本地存储和原始数据分发的差别；读取通路不等价时显式限制性能结论。
-- 测前核对实际读取路径：本地副本比较必须让两边直接读各机已校验一致的只读文件；cspark 常驻类型化入口使用 `--shared-table`，并核对执行计划的 file:/// 输入和源文件 RPC 计数。不能将“已复制到各机”等同于“引擎已本地读取”。HDFS 比较须让双方访问同一 HDFS 来源。
-- 区分服务启动、首次查询和预热执行；默认保留 1 次首次样本和至少 3 次预热样本，以后者中位数比较。记录轮次、引擎运行顺序、缓存策略及后台负载，不能将未清 page cache 的首次样本称为冷盘测试。
-- 同时比较执行成功率、结果值/类型/NULL/重复行及必要的排序语义。精度差异单列，不能自动当作正确。性能表保留所有查询及失败状态，汇总加速比仅使用双方成功且结果满足既定比较契约的相同查询集合。
-- 每次交付 `report.html`，并保留机器可读 JSON、逐轮结果/耗时、配置、计划和日志。HTML 包含制品与环境、数据规模、查询覆盖、首次/预热表现、正确性差异、慢点证据、失败和未验证项；中断或失败也产生对应状态报告，不能呈现为完整通过。数据规模在主表前直接展示 SF、表数、总行数、Parquet 文件数和实际字节/MiB，并列各表行数/文件数/字节及数据摘要；逻辑一份与多节点副本分开。实际扫描字节需有逐查询计量，不能用全数据集大小或 SF 代替；未采集的压缩、row group、文件布局等信息标记未知，不估填。
-- HTML 首先展示投入资源：两套引擎各自的节点数、每节点/合计逻辑 CPU、引擎内存预算和计算容器上限；控制节点的角色、CPU、内存另列，不混入计算资源。其后展示数据概览、预热耗时表和需要关注的结果差异；首次耗时、逐表数据、CPU 绑定/内存口径、详细说明及原始 JSON 点击展开。关键环境限制用短句保留，避免在结果表前堆放长段文字；精简显示不删除证据，也不隐藏失败或差异。窄屏保持 SQL、双方耗时和结果状态可见。
-- 现有 `scripts/tpcds_baseline.py` 是单机双 Worker 正确性入口，不是已经实现上述三机性能流程的声明；其 SF0.01 默认值不改变本节 SF10 性能约定。既有三机历史样本见[2026-10-28 实测](../work-items/main-spark-three-host-comparison-20261028.md)。
+先确定要回答的问题：SQL 请求延迟、编译时间、Worker 执行、输入传输、调度等待或原生表提交分别计量。固定源码/制品、依赖、查询、来源类型、数据摘要、并行度、资源预算与配置；缺失信息标未知，不用近似值补成“相同环境”。
 
-现有三机 `comparison.json` 可用以下只读报告工具生成 HTML，默认只展示 TPC-DS；它只呈现已有证据，不执行查询或产生新验证结论：
+比较前检查结果正确性：无序结果按袋比较，有 ORDER BY 的结果按序列比较，NULL、重复、类型和精度按已采用合同检查。失败、超时、拒绝及结果不同分别报告，不能删除困难查询或改写 SQL 后声称同一基线通过。
 
-```sh
-python3 scripts/render_spark_comparison.py \
-  --input runs/remote-comparison-20261028/comparison.json \
-  --output runs/remote-comparison-20261028/report.html \
-  --dataset-summary runs/remote-comparison-20261028/dataset-summary.json \
-  --resources runs/remote-comparison-20261028/resources.json \
-  --context-file runs/remote-comparison-20261028/report-context.txt \
-  --dataset-label '历史 TPC-DS SF0.01，选定 9 条，非 SF10 完整基线'
-```
+端点数不是物理节点数。记录实际主机、CPU/内存限制、控制进程与 Worker 布局，核对两边真正使用的读取路径。本地副本、Coordinator 传送来源、共享文件、S3/HDFS 直读不是同一种数据通路，文件内容相同不代表 I/O 条件相同。
 
-后续更大规模运行仍需按本节配置/验收真实三机 runner；不能用渲染已有 JSON 替代测试。历史合成数据需显式 `--include-supplemental` 才展示，且单列为补充诊断。
+区分服务启动、首次查询与预热执行。未清 page cache 的首次执行不叫冷盘；保留多轮原始样本并说明执行顺序、缓存与背景负载。CPU、DuckDB buffer 预算、JVM heap、容器上限和进程 RSS 含义不同，不能混为相同资源配额。
 
-使用与引擎相同的 Python DuckDB 2.0.0，例如已有的 `.deps/iceberg-tools/bin/python`：
+测试环境准备和测试运行必须通过 `scripts/run_tests.py`；`--list` 只核对源码选择，不是实际注册或测试通过。当前统一入口没有通用性能 suite，不能凭旧实验脚本制造一个已支持的性能入口；需要自动运行新的基准场景时，先在统一入口补齐相应准备、隔离和选择路径。
 
-```sh
-.deps/iceberg-tools/bin/python scripts/benchmark_cluster.py \
-  --output runs/aggregate-benchmark --rows-per-file 200000 \
-  --files 4 --partitions 4 --local-workers 2 --repeats 3
-```
+## SQL 请求、编译与结果消费
 
-输出目录必须新建。脚本启动独立 Worker，生成含 NULL、重复键的确定性 Parquet 输入，逐轮执行单机 DuckDB 与分布式聚合，并以双向 `EXCEPT ALL` 核对袋语义结果。结束时只停止脚本启动的 Worker，保留输入、日志、查询目录和 `report.json`。
+PG 客户端的一次请求可包含绑定、规划、提交、等待及取回结果；首次 Execute 与后续 Portal fetch 的时间分别记录。Bind/Describe 不提交任务。CLI 启动、独立 oracle 和结果比较若处于计时之外，必须明确写出。
 
-已有外部 Worker 可重复指定 `--worker HOST:PORT`，并提供 Coordinator 可达的 `--advertise-host HOST`。外部 Worker 必须专用于本次测量；脚本不会停止它们。此方式仍由 Coordinator 传送本地源文件，不测 S3/HDFS 直接读取。端点数量不能证明跨物理主机部署；报告标为 `external_unverified`，需要另附实际机器清单和环境证据。
+任务内 SQL/原生算子的耗时不是请求总耗时。结果已经计算完成但客户端仍在下载或消费时，Coordinator 执行时间不能代替端到端请求时间。query ID、Worker incarnation、任务数与计数快照用于核对是否观测同一次执行，不赋予旧查询续跑资格。
 
-报告记录逐轮耗时、中位数、输入/输出字节及各 Worker 的发送文件数、发送字节、执行次数差值。`cspark worker-stats HOST:PORT` 可单独读取这些计数，附带 incarnation；脚本拒绝跨 Worker 重启或出现额外任务执行的轮次。
+## Worker 计数与输入传输
 
-耗时口径不同：单机计时包括读取、聚合及 Parquet 输出；分布式端到端计时还包括 CLI 启动、规划、源摘要检查、网络、调度和清理。Worker 发送字节包含 Shuffle、Coordinator 镜像及最终取回，不能直接称为 Shuffle 字节；它不包含 Coordinator 源上传、对象存储流量和协议开销。脚本不清理 OS 缓存，固定先跑单机再跑分布式，结果只能作为暖缓存开发基线。
+`cspark worker-stats HOST:PORT` 提供当前 Worker incarnation 的累计计数和计时。差值用于隔离测量窗口，要求没有额外查询干扰；重启会清零，进程死亡会丢失未完成尝试的计时。分开 RPC 获取的计数不是跨调用原子快照。
 
-已采集 Worker/Coordinator CPU、算子计时、输入与 Exchange 拉取、存储请求及提交计时，口径见下文；尚未测量互斥的纯计算/纯存储成本和进程峰值内存。本基准不证明物理多机性能、线性扩展或生产容量。
+`input_fetch_ns` 是输入准备墙钟，`task_execute_ns` 包括任务内 DuckDB 读取、计算、校验与输出，`total_ns` 还可能包含准入等待和清理。并发尝试的墙钟之和不能直接解释为单条 SQL 延迟，更不等于 CPU 时间。
 
-## Worker 阶段计时
+`source_fetch_ns/source_bytes` 区分 Coordinator 本地原始输入，`exchange_fetch_ns/exchange_bytes` 区分上游发布输入；无法分类的旧输入保持 unknown，不按文件名猜来源。时间可能包含重试、fallback、缓存等待和准入；字节按成功逻辑输入累计，不包含失败连接部分流量或完整协议开销。广播缓存命中仍可能计入逻辑 Exchange 字节，不能据此推算物理网络节省。
 
-`worker-stats` 通过独立、带版本的计时 RPC 返回当前 incarnation 的累计完成尝试数和纳秒数；旧三字段 stats RPC 保持不变。异常退出和取消也累计，正在运行的尝试直到退出执行函数后才计入。进程被杀会丢失尚未完成的计时，重启清零。
+来源/Exchange 的并发文件时间可以大于整个批次墙钟。压缩文件大小、实际网络流量、解压后逻辑量、Hash 内存和 spill 分别计量；DuckDB operator profile 的行数/字节字段不得直接冒充存储或链路 I/O。
 
-- `input_fetch_ns`：TCP 输入拉取、fallback 与下载落盘，包含循环检查；对象 URI 的实际扫描不在此项。
-- `task_execute_ns`：`execute_task` 调用，包括 DuckDB 的读取、计算、校验及输出文件写入，不是纯 CPU/计算时间。
-- `publication_ns`：Worker 恢复副本保存与远端发布/回执确认，不包含表快照提交。
-- `total_ns`：Worker 执行函数的完整时间，含上述阶段与初始化等剩余开销，不含排队及执行后的清理。
+## Coordinator 墙钟与控制阶段
 
-这些值是完成尝试的墙钟时间之和；不同 Worker/槽位并发时不能直接相加解释查询延迟。报告保存计数前后原始快照，检查完成尝试数与预期一致。读取分开的 stats/timings RPC 不是跨 RPC 原子快照，可靠差值要求 Worker 独占且测量边界无活动任务。S3/HDFS 扫描与本地计算仍需更细的执行器遥测才能拆分。
+正常执行尽力导出 `coordinator-timings.json`，字段定义见 `src/master/query/coordinator.cpp::save_timings`。`setup_ns`、`stages_ns`、`final_fetch_ns`、`finish_ns`、`cleanup_ns` 描述执行内不同阶段；`statistics_ns` 是统计导出视图，不能无条件再加到父阶段。`total_ns` 不包含所有客户端、PG 规划或后续结果消费时间。
 
-## 原始数据分发与 Exchange 输入
+成功或失败都可能缺少诊断，旧目录中的文件也可能属于较早调用，必须核对 query、制品和执行边界。进程 CPU 时间由独立字段表达；并发多查询下它还可能包含其他工作，不能把累计墙钟当 CPU。
 
-新任务协议由计划边显式标记输入来源。`source_fetch_ns` / `source_bytes` 表示
-Coordinator 本地原始数据到 Worker 的拉取；`exchange_fetch_ns` / `exchange_bytes`
-表示上游结果到消费者的拉取，包含 Broadcast 和其他生产者依赖。聚合基准中后者对应
-Shuffle 输入。旧任务保留 `unknown_*`，不根据文件名猜测。
+控制阶段由 `include/cspark/master/control_timings.hpp` 定义，覆盖 AQE、准备/派发、结果完成三组及嵌套细项。`coverage_ns` 是 Stage 窗口的八个互斥覆盖桶，位 1/2/4 对应三组；并发重叠进入组合桶，不能把各累计阶段直接相加。桶 0 包含 Worker 工作、等待和未覆盖工作，不等于“纯框架开销”。`dropped_spans` 非零时不能宣称完整归因。
 
-时间含重试/fallback 和失败拉取的工作；字节只计完整成功的逻辑输入，不计失败连接的
-部分字节、协议头或 Coordinator 镜像下载，不能解释为物理链路总流量。受控基准要求
-source 字节等于生成输入总大小、Exchange 字节为正且无 unknown 分类。
+### 遗留字段名与当前实际动作
 
-并发预取后，按来源分类的时间是各文件传输耗时之和，可大于 `input_fetch_ns` 的批次墙钟时间；接入端点双重准入后也包含等待 Worker 总量/端点许可的时间，不能当作纯网络耗时；早期版本不包含这段等待，跨版本比较须分开。`total_ns` 还包含暂存容量准入等待及本次私有输入清理，容量等待不计入传输阶段。URI 扫描、DuckDB spill 和输出文件不计入下载暂存字节预算。
+字段保留不表示旧机制仍在运行。普通 TaskSet 路径的 `task_request_save` 当前对应 RemoteTask 编解码及不可变内存快照；`result_checkpoint` 对应内存请求和选中结果校验。它们不是保存 `.remote/.selected` 文件或 fsync 的证明。
 
-广播共享后，`exchange_bytes` 继续按完整成功的逻辑消费累计，包含缓存命中；不能用它推断复用后的物理流量。`exchange_fetch_ns` 对广播还包含共享条目等待和入库校验，`input_fetch_ns` 包含广播准备与普通批次的墙钟。实际文件发送次数/字节可观察通用 transport stats；原记录没有提供缓存吞吐、磁盘峰值或延迟收益证据；本次文档整理未新增测量。
+`checkpoint_read/write/file_sync/directory_sync` 等名字仍可出现在稳定计时枚举中；是否有调用须按当前正常路径的计数和源码判断，不能从字段存在推导磁盘开销。保留在源码中的历史恢复工具也不代表已进入当前查询执行链。
 
-### Coordinator elapsed phases
+<a id="aqe-activation-trace-and-metrics"></a>
+## AQE 观测与内存修订
 
-A successful `NetworkCoordinator::execute` writes best-effort diagnostic
-`coordinator-timings.json` (version 2) after cleanup. `setup_ns` covers plan
-validation, input preflight, checkpoint persistence and source registration;
-`stages_ns` covers stage construction, scheduling, Worker waits, selection and
-lineage repair; `final_fetch_ns` covers final mirrors and any necessary recompute;
-`finish_ns` covers final DuckDB projection/materialization and durable result
-publication, or table handoff publication; `cleanup_ns` covers Worker cleanup.
-`total_ns` covers the execute call through cleanup, excluding report writing.
-These non-overlapping elapsed phases are not CPU measurements. Constructor,
-SQL planning, CLI startup and later Catalog commit are outside this interval.
+master 设置 `CSPARK_AQE_TELEMETRY=1` 时收集有界阶段计时，尽力导出 `aqe-trace.json` 与 `aqe-metrics.prom`。默认关闭；trace 采用查询局部单调时钟，不是跨机器同步 trace。阶段调用数不是成功激活数，error 与缺失记录分别判断，父子 inclusive 时间不能相加。
 
-The report describes the latest successful invocation, including a successful
-resume, not cumulative recovery time. Failure or SIGKILL may leave no report or
-an older report; it is diagnostic only and never authorizes recovery or commit.
-Writing diagnostics cannot fail an already published query. The benchmark uses
-fresh job directories, requires valid nonnegative phase values and checks their
-sum against total time; each round retains the complete Coordinator report.
+`CSPARK_AQE_TELEMETRY_DIR` 可指定独立本地诊断根，按查询目录导出，避免查询 release 后只剩临时目录。输出位置不转移任何执行或数据所有权，也没有自动保留期限服务；导出失败不改变查询结果。`CSPARK_AQE_DIAGNOSTICS` 与 `CSPARK_AQE_DIAGNOSTICS_DIR` 控制独立候选/核验诊断，具体开关语义由当前源码维护。
 
-### Table commit timing
+<a id="aqe-decision-record-timing"></a>
+### 当前 record 阶段的含义
 
-Append/overwrite write directories contain best-effort `commit-timings.json`
-(version 1) after a successful Catalog commit response. `prepare_ns` starts at
-`write_table` entry and includes validation, generation/publication, reference
-sealing and recovery checks as applicable. `commit_rpc_ns` measures the client
-commit call, including transport and server work; it is not server CPU time.
-`total_ns` is their sum, excluding diagnostics and later Worker-copy release.
-Distributed task execution before entering `write_table` is outside this scope.
-`revision` identifies the returned revision and `replay` distinguishes a known
-committed request from a prepared commit. A replay overwrites the prior report;
-these are invocation timings, not cumulative transaction recovery cost. Failed
-or uncertain calls do not write a report and may leave an older one. Diagnostics
-never establish transaction state or authorize retry/cleanup.
+正常 Coordinator 使用 `AdaptivePlanState`，候选经图、生产者和物化证明核验后，在内存编码/独立解码并安装。`record_plan_encode` 等阶段可能仍测量编码和校验，但没有旧持久修订链、落盘后接管或 fsync 的前提。
 
-### HDFS transport counters
+旧 `record_write/publish/previous_digest` 等字段即使仍在 telemetry 名称表中，也不表示正常路径会写磁盘修订。分析时先看有效调用和实际调用点，不能套用旧 AdaptivePlanWriter 的磁盘阶段解释当前内存状态。诊断从来不能授权恢复；master 退出后未完成查询失败。
 
-`WebHdfsReader::stats()` and `HdfsRangeBridge::stats()` expose shared atomic
-counters across reader copies: status/range request counts and elapsed nanoseconds,
-failed requests, and successful complete range bytes. Successful task execution
-prints these fields with its task identity in the Worker log. Times include curl
-transport, redirects, validation and failure/cancellation unwind, excluding URL
-validation before dispatch. Byte totals count repeated successful reads again;
-partial failed reads, metadata bodies and protocol overhead are excluded.
-Concurrent snapshots are approximate; use quiescent readers for exact assertions.
-These transport times overlap DuckDB task execution and must not be added to it.
-They do not isolate decoding/compute or measure S3 httpfs traffic. Failed tasks
-can be inspected through the reader API, but do not emit the success-task log.
+### 开关对照
 
-### DuckDB storage-profile probe
+`coordinator-serve --aqe on|off` 只选择新查询策略，子策略独立配置，见[开关手册](../guides/deployment/cluster.md#优化开关使用手册)。总开关 off 不关闭类型、完整输入、输出验收和运行中重试，也不创建任何旧查询恢复上下文。
 
-Run `.deps/iceberg-tools/bin/python scripts/probe_storage_profile.py --output runs/storage-profile-new`
-with a fresh directory. The script requires pinned DuckDB 2.0.0, boto3, Moto and
-the existing signed httpfs extension. It generates 50,000 nullable input rows,
-compares local Parquet and loopback S3 aggregation exactly, and retains raw
-`local.json`, `s3.json` and a summary `report.json`. It checks scan cardinalities
-as well as result equality. This is a Python API capability probe, not native
-Worker integration or a performance benchmark.
+on/off 使用相同制品、数据、拓扑和 telemetry 配置；同时比较请求延迟、任务数、Worker 工作和 AQE 成本。关闭 AQE 可能增加任务，不能把 AQE 阶段耗时直接当作预计收益。一组先 on 后 off 的样本只是诊断，不能作为稳定性能结论。
 
-The initial probe (`runs/storage-profile-probe/report.json`) returned 1,000 equal
-result rows. For a 210,290-byte file, DuckDB reported `total_bytes_read` of 768
-(local) and 193,902 (S3). Thus this metric must retain its DuckDB meaning and
-cannot stand in for file size or physical transfer bytes. The profiled statement
-starts after view binding; earlier metadata reads are outside its scope. Scan
-operator timing includes execution/decoding and does not isolate network time.
-`cpu_time` is an operator profiling aggregate, not an OS CPU sample. Peak buffer
-memory is DuckDB-managed memory, not whole-process peak RSS. Native integration
-must preserve these boundaries and opt-in profiling overhead explicitly.
+## 细分查询时间的可选观测
 
-### Native task profiling (opt-in)
+`CSPARK_WORKER_INTERVAL_TRACE=1` 提供 Worker 单机尝试区间，`CSPARK_QUERY_INTERVAL_TRACE=1` 辅助关联 PG、Gateway、master 与请求区间。观测开销、缺失记录和 dropped spans 都须报告；没有可靠时钟映射时不能跨物理主机直接合并纳秒区间。
 
-Set `CSPARK_PROFILE_TASKS=1` in each Worker/process environment before startup.
-Tasks enable DuckDB JSON profiling only around `CREATE TEMP TABLE computed AS ...`
-and disable it before output validation/COPY. `compute-profile.json` is placed
-in the attempt's output directory alongside its manifest after successful
-publication. It is diagnostic and is not an output partition or recovery receipt.
-Normal task cleanup removes it; automatic Coordinator collection is not yet
-implemented. Failed attempts may retain a partial/missing profile in staging.
+PG 的 Portal/编译阶段、Gateway RPC/取批和 master 控制阶段是嵌套视图，不是可直接相加的 SQL 分解。Worker 执行还含局部规划、I/O、输出和校验；请求时间减去某个阶段不自动等于网络、PG 规划或调度开销。
 
-Profiling changes execution overhead. The setting is process-local, defaults off,
-and is not negotiated or persisted in the task protocol. Profiles may contain SQL
-and source paths; handle them like other query artifacts. Earlier binding and
-nullability checks, final COPY and table commit are outside the profiled statement.
-The profiler metric caveats from the storage probe apply unchanged.
-
-### Coordinator profile collection
-
-With `CSPARK_PROFILE_TASKS=1` on both Coordinator and Workers, newly selected
-successful attempts are fetched into `JOB/profiles/stage-N-task-N-attempt-N.json`
-before cleanup. These copies survive Worker/query intermediate-file cleanup.
-They remain raw diagnostics and do not become selection/recovery evidence.
-Restored selected attempts preserve existing Coordinator profiles and try to
-collect missing ones from the original Worker incarnation. Unavailable old
-incarnations or absent profiles can still leave gaps. Collection consumes
-RPC and Coordinator stage time, so compare profiled runs separately. The aggregate
-benchmark checks that every expected attempt profile remains after cleanup when
-this environment flag is set and lists their paths in its report.
-
-### Operator summaries
-
-`python3 scripts/summarize_profiles.py JOB --output NEW_FILE.json` summarizes
-profiles for non-invalidated `.selected` attempt filenames. It rejects multiple
-active selections for one logical task and reports missing profiles explicitly.
-This is diagnostic filtering, not checkpoint validation or proof of query success.
-Run it after the query stops changing its records. Outputs are created exclusively.
-
-The tool groups noncumulative `operator_timing` by DuckDB `operator_type`, retaining
-scanned rows and node counts. It does not sum nested `cpu_time` values. Latency and
-byte aggregates retain their profiling meanings; per-attempt peak buffer memory
-is reported as a maximum, never summed or labeled cluster/process peak memory.
-`coverage_complete` means all selected filenames have profiles, not all failed or
-invalidated work was measured. The benchmark embeds this summary in each profiled
-round. Run `python3 scripts/test_profile_summary.py` for its focused checks.
-
-### Worker OS CPU counters
-
-Timings v3 / `worker-stats` expose `process_user_ns`, `process_system_ns` and
-`process_cpu_available`. Values come from POSIX `getrusage(RUSAGE_SELF)` for the
-entire Worker process (all threads, no child processes). The timeval microsecond
-resolution is converted to nanosecond units; this does not add precision. Counts
-include network handling, DuckDB, publication and cleanup, including failed work.
-They are neither per-query nor compute-only CPU and need not match attempt wall
-times or DuckDB profiling `cpu_time`.
-
-The benchmark requires available counters, unchanged Worker incarnation and
-exclusive Workers, then subtracts before/after samples. Sampling and diagnostic
-RPCs add small CPU costs. Older timings v1/v2 remain readable with availability
-false; zero placeholder fields must not be interpreted as measured zero CPU.
-
-### Coordinator OS CPU interval
-
-Coordinator timing report v2 adds `process_cpu_available`, `process_user_ns` and
-`process_system_ns`: POSIX process CPU differences sampled at execute entry and
-after cleanup. The interval includes all threads in that process (including the
-file depot and final DuckDB materialization), excluding child processes and report
-writing. Constructor, prior SQL planning and later table commit remain outside.
-When embedded alongside other work, CPU attribution is shared; the benchmark uses
-one fresh Coordinator CLI process per query. Availability false is not measured
-zero. CPU counters may exceed elapsed time with parallel threads; do not subtract
-them from wall time to infer I/O or scheduling waits.
-
-### Partitioned Join baseline
-
-Use `--workload join --right-rows 1000` with the same Worker, input-file,
-partition and repeat options. `--files` and `--rows-per-file` describe the left
-side; the right side is one generated Parquet file. Right keys include duplicates,
-NULL and keys absent on the left; both sides include NULL amounts. `--right-rows 0`
-checks an empty right table. Results are compared as multisets with single-node
-DuckDB, preserving duplicate multiplicity and NULL semantics. Reports include
-result row counts, both sides' source bytes and expected source-plus-join attempts.
-
-This exercises `run-join` and its two-sided partitioned plan, not Broadcast or
-Auto selection. The fixture deliberately bounds the default right side to avoid
-an accidental quadratic output explosion. Larger `--right-rows` can still grow
-output substantially. Example:
+以下命令仅分析已有输出，不启动测试或准备环境；目录须符合各脚本输入合同：
 
 ```sh
-CSPARK_PROFILE_TASKS=1 .deps/iceberg-tools/bin/python scripts/benchmark_cluster.py \
-  --workload join --right-rows 1000 --rows-per-file 50000 --files 3 \
-  --partitions 4 --repeats 3 --output runs/join-profile-new
+python3 scripts/summarize_query_cycles.py RUN_DIRECTORY
+python3 scripts/summarize_worker_intervals.py RUN_DIRECTORY
+python3 scripts/summarize_sql_breakdown.py RUN_DIRECTORY
 ```
 
-### Join strategy comparison
+`summary` 只反映捕获到的任务与区间；缺失或失败查询不能产生完整覆盖声明。保留未知桶与并发重叠，不能为了让百分比合计漂亮而把无法归属的时间分摊给某个组件。
 
-`--workload join --join-strategy shuffle|broadcast-right|auto` runs the same fixture
-through the SQL frontend. The default `legacy` retains the original `run-join`
-path; do not mix that path with SQL strategies when attributing differences to
-strategy alone. Every round retains `plan.txt` and records `actual_join_strategy`.
-Task count is checked against the actual rule: Broadcast runs only left-file
-partitions that have input, while Shuffle runs all requested partitions. Auto is
-reported from the executed plan, not assumed from the request.
+## 表提交、存储与 profiler
 
-Compare separate fresh output directories with identical fixture options and
-profiling settings. Right-side Broadcast bytes are counted once per consuming
-task; no Worker Broadcast cache is implied. The initial SQL comparison used
-three rounds each, 150,000 left rows, 1,000 right rows and four partitions. Input
-SHA-256 values matched across strategies, and both returned 138,417 rows. Measured
-Exchange logical bytes were 97,044 (Broadcast) versus 205,842 (SQL Shuffle).
-Loopback latency medians were 295.33 and 301.06 ms respectively; three sequential
-rounds do not establish a statistically reliable speed advantage. Auto selected
-Broadcast on this fixture; its separately profiled run is not a latency comparison.
+内部表和外部格式的提交成本与分布式查询成本分开。`commit-timings.json` 等诊断须结合当前调用范围判断，提交响应丢失时以对应持久事务合同核对状态，不以计时文件有无推断成功或授权重试。表提交恢复与 master 查询重启不同。
 
-For branch checks, add `--expect-join-strategy shuffle|broadcast-right`; mismatch
-fails the run instead of merely appearing in the report. Reports also retain the
-planner's `strategy_reason`. A row-boundary check uses `--join-strategy auto`,
-`--files 2 --rows-per-file 1000 --partitions 3`, and right rows 100000 versus
-100001. The current planner's inclusive 100000-row threshold selected Broadcast
-then Shuffle. Both right files happened to be 151529 stored bytes, isolating the
-row condition from the 8 MiB stored-byte condition in this fixture. This checks
-branch correctness, not that the threshold is a performance optimum. Byte and
-fanout thresholds need separate fixtures.
+HDFS/S3 请求计数要区分 fixture、来源扫描、发布和结果校验；进程 CPU、响应字节、存储对象大小及逻辑读取量不是同一指标。mock 观测验证请求组织，不能证明真实集群容量、延迟或吞吐。
 
-Planner-level byte/fanout tests live in `tests/plan/planning_contracts_test.cpp`. They cover the
-inclusive 8 MiB right-table limit, the 64 MiB estimated total-transfer limit,
-9 source files constrained to 8 actual probe partitions, the integer-divided
-9-probe boundary (7,456,540 bytes accepted, 7,456,541 rejected), and UINT64_MAX
-stored-byte statistics falling back safely. These use controlled statistics and
-prove plan decisions, not actual transferred byte budgets or memory safety for
-arbitrary compressed data. Run `ctest --test-dir build -R '^planning_contracts$' --output-on-failure`.
+DuckDB profile 必须说明采集的是哪条原生语句、是否包含输入绑定、验证/COPY 和输出，不能把部分算子时间当成整条查询。旧脚本按 `.selected` 文件采集或汇总的流程不适用于当前内存查询状态；有脚本或环境变量不等于普通 Worker 路径已支持完整采集。需要新增正常路径的 profile 能力时先明确实现和输入合同，不沿用旧恢复目录假设。
 
-### Native Iceberg/S3 scan baseline
+## 报告与结论
 
-Run `.deps/iceberg-tools/bin/python scripts/benchmark_s3_scan.py --output runs/s3-scan-new`.
-It creates genuine Iceberg v2 metadata and Parquet through PyIceberg on loopback
-Moto, seeds a fresh native Catalog through its service protocol, and starts two
-native Worker processes. Defaults are three 50,000-row appends and three rounds;
-`--files`, `--rows-per-file` and `--repeats` adjust them. Existing dependencies
-include boto3, PyArrow, PyIceberg, Moto and pinned DuckDB/httpfs/avro/iceberg.
-
-Every round compares distributed aggregate results as a multiset with local
-DuckDB; verifies the exact Iceberg snapshot ID/metadata URI in the plan; requires
-TCP source and unknown input bytes to remain zero; and checks executions,
-completed attempts, positive Exchange bytes and complete selected profile coverage.
-Reports retain binary SHA-256, Worker before/after counters, Coordinator timings
-and operator summaries. Raw profiles and plans remain in each query directory.
-The script stops only its own spawned processes and retains the fixture/report.
-
-The local baseline reads equivalent local Parquet and is not an S3 latency
-baseline. Distributed time includes Catalog and Iceberg planning, native execution,
-profiling and cleanup. All services share one host; Moto does not establish real
-S3 or multi-host behavior. Physical S3 traffic is not measured by the zero TCP
-source counter. The initial finalized run (`runs/s3-scan-benchmark-v1/report.json`)
-passed three 150,000-row rounds with seven attempts each, zero TCP source bytes,
-30,499 Exchange logical bytes, and 468.57 ms median distributed wall time.
-
-### S3 mock service observation
-
-The S3 scan benchmark wraps Moto's WSGI app with `http_observer.py`. Per round,
-`http_before`, `http_after` and `http_delta` retain quiescent counters grouped by
-HTTP method and `.parquet` versus metadata/control paths. Counts include both
-Coordinator and Worker clients. `body_bytes` counts bytes yielded by the response
-iterable, including partial/error bodies; it does not prove socket delivery or
-include HTTP/TLS/TCP headers. `elapsed_ns` spans application response iteration
-and cleanup, including backpressure between yields, and sums concurrent requests.
-It is neither client request latency nor storage-only device service time.
-This observer is for Moto's iterable response path; legacy WSGI `write()` output
-is not instrumented. Active requests make snapshots fail rather than silently
-truncate a measurement interval. Focused checks cover complete/partial responses,
-error statuses and exceptions: `python3 scripts/test_http_observer.py`.
-
-The three-round observation (`runs/s3-scan-http-observation/report.json`) passed
-result and snapshot checks. Each round had 9 Parquet GETs yielding 108,599 bytes,
-18 Parquet HEADs, 5 metadata/control GETs yielding 17,854 bytes and 5 such HEADs;
-all response groups had zero failures. These measurements supplement native
-counters, not replace real S3/network measurements.
-
-### S3 client-role attribution
-
-The loopback fixture uses distinct dummy SigV4 access IDs for Coordinator and each
-Worker. The observer maps only those configured IDs to bounded role labels;
-unrecognized/missing identities become `unknown`. No Authorization headers, IDs
-or signatures are stored in counters. This is test attribution, not authentication
-or a production identity mechanism. Fixture traffic is excluded by the per-query
-interval; unknown or fixture requests in that interval fail the benchmark.
-
-## 跨系统测量与故障实验
-
-使用互相可达的专属 Worker，记录机器清单、系统、地址映射和二进制摘要；端点数不能证明物理多机。VM 转发地址只能用于对应环境，不能照搬回环配置。外部 Worker 由启动者管理，实验只清理自己创建的进程和新目录。
-
-固定 macOS/Linux VM 的测量数值、原镜像恢复命令和故障记录保存在[历史基准记录](../history/benchmarking-snapshot-2026-10-27.md#macos-coordinator-与混合系统-worker-验证)。旧镜像恢复案例不作为当前无 master 中间镜像的测试流程；当前恢复使用[恢复指南](../guides/recovery.md)与对应测试注册。
-
-正常 PG 游标现改为远端清单后逐分区下载。Coordinator 的 final_fetch_ns/finish_ns 不再覆盖游标消费期文件传输，不能与旧全量结果下载版本直接比较；本地结果暂存额度随副本删除归还，Worker 结果保留有独立额度及 TTL。当前未运行这一路径的基准，也无网络字节、峰值磁盘或延迟收益证据。
-
-
-### Query control phase wall intervals
-
-`coordinator-timings.json` retains version 2 and its existing fields. The optional
-`control` object (version 1) measures only the main Stage execution window using
-a query-local monotonic clock. It is advisory and never authorizes task dispatch,
-output selection or recovery. It does not alter optimization choices or retries.
-
-`phases` reports calls and cumulative wall nanoseconds for AQE eligibility/decision
-(`aqe_decision`), proof collection/decision validation/encoding/immutable publication
-(`aqe_record`), and activation (`aqe_activate`); task request construction/admission,
-preparation/checkpoint/capability checks, and submit RPC; status RPC, result validation
-(including output hashes), durable selection/resource release, and DAG completion
-application (including output statistics). Async timers start when the pool closure
-executes, excluding queue residence. Scope exit records exceptions as well as success.
-The phase call count is a count of measured operations, not a task count.
-
-`result_collect`, `result_commit` and `result_lifecycle` refine the successful
-`result_apply` path. They are nested completion phases, so do not add them to
-their parent; the coverage masks continue to count their union once. Coordinator
-timing v2 also has optional `statistics_ns` for best-effort statistics export
-after query publication. It is inside `total_ns`, outside the Stage window, and
-includes construction/validation, encoding, write/rename and failure cleanup.
-Older reports without it do not measure that boundary. The
-[five-query statistics optimization](../work-items/framework-statistics-optimization.md)
-documents the retained checks and local comparison.
-
-Runtime `result_commit` no longer revalidates the complete query plan. Its
-MaterializationState owns a definition established at construction/revision;
-completion checks and aggregates only this Stage's selected output metadata.
-Admission cost remains inside the measured Stage window. Writer-backed AQE
-updates reuse the existing independent decoded revision; standalone updates
-retain the existing codec round trip. See the
-[five-query completion comparison](../work-items/framework-materialization-commit.md).
-
-Concurrent cumulative times are not an additive wall-time partition. `coverage_ns`
-is an eight-element nonoverlapping partition of `window_ns`: index bits 1, 2 and 4
-mean AQE, preparation/dispatch and completion respectively. Index 0 is time outside
-these measured operations (including Worker execution, pool/poll/lock waits and
-uninstrumented bookkeeping); indices 3/5/6/7 explicitly retain overlapping groups.
-Intervals are clipped to the Stage window; summing all eight entries equals that
-window. CPU usage and Worker timings remain separate, overlapping views.
-
-A query retains at most 100000 intervals; `dropped_spans` makes truncation visible.
-Missing diagnostics or a nonzero drop count cannot establish complete coverage.
-Reporting happens after scheduler work drains, inside existing best-effort timing
-publication. No Task/ExecutionPlan wire or saved recovery format changes.
-
-### AQE activation trace and metrics
-
-Set `CSPARK_AQE_TELEMETRY=1` in the master process environment before creating a
-query. Default is disabled. Each query directory receives `aqe-trace.json`
-(Chrome/Perfetto complete events, microsecond display timestamps plus exact
-nanosecond args) and `aqe-metrics.prom` (Prometheus text histograms in seconds,
-call/error counters and dropped-span count). The query directory supplies query
-identity; stage and activation revision are trace arguments only, never metric
-labels. Revision numbers count activation entries after durable append, not
-successful installations; an error root indicates installation did not complete.
-All spans use one query-local monotonic clock; this is not a distributed clock
-or cross-process tracing protocol. Parent IDs express nesting, so inclusive
-phase sums must not be added. Subtract direct-child interval unions for exclusive
-time. A failed child can be handled while its parent succeeds.
-
-The 13 fixed phase names bound metric cardinality. Trace storage is capped at
-10,000 spans per query; metrics continue counting after the cap or allocation
-failure, with explicit dropped count. Disabled collection stores no spans.
-Collection is serialized by the existing query scheduler state lock; exporters
-run after activation unwinds, on both success and query error. No SQL text,
-result data or file paths are recorded in trace arguments. Export is best effort
-and does not authorize execution/recovery or affect query outcomes. Files are
-local, end-of-query snapshots; this slice does not provide an HTTP scrape
-endpoint, OTLP transport, sampling policy, lock-wait measurement or PG/Worker
-trace propagation. Abrupt process death can lose unexported telemetry; recovery
-continues to use authoritative checkpoints exclusively.
-
-For resident PG, QueryService result release deletes its query directory. Set
-`CSPARK_AQE_TELEMETRY_DIR` to an explicit local diagnostic root to export under
-`ROOT/QUERY_ID/` before release; configure retention/permissions for that root
-outside the query service. Unset means the ordinary query directory and its
-ordinary lifetime. The exporter creates no recovery claims. A missing/unwritable
-sink logs an export failure and leaves the query outcome unchanged. The explicit
-sink is opt-in and has no automatic disk-retention service in this slice.
-
-Activation comparison update: `contract_compare` replaces the former
-`contract_encode_compare` phase name; both measure the task-change contract
-comparison, but only the older implementation serializes plans in that phase.
-`materialization_validate` includes full graph validation and either an exact
-comparison with the writer's independently decoded codec-validated committed
-revision, or the original codec gate for callers without that evidence. Compare
-both phases and total activation time to avoid mistaking moved work for savings.
-
-### AQE decision-record timing
-
-The same optional telemetry now includes `record` (Coordinator proof preparation,
-writer setup and append) plus `record_append` and its child phases. It retains
-activation metric names and adds 17 fixed names, making 30 bounded phase labels.
-`record_candidate` includes candidate recomputation and its initial metadata
-checks; `record_plan_encode` is the existing full encode + decode/validation,
-`record_candidate_check` compares candidate fields and secondary binding;
-`record_snapshot_decode` is the additional independent-state decode.
-`record_base_digest` and `record_previous_digest` hash persisted files;
-`record_payload_digest` hashes the complete new record. `record_payload_encode`
-constructs/quotes the payload, and `record_revision_encode` wraps later revisions
-and hashes the previous effective plan bytes. These encoding/hashing phases are
-memory work, not disk publication. `record_write` includes path checks, revision
-directory creation/sync when first required, and buffered temporary-file write/
-close. `record_publish` includes the existing durable immutable publication and
-temporary cleanup; it is not pure fsync latency. `record_install` swaps committed
-writer state; `record_writer_init` times the optional constructor (later calls
-only test presence). Never add parent `record`/`record_append` to their children.
-
-Record context uses the proposed next activation ordinal before durable append.
-A rejected/budget-skipped record can therefore have no matching activation and
-can reuse that ordinal on a later attempt. Root span IDs distinguish attempts;
-an error=false record is not proof of durable publication or activation: inspect
-publish/install spans and authoritative checkpoints. Ordering, budgets, checks,
-serialization, durable publication and full replay are unchanged.
-
-Snapshot reuse update: the record writer retains the independent decoded plan
-returned by the encoder's mandatory round-trip validation. No second decode is
-performed after payload construction. `record_snapshot_decode` remains a stable
-metric name with zero calls on this path; `record_plan_encode` still includes
-the complete decode/validation and now retains its result. Compare their combined
-cost and total record time before/after; zero duplicate-decode time does not mean
-validation was skipped. The first writer construction is unchanged.
-
-### AQE enable/disable comparison
-
-`scripts/tpcds_baseline.py --aqe on|off --telemetry` can run the original
-99-query suite with request-only latency and retained AQE diagnostics. Use the
-same dataset, binary, module and timeout for both runs, with output directories
-named `aqe-on` and `aqe-off` under a new diagnostic root. Then run
-`python3 scripts/summarize_tpcds_aqe.py ROOT` to generate `comparison.json` and
-`comparison.csv`. The original `seconds` field still includes oracle/precheck/
-comparison work; compare `request_seconds` for SQL latency. Coordinator timings
-and existing task/event logs are retained best effort during result release;
-inspect capture coverage and trace drops/checks. Both policies retain telemetry overhead. One
-on-then-off pair is a diagnostic, not a stable performance benchmark.
-See the [99-query observation](../work-items/tpcds99-aqe-timing.md) for one recorded run.
-
-The runner also saves each query's isolated Worker counters before/after the SQL
-request, plus compile-diagnostic `qNN-bound.plan` files. The explicit telemetry
-sink receives Gateway refresh/submit/query-wait/open/fetch/cleanup timings and
-successful read-query service planning/Coordinator-initialization timings. These
-are nested views, not an additive SQL partition. Run
-`python3 scripts/summarize_query_cycles.py RUN` for task coverage/counter checks,
-Worker work totals and single-host millisecond attempt-interval unions. Missing
-or failed-query diagnostics do not establish complete coverage; request minus
-Gateway duration is not pure PG planning. Result data is not included in these
-timing files; existing event logs/BoundPlans have their ordinary diagnostic scope.
-
-With this explicit sink, successful business SELECT Portal starts also record
-`CSPARK_PORTAL_PREPARE ns=N` in the PG log. The single-client runner captures
-exactly one new record per SQL as `portal_prepare_ns`; its capture count makes
-missing/ambiguous records visible. It includes adaptation and result descriptor
-preparation, not PG's earlier analysis/planning. It is nested within request
-latency and the request-minus-Gateway view, not an additional additive phase.
-Older reports lack this measurement. See the
-[five-query Portal preparation comparison](../work-items/framework-portal-prepare.md).
-
-Graph-source validation checks source descriptors directly through the same
-name/Schema/snapshot contract used by legacy bindings; it does not manufacture
-an identity Scan/Project plan solely to validate that metadata. The
-[five-query source-validation comparison](../work-items/framework-source-validation.md)
-records the reused identical-binary baseline, profiling limits and phase results.
-
-Control timing JSON further decomposes `task_prepare` into `task_reserve`,
-`task_worker_check`, `task_prepare_callback` and `task_request_save`, and
-`result_select` into `result_checkpoint` and `result_publish`. These are nested
-intervals: do not add them to their parent totals. Reservation/request/selection
-measurements include checkpoint I/O and validation, not fsync time alone.
-The preparation and completion coverage groups remain unchanged; overlapping
-subphases do not double-count the window. See the
-[attempt processing comparison](../work-items/framework-attempt-overhead.md), including
-its isolated codec replay and end-to-end measurement limits.
-
-With the diagnostic sink enabled, successful SELECT frontend paths also emit
-`CSPARK_FRONTEND_PHASE phase=NAME ns=N`: `query_convert` covers permission setup,
-query conversion and type inference; `preplan_prepare` covers admitted-source and
-output/order preparation before PG planning; `pg_planner` measures the planner
-hook/standard planner call; `postplan_bindings` covers source binding collection.
-The isolated runner captures new records after its compile precheck and retains
-per-phase call counts and summed nanoseconds in `frontend_phases`; the cycle JSON
-preserves these fields. These intervals belong to request latency, do not cover
-all PG work, and must not be added to enclosing timings. Failed/INSERT paths can
-have incomplete records. The markers carry no SQL or query data and are disabled
-without `CSPARK_AQE_TELEMETRY_DIR`. See the
-[legacy source-binding comparison](../work-items/framework-legacy-binding.md).
-
-`CSPARK_PG_RPC_TIMEOUT_MS` optionally selects the frontend's per-RPC timeout
-(1..3600000ms, default unchanged at 500ms). The runner exposes the same explicit
-budget as `--frontend-rpc-timeout-ms`. Keep it identical across comparisons;
-increasing the budget is not a performance improvement. See the
-[first framework optimization](../work-items/framework-cycle-optimization.md).
-
-`coordinator-serve ... --aqe on|off` selects the policy for new queries on that
-service; omitted means on. This is a service-start option, not a SQL GUC or hot
-reload. C++ callers can set `NetworkOptions::aqe_enabled` per query. Off skips new
-AQE decisions before candidate evaluation/proof preparation/record append and
-activation; it retains initial physical planning, ordinary task output validation,
-selection, statistics, retries and checkpoints. It does not delete or ignore
-previously committed AQE revisions during resume. The effective saved option is
-reported as `aqe_enabled` in Coordinator timing JSON.
-
-Default-on writes the unchanged execution.context v1 bytes. Off writes v2 with
-an `aqe 0` line after depot options; this reader accepts v1 (on) and v2 (explicit
-boolean), and resume restores saved options before execution. Older binaries
-reject v2; no mixed-version off-context recovery is claimed. Task/ExecutionPlan
-and adaptive revision wire formats are unchanged. Changing process policy cannot
-rewrite an existing query's recovery history.
-
-Compare original SQL/data/types/comparator with one binary and identical
-telemetry/topology. Compare whole SQL request and Worker execution counts as well
-as AQE time: off can launch more tasks, so AQE time is not a predicted end-to-end
-saving. A small interleaved on/off sample is diagnostic, not a stable benchmark.
-
-### Attempt checkpoint detail
-
-Control timing adds nested `checkpoint_read`, `checkpoint_decode`,
-`checkpoint_encode` and `checkpoint_write` cumulative wall intervals. Read includes
-both stable-file fingerprints and the payload read; decode/encode currently cover
-RemoteTask only. Write includes temporary output, immutable publication and cleanup.
-`checkpoint_file_sync` and `checkpoint_directory_sync` report successful immutable
-publisher fsync calls (including EINTR retries), nested inside write. They do not
-include lifecycle/plan/Worker publication, and failed publication can leave no sync
-sample. These detail spans do not alter the preparation/completion coverage masks;
-never add them to their parents or interpret their cumulative sum as SQL latency.
-
-Managed scheduling also wakes on completed preparation, submit, validation and
-terminal-status futures and on new TaskSets. Notifications are coalesced; only the control thread
-applies replies, and the existing 5ms periodic Worker-status/discovery poll remains.
-Notifications carry no Task result, selection or recovery authority.
-
-Live checkpoint ownership now retains private-construction durable reservation
-and independently decoded saved-request objects within one Attempt's query lease.
-The ordinary caller/recovery file readers remain unchanged. Status renewal uses
-a per-Attempt minimum 5ms launch interval and can renew a running reply in the same
-turn; managed DAG polling has no additional post-poll sleep. See the bounded
-[SQL framework comparison](../work-items/framework-sql-overhead.md) for full timings,
-preserved durability/selection checks, interference exclusions and recovery evidence.
-
-### Frontend source and scheduler detail
-
-`query_convert_prepare` covers converter preparation and scope construction.
-`convert_scope_normalize/sources/infer/keys` measure each scope's local work after
-recursive children; calls may exceed one. `bindings_read_context` and
-`bindings_verify_mapping` cover get_bindings' RPC/context and mapping work across
-all callers, so they also occur outside query_convert. `source_rpc_wait` is nested
-wait time, including actual RPC service and completion-discovery delay, not pure
-network latency. Do not add these to enclosing phases.
-
-Control phases `scheduler_turn/refresh/ready` are cumulative nested diagnostic
-views and do not alter the existing coverage masks. Compare with Stage wall and
-Worker intervals separately. Source-RPC continuation evidence is in
-[the follow-up record](../work-items/framework-source-rpc-latency.md).
-
-### SQL wall-time share of Worker execution
-
-`CSPARK_WORKER_INTERVAL_TRACE=1` records optional single-host per-Attempt local
-intervals in each Worker session's `execution-traces/`. It does not change RPC,
-validation or output/recovery authority. Run
-`python3 scripts/summarize_worker_intervals.py RUN_DIRECTORY` after the existing
-query-cycle summarizer. The script subtracts pipeline waits and unions execution
-across Workers before dividing by SQL request wall time. Its mutually exclusive
-execution / fetch-without-execution / Worker-other / outside-Attempt buckets sum
-to SQL time. Execution includes task-local planning and output work, not only CPU
-or DuckDB operators. See [current measured shares](../work-items/worker-execution-share.md)
-for the exact boundary, all samples and remaining attribution gaps.
-
-`CSPARK_QUERY_INTERVAL_TRACE=1` additionally aligns PG phase markers, Gateway,
-Master planning/Coordinator/control intervals to the SQL request epoch.
-`python3 scripts/summarize_sql_breakdown.py RUN_DIRECTORY` produces an exclusive
-SQL ledger, retaining concurrent preparation/completion in its own bucket and
-unobserved work explicitly. Master phase coverage is not CPU attribution.
-See [Q14/Q64 breakdown](../work-items/q14-q64-framework-breakdown.md) for samples,
-classification priority, raw traces and remaining causal gaps.
+按问题报告实际制品、环境、输入、资源、正确性、计时范围、样本与未知项；需要对外复核时再提供适当附件格式，不强制为每轮内部实验制作 HTML、归档所有日志或新增长期工作项。可复用的性能方法留在本文，实际采用的设计结论归其责任文档；失败和未测范围不能写成通过。

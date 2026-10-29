@@ -29,11 +29,11 @@ Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端�
 
 历史任务契约整理不改变 Task/Result/Remote 当时的线格式或能力版本。本轮 LocalPlan v2 扩展须使用匹配的 frontend/master/worker，未验证混合版本滚动升级；全局 Sort/Limit 在保存 ExecutionPlan 中也须处于单 Task Stage。当前已接入独立表输出目的地，见下节；历史任务继续按原版本解码。实现和验证见[本轮记录](../work-items/task-computation-contract.md)。
 
-LocalPlan v3 在每条 `aggregate KIND HAS_ARGUMENT` 后增加 `DISTINCT`（0/1），新 kind StddevSamp 追加到既有枚举末尾；v1/v2 不带该位且拒绝新 kind/模式。v3 包含既有 v2 Sort/Limit 字段。当前仅 Count(expression) 允许 distinct；StddevSamp 要求数值参数及可空 DOUBLE 输出。协议仍表达任务内完整聚合，partial/complete 分布选择由 master 承担。BoundPlan、Task、RemoteTask 和 ExecutionPlan 外层不另起版本，嵌套片段按自己的版本解码；需匹配的新 frontend/master/worker，旧读端拒绝 v3，未验证混合版本。恢复原样承接持久片段，不将新聚合按同名标量重新合并。见[本批记录](../work-items/architecture-evolution.md#complete-aggregates)。
+LocalPlan v3 在每条 `aggregate KIND HAS_ARGUMENT` 后增加 `DISTINCT`（0/1），新 kind StddevSamp 追加到既有枚举末尾；v1/v2 不带该位且拒绝新 kind/模式。v3 包含既有 v2 Sort/Limit 字段。当前仅 Count(expression) 允许 distinct；StddevSamp 要求数值参数及可空 DOUBLE 输出。协议仍表达任务内完整聚合，partial/complete 分布选择由 master 承担。BoundPlan、Task、RemoteTask 和 ExecutionPlan 外层不另起版本，嵌套片段按自己的版本解码；需匹配的新 frontend/master/worker，旧读端拒绝 v3，未验证混合版本。恢复原样承接持久片段，不将新聚合按同名标量重新合并。见本批记录。
 
-LocalPlan v4 沿用 v3 字段布局，新增 NestedLoopJoin node kind（两个输入、可选布尔 predicate、显式输出 expressions）和 Average aggregate kind（单数值参数、可空 DOUBLE 输出）。只有 v4 接纳这些 kind，v1–v3 原字节布局及语义保留。外层 Task/RemoteTask/BoundPlan/ExecutionPlan 不因嵌套版本另起格式；旧读端拒绝新 v4。持久图校验新 Join 右侧所有来源端口为完整 Broadcast，左侧具有非广播消费域；原有 Broadcast 完整块、分区覆盖与唯一消费证明仍生效。未验证混合版本滚动部署。见[本批记录](../work-items/architecture-evolution.md#nested-loop-slice)。
+LocalPlan v4 沿用 v3 字段布局，新增 NestedLoopJoin node kind（两个输入、可选布尔 predicate、显式输出 expressions）和 Average aggregate kind（单数值参数、可空 DOUBLE 输出）。只有 v4 接纳这些 kind，v1–v3 原字节布局及语义保留。外层 Task/RemoteTask/BoundPlan/ExecutionPlan 不因嵌套版本另起格式；旧读端拒绝新 v4。持久图校验新 Join 右侧所有来源端口为完整 Broadcast，左侧具有非广播消费域；原有 Broadcast 完整块、分区覆盖与唯一消费证明仍生效。未验证混合版本滚动部署。见本批记录。
 
-LocalPlan v5 沿用 v4 字段布局，追加 LeftJoin、RightJoin、FullJoin、LeftAntiJoin、RightAntiJoin；v1–v4 拒绝新 kind 和 DATE±INTEGER 运算。匹配谓词使用原输入 Schema，外连接投影表达式使用按保留侧扩宽后的 Schema；Anti 表达式只可引用保留侧。LEFT/左 Anti 需完整右 Broadcast 和非广播左归属；RIGHT/FULL/右 Anti 需完整双 Gather、一个 Task，持久图也重验。外层 Task/RemoteTask/ExecutionPlan/BoundPlan 不另起版本，发布/有效 Attempt 权威不变；需配套 frontend/master/worker，未验证混合部署。私有 PG 描述的 post_predicate 不进入服务间协议，而转为独立 Filter。见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。
+LocalPlan v5 沿用 v4 字段布局，追加 LeftJoin、RightJoin、FullJoin、LeftAntiJoin、RightAntiJoin；v1–v4 拒绝新 kind 和 DATE±INTEGER 运算。匹配谓词使用原输入 Schema，外连接投影表达式使用按保留侧扩宽后的 Schema；Anti 表达式只可引用保留侧。LEFT/左 Anti 需完整右 Broadcast 和非广播左归属；RIGHT/FULL/右 Anti 需完整双 Gather、一个 Task，持久图也重验。外层 Task/RemoteTask/ExecutionPlan/BoundPlan 不另起版本，发布/有效 Attempt 权威不变；需配套 frontend/master/worker，未验证混合部署。私有 PG 描述的 post_predicate 不进入服务间协议，而转为独立 Filter。见本批记录。
 
 ## 表输出任务 v4 与结果 v3
 
@@ -219,9 +219,9 @@ Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输
 
 标量扩展由 ExpressionKind::Scalar 的白名单 name 和类型化 children 表达，沿用现有表达式 wire 字段，旧枚举编号不变；不认识该 kind 的旧读取端明确拒绝。契约集中记录参数数量、语义类别、原生绑定及验收要求。SUBSTRING 和 LIKE 的参数可能引发执行错误，复用既有计算验收边界，完成检查后才允许发布输出，不新增 Stage/Attempt 状态。
 
-LocalPlan v6 沿用 v5 字段布局，在既有 kind 末尾追加 Intersect/IntersectAll/Except/ExceptAll；v1–v5 拒绝这些节点，旧布局含义不变。元数必须为 2，两侧与输出 Schema 完全相等；无谓词/投影/聚合，Global 作用域。完整双 Gather 和单任务要求在 RDD/保存计划重验，不能以局部分桶或每分区去重代替全局集合。外层 BoundPlan/Task/Remote/ExecutionPlan 版本不变；不承诺旧 Worker 接受 v6 或混合滚动升级。见[本批验证](../work-items/architecture-evolution.md#set-operations-slice)。
+LocalPlan v6 沿用 v5 字段布局，在既有 kind 末尾追加 Intersect/IntersectAll/Except/ExceptAll；v1–v5 拒绝这些节点，旧布局含义不变。元数必须为 2，两侧与输出 Schema 完全相等；无谓词/投影/聚合，Global 作用域。完整双 Gather 和单任务要求在 RDD/保存计划重验，不能以局部分桶或每分区去重代替全局集合。外层 BoundPlan/Task/Remote/ExecutionPlan 版本不变；不承诺旧 Worker 接受 v6 或混合滚动升级。见本批验证。
 
-LocalPlan v7 沿用 v6 字段布局，追加 WindowAggregate；仅接无排序整分区 frame（不编码任意 frame）。单输入，expressions 为分区键，aggregates 为 SUM/COUNT/COUNT(*)/MIN/MAX，输出前缀与 child Schema 完全相等。窗口不可带谓词、sort/limit 或 distinct，未知/其他聚合拒绝；v1–v6 拒绝新 kind。Global 作用域先 Gather 单任务，RDD/持久执行计划重验完整域，外层 Task/BoundPlan/Remote/ExecutionPlan 版本与 Attempt 发布权威不变。不承诺混合版本部署，见[交付证据](../work-items/architecture-evolution.md#whole-partition-window)。
+LocalPlan v7 沿用 v6 字段布局，追加 WindowAggregate；仅接无排序整分区 frame（不编码任意 frame）。单输入，expressions 为分区键，aggregates 为 SUM/COUNT/COUNT(*)/MIN/MAX，输出前缀与 child Schema 完全相等。窗口不可带谓词、sort/limit 或 distinct，未知/其他聚合拒绝；v1–v6 拒绝新 kind。Global 作用域先 Gather 单任务，RDD/持久执行计划重验完整域，外层 Task/BoundPlan/Remote/ExecutionPlan 版本与 Attempt 发布权威不变。不承诺混合版本部署，见交付证据。
 
 LocalPlan v8 沿用 v7 布局和节点 kind；仅扩大 WindowAggregate 的合法 aggregates，允许 Average（原数值参数、可空 DOUBLE），并在既有 Scalar 表示中允许 abs（保留数值类型与 NULL）。v1–v7 拒绝窗口 AVG 与 ABS；普通 Aggregate 中原 Average 不改变。新建 partial/merge 片段也必须保留嵌套 ABS 的版本。BoundPlan/Task/Remote/ExecutionPlan 外层版本、输入域、输出发布与恢复格式不变，不承诺混合版本部署。
 

@@ -182,7 +182,7 @@ reclaim-local/reclaim-s3 从已确认操作日志读取文件数量，只接受�
 
 原始 URI 直接进入 manifest；Coordinator 仅保留和发布 operation.txt、manifest.avro、list.avro、table.metadata.json。新日志模式 CSPARK_APPEND_PUBLISHED / CSPARK_OVERWRITE_PUBLISHED 记录完整有序 URI/rows/bytes/SHA 集合。每个远端数据文件经过实际内容及 Parquet 语义验证；不可变键前提和两次完整 GET 成本保持不变。
 
-`resume-write` 支持新日志模式，要求日志已被 Catalog 确认、元数据生成完成。恢复重查远端数据并协调元数据回执，使用现有引用封存与 Catalog CAS 提交；已提交请求返回原版本。无需原 Worker 或本地数据副本。部分生成仍保留并拒绝自动续做。reclaim-s3 已支持新日志模式：经 Catalog abort 和 orphan fence 后，对该请求已确认且无历史引用的对象进行远端摘要核验及 ETag 条件删除，包括已确认的未选中 Attempt。保留操作日志和未确认预留；不依赖本地 Parquet。已提交且远端回执核验通过的 Worker 副本支持释放；Aborted 发布仅在已确认、冻结且远端不存在后释放，不确定发布仍保留；受独占锁保护的旧进程副本可显式释放。S3 SQL INSERT 已调用此 API；local INSERT 保持本地交接路径。
+`resume-write` 支持新日志模式，要求日志已被 Catalog 确认、元数据生成完成。恢复重查远端数据并协调元数据回执，使用现有引用封存与 Catalog CAS 提交；已提交请求返回原版本。无需原 Worker 或本地数据副本。部分生成仍保留并拒绝自动续做。reclaim-s3 已支持新日志模式：经 Catalog abort 和 orphan fence 后，对该请求已确认且无历史引用的对象进行远端摘要核验及 ETag 条件删除，包括已确认的未选中 Attempt。保留操作日志和未确认预留；不依赖本地 Parquet。已提交且远端回执核验通过的 Worker 副本支持释放；Aborted 发布仅在已确认、冻结且远端不存在后释放，不确定发布仍保留；受独占锁保护的旧进程副本可显式释放。历史 S3 SQL INSERT fixture 使用此 API；当前业务入口的支持范围以[内部表指南](../guides/tables/internal.md)和[Iceberg 指南](../guides/tables/iceberg.md)为准。
 
 ## 未生成操作日志时显式放弃
 
@@ -192,48 +192,11 @@ reclaim-local/reclaim-s3 从已确认操作日志读取文件数量，只接受�
 
 S3 INSERT 成功后若提示 Worker cleanup pending，或 resume-write 完成后仍需释放原 Worker 副本，可根据保留的 selected-remote.txt 调用 `release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT`。仅适用于原 Worker 仍存活、查询已关闭且提交和远端内容核验通过的情况；该命令不会关闭查询。旧进程副本使用 release-previous-publication，要求重启前后均使用独占目录锁版本，详见网络协议说明。
 
-### INSERT recovery context
+### 查询失败与原生提交核对
 
-SQL INSERT saves an immutable `insert.context` in the Coordinator job directory
-before Catalog begin/reservation or task dispatch. It binds the original query,
-Catalog endpoint, table identity/name/revision, write request ID, new snapshot ID
-and timestamp, storage mode, S3 prefix, local write directory and extension
-directory. The reader checks the expected query and target schema (including
-field IDs) against the saved execution plan and rejects malformed, oversized or
-noncanonical records. It does not contain credentials or contact the Catalog.
+查询重启续跑及 `commit-recovered-insert` CLI 已退役，不能从旧 job 目录、`insert.context` 或 selected 文件恢复查询执行权威。旧命令及其当时的约束只保留在[历史快照](../history/iceberg-writing-snapshot-2026-10-27.md#insert-recovery-context)。
 
-This is recovery input, not a commit receipt. A crash before execution starts can
-leave this record without an execution plan; such a directory cannot yet resume.
-Remote-table Coordinator recovery and reconstruction of Catalog publication
-callbacks remain to be integrated. Existing `resume-write` still requires its
-own complete-generation journal; it does not reconstruct missing task output.
-
-### Commit a recovered S3 INSERT
-
-After `resume-remote-handoff JOB QUERY WORKER...`, run
-`cspark commit-recovered-insert JOB QUERY`. This command holds the query lease,
-requires the original remote-table publishing state, reconciles its hashed handoff
-marker, checks the original Catalog payload and selected receipts, then invokes
-Iceberg append with the saved request/snapshot/time and exact selected file list.
-It submits no tasks. A lost commit response can be reconciled by repeating the
-same command; the exact operation journal and Catalog request prevent duplicate
-append. Original historical snapshots remain readable.
-
-An unfinished/failed/cancelled query or aborted Catalog request cannot enter this
-commit path. Missing or changed handoff evidence is rejected. Partial metadata
-generation still follows the existing retained-and-rejected recovery policy;
-this command does not invent missing metadata or adopt unknown uploads. Worker
-recovery copies are released only after confirmed commit as described below.
-
-After a confirmed recovered commit, `commit-recovered-insert` closes/drains the
-original Worker query and requests release of each selected publication copy.
-The Worker rechecks Catalog and remote content before deletion. A lost commit
-response retains copies until a later confirmed replay. Release is idempotent;
-unreachable or restarted Workers produce `cleanup pending` with attempt/endpoint,
-while the command still returns the committed revision. Repeating the command
-retries cleanup. Losing or unknown attempts and S3 data objects are not deleted
-by this selected-copy cleanup; previous Worker incarnations require the explicit
-previous-publication lifecycle commands.
+表格式原生提交与查询生命周期分开：已有完整生成日志的写入仍按本页 `resume-write` 契约核对 Catalog 状态、已确认对象及原始请求；该入口不重建缺失 Task 输出，也不恢复旧查询。没有完整日志或提交结果未知时，保留证据并按对应写入状态核对，不能猜测已提交或自动重跑。查询失败处理见[指南](../guides/recovery.md)。
 
 ### Sealed generation recovery
 

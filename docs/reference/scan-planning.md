@@ -6,9 +6,9 @@
 
 正常类型化规划现按存储字节及打开开销组织完整文件，默认目标 128 MiB、每文件开销 4 MiB；固定来源逐文件统计优先，缺失的本地大小才探测文件系统，未知远端对象单独一组。达到目标的大文件由来源适配查询 footer 行组；master 把连续行组按压缩字节目标组成独立范围任务，范围为原文件半开行号区间。单个大行组不做任意行内拆分；不足两个有效范围、同名 `file_row_number` 列或元数据预算不足时保留完整文件。重复文件输入保留袋重数。
 
-范围进入保存执行图 v5、Task v3 与恢复契约，Worker 按单文件过滤并移除辅助列。扫描任务数与 Exchange 桶数独立，重试沿用保存范围。本地来源仍按原完整文件 RPC 下载，范围减少计算扫描但尚未减少对应网络文件传输；S3/HDFS URI 由 Worker 使用原读取适配。固定 DuckDB 统计可能保守多读边界行组，不能宣称每范围只产生精确字节 I/O。该项的原记录未提供运行验收；本次文档整理没有补充运行结论。
+范围进入 ExecutionPlan v5、Task v3 的编码与校验契约，Worker 按单文件过滤并移除辅助列。扫描任务数与 Exchange 桶数独立，运行期间重试沿用固定范围。本地来源仍按原完整文件 RPC 下载，范围减少计算扫描但尚未减少对应网络文件传输；S3/HDFS URI 由 Worker 使用原读取适配。固定 DuckDB 统计可能保守多读边界行组，不能宣称每范围只产生精确字节 I/O。该项的原记录未提供运行验收；本次文档整理没有补充运行结论。
 
-`ScanPlanner::pin(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者使用固定 DuckDB v1.4.3 / Iceberg `1c0c4c60` 扩展，读取真实 Iceberg v2 JSON、Avro manifest list 和 manifest。
+`ScanPlanner::pin(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者通过固定 DuckDB 的匹配扩展读取 Iceberg v2 JSON、Avro manifest list 和 manifest。当前内核为 2.0.0；扩展版本与摘要以 bootstrap 清单为准，旧 `1c0c4c60` 只属于 1.4.3 的历史取证，不作为当前安装标识。
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 

@@ -64,6 +64,13 @@ class Contracts(unittest.TestCase):
         self.assertEqual(selected['main'], ['pg_adapter'])
         self.assertEqual(runner.features_for(selected, commands), {'native'})
 
+    def test_documentation_selection_has_no_engine_dependencies(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for suite in ['tooling', 'ut', 'all']:
+            selection = runner.select_tests(commands, tiers, suite, ['documentation'])
+            self.assertEqual(selection, {'main': [], 'metadata': [], 'auxiliary': ['documentation']})
+            self.assertEqual(runner.features_for(selection, commands), set())
+
     def test_typo_and_wrong_tier_do_not_silently_pass(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         for suite, names in [('ut', ['typo']), ('ut', ['hudi_cow'])]:

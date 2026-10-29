@@ -12,9 +12,9 @@ Worker 对下载并发和输入暂存分别准入：同一数据重试或主位�
 
 master 调度选择有效 Attempt；Shuffle 保存并提供数据及统计；AQE 决定下游读取映射。统计仅将已选完整输出计入有效规模，不合计失败和重复 Attempt。空结果与未知统计分开。
 
-普通 PG 主路径的恢复验证须区分：运行中计算故障、已终结结果交付故障、会话/成员管理的重建。暂停 Portal 时分布式计算可能已终结，不能删除终态记录来模拟运行中崩溃。现有计算恢复入口按持久计划和选中 Attempt 接管；固定 Worker 的恢复证据不自动证明 managed 注册、PG Portal 或 master 会话可恢复。具体边界见[长目标证据](../work-items/architecture-evolution.md)。
+运行期间的依赖修复、已终结结果的交付故障与 master 重启分别处理。暂停 Portal 时计算可能已终结，不能用删除终态记录模拟运行中故障。依赖修复依据当前内存图和有效选中输出；master 退出后未完成查询失败，旧日志、计划和结果文件不能授权接管。
 
-自适应读取映射必须在消费阶段首次派发前持久发布，记录原计划身份、产生统计的 generation 与完整选中 Attempt 集合。保存原始计划，恢复通过原选中回执重放变换并核对有效任务定义。历史统计只证明决策来源，不授权复用当前已失效数据；实际派发仍绑定当前有效输出，重试保留已发布读取映射和单调 Attempt。已派发阶段不得以改写任务数替换原身份空间。
+自适应读取映射必须在消费阶段首次派发前完成证明核验并安装到查询内存，绑定原计划身份、产生统计的 generation 与完整选中 Attempt 集合。运行期间的依赖修复核对当前有效任务定义与选中输出，不从旧磁盘回执重放查询。历史统计只证明决策来源，不授权复用已失效数据；重试保持已安装读取映射及单调 Attempt。已派发阶段不得以改写任务数替换原身份空间；master 退出后未完成查询失败。
 
 任务专属片段的限制应针对本次改写域：当前单输入合并只改写使用共同 Stage 片段的消费阶段及可证明逐行组合的下游；任一被改写阶段含任务覆盖片段时保守拒绝。未改动的生产者覆盖片段不构成全图禁用理由，其定义及输出契约保持，恢复仍用原回执重验候选。Join/倾斜候选保留各自独立限制，不由此放宽。
 
@@ -67,7 +67,7 @@ Dataset、RDD 与 Stage 不固定一一对应。文件、Split、RDD 分区、Ex
 
 ### 9.1 分布式计算模型：已确认决策
 
-本节按 2026-10-24 确认的分层更新目标契约：采用一套计算模型，Dataset 与 RDD 必须分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。当前源码已接入两层定义和单一规划链路，具体实现及验证以[本轮交付](../work-items/dataset-rdd-framework.md)为准；实现映射及工作分解见[计算框架收敛计划](../work-items/distributed-compute-plan.md)，历史 M02 证据只属于原制品。
+计算模型的分层契约：采用一套计算模型，Dataset 与 RDD 必须分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。当前源码已接入两层定义和单一规划链路，具体实现及验证以[框架交付记录](../work-items/dataset-rdd-framework.md)为准；实现映射及工作分解见[计算框架收敛计划](../work-items/distributed-compute-plan.md)，历史 M02 证据只属于原制品。
 
 ```text
 固定来源与已绑定计划
@@ -132,9 +132,9 @@ PG 编译与自有计划适配
 
 master 固定任务读取范围、分布式依赖、计算语义、字段类型和输出 Schema/分布。DuckDB 可以选择本地算子实现、做保持契约的局部优化并管理向量化、线程、内存与 spill，但不能改变输入范围、全局 Exchange 或输出分布契约。Worker 内部绑定不是重新选择全局业务表、快照或 SQL 语义。
 
-#### DuckDB v1.4.3 源码核对结果及待验证限制
+#### 原生计划接入约束与历史源码依据
 
-以下为固定 v1.4.3 原生计划接入约束；入口探针、主路径迁移及后续完整交付分别保存在 [M02 实施进度](../work-items/M02-progress.md)、[M02 交付](../work-items/M02-result.md)和[框架交付](../work-items/dataset-rdd-framework.md)，不能从单个接口存在推断完整支持：
+当前依赖为 DuckDB 2.0.0，升级接入依据见[源码审计](../work-items/duckdb-2-upgrade-audit.md)。以下接口取证与已知反例最初基于 v1.4.3，涉及旧版本的缺陷与限制不自动作为 2.0.0 结论；保留的适配仍须按当前源码核对。入口探针、主路径迁移及后续完整交付分别保存在 [M02 实施进度](../work-items/M02-progress.md)、[M02 交付](../work-items/M02-result.md)和[框架交付](../work-items/dataset-rdd-framework.md)，不能从单个接口存在推断完整支持：
 
 - `LogicalPlanStatement(unique_ptr<LogicalOperator>)` 可以包装 DuckDB 原生逻辑算子树；其 Binder 接收已经具备必要类型和绑定的计划，不替我们补全任意未绑定表达式。
 - 对象形式的 `Connection::PendingQuery(SQLStatement)` 可以进入 Planner、逻辑优化器、`PhysicalPlanGenerator` 和 Executor。接入应保持这条完整生命周期路径，不绕过 ClientContext 直接驱动裸物理算子。

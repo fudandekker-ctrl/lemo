@@ -37,7 +37,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
 
-聚合适配接通 STDDEV_SAMP 与单参数 COUNT DISTINCT：C 描述保留去重语义，数值重新定型/函数重解时保留 DISTINCT；C++ 聚合状态按函数、distinct 标志和参数身份区分，不能将 AVG 的普通 COUNT 与 COUNT DISTINCT 合并。STDDEV_SAMP 定型为可空 DOUBLE，COUNT DISTINCT 为非空 BIGINT，与缓存 Describe 和 Portal 一致。新聚合提升内嵌 LocalPlan 至 v3，外层 BoundPlan v4 沿用。排序/LIMIT、HAVING、派生表和安全 CTE 仍通过现有公共关系图转换；分布与 Complete/partial 选择由 master 决定。SUM/STDDEV DISTINCT、聚合 FILTER/ORDER BY、多参数/行值去重仍明确拒绝。验证以[本批记录](../work-items/architecture-evolution.md#complete-aggregates)为准。
+聚合适配接通 STDDEV_SAMP 与单参数 COUNT DISTINCT：C 描述保留去重语义，数值重新定型/函数重解时保留 DISTINCT；C++ 聚合状态按函数、distinct 标志和参数身份区分，不能将 AVG 的普通 COUNT 与 COUNT DISTINCT 合并。STDDEV_SAMP 定型为可空 DOUBLE，COUNT DISTINCT 为非空 BIGINT，与缓存 Describe 和 Portal 一致。新聚合提升内嵌 LocalPlan 至 v3，外层 BoundPlan v4 沿用。排序/LIMIT、HAVING、派生表和安全 CTE 仍通过现有公共关系图转换；分布与 Complete/partial 选择由 master 决定。SUM/STDDEV DISTINCT、聚合 FILTER/ORDER BY、多参数/行值去重仍明确拒绝。验证以本批记录为准。
 
 <a id="semantic-admission"></a>
 ### 类型语义接入与方言规范化（目标）
@@ -61,7 +61,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 当前第一阶段在原路径内接通普通 FROM 派生表和安全 CTE：`QueryScope` 区分每层 rtable 与真实来源身份；子查询先定型，再按 resno 更新外层 Var 并重解算术、聚合与 CAST。CTE 采用 PG 17.4 inline_cte 同样的词法层级匹配/外层层级调整，默认仅单引用非易变 SELECT，显式 NOT MATERIALIZED 可多引用；不把默认多引用或 MATERIALIZED 误当普通复制。来源签名在 PG 扁平 rtable 形成后重新对应，执行时继续复核固定 Schema 和权限。
 
-计划导出接通 SubqueryScan 的独立 subplan 与位置引用。C 层子图结果携带输出位置的排序属性，C++ 现有 View 携带真实 Schema、类型/可空性及字段映射；作用域、节点、表达式深度仍有上限。PG 辅助 Sort 只提供属性，不强迫 C++ 采用 MergeJoin/有序聚合；排序经过投影按字段位置重绑定，在内层 LIMIT/派生边界重建公共 Sort，最外层 SQL 排序仍由原始查询要求独立固定。BoundPlan v4、LocalPlan、Dataset/RDD 和现有 master/Worker 不变，不新增优化器、物化权威或 AQE 规则。逻辑属性到未来物化结果的对应仍由后端演进，当前不声称完整逻辑/物理分层。实现、真实用例与限制见[作用域和派生关系交付](../work-items/relational-scopes.md)。
+计划导出接通 SubqueryScan 的独立 subplan 与位置引用。C 层子图结果携带输出位置的排序属性，C++ 现有 View 携带真实 Schema、类型/可空性及字段映射；作用域、节点、表达式深度仍有上限。PG 辅助 Sort 只提供属性，不强迫 C++ 采用 MergeJoin/有序聚合；排序经过投影按字段位置重绑定，在内层 LIMIT/派生边界重建公共 Sort，最外层 SQL 排序仍由原始查询要求独立固定。BoundPlan v4、LocalPlan、Dataset/RDD 和现有 master/Worker 不变，不新增优化器、物化权威或 AQE 规则。逻辑属性到未来物化结果的对应仍由后端演进，当前不声称完整逻辑/物理分层。实现、真实用例与限制见作用域和派生关系交付。
 
 跨 ABI 只传自有值描述，跨服务不传 PG 指针/OID 内存结构。PG 已接受某种 SQL 不代表 C++ 能执行，转换后须校验公共计划能力；C++ 已有算子也不代表 PG 描述已接通。普通函数和数值类型推导继续共用公共契约，禁止建立仅供 Describe 的另一套公式。
 
@@ -73,13 +73,13 @@ LAG/LEAD 按一至三个参数转换为 LocalPlan v45 的同 spec offset 向量�
 
 PG Unique 的全部输出均为键时转换为完整分组去重；有非键输出时按输入排序属性降低为已有 ROW_NUMBER、Filter、Project，保留 DISTINCT ON 的完整首行及内外排序/LIMIT。临时字段受原宽度预算约束，输出剔除；不增加公共协议或后端算子，见[选首行记录](../work-items/ranking-and-distinct.md)。
 
-UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperationStmt 的公共 OID/NUMERIC typmod 与输出位置，PG 继续规划；C adapter 导出 Append/MergeAppend 的分支及位置输出，C++ adapter 将各分支投影到统一 Schema，再使用已有 UnionAll。PG MergeAppend 的排序只作为属性保留，在分支 LIMIT 等语义消费处恢复真实 Sort，不固定 DuckDB 的本地实现。分支类型协商复用公共数值共同类型，精确 DECIMAL 超出 38 拒绝；nullable 为各分支的 OR，采用已有投影可空性扩宽规则。PG 裁掉分支后，出站图只保留实际扫描来源，但原权限检查不省略。纯常量业务分支、INTERSECT/EXCEPT 及其他原先拒绝的子计划仍不开放；后续普通 DISTINCT/UNION DISTINCT 的接通见本页末尾增量，见[交付证据](../work-items/architecture-evolution.md#union-all-slice)。
+UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperationStmt 的公共 OID/NUMERIC typmod 与输出位置，PG 继续规划；C adapter 导出 Append/MergeAppend 的分支及位置输出，C++ adapter 将各分支投影到统一 Schema，再使用已有 UnionAll。PG MergeAppend 的排序只作为属性保留，在分支 LIMIT 等语义消费处恢复真实 Sort，不固定 DuckDB 的本地实现。分支类型协商复用公共数值共同类型，精确 DECIMAL 超出 38 拒绝；nullable 为各分支的 OR，采用已有投影可空性扩宽规则。PG 裁掉分支后，出站图只保留实际扫描来源，但原权限检查不省略。纯常量业务分支、INTERSECT/EXCEPT 及其他原先拒绝的子计划仍不开放；后续普通 DISTINCT/UNION DISTINCT 的接通见本页末尾增量，见交付证据。
 
 ### 3.2 自有计划到物理执行与 AQE
 
 frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的 v4 入口先对计划副本执行有界关系规则，再独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](../design/README.md#plan-evolution)。 Spark v4.0.1 的独立计划类型、输出属性重写、logicalLink 与 AQE 物化关联已完成[源码对照](architecture-snapshot-2026-10-27.md#spark-planning-source-review)；下一步优先沿现有降低边界补身份与来源关联，不要求 adapter 改为 Query 直接导出。
 
-当前完整调用链、三层职责、字段映射以及首个 v4 Join 最小改造方案统一见[标准设计 3.2.1—3.2.4](architecture-snapshot-2026-10-27.md#plan-layering-current)。`35efbac` 为只读设计阶段；后续长目标已实施关系视图/物理决策边界，实际状态见[进展](../work-items/architecture-evolution.md)。前端继续沿现有 Portal/PlannedStmt → C 描述 → BoundPlan v4 路径，Query 直接关系图导出不作为首个 Join 切片的前置工作。公共关系图暂时复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不意味着需要先另建一套 AST。
+当前完整调用链、三层职责、字段映射以及首个 v4 Join 最小改造方案统一见[标准设计 3.2.1—3.2.4](architecture-snapshot-2026-10-27.md#plan-layering-current)。`35efbac` 为只读设计阶段；后续长目标已实施关系视图/物理决策边界，实际状态见进展。前端继续沿现有 Portal/PlannedStmt → C 描述 → BoundPlan v4 路径，Query 直接关系图导出不作为首个 Join 切片的前置工作。公共关系图暂时复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不意味着需要先另建一套 AST。
 
 AQE 发生在 C++ master，使用当前有效物化结果及运行时统计修订未执行部分；不会回到 PG 执行 SQL、调用 JVM Catalyst，或让 DuckDB 改写全局分布。目标需要保留关系属性到物理子图/物化结果的对应；已有受限改写不能宣传为通用重规划。DuckDB 只在 Worker 内绑定任务边界输入和类型化局部计划，不需要 JNI，详见[物理重规划边界](../design/master.md#adaptive-plan-evolution)。
 
@@ -115,39 +115,39 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 验收重点是实际业务轨迹证明：真实 backend、无 CustomScan、业务 Executor 入口计数为零、Portal 引擎运行计数非零，以及 Simple/Extended/Describe/限行/取消/错误清理闭环。独立构建和旧路径测试不能替代这些证据。完整要求见 P06；当前不声称 Linux、物理多机、容量或性能已验证。
 
-普通标量函数经公共白名单契约统一推导类型、参数及可空性，Describe 推导和真实 converter 复用；执行侧显式适配跨引擎语义差异。函数登记与本地绑定不改变 master 调度和恢复职责，当前实现与边界见[标量函数交付](../work-items/scalar-functions.md)。
+普通标量函数经公共白名单契约统一推导类型、参数及可空性，Describe 推导和真实 converter 复用；执行侧显式适配跨引擎语义差异。函数登记与本地绑定不改变 master 调度和恢复职责，当前实现与边界见标量函数交付。
 
 ## 已知能力补齐（2026-10-25）
 
 当前增量沿现有 scalar 白名单登记 LOWER、ROUND；公共类型/NULL 推导同时用于 Describe、协议校验和原生绑定。DECIMAL ROUND 按 pinned DuckDB 固定整数 scale 推导结果，动态或 NULL scale 明确拒绝；DOUBLE/整数支持运行 scale。原生单参 FLOAT8 ROUND 通过已有表达式组合保留 PG rint 的 ties-to-even，避免常量/列值不一致；NUMERIC 签名仍按 ties-away。PG 原本绑定合法的 NUMERIC ROUND 在 division/AVG 转 DOUBLE 后，保留合法 PG 函数签名的隐式 NUMERIC 包装，自有 converter 沿已有 NUMERIC_WIDEN 语义去除包装。未注册 PG 新函数或重写业务 SQL。LOWER 采用 PG C locale 的 ASCII 规则，用 DuckDB 原生 translate 计算，以保持 PG 常量折叠与列值行为一致；非 ASCII 保持，不承诺 Unicode 大小写转换，见[差异记录](../reference/type-semantics-differences.md)。
 
-SELECT DISTINCT 与 UNION DISTINCT 沿完整键分组去重；Unique 若包含非键输出，按[选首行契约](../work-items/ranking-and-distinct.md)保留完整行，不扩大去重域。SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。前序实现和验证见[历史记录](../work-items/architecture-evolution.md#operator-completion)，当前集合/窗口/Join 范围以[能力矩阵](../development/capabilities.md)为准。
+SELECT DISTINCT 与 UNION DISTINCT 沿完整键分组去重；Unique 若包含非键输出，按[选首行契约](../work-items/ranking-and-distinct.md)保留完整行，不扩大去重域。SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。前序实现和验证见历史记录，当前集合/窗口/Join 范围以[能力矩阵](../development/capabilities.md)为准。
 
 ### 无谓词连接与 DECIMAL AVG 的补齐
 
-C 层继续导出 PG 原有 InnerJoin/NestLoop 描述，不用 PG 算法名决定分布。缺省谓词由 C++ adapter 转为 LocalPlan v4 NestedLoopJoin，原始非等值谓词仍保留以供 master 有界重关联或 Nested Loop 后备实现；不注入伪造等值键。各层字段身份、类型/NULL 和排序/LIMIT 不变。DECIMAL AVG 使用显式 Average 状态，完整组内由 DuckDB 原生 AVG 计算；public Describe 继续为 DOUBLE，避免前端私自改成 PG NUMERIC 或 Spark DECIMAL。v4 提升须保持单调，后续遇到 DISTINCT/STDDEV 不得降回 v3。见[本批实现与验证](../work-items/architecture-evolution.md#nested-loop-slice)。
+C 层继续导出 PG 原有 InnerJoin/NestLoop 描述，不用 PG 算法名决定分布。缺省谓词由 C++ adapter 转为 LocalPlan v4 NestedLoopJoin，原始非等值谓词仍保留以供 master 有界重关联或 Nested Loop 后备实现；不注入伪造等值键。各层字段身份、类型/NULL 和排序/LIMIT 不变。DECIMAL AVG 使用显式 Average 状态，完整组内由 DuckDB 原生 AVG 计算；public Describe 继续为 DOUBLE，避免前端私自改成 PG NUMERIC 或 Spark DECIMAL。v4 提升须保持单调，后续遇到 DISTINCT/STDDEV 不得降回 v3。见本批实现与验证。
 
 ### 外连接与 PG Anti 描述
 
 LocalPlan v5 接 LEFT/RIGHT/FULL 和 PG 生成的左右 Anti；Query 的 IN/NOT IN/EXISTS、关联子查询及物化 CTE 并未因此开放。私有 CsparkPgOperator 新 post_predicate 只用于连接后过滤，ON 与其分开。C++ 先输出带 NULL 扩宽的原始连接行，再建立 Filter 和显式 Project；右侧（FULL 为两侧）常量子槽也保留引用，不能在匹配不存在时重新计算成常量。Anti 只承接保留侧，PG 仍引用的另一侧空值按类型显式映射 NULL。
 
-来源 Schema 保持不变，只有对应输出作用域扩宽；字段来源链接保留左右坐标，不据此推断补 NULL 一侧的旧 Hash 属性仍成立。PG RIGHT 换向与 FULL 由当前单任务完整域实现，不能用右广播重复发布未匹配右行。IncrementalSort 与普通 Sort 一样提供排序属性，不迁移其 PG 运行时实现。DATE±INTEGER 天数在同一 converter 推导，v5 与 Describe/Portal 共用 DATE 输出和 NULL 规则。无来源 Result 单独拒绝并记录后续方案。见[实现与验证](../work-items/architecture-evolution.md#outer-join-slice)。
+来源 Schema 保持不变，只有对应输出作用域扩宽；字段来源链接保留左右坐标，不据此推断补 NULL 一侧的旧 Hash 属性仍成立。PG RIGHT 换向与 FULL 由当前单任务完整域实现，不能用右广播重复发布未匹配右行。IncrementalSort 与普通 Sort 一样提供排序属性，不迁移其 PG 运行时实现。DATE±INTEGER 天数在同一 converter 推导，v5 与 Describe/Portal 共用 DATE 输出和 NULL 规则。无来源 Result 单独拒绝并记录后续方案。见实现与验证。
 
 ## INTERSECT / EXCEPT 增量
 
-后续 LocalPlan v6 已接通 INTERSECT/EXCEPT 的 DISTINCT 与 ALL，覆盖来源绑定及已有算子范围的分支。类型协商沿用 UNION 共同类型；PG SetOperationStmt 的比较元数据对 ALL 也刷新。PG 17.4 SetOp 的标记 Append 和可选实现 Sort 在 C adapter 内解析，按 0/1 还原语义左右；比较域不带 junk flag，父节点所需原位置以类型化 NULL 占位。C++ 分支投影统一类型/可空性、位置身份；master 决定完整域，Worker 使用原生集合运算。旧章节的拒绝表是当时范围；当前契约见[标准设计](../reference/sql-semantics.md#set-operations-slice)和[验证记录](../work-items/architecture-evolution.md#set-operations-slice)。
+后续 LocalPlan v6 已接通 INTERSECT/EXCEPT 的 DISTINCT 与 ALL，覆盖来源绑定及已有算子范围的分支。类型协商沿用 UNION 共同类型；PG SetOperationStmt 的比较元数据对 ALL 也刷新。PG 17.4 SetOp 的标记 Append 和可选实现 Sort 在 C adapter 内解析，按 0/1 还原语义左右；比较域不带 junk flag，父节点所需原位置以类型化 NULL 占位。C++ 分支投影统一类型/可空性、位置身份；master 决定完整域，Worker 使用原生集合运算。旧章节的拒绝表是当时范围；当前契约见[标准设计](../reference/sql-semantics.md#set-operations-slice)和验证记录。
 
 ## 整分区窗口增量
 
-LocalPlan v7 WindowAggregate 接无排序整分区 SUM/COUNT/MIN/MAX。PG WindowFunc 在私有 ABI 中携带 winref，由所属 WindowAgg 收集结果并映射为公共追加列；聚合参数先按子节点字段定型，公共计划不携带 PG 窗口身份。v7 初版分析期/计划期只开放该 frame；当前新增范围见下文 v10/v11，偏移/EXCLUDE/FILTER 仍拒绝。默认无排序 RANGE 是整分区，ROWS 到 CURRENT ROW 不是。窗口输出保留完整 child Schema，最终 Project/Describe/Portal 使用统一类型与 NULL 规则；PG 实现排序不能当作窗口结果顺序。见[标准设计](../reference/sql-semantics.md#whole-partition-window)与[验收](../work-items/architecture-evolution.md#whole-partition-window)。
+LocalPlan v7 WindowAggregate 接无排序整分区 SUM/COUNT/MIN/MAX。PG WindowFunc 在私有 ABI 中携带 winref，由所属 WindowAgg 收集结果并映射为公共追加列；聚合参数先按子节点字段定型，公共计划不携带 PG 窗口身份。v7 初版分析期/计划期只开放该 frame；当前新增范围见下文 v10/v11，偏移/EXCLUDE/FILTER 仍拒绝。默认无排序 RANGE 是整分区，ROWS 到 CURRENT ROW 不是。窗口输出保留完整 child Schema，最终 Project/Describe/Portal 使用统一类型与 NULL 规则；PG 实现排序不能当作窗口结果顺序。见[标准设计](../reference/sql-semantics.md#whole-partition-window)与验收。
 
 ## 整分区窗口 AVG / ABS 增量
 
-LocalPlan v8 接窗口 Average，仍由原 WindowAgg/winref 路径关联输出，可空 DOUBLE 与 Describe/Portal 一致，源数值参数类型保留。v7 窗口集合含义不变并继续拒绝 AVG。数值 ABS 进入公共白名单，保留参数类型/NULL；派生 AVG 已改为 DOUBLE 时，PG ABS 重载按新 OID 重解，不能持有 NUMERIC 函数及 DOUBLE 参数的混合描述。master 先 Gather，Worker 复用已有原生 Average/标量绑定。见[标准设计](../reference/sql-semantics.md#window-average)与[实际验证](../work-items/architecture-evolution.md#window-average)。
+LocalPlan v8 接窗口 Average，仍由原 WindowAgg/winref 路径关联输出，可空 DOUBLE 与 Describe/Portal 一致，源数值参数类型保留。v7 窗口集合含义不变并继续拒绝 AVG。数值 ABS 进入公共白名单，保留参数类型/NULL；派生 AVG 已改为 DOUBLE 时，PG ABS 重载按新 OID 重解，不能持有 NUMERIC 函数及 DOUBLE 参数的混合描述。master 先 Gather，Worker 复用已有原生 Average/标量绑定。见[标准设计](../reference/sql-semantics.md#window-average)与实际验证。
 
 ## RANK 增量
 
-LocalPlan v9 WindowRank 将 PG rank() 的私有 winref 关联到公共追加 BIGINT 字段，分区与完整排序键单独表达；不复用 WindowAggregate 的聚合/frame 含义。PG WindowAgg 只有排序等值算子，方向/NULL 顺序从 child 排序属性按槽位恢复，缺少证明则拒绝。计划 runConditionOrig 和 top qual 转排名后过滤，下层执行短路不删输入；PG planner 的顶层条件保留负责完成剩余语义。普通聚合窗口与所有旧版本含义不变，见[标准设计](../reference/sql-semantics.md#rank-window)与[验证](../work-items/architecture-evolution.md#rank-window)。
+LocalPlan v9 WindowRank 将 PG rank() 的私有 winref 关联到公共追加 BIGINT 字段，分区与完整排序键单独表达；不复用 WindowAggregate 的聚合/frame 含义。PG WindowAgg 只有排序等值算子，方向/NULL 顺序从 child 排序属性按槽位恢复，缺少证明则拒绝。计划 runConditionOrig 和 top qual 转排名后过滤，下层执行短路不删输入；PG planner 的顶层条件保留负责完成剩余语义。普通聚合窗口与所有旧版本含义不变，见[标准设计](../reference/sql-semantics.md#rank-window)与验证。
 
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](../reference/sql-semantics.md#cumulative-window)。
 

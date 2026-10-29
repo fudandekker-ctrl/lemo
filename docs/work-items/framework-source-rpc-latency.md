@@ -68,7 +68,7 @@ resident PG、native cancel/timeout、错误恢复、断连/后端死亡及 Mast
 
 基线 bfcb9b4 已包含前轮优化，新增计时与候选完全一致；候选运行提交 b6a8948。
 本轮不是重新测量原 main。原 main 的30%目标与恢复验收见
-[前轮完整交付](framework-sql-overhead.md)，不能将两批中位数拼接成新的受控收益。
+前轮完整交付，不能将两批中位数拼接成新的受控收益。
 同一SF0.01数据、Debug、AQE off、两Worker各单槽、telemetry开启；SQL180s、
 Coordinator180000ms、frontend RPC10000ms均不变。顺序B/C、C/B、B/C，
 每条每侧3个有效样本；6次运行无并发构建/测试或监测空窗，未剔除慢样本。

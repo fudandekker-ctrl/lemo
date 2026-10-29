@@ -1,6 +1,6 @@
 # 优化器统计信息清单与缺失策略
 
-本页维护统计信息的含义、获取成本及使用规则。层次职责见[数据描述](../design/data-description.md#来源统计与中间关系估计)，来源操作见[扫描规划](scan-planning.md#显式来源列统计)，本轮验收见[交付记录](../work-items/statistics-information-policy.md)。
+本页维护统计信息的含义、获取成本及使用规则。层次职责见[数据描述](../design/data-description.md#来源统计与中间关系估计)，来源操作见[扫描规划](scan-planning.md#显式来源列统计)，采集边界变更见[删除主动扫描记录](../work-items/remove-scan-statistics-20261029.md)，原采集策略证据见[工作项](../work-items/statistics-information-policy.md)。
 
 ## 信息清单
 
@@ -17,7 +17,7 @@
 | 单列常见值频率 | 合法已有来源统计提供的有符号整数频率；每列最多16项，每来源最多16列，NULL另计 | 缺失保持未知，沿原NDV估计回退 |
 | 直方图、联合NDV、相关性、可合并sketch | 当前未实现 | 未知，不假装存在均匀实测分布 |
 | DuckDB Hash表内存、CPU/I/O成本 | 当前未实现 | 不能把压缩字节或有效载荷当作内存保证 |
-| AQE实际输出规模 | 既有有效 Attempt 输出的 rows/bytes | 沿现有输出验收和候选回退；本片不新增Shuffle列统计 |
+| AQE实际输出规模 | 既有有效 Attempt 输出的 rows/bytes | 沿现有输出验收和候选回退；不提供 Shuffle 列统计 |
 
 ## 获取边界
 
