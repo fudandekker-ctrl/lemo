@@ -6,6 +6,21 @@
 #include <map>
 
 namespace cspark {
+// Worker-local location index for an accepted materialized output. One logical
+// block is a complete Parquet payload, even when backed by a container segment.
+// This is storage metadata, not a second selected-Attempt ledger.
+struct MaterializedShuffleBlock {
+    std::filesystem::path file;
+    uint64_t offset = 0, bytes = 0;
+    bool segmented = false;
+};
+// Called after local Task acceptance, before any remote artifact is published.
+// Consolidates multi-bucket LocalPlan Hash/Range ports without decoding payloads.
+// The returned index follows manifest order. Single/table/legacy files stay whole.
+// A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
+std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
+    const ResultManifest &manifest, const std::function<void()> &check_cancelled);
+
 class ShuffleFetchFailure : public std::runtime_error {
 public:
     ShuffleFetchFailure(uint32_t index, const std::string &message) : std::runtime_error(message), input(index) {}

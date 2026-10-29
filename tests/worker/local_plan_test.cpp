@@ -1665,6 +1665,56 @@ int main(int argc,char **argv) {
         }
         require(join_rows == 4 && aggregate_rows == 1, "multiple typed output data");
         {
+            auto packed_spec = task;
+            packed_spec.output_directory = directory / "pack-contract" / "output";
+            fs::create_directories(packed_spec.output_directory);
+            auto candidate = manifest;
+            for (auto &file : candidate.outputs) {
+                const auto target = packed_spec.output_directory / file.path.filename();
+                fs::copy_file(file.path, target); file.path = target;
+            }
+            unsigned checks = 0;
+            struct PackCancelled {};
+            bool stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] { if (++checks == 3) throw PackCancelled{}; }); }
+            catch (const PackCancelled &) { stopped = true; }
+            require(stopped && !fs::exists(packed_spec.output_directory.parent_path()/"shuffle.tmp") &&
+                !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "cancelled consolidation leaked a container");
+            for (const auto &file : candidate.outputs) require(fs::exists(file.path), "cancelled packing removed an original block");
+            auto invalid = candidate; ++invalid.outputs.back().bytes; stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,invalid,[] {}); }
+            catch (const std::exception &) { stopped = true; }
+            require(stopped, "packing accepted resized output metadata");
+            const auto blocks = materialize_shuffle_outputs(packed_spec,candidate,[] {});
+            std::map<uint32_t,uint64_t> offsets;
+            std::set<fs::path> containers;
+            for (size_t i = 0; i < blocks.size(); ++i) {
+                const auto &block = blocks[i]; const auto &file = candidate.outputs[i];
+                require(block.offset == offsets[file.port] && block.bytes == file.bytes, "packing changed block boundaries");
+                offsets[file.port] += file.bytes; containers.insert(block.file);
+                require(fingerprint_local_segment(block.file,block.offset,block.bytes).sha256 ==
+                    fingerprint_local_file(manifest.outputs[i].path).sha256, "packing changed a Parquet payload");
+                require(!fs::exists(file.path), "packing retained per-bucket files");
+            }
+            require(containers.size() == 2 && std::distance(fs::directory_iterator(packed_spec.output_directory.parent_path()/"shuffle"),
+                fs::directory_iterator{}) == 2, "multi-port packing did not produce one container per port");
+            packed_spec.output_directory = directory / "pack-late-cancel" / "output";
+            fs::create_directories(packed_spec.output_directory);
+            candidate = manifest;
+            for (auto &file : candidate.outputs) {
+                const auto target = packed_spec.output_directory / file.path.filename();
+                fs::copy_file(file.path,target); file.path = target;
+            }
+            stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] {
+                if (fs::exists(packed_spec.output_directory.parent_path()/"shuffle")) throw PackCancelled{};
+            }); } catch (const PackCancelled &) { stopped = true; }
+            require(stopped && fs::exists(packed_spec.output_directory.parent_path()/"shuffle"),
+                "late consolidation cancellation was hidden");
+            // The task owner retains and cleans installed-but-unpublished bytes.
+            fs::remove_all(packed_spec.output_directory.parent_path());
+        }
+        {
             WorkerNode fixed(directory/"fixed",WorkerResourceConfig{"fixed",2,2,128000000,64000000,false});
             auto connection=fixed.open_task();auto other=fixed.open_task();
             auto fixed_task=task;fixed_task.identity.query_id="fixed-typed";fixed_task.output_directory=directory/"fixed-output";
@@ -1791,6 +1841,13 @@ int main(int argc,char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             } while (true);
             require(status.state == "succeeded" && status.result.has_value(), status.detail.c_str());
+            const auto remote_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
+                remote_task_key(remote.spec.identity);
+            require(fs::is_regular_file(remote_root/"shuffle/port-5.data") &&
+                fs::is_regular_file(remote_root/"shuffle/port-9.data"), "Worker did not install packed output storage");
+            for (const auto &file : status.result->outputs)
+                require(!fs::exists(remote_root/"output"/output_file_name(remote.spec.operation,file.port,file.partition)),
+                    "Worker retained original bucket files after publication");
             bool measured=false;uint64_t started=0,finished=0,total=0,input=0,compute=0,publish=0;
             do {
                 std::istringstream timing(client.attempt_timings(server.incarnation(),remote.spec.identity));
@@ -1841,8 +1898,52 @@ int main(int argc,char **argv) {
                 const auto downloaded = directory / (expected + ".parquet");
                 client.download(expected, file.bytes, downloaded);
                 hashes.push_back(fingerprint_local_file(downloaded).sha256);
+                require(executor.query("SELECT * FROM read_parquet("+sql_string(downloaded.string())+")").rows == file.rows,
+                    "packed block is not independently readable Parquet");
             }
             require(hashes == metadata_hashes, "Worker output digests differ from downloaded files");
+            {
+                LocalPlan plan; plan.inputs = {{0,join.schema}};
+                LocalPlanNode scan; scan.schema = join.schema;
+                plan.nodes = {scan}; plan.outputs = {{0,0,true}};
+                RemoteTask consumer; consumer.spec.identity = {"packed-consumer",0,0,0};
+                consumer.spec.operation = TaskOperation::LocalPlan; consumer.spec.local_plan = plan;
+                consumer.spec.output_directory = "/network/packed-consumer";
+                consumer.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                TaskInputPort port; port.port = 0;
+                for (const auto &file : status.result->outputs) {
+                    if (file.port != 5) continue;
+                    port.inputs.push_back(static_cast<uint32_t>(consumer.spec.inputs.size()));
+                    consumer.spec.inputs.push_back({file.path,file.bytes});
+                    consumer.files.push_back({server.endpoint(),file.path.filename().string(),file.bytes,{},{},InputOrigin::ExchangeOutput});
+                }
+                consumer.spec.input_ports = {port};
+                client.submit(server.incarnation(),consumer);
+                const auto until = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                for (;;) {
+                    const auto consumed = client.status(server.incarnation(),consumer.spec.identity);
+                    if (consumed.state == "succeeded") {
+                        require(consumed.result && consumed.result->outputs[0].rows == join_rows, "packed fan-in changed row bag");
+                        break;
+                    }
+                    require(consumed.state == "queued" || consumed.state == "running",consumed.detail.c_str());
+                    require(std::chrono::steady_clock::now()<until,"packed fan-in deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                const auto whole_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
+                    remote_task_key(consumer.spec.identity)/"output";
+                const auto whole = whole_root/output_file_name(TaskOperation::LocalPlan,0,0);
+                { std::ofstream append(whole,std::ios::binary|std::ios::app); append << 'x'; }
+                bool resized = false;
+                try { const auto completed = client.status(server.incarnation(),consumer.spec.identity);
+                    client.output_hashes(server.incarnation(),*completed.result); }
+                catch (const NetworkError &) { resized = true; }
+                require(resized,"whole-file output metadata ignored appended bytes");
+                while (!client.close_query(server.incarnation(),"packed-consumer")) {
+                    require(std::chrono::steady_clock::now()<until,"packed consumer cleanup deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
             try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
             catch (const std::exception &) { rejected = true; }

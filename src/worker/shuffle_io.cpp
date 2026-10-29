@@ -8,10 +8,88 @@
 #include <deque>
 #include <sstream>
 #include <iomanip>
+#include <fstream>
 #include "cspark/common/cancellation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
+    const ResultManifest &manifest, const std::function<void()> &check_cancelled) {
+    check_cancelled();
+    validate_result_layout(spec, manifest);
+    std::vector<MaterializedShuffleBlock> blocks;
+    std::map<uint32_t, std::vector<size_t>> ports;
+    for (const auto &output : manifest.outputs) {
+        if (output.path.parent_path() != spec.output_directory ||
+            !std::filesystem::is_regular_file(std::filesystem::symlink_status(output.path)) ||
+            std::filesystem::file_size(output.path) != output.bytes)
+            throw std::runtime_error("materialized output missing or resized");
+        blocks.push_back({output.path, 0, output.bytes});
+    }
+    if (spec.operation != TaskOperation::LocalPlan || is_table_output(manifest)) return blocks;
+    for (const auto &port : spec.output_ports) {
+        if (!partitioned_output(port.layout) || port.buckets < 2) continue;
+        for (size_t i = 0; i < manifest.outputs.size(); ++i)
+            if (manifest.outputs[i].port == port.port) ports[port.port].push_back(i);
+    }
+    if (ports.empty()) return blocks;
+    const auto staging = spec.output_directory.parent_path() / "shuffle.tmp";
+    const auto committed = spec.output_directory.parent_path() / "shuffle";
+    if (std::filesystem::exists(committed) || !std::filesystem::create_directory(staging))
+        throw std::runtime_error("Shuffle container already exists");
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+    } cleanup{staging};
+    char buffer[65536];
+    for (auto &[port, indices] : ports) {
+        std::sort(indices.begin(), indices.end(), [&](auto a, auto b) {
+            return manifest.outputs[a].partition < manifest.outputs[b].partition;
+        });
+        const auto name = "port-" + std::to_string(port) + ".data";
+        std::ofstream out(staging / name, std::ios::binary);
+        if (!out) throw std::runtime_error("cannot create Shuffle container");
+        uint64_t offset = 0;
+        for (auto index : indices) {
+            check_cancelled();
+            const auto &output = manifest.outputs[index];
+            if (output.bytes > uint64_t(INT64_MAX) - offset)
+                throw std::runtime_error("Shuffle container size overflow");
+            std::ifstream in(output.path, std::ios::binary);
+            if (!in) throw std::runtime_error("cannot open Shuffle block");
+            auto remaining = output.bytes;
+            while (remaining) {
+                check_cancelled();
+                const auto count = static_cast<std::streamsize>(std::min<uint64_t>(remaining, sizeof(buffer)));
+                in.read(buffer, count);
+                if (in.gcount() != count) throw std::runtime_error("Shuffle block truncated during consolidation");
+                out.write(buffer, count);
+                if (!out) throw std::runtime_error("cannot write Shuffle container");
+                remaining -= static_cast<uint64_t>(count);
+            }
+            if (in.peek() != EOF) throw std::runtime_error("Shuffle block grew during consolidation");
+            blocks[index] = {committed / name, offset, output.bytes, true};
+            offset += output.bytes;
+        }
+        out.close();
+        if (!out || std::filesystem::file_size(staging / name) != offset)
+            throw std::runtime_error("incomplete Shuffle container");
+    }
+    check_cancelled();
+    std::filesystem::rename(staging, committed);
+    // No object key is visible yet. Failure here fails the whole Attempt; query
+    // cleanup owns the renamed container and any remaining candidate files.
+    for (const auto &[port, indices] : ports) {
+        (void)port;
+        for (auto index : indices) {
+            check_cancelled();
+            if (!std::filesystem::remove(manifest.outputs[index].path))
+                throw std::runtime_error("Shuffle candidate disappeared during consolidation");
+        }
+    }
+    check_cancelled();
+    return blocks;
+}
 namespace {
 struct ReadLease {
     std::function<void()> release;

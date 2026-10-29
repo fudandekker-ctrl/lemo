@@ -1,6 +1,7 @@
 #include "cspark/transport/server.hpp"
 #include "detail.hpp"
 #include <chrono>
+#include <optional>
 
 namespace cspark {
 namespace fs = std::filesystem;
@@ -32,7 +33,13 @@ struct NetworkServer::Impl {
 #endif
     }
     void close_owned(int fd) { negotiated.erase(fd); owned.erase(fd); close(fd); }
-    struct Artifact { fs::path file; size_t readers = 0; bool retiring = false; };
+    struct Artifact {
+        fs::path file;
+        uint64_t offset = 0;
+        std::optional<uint64_t> bytes;
+        size_t readers = 0;
+        bool retiring = false;
+    };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     void release_reader(const std::string &key) noexcept {
@@ -120,17 +127,25 @@ struct NetworkServer::Impl {
         if (packet.first == file_command) {
             ArtifactRead lease{this, payload};
             fs::path file;
+            uint64_t offset = 0;
+            std::optional<uint64_t> bytes;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 auto found = objects.find(payload);
                 require(found != objects.end() && !found->second.retiring, "unknown or retired artifact");
                 file = found->second.file;
+                offset = found->second.offset;
+                bytes = found->second.bytes;
                 ++found->second.readers;
                 lease.active = true;
             }
             std::ifstream source(file, std::ios::binary);
             require(bool(source), "artifact unavailable");
-            auto remaining = fs::file_size(file);
+            const auto file_bytes = fs::file_size(file);
+            require(offset <= file_bytes && (!bytes || *bytes <= file_bytes - offset), "artifact segment unavailable");
+            source.seekg(static_cast<std::streamoff>(offset));
+            require(bool(source), "cannot seek artifact segment");
+            auto remaining = bytes.value_or(file_bytes);
             const auto total = remaining;
             file_response_started = true;
             header(fd, 0, remaining);
@@ -252,7 +267,14 @@ void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
     require(valid_key(key) && fs::is_regular_file(file), "invalid published file");
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    require(impl_->objects.emplace(key, Impl::Artifact{file}).second, "artifact key already registered");
+    require(impl_->objects.emplace(key, Impl::Artifact{file, 0, {}}).second, "artifact key already registered");
+}
+void NetworkServer::publish_segment(const std::string &key, const fs::path &file, uint64_t offset, uint64_t bytes) {
+    require(valid_key(key) && fs::is_regular_file(file), "invalid published segment");
+    const auto size = fs::file_size(file);
+    require(offset <= size && bytes <= size - offset && offset <= uint64_t(INT64_MAX), "invalid published segment bounds");
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    require(impl_->objects.emplace(key, Impl::Artifact{file, offset, bytes}).second, "artifact key already registered");
 }
 bool NetworkServer::erase_artifacts(const std::string &prefix) {
     std::lock_guard<std::mutex> lock(impl_->mutex);

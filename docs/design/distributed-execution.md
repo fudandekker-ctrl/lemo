@@ -28,6 +28,48 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 
 任务结束不等于 Shuffle 可释放，查询协调根据依赖及恢复需要组织释放。Worker 失联不直接证明独立 Shuffle 数据丢失；输出不可用时向 master 报告，由执行层组织重算。Shuffle 不决定表事务、Join 策略或任务拆并算法。
 
+### Exchange 的两种执行模式
+
+Exchange 的逻辑合同拥有 Schema、字段身份、分区规则和完整输入域，不以文件路径定义一张关系。分区由多个生产任务的贡献组成；存储位置可变化，逻辑块身份仍关联查询、Exchange、生产任务/Attempt、端口和桶。沿用现有 Dataset/RDD、Exchange、OutputTracker 与输入绑定，不建立 Catalog 中间表或第二份有效输出账本。
+
+| 执行模式 | 就绪和输入合同 | 实现状态 |
+|---|---|---|
+| 物化 Materialized | 生产输出完整验收并经调度选中后，下游扫描固定块集合；有效数据在查询恢复需要期间可重读 | 当前执行路径 |
+| 流式 Pipelined | 接收端先准备，上下游重叠执行；输入是有界批次通道及显式完成/失败状态 | 仅设计预留，未实现 |
+
+Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不能被强制转换成“已完成文件列表”，也不能用完整物化块的 ready/replay 保证冒充活跃通道能力。现在不增加无消费者的模式枚举、线协议字段或通用插件框架；引入流式时须显式协商能力，旧节点不能忽略模式并误执行。
+
+流式预留的边界是 Exchange Sink/Source：上游路由批次，下游经独立输入适配交给 DuckDB；不用 DuckDB 对象指针或 DataChunk 内存布局充当跨节点协议。接收就绪、通道及生产 Attempt 代次、批次顺序、每个预期 sender 的结束标志、完整输入域、背压/字节预算、取消排空和错误传播都属于必须设计的合同。网络批次到达不保证 Join/Sort 等阻塞算子立即产生结果。
+
+流式不沿用当前“完整上游选中后才派发下游”的就绪条件。调度需证明上下游能共同取得推进资源，防止接收任务占满槽位、发送任务无法启动的死锁。下游已消费失败 Attempt 的数据后，不能仅重发新 Attempt：必须先确定可重放/去重机制，或受影响执行区域整体重启；这项恢复语义和状态权威变更在实现前单独讨论。已派发流式消费者不能套用当前依赖完整物化统计的 AQE 修订。当前不实现流式网络、调度、接收缓冲或其 spill。
+
+<a id="shuffle-materialization"></a>
+### 物化输出：逻辑块与物理容器
+
+Worker 远程发布多桶 LocalPlan Hash/Range 端口时，把该端口的候选 Parquet 文件按桶号合并为 `tasks/<attempt-key>/shuffle/port-<port>.data`。容器是完整 Parquet payload 的顺序串接，**容器本身不是一个可直接扫描的 Parquet 文件**。每个 payload 保留原 footer、Schema 和空桶表示；不重编码、不更换 Hash 语义。Single、表输出、历史专用 Task 及单桶输出保留普通文件。
+
+Worker Entry 的 `MaterializedShuffleBlock` 向量按结果 manifest 下标记录 `(file, offset, bytes)`。Exchange 和生产 Attempt 的身份仍来自计划及选中结果，布局索引只解释当前位置。索引留在 Worker 当前进程代内，不用于重启恢复，不从旧目录重新选取输出。当前无需额外持久索引格式或新的 Task/Remote wire 版本。
+
+发布顺序为：
+
+1. 既有 Task 完成所有端口并写本地候选 manifest，Worker 验收其完整布局与文件长度。
+2. 在私有 `shuffle.tmp` 中以固定 64 KiB 复制缓冲逐桶合并；校验块长度、容器长度及 offset 溢出。全部端口完成后 rename 为 `shuffle`，再删除被合并的候选桶文件。
+3. 通用文件服务按原对象 key 登记不可变区间。全部登记成功后才报告 Task 成功；Master 仍按原路径验收并选中 Attempt。磁盘上的原本地 manifest 是合并前的候选验收记录，不作为后续物理位置索引；对外结果 manifest 的路径为对象 key。
+
+合并失败或取消不发布成功结果，不把部分容器计入有效统计。rename 前的 staging 由合并调用清理；rename 后的文件和剩余候选由原查询/Attempt 目录生命周期负责。输出未选中时，不启动消费者。重复提交继续由既有同 Attempt canonical 请求幂等机制处理，不重新合并或覆盖数据。
+
+文件服务的 `publish_segment` 只接受服务端登记的边界，客户端仍按原 key 和完整逻辑块长度下载，不能自行指定容器 offset。请求读取前检查区间仍在文件内，发送仅覆盖该块；原 artifact reader 计数、撤销与排空同样覆盖区间。Worker 元数据摘要按相同区间重新计算 SHA-256，保留原固定文件稳定性和取消检查，不用缓存摘要遮蔽损坏。
+
+结果保留沿同一位置索引校验块，在 `session/results` 固定容器 inode；下载只暴露对应块，查询普通输出删除不影响保留。整容器占用的预算及租约规则以[集群协议](../reference/protocols/cluster.md)为准。多个逻辑块共享存储不改变失效权威：容器丢失可导致多个块不可读，FetchFailed 仍携带原输入编号，由现有 DAG 撤销相应生产 Attempt 并重算，不在存储层选择备用 Attempt。
+
+这个布局减少发布后保留的物理桶文件数，没有减少逻辑块数、网络请求数或下游 Parquet 文件暂存量；写出阶段仍先生成各桶文件，合并额外复制一次，峰值磁盘可能同时容纳原文件和容器。不宣称减少总 IO 或加速查询。Writer 的总内存准入、直接向容器写块、块级预取/消费后回收和同机读取优化按各自证据继续演进；DuckDB 的算子 spill 不替代这些外围预算。
+
+### 固定上游实现依据与保留差异
+
+物化布局参考 Spark **v4.0.1** 的 [LocalDiskShuffleMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskShuffleMapOutputWriter.java)（递增分区写出、记录长度、完整提交/abort）、[IndexShuffleBlockResolver](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/shuffle/IndexShuffleBlockResolver.scala)（合并 data、offset 索引、文件区间解析）及 [IndexShuffleBlockResolverSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/shuffle/sort/IndexShuffleBlockResolverSuite.scala)（重复提交、data/index 一致性、缺失文件和分段长度）。采用逻辑块与合并文件分离、精确区间和完整后可见约束；保留 cspark 的目录/对象发布、调度输出选择及进程代生命周期，不移植 Spark 的多次提交复用或重启能力。当前未迁移 Spark sorter/spill、Netty 或 External Shuffle Service。
+
+Parquet payload 继续采用固定 DuckDB **v2.0.0**：核对 [ParquetWriter::Finalize](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_writer.cpp) 的 Schema/footer 完成和 `test/parquet/parquet_bound_schema_roundtrip.test` 的独立文件读取/绑定反例；本地固定源码归档摘要由 `scripts/bootstrap_duckdb.py` 维护。本布局不改 DuckDB Writer、Parquet footer 或读取类型合同，只在传输前后保留完整文件字节。Doris 流式仅作为未来 Exchange Sink/Source 的方向，尚未完成固定版本的调度、背压、重试源码与测试对照，不能宣称机制已经迁移。
+
 ## 9. 公共模块与核心抽象
 
 ### 表与存储访问

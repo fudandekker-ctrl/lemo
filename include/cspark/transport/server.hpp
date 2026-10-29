@@ -27,6 +27,10 @@ public:
     ConnectionStats connection_stats() const;
     void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
     void publish(const std::string &key, const std::filesystem::path &file);
+    // Expose an immutable file segment as an ordinary complete artifact. Offset
+    // and length stay server-local; clients cannot request arbitrary ranges.
+    void publish_segment(const std::string &key, const std::filesystem::path &file,
+                         uint64_t offset, uint64_t bytes);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.
     bool erase_artifacts(const std::string &prefix);

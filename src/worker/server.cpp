@@ -11,6 +11,11 @@ namespace fs = std::filesystem;
 using namespace transport_detail;
 using namespace worker_rpc;
 namespace {
+FileFingerprint fingerprint_output_block(const MaterializedShuffleBlock &block,
+    const std::function<void()> &check_cancelled) {
+    return block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check_cancelled) :
+        fingerprint_local_file(block.file,check_cancelled);
+}
 // DuckDB 2.0 rebuilds the thread pool even when increasing its size.
 // Wait outside the node/instance locks so status, heartbeat and cancellation
 // remain available while an existing PROCESS_ALL task finishes.
@@ -126,6 +131,7 @@ struct WorkerServer::Impl {
         uint64_t executions = 0;
         std::string detail;
         std::optional<ResultManifest> result;
+        std::vector<MaterializedShuffleBlock> output_blocks;
         std::optional<uint32_t> failed_input;
         WorkerTimings measurement;
         bool measurement_ready=false;
@@ -157,6 +163,9 @@ struct WorkerServer::Impl {
     struct RetainedResult {
         fs::path path;
         uint64_t bytes;
+        // A segment lease pins its whole container inode. Charge conservatively
+        // per lease, including when several leases happen to share that inode.
+        uint64_t storage_bytes;
         std::string sha256;
         std::string manifest_sha256;
         std::string query;
@@ -175,7 +184,7 @@ struct WorkerServer::Impl {
         if(!transport.erase_artifacts(key))return false;
         std::error_code error;fs::remove(found->second.path,error);
         if(error)return false;
-        retained_bytes-=found->second.bytes;retained_results.erase(found);return true;
+        retained_bytes-=found->second.storage_bytes;retained_results.erase(found);return true;
     }
     void reap_retained() {
         const auto now=std::chrono::steady_clock::now();
@@ -448,10 +457,11 @@ struct WorkerServer::Impl {
                 require(encode_result_manifest(*found->second->result)==wire,"result manifest identity conflict");
                 entry=found->second;reading.entry=entry;++entry->metadata_readers;
             }
-            const auto source=session_root/"tasks"/task/"output"/output_file_name(manifest.operation,file.port,file.partition);
+            const auto block = entry->output_blocks.at(index);
+            const auto &source = block.file;
             FileFingerprint fingerprint{};
             try {
-                fingerprint=fingerprint_local_file(source,[this,entry] {
+                fingerprint=fingerprint_output_block(block,[this,entry] {
                     std::lock_guard<std::mutex> lock(mutex);
                     if(stopping || entry->cancelled)throw Cancelled();
                 });
@@ -473,19 +483,21 @@ struct WorkerServer::Impl {
                 held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
                 reply(0,key);return response;
             }
-            require(retained_results.size()<4096 && file.bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
+            const auto storage_bytes = fs::file_size(source);
+            require(retained_results.size()<4096 && storage_bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
             const auto path=session_root/"results"/(key+".parquet");
             require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
-            retained_results.emplace(key,RetainedResult{path,file.bytes,digest,manifest_digest,manifest.identity.query_id,
+            retained_results.emplace(key,RetainedResult{path,file.bytes,storage_bytes,digest,manifest_digest,manifest.identity.query_id,
                 std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms)});
-            retained_bytes+=file.bytes;
+            retained_bytes+=storage_bytes;
             bool linked=false;
             try {
                 fs::create_hard_link(source,path);linked=true;
-                transport.publish(key,path);
+                if (block.segmented) transport.publish_segment(key,path,block.offset,block.bytes);
+                else transport.publish(key,path);
             } catch (...) {
                 if(linked)release_retained(key);
-                else {retained_results.erase(key);retained_bytes-=file.bytes;}
+                else {retained_results.erase(key);retained_bytes-=storage_bytes;}
                 throw;
             }
             reply(0,key);return response;
@@ -727,10 +739,10 @@ struct WorkerServer::Impl {
                 };
                 std::ostringstream out;
                 out << "CSPARK_OUTPUT_HASHES 1 " << expected.outputs.size();
-                for (const auto &file : expected.outputs) {
-                    const auto path = session_root / "tasks" / remote_task_key(expected.identity) / "output" /
-                        output_file_name(expected.operation, file.port, file.partition);
-                    const auto fingerprint = fingerprint_local_file(path,check);
+                for (size_t i = 0; i < expected.outputs.size(); ++i) {
+                    const auto &file = expected.outputs[i];
+                    const auto &block = entry->output_blocks.at(i);
+                    const auto fingerprint = fingerprint_output_block(block,check);
                     require(fingerprint.bytes == file.bytes, "output size changed");
                     out << ' ' << std::quoted(fingerprint.sha256);
                 }
@@ -915,14 +927,22 @@ struct WorkerServer::Impl {
             check_cancel();
             publisher(source, *entry->request.publication, &entry->publication_stop);
         }
+        std::vector<MaterializedShuffleBlock> blocks;
+        {
+            PhaseTimer phase{measurement.value.publication_ns};
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel);
+        }
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();
-            for (auto &file : result.outputs) {
+            for (size_t i = 0; i < result.outputs.size(); ++i) {
+                auto &file = result.outputs[i];
                 const auto object = key + output_suffix(result.operation, file.port, file.partition);
-                transport.publish(object, file.path);
+                if (blocks[i].segmented) transport.publish_segment(object,blocks[i].file,blocks[i].offset,blocks[i].bytes);
+                else transport.publish(object,blocks[i].file);
                 file.path = fs::path("/objects") / object;
             }
+            entry->output_blocks = std::move(blocks);
             entry->result = std::move(result);
             entry->state = "succeeded";
         }
