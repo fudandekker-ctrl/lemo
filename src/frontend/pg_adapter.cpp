@@ -237,9 +237,9 @@ struct Adapter {
         validate_schema(schema);return schema;
     }
     BoundPlan composition_build() {
-        require(q.native_relations<=1,"native relation marker");
+        require(q.native_relations<=1 && q.native_binder_values<=1,"native relation/VALUES marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
-        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_relations?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_binder_values?21:q.native_relations?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
@@ -300,7 +300,7 @@ struct Adapter {
             if(b.distinct_on)result.native_query_version=std::max(result.native_query_version,19u);
             require(b.parent<=128 && b.subqueries<=10000 && (!b.subqueries || b.subquery),"native subquery ABI dimensions");out.parent=b.parent;
             for(uint32_t i=0;i<b.subqueries;++i){const auto &s=b.subquery[i];require(s.kind<=3,"native subquery ABI kind");native_subquery_rhs=s.query;out.subqueries.push_back({static_cast<NativeQuerySubqueryKind>(s.kind),s.query,s.test?native_expression(s.test):Expression{}});native_subquery_rhs=0;}
-            if(b.parent || b.subqueries)result.native_query_version=20;
+            if(b.parent || b.subqueries)result.native_query_version=std::max(result.native_query_version,20u);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
         result.relational->output_schema=result.native_blocks.back().output_schema;if(analysis_only)validate_native_analysis({result});else validate_bound_plan(result);return result;

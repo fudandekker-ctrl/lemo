@@ -412,6 +412,8 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     // as UNION ALL concatenation or a single-input DISTINCT bucket.
     if(native_subquery_graph(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
         "native subquery region / complete Gather / closed Mark Single Delim domain");
+    if(native_values_graph(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+        "native VALUES region / complete Gather / source-dependent cell domain");
     if(contains_set_operations(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
         "native INTERSECT/EXCEPT region / complete Gather / native bag and NULL equality");
     if(retained_cte(*consumer.root))return distributed_cte_region(connection,consumer,sources,std::move(output_schema),buckets,*binder);

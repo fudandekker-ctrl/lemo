@@ -684,6 +684,7 @@ NativePartitionContract topn_partition(d::LogicalOperator &root,NativeTopNRole r
 }
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
+bool native_values_graph(d::LogicalOperator &root) {return values_graph(root);}
 NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;
@@ -703,7 +704,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.subqueries = subqueries_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
-        if(result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
+        if(result.values || result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -751,6 +752,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
         require(!fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
+        require(!fragment.values || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native VALUES require complete Single domain");
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
         require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");
@@ -766,7 +768,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
-        if(fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
+        if(fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

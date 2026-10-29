@@ -417,7 +417,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                         d::vector<d::unique_ptr<d::ParsedExpression>> entries;
                         for(size_t column=0;column<row.size();++column) {
                             auto value=expression(row[column],false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
-                            if(std::find(input.infer_numeric_columns.begin(),input.infer_numeric_columns.end(),column)==input.infer_numeric_columns.end())
+                            if(query.native_query_version<21 && std::find(input.infer_numeric_columns.begin(),input.infer_numeric_columns.end(),column)==input.infer_numeric_columns.end())
                                 value=d::make_uniq<d::CastExpression>(value_type(input.schema[column].type),std::move(value));
                             entries.push_back(std::move(value));
                         }

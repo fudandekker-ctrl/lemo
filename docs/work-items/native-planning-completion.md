@@ -130,7 +130,8 @@ Query18/Composition10 承载分析模板与 VALUES 类型元数据，具体边�
 PG prepare/analyze 已在含 VALUES 的 scope 树中消费公共分析结果，生产载荷和 Worker ExpressionGet 已接通，
 所选生产验证见[VALUES 接入](#原生-values-接入)。Cross/USING/NATURAL/alias 和 DISTINCT ON 的 Query19
 所选验证已通过，见[关系语法接入](#原生关系语法接入)。本批推进 Query20 的 M3 核心首批，
-实现和剩余准入见[SubLinks 接入](#原生-sublinks-首批接入)，仍待最终验证；series/ProjectSet 和入口切换门槛未完成。
+核心首批已取得聚焦证据，见[SubLinks 接入](#原生-sublinks-首批接入)；本批 Query21 接 VALUES 单元格组合、验证中，
+复杂 owner 阶段提取仍未开始，series/ProjectSet 和入口切换门槛未完成。
 普通无表 SELECT1 的 PG 本地分类保持，VALUES/series 本已属于 business；
 默认切换、写入入口和旧链退出门槛仍未达成，整体目标继续进行。
 
@@ -348,7 +349,8 @@ root/lhs/RHS 观察器均保留；RHS 的额外单列恒等投影只记录比较
 BOOLEAN metadata 观察不执行数据，也不把 owner 表达式挪入 RHS。
 复杂 BOOLEAN test 中的 owner 聚合/窗口/GROUPING 仍由 PG 与 owned 共享门槛明确拒绝，
 不能把“test完整保存”说成“任意ANY/ALL表达式已支持”。RowCompareExpr 也未由本批开放。
-一般 LATERAL、递归 CTE、VALUES 单元格 SubLinks、目标 SRF/ProjectSet 等仍未接通；
+一般 LATERAL、递归 CTE、目标 SRF/ProjectSet 等仍未接通；
+VALUES 单元格 SubLinks 的后续 Query21 接入见[组合批次](#values-单元格-sublinks-组合)。
 原生子查询组合及旧能力矩阵还须继续核对，不能用本批代表性场景代替全部迁移。
 完整 root 分析也未推广到所有普通映射表 scope；写入、series/ProjectSet、默认切换及旧链退出仍有独立门槛。
 
@@ -393,5 +395,58 @@ alias 遮蔽、CTE、缓存/Describe 和标量多行错误；
   网络恢复 fixture 的已通过证据不受仅分析直接形态/RHS 观察包装修正影响，未重复整个旧网络套。
 
 这是 M3 核心首批的聚焦验收，不替代剩余子查询能力核对或最终默认切换验收。
-复杂 owner test、VALUES 单元格 SubLinks 等既有组合仍待补齐；未验证生产容量、物理多机或 HA。
+该核心批次尚未接 VALUES 单元格 SubLinks，后续组合见下节；复杂 owner test 仍待补齐。
+未验证生产容量、物理多机或 HA。
 本批本地提交，不推送；完整迁移及 main 集成门槛仍未完成。
+
+## VALUES 单元格 SubLinks 组合
+
+本批基线 `cd4cbbb`，补 M3 的 VALUES cell 组合，不代表复杂 owner parsed-QueryNode 阶段提取完成。
+Query21/Composition13 的精确定型语义、C ABI 尾标志与兼容规范维护在
+[VALUES/SubLinks 协议](../reference/protocols/frontend-master.md#values-单元格-sublinks-的原生定型)。
+
+完整 scoped DAG 含任意 RTE_VALUES 时，新 PG 载荷统一选择21；普通 VALUES 和 literal mini-analysis
+也使用此语义，避免同一3/2表达式写在普通 VALUES 被 hint 窄化，而包入 SELECT 后变 DOUBLE。
+同载荷所有 VALUES 由同一 builder 按真实 cell CAST/typed NULL 绑定，不再按 input Schema hint 额外强加 CAST，
+共同类型由 DuckDB ExpressionList Binder 决定。Query<=20 的意义保持，生产结果 Schema 严格验收不放宽。
+无 typmod NUMERIC 的 all-NULL 列仍只使用既有“全部单元为 Const NULL”判据，导出真实
+CSPARK_PG_NULL DECIMAL(38,0)，不依赖 hint CAST；混合 NULL 仍未定型参与共同类型，真实用户 CAST 保留。
+现有 scalar/EXISTS/量化子查询的词法、三值与错误边界沿用，不新增 Task：实际特殊域仍 Task22。
+
+PG 为目标 VALUES 列在 analysis-only WHERE 增加恒真 NULL/not-NULL observer probe，
+保留完整词法 root 绑定、仅观察该 input 的列类型，不往结果追加 probe 列。
+按实际观察结果装配固定 PG coercion 后再导出生产载荷，不调用旧共同类型公式，
+metadata 不执行数据，也不通过额外 SQL 扫描推导类型。
+复杂 BOOLEAN owner 聚合/窗口/GROUPING guard、RowCompareExpr 和一般 LATERAL 等限制保持；
+ROW/相关多列标量包装不能代替尚未实现的 owner 阶段承载。
+
+### 固定源码与差异
+
+实际核对 PostgreSQL **17.4** `src/backend/parser/analyze.c::transformValuesClause`
+约1480/1592行，以及 `src/test/regress/sql/subselect.sql` 702/712/720的 VALUES 子查询组合。
+采用 PG 合法行/列/输出描述和 coercion 装配；共同类型及实际表达式语义仍归 DuckDB。
+固定 DuckDB **2.0.0** `src/planner/binder/tableref/bind_expressionlistref.cpp` 的
+InsertBinder → MaxLogicalType → Normalize → PlanSubqueries 路径决定整列共同类型与 SubLinks 绑定。
+适配是删除 Query21 的额外 schema-hint CAST，不移除真实用户 CAST，不另造类型推导或改执行/恢复权威；
+源码证据不表示本批运行了上游测试。
+
+### 验证状态
+
+本批在既有 `pg_native_subqueries`/原生分析专项补 VALUES scalar 的重复/零行结果、
+3/2 DOUBLE、typed NULL、CTE、参数、CASE/COALESCE、LIMIT 与标量多行错误的 DuckDB oracle 对照。
+以 `cd4cbbb` 为基线，经统一 runner 验证：
+
+- `20261029T194554Z-492cbe2c`：初版构建/注册通过。
+- `20261029T194837Z-9f90e42b`：Query21 native_analysis、pg_adapter、bound_plan、
+  既有 pg_native_values/pg_native_relations 与 module_boundaries 通过；source-dependent VALUES 的切分失败。
+- 修正依据原生 ExpressionGet 可附带 PlanSubqueries 后的源聚合，实际 VALUES 图始终完整 Gather/Single，
+  不伪装成新 subquery feature，不改变 format14/Task21 与既有恢复权威。
+- `20261029T195114Z-d5791d6d`：native_subquery_network、native_fragment、module_boundaries 通过；
+  宽化到 DOUBLE 后暴露完整 root 的旧 PG Var 声明。Describe 前同步已有 VALUES/derived/CTE 声明，
+  保持 RTE/子查询身份，无新类型公式，未放松 C ABI 列类型契约。
+- `20261029T195520Z-88e4f8eb`：最终 pg_native_subqueries、pg_native_values、
+  pg_native_relations、pg_adapter、module_boundaries 与 documentation 全部通过。
+  包含普通 `VALUES(3/2)` 与 `VALUES((SELECT 3/2))` 的同一 DOUBLE 行为、NULL 与参数重绑、
+  原生 CASE/COALESCE/LIMIT 对标量多行错误的 oracle 行为。
+
+本批本地提交、不推送；这不表示复杂 owner 阶段提取、M3 全能力或整体迁移完成。

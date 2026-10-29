@@ -245,7 +245,7 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 
 C ABI 的 `CsparkPgNativeBlock` 尾部追加 distinct_on 数量和表达式数组，
 `CsparkPgQuery` 尾部追加布尔 `native_relations`，用于选择 Query19；它不是新的执行协议或 PG 指针载荷。
-`CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18/19/20 分析模板及 Composition10/11/12，结果协议不变。
+`CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 
 Portal 重绑检查 DISTINCT ON 键数量、类型与表达式结构；VALUES 保持 input kind、行数、
@@ -298,7 +298,7 @@ PG 导出 scalar/EXISTS/ANY/ALL，IN/NOT IN 沿 PG 已绑定的量化形式和�
 元数据请求必须从完整词法 root 构造 Binder 输入，只观察本次要定型的 scope；
 相关 RHS 不能脱离 owner 单独绑定。唯一 block/input alias 保留多层捕获和同名遮蔽，
 派生/CTE 与 SubLink 的边界保持独立；一般 LATERAL、递归 CTE、目标 SRF 仍不由此开放。
-共享分析仍使用 `CSPARK_NATIVE_ANALYSIS 1`，现接受 Query18/19/20，对应 Composition10/11/12。
+共享分析仍使用 `CSPARK_NATIVE_ANALYSIS 1`，现接受 Query18..21，对应 Composition10..13。
 purpose、输出类型和运行载荷隔离合同不变，不在 Describe 阶段执行查询。
 
 master 构造 DuckDB SubqueryExpression，由原生 Binder/去关联生成关系图。
@@ -308,6 +308,36 @@ Any/All 保留完整三值布尔谓词，ALL 按固定内核的 NOT+ANY 规则�
 整个特殊子查询依赖域完整 Single；去关联后只剩既有 SEMI/ANTI 等普通图时继续使用其原分布资格和最低版本，
 不因 Query20 标签一律升级或一律完整 Gather。具体实现与本批选定验证见
 [迁移记录](../../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
+
+### VALUES 单元格 SubLinks 的原生定型
+
+Native Query21 / Composition13 保留 Composition12 的字段布局，版本语义改为所有 VALUES input
+按真实单元格表达式交给 Binder，不根据 `input.schema` hint 对单元格再强加 CAST。
+真实 cell CAST 和 typed NULL 必须保留；这不是取消公开输出或来源的严格 Schema 校验。
+无 typmod NUMERIC 列仅按既有“每行均为 Const NULL”判据导出真实 DECIMAL(38,0) typed NULL，
+不依赖额外 hint CAST；混合 NULL 仍以未定型 NULL 参与共同类型选择，用户真实 CAST 保持。
+旧 Query<=20 继续按原载荷意义解释，不能只改版本头获得不同定型行为。
+C ABI 尾部新增布尔 `native_binder_values`；完整 scoped DAG 只要含任意 RTE_VALUES，
+新 PG 原生载荷就选择21，包括普通 VALUES 和 cell SubLinks；单 input 的 literal mini-analysis 也使用该语义。
+同一真实 cell 不因直接写作 VALUES 或包进 SELECT 子查询而改按不同 hint 计算。
+
+单元格可包含已准入的 scalar/EXISTS/量化 SubLink，仍保留一般 LATERAL、RowCompareExpr、
+复杂量化 owner 聚合/窗口/GROUPING 等原限制。所有 VALUES 列共同类型由 DuckDB 的
+ExpressionList Binder 在真实 cell 类型上决定；PG 只装配结果 OID/typmod/coercion，
+再由生产计划核对声明 Schema，不使用另一套 common-type 推导。
+
+相关类型请求保留完整词法 root，只观察目标 VALUES 列：分析模板在 WHERE 放置
+`IS NULL(observer(column)) OR IS NOT NULL(observer(column))` 的恒真类型 probe，
+不添加结果列或改变输出宽度。该 probe 仅存在于 metadata 请求，不执行数据，也不把标量多行错误
+改成成功；缺失或无公开适配的观察结果明确拒绝。按观察的固定类型装配 PG coercion 后，
+生产 Query21 仍交同一 builder/严格结果验收。
+`CSPARK_NATIVE_ANALYSIS 1` 现接受 Query18..21（Composition10..13），返回格式不变。
+
+Task22 的特殊子查询闭合域和既有实际图能力门槛不变，不新增 Task 版本；
+Scalar 多行错误、空 RHS 和表达式实际求值仍由固定内核负责。
+本批只补 VALUES cell SubLinks 组合，复杂 owner parsed-QueryNode 阶段提取仍未实现，
+不能用 ROW/相关多列标量子查询包装冒充该能力。
+实现和所选验证见[迁移记录](../../work-items/native-planning-completion.md#values-单元格-sublinks-组合)。
 
 ### 共享原生类型分析 v1
 
@@ -323,7 +353,7 @@ master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来�
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
 请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION ..."`，
-内存模板标记 `native_analysis_only=true`，接受 Native Query18/19/20（Composition10/11/12）。Composition10 在每个 input 后
+内存模板标记 `native_analysis_only=true`，接受 Native Query18..21（Composition10..13）。Composition10 在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
 二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
 Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及更早布局保持不变。
@@ -372,10 +402,13 @@ PG native prepare 已在含 VALUES、Query19 关系特征或 Query20 SubLinks �
 
 ### 原生 VALUES 与 PG 类型交接
 
-PG 原生路径的 VALUES 使用 Native Query18 / Composition10，不另增分析 wire 版本。
+VALUES 最初由 Native Query18 / Composition10 接入；当前新 PG 原生 VALUES 统一选择 Query21 / Composition13，
+旧保存载荷保留原意义，分析 wire 不另增版本。
 `input_kind 1` 保留每行表达式和列顺序；共同列类型先由独立 `describe_native` 决定，
-执行载荷中的 `infer_numeric_columns` 必须为空，逐列按已固定 Schema 交给原生 VALUES Binder。
-不放开相关/lateral VALUES、单元格 SubLinks、series/ProjectSet 或无限/超精度 NUMERIC。
+执行载荷中的 `infer_numeric_columns` 必须为空；Query18..20 逐列按已固定 Schema 交给原生 VALUES Binder，
+Query21 的 cell-native 定型边界见后文。
+Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/超精度 NUMERIC；
+单元格 SubLinks 使用独立的 Query21 定型语义，见下节。
 普通无表 `SELECT 1` 保持 PG 本地分类，不因零来源分析能力改走业务执行。
 
 `cspark_pg_prepare_native_query(ParseState *, Query *)` 对含 VALUES 的 scope 树自底向上处理：

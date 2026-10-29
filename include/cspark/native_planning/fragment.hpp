@@ -57,6 +57,7 @@ struct NativeFragment {
     bool window_ranges = false; // Format 13: typed RANGE offsets.
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
+bool native_values_graph(duckdb::LogicalOperator &root);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 

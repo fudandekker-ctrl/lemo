@@ -2175,7 +2175,7 @@ void subquery_stages(const fs::path &root,const Worker &first,const Worker &seco
     }scan+="])";
     const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
     const Schema number{{1,"k",{},true},{2,"n",{},true}},truth{{1,"k",{},true},{2,"n",{TypeKind::Boolean},true}};
-    struct Case {std::string sql;Schema schema;bool error=false;};
+    struct Case {std::string sql;Schema schema;bool error=false;bool values=false;};
     const std::vector<Case> cases{
         {"SELECT a.k,(SELECT count(*) FROM "+b+" b WHERE b.k=a.k) AS n FROM "+a+" a",number},
         {"SELECT a.k,(SELECT count(*) FROM "+b+" b WHERE b.k IS NOT DISTINCT FROM a.k) AS n FROM "+a+" a",number},
@@ -2184,10 +2184,19 @@ void subquery_stages(const fs::path &root,const Worker &first,const Worker &seco
         {"SELECT a.k,a.v IN (SELECT b.v FROM "+b+" b WHERE b.k=a.k) AS n FROM "+a+" a",truth},
         {"SELECT a.k,a.v NOT IN (SELECT b.v FROM "+b+" b) AS n FROM "+a+" a",truth},
         {"SELECT a.k,(SELECT b.v FROM "+b+" b WHERE b.k=99999) AS n FROM "+a+" a",number},
-        {"SELECT a.k,(SELECT b.v FROM "+b+" b) AS n FROM "+a+" a",number,true}};
+        {"SELECT a.k,(SELECT b.v FROM "+b+" b) AS n FROM "+a+" a",number,true},
+        {"SELECT n AS k,coalesce(n,0) AS n FROM (VALUES ((SELECT max(v) FROM "+a+" WHERE k<3)),(NULL::BIGINT)) t(n) ORDER BY 1 NULLS LAST",number,false,true}};
     bool checked=false;
     for(size_t i=0;i<cases.size();++i) {
-        const auto &item=cases[i];auto plan=compile_automatic(item.sql,{{lhs,files},{rhs,files}},item.schema);
+        const auto &item=cases[i];
+        std::vector<NativeSourceFiles> inputs{{lhs,files}};if(!item.values)inputs.push_back({rhs,files});
+        auto plan=compile_automatic(item.sql,inputs,item.schema);
+        if(item.values) {
+            const auto &stage=plan.stages.back();const auto &fragment=*stage.native_fragment;
+            require(fragment.values && !fragment.subqueries && fragment.format_version==14 && native_task_protocol(fragment)==21 &&
+                fragment.partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,
+                "source-dependent VALUES did not preserve actual format14 complete Single domain");
+        }
         for(const auto &stage:plan.stages)if(stage.native_fragment->subqueries) {
             require(stage.native_fragment->format_version==15 && native_task_protocol(*stage.native_fragment)==22 &&
                 stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,"subquery domain was partitioned");

@@ -119,7 +119,7 @@ void contracts() {
     require(analyze_native_query(distinct,{}).fields[0].type.kernel_type=="BIGINT","DISTINCT ON constant was treated as output ordinal");
     auto old_distinct=distinct;old_distinct.query.native_query_version=18;
     fails([&]{(void)encode_native_analysis(old_distinct);},"DISTINCT ON");
-    auto future=distinct;future.query.native_query_version=21;
+    auto future=distinct;future.query.native_query_version=22;
     fails([&]{(void)encode_native_analysis(future);},"analysis-only");
     auto subquery=scalar(integer_expression(1));subquery.query.native_query_version=20;
     auto rhs=subquery.query.native_blocks[0];rhs.parent=2;
@@ -192,6 +192,38 @@ void contracts() {
     auto native_owner_window=oracle.Query("SELECT row_number() OVER ()=ANY(SELECT n FROM (VALUES (1),(2)) r(n)) FROM (VALUES (1),(2)) l(n)");
     require(!native_owner_window->HasError(),native_owner_window->GetError());auto window_truth=native_owner_window->Fetch();
     require(window_truth && window_truth->size()==2 && window_truth->GetValue(0,0).GetValue<bool>() && window_truth->GetValue(0,1).GetValue<bool>(),"native direct ANY did not bind window in its owner");
+    // The native multi-column path must retain SQL's decisive mismatch and
+    // UNKNOWN rules. A tuple-valued single RHS column is not this contract.
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT row(1,2) <> ANY(SELECT * FROM (VALUES (1,NULL::BIGINT)) r(x,y)) IS NULL",
+        "SELECT row(NULL::BIGINT,3) <> ANY(SELECT * FROM (VALUES (1,2)) r(x,y))",
+        "SELECT row(NULL::BIGINT,2) <> ANY(SELECT * FROM (VALUES (1,2)) r(x,y)) IS NULL",
+        "SELECT row(1,2) = ALL(SELECT * FROM (VALUES (1,2)) r(x,y) WHERE FALSE)",
+        "SELECT row(count(*),count(*)) = ANY(SELECT * FROM (VALUES (2,2),(NULL::BIGINT,3)) r(x,y)) FROM (VALUES (1),(2)) l(n)",
+        "SELECT TRUE=ANY(SELECT c=x AND c=y FROM (VALUES (2,2),(NULL::BIGINT,3)) r(x,y)) FROM (SELECT count(*) c FROM (VALUES (1),(2)) l(n)) owner"
+    }) {
+        auto value=oracle.Query(sql);require(!value->HasError(),value->GetError());auto chunk=value->Fetch();
+        require(chunk && chunk->size()==1 && !chunk->GetValue(0,0).IsNull() && chunk->GetValue(0,0).GetValue<bool>(),"native ROW/owner-carrier quantified semantic evidence changed");
+    }
+    auto correlated_row=oracle.Query("SELECT row(a,b)<>ANY(SELECT x,y FROM (VALUES (1,NULL::BIGINT),(2,20)) r(x,y) WHERE x=a) FROM (VALUES (1,10)) owner(a,b)");
+    require(correlated_row->HasError() && correlated_row->GetError().find("not yet supported")!=std::string::npos,"pinned native correlated multi-column boundary changed");
+    auto binder_values=scalar(integer_expression(1));binder_values.query.native_query_version=21;
+    NativeQueryInput value_input;value_input.kind=NativeQueryInputKind::Values;value_input.alias="v";value_input.schema={{1,"n",{},true}};
+    BoundExpression fraction{ExpressionKind::Divide,{},true};fraction.children={integer_expression(3),integer_expression(2)};value_input.rows={{std::make_shared<const BoundExpression>(fraction)}};
+    auto &values_owner=binder_values.query.native_blocks[0];values_owner.inputs={value_input};values_owner.joins={{1,0,0,NativeJoinKind::Inner,{}}};values_owner.join_root=1;
+    values_owner.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};
+    const auto native_values=analyze_native_query(decode_native_analysis(encode_native_analysis(binder_values)),{});
+    require(native_values.fields[0].type.kernel_type=="DOUBLE","Query21 VALUES nominal schema narrowed native arithmetic");
+    auto legacy_values=binder_values;legacy_values.query.native_query_version=20;
+    require(analyze_native_query(legacy_values,{}).fields[0].type.kernel_type=="BIGINT","Query20 saved VALUES schema meaning changed");
+    value_input.schema[0].type={TypeKind::Decimal,8,3};value_input.rows={{null_expression(value_input.schema[0].type)}};
+    values_owner.inputs={value_input};values_owner.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};values_owner.output_schema[0].type=value_input.schema[0].type;binder_values.query.relational->output_schema=values_owner.output_schema;
+    require(analyze_native_query(binder_values,{}).fields[0].type.kernel_type=="DECIMAL(8,3)","Query21 all-NULL VALUES lost explicit numeric declaration");
+    auto value_subquery=subquery;value_subquery.query.native_query_version=21;value_subquery.query.native_blocks[0].filter={};
+    auto &value_scope=value_subquery.query.native_blocks[1];value_scope.subqueries[0]={NativeQuerySubqueryKind::Scalar,1,{}};subquery_reference.type={};
+    value_input.schema={{1,"n",{},true}};value_input.rows={{std::make_shared<const BoundExpression>(subquery_reference)}};value_scope.inputs={value_input};
+    value_scope.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};value_scope.output_schema={{1,"value",{},true}};value_subquery.query.relational->output_schema=value_scope.output_schema;
+    require(analyze_native_query(value_subquery,{}).fields[0].type.kernel_type=="BIGINT","native subquery in VALUES did not bind in full root");
     auto invalid_scope=subquery;invalid_scope.query.native_blocks[0].parent=1;
     fails([&]{(void)encode_native_analysis(invalid_scope);},"scope");
     auto invalid=basic;invalid.query.native_analysis_only=false;

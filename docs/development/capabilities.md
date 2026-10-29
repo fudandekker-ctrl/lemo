@@ -58,10 +58,10 @@ NUMERIC偏移保留精确值与稳定重绑签名，INTERVAL仅metadata；无限
 实际图需格式13/Task20，见[有类型RANGE](../work-items/native-window-frames.md#有类型range偏移)。
 共享 metadata-only NativeAnalysis 的 `describe_native` 仍只返回真实内核类型及可选公共类型，
 不执行 logical-plan 优化、不创建 Stage/Query 或执行数据。PG native prepare 已在含 VALUES、Query19 关系特征或 Query20 SubLinks 的作用域树中
-自底向上调用它，固定共同类型、精确 NUMERIC 与派生结果签名；VALUES 使用 Query18/Composition10，
+自底向上调用它，固定共同类型、精确 NUMERIC 与派生结果签名；新 PG VALUES 使用 Query21/Composition13，
 新关系特征使用 Query19/Composition11，SubLinks 使用 Query20/Composition12，分析模板与运行载荷仍分离。
 可组合既有派生/CTE/集合、Join、聚合和窗口；具体公开类型/错误需求域仍按已有准入，不开放一般 lateral、
-VALUES 单元格 SubLinks、series/ProjectSet。Query18 分析与生产共用 Binder 定型，`/` 为 DOUBLE，
+series/ProjectSet。Query18 起的分析与生产共用 Binder 定型，`/` 为 DOUBLE，
 多态标量保留内核返回类型，TextMeasure/TextPosition 的 INTEGER ABI 保持；旧 Query<=17 不重解释。
 实际 LogicalExpressionGet 图需要格式14/Task21，完整 Single 域执行；优化消除后按剩余图选协议。
 实现已接通，最终组合验证仍按本批报告区分；不能把无数据 Binder 分析当成全部 SQL/生产能力证明。
@@ -82,9 +82,17 @@ Native Query20/Composition12 首批接标量、EXISTS、ANY/ALL 与 IN/NOT IN �
 NULL/空域/COUNT0/标量多行错误沿固定内核；RHS 单列 marker1 的直接六种比较支持原 owner 的
 聚合/窗口/GROUPING，lhs 不得含 RHS marker，真实 CAST/布尔结构不被忽略。
 复杂 BOOLEAN test 的 owner 聚合/窗口/GROUPING、RowCompareExpr、一般 LATERAL、
-VALUES 单元格 SubLinks、递归 CTE 与目标 SRF 尚未开放。
+递归 CTE 与目标 SRF 尚未开放；VALUES 单元格 SubLinks 由下述 Query21 独立接入。
 这是 M3 核心首批实现，最终验证和剩余组合见[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)，
 值与作用域合同见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)。
+Query21/Composition13 已接 VALUES 单元格中的已准入 SubLinks 组合，并统一所有新 PG VALUES：
+完整 DAG 出现任意 RTE_VALUES 即触发，普通 VALUES 与 mini-analysis 同样采用真实 cell 定型，
+同载荷所有 VALUES 依据真实 cell 类型定型，不按 input Schema hint 强加 CAST，保留真实 CAST/typed NULL。
+全 Const NULL 的无 typmod NUMERIC 列导出真实 DECIMAL(38,0) typed NULL，混合 NULL 仍参与共同类型，判据不扩大。
+PG metadata probe 绑定完整词法 root、只观察 VALUES 列且不增输出，由 Binder 决定共同类型，生产结果仍严格验收。
+旧 Query<=20 含义不变，Task22/实际图能力合同不变；复杂 owner 阶段提取尚未实现，不能用 ROW 代替。
+协议见[定型交接](../reference/protocols/frontend-master.md#values-单元格-sublinks-的原生定型)，
+本批实现与验证状态见[迁移记录](../work-items/native-planning-completion.md#values-单元格-sublinks-组合)。
 原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
 NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
 [类型参数记录](../work-items/native-types-parameters.md)。

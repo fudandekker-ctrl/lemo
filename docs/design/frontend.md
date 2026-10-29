@@ -122,7 +122,8 @@ Native Query v17补数值/日历RANGE偏移元数据，精确NUMERIC与INTERVAL�
 不得把局部候选裁剪越过窗口改变完整分区。含窗口的物化 CTE 当前不作总性提取证明，保留原生区域回退。
 窗口边界偏移的前端值校验和当前支持 frame 详见[窗口实施记录](../work-items/native-window.md)。
 
-原生 VALUES 已通过 Query18/Composition10 接入共享 Binder 分析与运行交接。
+原生 VALUES 由 Query18/Composition10 接入共享 Binder 分析与运行交接；
+当前新 PG VALUES 统一选择下述 Query21/Composition13 定型语义，旧保存计划含义保持。
 含 VALUES 的 scope 树在 PG 冻结 Describe 前自底向上请求 `describe_native`，
 先固定共同列类型，再装配派生 Var/CTE/集合和当前表达式的 OID/typmod/coercion 及结果签名。
 类型来自同一 DuckDB builder，frontend 不重写另一套共同类型公式；
@@ -155,6 +156,14 @@ RHS 单列、右侧为 marker1 且 lhs 无 RHS 引用的直接六种比较，在
 一般 LATERAL/递归 CTE/目标 SRF 继续拒绝。
 这是 M3 核心首批，不是子查询全部迁移完成，详见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)
 和[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)。
+
+Query21/Composition13 统一普通 VALUES 与单元格 SubLinks 的定型交接：完整 DAG 含任意 VALUES 即启用，
+同一载荷所有 VALUES input 让 Binder 依据真实 cell CAST/typed NULL 决定共同列类型，
+不按 nominal input Schema 再强制 CAST。全 Const NULL 的无 typmod NUMERIC 列沿既有判据导出真实 typed NULL，
+混合 NULL 参与原生共同类型，用户真实 CAST 保留。PG 从完整词法 root 的 metadata-only 列观察结果
+装配固定 coercion；probe 不增加输出列，不执行查询，生产签名仍严格核验。
+这不等于完成复杂量化 owner 表达式的阶段提取，相关 guard、RowCompareExpr 和一般 LATERAL 限制保持；
+不新增 Task 版本，具体边界见[VALUES/SubLinks 定型](../reference/protocols/frontend-master.md#values-单元格-sublinks-的原生定型)。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务

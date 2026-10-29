@@ -144,6 +144,10 @@ PG 导出及完整 root/current-scope 观察装配由 frontend 拥有；桥接�
 `plan/native_subquery.hpp` 提供无 DuckDB 依赖的直接量化形态判别，owned 校验和桥接 builder 共用；
 PG adapter 使用相同单列/单比较/RHS 参数位置门槛，防止误把复杂 test 中的 owner 表达式移到 RHS。
 透明分析观察器不改变业务形态，仍由分析实例记录与去除，不形成运行时算子。
+Query21/Composition13 的 cell-native VALUES 定型仍由同一桥接 builder 拥有，PG 的
+`native_binder_values` 按完整 DAG 中任意 VALUES 选择交接语义（含普通 VALUES/mini-analysis）；
+全 NULL 的显式 typed 值归既有 PG 值导出，列共同类型归 Binder。VALUES 列 probe 仅进入独立 analysis 请求，
+不增加生产输出或在 frontend 引入通用 common-type 推导，Task22 与运行状态归属不变。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
