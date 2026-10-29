@@ -76,7 +76,7 @@ Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WO
 
 可选 `CSPARK_WORKER_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v2.0.0 的默认 spill 限制，0 禁止磁盘 spill。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
 
-v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。验收包含真实写盘限制，不能只检查 `current_setting`。
+历史 v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。该反例属于旧版本，不推断 2.0.0 仍有相同缺陷；当前保留显式 SET 与真实写盘限制验收，不能只检查 `current_setting`。依赖升级依据见[2.0.0 审计](../../work-items/duckdb-2-upgrade-audit.md)。
 
 输入视图、`computed` 临时表和 profiling 参数按连接隔离；输出与 HDFS bridge 仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
 

@@ -134,7 +134,7 @@ def main():
             # Observe the active native attempt through the Worker's live
             # inventory; master dispatch no longer writes request checkpoints.
             inventory = shlex.split(faulty.call(16, ''))
-            assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '3'], inventory
+            assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '4'], inventory
             active = inventory[11:11 + int(inventory[10])]
             assert len(active) == 1, inventory
             key = active[0]

@@ -78,6 +78,15 @@ class ExchangeTaskGate:
                                 return  # Never send the old uncertain submission upstream.
                             upstream_socket.sendall(header + body)
                             response_header, response_body = frame(upstream_socket)
+                            if header[4] == 16 and response_header[4] == 0:
+                                # This manually registered gate does not run
+                                # WorkerRegistration's status notification loop.
+                                # Advertise polling for its entire lifetime.
+                                inventory = shlex.split(response_body.decode())
+                                assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '4'], inventory
+                                assert inventory[-1] == '1', inventory
+                                response_body = response_body.rsplit(b' ', 1)[0] + b' 0'
+                                response_header = response_header[:5] + struct.pack('>Q', len(response_body))
                             try:
                                 self.request.sendall(response_header + response_body)
                             except (BrokenPipeError, ConnectionResetError):

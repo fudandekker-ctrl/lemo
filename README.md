@@ -44,9 +44,9 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
-AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验、失败重试及既有恢复记录仍保留。
+AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验和运行期间的失败重试保持生效；不提供 master 重启后的旧查询恢复。
 
-优化开关的配置入口、完整23项规则、默认值、组合/回退命令、计划检查和AQE区别见[使用手册](docs/guides/deployment/cluster.md#优化开关使用手册)。本轮新增 `auto-mapjoin`、`projection-normalization`、`composite-hash-satisfaction` 均默认off；其他20项登记编译规则默认on。使用 `--optimizer-rule NAME=on|off` 分别控制，支持 `coordinator-serve`、`sql`、`explain`。常驻PG业务在Coordinator启动时配置，影响后续新编译，不改变已有保存计划或恢复。当前结果及耗时对照见[验收记录](docs/work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
+编译优化规则的名称、默认值、组合与回退统一见[开关手册](docs/guides/deployment/cluster.md#编译规则清单)。使用 `--optimizer-rule NAME=on|off` 配置 `coordinator-serve`、`sql` 或 `explain`；常驻 PG 业务在 Coordinator 启动时配置，影响后续新编译，已接纳查询保持原配置。AQE 的总开关和子规则与编译规则分开。
 
 另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
 

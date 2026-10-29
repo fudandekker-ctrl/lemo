@@ -76,7 +76,7 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 - [rdd.cpp](../../src/master/planning/rdd.cpp) 消费该准备结果，落实来源 Split、实际分区域和依赖。只有父域和子域与准备结果精确一致才使用已满足的 Narrow，否则仍建立原要求的 Exchange；不再维护关系级 Hash 推导或按算子名决定满足。公共 RDD 校验仍独立检查键类型、桶所有权和分区映射；Single 窄依赖须真实覆盖完整唯一父分区。
 - PG adapter 的私有排序说明区分根 SQL 排序及“存在显式嵌套排序”。无嵌套 SQL 排序时 SubqueryScan 不把 PG 算法附带顺序提升为全局 Sort；有显式嵌套排序时保守保留原边界，LIMIT 独立恢复所需顺序。旧缓存说明保持保守行为。该说明不是公共 BoundPlan/Task 协议或 PG core ABI 的变化。
 
-已有 Hash/Broadcast/Gather Exchange 的代表输出选择由 `dataset.cpp::prepare_exchange_reuse` 负责，在取得 RDD 的确切来源范围和分区域后细化物理准备；StagePlanner 消费该选择并生成已有发布边界及读取依赖。Hash 的 M 桶可供 N 桶要求复用，仅当 M 为 N 的整数倍；消费者读取所有 `bucket % N` 相同的原桶，不拆桶、不新建交换。直接来源及纯身份投影的固定范围行袋可跨扫描任务打包共享；重复文件保留重复次数，非直接来源的上游分区域仍保守进入等价证明。继续仅复用已有 Hash/Broadcast/Gather 独立输出边界，不新建任意子图物化。完整排序满足、一般复合表达式重建、一般集合输出分布、通用成本选择和 Expand 仍未实现；有界复合 Hash 沿用与初始自动 MapJoin 见下文，不能将本轮描述为完整 Spark 物理属性体系。逐项处理及原始 Q14/Q64 验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。
+已有 Hash/Broadcast/Gather Exchange 的代表输出选择由 `dataset.cpp::prepare_exchange_reuse` 负责，在取得 RDD 的确切来源范围和分区域后细化物理准备；StagePlanner 消费该选择并生成已有发布边界及读取依赖。Hash 的 M 桶可供 N 桶要求复用，仅当 M 为 N 的整数倍；消费者读取所有 `bucket % N` 相同的原桶，不拆桶、不新建交换。直接来源及纯身份投影的固定范围行袋可跨扫描任务打包共享；重复文件保留重复次数，非直接来源的上游分区域仍保守进入等价证明。继续仅复用已有 Hash/Broadcast/Gather 独立输出边界，不新建任意子图物化。完整排序满足、一般复合表达式重建、一般集合输出分布、通用成本选择和 Expand 仍未实现；有界复合 Hash 沿用与初始自动 MapJoin 见下文，不代表完整 Spark 物理属性体系。逐项处理及原始 Q14/Q64 验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。
 
 ## 完整生产计算的等价描述
 
@@ -86,17 +86,17 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 
 AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直接排除。比较的是完整生产计算，既不合并 AVG 中间状态，也不改变过滤、CASE 或错误检查的求值范围；成功发布的同一 Exchange 输出由所有等价消费者读取。溢出和多行标量错误仍发生在原有计算/验收边界，失败不会发布可复用结果。
 
-复用位置仍只限已有 Hash/Broadcast/Gather 输出；Gather 不改变所有生产分区的完整读取要求。字段别名与消费映射由编译证据重验，实际读取由既有持久图和输出权威检查。Sort/Limit/TopK/窗口等顺序敏感形状尚无本轮所需的完整规范化证明时保守不复用，Range 未开放；这不构成对 AVG/SUM 的类型禁令。
+复用位置仍只限已有 Hash/Broadcast/Gather 输出；Gather 不改变所有生产分区的完整读取要求。字段别名与消费映射由编译证据重验，实际读取由当前执行图和内存选中输出权威检查。Sort/Limit/TopK/窗口等顺序敏感形状缺少完整规范化证明时保守不复用，Range 未开放；这不构成对 AVG/SUM 的类型禁令。
 
 ## 可关闭的安全投影规范化
 
 `RelationalOptimizerOptions::projection_normalization` 默认 false。关系优化阶段在已有规则批次之前，有界合并单消费者的连续纯投影，整体仍受既有 `max_changes` 上限约束；不开启时不进入该批处理，不提高原有16轮/256改动预算，不关闭既有 Exchange 复用。服务及 SQL/explain 入口通过 `--projection-normalization on|off` 传入同一编译选项。
 
-新批处理仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由新批处理处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
+该规范化仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由该规范化处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
 
 复用原 `substitute` 的稳定字段映射、完整类型和精确 nullable 检查；保守 nullable 与实际非空常量不一致时保留边界。多消费者或显式共享根不能被删除/裁窄，公共输出 Schema 保持。每次改写重验 BoundPlan；记录 `normalize_projection` 改写及计划中的有效开关、次数和预算状态。纯函数规范化本身不产生新的执行/发布边界，后续 Dataset 等价识别继续决定已有 Exchange 是否共享。
 
-开关是编译设置，不加入运行时调度选项或公共 wire 版本。已保存执行图包含确定的 Stage/Task 和计划说明，重读按该制品执行；本轮只以保存图重读和基本执行验证，不增加复杂恢复任务。
+开关是编译设置，不加入运行时调度选项或公共 wire 版本。已编译执行图包含确定的 Stage/Task 和计划说明，活跃查询保持该选择；导出的计划文本仅用于诊断和 codec 校验，不授权查询重启续跑。固定制品的执行验证见[交付记录](../work-items/q14-q64-exchange-closeout.md)。
 
 ## 首个 RBO 规则切片
 
@@ -134,7 +134,7 @@ Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter
 
 ### 编译规则与复合 Hash 沿用
 
-`RelationalOptimizerOptions` 分别控制关系规则和物理选择；`PhysicalOptimizationOptions` 随 DatasetGraph/RDDGraph 在编译期传递。规则登记表统一服务 CLI 解析和计划说明，未知规则或非 on/off 值拒绝。初始自动 MapJoin 默认开启，投影规范化与复合 Hash 沿用默认关闭，其他已登记规则保持开启；完整目录见[任务记录](../work-items/q14-q64-exchange-closeout.md#compiler-switches)。关闭父规则时，其子扩展不产生决策；关闭一条规则不保证其他规则不能取得同样结果。
+`RelationalOptimizerOptions` 分别控制关系规则和物理选择；`PhysicalOptimizationOptions` 随 DatasetGraph/RDDGraph 在编译期传递。规则登记表统一服务 CLI 解析和计划说明，未知规则或非 on/off 值拒绝。初始自动 MapJoin 默认开启，投影规范化与复合 Hash 沿用默认关闭；完整规则和默认值见[编译规则清单](../guides/deployment/cluster.md#编译规则清单)。关闭父规则时，其子扩展不产生决策；关闭一条规则不保证其他规则不能取得同样结果。
 
 复合 Hash 的推导在 Dataset 物理准备完成：以有序列元组描述隐藏 `__cspark_partition_hash` 的值来源，通过精确直接投影、Filter 和保留左侧值的集合运算向后追踪。投影删除隐藏列后，若后续重算相同元组，且已有 Hash 要求已落实为相同桶数，可证明重复 Hash 要求已满足。未知表达式、不同顺序、计算列或桶数不匹配均保留 Exchange；不凭 Schema 相同或单源文件数量作分布推断，不新增物化或合并独立输出边界。
 
@@ -183,7 +183,7 @@ logical_bytes 是行数乘以逐字段 NULL 标记及非 NULL 有效载荷的估
 
 开启 avoid-sparse-broadcast 时，先经过原广播候选验证，再按其实际右输出端口的有效分区行数检查：非空桶比例处于 (0,20%) 时不广播，继续尝试合并；全空不按稀疏处理。使用 rows 而非压缩 bytes，是因为空 Parquet 块也含头字节。此规则借鉴 Spark DynamicJoinSelection，但仅适用于本机已支持的 InnerJoin 运行时广播转换，不扩展 outer/anti 语义。
 
-子规则不写入公共计划或执行上下文的新 wire；恢复沿既有逻辑不再运行 AQE，而是核对并重放已持久修订，所以关闭规则不能让恢复丢弃已完成修订。运行时策略选择、持久记录、激活围栏、Attempt 选择与恢复职责保持。上述配置是静态规则控制，不是动态第三方插件 ABI。实际交付证据见[优化器推进记录](../work-items/optimizer-rbo-cbo-aqe.md)。
+子规则不增加公共计划或执行上下文 wire 字段；活跃查询使用已接纳配置，已安装修订由查询内存持有，后续配置不撤销其已完成的激活。master 退出后查询失败，不重放旧持久修订；运行期间的依赖修复仍以有效选中输出、generation 和激活围栏为依据。上述配置是静态规则控制，不是动态第三方插件 ABI。实际交付证据见[优化器推进记录](../work-items/optimizer-rbo-cbo-aqe.md)。
 
 <a id="estimation-and-join-order"></a>
 ## NULL 安全、范围、外连接与 Join 顺序
@@ -208,6 +208,6 @@ LEFT/RIGHT 的点估计为 `max(preserved_rows, inner_matches)`；FULL 为 `max(
 
 最多256个携带字段、4096次候选尝试，并沿用100000表达式/64深度及现有计划预算；超限、缺失统计、仅有行数上界、成本溢出或无法形成完整连接计划均保留原区域。每个子集保留一个最低预计中间逻辑字节数的左深状态，逐步投影掉不再被后续条件/最终结果需要的字段。估计复用同一个 Join 估计器，不另设相互冲突的模型。叶子读取和最终输出成本不计入排序比较；累计中间字节用检查过的整数相加，只有严格小于原树才改写，平局保持原树。不是完整 bushy DP、CPU/I/O或分布满足成本搜索，单个最优子集状态也不保证所有统计相关性下的全局最优。
 
-改写保留原根ID、公开Schema/表达式顺序和全部条件，私有中间字段重建后经原校验及Dataset/RDD降低。explain 记录关系/状态/候选数量、原/新预计中间字节及叶子顺序；选中图持久化后恢复不重跑搜索。实际切片与验证见[本轮交付记录](../work-items/optimizer-estimates-order.md)。
+改写保留原根ID、公开Schema/表达式顺序和全部条件，私有中间字段重建后经原校验及Dataset/RDD降低。explain 记录关系/状态/候选数量、原/新预计中间字节及叶子顺序；选中顺序落实到活跃查询执行图，运行期间的任务重试不重新搜索；master 退出后查询失败，不从旧计划恢复。固定制品验证见[交付记录](../work-items/optimizer-estimates-order.md)。
 
 规则执行阶段、预算/停止状态、强制改写检查及编译期诊断由[规则执行契约](../reference/optimizer-framework.md#规则执行与诊断契约)统一维护；具体RBO/CBO/AQE策略及默认值沿本页既有范围。诊断不取得计划有效性、输出选择或恢复权威。

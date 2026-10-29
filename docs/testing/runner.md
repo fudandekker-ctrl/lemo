@@ -17,8 +17,10 @@ python3 scripts/run_tests.py --suite ut --tests pg_adapter transport_rpc
 python3 scripts/run_tests.py --tests pg_resident --case optimizer
 # 全仓，包括独立元信息构建和 Python 辅助检查
 python3 scripts/run_tests.py --suite all
-# 只验证测试入口自身；不下载/构建引擎依赖
+# 只验证测试入口及文档检查；不下载/构建引擎依赖
 python3 scripts/run_tests.py --suite tooling
+# 仅检查文档及检查器反例，不要求构建工具或引擎依赖
+python3 scripts/run_tests.py --suite tooling --tests documentation
 ```
 
 | 参数 | 含义 |
@@ -26,6 +28,7 @@ python3 scripts/run_tests.py --suite tooling
 | `--suite ut` | 当前 CTest `core` 标签与对应辅助检查。现有 core 包含组件/子进程测试，不能据此宣称全部是纯单元测试 |
 | `--suite it` | 当前 `integration` 标签与 resident binding 辅助检查 |
 | `--suite system` | 当前 `system` 标签 |
+| `--suite tooling` | 统一入口自身与文档检查；可用 `--tests documentation` 单独选择无引擎依赖的文档检查 |
 | `--suite all` | 源码声明的全部主测试、独立 metadata 两项及全部辅助检查；不允许可选依赖缺失而漏注册 |
 | `--tests NAME ...` | 所选范围内的精确名称；拼错、层级不匹配或空集合失败。独立服务可显式选择 iceberg_store / metadata_runtime |
 | `--case NAME` | 当前支持 `--tests pg_resident` 的具名 case，不把它报告成整个入口通过 |

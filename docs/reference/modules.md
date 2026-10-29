@@ -40,7 +40,7 @@
 | `executor/` | `cspark_executor` | DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
-共享类型与校验不承担服务决策。`plan/bound_subquery.cpp` 校验 v6 相关作用域；`master/planning/subquery_lowering.cpp` 拥有该语义的必须降低，frontend 不链接 master 规划实现；Worker 仅拒绝未消解描述，不增加 Apply 执行能力。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。
+共享类型与校验不承担服务决策。`plan/bound_subquery.cpp` 校验 v6/v7 编译期作用域；`master/planning/subquery_lowering.cpp` 拥有该语义的必须降低，frontend 不链接 master 规划实现；Worker 仅拒绝未消解描述，不增加 Apply 执行能力。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。
 
 `master/planning/semantic_demand.cpp` 在子查询降低后统一处理 VALUES/标量投影的有限消费改写及窗口需求证明检查；这些规则已退出 frontend，且不受可选优化开关控制。`master/planning_error.hpp` 区分语义能力缺口与损坏计划；查询服务将前者映射为 0A000，不改变普通执行错误分类。
 
@@ -189,7 +189,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
-`plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；`master/relational_optimizer.hpp` / `master/planning/relational_optimizer.cpp` 在该边界前拥有有界关系改写与校验，不含 frontend/Worker 依赖；不改变 plan/Task wire，完整阶段状态见[规划演进长目标](../work-items/architecture-evolution.md)。
+`plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；`master/relational_optimizer.hpp` / `master/planning/relational_optimizer.cpp` 在该边界前拥有有界关系改写与校验，不含 frontend/Worker 依赖；不改变 plan/Task wire，职责与当前阶段边界见[规划设计](../design/data-description.md)。
 
 `plan/rdd.hpp::rdd_field_origins` 是从既有 RDD 校验提取的纯字段来源推导；公共校验与 master Hash 满足规划共用，不包含分发策略或角色实现。`master/planning/rdd.cpp` 根据实际 HashExchange、完整类型和一对一分区域维护编译期保证，满足现有 Dataset Hash 要求时选 Narrow，最终仍由原 RDD 布局校验检查。见[交付记录](../work-items/hash-distribution-satisfaction.md)。
 
@@ -211,7 +211,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 统一连接池 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
 
-本次 adapter 语义迁移的必须降低实现由 `cspark_master_planning` 拥有：
+adapter 关系语义的必须降低实现由 `cspark_master_planning` 拥有：
 `aggregate_semantics`、`window_semantics`、`series_semantics`、`slice_semantics`、
 `unique_lowering`、`subquery_consumer_lowering`、`subquery_lowering`、`mark_lowering`、
 `domain_lowering`、`scoped_errors` 与 `scoped_series`。它们依赖 owned 计划及通用表达式，不依赖 PG/DuckDB/Worker；

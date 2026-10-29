@@ -25,11 +25,11 @@
 | 创建内部表、写入和确认提交 | [内部表](tables/internal.md) |
 | 接入外部目录及表格式 | [外部目录](tables/external-catalog.md)、[Iceberg](tables/iceberg.md)、[普通文件与 Hudi](tables/open-tables.md) |
 | 配置远端存储 | [S3](storage/s3.md)、[HDFS](storage/hdfs.md) |
-| 取消、执行恢复与提交未知 | [恢复指南](recovery.md) |
+| 查询失败、重新提交与提交未知 | [查询失败指南](recovery.md) |
 | 使用管理界面 | [控制台](deployment/console.md) |
 
 ## 使用范围
 
-当前基本部署由常驻 PG frontend、单 master 和多个 Worker 组成。多机地址配置、恢复入口和资源设置各有具体约束；它们的存在不表示已经具备 HA、生产容量或全部 PostgreSQL 兼容保证。实际制品的验证范围见[开发状态](../development/README.md#验证边界)。
+当前基本部署由常驻 PG frontend、单 master 和多个 Worker 组成。多机地址配置、查询生命周期和资源设置各有具体约束；它们的存在不表示已经具备 HA、生产容量或全部 PostgreSQL 兼容保证。实际制品的验证范围见[开发状态](../development/README.md#验证边界)。
 
-后续按具体操作补充各章节：优先让部署、查询、观测和恢复形成闭环，再逐步增加有固定数据与制品证据的调优案例。默认参数、接口说明和验收记录各保留在其责任文档，不在本目录重复维护。
+默认参数、接口说明和验收记录各保留在其责任文档，本手册只提供操作入口。

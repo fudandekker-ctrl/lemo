@@ -90,7 +90,7 @@ cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-sql-inline" -UCSPAR
 cmake --build build
 ```
 
-当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包含 CONCAT_WS 单参数和多参数 COUNT 兼容签名。旧部署不自动注册；升级通过新 frontend 目录完成，不修改旧安装。干净安装可以使用默认依赖目录。部署前核对 PG、模块与配置匹配；历史权限反例见[ABI 2 记录](../../work-items/architecture-evolution.md#function-acl-portal-v2)。
+当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包含 CONCAT_WS 单参数和多参数 COUNT 兼容签名。旧部署不自动注册；升级通过新 frontend 目录完成，不修改旧安装。干净安装可以使用默认依赖目录。部署前核对 PG、模块与配置匹配；原函数权限须在规范化前保存，并在 Portal 使用时重新检查；不能仅检查降低后的实现函数。
 
 ## SQL 基础能力依赖与部署
 

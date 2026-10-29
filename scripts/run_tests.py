@@ -25,6 +25,7 @@ TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
 AUXILIARY = {
     'deployment': ('ut', 'test_deploy_cluster.py'),
     'runner': ('ut', 'test_test_runner.py'),
+    'documentation': ('ut', 'test_documentation.py'),
     'http_observer': ('ut', 'test_http_observer.py'),
     'profile_summary': ('ut', 'test_profile_summary.py'),
     'hudi_oracle_session': ('ut', 'test_hudi_oracle_session.py'),
@@ -57,7 +58,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
     if suite == 'tooling':
-        main, auxiliary = set(), {'runner'}
+        main, auxiliary = set(), {'runner', 'documentation'}
     metadata = set(metadata_names) if suite == 'all' else set()
     if names:
         allowed = set(commands) | set(AUXILIARY) | metadata_names

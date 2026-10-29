@@ -26,8 +26,8 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 ## FILTER、去重及权限
 
-FILTER 保留组域，保护可失败输入，只将有效参数交给聚合。多参数 DISTINCT 按完整参数向量去重，REGR_AVGX/AVGY 保留 PG 整对 DISTINCT 域。窗口 FILTER/DISTINCT 仍拒绝。
+FILTER 保留组域，保护可失败输入，只将有效参数交给聚合。多参数 DISTINCT 按完整参数向量去重，REGR_AVGX/AVGY 保留 PG 整对 DISTINCT 域。窗口 FILTER 支持受控类型化 CASE 降低，先按帧/EXCLUDE 选行，再按原谓词保护参数；空帧不求谓词，恒 NULL 参数也不能隐藏可失败谓词。窗口 DISTINCT 仍未开放。详细求值边界见[SQL 转换契约](sql-foundations.md#window-filter-case)。
 
 降低到其他内置函数后仍保留原 SQL 函数 EXECUTE 权限，不要求用户取得仅用于实现的函数权限。PG 类型与已采用结果差异见[差异清单](type-semantics-differences.md)。
 
-实现/原始反例和版本验收见[演进工作项](../work-items/architecture-evolution.md)，历史 P04 的独立 HAVING Stage 和单键限制仅用于解释旧制品。
+聚合、HAVING 与状态降低的职责见[SQL 转换契约](sql-foundations.md#分组聚合与-filter)，不以历史实验的图形或版本限制当前实现。

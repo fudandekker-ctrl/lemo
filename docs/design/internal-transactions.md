@@ -22,7 +22,7 @@ prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可�
 
 读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。T05 引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；legacy 桥接与 parent 重合时根去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
 
-T04 减少快照及候选日志中的数据描述复制；T05 继续复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。本轮按用户要求未运行测试或性能测量。
+T04 减少快照及候选日志中的数据描述复制；T05 继续复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。实现初期的未运行边界见[T04](../work-items/T04-internal-manifests.md)与[T05](../work-items/T05-reference-groups.md)，后续组合制品的运行验收见[事务集成记录](../work-items/transactions-direct-integration.md)。这些记录不构成性能测量结论。
 
 ## Catalog 两层引用索引（T05）
 

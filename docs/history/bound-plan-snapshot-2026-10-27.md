@@ -124,11 +124,11 @@ Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中�
 
 ## 后续 LocalPlan v4 能力
 
-外层 BoundPlan v4 沿用，内嵌 LocalPlan v4 追加无键 NestedLoopJoin 与原生 Average。缺省连接谓词明确表示全部行对，非等值内连接保留原谓词并由 master 独立选择右 Broadcast 后备实现；不放宽旧 equi Join 的分布校验。DECIMAL AVG 保持源参数类型、完整组计算及可空 DOUBLE 输出。具体职责和兼容界限以[标准设计](../design/README.md)及[实际交付](../work-items/architecture-evolution.md#nested-loop-slice)为准；本文较早的 v1/v2/v3 能力表是历史范围。
+外层 BoundPlan v4 沿用，内嵌 LocalPlan v4 追加无键 NestedLoopJoin 与原生 Average。缺省连接谓词明确表示全部行对，非等值内连接保留原谓词并由 master 独立选择右 Broadcast 后备实现；不放宽旧 equi Join 的分布校验。DECIMAL AVG 保持源参数类型、完整组计算及可空 DOUBLE 输出。具体职责和兼容界限以[标准设计](../design/README.md)及实际交付为准；本文较早的 v1/v2/v3 能力表是历史范围。
 
 ## 后续 LocalPlan v5 能力
 
-外层 BoundPlan v4 沿用，v5 内嵌片段追加外连接与左右 Anti，以及 DATE±INTEGER 天数。匹配与输出 Schema 分别校验，输出只在 NULL 扩宽侧改变可空性；固定来源不变，发布/Attempt 不进入前端计划。详见[标准设计](../design/README.md)和[实际验收](../work-items/architecture-evolution.md#outer-join-slice)。无来源 Result、表达式/关联子查询和物化共享结果不在本切片。
+外层 BoundPlan v4 沿用，v5 内嵌片段追加外连接与左右 Anti，以及 DATE±INTEGER 天数。匹配与输出 Schema 分别校验，输出只在 NULL 扩宽侧改变可空性；固定来源不变，发布/Attempt 不进入前端计划。详见[标准设计](../design/README.md)和实际验收。无来源 Result、表达式/关联子查询和物化共享结果不在本切片。
 
 ## 后续 LocalPlan v6 能力
 
@@ -160,7 +160,7 @@ master将共享根绑定到完整关系结果的Dataset/RDD，StagePlanner先产
 保存执行DAG与Task读写协议无需新增CTE节点或版本：拓扑、端口、选中Attempt和既有AQE决策链就是恢复契约。已有有界优化可继续优化消费者，不能因有效计划与原计划字节不同就判为错误；需要分别检查原图不变、有效决策可重放、共享生产者分区和布局未被非法重写。46d36fa时PG前端尚未生成v5，该提交只完成公共共享根到执行/恢复的链路；后续PG贯通见下一段，仍不能将v5支持表述为完整CTE/Spark能力。
 
 
-PG converter现保留显式MATERIALIZED且不可变的非递归SELECT；查询局部作用域按ctelevelsup/名称找到定义，再按输出位置刷新Var和CTE/RTE签名。C++异常安全ABI追加仅适配用的SHARED_ROOT标记：一个已转换的PG子计划ID只生成一个根标记，adapter将其改成v5 shared_roots，引用扫描转换为独立Project；标记不是LocalPlan或Worker节点。默认确定性多引用/NOT MATERIALIZED继续内联并生成v4。CTE_SUBLINK的特殊内部参数只表示PG生产者身份，不作为标量值/参数绕过传递；相关SQL、类型、权限与恢复证据见[贯通记录](../work-items/architecture-evolution.md#cte-materialized-sql)。
+PG converter现保留显式MATERIALIZED且不可变的非递归SELECT；查询局部作用域按ctelevelsup/名称找到定义，再按输出位置刷新Var和CTE/RTE签名。C++异常安全ABI追加仅适配用的SHARED_ROOT标记：一个已转换的PG子计划ID只生成一个根标记，adapter将其改成v5 shared_roots，引用扫描转换为独立Project；标记不是LocalPlan或Worker节点。默认确定性多引用/NOT MATERIALIZED继续内联并生成v4。CTE_SUBLINK的特殊内部参数只表示PG生产者身份，不作为标量值/参数绕过传递；相关SQL、类型、权限与恢复证据见贯通记录。
 
 
 ## LocalPlan v35 空关系与零来源公共图

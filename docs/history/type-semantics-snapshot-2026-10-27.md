@@ -91,7 +91,7 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 - 相同类型保持；已有数值类型按公共共同类型协商，显式分支投影完成数值 CAST。DECIMAL 取最大小数位及最大整数位，精确共同精度超过 38 拒绝，不靠减小 scale 或隐式转 DOUBLE 绕过。INTEGER/BIGINT、DECIMAL、DOUBLE 的既有采用规则不变。
 - Union 输出 nullable 为各分支 OR。利用已有 Project 输出可保守扩宽 nullable 的契约使分支 Schema 一致，不增加假的数据值或条件。
 - 分支内排序/LIMIT 保持求值边界，外层排序/LIMIT 另行处理；Union 自身只有行袋语义，不承诺分支拼接或文件读取顺序。
-- 仅 UNION ALL；UNION DISTINCT、INTERSECT、EXCEPT、混合业务与无来源常量分支仍拒绝。全局类型/基数/分布要求未满足时明确报错，不退回 PG Executor。实现及验证见[本轮记录](../work-items/architecture-evolution.md#union-all-slice)。
+- 仅 UNION ALL；UNION DISTINCT、INTERSECT、EXCEPT、混合业务与无来源常量分支仍拒绝。全局类型/基数/分布要求未满足时明确报错，不退回 PG Executor。实现及验证见本轮记录。
 
 ## 7. LOWER / ROUND 与关系去重（2026-10-25 增量）
 
@@ -99,13 +99,13 @@ LOWER 明确采用 PG C locale 的 ASCII 转换：仅 A—Z 变为 a—z，非 A
 
 ROUND 保持 PG 已绑定签名的舍入方式：原生单参 FLOAT8 使用 ties-to-even（如 2.5→2、-2.5→-2），adapter 通过现有 CASE/算术/ROUND 组合表达；NUMERIC 签名使用 ties-away。数值类型沿已采用的有界规则：整数/DOUBLE 保持类型；DECIMAL(p,s) 单参得到 DECIMAL(p,0)，双参固定整数 k 得到 DECIMAL(p,min(s,max(k,0)))，负 scale 在数值上向小数点左边舍入。DECIMAL 的 scale 目前仅接纳整数 literal（可带整数 CAST 包装），任意常量表达式、动态及 NULL scale 在公共定型时拒绝，不通过 DOUBLE 降精度绕过。整数/DOUBLE scale 可在执行时绑定，NULL scale 得 NULL；PG 先绑定合法 SQL，原生 PG 不支持的 round(double,integer) 调用仍报 PG 绑定错误。Describe 与 Portal 复用上述结果类型。
 
-DISTINCT 的 NULL 去重及字段身份复用现有 Aggregate；UNION DISTINCT 先按 UNION ALL 的共同类型对齐，再去重。均保持原始来源类型。DISTINCT ON 与 INTERSECT/EXCEPT 尚不支持。具体测试及当前验证状态以[交付记录](../work-items/architecture-evolution.md#operator-completion)为准。
+DISTINCT 的 NULL 去重及字段身份复用现有 Aggregate；UNION DISTINCT 先按 UNION ALL 的共同类型对齐，再去重。均保持原始来源类型。DISTINCT ON 与 INTERSECT/EXCEPT 尚不支持。具体测试及当前验证状态以交付记录为准。
 
 ## STDDEV_SAMP 与 COUNT DISTINCT
 
 STDDEV_SAMP 采用 DuckDB v1.4.3 的 DOUBLE 输入/输出和 Welford 状态，忽略 NULL，非 NULL 计数少于 2 返回 NULL。非有限最终标准差报 out-of-range；这与 Spark 对部分 NaN 输入返回 NaN 的策略不同，不能据此声称全部 Spark 数值行为一致。当前不提供跨 Task 中心矩状态合并，必须先将完整组送入同一 Task。原始 TPC-DS 仍严格比较，不放宽浮点判定。
 
-COUNT DISTINCT 忽略 NULL，空输入返回 BIGINT 0，按原参数类型去重（包括高精度 DECIMAL），不先转 DOUBLE。多个不同去重参数与普通 COUNT/AVG 使用独立状态但相同完整组域。仅单参数 COUNT DISTINCT；行值去重、SUM DISTINCT、STDDEV DISTINCT、聚合 FILTER/ORDER BY 不在当前范围。完整组方案是正确性实现，不代表已经完成 Spark 的多阶段 distinct 性能机制。见[对应验证](../work-items/architecture-evolution.md#complete-aggregates)。
+COUNT DISTINCT 忽略 NULL，空输入返回 BIGINT 0，按原参数类型去重（包括高精度 DECIMAL），不先转 DOUBLE。多个不同去重参数与普通 COUNT/AVG 使用独立状态但相同完整组域。仅单参数 COUNT DISTINCT；行值去重、SUM DISTINCT、STDDEV DISTINCT、聚合 FILTER/ORDER BY 不在当前范围。完整组方案是正确性实现，不代表已经完成 Spark 的多阶段 distinct 性能机制。见对应验证。
 
 ## DECIMAL AVG 原生计算与无谓词内连接
 
@@ -119,7 +119,7 @@ LEFT/RIGHT/FULL 的 ON 不接受 UNKNOWN 作为匹配；确认无匹配后补相
 
 DATE+INTEGER、INTEGER+DATE 与 DATE-INTEGER 表示按天移动，任一参数 NULL 则 NULL，输出 DATE；现有 Add/Subtract 在 v5 中接纳这些类型。按原生后端报告计算越界；尚未承诺所有历史历法/极端日期与 Spark 完全相同。不支持 DATE-DATE、interval、timestamp 或通用日期函数。原始来源类型不变，不通过源 DATE 转字符串/整数规避转换。
 
-SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不能据底层带输入的 OuterJoin 已支持 NULL 谓词推导该 PG 形状已接通。后续需显式字面量/空关系表示及零输入 Task 语义，不能借用任意业务来源作为假依赖。见[证据](../work-items/architecture-evolution.md#outer-join-slice)。
+SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不能据底层带输入的 OuterJoin 已支持 NULL 谓词推导该 PG 形状已接通。后续需显式字面量/空关系表示及零输入 Task 语义，不能借用任意业务来源作为假依赖。见证据。
 
 ## INTERSECT / EXCEPT
 
@@ -238,7 +238,7 @@ COVAR_SAMP/COVAR_POP显式两个DOUBLE参数，nullable DOUBLE返回，仅统计
 
 ## 查询内共享CTE的确定性与求值边界
 
-默认多引用只在不可变表达式下安全内联；显式MATERIALIZED只接不可变、无副作用、非递归SELECT。PG的一般STABLE/volatile物化语义、Spark的所有查询内确定性表达式以及通用UDF并未因此开放。物化根发布完整关系，外层过滤不能消去根内必须求值的错误；未引用定义不进入执行图。CTE输出在PG归一化后刷新OID/typmod/collation，缓存Describe不继续暴露归一化前AVG/除法的NUMERIC类型。实际边界证据见[共享CTE SQL记录](../work-items/architecture-evolution.md#cte-materialized-sql)；源Schema/精确比较标准不变，无来源Result/literal关系仍是独立缺口。
+默认多引用只在不可变表达式下安全内联；显式MATERIALIZED只接不可变、无副作用、非递归SELECT。PG的一般STABLE/volatile物化语义、Spark的所有查询内确定性表达式以及通用UDF并未因此开放。物化根发布完整关系，外层过滤不能消去根内必须求值的错误；未引用定义不进入执行图。CTE输出在PG归一化后刷新OID/typmod/collation，缓存Describe不继续暴露归一化前AVG/除法的NUMERIC类型。实际边界证据见共享CTE SQL记录；源Schema/精确比较标准不变，无来源Result/literal关系仍是独立缺口。
 
 
 ## 有类型的空关系（v35）
