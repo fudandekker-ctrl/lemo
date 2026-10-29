@@ -112,6 +112,39 @@ inline cspark::BoundPlan relational_project_fixture() {
     validate_bound_plan(plan);return plan;
 }
 
+inline cspark::BoundPlan relational_left_reassociation_fixture(bool mirrored=false,bool null_safe=false) {
+    using namespace cspark;
+    const auto col=[](uint32_t side,const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});
+    };
+    const Schema sales{{1,"k",{},true},{2,"amount",{},true}};
+    const Schema returns{{1,"k",{},true},{2,"refund",{},false}};
+    const Schema books{{1,"k",{},true},{2,"category",{TypeKind::Varchar},true}};
+    BoundPlan plan;plan.format_version=4;plan.graph=BoundOperatorGraph{};auto &b=*plan.graph;auto &g=b.operators;g.version=70;
+    b.sources={{1,"sales","a",TableDefinition({},sales)},{2,"returns","b",TableDefinition({},returns)},{3,"books","c",TableDefinition({},books)}};
+    g.inputs={{1,sales},{2,returns},{3,books}};
+    for(uint32_t i=1;i<=3;++i){LocalPlanNode n;n.id=i;n.input_port=i;n.schema=b.sources[i-1].definition.schema;g.nodes.push_back(n);}
+    const auto equal=[&](Expression a,Expression c) {
+        return null_safe?scalar_expression("not",{scalar_expression("distinct_from",{a,c})}):comparison_expression("=",a,c);
+    };
+    LocalPlanNode left;left.id=4;left.kind=LocalNodeKind::LeftJoin;left.children={1,2};
+    left.schema={{11,"sales_key",{},true},{12,"sales_amount",{},true},{13,"return_key",{},true},{14,"return_refund",{},true}};
+    auto nullable_refund=returns[1];nullable_refund.nullable=true;
+    left.expressions={col(0,sales[0]),col(0,sales[1]),col(1,returns[0]),col(1,nullable_refund)};
+    left.predicate=equal(col(0,sales[0]),col(1,returns[0]));g.nodes.push_back(left);
+    LocalPlanNode bridge;bridge.id=5;bridge.kind=LocalNodeKind::Project;bridge.children={4};
+    bridge.schema={{21,"refund",{},true},{22,"key",{},true},{23,"amount",{},true},{24,"right_key",{},true}};
+    bridge.expressions={col(0,left.schema[3]),col(0,left.schema[0]),col(0,left.schema[1]),col(0,left.schema[2])};g.nodes.push_back(bridge);
+    LocalPlanNode filter;filter.id=7;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=books;
+    filter.predicate=comparison_expression("=",col(0,books[1]),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"Books",0,{}}));g.nodes.push_back(filter);
+    LocalPlanNode outer;outer.id=6;outer.kind=LocalNodeKind::InnerJoin;
+    const uint32_t ab=mirrored?1:0,c=1-ab;outer.children=mirrored?std::vector<uint32_t>{7,5}:std::vector<uint32_t>{5,7};
+    outer.schema={{31,"sales_key",{},true},{32,"refund",{},true},{33,"category",{TypeKind::Varchar},true},{34,"amount",{},true}};
+    outer.expressions={col(ab,bridge.schema[1]),col(ab,bridge.schema[0]),col(c,books[1]),col(ab,bridge.schema[2])};
+    outer.predicate=equal(col(ab,bridge.schema[1]),col(c,books[0]));g.nodes.push_back(outer);g.outputs={{0,6,true}};
+    validate_bound_plan(plan);return plan;
+}
+
 inline cspark::BoundPlan relational_reassociation_fixture() {
     using namespace cspark;
     const auto col=[](uint32_t side,const ColumnField &f) {

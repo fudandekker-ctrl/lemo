@@ -439,6 +439,37 @@ void projection_normalization_rules() {
     const auto disabled=relational_projection_normalization_fixture(0);on.enabled=false;
     check(encode_bound_plan(optimize_bound_graph(disabled,on).plan)==encode_bound_plan(disabled));
 }
+void left_join_reassociation() {
+    const auto changed=[](const RelationalOptimization &r) {
+        return std::any_of(r.changes.begin(),r.changes.end(),[](const auto &c) { return c.rule=="reassociate_left_join"; });
+    };
+    for (bool mirrored : {false,true}) for (bool null_safe : {false,true}) {
+        const auto plan=relational_left_reassociation_fixture(mirrored,null_safe);const auto wire=encode_bound_plan(plan);
+        const auto optimized=optimize_bound_graph(plan);check(changed(optimized));
+        check(encode_bound_plan(plan)==wire && !changed(optimize_bound_graph(optimized.plan)));
+        BoundGraphView before(plan),after(optimized.plan);
+        check(before.node(before.result()).schema==after.node(after.result()).schema);
+        auto disabled=RelationalOptimizerOptions{};disabled.reassociate_join=false;
+        check(!changed(optimize_bound_graph(plan,disabled)));
+        disabled.enabled=false;check(encode_bound_plan(optimize_bound_graph(plan,disabled).plan)==wire);
+    }
+    for (unsigned fault=0;fault<7;++fault) {
+        auto plan=relational_left_reassociation_fixture();auto &g=plan.graph->operators;
+        const auto at=[&](uint32_t id) -> LocalPlanNode & { return *std::find_if(g.nodes.begin(),g.nodes.end(),[&](const auto &n) { return n.id==id; }); };
+        const auto col=[](uint32_t side,const ColumnField &f) {return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+        if(fault==0)at(6).predicate=comparison_expression("=",col(0,at(5).schema[3]),col(1,at(7).schema[0]));
+        if(fault==1)at(4).expressions[1]=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{},true,0,0,{},{},0,{at(4).expressions[1],null_expression()}});
+        if(fault==2){plan.format_version=5;plan.graph->shared_roots={4};}
+        if(fault==3){plan.format_version=5;plan.graph->shared_roots={7};}
+        if(fault==4){LocalPlanNode limit;limit.id=8;limit.kind=LocalNodeKind::Limit;limit.children={7};limit.schema=at(7).schema;limit.limit=1;at(6).children[1]=8;g.nodes.push_back(limit);}
+        if(fault==5){LocalPlanNode filter;filter.id=8;filter.kind=LocalNodeKind::Filter;filter.children={2};filter.schema=at(2).schema;
+            filter.predicate=comparison_expression(">",cast_expression(col(0,filter.schema[1]),{TypeKind::SmallInt}),cast_expression(integer_expression(0),{TypeKind::SmallInt}));
+            at(4).children[1]=8;g.nodes.push_back(filter);}
+        if(fault==6)at(6).predicate=comparison_expression("=",cast_expression(col(0,at(5).schema[1]),{TypeKind::SmallInt}),cast_expression(col(1,at(7).schema[0]),{TypeKind::SmallInt}));
+        validate_bound_plan(plan);const auto optimized=optimize_bound_graph(plan);
+        check(!changed(optimized));
+    }
+}
 void join_reassociation() {
     auto plan=relational_reassociation_fixture();const auto original=encode_bound_plan(plan);
     const auto rewritten=[](const RelationalOptimization &r) {
@@ -1449,6 +1480,7 @@ int main() {
         relational_rules();
         projection_normalization_rules();
         join_reassociation();
+        left_join_reassociation();
         rbo_rules();
         complete_narrow_matching();
         relational_statistics_contract();
