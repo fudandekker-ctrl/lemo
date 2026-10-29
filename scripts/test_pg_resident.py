@@ -344,7 +344,7 @@ def main():
             assert not errors and Counter(map(tuple,rows))==Counter(map(tuple,expected)),(errors,rows[:4])
             assert desc and struct.unpack('!H',desc[:2])[0]==2 and b'Key\0' in desc and b'value\0' in desc,desc
             wire=query("SELECT cspark_compile("+literal(sql)+")")[0][0]
-            assert wire.startswith('CSPARK_NATIVE_QUERY 1 '),wire[:100]
+            assert wire.startswith('CSPARK_NATIVE_QUERY 2 '),wire[:100]
             for relation in ['native_values','native_empty']:
                 extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
                 native_rows=query(extra)
@@ -362,7 +362,50 @@ def main():
                                 'SELECT l.user_id FROM business.orders l LEFT JOIN business.orders r ON l.user_id=r.user_id']:
                 failed(unsupported,'0A000')
             query('PREPARE native_parameter(bigint) AS SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.amount>$1')
-            failed('EXECUTE native_parameter(10)','0A000')
+            assert query('EXECUTE native_parameter(998)')==[['999']]
+            assert query('EXECUTE native_parameter(NULL)')==[]
+            assert Counter(map(tuple,query('EXECUTE native_parameter(997)')))==Counter([('998',),('999',)])
+            expression_sql='SELECT l.user_id,l.amount+2::BIGINT AS plus,r.amount-3::BIGINT AS minus,abs(l.amount-11::BIGINT) AS magnitude,COALESCE(l.amount,99::BIGINT) AS chosen,CASE WHEN l.amount IS NULL THEN 77::BIGINT ELSE CAST(l.amount AS INTEGER) END AS branch,CAST(l.amount AS NUMERIC(18,2)) AS fixed FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<30'
+            def native_expected(body,values=None):
+                rows=db.execute(body.replace('business.orders',"read_parquet("+literal(file)+")"),values or []).fetchall()
+                return Counter(tuple(None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row) for row in rows)
+            assert Counter(map(tuple,query(expression_sql)))==native_expected(expression_sql)
+            parameter_sql="SELECT $1::BIGINT AS p,CAST($4 AS INTEGER) AS i,COALESCE($3,'fallback') AS txt,CASE WHEN $2 THEN l.amount+$1 ELSE COALESCE(l.amount,0)-$1 END AS computed,NOT $2 AS inverted FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<3 AND ($1 IS NULL OR l.amount>$1)"
+            parameter_cases=[(0,True,'one',7),(1,False,None,8),(None,True,"空'\\value",None),(-2,None,'two',-7),(100,False,'none',9)]
+            for mode in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+mode)
+                name='native_'+mode
+                query('PREPARE '+name+'(bigint,boolean,text,integer) AS '+parameter_sql)
+                for values in parameter_cases:
+                    arguments=','.join('NULL' if value is None else 'true' if value is True else 'false' if value is False else literal(value) if isinstance(value,str) else str(value) for value in values)
+                    assert Counter(map(tuple,query('EXECUTE '+name+'('+arguments+')')))==native_expected(parameter_sql,list(values)),(mode,values)
+                failed("EXECUTE "+name+"('bad',true,'x',1)",'22P02')
+                assert Counter(map(tuple,query('EXECUTE '+name+"(0,true,'one',7)")))==native_expected(parameter_sql,list(parameter_cases[0]))
+            query('SET plan_cache_mode=auto')
+            query('PREPARE native_lazy(boolean,bigint) AS SELECT CASE WHEN $1 THEN l.user_id ELSE abs($2) END AS chosen,COALESCE(l.amount,abs($2)) AS fallback FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id=1')
+            assert query('EXECUTE native_lazy(true,-9223372036854775808)')==[['1','1']]
+            _,errors,_,_=client.query('EXECUTE native_lazy(false,-9223372036854775808)');assert errors,errors
+            assert query('EXECUTE native_lazy(false,9)')==[['9','1']]
+            statement=b'native_typed'
+            parse=statement+b'\0'+parameter_sql.encode()+b'\0'+struct.pack('!HIIII',4,20,16,25,23)
+            client.socket.sendall(packet(b'P',parse)+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,statement_desc,_=client.read_until(b'Z');assert not errors and statement_desc,errors
+            for number,values in enumerate(parameter_cases):
+                for binary_input in [False,True]:
+                    portal=('native_values_'+str(number)+'_'+str(binary_input)).encode()
+                    bind=portal+b'\0'+statement+b'\0'+struct.pack('!HHH',1,int(binary_input),4)
+                    for index,value in enumerate(values):
+                        raw=None
+                        if value is not None:
+                            if binary_input:raw=struct.pack('!q',value) if index==0 else bytes([int(value)]) if index==1 else value.encode() if index==2 else struct.pack('!i',value)
+                            else:raw=('true' if value is True else 'false' if value is False else str(value)).encode()
+                        bind+=struct.pack('!i',-1 if raw is None else len(raw))+(raw or b'')
+                    bind+=struct.pack('!H',0)
+                    client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                    values_rows,errors,portal_desc,_=client.read_until(b'Z')
+                    assert not errors and portal_desc==statement_desc and Counter(map(tuple,values_rows))==native_expected(parameter_sql,list(values)),(number,binary_input,errors,values_rows)
+                    client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            print('PASS native expressions and typed text/binary/NULL parameters; stable Describe and cache rebinding',flush=True)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.orders TO cspark_reader')
             query('SET ROLE cspark_reader; PREPARE native_acl AS '+sql)
             assert query('EXECUTE native_acl')

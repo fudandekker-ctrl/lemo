@@ -147,9 +147,11 @@ BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
 }
 void validate_bound_plan(const BoundPlan &p) {
     if (p.native_query) {
+        require(p.native_query_version == 1 || p.native_query_version == 2, "native Query version");
         require(p.format_version == 3 && p.relational && !p.relational->group_key, "native Query requires two-source SELECT");
         for (const auto &projection : p.relational->projections)
             require(projection.aggregate == AggregateFunction::None, "native Query aggregate unsupported");
+        if(p.native_query_version==2){validate_relational_bound_plan(p);return;}
     }
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7){validate_graph_bound_plan(p);return;}
     require(!p.graph,"operator graph on legacy plan");
@@ -201,6 +203,8 @@ void validate_bound_plan(const BoundPlan &p) {
 }
 std::string encode_bound_plan(const BoundPlan &p) {
     if (p.native_query) {
+        if(p.native_query_version==2){validate_bound_plan(p);std::ostringstream out;
+            out<<"CSPARK_NATIVE_QUERY 2 "<<std::quoted(encode_relational_bound_plan(p));return out.str();}
         validate_bound_plan(p); auto value = p; value.native_query = false;
         std::ostringstream out; out << "CSPARK_NATIVE_QUERY 1 " << std::quoted(encode_bound_plan(value)); return out.str();
     }
@@ -238,8 +242,12 @@ BoundPlan decode_bound_plan(const std::string &text) {
     if (text.rfind("CSPARK_NATIVE_QUERY", 0) == 0) {
         require(text.size() <= 4 * 1024 * 1024 && text.find('\0') == std::string::npos, "native Query envelope limit/NUL");
         std::istringstream in(text); std::string magic, version; in >> magic >> version;
-        require(magic == "CSPARK_NATIVE_QUERY" && version == "1", "native Query envelope version");
+        require(magic == "CSPARK_NATIVE_QUERY" && (version == "1" || version == "2"), "native Query envelope version");
         const auto payload = wire_text::quoted(in); wire_text::finish(in);
+        if(version=="2"){
+            require(payload.rfind("CSPARK_NATIVE_VALUES 1",0)==0,"native Query v2 value format");
+            return decode_relational_bound_plan(payload);
+        }
         require(payload.rfind("CSPARK_BOUND_PLAN 3", 0) == 0, "native Query requires flat value description");
         auto result = decode_bound_plan(payload); result.native_query = true; validate_bound_plan(result); return result;
     }

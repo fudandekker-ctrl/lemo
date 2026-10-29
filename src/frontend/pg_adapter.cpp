@@ -91,6 +91,48 @@ struct Adapter {
         if(e->kind==CSPARK_PG_IS_NULL || e->kind==CSPARK_PG_IS_NOT_NULL){require(children.size()==1,"null test arity");return null_test_expression(children[0],e->kind==CSPARK_PG_IS_NOT_NULL);}
         throw std::invalid_argument("unsupported Join expression");
     }
+    Expression native_expression(const CsparkPgExpr *e,unsigned depth=0){
+        visit(e,depth);
+        if(e->kind==CSPARK_PG_COLUMN){const auto &f=column(*e);return bind_column(e->relation,e->relation==1?"l":"r",seeds[e->relation-1].source_schema,f.name);}
+        if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
+        BoundExpression value{ExpressionKind::Null,type(e->type),true};
+        if(e->type==unsigned(TypeKind::Decimal) && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+        for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
+        switch(e->kind){
+        case CSPARK_PG_INTEGER:{value.kind=ExpressionKind::Integer;const auto literal=text(e->value);const auto parsed=std::from_chars(literal.data(),literal.data()+literal.size(),value.integer);require(parsed.ec==std::errc{} && parsed.ptr==literal.data()+literal.size(),"native integer literal");break;}
+        case CSPARK_PG_NULL:break;
+        case CSPARK_PG_BOOLEAN:value.kind=ExpressionKind::BooleanLiteral;require(text(e->value)=="t" || text(e->value)=="f","native boolean literal");value.integer=text(e->value)=="t";break;
+        case CSPARK_PG_TEXT:value.kind=ExpressionKind::TextLiteral;value.name=text(e->value);break;
+        case CSPARK_PG_DOUBLE:value.kind=ExpressionKind::DoubleLiteral;value.name=text(e->value);break;
+        case CSPARK_PG_DECIMAL:return decimal_expression(text(e->value));
+        case CSPARK_PG_COMPARE:value.kind=ExpressionKind::Compare;value.name=text(e->value);break;
+        case CSPARK_PG_AND:value.kind=ExpressionKind::And;break;
+        case CSPARK_PG_OR:value.kind=ExpressionKind::Or;break;
+        case CSPARK_PG_IS_NULL:value.kind=ExpressionKind::IsNull;break;
+        case CSPARK_PG_IS_NOT_NULL:value.kind=ExpressionKind::IsNotNull;break;
+        case CSPARK_PG_CAST:value.kind=ExpressionKind::Cast;break;
+        case CSPARK_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
+        case CSPARK_PG_CASE:value.kind=ExpressionKind::Case;break;
+        case CSPARK_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
+        case CSPARK_PG_ARITHMETIC:{const auto op=text(e->value);require(op=="+" || op=="-","native arithmetic supports + and -");
+            value.kind=op=="+"?ExpressionKind::Add:ExpressionKind::Subtract;
+            if(value.children.size()==1){if(op=="+")return value.children[0];
+                value.children.insert(value.children.begin(),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,value.type,false}));}
+            break;}
+        default:throw std::invalid_argument("unsupported native Query value expression");
+        }
+        return std::make_shared<const BoundExpression>(std::move(value));
+    }
+    BoundPlan native_build(){
+        require(q.sources==2 && q.join && !q.aggregation && !q.group && !q.having && q.aliases,"native two-source SELECT shape");
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=2;LogicalPlan select;
+        for(uint32_t i=0;i<2;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;
+            select.relations.push_back({i+1,seeds[i].source_name,text(q.aliases[i]),source});}
+        select.join_condition=native_expression(q.join);if(q.filter)select.filter=native_expression(q.filter);
+        for(uint32_t i=0;i<q.outputs;++i){auto value=native_expression(q.target[i].expression);const auto name=text(q.target[i].name);
+            select.output_schema.push_back({i+1,name,value->type,true});select.projections.push_back({name,value});}
+        result.relational=std::move(select);validate_bound_plan(result);return result;
+    }
     BoundPlan build(){
         if(q.sources==2){
             require(q.join && !q.having && q.aliases,"Join shape");plan.format_version=3;LogicalPlan logical;
@@ -171,8 +213,14 @@ void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::gu
 void *cspark_pg_adapt(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(q,"missing query");return cspark::handle(cspark::Adapter(*q).build());});}
 void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     cspark::require(q && q->sources==2 && !q->aggregation && !q->group && !q->having,"native Query requires two-source SELECT");
-    auto plan=cspark::Adapter(*q).build();plan.native_query=true;return cspark::handle(std::move(plan));
+    return cspark::handle(cspark::Adapter(*q).native_build());
 });}
+int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
+    cspark::require(bound && cached,"missing native signature");
+    const auto expected=cspark::statement_query_schema(cspark::decode_bound_plan(cached));
+    cspark::require(expected==static_cast<const cspark::PlanHandle *>(bound)->schema,"parameter binding changed native result signature");
+    return const_cast<void *>(bound);
+})?1:0;}
 const char *cspark_pg_plan_wire(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->wire.c_str():nullptr;}
 const char *cspark_pg_source_name(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->plan.source_name.c_str():nullptr;}
 uint32_t cspark_pg_field_count(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->schema.size():0;}

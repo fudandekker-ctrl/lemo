@@ -1,6 +1,8 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <set>
+#include <algorithm>
+#include <functional>
 #include <sstream>
 
 namespace cspark {
@@ -20,7 +22,8 @@ void expression(std::ostream &out,const Expression &e) {
 }
 struct Reader {
     std::istringstream in;uint64_t entries=0;
-    explicit Reader(const std::string &text):in(text){}
+    bool native=false;
+    explicit Reader(const std::string &text,bool native_p=false):in(text),native(native_p){}
     std::string token(){std::string s;require(bool(in>>s),"truncated payload");return s;}
     void tag(const char *expected){require(token()==expected,"unexpected field");}
     uint32_t number(uint32_t max=UINT32_MAX){return wire_text::integer(token(),max);}
@@ -34,7 +37,7 @@ struct Reader {
     }
     Expression expression(unsigned depth=0){
         require(depth<64 && ++entries<=100000,"expression limit");tag("expression");
-        auto kind=static_cast<ExpressionKind>(number(unsigned(ExpressionKind::TextLiteral)));auto t=type();bool nullable=number(1);
+        auto kind=static_cast<ExpressionKind>(number(unsigned(native?ExpressionKind::Last:ExpressionKind::TextLiteral)));auto t=type();bool nullable=number(1);
         auto relation=number(),column=number();auto qualifier=text(),name=text();auto value=token();int64_t integer=0;
         auto parsed=std::from_chars(value.data(),value.data()+value.size(),integer);
         require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid integer literal");
@@ -57,11 +60,48 @@ void validate_relational_bound_plan(const BoundPlan &p) {
         if(source.snapshot){const auto &s=*source.snapshot;require(!s.table_id.empty() && !s.metadata_uri.empty() && s.catalog_revision>0 && s.snapshot_id>=0 && s.table_id.find('\0')==std::string::npos && s.metadata_uri.find('\0')==std::string::npos,"invalid fixed snapshot");}
         source.empty_source=true; // Validation only: the master must resolve actual ranges.
     }
-    validate_logical_plan(validation);
+    if(p.native_query && p.native_query_version==2) {
+        require(!p.graph && !validation.group_key,"native value query shape");
+        validate_schema(validation.output_schema);
+        require(validation.projections.size()==validation.output_schema.size() && validation.projections.size()<=10000,"native projection count");
+        std::set<uint32_t> ids;std::set<std::string> aliases;
+        for(const auto &source:validation.relations)require(source.id && source.id<=128 && ids.insert(source.id).second &&
+            !source.alias.empty() && aliases.insert(source.alias).second,"native source identity");
+        size_t entries=0;
+        std::function<void(const Expression &,unsigned)> check=[&](const Expression &e,unsigned depth) {
+            require(e && depth<64 && ++entries<=100000 && e->children.size()<=10000,"native expression limits");type_sql(e->type);
+            using E=ExpressionKind;const auto count=e->children.size();
+            switch(e->kind) {
+            case E::Column: {
+                require(!count,"native column arity");
+                const auto source=std::find_if(validation.relations.begin(),validation.relations.end(),[&](const auto &s){return s.id==e->relation_id;});
+                require(source!=validation.relations.end(),"native column source");
+                const auto &field=find_column(source->definition.schema,e->name);
+                require(field.id==e->column_id && field.type==e->type,"native column signature");break;
+            }
+            case E::Integer:case E::Null:case E::TextLiteral:case E::BooleanLiteral:case E::DecimalLiteral:case E::DoubleLiteral:
+                require(!count,"native literal arity");break;
+            case E::Compare:require(count==2 && (e->name=="=" || e->name=="<>" || e->name=="<" || e->name==">" || e->name=="<=" || e->name==">="),"native comparison");break;
+            case E::And:case E::Or:require(count>=2,"native conjunction arity");break;
+            case E::IsNull:case E::IsNotNull:case E::Cast:require(count==1,"native unary arity");break;
+            case E::Add:case E::Subtract:require(count==2,"native arithmetic arity");break;
+            case E::Coalesce:require(count>=1,"native coalesce arity");break;
+            case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
+            case E::Scalar:require(count==1 && (e->name=="abs" || e->name=="not"),"native function unsupported");break;
+            default:throw std::invalid_argument("unsupported native value expression");
+            }
+            for(const auto &child:e->children)check(child,depth+1);
+        };
+        check(validation.join_condition,0);if(validation.filter)check(validation.filter,0);
+        for(size_t i=0;i<validation.projections.size();++i){const auto &output=validation.projections[i];
+            require(output.aggregate==AggregateFunction::None && output.name==validation.output_schema[i].name &&
+                output.expression && output.expression->type==validation.output_schema[i].type,"native output signature");check(output.expression,0);}
+    } else validate_logical_plan(validation);
 }
 std::string encode_relational_bound_plan(const BoundPlan &p) {
     validate_relational_bound_plan(p);const auto &query=*p.relational;std::ostringstream out;
-    out<<"CSPARK_BOUND_PLAN 3\nsemantics 1\nrelations "<<query.relations.size()<<'\n';
+    const bool native=p.native_query && p.native_query_version==2;
+    out<<(native?"CSPARK_NATIVE_VALUES 1":"CSPARK_BOUND_PLAN 3")<<"\nsemantics 1\nrelations "<<query.relations.size()<<'\n';
     for(const auto &relation:query.relations) {
         out<<"relation "<<relation.id<<' '<<std::quoted(relation.table)<<' '<<std::quoted(relation.alias)<<"\nsnapshot "<<bool(relation.definition.snapshot);
         if(relation.definition.snapshot){const auto &s=*relation.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}
@@ -75,8 +115,10 @@ std::string encode_relational_bound_plan(const BoundPlan &p) {
     schema(out,query.output_schema);out<<"end\n";auto result=out.str();decode_relational_bound_plan(result);return result;
 }
 BoundPlan decode_relational_bound_plan(const std::string &text) {
-    require(!text.empty() && text.size()<=4*1024*1024 && text.find('\0')==std::string::npos,"payload size/NUL");Reader r(text);BoundPlan result;result.format_version=3;
-    r.tag("CSPARK_BOUND_PLAN");require(r.number()==3,"unsupported version");r.tag("semantics");require(r.number()==1,"unsupported semantics");
+    const bool native=text.rfind("CSPARK_NATIVE_VALUES",0)==0;
+    require(!text.empty() && text.size()<=4*1024*1024 && text.find('\0')==std::string::npos,"payload size/NUL");Reader r(text,native);BoundPlan result;result.format_version=3;
+    if(native){result.native_query=true;result.native_query_version=2;}
+    r.tag(native?"CSPARK_NATIVE_VALUES":"CSPARK_BOUND_PLAN");require(r.number()==(native?1u:3u),"unsupported version");r.tag("semantics");require(r.number()==1,"unsupported semantics");
     LogicalPlan query;r.tag("relations");auto n=r.number(2);require(n==2,"source count");
     for(uint32_t i=0;i<n;++i){
         r.tag("relation");auto id=r.number();auto table=r.text(),alias=r.text();TableDefinition source;

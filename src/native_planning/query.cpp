@@ -11,6 +11,8 @@
 #include <duckdb/parser/expression/conjunction_expression.hpp>
 #include <duckdb/parser/expression/operator_expression.hpp>
 #include <duckdb/parser/expression/cast_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/expression/case_expression.hpp>
 #include <algorithm>
 #include <stdexcept>
 
@@ -18,12 +20,15 @@ namespace cspark {
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
+d::LogicalType value_type(DataType type) {return native_source_definition({1,"value",{{1,"v",type,true}}}).types[0];}
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
     if(value->kind==E::Column) return d::make_uniq<d::ColumnRefExpression>(
         d::vector<d::Identifier>{d::Identifier("s"+std::to_string(value->relation_id)),d::Identifier(value->name)});
-    if(value->kind==E::Integer)return d::ConstantExpression::FromValue(d::Value::BIGINT(value->integer));
+    if(value->kind==E::Integer)return d::ConstantExpression::FromValue(d::Value::BIGINT(value->integer).DefaultCastAs(value_type(value->type)));
+    if(value->kind==E::DecimalLiteral || value->kind==E::DoubleLiteral)
+        return d::ConstantExpression::FromValue(d::Value(value->name).DefaultCastAs(value_type(value->type)));
     if(value->kind==E::BooleanLiteral)return d::ConstantExpression::FromValue(d::Value::BOOLEAN(value->integer));
     if(value->kind==E::TextLiteral)return d::ConstantExpression::FromValue(d::Value(value->name));
     if(value->kind==E::Null) {
@@ -32,6 +37,20 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value) {
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     for(const auto &child:value->children)args.push_back(expression(child));
+    if(value->kind==E::Add || value->kind==E::Subtract)
+        return d::make_uniq<d::FunctionExpression>(d::Identifier(value->kind==E::Add?"+":"-"),std::move(args),nullptr,nullptr,false,true);
+    if(value->kind==E::Coalesce)
+        return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,std::move(args));
+    if(value->kind==E::Case) {
+        auto result=d::make_uniq<d::CaseExpression>();
+        for(size_t i=0;i+1<args.size();i+=2)result->CaseChecksMutable().push_back({std::move(args[i]),std::move(args[i+1])});
+        result->ElseMutable()=std::move(args.back());return result;
+    }
+    if(value->kind==E::Scalar) {
+        if(value->name=="not")return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
+        require(value->name=="abs","unsupported native function");
+        return d::make_uniq<d::FunctionExpression>(d::Identifier("abs"),std::move(args));
+    }
     if(value->kind==E::Cast) {
         require(args.size()==1,"native cast arity");
         const auto type=native_source_definition({1,"cast",{{1,"v",value->type,true}}}).types[0];
@@ -88,7 +107,17 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
     }
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
     auto plan=plan_native_query(connection,std::move(statement));
-    auto result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
+    ExecutionPlan result;
+    auto *root=plan.root.get();
+    while((root->type==d::LogicalOperatorType::LOGICAL_PROJECTION || root->type==d::LogicalOperatorType::LOGICAL_FILTER) && root->children.size()==1)
+        root=root->children[0].get();
+    if(root->type==d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+        // Optimizer-proven empty query: no source task or Join is required, but the schema is.
+        require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
+        PlanStage stage;stage.id=1;stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{},select.output_schema);
+        PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
+        result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
+    } else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
     for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
     validate_plan(result);return result;
 }

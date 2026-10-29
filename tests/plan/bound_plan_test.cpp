@@ -1462,6 +1462,19 @@ int main() {
             auto bad=wire;bad.replace(0,std::string("CSPARK_NATIVE_QUERY 1").size(),"CSPARK_NATIVE_QUERY 2");
             rejects([&]{decode_bound_plan(bad);});
             rejects([&]{decode_bound_plan(wire+" trailing");});
+            auto extended=value;extended.native_query_version=2;
+            auto expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Add,{},true,0,0,{}, {},0,{left,integer_expression(1)}});
+            extended.relational->projections[0].expression=expression;
+            const auto version2=encode_bound_plan(extended);
+            check(version2.rfind("CSPARK_NATIVE_QUERY 2",0)==0 && encode_bound_plan(decode_bound_plan(version2))==version2);
+            auto wrong=extended;wrong.native_query_version=1;rejects([&]{encode_bound_plan(wrong);});
+            wrong=extended;wrong.relational->projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},true,0,0,{},"unregistered",0,{left}});
+            rejects([&]{encode_bound_plan(wrong);});
+            wrong=extended;wrong.relational->projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Add,{},true,0,0,{}, {},0,{left}});
+            rejects([&]{encode_bound_plan(wrong);});
+            wrong=extended;wrong.relational->output_schema[0].type={TypeKind::Boolean};rejects([&]{encode_bound_plan(wrong);});
+            auto downgraded=version2;downgraded.replace(0,std::string("CSPARK_NATIVE_QUERY 2").size(),"CSPARK_NATIVE_QUERY 1");
+            rejects([&]{decode_bound_plan(downgraded);});
             value.relational->projections[0].aggregate=AggregateFunction::Sum;
             rejects([&]{encode_bound_plan(value);});
         }

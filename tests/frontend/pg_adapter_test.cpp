@@ -210,10 +210,16 @@ int main(){
         auto relational=decode_bound_plan(cspark_pg_plan_wire(joined.get()));check(relational.relational && relational.relational->relations.size()==2 && relational.relational->relations[1].table=="orders","self Join identity");
         Handle native(cspark_pg_adapt_native_query(&q,&error),cspark_pg_plan_free);check(bool(native),error.message);
         const std::string native_wire=cspark_pg_plan_wire(native.get());
-        check(native_wire.rfind("CSPARK_NATIVE_QUERY 1",0)==0,"native Query marker absent");
+        check(native_wire.rfind("CSPARK_NATIVE_QUERY 2",0)==0,"native Query marker absent");
         const auto native_value=decode_bound_plan(native_wire);
-        check(native_value.native_query && encode_bound_plan(native_value)==native_wire &&
-            native_value.relational->output_schema==relational.relational->output_schema,"native Query value roundtrip");
+        check(native_value.native_query && native_value.native_query_version==2 && encode_bound_plan(native_value)==native_wire &&
+            native_value.relational->output_schema[0].type==relational.relational->output_schema[0].type,"native Query value roundtrip");
+        check(cspark_pg_native_signature(native_wire.c_str(),native.get(),&error),"native signature rejected itself");
+        CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};
+        CsparkPgOutput expressions[]={{"sum",&add},{"id",&id}};auto extended=q;extended.target=expressions;
+        Handle expression_plan(cspark_pg_adapt_native_query(&extended,&error),cspark_pg_plan_free);check(bool(expression_plan),error.message);
+        check(decode_bound_plan(cspark_pg_plan_wire(expression_plan.get())).relational->projections[0].expression->kind==ExpressionKind::Add,"native expression projection missing");
+        check(!cspark_pg_native_signature(native_wire.c_str(),expression_plan.get(),&error),"native Describe signature changed silently");
         bool native_write_rejected=false;try{validate_statement({native_value,decode_bound_plan(seed)});}catch(const std::exception &e){native_write_rejected=std::string(e.what()).find("native Query INSERT unsupported")!=std::string::npos;}
         check(native_write_rejected,"native Query accepted INSERT statement");
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");

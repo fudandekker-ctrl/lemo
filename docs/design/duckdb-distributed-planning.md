@@ -12,6 +12,7 @@ DuckDB 的描述、分析、关系优化和局部执行，只为分布式计算�
 随后新增 `lower_native_query`：完整单 Join 原生图自动生成生产/消费片段与 Stage，
 覆盖 Filter/Project 管线，见[自动切分记录](../work-items/duckdb-native-auto-stage.md)。
 PG 已增加显式开关控制的 Query 首片入口，范围见[PG 接入记录](../work-items/pg-native-query.md)。
+后续表达式与按 Portal 绑定参数见[参数记录](../work-items/pg-native-expressions-parameters.md)。
 默认 PG 编译器仍沿旧入口，不能把受限闭环解释为整体迁移完成。
 现行入口、依赖和协议仍按[总体设计](README.md)、[frontend](frontend.md)及
 [模块参考](../reference/modules.md)执行。本提案不把尚未完成的迁移记为当前能力。

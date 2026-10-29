@@ -1909,32 +1909,44 @@ static bool nested_sql_order(Node *node,void *opaque) {
     return expression_tree_walker(node,nested_sql_order,opaque);
 }
 static bool native_parameter(Node *node,void *opaque) {
-    (void)opaque;if(!node)return false;if(IsA(node,Param))return true;
+    (void)opaque;if(!node)return false;
+    if(IsA(node,Param)){Param *p=(Param *)node;
+        if(p->paramkind!=PARAM_EXTERN || p->paramid<=0 ||
+            (p->paramtype!=INT8OID && p->paramtype!=INT4OID && p->paramtype!=INT2OID && p->paramtype!=BOOLOID && p->paramtype!=TEXTOID))
+            cspark_pg_unsupported("native parameters support integer, boolean and text types");
+        return false;}
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_parameter,NULL,0);
     return expression_tree_walker(node,native_parameter,NULL);
 }
+static void *native_query_value(Query *q,PlanContext *context) {
+    CsparkPgQuery query;CsparkPgOutput *outputs;ListCell *cell;unsigned count=0,index=0;JoinExpr *join=linitial_node(JoinExpr,q->jointree->fromlist);
+    foreach(cell,q->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++count;
+    outputs=palloc0(sizeof(*outputs)*count);
+    foreach(cell,q->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
+        if(exprType((Node *)entry->expr)==NUMERICOID && exprTypmod((Node *)entry->expr)<VARHDRSZ)
+            cspark_pg_unsupported("native NUMERIC output requires an explicit fixed typmod cast");
+        outputs[index].name=psprintf("__pg_col_%u",index+1);outputs[index++].expression=owned_expr((Node *)entry->expr,NULL,context,0);}
+    memset(&query,0,sizeof(query));query.sources=2;query.outputs=count;query.bindings=context->bindings;query.aliases=context->aliases;
+    query.join=owned_expr(join->quals,NULL,context,0);query.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,context,0):NULL;query.target=outputs;
+    CsparkPgError error;void *owned=cspark_pg_adapt_native_query(&query,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
+}
 static PlannedStmt *plan_native_query(Query *q) {
-    PlanContext context;CsparkPgQuery query;CsparkPgOutput *outputs;JoinExpr *join;ListCell *cell;
-    void *volatile owned=NULL;CsparkPgError error;char *wire=NULL;PlannedStmt *planned;Result *result;unsigned count=0,index=0;bool rls=false;
+    PlanContext context;JoinExpr *join;ListCell *cell;
+    void *volatile owned=NULL;char *wire=NULL;PlannedStmt *planned;Result *result;bool rls=false;
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasAggs || q->hasWindowFuncs || q->hasTargetSRFs || q->hasSubLinks ||
         q->setOperations || q->cteList || q->groupClause || q->groupingSets || q->havingQual || q->distinctClause ||
         q->sortClause || q->limitCount || q->limitOffset || q->hasRowSecurity || q->rowMarks || q->resultRelation ||
-        !q->jointree || list_length(q->jointree->fromlist)!=1 || native_parameter((Node *)q,NULL))
-        cspark_pg_unsupported("native Query slice requires a parameter-free two-source inner Join with Filter/Project");
+        !q->jointree || list_length(q->jointree->fromlist)!=1)
+        cspark_pg_unsupported("native Query slice requires a two-source inner Join with Filter/Project");
+    native_parameter((Node *)q,NULL);
     if(!IsA(linitial(q->jointree->fromlist),JoinExpr))cspark_pg_unsupported("native Query requires explicit JOIN ON");
     join=linitial_node(JoinExpr,q->jointree->fromlist);
     if(join->jointype!=JOIN_INNER || !join->quals || join->usingClause || join->alias ||
         !IsA(join->larg,RangeTblRef) || !IsA(join->rarg,RangeTblRef))cspark_pg_unsupported("native Query requires two direct sources and inner JOIN ON");
-    memset(&context,0,sizeof(context));get_bindings(q->rtable,NIL,&context);
+    memset(&context,0,sizeof(context));context.validating=true;get_bindings(q->rtable,NIL,&context);
     if(context.sources!=2)cspark_pg_unsupported("native Query requires exactly two fixed sources");
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->securityQuals || r->lateral)cspark_pg_unsupported("native Query security/lateral qualifiers unsupported");}
-    foreach(cell,q->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++count;
-    outputs=palloc0(sizeof(*outputs)*count);
-    foreach(cell,q->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
-        outputs[index].name=psprintf("__pg_col_%u",index+1);outputs[index++].expression=owned_expr((Node *)entry->expr,NULL,&context,0);}
-    memset(&query,0,sizeof(query));query.sources=2;query.outputs=count;query.bindings=context.bindings;query.aliases=context.aliases;
-    query.join=owned_expr(join->quals,NULL,&context,0);query.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,&context,0):NULL;query.target=outputs;
-    owned=cspark_pg_adapt_native_query(&query,&error);if(!owned)cspark_pg_abi_error(&error);
+    owned=native_query_value(q,&context);
     PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
     /* Metadata shell only. externalExecution prevents any business PG Executor entry. */
     planned=makeNode(PlannedStmt);result=makeNode(Result);result->plan.targetlist=copyObject(q->targetList);
@@ -1945,8 +1957,9 @@ static PlannedStmt *plan_native_query(Query *q) {
     if(rls)cspark_pg_unsupported("native Query RLS unsupported");
     planned->externalExecution=true;planned->externalFunctionChecks=list_copy(q->externalFunctionChecks);
     add_function_dependencies(planned,planned->externalFunctionChecks);
-    planned->externalBindings=list_make2(makeString(pstrdup("CSPARK_NATIVE_QUERY")),makeString(wire));
+    planned->externalBindings=list_make2(makeString(pstrdup("CSPARK_NATIVE_QUERY_2")),makeString(wire));
     for(int i=0;i<2;++i)planned->externalBindings=lappend(planned->externalBindings,makeString(pstrdup(context.bindings[i])));
+    planned->externalBindings=lappend(planned->externalBindings,copyObject(q));
     return planned;
 }
 PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type old_planner) {
@@ -2660,6 +2673,15 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal ownership");
     check_function_permissions(planned->externalFunctionChecks);
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);memset(&context,0,sizeof(context));context.params=params;context.child_refs=true;
+    if(IsA(linitial(planned->externalBindings),String) && !strcmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY_2")) {
+        if(list_length(planned->externalBindings)!=5 || !IsA(list_nth(planned->externalBindings,4),Query))cspark_pg_unsupported("invalid native cached Query");
+        context.child_refs=false;
+        get_bindings(planned->rtable,list_truncate(list_copy_tail(planned->externalBindings,2),2),&context);
+        owned=native_query_value((Query *)list_nth(planned->externalBindings,4),&context);
+        if(!cspark_pg_native_signature(strVal(list_nth(planned->externalBindings,1)),owned,&error)){
+            cspark_pg_plan_free(owned);cspark_pg_abi_error(&error);}
+        return owned;
+    }
     if(IsA(linitial(planned->externalBindings),String) && !strcmp(strVal(linitial(planned->externalBindings)),"CSPARK_NATIVE_QUERY")) {
         if(list_length(planned->externalBindings)!=4 || (params && params->numParams))cspark_pg_unsupported("invalid native cached Query/parameters");
         get_bindings(planned->rtable,list_copy_tail(planned->externalBindings,2),&context);

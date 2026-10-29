@@ -104,6 +104,7 @@ void *cspark_pg_decode_plan(const char *wire, CsparkPgError *error);
 void *cspark_pg_binding(const char *wire, CsparkPgError *error);
 void *cspark_pg_adapt(const CsparkPgQuery *query, CsparkPgError *error);
 void *cspark_pg_adapt_native_query(const CsparkPgQuery *query, CsparkPgError *error);
+int cspark_pg_native_signature(const char *cached, const void *bound, CsparkPgError *error);
 void *cspark_pg_insert_plan(const char *query, const char *target, CsparkPgError *error);
 const char *cspark_pg_plan_wire(const void *plan);
 const char *cspark_pg_source_name(const void *plan);

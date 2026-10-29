@@ -17,16 +17,19 @@ master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定�
 ### 原生 Query 值信封
 
 可选 PG 原生路径仍用既有 submit_cursor_plan、read_context、状态/取消和结果接口，
-计划文本为 `CSPARK_NATIVE_QUERY 1 "CSPARK_BOUND_PLAN 3 ..."`。
-内部 v3 仅复用两来源/字段/比较/列投影的值编码与校验，不携带 PG 对象、业务 SQL、文件或
-DuckDB 对象；`BoundPlan.native_query` 保留路线标记。信封不允许递归包装、聚合或 INSERT，
+新计划文本为 `CSPARK_NATIVE_QUERY 2 "CSPARK_NATIVE_VALUES 1 ..."`；仍可读取原 v1 信封。
+v2 复用来源/字段/表达式的值布局，独立校验结构、白名单及声明签名，不调用旧逻辑计划
+的列投影限制或算术类型推断。v1/v2 内部头不能混用，不允许降级重解释。载荷不携带
+PG 对象、业务 SQL、文件或 DuckDB 对象；`BoundPlan.native_query` 保留路线标记。信封不允许递归包装、聚合或 INSERT，
 旧格式编码不变，未知版本、尾随字段与不符形状拒绝。它不是任意 DuckDB AST 的 wire ABI。
 
 frontend Session 仍刷新固定读取上下文；master 授权并复核来源 Schema/快照后，将值描述
 转换为 DuckDB 原生 QueryNode、执行原生规划和自动 Stage 切分。原生标记不能进入旧
 BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计划决定，Execute 不重新读取 GUC
 改写既有计划用途；正常取消/游标/Query 身份及输出权威不变。
-限制和验收见[PG 原生 Query 记录](../../work-items/pg-native-query.md)。
+参数由 PG 按当前 Portal 值导出为类型化常量；结果 Schema 必须与缓存模板一致。
+限制和验收见[PG 原生 Query 记录](../../work-items/pg-native-query.md)及
+[表达式和参数记录](../../work-items/pg-native-expressions-parameters.md)。
 
 请求身份绑定规范化计划、principal 和 partitions；相同内容重发返回 accepted，不重新解析来源或执行。不同计划/配置/身份、跨 SQL/Plan 接口复用身份、未知版本及畸形计划拒绝；释放后的身份不能重新执行。原 status/cancel/release 及结果文件接口暂时保留。
 
