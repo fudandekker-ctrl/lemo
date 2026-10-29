@@ -135,16 +135,30 @@ int main() {
         int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "child reused inherited RPC state");
         check(server.connection_stats().accepted == before_fork + 1, "child did not create its own channel");
         check(RpcClient(server.endpoint()).health() == server.incarnation(), "child damaged parent channel");
-        // Streaming artifacts retain their own connection and cannot poison a
-        // reusable metadata response, including local cancellation cleanup.
+        // An artifact holds its pooled connection until its complete body is
+        // consumed; failed/cancelled streams must never return to the pool.
         const auto source = root / "source"; { std::ofstream out(source); out << std::string(200000, 'x'); }
         server.publish("payload", source);
         RpcClient(server.endpoint()).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact bytes changed");
+        const auto before_downloads = server.connection_stats().accepted;
+        for (unsigned i = 0; i < 128; ++i) {
+            RpcClient(server.endpoint()).download("payload", 200000, root / "repeated");
+            check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
+            fs::remove(root / "repeated");
+        }
+        check(server.connection_stats().accepted <= before_downloads + 1,
+              "serial file downloads created a connection per artifact");
         unsigned checks = 0; bool cancelled = false;
         try { RpcClient(server.endpoint()).download("payload", 200000, root / "cancelled", [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
         check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "cancelled stream leaked partial artifact");
+        bool wrong_size = false;
+        try { RpcClient(server.endpoint()).download("payload", 1, root / "wrong-size"); }
+        catch (const std::exception &) { wrong_size = true; }
+        check(wrong_size && !fs::exists(root / "wrong-size"), "wrong artifact size was accepted");
+        RpcClient(server.endpoint()).download("payload", 200000, root / "after-error");
+        check(fs::file_size(root / "after-error") == 200000, "failed file stream returned to pool");
         check(RpcClient(server.endpoint()).service("after-file") == "after-file", "file stream contaminated metadata channel");
         std::cerr << "PASS RPC file isolation\n";
         partial_response(root);

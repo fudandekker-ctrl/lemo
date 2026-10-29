@@ -26,6 +26,6 @@ CSP1帧头为13字节：四字节magic、一个command/status字节、八字节�
 
 ## 文件流与未知结果
 
-command4普通文件下载维持独立单次连接；已有显式协商流在完整文件响应后允许后续帧，使用原长度、取消、`.download`清理及artifact reader租约；文件字节不进入metadata pool。文件发送中断不能在同一流后追加RPC错误帧。文件IO、Worker配额和发布回执不归transport池管理。
+command4普通文件下载复用上述有界连接池；借用期间独占连接，按原长度流式写入文件，不将文件字节放入metadata缓冲区。完整读取、关闭文件并发布目标路径后才归还连接；长度不符、取消、半帧或文件写入失败均关闭连接，不自动重发。保留`.download`清理及artifact reader租约；旧端不支持复用协商时仍用单次连接。文件发送中断不能在同一流后追加RPC错误帧。文件IO、Worker配额和发布回执不归transport池管理。回归证据见[文件下载连接复用修复](../../work-items/file-download-pooling.md)。
 
 未知RPC结果继续上交既有Query/Task/Attempt所有者。池不清理全局槽位预留、不把超时解释成未执行、不改变原同身份重试、查询关闭或保存恢复规则。连接复用只改变通信资源生命周期。
