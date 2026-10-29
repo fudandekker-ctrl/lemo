@@ -46,6 +46,7 @@ typedef struct CsparkPgQuery {
     const CsparkPgOrder *native_order;
     int native_has_slice,native_has_limit;
     uint64_t native_limit,native_offset;
+    uint32_t native_join_kind; /* 0 Inner, 1 Left; native value carrier only. */
 } CsparkPgQuery;
 /* Composable PG plan handoff. Scan expressions name source attributes; other
  * nodes address their direct child's planned slots. PG slots end in this

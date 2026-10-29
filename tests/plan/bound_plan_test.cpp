@@ -1515,6 +1515,24 @@ int main() {
             invalid_terminal=single;invalid_terminal.native_query_version=5;rejects([&]{encode_bound_plan(invalid_terminal);});
             auto terminal_downgrade=v5;terminal_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 5").size(),"CSPARK_NATIVE_QUERY 4");
             rejects([&]{decode_bound_plan(terminal_downgrade);});
+            auto left_join=extended;left_join.native_query_version=6;left_join.native_join_kind=NativeJoinKind::Left;
+            left_join.relational->projections[0].expression=right;
+            const auto v6=encode_bound_plan(left_join);const auto decoded_left=decode_bound_plan(v6);
+            check(v6.rfind("CSPARK_NATIVE_QUERY 6",0)==0 && decoded_left.native_join_kind==NativeJoinKind::Left &&
+                decoded_left.relational->relations.size()==2 && encode_bound_plan(decoded_left)==v6);
+            auto left_terminal=left_join;left_terminal.native_order={{right,true,false}};
+            left_terminal.native_has_slice=true;left_terminal.native_limit=3;left_terminal.native_offset=1;
+            const auto decoded_left_terminal=decode_bound_plan(encode_bound_plan(left_terminal));
+            check(decoded_left_terminal.native_order.size()==1 && decoded_left_terminal.native_limit==3);
+            auto invalid_left=left_join;invalid_left.native_query_version=5;rejects([&]{encode_bound_plan(invalid_left);});
+            invalid_left=left_join;invalid_left.native_join_kind=NativeJoinKind::Inner;rejects([&]{encode_bound_plan(invalid_left);});
+            invalid_left=left_join;invalid_left.relational->relations.resize(1);invalid_left.relational->join_condition.reset();rejects([&]{encode_bound_plan(invalid_left);});
+            invalid_left=left_join;invalid_left.native_join_kind=static_cast<NativeJoinKind>(2);rejects([&]{encode_bound_plan(invalid_left);});
+            invalid_left=left_join;auto nonnull_right=*right;nonnull_right.nullable=false;
+            invalid_left.relational->projections[0].expression=std::make_shared<const BoundExpression>(std::move(nonnull_right));
+            rejects([&]{encode_bound_plan(invalid_left);});
+            auto left_downgrade=v6;left_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 6").size(),"CSPARK_NATIVE_QUERY 5");
+            rejects([&]{decode_bound_plan(left_downgrade);});
             value.relational->projections[0].aggregate=AggregateFunction::Sum;
             rejects([&]{encode_bound_plan(value);});
         }

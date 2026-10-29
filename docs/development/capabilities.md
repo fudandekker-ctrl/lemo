@@ -6,7 +6,7 @@
 
 当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
-可选 `cspark.native_planning` 路径单独限定为一个直接来源或两个直接来源的 INNER 等值 Join、受限表达式/参数，
+可选 `cspark.native_planning` 路径单独限定为一个直接来源或两个直接来源的 INNER/LEFT 等值 Join、受限表达式/参数，
 及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING。具备状态合同的 COUNT、
 数值 SUM/AVG 和固定宽度 MIN/MAX 在未证明组共同定位时使用 partial→Hash/Gather→final；
 若普通分组键继承 INNER Join Hash 键，优先将完整聚合融合在 Join 消费 Stage，
@@ -20,6 +20,9 @@ Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。SUM/AVG 输出需显
 符合有限 Top-N、直接键绑定及完整输入域证明的多 Task 末端已接局部 K=LIMIT+OFFSET 候选裁剪，
 末端全局排序/切片保留；不符合资格回退完整 Gather，没有排序范围分区。
 候选与全局配对使用格式 5 / Task v11，见[局部 Top-N 记录](../work-items/native-local-topn.md)。
+LEFT 使用 Native Query v6，ON/WHERE 分离、NULL 扩展、聚合和排序沿原生链路；
+右 NULL 组保持全域重分组，不扩展 INNER 分布复用规则。优化后仅剩一来源时可单 Task 完整域执行。
+RIGHT/FULL 等其他 Join 前端未开放，见[LEFT JOIN 记录](../work-items/native-left-join.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

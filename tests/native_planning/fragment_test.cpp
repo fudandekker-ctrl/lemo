@@ -743,6 +743,16 @@ void native_query_compile_contracts() {
     const auto ordered_plan=compile_native_query(ordered,fixed,5);
     require(ordered_plan.stages.size()==2 && ordered_plan.stages.back().tasks.size()==1,
         "ordered Query builder treated bound constant as a positional reference");
+    auto outer=query;outer.native_query_version=6;outer.native_join_kind=NativeJoinKind::Left;
+    const auto outer_plan=compile_native_query(outer,fixed,5);
+    require(outer_plan.stages.size()==3,"LEFT Query builder did not retain two-sided Hash execution");
+    outer.relational->join_condition=boolean_expression(ExpressionKind::And,{outer.relational->join_condition,comparison_expression("=",integer_expression(1),integer_expression(0))});
+    auto multi=fixed;multi.at("left").files={"/native-left-1.parquet","/native-left-2.parquet","/native-left-3.parquet"};
+    const auto null_extended=compile_native_query(outer,multi,5);
+    require(null_extended.stages.size()==1 && null_extended.stages[0].tasks.size()==1 &&
+        null_extended.stages[0].tasks[0].inputs.size()==3 &&
+        null_extended.strategy_reason.find("complete-source single Task")!=std::string::npos,
+        "optimized LEFT NULL extension must retain the complete source file domain");
     auto invalid=query;invalid.native_query=false;
     diagnostic(invalid,fixed,5,"query_validation","invalid_native_query");
     diagnostic(query,fixed,0,"query_validation","invalid_buckets");

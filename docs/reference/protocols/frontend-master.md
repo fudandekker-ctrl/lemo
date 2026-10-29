@@ -60,6 +60,19 @@ BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计�
 
 principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的认证证明；此增量不宣称 master 公网访问安全或完整业务权限系统。PG 认证及授权映射须在实际 frontend 链路中另外接通。
 
+### 原生 LEFT 值信封
+
+`CSPARK_NATIVE_QUERY 6 "CSPARK_NATIVE_VALUES 5 ..."` 严格要求双源、Join 条件和
+`NativeJoinKind::Left`。`relations` 后的来源字段不变；`join` 存在标志必须为 1，
+随后新增 `join_kind 1`，再接条件表达式。其余 filter/group/aggregation/groups/having、
+orders/slice/projections/Schema 布局同 Native Values v4，但 v6 不要求存在排序/切片。
+
+旧 Native Query v1..v5 继续只表示既有 Inner/单源语义，不得夹带 Left 类型或降级重解释。
+右 relation 列表达式必须保守 nullable=true，原输入 source.schema 保持原签名；
+ON 和 WHERE 分别存 join_condition/filter，不因绑定而合并。缓存签名比较 Join kind，
+参数值可以改变 ON 真值但不改变 Join 形状。左右来源、结果 Schema 和权限仍按现有生命周期核对。
+见[LEFT 记录](../../work-items/native-left-join.md)。
+
 ### 只规划解释 v1
 
 ```text

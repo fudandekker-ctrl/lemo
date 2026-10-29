@@ -104,6 +104,7 @@ struct BoundOperatorGraph {
     std::vector<BoundAggregateFilter> aggregate_filters = {};
     std::vector<BoundAggregateCardinality> empty_aggregates = {};
 };
+enum class NativeJoinKind { Inner, Left };
 struct NativeQueryOrder {
     Expression expression;
     bool descending = false, nulls_first = false;
@@ -122,6 +123,7 @@ struct BoundPlan {
     // Transitional Query-value carrier: master binds DuckDB QueryNode, never old LP lowering.
     bool native_query = false;
     uint32_t native_query_version = 1;
+    NativeJoinKind native_join_kind = NativeJoinKind::Inner;
     bool native_aggregation = false;
     std::vector<Expression> native_groups;
     Expression native_having;

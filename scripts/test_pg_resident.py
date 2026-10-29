@@ -382,9 +382,9 @@ def main():
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
             assert distributed_explain('EXECUTE native_cached')==join_explain
             query('SET cspark.native_planning=on')
-            for unsupported in ['SELECT l.user_id FROM business.orders l LEFT JOIN business.orders r ON l.user_id=r.user_id']:
+            for unsupported in ['SELECT l.user_id FROM business.orders l FULL JOIN business.orders r ON l.user_id=r.user_id']:
                 failed(unsupported,'0A000')
-            refusals=[('SELECT l.user_id FROM business.orders l LEFT JOIN business.orders r ON l.user_id=r.user_id','unsupported_join')]
+            refusals=[('SELECT l.user_id FROM business.orders l FULL JOIN business.orders r ON l.user_id=r.user_id','unsupported_join')]
             for body,code in refusals:
                 _,errors,_,_=client.query('EXPLAIN '+body)
                 assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
@@ -491,6 +491,45 @@ def main():
             query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
             _,errors,_,_=client.query('SELECT user_id FROM business.orders ORDER BY user_id FETCH FIRST 1 ROW WITH TIES')
             assert errors and errors[0]['C']=='0A000' and '[frontend/unsupported_with_ties]' in errors[0]['M'],errors
+            left_from=' FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id'
+            left_cases=[
+                'SELECT l.user_id,l.amount,r.user_id,r.amount'+left_from,
+                'SELECT l.user_id,r.amount'+left_from+' AND r.amount>10',
+                'SELECT l.user_id,r.amount'+left_from+' WHERE r.amount>10',
+                'SELECT l.user_id,r.amount'+left_from+' WHERE r.user_id IS NULL',
+                'SELECT l.user_id,r.amount'+left_from+' AND l.amount>10 AND l.amount>r.amount',
+                'SELECT r.user_id,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS DOUBLE PRECISION)'+left_from+' GROUP BY r.user_id HAVING count(*)>0',
+                'SELECT l.user_id,count(*),count(r.amount)'+left_from+' GROUP BY l.user_id',
+                'SELECT l.user_id,r.amount FROM business.native_values l LEFT JOIN business.native_empty r ON l.user_id=r.user_id',
+                'SELECT l.user_id,r.amount FROM business.native_empty l LEFT JOIN business.orders r ON l.user_id=r.user_id',
+                'SELECT count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)) FROM business.native_empty l LEFT JOIN business.orders r ON l.user_id=r.user_id',
+                'SELECT l.user_id,r.amount'+left_from+' AND false',
+                'SELECT count(*),count(r.amount)'+left_from+' AND false',
+                'SELECT l.user_id,r.amount'+left_from+' AND r.amount>10000']
+            for body in left_cases:
+                actual=query(body);expected_left=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_left.elements()),(body,actual,expected_left)
+            left_wire=query('SELECT cspark_compile('+literal(left_cases[0])+')')[0][0]
+            assert left_wire.startswith('CSPARK_NATIVE_QUERY 6 '),left_wire[:100]
+            assert distributed_explain(left_cases[0]).count(' native_fragment\n')==3
+            left_group_explain=distributed_explain(left_cases[5])
+            assert left_group_explain.count(' native_fragment\n')==4 and 'no second Exchange' not in left_group_explain,left_group_explain
+            eliminated_explain=distributed_explain(left_cases[10])
+            assert eliminated_explain.count(' native_fragment\n')==1 and 'complete-source single Task fallback' in eliminated_explain,eliminated_explain
+            for body in [left_cases[0]+' ORDER BY l.user_id NULLS LAST,l.amount,r.amount LIMIT 5 OFFSET 1',
+                         'SELECT r.user_id,count(*) AS n'+left_from+' GROUP BY r.user_id ORDER BY n DESC,r.user_id NULLS LAST LIMIT 3']:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            left_parameter='SELECT l.user_id,r.amount FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id AND $1 ORDER BY l.user_id NULLS LAST,l.amount,r.amount'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_left(boolean) AS '+left_parameter)
+            for value in ['TRUE','FALSE','NULL']:
+                actual=query('EXECUTE native_left('+value+')')
+                expected_left=native_ordered_expected(left_parameter,[None if value=='NULL' else value=='TRUE'])
+                assert [tuple(None if cell is None else Decimal(cell) for cell in row) for row in actual]==expected_left,(value,actual)
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_left(FALSE)')
+            assert 'complete-source single Task fallback' in distributed_explain('EXECUTE native_left(FALSE)')
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
             single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
             single_before=native_stats()
             _,errors,_,_=client.query(single_overflow)
@@ -598,6 +637,8 @@ def main():
             failed('EXPLAIN EXECUTE native_acl','42501')
             failed('EXECUTE native_single(998)','42501')
             failed('EXPLAIN EXECUTE native_single(998)','42501')
+            failed('EXECUTE native_left(TRUE)','42501')
+            failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
             query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader; SET ROLE cspark_reader')
             assert query('EXECUTE native_acl')
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')

@@ -235,3 +235,5 @@
 - [原生全局排序与切片](native-order-limit.md)：完整 Gather 后 ORDER BY/Top-N/LIMIT/OFFSET，局部 Top-N 的保留边界。
 
 - [原生局部 Top-N 候选](native-local-topn.md)：显式角色与 Task v11、完整 Gather 配对及候选行数验证。
+
+- [原生 LEFT JOIN](native-left-join.md)：ON/WHERE、补 NULL、跨桶分组与优化后完整域回退。

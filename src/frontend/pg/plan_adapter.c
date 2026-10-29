@@ -1981,7 +1981,7 @@ static void *native_query_value_impl(Query *q,PlanContext *context) {
         if(exprType((Node *)entry->expr)==NUMERICOID && exprTypmod((Node *)entry->expr)<VARHDRSZ)
             native_unsupported("numeric_output_typmod","native NUMERIC output requires an explicit fixed typmod cast");
         outputs[index].name=psprintf("__pg_col_%u",index+1);outputs[index++].expression=owned_expr((Node *)entry->expr,NULL,context,0);}
-    memset(&query,0,sizeof(query));query.sources=context->sources;query.outputs=count;query.bindings=context->bindings;query.aliases=context->aliases;
+    memset(&query,0,sizeof(query));query.sources=context->sources;query.native_join_kind=join && join->jointype==JOIN_LEFT?1:0;query.outputs=count;query.bindings=context->bindings;query.aliases=context->aliases;
     query.aggregation=q->hasAggs || q->groupClause || q->havingQual;
     query.native_groups=list_length(q->groupClause);query.native_group=palloc0(sizeof(*query.native_group)*query.native_groups);index=0;
     foreach(cell,q->groupClause)query.native_group[index++]=owned_expr(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),q->targetList),NULL,context,0);
@@ -2032,15 +2032,15 @@ static PlannedStmt *plan_native_query(Query *q) {
     if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     if(!q->jointree || list_length(q->jointree->fromlist)!=1)
-        native_unsupported("unsupported_from","native planning requires one direct source or explicit two-source INNER JOIN ON");
+        native_unsupported("unsupported_from","native planning requires one direct source or explicit two-source INNER/LEFT JOIN ON");
     native_parameter((Node *)q,NULL);
     from=linitial(q->jointree->fromlist);single=IsA(from,RangeTblRef);
     if(!single) {
         JoinExpr *join;
         if(!IsA(from,JoinExpr))native_unsupported("unsupported_from","native Query requires a direct source or explicit JOIN ON");
         join=(JoinExpr *)from;
-        if(join->jointype!=JOIN_INNER || !join->quals || join->usingClause || join->alias ||
-            !IsA(join->larg,RangeTblRef) || !IsA(join->rarg,RangeTblRef))native_unsupported("unsupported_join","native Query requires two direct sources and inner JOIN ON");
+        if((join->jointype!=JOIN_INNER && join->jointype!=JOIN_LEFT) || !join->quals || join->usingClause || join->alias ||
+            !IsA(join->larg,RangeTblRef) || !IsA(join->rarg,RangeTblRef))native_unsupported("unsupported_join","native Query requires two direct sources and INNER/LEFT JOIN ON");
     }
     memset(&context,0,sizeof(context));context.validating=true;get_bindings(q->rtable,NIL,&context);
     if(context.sources!=(single?1:2))native_unsupported("unsupported_source_count","native Query source count does not match its direct source/Join shape");

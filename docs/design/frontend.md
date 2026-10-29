@@ -11,7 +11,7 @@
 
 ### 原生 Query 入口
 
-原生入口接受一个直接映射来源，或两个已映射来源的显式 INNER JOIN ON（同类型整数列等值键），
+原生入口接受一个直接映射来源，或两个已映射来源的显式 INNER/LEFT JOIN ON（同类型整数列等值键），
 支持受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet 或 typed empty。
 单源 Scan/Filter/Project 为单 Stage，固定文件各由一个 Task 读取，typed empty 保留一个空输入 Task。
 表达式支持加减、CAST、COALESCE、CASE、abs 和 NOT；NUMERIC 输出须固定精度/标度。
@@ -24,7 +24,7 @@
 文本/BLOB 等变长 MIN/MAX 保留完整路径。单源聚合因此使用两个 Stage（源分区计算及完整组/状态合并）；
 优化后无来源的空结果/标量聚合可由一个完整 Task 执行。SUM/AVG 须显式转换到
 可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
-派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
+派生查询、多 Join、RIGHT/FULL 等其他 Join 前端、RLS/lateral 和写入明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
 
 ORDER BY、LIMIT/OFFSET 接受既有单源/Join/聚合后的顶层全局语义：原生图保留排序、
@@ -41,17 +41,25 @@ Local/Global 合同保存同一完整候选 Schema 和排序键，并保留底�
 无 ORDER BY 不承诺任意 LIMIT 子集的固定次序，优化掉的空切片或无来源图可保持单 Stage。
 排序/切片使用 Native Query v5，旧 v2/v3/v4 不变，见[排序切片记录](../work-items/native-order-limit.md)。
 
+LEFT JOIN 使用独立 Native Query v6，ON 与 WHERE 分别保留，右侧表达式保守可空，
+来源 Schema/快照签名保持不变。Worker 执行 DuckDB 的补 NULL 语义；优化器可换成 RIGHT、
+null-reject WHERE 后的 INNER 或 ANTI，现有 Hash 输入合同按实际原生图复核。
+完整分组复用证明仍仅针对实际 INNER 图，不把 LEFT 未匹配行的右 NULL 键当作左键等价分布。
+ON 恒假/参数 FALSE 等导致一侧来源消去时，master 先校验原全部来源，再以单 Task 读取
+剩余来源全部固定文件，执行完整原生图；不放宽 RowLocal、不按文件拆开全局算子。
+见[LEFT JOIN 记录](../work-items/native-left-join.md)。
+
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务
 `standard_planner`，也不进入 PG Executor。Portal 仍复查权限、映射及固定 Schema，
 按原始 targetList 返回标签，支持重复标签。GUC 决定新计划的编译路径，已有缓存计划
 按其载荷标记执行，不在 Execute 时因开关变化重解释。
 
-adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（双源表达式 v2、双源聚合 v3、单源含聚合 v4、单/双源全局排序切片 v5）；
+adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（双源表达式 v2、双源聚合 v3、单源含聚合 v4、单/双源全局排序切片 v5、LEFT v6）；
 这是迁移载体，不是旧物理 Plan 导出或另一套通用 AST/Analyzer。master 入口的
 `native_planning/query.cpp` 将其构造成 DuckDB SelectNode/JoinRef/表达式，
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
-原生 v2/v3/v4/v5 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
+原生 v2/v3/v4/v5/v6 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
 旧 BoundPlan lowering 显式拒绝原生标记，尚未宣布 BoundPlan 或默认入口退出。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
