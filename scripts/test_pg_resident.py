@@ -281,7 +281,7 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
+        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--table',name+'='+str(path)])
@@ -717,6 +717,71 @@ def main():
             assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
             assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
             query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            # Ranking peers use an exact peer key. ROW_NUMBER and ROWS frames
+            # add a unique tie-breaker so distribution cannot change row identity.
+            window_order=' ORDER BY user_id NULLS LAST,amount NULLS FIRST'
+            window_rows='(PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)'
+            window_cases=[
+                ('SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',False),
+                ('SELECT user_id,amount,dense_rank() OVER (ORDER BY user_id DESC NULLS LAST) AS n FROM business.native_values',False),
+                ('SELECT user_id,amount,rank() OVER (PARTITION BY user_id ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,count(*) OVER (PARTITION BY user_id) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,count(amount) OVER '+window_rows+' AS n,min(amount) OVER '+window_rows+' AS lo,max(amount) OVER '+window_rows+' AS hi,CAST(sum(amount) OVER '+window_rows+' AS NUMERIC(38,0)) AS total,CAST(avg(amount) OVER '+window_rows+' AS DOUBLE PRECISION) AS mean FROM business.native_values',True),
+                ('SELECT user_id,amount,CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) AS total FROM business.native_values',True),
+                ('SELECT user_id,amount,CAST(sum(amount) OVER (PARTITION BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS NUMERIC(38,0)) AS total FROM business.native_values',True),
+                ('SELECT user_id,amount,count(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,min(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,max(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,row_number() OVER (ORDER BY user_id NULLS LAST,amount NULLS FIRST) AS n FROM business.native_values',False),
+                ('SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n,dense_rank() OVER (PARTITION BY amount ORDER BY user_id NULLS FIRST) AS r FROM business.native_values',True),
+                ('SELECT l.user_id,r.amount,row_number() OVER (PARTITION BY r.user_id ORDER BY l.user_id,r.amount NULLS FIRST) AS n FROM business.orders l JOIN business.native_values r ON l.user_id=r.user_id WHERE l.user_id<3',True),
+                ('SELECT d.user_id,d.n,row_number() OVER (ORDER BY d.n DESC,d.user_id NULLS LAST) AS r FROM (SELECT user_id,count(*) AS n FROM business.native_values GROUP BY user_id) d',False),
+                ('WITH x AS MATERIALIZED (SELECT user_id,amount FROM business.native_values) SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM x UNION ALL SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM x',True),
+                ('WITH x AS MATERIALIZED (SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values) SELECT user_id,amount,n FROM x UNION ALL SELECT user_id,amount,n FROM x',False),
+                ('SELECT user_id,amount,row_number() OVER w AS n FROM business.native_values WINDOW w AS (PARTITION BY user_id ORDER BY amount NULLS FIRST)',True),
+                ('SELECT user_id,row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_empty',True),
+                ('SELECT min(n),max(n),count(*) FROM (SELECT row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_hot WHERE amount<3000) d',False)]
+            for body,partitioned in window_cases:
+                actual=query(body);expected_window=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_window.elements()),(body,actual,expected_window)
+                wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                assert wire.startswith('CSPARK_NATIVE_QUERY 10 '),wire[:100]
+                planned=distributed_explain(body)
+                assert 'required_task_protocol 14' in planned,(body,planned)
+                if partitioned:assert 'format 8 scope 7' in planned,(body,planned)
+            window_filter='SELECT user_id,amount,n FROM (SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values) d WHERE n<=1 ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 4'
+            window_rank_order='SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values ORDER BY n,amount NULLS FIRST LIMIT 4 OFFSET 1'
+            for body in [window_filter,window_rank_order]:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            window_parameter='SELECT user_id,amount,CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) AS NUMERIC(38,0)) AS total FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_window(bigint,bigint,bigint) AS '+window_parameter)
+            for values in [(1,2,5),(0,0,None),(999,999,3),(1,0,0)]:
+                arguments=','.join('NULL' if value is None else str(value) for value in values)
+                actual=query('EXECUTE native_window('+arguments+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(window_parameter,list(values)),(values,actual)
+            window_cached=distributed_explain('EXECUTE native_window(1,2,5)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_window(1,2,5)')==window_cached
+            assert numeric_bag(query('EXECUTE native_window(1,2,5)'))==numeric_bag(native_expected(window_parameter,[1,2,5]).elements())
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for arguments,code in [('NULL,1,5','22004'),('1,NULL,5','22004'),('-1,1,5','22013'),('1,-1,5','22013')]:
+                _,errors,_,_=client.query('EXECUTE native_window('+arguments+')')
+                assert errors and errors[0]['C']==code,(arguments,errors)
+            for body in [
+                'SELECT CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount) AS NUMERIC(38,0)) FROM business.native_values',
+                'SELECT CAST(sum(amount) OVER (ORDER BY amount ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) AS NUMERIC(38,0)) FROM business.native_values',
+                'SELECT CAST(sum(amount) FILTER (WHERE amount>0) OVER (PARTITION BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) FROM business.native_values']:
+                _,errors,_,_=client.query('EXPLAIN '+body)
+                assert errors and errors[0]['C']=='0A000',(body,errors)
+            window_acl='SELECT user_id,row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_values'
+            query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_acl AS '+window_acl)
+            assert query('EXECUTE native_window_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,window_permission,_,_=client.query('EXECUTE native_window_acl')
+            assert window_permission and window_permission[0]['C']=='42501',window_permission
+            query('RESET ROLE')
             single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
             single_before=native_stats()
             _,errors,_,_=client.query(single_overflow)

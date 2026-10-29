@@ -84,6 +84,17 @@ Worker 重建核对实际图和分区能力，旧 Worker 在派发前拒绝所�
 普通 Join/聚合/Top-N 的旧分区证明和编码保持原合同。
 范围与验证见[查询组合记录](../work-items/native-query-composition.md)。
 
+Native Query v10 接入 row_number/rank/dense_rank 和普通 COUNT/SUM/MIN/MAX/AVG 窗口调用，
+沿完整 QueryNode 保留 PARTITION BY、ORDER BY 及 ROWS frame。分区完整性由 master 保证：
+同规格窗口按真实分区键 Hash，无分区或未证明形状 Gather，局部排序、排名及 frame 聚合交 DuckDB。
+不同分区域可拆为顺序窗口 Stage 并恢复原字段顺序；若切分暴露不支持的中间类型则保留完整区域。
+窗口聚合的有序默认 RANGE 不自动转成 ROWS；GROUPS、EXCLUDE、窗口 DISTINCT/FILTER 等仍拒绝。
+窗口图需要格式8/Task14 的独立能力，不能借旧 payload 扩大 Worker 白名单。
+
+窗口结果可由派生查询外层过滤，再接现有 Join、聚合、CTE、去重和全局排序/Top-N；
+不得把局部候选裁剪越过窗口改变完整分区。含窗口的物化 CTE 当前不作总性提取证明，保留原生区域回退。
+窗口边界偏移的前端值校验和当前支持 frame 详见[窗口实施记录](../work-items/native-window.md)。
+
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务
 `standard_planner`，也不进入 PG Executor。Portal 仍复查权限、映射及固定 Schema，

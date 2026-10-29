@@ -146,7 +146,7 @@ BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
     seed.nodes={scan,project};validate_bound_plan(seed);return seed;
 }
 void validate_bound_plan(const BoundPlan &p) {
-    if(p.native_query && p.native_query_version==9){validate_native_composition(p);return;}
+    if(p.native_query && (p.native_query_version==9 || p.native_query_version==10)){validate_native_composition(p);return;}
     require(p.native_blocks.empty() && !p.native_root,"composition metadata requires native v9");
     require(p.native_query || (!p.native_aggregation && p.native_groups.empty() && !p.native_having && p.native_order.empty() && !p.native_has_slice && !p.native_limit && !p.native_offset && p.native_join_kind==NativeJoinKind::Inner && p.native_joins.empty() && !p.native_join_root),"native metadata on ordinary plan");
     if (p.native_query) {
@@ -210,7 +210,7 @@ void validate_bound_plan(const BoundPlan &p) {
 std::string encode_bound_plan(const BoundPlan &p) {
     if (p.native_query) {
         if(p.native_query_version>=2){validate_bound_plan(p);std::ostringstream out;
-            out<<"CSPARK_NATIVE_QUERY "<<p.native_query_version<<' '<<std::quoted(p.native_query_version==9?encode_native_composition(p):encode_relational_bound_plan(p));return out.str();}
+            out<<"CSPARK_NATIVE_QUERY "<<p.native_query_version<<' '<<std::quoted((p.native_query_version==9 || p.native_query_version==10)?encode_native_composition(p):encode_relational_bound_plan(p));return out.str();}
         validate_bound_plan(p); auto value = p; value.native_query = false;
         std::ostringstream out; out << "CSPARK_NATIVE_QUERY 1 " << std::quoted(encode_bound_plan(value)); return out.str();
     }
@@ -248,9 +248,9 @@ BoundPlan decode_bound_plan(const std::string &text) {
     if (text.rfind("CSPARK_NATIVE_QUERY", 0) == 0) {
         require(text.size() <= 4 * 1024 * 1024 && text.find('\0') == std::string::npos, "native Query envelope limit/NUL");
         std::istringstream in(text); std::string magic, version; in >> magic >> version;
-        require(magic == "CSPARK_NATIVE_QUERY" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "6" || version == "7" || version == "8" || version == "9"), "native Query envelope version");
+        require(magic == "CSPARK_NATIVE_QUERY" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "6" || version == "7" || version == "8" || version == "9" || version == "10"), "native Query envelope version");
         const auto payload = wire_text::quoted(in); wire_text::finish(in);
-        if(version=="9")return decode_native_composition(payload);
+        if(version=="9" || version=="10"){auto result=decode_native_composition(payload);require(result.native_query_version==std::stoul(version),"native composition envelope version mismatch");return result;}
         if(version=="2" || version=="3" || version=="4" || version=="5" || version=="6" || version=="7" || version=="8"){
             require(payload.rfind(version=="8"?"CSPARK_NATIVE_VALUES 7":version=="7"?"CSPARK_NATIVE_VALUES 6":version=="6"?"CSPARK_NATIVE_VALUES 5":version=="5"?"CSPARK_NATIVE_VALUES 4":version=="4"?"CSPARK_NATIVE_VALUES 3":version=="2"?"CSPARK_NATIVE_VALUES 1":"CSPARK_NATIVE_VALUES 2",0)==0,"native Query v2 value format");
             return decode_relational_bound_plan(payload);

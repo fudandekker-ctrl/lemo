@@ -243,6 +243,14 @@ int main(){
             Handle value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(value),error.message);const std::string wire=cspark_pg_plan_wire(value.get());
             check(decode_bound_plan(wire).native_blocks.size()==2 && cspark_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
             blocks[1].distinct=0;Handle changed(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed),error.message);check(!cspark_pg_native_signature(wire.c_str(),changed.get(),&error),"cached DISTINCT changed silently");
+            CsparkPgNativeWindow rank{};rank.function="row_number";rank.type=0;rank.start=0;rank.end=2;
+            CsparkPgExpr reference{CSPARK_PG_WINDOW,0,0,1,0,nullptr,nullptr};CsparkPgOutput rank_target{"__pg_col_1",&reference};CsparkPgField rank_output{1,0,0,0,0,"__pg_col_1"};
+            blocks[1].windows=1;blocks[1].window=&rank;blocks[1].target=&rank_target;blocks[1].schema=&rank_output;
+            Handle window_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(window_value),error.message);
+            const std::string window_wire=cspark_pg_plan_wire(window_value.get());check(decode_bound_plan(window_wire).native_query_version==10 && cspark_pg_native_signature(window_wire.c_str(),window_value.get(),&error),"native window ABI/signature");
+            rank.function="dense_rank";Handle changed_window(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed_window),error.message);check(!cspark_pg_native_signature(window_wire.c_str(),changed_window.get(),&error),"cached window kind changed silently");
+            rank.function="count_star";rank.start=1;rank.start_offset=2;Handle frame_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(frame_value),error.message);const std::string frame_wire=cspark_pg_plan_wire(frame_value.get());rank.start_offset=4;
+            Handle changed_offset(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed_offset) && cspark_pg_native_signature(frame_wire.c_str(),changed_offset.get(),&error),"frame parameter value changed structural signature");
             derived.query=2;Handle invalid(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid,"cyclic native scope accepted");cspark_pg_plan_free(binding);
         }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};

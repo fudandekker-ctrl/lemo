@@ -46,6 +46,7 @@ struct NativeFragment {
     std::optional<NativePartitionContract> partitioning;
     bool state_codec = false;
     bool composition = false;
+    bool window = false;
     std::optional<NativeTopNContract> topn;
 };
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);

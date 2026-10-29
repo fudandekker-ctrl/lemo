@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -54,7 +54,8 @@ struct NativeTaskFragment {
     NativePartitionContract partitioning = {};
     bool state_codec = false;
     std::optional<NativeTopNContract> topn;
-    bool composition = false; // Format 6: complete-domain UNION/DISTINCT graph capability.
+    bool composition = false; // Format 6/7: UNION/DISTINCT graph capability.
+    bool window = false; // Format 8: native window graph capability.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

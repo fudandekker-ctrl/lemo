@@ -114,6 +114,16 @@ struct NativeQueryOrder {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
+enum class NativeWindowBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
+struct NativeQueryWindow {
+    std::string function;
+    DataType type;
+    std::vector<Expression> arguments, partitions;
+    std::vector<NativeQueryOrder> order;
+    NativeWindowBoundary start = NativeWindowBoundary::UnboundedPreceding;
+    NativeWindowBoundary end = NativeWindowBoundary::CurrentRow;
+    uint64_t start_offset = 0, end_offset = 0;
+};
 enum class NativeQueryKind { Select, UnionAll, UnionDistinct };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
@@ -135,6 +145,7 @@ struct NativeQueryBlock {
     bool has_slice = false;
     std::optional<uint64_t> limit;
     uint64_t offset = 0;
+    std::vector<NativeQueryWindow> windows;
 };
 struct BoundPlan {
     uint32_t format_version = 1;

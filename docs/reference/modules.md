@@ -77,6 +77,10 @@ Worker 仍经固定 DuckDB 原生片段恢复。后续分布式组合切分继�
 UNION ALL 的 Narrow 分支、格式 7/Task13 HashDistinct 证明、共享 CTE 生产/引用绑定均沿既有图，
 plan 校验 read_group 来源和完整覆盖；不把派生表统一改为物化、不新增执行状态权威。
 求值需求未证明的 CTE 保留 Single 完整区域回退，见[分布式组合记录](../work-items/native-composition-distribution.md)。
+v10 窗口函数值、frame 边界及调用引用继续归 plan/frontend；桥接库从该描述构造原生 WindowExpression，
+拥有窗口分布需求、规格切分和字段恢复。protocol 的格式8/Task14/HashWindow 保存所需能力，
+Worker 根据实际窗口图复核分区证明，固定 DuckDB 执行局部窗口；没有新增角色依赖或运行状态权威。
+详见[窗口实施记录](../work-items/native-window.md)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

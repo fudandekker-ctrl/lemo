@@ -20,6 +20,10 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/function/aggregate_function.hpp>
+#include <duckdb/function/window_function.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <map>
 #include <mutex>
@@ -133,6 +137,31 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     case K::LOGICAL_UNION: case K::LOGICAL_DISTINCT:
     case K::LOGICAL_MATERIALIZED_CTE: case K::LOGICAL_CTE_REF:
         break;
+    case K::LOGICAL_WINDOW: {
+        require(op.children.size()==1 && !op.expressions.empty(),"native window shape");
+        for(const auto &expression:op.expressions) {
+            require(expression->GetExpressionClass()==d::ExpressionClass::BOUND_WINDOW,"native window expression");
+            const auto &window=expression->Cast<d::BoundWindowExpression>();
+            require(bool(window.AggregateFunction())!=bool(window.WindowFunction()),"native window function binding");
+            const auto name=window.AggregateFunction()?window.AggregateFunction()->GetName().GetIdentifierName():
+                window.WindowFunction()->GetName().GetIdentifierName();
+            const bool rank=name=="row_number" || name=="rank" || (name=="rank_dense" || name=="dense_rank");
+            require(rank || name=="count" || name=="count_star" || name=="sum" || name=="sum_no_overflow" || name=="min" || name=="max" || name=="avg",("unsupported native window function: " + name).c_str());
+            require(!window.Distinct() && !window.Filter() && !window.IgnoreNulls() && window.ArgOrders().empty() &&
+                window.WindowExclude()==d::WindowExcludeMode::NO_OTHER,"unsupported native window modifiers");
+            const auto rows=[](d::WindowBoundary boundary) {
+                return boundary==d::WindowBoundary::UNBOUNDED_PRECEDING || boundary==d::WindowBoundary::UNBOUNDED_FOLLOWING ||
+                    boundary==d::WindowBoundary::CURRENT_ROW_ROWS || boundary==d::WindowBoundary::EXPR_PRECEDING_ROWS || boundary==d::WindowBoundary::EXPR_FOLLOWING_ROWS;
+            };
+            // With no ordering, the default RANGE frame denotes the complete
+            // partition. Preserve that native meaning; ordered RANGE stays closed.
+            const bool whole_partition = window.OrderBy().empty() && !window.StartExpr() && !window.EndExpr() &&
+                window.WindowStart()==d::WindowBoundary::UNBOUNDED_PRECEDING &&
+                window.WindowEnd()==d::WindowBoundary::CURRENT_ROW_RANGE;
+            require(rank || whole_partition || (rows(window.WindowStart()) && rows(window.WindowEnd())),"native aggregate window requires ROWS frame");
+        }
+        break;
+    }
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }
     for (auto &child : op.children) validate_fragment(*child, depth + 1);
@@ -288,12 +317,26 @@ bool composition_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(composition_graph(*child))return true;
     return false;
 }
+bool window_graph(d::LogicalOperator &root) {
+    if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW)return true;
+    for(auto &child:root.children)if(window_graph(*child))return true;
+    return false;
+}
 NativePartitionContract partition_contract(d::LogicalOperator &root) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     auto *op = &root;bool filtered=false;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
         op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
+    if(op->type==d::LogicalOperatorType::LOGICAL_WINDOW && op->children.size()==1) {
+        ports.clear();
+        if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
+        const auto demand=native_distribution_requirements(*op,1).front().children[0];
+        if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
+        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field));
+        if(!key)return {};
+        return {NativePartitionScope::HashWindow,{*key}};
+    }
     const bool partial=native_partial_aggregate(*op) && !filtered;
     if(partial) {
         op=op->children[0].get();ports.clear();
@@ -389,6 +432,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.partitioning = partition_contract(*plan.root);
         result.state_codec = native_state_fragment(*plan.root);
         result.composition = composition_graph(*plan.root);
+        result.window = window_graph(*plan.root);
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -401,7 +445,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
-        require(!result.composition,"composition graph cannot carry local Top-N metadata");
+        require(!result.composition && !result.window,"composition or window graph cannot carry local Top-N metadata");
         result.topn=topn_contract(*plan.root,role);result.partitioning=topn_partition(*plan.root,role);
         require(role!=NativeTopNRole::Global || result.partitioning->scope==NativePartitionScope::Single,"global Top-N complete domain");
     });
@@ -430,6 +474,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
+        require(fragment.window==window_graph(*root),"native window graph capability mismatch");
+        require(!fragment.window || (fragment.partitioning && !fragment.topn &&
+            ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
+             (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition && !fragment.state_codec))),"native window domain contract");
         require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1)) && !fragment.topn),"native composition requires complete Single domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
@@ -439,7 +487,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
-            fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct);
+            fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow);
         require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group,
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),

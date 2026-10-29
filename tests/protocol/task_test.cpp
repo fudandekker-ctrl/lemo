@@ -207,6 +207,31 @@ void protocol_tests(const fs::path &root) {
         const auto version13=cspark::encode_task_spec(distinct);
         require(version13.rfind("CSPARK_TASK 13\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version13))==version13,
             "native HashDistinct Task v13 roundtrip");
+        auto window=distinct;window.native_fragment->format_version=8;
+        window.native_fragment->window=true;window.native_fragment->composition=false;
+        window.native_fragment->partitioning={cspark::NativePartitionScope::HashWindow,{{1,1}}};
+        const auto version14=cspark::encode_task_spec(window);
+        require(version14.rfind("CSPARK_TASK 14\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version14))==version14,
+            "native HashWindow Task v14 roundtrip");
+        auto downgraded14=version14;downgraded14.replace(0,std::string("CSPARK_TASK 14").size(),"CSPARK_TASK 13");
+        rejects([&]{cspark::decode_task_spec(downgraded14);},"HashWindow accepted Task v13 downgrade");
+        auto global_window=window;global_window.native_fragment->partitioning={};
+        global_window.native_fragment->composition=true;global_window.native_fragment->state_codec=true;
+        require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(global_window)))==cspark::encode_task_spec(global_window),
+            "complete window composition/state codec roundtrip");
+        for(unsigned which=0;which<7;++which) {
+            auto bad=window;
+            if(which==0)bad.native_fragment->window=false;
+            if(which==1)bad.native_fragment->partitioning.keys.clear();
+            if(which==2)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::RowLocal;
+            if(which==3)bad.native_fragment->format_version=7;
+            if(which==4)bad.native_fragment->state_codec=true;
+            if(which==5)bad.native_fragment->composition=true;
+            if(which==6)bad.native_fragment->partitioning.keys[0].field=999;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid native window partition capability");
+        }
+        auto old_window=aggregate;old_window.native_fragment->window=true;
+        rejects([&]{cspark::encode_task_spec(old_window);},"window graph accepted old fragment format");
         auto downgraded13=version13;downgraded13.replace(0,std::string("CSPARK_TASK 13").size(),"CSPARK_TASK 12");
         rejects([&]{cspark::decode_task_spec(downgraded13);},"HashDistinct accepted Task v12 downgrade");
         for(unsigned which=0;which<6;++which) {

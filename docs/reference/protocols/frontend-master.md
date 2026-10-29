@@ -118,6 +118,24 @@ PG 内部缓存 `_4` 按 marker、wire、全部来源 binding、原 Query 保存
 Worker 的组合图执行能力另由 Task v12 核验，见[任务协议](task.md#task-v12-完整域查询组合)及
 [实施记录](../../work-items/native-query-composition.md)。
 
+### 原生窗口值信封
+
+`CSPARK_NATIVE_QUERY 10 "CSPARK_NATIVE_COMPOSITION 2 ..."` 沿用 v9 的有界查询块/来源布局，
+仅在存在窗口调用时使用。每块 slice 后、projections 前增加 windows 列表：函数名、公开返回类型、
+ROWS 起止边界及偏移、参数、PARTITION BY、方向与 NULL 顺序明确的 ORDER BY。
+表达式中的 `__cspark_native_window` Scalar 以 integer 保存本块 1-based 调用编号，无子表达式，
+只允许出现在窗口后的投影和查询排序等消费位置；窗口参数/规格、WHERE、GROUP/HAVING 不可引用窗口结果。
+旧 v9/custom1 不得夹带窗口字段或引用，仍按原布局读取。
+
+函数范围为 row_number/rank/dense_rank、普通 COUNT/SUM/MIN/MAX/AVG。排名函数按已采用的
+PG 支持函数规则忽略 frame；窗口聚合支持 ROWS、整数常量/外部参数边界，不开放 FILTER、DISTINCT、
+EXCLUDE、GROUPS、IGNORE NULLS 或参数内排序。无 ORDER 的默认整分区窗口可按全分区执行；
+有 ORDER 的默认 RANGE 明确拒绝，不改写成不等价的 ROWS。
+
+缓存保留窗口函数/规格/返回签名/边界种类，偏移当前值按 Portal 绑定，Describe 模板用零偏移保留形状。
+边界 NULL/负值在前端导出当前值时检查（22004/22013），位于 DuckDB 优化前；
+不承诺复现 PG planner 完全消去窗口后竞争错误的时机。范围见[窗口实施记录](../../work-items/native-window.md)。
+
 ### 只规划解释 v1
 
 ```text

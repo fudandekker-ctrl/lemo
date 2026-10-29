@@ -4,6 +4,8 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <algorithm>
 #include <stdexcept>
 #include <set>
@@ -145,6 +147,27 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             requirements.children[0] = {NativeDistributionKind::Hash, buckets, lhs};
             requirements.children[1] = {NativeDistributionKind::Hash, buckets, rhs};
             break;
+        }
+    }
+    if(op.type==O::LOGICAL_WINDOW && op.children.size()==1 && !op.expressions.empty()) {
+        const duckdb::BoundWindowExpression *first=nullptr;bool compatible=true;
+        for(const auto &expression:op.expressions) {
+            if(expression->GetExpressionClass()!=duckdb::ExpressionClass::BOUND_WINDOW){compatible=false;break;}
+            const auto &window=expression->Cast<duckdb::BoundWindowExpression>();
+            if(!first)first=&window;
+            else compatible=compatible && first->PartitionsAreEquivalent(window);
+        }
+        if(compatible && first && !first->Partitions().empty()) {
+            // One actual partition key is enough to colocate every complete
+            // composite partition. Native Window still compares every key.
+            const auto &key=*first->Partitions()[0];const auto &type=key.GetReturnType();const auto id=type.id();
+            const bool supported=integral(type) || id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL ||
+                id==duckdb::LogicalTypeId::FLOAT || id==duckdb::LogicalTypeId::DOUBLE ||
+                (id==duckdb::LogicalTypeId::VARCHAR && duckdb::StringType::GetCollation(type).empty()) ||
+                id==duckdb::LogicalTypeId::DATE || id==duckdb::LogicalTypeId::TIMESTAMP || id==duckdb::LogicalTypeId::TIMESTAMP_TZ ||
+                id==duckdb::LogicalTypeId::TIME || id==duckdb::LogicalTypeId::UUID || id==duckdb::LogicalTypeId::BLOB;
+            const auto index=field(*op.children[0],key);
+            if(supported && index)requirements.children[0]={NativeDistributionKind::Hash,buckets,index};
         }
     }
     if(op.type==O::LOGICAL_DISTINCT && op.children.size()==1) {

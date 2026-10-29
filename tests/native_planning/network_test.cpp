@@ -9,6 +9,8 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include <duckdb/parser/parser.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/common/enums/optimizer_type.hpp>
 #include <algorithm>
 #include <chrono>
 #include <csignal>
@@ -55,7 +57,9 @@ NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSo
 }
 ExecutionPlan compile_automatic(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output,bool aggregate=false) {
     // The planner connection and entire database are destroyed before dispatch.
-    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    duckdb::DBConfig config;
+    config.SetDisabledOptimizers({duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION, duckdb::OptimizerType::WINDOW_SELF_JOIN});
+    duckdb::DuckDB database(nullptr, &config);duckdb::Connection connection(database);
     for(const auto &input:sources) register_native_fragment_source(connection,native_source_definition(input.source));
     duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
     auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
@@ -1322,6 +1326,132 @@ void distributed_set_stages(const fs::path &root,const Worker &first,const Worke
     }
     std::cout<<"PASS distributed DISTINCT and UNION, shared producer reuse and selected-output repair\n";
 }
+void window_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    NativeSourceFiles source_files{source("window-source"),{}};
+    std::string scan="read_parquet([";
+    for(uint32_t file=0;file<3;++file) {
+        const auto path=root/("window-"+std::to_string(file)+".parquet");
+        const auto base=10*file;
+        oracle.query("COPY (SELECT * FROM (VALUES ("+std::to_string(base+1)+"::BIGINT,1::BIGINT,'a'::VARCHAR),("+
+            std::to_string(base+2)+",1,'a'),("+std::to_string(base+3)+",2,'b'),("+
+            std::to_string(base+4)+",NULL,NULL),("+std::to_string(base+5)+",2,'b'),("+
+            std::to_string(base+6)+",NULL,NULL)) t(k,v,unused)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        if(file)scan+=",";scan+=sql_string(path.string());source_files.files.push_back(path);
+    }
+    scan+="])";
+    const std::string input="cspark_fragment_input_1()";
+    const Schema pair{{1,"k",{},true},{2,"n",{},true}},
+        aggregates{{1,"k",{},true},{2,"n",{},true},{3,"lo",{},true},{4,"hi",{},true},{5,"total",{},true},{6,"mean",{TypeKind::Double},true}},
+        joined{{1,"k",{},true},{2,"rk",{},true},{3,"n",{},true}},
+        grouped{{1,"g",{TypeKind::Varchar},true},{2,"n",{},true},{3,"r",{},true}};
+    struct Case {std::string sql;Schema schema;bool hash=true,ordered=false,empty=false,recovery=false;uint32_t windows=1;};
+    const std::string bounded="(PARTITION BY unused ORDER BY k ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)";
+    const std::vector<Case> cases{
+        {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input,pair},
+        {"SELECT k,rank() OVER (PARTITION BY unused ORDER BY v NULLS FIRST) AS n FROM "+input,pair},
+        {"SELECT k,dense_rank() OVER (PARTITION BY unused ORDER BY v DESC NULLS LAST) AS n FROM "+input,pair},
+        {"SELECT k,count(*) OVER (PARTITION BY v) AS n FROM "+input,pair},
+        {"SELECT k,CAST(sum(v) OVER (PARTITION BY unused ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS BIGINT) AS n FROM "+input,pair},
+        {"SELECT k,count(v) OVER "+bounded+" AS n,min(v) OVER "+bounded+" AS lo,max(v) OVER "+bounded+
+            " AS hi,CAST(sum(v) OVER "+bounded+" AS BIGINT) AS total,avg(v) OVER "+bounded+" AS mean FROM "+input,aggregates},
+        {"SELECT k,count(v) OVER (PARTITION BY unused ORDER BY k ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS n FROM "+input,pair},
+        {"SELECT k,CAST(sum(v) OVER (PARTITION BY unused ORDER BY k ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS BIGINT) AS n FROM "+input,pair},
+        {"SELECT k,min(v) OVER (PARTITION BY unused ORDER BY k ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS n FROM "+input,pair},
+        {"SELECT k,row_number() OVER (ORDER BY k DESC) AS n FROM "+input,pair,false},
+        {"SELECT k,CAST(sum(v) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS BIGINT) AS n FROM "+input,pair,false},
+        {"SELECT k,count(*) OVER (PARTITION BY v,unused ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS n FROM "+input,pair},
+        {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n,dense_rank() OVER (PARTITION BY unused ORDER BY k) AS r FROM "+input,
+            Schema{{1,"k",{},true},{2,"n",{},true},{3,"r",{},true}},true,false,false,false,2},
+        {"SELECT k,n FROM (SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input+") d WHERE n<=2 ORDER BY n,k LIMIT 5",pair,true,true},
+        {"SELECT d.g,d.n,row_number() OVER (ORDER BY d.g NULLS LAST) AS r FROM (SELECT unused AS g,count(*) AS n FROM "+input+" GROUP BY unused) d",grouped,false},
+        {"SELECT l.k,r.k AS rk,row_number() OVER (PARTITION BY l.v ORDER BY l.k,r.k) AS n FROM "+input+" l JOIN "+input+" r ON l.v=r.v",joined},
+        {"WITH x AS MATERIALIZED (SELECT k,v,unused FROM "+input+") SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM x UNION ALL SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM x",pair,true},
+        {"WITH x AS MATERIALIZED (SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input+") SELECT k,n FROM x UNION ALL SELECT k,n FROM x",pair,false},
+        {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input,pair,true,false,true},
+        {"SELECT k,rank() OVER (PARTITION BY unused ORDER BY v DESC NULLS LAST) AS n FROM "+input+" ORDER BY n,k LIMIT 7 OFFSET 2",pair,true,true},
+        {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input,pair,true,false,false,true},
+        {"SELECT k,row_number() OVER w AS n FROM "+input+" WINDOW w AS (PARTITION BY v ORDER BY k)",pair}
+    };
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
+        auto plan=compile_automatic(item.sql,{fixed},item.schema);
+        size_t window_count=0,hash_count=0;const PlanStage *window_stage=nullptr;
+        for(const auto &stage:plan.stages)if(stage.native_fragment->window) {
+            ++window_count;window_stage=&stage;
+            require(stage.native_fragment->format_version==8 && native_task_protocol(*stage.native_fragment)==14,
+                "window graph did not retain Task v14 capability");
+            if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashWindow) {
+                ++hash_count;require(stage.tasks.size()==5 && stage.native_fragment->sources.size()==1 &&
+                    stage.native_fragment->partitioning.keys.size()==1,"window partition proof missing");
+                for(const auto &task:stage.tasks)require(task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Shuffle,
+                    "partitioned window did not read complete Shuffle buckets");
+            } else require(stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,
+                "unpartitioned window requires complete Single Task");
+        }
+        require(window_count>=item.windows && (item.hash?hash_count>=item.windows:hash_count==0),
+            "window complete partition boundary missing case "+std::to_string(number));
+        for(const auto &file:source_files.files) {
+            size_t reads=0;
+            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
+            require(reads==(item.empty?0u:number==15?2u:1u),"window fixed file domain changed case "+std::to_string(number));
+        }
+        if(number==0) {
+            auto request=task(root,"old-window",window_stage->id,*window_stage->native_fragment,{},{});
+            request.spec.inputs={{source_files.files[0],fs::file_size(source_files.files[0])}};
+            request.spec.input_ports={{window_stage->native_fragment->sources[0].port,{0}}};
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-window-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"window dispatched to Task v13 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 13 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"old Worker accepted native window");
+        }
+        const auto window_stage_id=window_stage->id;
+        plan=decode_plan(encode_plan(plan,"window"),"window");
+        window_stage=&*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==window_stage_id;});
+        std::atomic<bool> removed{false};SchedulingHooks hooks;uint32_t lost_stage=0;
+        if(item.recovery) {
+            const auto &read=window_stage->tasks[0].inputs.at(window_stage->tasks[0].input_ports[0].inputs[0]);
+            lost_stage=read.producer->stage_id;const auto consumer=window_stage->id;
+            hooks.reserve=[&,consumer](const SchedulingWorker &,const TaskIdentity &identity) {
+                if(identity.stage_id==consumer && identity.attempt_id==0 && !removed.exchange(true)) {
+                    const TaskIdentity producer{identity.query_id,lost_stage,0,0};bool erased=false;
+                    for(const auto *worker:{&first,&second}) {
+                        const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                            output_file_name(TaskOperation::LocalPlan,0,0);
+                        if(fs::exists(path)){require(fs::remove(path),"failed to remove selected window input");erased=true;break;}
+                    }
+                    require(erased,"window input loss did not find selected producer");
+                }
+                return true;
+            };
+        }
+        NetworkCoordinator coordinator(root/("window-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        fs::path result;
+        try{result=coordinator.execute(plan);}catch(const std::exception &error){throw std::runtime_error("window case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());}
+        auto expected=item.sql;const auto replacement=item.empty?"(SELECT * FROM "+scan+" WHERE false)":scan;
+        for(size_t at=0;(at=expected.find(input,at))!=std::string::npos;at+=replacement.size())expected.replace(at,input.size(),replacement);
+        if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),
+            "window ordered mismatch case "+std::to_string(number));
+        else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) "
+            "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+            "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"window bag mismatch case "+std::to_string(number));
+        size_t tasks=0;for(const auto &stage:plan.stages)tasks+=stage.tasks.size();
+        if(item.recovery) {
+            size_t invalidated=0,repaired=0;bool failed=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==lost_stage && attempt.identity.task_id==0) {
+                    invalidated+=attempt.state=="invalidated";repaired+=attempt.state=="selected" && attempt.identity.attempt_id==1;
+                    require(attempt.identity.attempt_id<=1,"window input repaired repeatedly");
+                }
+                failed=failed || (attempt.identity.stage_id==window_stage->id && attempt.state=="fetch_failed");
+            }
+            require(removed && invalidated==1 && repaired==1 && failed,"window input loss did not use existing lineage repair");
+        } else require(coordinator.attempts().size()==tasks,"window Task domain duplicated or omitted");
+    }
+    std::cout<<"PASS complete window partitions, ranking peers, ROWS aggregates, nested consumers and input repair\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -1346,8 +1476,9 @@ void run(const fs::path &executable,const fs::path &root) {
     multi_join_stages(root,first,second,oracle);
     composition_stages(root,first,second,oracle);
     distributed_set_stages(root,first,second,oracle);
+    window_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==13 && right.inventory(second.incarnation).task_protocol==13,
+    require(left.inventory(first.incarnation).task_protocol==14 && right.inventory(second.incarnation).task_protocol==14,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

@@ -236,8 +236,12 @@ typedef struct PlanContext {
     bool validating,mark_true_only;
     bool child_refs,native_query,native_composition;
     Node *case_argument;
+    CsparkPgNativeWindow *native_windows;
+    List *native_window_nodes;
+    uint32 native_window_count;
     const char *bindings[128],*aliases[128];
 } PlanContext;
+static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context);
 static bool supported_join(JoinType type) {
     return type==JOIN_SEMI || type==JOIN_INNER || type==JOIN_LEFT || type==JOIN_RIGHT || type==JOIN_FULL || type==JOIN_ANTI || type==JOIN_RIGHT_ANTI;
 }
@@ -680,6 +684,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,CoalesceExpr)){out->kind=CSPARK_PG_COALESCE;children(out,((CoalesceExpr *)node)->args,owner,context,depth);
     }else if(IsA(node,RelabelType)){return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
     }else if(IsA(node,WindowFunc)){
+        if(context->native_composition)return native_window_value((WindowFunc *)node,context);
         WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);List *arguments=w->args;
         const bool regression_count=w->winagg && name && !strcmp(name,"regr_count");
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
@@ -1976,6 +1981,59 @@ static int64 native_slice_value(Node *node,PlanContext *context,bool *isnull) {
     if(*isnull)return 0;
     return type==INT8OID?DatumGetInt64(value):type==INT4OID?DatumGetInt32(value):DatumGetInt16(value);
 }
+static uint64 native_window_offset(Node *node,PlanContext *context,bool start) {
+    bool isnull=false;int64 value=native_slice_value(node,context,&isnull);
+    if(context->validating)return 0;
+    if(isnull)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("frame %s offset must not be null",start?"starting":"ending")));
+    if(value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_PRECEDING_OR_FOLLOWING_SIZE),errmsg("frame %s offset must not be negative",start?"starting":"ending")));
+    return (uint64)value;
+}
+static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context) {
+    if(!context->scope || !context->native_windows)native_unsupported("unsupported_window_scope","native window requires SELECT scope");
+    uint32 slot=1;ListCell *cell;foreach(cell,context->native_window_nodes){if(equal(window,lfirst(cell)))break;++slot;}
+    CsparkPgExpr *out=palloc0(sizeof(*out));out->kind=CSPARK_PG_WINDOW;out->type=owned_type(window->wintype);out->slot=slot;
+    if(out->type==1){out->precision=38;out->scale=0;}
+    if(slot<=context->native_window_count)return out;
+    if(context->native_window_count>=10000)native_unsupported("unsupported_window_count","native window call limit");
+    const char *name=get_func_name(window->winfnoid);
+    bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank"));
+    if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->aggfilter || window->runCondition)
+        native_unsupported("unsupported_window_function","native window requires supported pg_catalog functions without FILTER");
+    if(!ranking && (!window->winagg || (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"))))
+        native_unsupported("unsupported_window_function","native window supports row_number/rank/dense_rank and plain COUNT/SUM/MIN/MAX/AVG");
+    if((ranking && window->args) || (!ranking && list_length(window->args)!=(window->winstar?0:1)) || (window->winstar && strcmp(name,"count")))
+        native_unsupported("unsupported_window_function","native window argument count");
+    WindowClause *clause=NULL;foreach(cell,context->scope->query->windowClause){WindowClause *candidate=lfirst_node(WindowClause,cell);if(candidate->winref==window->winref){clause=candidate;break;}}
+    if(!clause)native_unsupported("unsupported_window_scope","native window clause missing");
+    CsparkPgNativeWindow *value=&context->native_windows[context->native_window_count];
+    value->function=window->winstar?"count_star":pstrdup(name);value->type=out->type;value->precision=out->precision;value->scale=out->scale;
+    value->arguments=list_length(window->args);value->argument=palloc0(sizeof(*value->argument)*value->arguments);uint32 index=0;
+    foreach(cell,window->args)value->argument[index++]=owned_expr(lfirst(cell),NULL,context,0);
+    value->partitions=list_length(clause->partitionClause);value->partition=palloc0(sizeof(*value->partition)*value->partitions);index=0;
+    foreach(cell,clause->partitionClause){Node *key=get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),context->scope->query->targetList);
+        if(exprType(key)==TEXTOID && !lc_collate_is_c(exprCollation(key)))native_unsupported("unsupported_window_collation","native text window partition requires C collation");
+        value->partition[index++]=owned_expr(key,NULL,context,0);}
+    value->orders=list_length(clause->orderClause);CsparkPgOrder *orders=palloc0(sizeof(*orders)*value->orders);value->order=orders;index=0;
+    foreach(cell,clause->orderClause){SortGroupClause *order=lfirst_node(SortGroupClause,cell);char *op=get_opname(order->sortop);Node *key=get_sortgroupclause_expr(order,context->scope->query->targetList);
+        if(!op || get_func_namespace(get_opcode(order->sortop))!=PG_CATALOG_NAMESPACE || (strcmp(op,"<") && strcmp(op,">")))native_unsupported("unsupported_window_order","native window ORDER BY requires built-in direction");
+        if(exprType(key)==TEXTOID && !lc_collate_is_c(exprCollation(key)))native_unsupported("unsupported_window_collation","native text window ORDER BY requires C collation");
+        orders[index].expression=owned_expr(key,NULL,context,0);orders[index].descending=!strcmp(op,">");orders[index].nulls_first=order->nulls_first;++index;}
+    value->start=0;value->end=2;
+    if(!ranking){int options=clause->frameOptions;
+        if(options&(FRAMEOPTION_GROUPS|FRAMEOPTION_EXCLUDE_CURRENT_ROW|FRAMEOPTION_EXCLUDE_GROUP|FRAMEOPTION_EXCLUDE_TIES))native_unsupported("unsupported_window_frame","native window supports ROWS without EXCLUDE");
+        if(!(options&FRAMEOPTION_ROWS)){
+            if(clause->orderClause || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(options&FRAMEOPTION_END_CURRENT_ROW) || clause->startOffset || clause->endOffset)
+                native_unsupported("unsupported_window_frame","native ordered aggregate window requires explicit ROWS frame");
+            value->end=4;
+        }else{
+            value->start=options&FRAMEOPTION_START_UNBOUNDED_PRECEDING?0:options&FRAMEOPTION_START_OFFSET_PRECEDING?1:options&FRAMEOPTION_START_CURRENT_ROW?2:options&FRAMEOPTION_START_OFFSET_FOLLOWING?3:4;
+            value->end=options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING?4:options&FRAMEOPTION_END_OFFSET_FOLLOWING?3:options&FRAMEOPTION_END_CURRENT_ROW?2:options&FRAMEOPTION_END_OFFSET_PRECEDING?1:0;
+            if(clause->startOffset)value->start_offset=native_window_offset(clause->startOffset,context,true);
+            if(clause->endOffset)value->end_offset=native_window_offset(clause->endOffset,context,false);
+        }
+    }
+    context->native_window_nodes=lappend(context->native_window_nodes,window);++context->native_window_count;return out;
+}
 /* Export only the bound binary FROM topology; PG algorithm choices never
  * enter this tree. Leaves retain the stable owned source slot. */
 static unsigned native_from_count(Node *node,unsigned depth) {
@@ -2074,7 +2132,7 @@ static void native_scope_permissions(QueryScope *scope,List **seen) {
     ListCell *cell;if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);
     Query *q=scope->query;
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasRecursive || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires nonrecursive read-only SELECT scopes");
-    if(q->hasWindowFuncs || q->hasTargetSRFs || q->hasSubLinks || q->groupingSets || q->hasDistinctOn)native_unsupported("unsupported_query_scope","native composition excludes windows, sublinks, grouping sets and DISTINCT ON");
+    if(q->hasTargetSRFs || q->hasSubLinks || q->groupingSets || q->hasDistinctOn)native_unsupported("unsupported_query_scope","native composition excludes sublinks, grouping sets and DISTINCT ON");
     if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
@@ -2114,6 +2172,8 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     for(int i=1;i<=list_length(q->rtable);++i)if(scope->children[i])native_scope_value(scope->children[i],build);
     CsparkPgNativeBlock block;memset(&block,0,sizeof(block));
     int saved[257];memcpy(saved,context->relation_ids,sizeof(saved));QueryScope *saved_scope=context->scope;context->scope=scope;memset(context->relation_ids,0,sizeof(context->relation_ids));
+    CsparkPgNativeWindow *saved_windows=context->native_windows;List *saved_window_nodes=context->native_window_nodes;uint32 saved_window_count=context->native_window_count;
+    context->native_windows=q->hasWindowFuncs?palloc0(sizeof(CsparkPgNativeWindow)*10000):NULL;context->native_window_nodes=NIL;context->native_window_count=0;
     if(q->setOperations){
         uint32 root=native_set_value(q->setOperations,scope,build);block=build->blocks[root-1];
         for(int i=1;i<257;++i)context->relation_ids[i]=1;
@@ -2132,8 +2192,9 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         if(inputs){Node *from=linitial(q->jointree->fromlist);if(native_from_count(from,0)!=inputs)native_unsupported("unsupported_from","native scoped Join leaf coverage");CsparkPgNativeJoin *joins=palloc0(sizeof(*joins)*(2*inputs-1));block.join_root=native_from_value(from,context,joins,&block.joins);block.join=joins;}
         block.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,context,0):NULL;block.having=q->havingQual?owned_expr(q->havingQual,NULL,context,0):NULL;
         block.groups=list_length(q->groupClause);const CsparkPgExpr **groups=palloc0(sizeof(*groups)*block.groups);slot=0;foreach(cell,q->groupClause)groups[slot++]=owned_expr(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),q->targetList),NULL,context,0);block.group=groups;
-        native_block_terminal(q,context,&block);scope->native_id=native_append_block(build,&block);
+        native_block_terminal(q,context,&block);block.windows=context->native_window_count;block.window=context->native_windows;scope->native_id=native_append_block(build,&block);
     }
+    context->native_windows=saved_windows;context->native_window_nodes=saved_window_nodes;context->native_window_count=saved_window_count;
     context->scope=saved_scope;memcpy(context->relation_ids,saved,sizeof(saved));return scope->native_id;
 }
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds) {
@@ -2145,7 +2206,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
 static bool native_composed_query(Query *q) {
-    ListCell *cell;if(q->cteList || q->setOperations || q->distinctClause)return true;
+    ListCell *cell;if(q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause)return true;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE)return true;}return false;
 }
 
@@ -2154,7 +2215,6 @@ static PlannedStmt *plan_native_query(Query *q) {
     void *volatile owned=NULL;char *wire=NULL;PlannedStmt *planned;Result *result;bool rls=false;
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)
         native_unsupported("unsupported_statement","native planning requires a read-only SELECT");
-    if(q->hasWindowFuncs)native_unsupported("unsupported_window","native window planning is not supported");
     if(q->hasTargetSRFs)native_unsupported("unsupported_set_function","native target set-returning functions are not supported");
     if(!native_composed_query(q) && (q->hasSubLinks || q->cteList))native_unsupported("unsupported_subquery","native subqueries and CTEs are not supported");
     if(!native_composed_query(q) && q->setOperations)native_unsupported("unsupported_set_operation","native set operations are not supported");

@@ -42,6 +42,13 @@ typedef struct CsparkPgNativeInput {
     const char *alias;
     const CsparkPgField *schema;
 } CsparkPgNativeInput;
+typedef struct CsparkPgNativeWindow {
+    const char *function;
+    uint32_t type,precision,scale,arguments,partitions,orders,start,end;
+    const CsparkPgExpr **argument,**partition;
+    const CsparkPgOrder *order;
+    uint64_t start_offset,end_offset;
+} CsparkPgNativeWindow;
 typedef struct CsparkPgNativeBlock {
     uint32_t kind,left,right,inputs,joins,join_root,outputs,groups,orders;
     const CsparkPgNativeInput *input;
@@ -53,6 +60,8 @@ typedef struct CsparkPgNativeBlock {
     const CsparkPgOrder *order;
     int aggregation,distinct,materialized,has_slice,has_limit;
     uint64_t limit,offset;
+    uint32_t windows;
+    const CsparkPgNativeWindow *window;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;

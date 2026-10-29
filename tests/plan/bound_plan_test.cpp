@@ -1571,6 +1571,24 @@ int main() {
                 bad=composed;bad.native_blocks[1].projections[0].expression=bind_column(2,"s2",fields,"k");rejects([&]{encode_bound_plan(bad);});
                 bad=composed;bad.native_query_version=8;rejects([&]{encode_bound_plan(bad);});
                 bad=composed;bad.native_root=1;rejects([&]{encode_bound_plan(bad);});
+                auto windowed=composed;windowed.native_query_version=10;windowed.native_blocks={leaf};windowed.native_root=1;
+                auto &block=windowed.native_blocks[0];block.materialized=false;
+                NativeQueryWindow rank;rank.function="row_number";rank.type={TypeKind::BigInt};rank.partitions={left};rank.order={{left,false,true}};
+                block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__cspark_native_window";reference.integer=1;
+                auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});windowed.relational->output_schema=block.output_schema;
+                const auto window_wire=encode_bound_plan(windowed);check(window_wire.rfind("CSPARK_NATIVE_QUERY 10",0)==0 && encode_bound_plan(decode_bound_plan(window_wire))==window_wire);
+                auto invalid_window=windowed;invalid_window.native_query_version=9;rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].function="lag";rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].filter=ref;rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].partitions={ref};rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=windowed;invalid_window.native_blocks[0].windows[0].type={TypeKind::Double};rejects([&]{encode_bound_plan(invalid_window);});
+                auto downgraded_window=window_wire;downgraded_window.replace(0,std::string("CSPARK_NATIVE_QUERY 10").size(),"CSPARK_NATIVE_QUERY 9");rejects([&]{decode_bound_plan(downgraded_window);});
+                auto framed=windowed;auto &aggregate_window=framed.native_blocks[0].windows[0];aggregate_window.function="count";aggregate_window.arguments={left};aggregate_window.start=NativeWindowBoundary::Preceding;aggregate_window.end=NativeWindowBoundary::Following;aggregate_window.start_offset=3;aggregate_window.end_offset=2;
+                const auto framed_wire=encode_bound_plan(framed);check(encode_bound_plan(decode_bound_plan(framed_wire))==framed_wire);
+                invalid_window=framed;invalid_window.native_blocks[0].windows[0].end_offset=UINT64_MAX;rejects([&]{encode_bound_plan(invalid_window);});
+
             }
             auto bad_multi=multi;bad_multi.native_joins[4].left=5;rejects([&]{encode_bound_plan(bad_multi);});
             bad_multi=multi;bad_multi.native_joins[3].source=2;rejects([&]{encode_bound_plan(bad_multi);});

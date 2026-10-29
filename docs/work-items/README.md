@@ -245,3 +245,5 @@
 - [原生查询组合：派生表、CTE、去重和集合](native-query-composition.md)
 
 - [原生查询组合的分布执行：去重、分支拼接与共享 CTE](native-composition-distribution.md)
+
+- [原生窗口：排名、ROWS frame 与分区执行](native-window.md)

@@ -9,6 +9,8 @@
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/common/enums/optimizer_type.hpp>
 #include <duckdb/main/appender.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
@@ -849,6 +851,69 @@ void composition_stage_contracts() {
     fails([&]{std::vector<NativeFragmentInput> bindings;bindings.push_back({source_a(),connection.TableFunction(native_source_function(1))->GetQueryNode()});
         (void)restore_native_fragment(connection,forged,bindings);},"composition graph capability mismatch");
 }
+void window_stage_contracts() {
+    using namespace cspark;
+    d::DBConfig config;
+    config.SetDisabledOptimizers({d::OptimizerType::TOP_N_WINDOW_ELIMINATION, d::OptimizerType::WINDOW_SELF_JOIN});
+    d::DuckDB database(nullptr, &config);d::Connection connection(database);
+    register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    const NativeTaskSource a{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> sources{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
+    const Schema ranked{{1,"k",{},true},{2,"r",{},false}};
+    const auto compile=[&](const std::string &sql,const Schema &output) {
+        auto graph=plan_native_query(connection,parse(connection,sql));std::vector<NativeSourceFiles> active;
+        for(const auto &definition:native_fragment_sources(*graph.root))active.push_back(sources.at(definition.port-1));
+        return lower_native_query(connection,graph,active,output,5);
+    };
+    const auto partitioned=compile("SELECT k,row_number() OVER (PARTITION BY k ORDER BY v NULLS LAST) AS r FROM cspark_fragment_input_1()",ranked);
+    require(partitioned.stages.size()==2 && partitioned.stages.back().tasks.size()==5 &&
+        partitioned.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow &&
+        partitioned.stages.back().native_fragment->window && partitioned.stages.back().native_fragment->format_version==8,
+        "partitioned window must preserve a complete key domain in each bucket");
+    auto incomplete=partitioned;incomplete.stages.back().tasks[0].inputs.pop_back();incomplete.stages.back().tasks[0].input_ports[0].inputs.pop_back();
+    fails([&]{validate_plan(incomplete);},"coverage");
+    const auto global=compile("SELECT k,rank() OVER (ORDER BY v NULLS LAST) AS r FROM cspark_fragment_input_1()",ranked);
+    require(global.stages.back().tasks.size()==1 && global.stages.back().native_fragment->window &&
+        global.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single &&
+        global.stages.back().tasks[0].input_ports[0].kind==PartitionReadKind::Gather,"global window requires complete Gather");
+    const Schema pair{{1,"k",{},true},{2,"r",{},false},{3,"s",{},false}};
+    const auto multiple=compile("SELECT k,row_number() OVER (PARTITION BY k ORDER BY v) AS r,rank() OVER (PARTITION BY v ORDER BY k) AS s FROM cspark_fragment_input_1()",pair);
+    require(std::count_if(multiple.stages.begin(),multiple.stages.end(),[](const auto &stage){return stage.native_fragment->window;})==2,
+        "incompatible window partitions require separate native boundaries");
+    const auto aggregates=compile("SELECT k,CAST(sum(v) OVER (PARTITION BY k ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS BIGINT) AS r FROM cspark_fragment_input_1()",ranked);
+    require(aggregates.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
+        "ROWS aggregate window must retain complete partitions");
+    const auto filtered=compile("SELECT k,r FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY v) AS r FROM cspark_fragment_input_1()) q WHERE r<=2",ranked);
+    require(filtered.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,"window result filter lost original partition domain");
+    const auto joined=compile("SELECT a.k,dense_rank() OVER (PARTITION BY a.k ORDER BY b.label) AS r FROM cspark_fragment_input_1() a LEFT JOIN cspark_fragment_input_2() b ON a.k=b.k",ranked);
+    require(joined.stages.size()>=4 && joined.stages.back().native_fragment->window,"window after Join lost distributed child");
+    const auto cte=compile("WITH q AS MATERIALIZED (SELECT k,row_number() OVER (PARTITION BY k ORDER BY v) AS r FROM cspark_fragment_input_1()) SELECT k,r FROM q UNION ALL SELECT k,r FROM q",ranked);
+    require(cte.stages.back().native_fragment->window && cte.stages.back().native_fragment->composition &&
+        cte.stages.back().tasks.size()==1,"window CTE must retain unproved transition/demand boundary");
+    auto graph=plan_native_query(connection,parse(connection,"SELECT k,row_number() OVER (PARTITION BY k ORDER BY v) AS r FROM cspark_fragment_input_1()"));
+    auto wire=serialize_native_fragment(connection,graph);
+    const auto bindings=[&](){std::vector<NativeFragmentInput> result;result.push_back({source_a(),connection.TableFunction(native_source_function(1))->GetQueryNode()});return result;};
+    auto downgrade=wire;downgrade.window=false;
+    fails([&]{(void)restore_native_fragment(connection,downgrade,bindings());},"window graph capability mismatch");
+    auto wrong=wire;wrong.partitioning=NativePartitionContract{NativePartitionScope::RowLocal,{}};
+    fails([&]{(void)restore_native_fragment(connection,wrong,bindings());},"window domain contract");
+    wrong=wire;wrong.partitioning->keys[0].field=1;
+    fails([&]{(void)restore_native_fragment(connection,wrong,bindings());},"partition contract mismatch");
+    fails([&]{(void)plan_native_query(connection,parse(connection,"SELECT sum(v) OVER (PARTITION BY k ORDER BY v) FROM cspark_fragment_input_1()"));},"requires ROWS frame");
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=10;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"a","s1",TableDefinition({},a.schema)}};
+    owned.relational->output_schema=ranked;owned.native_root=1;
+    NativeQueryBlock block;block.inputs={{1,0,"s1",a.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    const auto k=bind_column(1,"s1",a.schema,"k"),v=bind_column(1,"s1",a.schema,"v");
+    NativeQueryWindow call;call.function="row_number";call.partitions={k};call.order={{v,false,false}};block.windows={call};
+    const auto reference=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},false,0,0,"","__cspark_native_window",1,{}});
+    block.projections={{"k",k},{"r",reference}};block.output_schema=ranked;owned.native_blocks={block};
+    const TableCatalog fixed{{"a",TableDefinition({"/a1.parquet","/a2.parquet"},a.schema)}};
+    const auto built=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
+    require(built.stages.back().native_fragment->window && built.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
+        "v10 owned window must bind through native WindowExpression");
+}
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
@@ -962,6 +1027,7 @@ int main() {
         multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        window_stage_contracts();
         composition_stage_contracts();
         distributed_composition_contracts();
         global_order_stage_contracts();

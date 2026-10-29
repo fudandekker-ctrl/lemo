@@ -15,6 +15,8 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
@@ -118,6 +120,45 @@ void gather_input(ExecutionPlan &plan,PlanTask &task,uint32_t parent_id,uint32_t
     }
     task.input_ports.push_back(std::move(input));
 }
+bool split_window_groups(d::Connection &connection,NativeLogicalPlan &consumer,
+    d::unique_ptr<d::LogicalOperator> &slot,d::Binder &binder) {
+    auto &window=slot->Cast<d::LogicalWindow>();
+    std::vector<std::vector<size_t>> groups;
+    for(size_t i=0;i<window.expressions.size();++i) {
+        const auto &expression=window.expressions[i]->Cast<d::BoundWindowExpression>();
+        auto found=std::find_if(groups.begin(),groups.end(),[&](const auto &group) {
+            return expression.PartitionsAreEquivalent(window.expressions[group[0]]->template Cast<d::BoundWindowExpression>());
+        });
+        if(found==groups.end())groups.push_back({i});else found->push_back(i);
+    }
+    if(groups.size()<2)return false;
+    // Splitting creates real intermediate fields. Do not expose unsupported
+    // HUGEINT SUM states merely because a later outer CAST is public.
+    try {(void)native_intermediate_schema(window.types);}catch(const std::invalid_argument &){return false;}
+    const auto old_bindings=window.GetColumnBindings();const auto old_types=window.types;
+    const auto input_width=old_types.size()-window.expressions.size();
+    auto original=std::move(slot);auto &source=original->Cast<d::LogicalWindow>();
+    auto child=std::move(source.children[0]);
+    std::vector<d::ColumnBinding> result_bindings=std::vector<d::ColumnBinding>(old_bindings.begin(),old_bindings.end());
+    connection.context->RunFunctionInTransaction([&] {
+        for(const auto &group:groups) {
+            const auto index=binder.GenerateTableIndex();auto node=d::make_uniq<d::LogicalWindow>(index);
+            for(size_t i=0;i<group.size();++i) {
+                node->expressions.push_back(std::move(source.expressions[group[i]]));
+                result_bindings[input_width+group[i]]=d::ColumnBinding(index,d::ProjectionIndex(i));
+            }
+            node->children.push_back(std::move(child));node->ResolveOperatorTypes();child=std::move(node);
+        }
+        d::vector<d::unique_ptr<d::Expression>> fields;
+        for(size_t i=0;i<old_types.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(old_types[i],result_bindings[i]));
+        auto project=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(fields));
+        project->children.push_back(std::move(child));project->ResolveOperatorTypes();slot=std::move(project);
+        d::ColumnBindingReplacer replacer;replacer.AddReplacements(old_bindings,slot->GetColumnBindings());
+        replacer.stop_operator=slot.get();replacer.VisitOperator(*consumer.root);
+        consumer.root->ResolveOperatorTypes();d::Planner::VerifyPlan(*connection.context,consumer.root);
+    });
+    return true;
+}
 ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
     const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets) {
     ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
@@ -148,7 +189,7 @@ bool total_cte_producer(d::LogicalOperator &root) {
     // Scalar CanThrow includes function error modes and descendant expressions.
     // Aggregate transition errors need a separate proof, so retain their native
     // region rather than assuming child scalar totality proves SUM/AVG totality.
-    if(root.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || root.HasSideEffects())return false;
+    if(root.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || root.type==d::LogicalOperatorType::LOGICAL_WINDOW || root.HasSideEffects())return false;
     bool total=true;
     d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression) {
         total=total && !(*expression)->CanThrow() && !(*expression)->IsVolatile();
@@ -354,6 +395,8 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         filter_prefix=filter_prefix || global->type==Global::LOGICAL_FILTER;
         global_slot=&global->children[0];global=global_slot->get();
     }
+    if(global->type==Global::LOGICAL_WINDOW && split_window_groups(connection,consumer,*global_slot,*binder))
+        return lower_native_query(connection,consumer,sources,std::move(output_schema),buckets);
     if(global->type==Global::LOGICAL_UNION && !global->Cast<d::LogicalSetOperation>().setop_all) {
         d::vector<d::unique_ptr<d::Expression>> targets;
         const auto bindings=global->GetColumnBindings();
@@ -417,7 +460,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         result.strategy_reason="native UNION ALL / narrow branch partitions / no Gather";
         validate_plan(result);return result;
     }
-    const bool global_unary=global->children.size()==1 && (global->type==Global::LOGICAL_DISTINCT ||
+    const bool global_unary=global->children.size()==1 && (global->type==Global::LOGICAL_WINDOW || global->type==Global::LOGICAL_DISTINCT ||
         global->type==Global::LOGICAL_ORDER_BY || global->type==Global::LOGICAL_TOP_N || global->type==Global::LOGICAL_LIMIT);
     if(global->type==Global::LOGICAL_UNION || global_unary) {
         ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
@@ -458,8 +501,8 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         PlanStage final;final.id=result.stages.back().id+1;
         final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),std::move(inputs),std::move(output_schema));
         const auto &contract=final.native_fragment->partitioning;
-        if(contract.scope==NativePartitionScope::HashDistinct && !partial_prefix) {
-            require(task.input_ports.size()==1 && contract.keys.size()==1,"distributed DISTINCT input contract");
+        if((contract.scope==NativePartitionScope::HashDistinct || contract.scope==NativePartitionScope::HashWindow) && !partial_prefix) {
+            require(task.input_ports.size()==1 && contract.keys.size()==1,"distributed keyed unary input contract");
             auto &input=task.input_ports[0];const auto edge_id=input.exchange;
             auto &parent=*std::find_if(result.stages.begin(),result.stages.end(),[&](const auto &stage){return stage.id==task.inputs[0].producer->stage_id;});
             auto &edge=*std::find_if(parent.exchanges.begin(),parent.exchanges.end(),[&](const auto &edge){return edge.id==edge_id;});
@@ -476,7 +519,12 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
         }
         result.result_stage=final.id;result.stages.push_back(std::move(final));
-        result.strategy_reason=result.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashDistinct?
+        const auto scope=result.stages.back().native_fragment->partitioning.scope;
+        result.strategy_reason=scope==NativePartitionScope::HashWindow?
+            "native Window / partition-key Hash Exchange / complete window partitions":
+            result.stages.back().native_fragment->window?
+            "native Window / complete Gather / global or unproved window partitions":
+            scope==NativePartitionScope::HashDistinct?
             "native DISTINCT / chosen full-tuple key Hash Exchange / bucket-local complete tuple deduplication":
             "native query composition / distributed children / complete Gather fallback";
         validate_plan(result);return result;
