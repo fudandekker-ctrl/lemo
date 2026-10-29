@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning.hpp"
@@ -90,7 +91,7 @@ int main(){
         check(retained==1,"missing or duplicate retained execution");
         changed=true;Session stale(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(stale),error.message);
         check(wait(stale.get(),error)==-1 && !strcmp(error.sqlstate,"0A000") && resolved==1,"changed schema submitted stale plan");stale.reset();
-        RpcClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        FixtureClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")==std::string::npos){check(std::chrono::steady_clock::now()<deadline,"session cleanup retained Query");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
         {
             // Export failure must not replace the original quota error.

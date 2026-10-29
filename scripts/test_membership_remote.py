@@ -14,7 +14,8 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-from grpc_transport import channel, call, _messages
+from grpc_transport import _messages
+from rpc_fixture import channel, call
 
 def run(argv, **kwargs):
     return subprocess.run(list(map(str, argv)), check=True, **kwargs)
@@ -52,7 +53,8 @@ class RemoteMembership(unittest.TestCase):
         pins = json.loads((ROOT/'scripts/grpc-sources.json').read_text())
         archive_cache = ROOT/'.deps/grpc-downloads'
         for pin in pins:
-            self.assertEqual(digest(archive_cache/pin['archive']), pin['sha256'], 'prepare pinned gRPC archives locally first')
+            from bootstrap_grpc import archive_verified
+            self.assertTrue(archive_verified(archive_cache/pin['archive'],pin),'prepare pinned gRPC archives locally first')
         self.assertTrue(remote.startswith('/tmp/cspark-membership-') and len(remote.split('/'))==3)
         self.assertTrue(out.resolve().is_relative_to((ROOT/'runs').resolve()))
         out.mkdir(parents=True,exist_ok=False)
@@ -99,10 +101,11 @@ class RemoteMembership(unittest.TestCase):
             files=sorted(set(run(['git','ls-files','-co','--exclude-standard'],cwd=ROOT,text=True,capture_output=True).stdout.splitlines()))
             manifest={name:digest(ROOT/name) for name in files if (ROOT/name).is_file()}
             manifest['scripts/transport_pb2.py']=digest(generated)
+            manifest['scripts/values_pb2.py']=digest(generated.with_name('values_pb2.py'))
             (out/'source-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
             bundle=out/'source.tar.gz'
             with tarfile.open(bundle,'w:gz') as archive:
-                for name in manifest:archive.add(generated if name=='scripts/transport_pb2.py' else ROOT/name,arcname=name,recursive=False)
+                for name in manifest:archive.add(generated.parent/Path(name).name if name in ('scripts/transport_pb2.py','scripts/values_pb2.py') else ROOT/name,arcname=name,recursive=False)
             with bundle.open('rb') as stream:ssh(config,load,['tar','-xzf','-','-C',remote+'/source'],stdin=stream,timeout=120)
             grpc_bundle=out/'grpc-sources.tar'
             with tarfile.open(grpc_bundle,'w') as archive:

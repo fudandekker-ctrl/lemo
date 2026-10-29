@@ -10,7 +10,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 5, remote_protocol = 7;
+    uint32_t task_protocol = 5, remote_protocol = 8;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -48,6 +48,8 @@ struct RemoteTask {
     std::string native_write = {};
     // Broadcast input index -> digest of the currently selected immutable block.
     std::map<uint32_t, std::string> broadcast_inputs = {};
+    // Every selected Exchange block, independent of its read/cache strategy.
+    std::map<uint32_t, std::string> input_sha256 = {};
 };
 
 std::string remote_task_key(const TaskIdentity &id);

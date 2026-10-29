@@ -2,13 +2,11 @@
 
 本页描述第一段实现；目标能力见[设计第 6 节](../design/metadata.md#6-元信息服务)。首段实现及兼容规则保留；本地外部 Iceberg/Hudi 元信息连接器见[外部目录](../guides/tables/external-catalog.md)。不增加外部分区数据读写、索引或事务算法。
 
-## 协议兼容
+## 类型化服务接口
 
-保留 `CSPARK_METADATA 1` 及其管理、描述、固定读取和事务命令。v1 的对象编码、原始 `table-layout` 格式、错误编号 1—5 不变。现有客户端继续调用原接口。
+内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。DescribeLayout 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。
 
-新增 `CSPARK_METADATA 2`，支持 `catalog-describe` / `table-describe`，并增量支持发现操作及 `catalog-attach` / `catalog-detach` / `catalog-refresh`；未知操作返回 Unsupported（6），不通过 v2 执行业务表写入。v2 客户端调用 `describe_catalog_v2` / `describe_table_v2`；旧接口不会隐式升级。先升级服务，再使用新描述接口；v2 不向旧服务自动降级，以免把缺失布局/能力的响应当成完整描述。旧管理和事务操作仍走 v1；v2 发现操作沿用既有集合编码。
-
-请求的名称、尾部、集合数量及布局结构受校验。描述接口不读取 manifests 或数据文件，不建立读取 pin。v2 错误保留原 1—5，并预留 PermissionDenied（7）；当前未增加认证机制，不将其宣称为权限实现。
+名称、集合数量、Schema 和布局仍校验。描述不读取 manifests 或数据文件，不建立读取 pin。领域错误通过 gRPC 状态传递，客户端保留原 MetadataErrorCode；PermissionDenied 仍不代表已经实现认证。
 
 ## 描述与能力
 
@@ -16,7 +14,7 @@ Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提�
 
 表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。表能力仅声明 table.describe / layout.describe；不据元信息描述推断可执行扫描或写入。当前 Catalog 能力列举既有目录操作，empty、unpartitioned-v2 等后缀表达约束；现有管理的其他拒绝条件仍生效。
 
-未知变换字符串可以保真描述，不由协议解释或转成计算哈希。未知字段类型仍明确拒绝；v2 返回 Unsupported，v1 保持旧 Validation 分类。固定读取继续保留无分区 v2、Parquet、无 delete files 的执行限制。
+未知变换字符串可以保真描述，不由协议解释或转成计算哈希。未知字段类型仍明确拒绝；返回 Unsupported；基础描述保持旧 Validation 分类。固定读取继续保留无分区 v2、Parquet、无 delete files 的执行限制。
 
 CLI：
 
@@ -36,7 +34,7 @@ CLI：
 ## 模块边界
 
 - `catalog/provider.hpp`：来源无关的目录、Database/Table 访问接口，不包含事务 API。
-- `catalog/metadata_dispatch.cpp`：管理与描述请求分派、v1/v2 编码选择，不解释 Iceberg。
+- `catalog/metadata_rpc_client.cpp` / `metadata_wire.cpp`：类型化调用与 owned 值转换；服务方法在既有 Service 中分派至来源无关 provider 或原事务路径。
 - `catalog/catalog_manager.*`：从 iceberg 子目录移出的原目录管理实现；保留 SQLite 管理回执和恢复行为。
 - `catalog/iceberg/provider.*`：内部 Iceberg 对象访问、详细定义加载及 Schema/布局映射；复用现有 SqliteStore。
 - 现有 Iceberg Service 继续承担进程组装、共享锁、原生文件 IO 和已有读取/事务请求；将管理/描述委托给 dispatcher/provider。IO 由组装层注入，不让公共目录层依赖事务实现。

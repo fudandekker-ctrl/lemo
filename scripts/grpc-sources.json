@@ -48,6 +48,7 @@
     "archive": "boringssl-official-source.tar.gz",
     "sha256": "6a47ee6c6f8d7abfb766bca95ed1ce009026983b97f06948b161ccde59f361fa",
     "strip_root": false,
-    "url": "https://boringssl.googlesource.com/boringssl/+archive/c63fadbde60a2224c22189d14c4001bbd2a3a629.tar.gz"
+    "url": "https://boringssl.googlesource.com/boringssl/+archive/c63fadbde60a2224c22189d14c4001bbd2a3a629.tar.gz",
+    "content_sha256": "78384abc3fe1d9b9d841c0a703d1fa2c8d729e3003f2bf49c8e4792704d42092"
   }
 ]

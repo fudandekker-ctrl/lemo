@@ -1,63 +1,42 @@
-# 集群成员、资源与结果保留协议
+# 集群成员、资源与生命周期接口
 
-本文维护集群接口和预算契约。部署见[指南](../../guides/deployment/cluster.md)，SQL 计划/结果接口见[frontend–master](frontend-master.md)。以下条目单独标注原记录的验收缺口，不能从接口实现推断已运行通过；完整原文见[历史快照](../../history/cluster-snapshot-2026-10-27.md)。
+内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 `proto/transport.proto`、`proto/values.proto`。不使用 CSPARK_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
 
-当前准入固定 DuckDB `v2.0.0` 与 Hash 标识 `duckdb_hash_2_0_0`；旧版本 Worker 和旧 Hash 标识均拒绝。Hash 分区保存计划也使用新标识，旧 Hash 保存计划需由旧运行制品处理；未承诺跨版本恢复或滚动升级。
+## 成员与通知
 
-## 线协议
+| 方法 | 请求/响应要点 |
+|---|---|
+| Cluster.RegisterWorker | worker_id、incarnation、endpoint；返回 registration、lease_ms |
+| Cluster.Heartbeat / HeartbeatReport | 三重身份；Report 另带结构化 WorkerInventory，返回 accepted/reregister |
+| Cluster.TaskStatusUpdates | 三重身份及最多 64 个 sequence/TaskIdentity/state 通知，返回 accepted |
+| Cluster.DrainWorker / Members | 排空策略与只读成员/预算/占用列表 |
+| Worker.Inventory / Capacity | incarnation；返回身份、能力、预算、活动 Attempt 或容量计数 |
+| Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
+| Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭可返回 draining，取消可返回 terminal |
 
-复用[gRPC内部通信](transport.md)的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。
+注册首先反向核验 endpoint 上的 incarnation、稳定身份及 inventory，并发核验最多两项，超额 RESOURCE_EXHAUSTED / WorkerBusy。相同活跃身份/实例/地址重发返回原 registration，不续租或重复反向核验；后续已确认上报才能确认当前资源更新围栏。较早的在途核验不能覆盖新注册代。
 
-| 操作 | 正文剩余字段 | 响应 |
-|---|---|---|
-| register | `"worker_id" "incarnation" "endpoint"` | `"registration"` |
-| register_with_lease | `"worker_id" "incarnation" "endpoint"` | `"registration" lease_ms` |
-| heartbeat_report | `"worker_id" "incarnation" "registration" "inventory"` | `accepted` 或 `reregister` |
-| heartbeat | `"worker_id" "incarnation" "registration"` | `accepted` |
-| task_status_updates | `"worker_id" "incarnation" "registration" "status_batch"` | `accepted` |
-| diagnostics | 无 | FIFO、资源与查询状态文本快照 |
-| release | `"request_id"` | `released`，仅终态且清理完成 |
-| members | 无 | `CSPARK_MEMBERS 1 N`，随后 N 行上述成员字段 |
-| drain / resume | `"worker_id"` | `accepted` |
-| submit | `"request_id" partitions "sql"` | `accepted` |
-| status | `"request_id"` | `CSPARK_QUERY 1 state "detail" "opaque_key" bytes "sha256"` |
-| cancel | `"request_id"` | `accepted` 或 `terminal` |
+Report 在成员锁内核对当前代次、能力、单调资源版本和预算后安装快照并续租，不反向访问 Worker。未知、失联或替换关系返回 reregister，非法 inventory 不续租。普通 Heartbeat 保留显式反向核对语义，不作为规模路径。内部节点与工具使用匹配构建，不降级到旧信封。
 
-status 成功时返回服务登记的结果对象 key，文件通过现有 command 4 获取，不接受客户端路径。未成功的 key/hash 为空、bytes 为零。错误使用现有 RPC error，不伪装成成功正文。
+### Task status updates
 
-同一有效注册关系的重试直接返回原 registration，不重新读取 inventory 或重建容量账本。其他注册在 Registry 锁外读取 inventory；开始读取时记录 registration 和租约失效状态，安装时在锁内重新核对。期间已有不同注册关系生效或租约失效状态变化时，拒绝旧读取结果并提示重试；并发完成的相同有效注册关系可直接返回当前 registration。迟到请求不能覆盖新 incarnation 或清空新预留。
+Worker 每 Attempt 最多保留一个待确认的最新状态，sequence 非零且单调；旧确认不能删掉更新状态。失败重发通知，不重执行 Task；通知仅为观察，终态后通过 Worker.TaskStatus 取得完整结果并进入原校验/选择。状态通知不续成员租约；调度邮箱还核对派发的 Attempt、Worker 身份与序号，终态不得回退。退休任务的迟到成功只确认终止，不选择输出。无通知或取消未确认不提前释放资源。
 
-Worker inventory command 16 仍要求最前的 incarnation 信封；旧 v1 响应为 `CSPARK_WORKER_INVENTORY 1 "worker_id" "duckdb_version" task_protocol remote_protocol "hash_semantics" slots threads memory_bytes active_count "attempt_key"...`，活动 key 唯一且数量最多 4096。Remote v5 沿用 v4 全部输入来源和 publication 字段，末尾新增 `registration "token"`，托管 Worker submit 验证该 token。旧独立 Worker/静态入口仍支持 Remote v1–v4，不隐式依赖成员服务。
+WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 5 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
 
-inventory v3 在 v2 的资源 revision/ready/config 后追加 result_lease_protocol，当前 Worker 通告 1；客户端仍读 v1/v2，缺失能力明确为 0，不从 Task/Remote 版本推断。结果保留能力在同一进程代内固定，Registry 在同代资源更新时拒绝改变。远端游标查询在每个选中 Worker 的第一次任务准备中读取该能力（每查询最多缓存 256 个 endpoint/incarnation），要求精确版本 1；不支持时在该节点实际 Submit 前以 0A000 使查询失败，不会等到结果发布才发现。旧整文件查询不要求该能力，原注册兼容检查保持；混合能力集群尚未增加自动过滤/路由池，不会自动降级重提查询。托管检查在已有有界 I/O 池中执行，静态入口用相同准备顺序；记录 Attempt/预留并通过原关闭确认清理，不新增能力权威。
+资源配置 mode 为 shared/fixed，slots 1..64，threads/memory 正数；fixed 要求明确 spill 额度。在线更新保持 incarnation/registration，不清空未知预留；版本必须单调，更新中停止新预留，缩容可暂时保留超额真实占用。配置回执和恢复仍由 Worker 资源所有者管理。
 
-<a id="task-status-updates"></a>
-### 主动 Task 状态通知
-
-当前 Worker 通告 inventory v4：在 v3 的 `result_lease_protocol` 后再追加 `task_status_protocol`，当前为 1。新客户端读取 v1–v3 时明确为 0；同一 incarnation 内能力不得变化。新 master 接受旧 Worker 并保留既有状态读取；旧 master 不支持 v4，升级应先 master 后 Worker，不承诺任意混合版本滚动升级。
-
-批次为 `CSPARK_TASK_STATUS_UPDATES 1 count`，随后每项为 `sequence "query_id" stage_id task_id attempt_id state`。最多64项、编码最多64KiB，序号非零；状态为 queued/running/succeeded/failed/fetch_failed/cancelled/lost。批次只带状态，不复制 ResultManifest 或错误正文；终态后复用既有 Worker status command 3 取一次完整元信息，随后继续原校验与选择，类似 Spark 间接结果取得。托管运行期间无逐 Task status RPC；查询或 Stage 的管理时钟不因此取消。
-
-Worker 每个 Attempt 最多保留一个尚未确认的最新通知，序号单调递增；旧确认不能删除更新的终态。网络错误可重发该通知，不能因此重执行 Task。成功确认仅表示 master 接收了该观察；未知/已结束查询或旧 Attempt 被忽略，不再建立调度状态。新注册代次丢弃旧通知，暂时断线后重获相同注册关系则仍可重发。
-
-接收端校验 Worker ID、incarnation、registration 及通知能力，状态消息不延长成员租约。查询调度邮箱还核对当前派发的完整 Attempt 和 Worker 身份，按序号去重且终态不可退回运行态。Worker 的终态通知在执行线程清理后发送；退休 Task 的迟到成功只确认终止，不选择输出。没有通知、通信不确定、取消尚未完成等情况继续沿既有超时/失联/关闭核对，不提前归还资源。通知与一次取得的终态矛盾时显式失败，不靠错误文本猜测重试。
-
-资源扩展使用 inventory v2，在 v1 的活动 Attempt 列表后追加 `resource_revision resource_ready "resource_config"`，头版本改为 2；配置格式见[Worker 管理](../../guides/deployment/worker.md#资源策略与在线管理)。资源更新 RPC 为 command 19（18 保留给通用进程信息），支持 `get` 与 `set expected_revision "request_id" "resource_config"`，仍使用 incarnation 信封。master 仅接受单调资源版本；无新版本的预算跳变拒绝，合法更新不更换 registration 或清空未知预留。更新中成员状态 updating，不接纳新预留；在线缩容允许实际活动/预留暂时高于新容量，停止超额派发。
 ## 大规模成员生命周期
 
-新 Worker 使用 `register_with_lease`：首次注册仍反向核验 endpoint 上的 incarnation、稳定身份和 inventory；并发核验最多 2 项，超额返回既有 status 3 / WorkerBusy，由 Worker 退避重试。相同活跃身份、实例和地址的重发返回原 registration，不更新租约，不重复反向核验；它只恢复丢失的注册确认，后续心跳才续租，并且只有已确认的上报心跳能确认Worker当前资源版本/更新围栏，不能用旧注册回复确认新配置。核验开始与结束之间注册代次发生变化时，较早核验不能覆盖已经生效的新代次。
+成员总记录上限 65536，包含尚未回收或显式排空的失联身份。到期索引每身份一项，普通续租不积累历史项；失联立即围栏旧代、撤销地址/注册索引并清除该代账本。普通 lost 再保留 max(2×lease_ms,60000ms) 后回收；draining 策略保留至 resume。新身份可复用失联 endpoint，但旧 token 不复活；满时拒绝，不驱逐活跃或排空身份。
 
-`heartbeat_report` 携带与 command 16 相同的 inventory v1–v4 编码（嵌套引号转义，完整集群请求仍不超过 1 MiB）。接收端在同一成员锁内校验当前代次、协议/能力、单调资源版本和预算后安装快照并续租；此路径不反向访问 Worker。未知、失联或被替换的关系返回 `reregister`，不会由心跳复活旧代次。非法 inventory 不更新资源或续租；Task 状态通知仍不续成员租约。
+关闭未知的查询继续保留预留。上报成员的关闭核对由两个固定后台线程执行，每 Worker 最多一项在途；每轮一个查询，未知时至少间隔一秒并在待关闭集合轮转。旧代关闭确认不能释放新账本。
 
-关闭结果未知的查询继续保留预留。上报心跳成员的后续关闭核对交给 2 个固定后台线程，每 Worker 最多一项在途；每轮一个查询，未确认时至少间隔 1 秒并在该 Worker 的待关闭查询间轮转。代次更换后旧关闭确认不能释放新账本。旧 `register`/`heartbeat` 保留原回复和同步反向核对语义；旧路径不属于万级组群优化路径。先升级 master，再升级 Worker；新 Worker 不向旧 master 自动降级。
-
-成员表当前总记录上限 65536（包含尚未回收及显式排空的失联身份）。到期索引每身份仅一项，续租不累计历史定时器；失联立即撤销活跃地址/注册索引、围栏旧代次，清除该代次账本。普通 lost 记录再保留 `max(2 × lease_ms, 60000ms)` 后回收；显式 draining 策略保留到 resume，以免节点重新加入后绕过排空。新身份可以复用已失联身份的 endpoint；清理历史不能令旧 token 有效。达到总量上限仍明确拒绝，不驱逐活跃或显式排空身份来接纳新节点。
-
-调度的可选版本快照仅包含成员身份、容量与可调度状态；draining/updating 仍是有效输出所有者，不能被当成 lost。只有身份、容量或状态变化才更新视图版本；普通心跳不令调度反复重建成员表。预留、释放、输出接纳和未知终止的权威不变，快照不授权绕过账本。
+调度版本快照仅表达身份、容量和可调度状态；draining/updating 仍可能拥有有效输出。普通心跳不改变视图版本。输出选择、未知终止及预留权威不变。
 
 ## Worker 输入下载准入
 
-显式 Remote v7 广播输入另走 Worker 临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
+带独立广播缓存资格的输入另走 Worker 临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
 
 本地源范围任务也复用这一临时副本容量：仅 Task 范围非空且来源为 CoordinatorSource 时启用，按查询、depot 地址/key/整文件字节隔离，与 Exchange 摘要键分域。多个范围仍独立读取，不合并或去重结果；URI 直读和普通完整文件任务保持原路径。容量同为上述 256 MiB/4096，0 同时关闭两类复用，超大文件回退；所有任务退出并关闭查询后回收。普通源仍依赖固定文件查询期间不可变，不新增来源 SHA 证明或跨查询缓存。source_bytes 继续计每次逻辑消费的完整来源字节，实际节省应使用 transport files_sent/bytes_sent，不能把缓存命中当成网络传输。
 

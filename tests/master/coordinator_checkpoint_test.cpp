@@ -149,6 +149,8 @@ int main(int argc, char **argv) {
         const auto source_key = remote_task_key(source_request.spec.identity) + "-part-0";
         consumer_request.spec.inputs = {{"/network/input-0.parquet", 100}};
         consumer_request.files = {{{"127.0.0.1", 1234}, source_key, 100, {"127.0.0.1", 4321}, "mirror-" + source_key}};
+        consumer_request.files[0].origin=InputOrigin::ExchangeOutput;
+        consumer_request.input_sha256={{0,std::string(64,'a')}};
         {
             QueryDirectoryLease owner(lineage_root, "lineage", true);
             save_plan(lineage_root / "execution.plan", lineage_plan, "lineage");
@@ -175,6 +177,7 @@ int main(int argc, char **argv) {
             rejects([&] { load_coordinator_checkpoint(lineage_root, "lineage"); });
             fs::remove(consumer_path); save_attempt_request(lineage_root / "tasks", consumer_request);
         };
+        auto wrong_digest=consumer_request;wrong_digest.input_sha256[0]=std::string(64,'b');corrupt_input(wrong_digest);
         auto wrong_source = consumer_request; wrong_source.files[0].key = "foreign-producer"; corrupt_input(wrong_source);
         wrong_source = consumer_request; wrong_source.files[0].owner.port = 9999; corrupt_input(wrong_source);
         wrong_source = consumer_request; wrong_source.files[0].bytes = 101; wrong_source.spec.inputs[0].bytes = 101; corrupt_input(wrong_source);

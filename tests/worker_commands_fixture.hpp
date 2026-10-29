@@ -2,7 +2,7 @@
 #include <cstdint>
 
 namespace cspark::worker_rpc {
-// Existing command IDs; framing and generic file/service commands belong to transport.
+// Test-local notation for legacy fixtures; never sent over the network.
 inline constexpr uint8_t submit_command = 2, status_command = 3, capacity_command = 7,
     cancel_command = 8, close_query_command = 9, release_publication_command = 10,
     release_previous_command = 11, reconcile_publication_command = 12,

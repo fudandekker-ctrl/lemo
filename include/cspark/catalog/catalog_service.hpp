@@ -1,11 +1,19 @@
 #pragma once
 #include "cspark/catalog/catalog.hpp"
 #include "cspark/transport/client.hpp"
+#include "cspark/transport/server.hpp"
 
 namespace cspark {
 // Versioned internal RPC, not the Iceberg REST protocol. Transport exceptions
 // leave a commit outcome unknown; recover by request ID or exact request replay.
-std::string handle_catalog_request(const CatalogStore &store, const std::string &request);
+class CatalogRpcService {
+public:
+    CatalogRpcService(NetworkServer &server,const CatalogStore &store);
+    ~CatalogRpcService();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 class CatalogClient {
 public:
     explicit CatalogClient(Endpoint endpoint, int timeout_ms = 10000);
@@ -40,6 +48,7 @@ public:
     CatalogSnapshot load(const std::string &name, std::optional<int64_t> revision = {});
     std::optional<CatalogSnapshot> committed(const std::string &request_id);
 private:
-    RpcClient client_;
+    Endpoint endpoint_;
+    int timeout_ms_;
 };
 } // namespace cspark

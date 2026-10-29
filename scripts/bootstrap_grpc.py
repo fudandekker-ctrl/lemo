@@ -26,6 +26,34 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def content_sha256(path):
+    """Hash archive contents and modes, excluding generated tar/gzip timestamps."""
+    digest = hashlib.sha256()
+    with tarfile.open(path) as bundle:
+        for member in sorted(bundle.getmembers(), key=lambda item: item.name):
+            digest.update(json.dumps([member.name, member.type.decode('ascii'), member.mode,
+                                      member.linkname, member.size], separators=(',', ':')).encode())
+            digest.update(b'\0')
+            if member.isfile():
+                with bundle.extractfile(member) as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                        digest.update(chunk)
+            digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def archive_verified(path, pin):
+    if not path.is_file():
+        return False
+    if sha256(path) == pin['sha256']:
+        return True
+    # Gitiles +archive adds generation-time mtimes to otherwise fixed contents.
+    try:
+        return bool(pin.get('content_sha256') and content_sha256(path) == pin['content_sha256'])
+    except (tarfile.TarError, OSError, ValueError):
+        return False
+
+
 def verified(directory):
     try:
         receipt = json.loads((directory / 'grpc-source-provenance.json').read_text())
@@ -96,7 +124,7 @@ def main():
 
     def acquire(pin):
         archive = cache / pin['archive']
-        if archive.is_file() and sha256(archive) == pin['sha256']:
+        if archive_verified(archive, pin):
             return archive
         temporary = archive.with_name(archive.name + '.download-' + uuid.uuid4().hex[:8])
         url = pin.get('url') or 'https://codeload.github.com/' + pin['repository'] + '/tar.gz/' + pin['commit']
@@ -104,7 +132,7 @@ def main():
             try:
                 with urllib.request.urlopen(url, timeout=120) as source, temporary.open('wb') as out:
                     shutil.copyfileobj(source, out)
-                if sha256(temporary) != pin['sha256']:
+                if not archive_verified(temporary, pin):
                     raise RuntimeError('Source checksum mismatch: ' + pin['name'])
                 temporary.replace(archive)
                 return archive

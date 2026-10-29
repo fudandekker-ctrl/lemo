@@ -16,7 +16,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.schema import Schema
 from pyiceberg.types import NestedField,IntegerType,LongType,StringType
 import grpc
-from grpc_transport import ProxyServer, call
+from grpc_transport import ProxyServer, forward
 from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc,quote
 ROOT=Path(__file__).resolve().parents[1]
@@ -28,14 +28,16 @@ class Proxy:
         self.endpoint=self.proxy.endpoint
         self.proxy.start()
     def handle(self,request,context,upstream):
-        body=request.body
+        body=request.message.SerializeToString(deterministic=True)
         assert len(body)<=1024*1024
-        response=call(upstream,request.command,body,timeout=5)
-        if request.command==1:return response
-        kind=body.split(b' ',3)[2].decode();payload=response.body
+        response=forward(upstream,request,timeout=5)
+        if request.service=='Transport':return response
+        kinds={'ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
+        kind=kinds[request.method]
+        pending=kind=='fetch_batch' and response.HasField('pending')
+        payload=b'CSPARK_RESULT_PENDING ' if pending else response.SerializeToString(deterministic=True)
         with self.lock:
             self.requests.append((kind,body,payload))
-            pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')
             drop=self.drops.get(kind,0)>0 and not pending
             if drop:self.drops[kind]-=1
             callback=self.callback if kind==self.callback_kind and not pending else None
@@ -166,7 +168,7 @@ def main():
         if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
         if proxy:
             with proxy.lock:
-                (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request':body.decode(),'response':reply.decode()} for kind,body,reply in proxy.requests],indent=2)+'\n')
+                (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request_hex':body.hex(),'response_hex':reply.hex()} for kind,body,reply in proxy.requests],indent=2)+'\n')
                 (root/'proxy-errors.json').write_text(json.dumps(proxy.errors,indent=2)+'\n')
             proxy.close()
         for process in reversed(processes):

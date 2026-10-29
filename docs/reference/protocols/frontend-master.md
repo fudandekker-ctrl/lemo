@@ -1,114 +1,63 @@
-# frontend–master 计划、状态与结果协议
+# frontend–master 类型化查询与结果接口
 
-本文维护当前服务接口和兼容边界；前端部署见[指南](../../guides/deployment/frontend.md)，历史 PG/Catalog/游标验收见[原协议记录](../../history/frontend-master-protocol-snapshot-2026-10-27.md)。实现条目与运行验收分别表述，本次整理没有补充运行证据。
+内部接口由 `proto/transport.proto` 的 `Cluster` 服务和 `proto/values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
-## 自有计划提交 v1
+## 计划提交与固定来源
 
-现有受信任集群服务封装新增：
+| 方法 | 请求 | 结果 |
+|---|---|---|
+| SubmitPlan / SubmitCursorPlan | request_id、partitions、principal、结构化 BoundPlan | accepted |
+| SubmitWritePlan | request_id、partitions、principal、输入 BoundPlan、目标 BoundPlan | accepted |
+| SubmitSql | request_id、partitions、SQL；仅显式 SQL compatibility 配置 | accepted |
+| ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
+| QueryStatus | request_id | id、state、phase、sqlstate、message |
+| QueryArtifact | request_id | state、detail、key、bytes、sha256 |
+| CancelQuery / ReleaseQuery | request_id | accepted/terminal 或 released |
+| WriteResult | request_id | operation、table_id、metadata、rows、revision |
 
-```text
-CSPARK_CLUSTER 1 submit_plan 1 "request-id" PARTITIONS "frontend-principal" "CSPARK_BOUND_PLAN ..."
-```
+集群请求最多 1 MiB，单个 BoundPlan 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。BoundPlan 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
-request-id 沿用 1..80 字符集群身份，分区 1..10000，principal 必填且不超过 256 字节，计划文本不超过 512 KiB（整体仍受现有 1 MiB 消息限制）。公共 BoundPlan v1/v2/v3/v4/v5 均由共享校验器解析，不能携带任意物理文件绑定。语义版本和来源 Schema/固定快照仍属于公共计划。
+请求身份绑定规范化计划、principal、partitions 和交付方式。同内容重发确认原请求，不重新解析来源或执行；更换 SQL/Plan/写入/游标方式、参数或身份拒绝。释放身份不能重新执行。CancelQuery 对尚未知的 ID 保存取消围栏；迟到提交只绑定该身份并进入 cancelled。
 
-master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定来源解析和 lowering，接着复用既有 Query/FIFO/Stage/Worker 生命周期。该回调与 SQL 编译回调分开；plan-only 服务不安装 SQL 编译器也可运行。默认 coordinator CLI 和生产 PG frontend 均使用该回调（见下节）。
+ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可选固定 Catalog revision/metadata URI/snapshot；不携带 PG OID、物理文件或可授权 SQL。Submit 再次校验固定版本，不追随最新 head；多表逐表固定，不声明跨表原子 Catalog 快照。零来源字面/空关系不调用空 ReadContext，提交仍校验 principal。PG 的对象/函数权限仍归 PG；principal 是受信任 frontend 上下文，不是 RPC 的密码学认证。
 
-请求身份绑定规范化计划、principal 和 partitions；相同内容重发返回 accepted，不重新解析来源或执行。不同计划/配置/身份、跨 SQL/Plan 接口复用身份、未知版本及畸形计划拒绝；释放后的身份不能重新执行。原 status/cancel/release 及结果文件接口暂时保留。
+## 分区结果与结果游标
 
-principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的认证证明；此增量不宣称 master 公网访问安全或完整业务权限系统。PG 认证及授权映射须在实际 frontend 链路中另外接通。
+SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是消费 token，bytes/sha256 绑定分区清单，不提供合并文件下载。原整文件交付仍由 SubmitPlan/SubmitSql 明确选择，不因下载失败自动换方式重新执行。
 
-### 分区结果提交（代码已接入，未验证）
+保留清单绑定 Query、结果 Task Attempt、输出序号、owner/incarnation/key/bytes/SHA-256，最多 10000 条/4 MiB；它只证明已发布选择，消费还须核对原 Worker 租约及 payload。保留准备在 Publishing 围栏之前；明确不可用可按原 Attempt 预算失效重算。清单发布后不因消费失败重算，避免已经返回的行重复。
 
-PG SELECT 现在发送 `submit_cursor_plan 1 "request-id" PARTITIONS "principal" "CSPARK_BOUND_PLAN ..."`，参数和授权解析沿用 submit_plan，重复请求身份额外绑定交付方式，不能与 submit_plan/写入方式互换。此入口只供有界结果游标消费：status 的 key 为消费 token，bytes/sha256 为分区清单指纹，不注册可下载的合并 Parquet。旧 submit_plan、SQL submit 继续返回可下载文件，写入入口不变。PG 与 master 需同步升级，不自动回退重提，避免提交未知后换方式执行两次。
+| 方法 | 请求 | 响应 |
+|---|---|---|
+| OpenResult | request_id、cursor_id、ResultLimits(rows,bytes) | token、完整类型化 Schema、协商限制 |
+| FetchBatch | request_id、cursor_id、sequence | 相同序号及 batch / pending / error 三者之一 |
+| CloseResult | request_id、cursor_id | closed |
 
-远端游标需要 Worker inventory v3 的 result_lease_protocol=1。旧 v1/v2 能力为 0，原整文件 submit_plan 可继续使用它们；submit_cursor_plan 在 Worker 实际提交前检查，遇不支持的选中节点返回执行失败 0A000，调用方需升级匹配 Worker，不自动改为本地下载或重新提交。当前没有按能力自动避开旧节点的混合集群路由策略。
+每个查询一个消费游标；相同 ID/限制 Open 重放同一 descriptor，不同 ID/限制或关闭后重开拒绝。Fetch 从 0 起，只接受下一序号或最近一次序号；最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
 
-正常 submit_cursor_plan 通过 execute_remote_partitioned 保留选中的 Worker 输出，并以原终态 fence/publication.receipt 发布 result-remote.txt；执行完成时不下载最终 payload。清单最多 10000 条/4 MiB，绑定内部 query、结果任务 Attempt、输出序号、owner/incarnation/key/bytes/SHA；execution.context 使用 remote_partitioned_query。恢复严格匹配有效结果任务和非失效选择回执，并显式返回 remote_result 标记；这是已发布选择的证明，消费前仍需检查 Worker 租约和实际 payload。旧独立 execute_partitioned API 保留本地 result-files.txt/result-data 的原恢复模式，不混用清单为 Parquet。
+ResultBatch 包含 sequence、columns、end 和行。每个单元格的 optional bytes 区分 NULL 与空值；非 NULL 仍按 Schema 使用规范标量表示，文本不再做十六进制消息封装。BLOB、时间及非有限值的计算/PG 映射规则见下文和类型参考。最多 1024 行/1 MiB，最小 byte limit 为 256；按 Protobuf 大小及响应围栏预留空间构造有界批次，超大单行明确失败，不跳过坏行。PG 仍自行检查本地类型是否可表示 NUL 等值。
 
-结果保留准备位于 Publishing 围栏之前：明确不可用或连接失败可以按原选中 Attempt 失效并交 DAG 重算，整轮未提交保留先尽力释放，再用新有效选择准备。重试受既有任务 Attempt/恢复预算限制；容量/身份/协议错误不自动重算。清单已发布后，不因消费期租约或文件失败重新调度，避免已交付行重复。
+master 使用 4 工作线程、最多 64 排队作业的独立取数池。下载/摘要/读批未完成或队列满时，FetchBatch 返回 pending，PG 保持序号约 25ms 后继续请求；每查询仅一个在途序号，同序号复用 future，不能在 pending 期间启动另一序号。游标与 future 共享不可变类型化批次；Close 中断/等待取数，关闭后不交付迟到结果。取批和关闭不持有 Query 全局锁。
 
-ResultCursor 按清单顺序逐分区获取：首次需要一个分区时先申请共享额度、确认/续租原 Worker 进程代的保留，再下载到当前查询 result-fetch，校验 bytes/SHA 后才交给单文件 DuckDB 流。下载及摘要均响应游标关闭；跳过空分区前也先关闭流、删除副本并归还额度。每查询最多保留一个下载分区，一个 chunk、一个待发行和上次编码批次；同序号重放不重新下载。关闭先中断/等待取数，再删除剩余本地副本。消费中发现缺文件、进程代变化、租约失效、摘要错误或资源不足会令该游标粘性失败，不能跳过行或重新执行；已返回的上一批仍按原序号精确重放，查询执行成功事实不变。
+消费错误独立携带五位 SQLSTATE 和最多 4096 字节诊断，不改变已经成功的 Query 执行事实：暂存容量为 54000、远端租约/传输为 08006、取消为 57014、分配失败为 53200、非法参数为 0A000、其他为 XX000。不从字符串猜码。失败序号保持同一错误，上一成功批仍可按原序号重放。
 
-当前服务共享本地 payload 预算默认 8 GiB，QueryConsumptionOptions.result_staging_bytes 或 --result-staging-bytes 可覆盖，0 拒绝非空分区的消费。每次完整分区下载前申请，不等待其他消费者；不足在 fetch 时返回容量错误，查询仍可处于 succeeded，当前游标不会在容量恢复后跳过失败重试。EOF/Close 只有在流关闭且副本目录删除成功后才归还额度，删除失败保留到查询清理重试。文件系统可用空间另外检查，不是物理空间预留；单个分区仍须完整落地且不能超过本地剩余额度，尚未分块传输 Parquet 分区。容量错误通过独立消费错误响应传递 54000，不改变 query_status 的 succeeded/空 SQLSTATE。
+首次消费某分区时先申请共享暂存额度、确认原 Worker 进程代保留、完整下载并核对 bytes/SHA，再交给单文件 DuckDB 流。每查询最多保留一个完整分区、一个 DuckDB chunk、一个待发行及最近批次；空分区切换、EOF、Close 都先关闭流/删除副本再归还额度。删除失败保留计账至清理重试。当前仍须完整分区落地，不是边计算边输出或 Parquet range 消费。
 
-Worker 保留独立于本地暂存预算，默认各 Worker 8 GiB/4096 条，初始 TTL 1 小时。活跃消费由服务每约 10 分钟按 Worker/query 批量续租；续租失败约 1 分钟后重试，逐分区下载前也单独确认/续租。只有用户操作续租服务消费期限；后台 Worker 续租不延长无人消费查询。显式 release/消费过期停止本地读取后，锁外尝试按 Worker 批量释放保留，再删除本地查询目录；远端通信或排空不确定时 Worker 继续计账至 TTL 回收，Master 本地 released 不宣称远端物理删除已确认。服务关闭保留的发布目录仅作诊断，不授权旧查询恢复；未续租 Worker 仍会到期；不支持 Worker 重启后的保留重建或持久游标偏移恢复。
+本地结果暂存默认 8 GiB，`QueryConsumptionOptions.result_staging_bytes` / `--result-staging-bytes` 可覆盖；额度不足直接返回容量错误，不等待其他消费者。文件系统可用空间另行检查，不是物理预留。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试，逐分区消费也确认租约。后台保留续租不延长用户消费期限。
 
-本地预算不包含远端保留、元数据、DuckDB spill、源镜像、旧整文件下载接口及历史服务会话。这里按需指逐分区获取，不是边计算边输出，也不提供吞吐/峰值/取消时延的运行证据。PG/master/Worker 需使用包含结果租约协议的匹配构建；不自动回退重复执行。该条目的原记录未提供编译/运行验收，本次文档整理未补验。
+## 消费租约、终态与写入
 
+类型化提交起即有消费租约，默认 30 秒。重复 Submit、QueryStatus/QueryArtifact、OpenResult、FetchBatch 续租；frontend 在等待和 Portal 挂起时也须定期查询状态。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。释放 tombstone 阻止迟到重执行。
 
+写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。
 
-## 结果游标 v1（已接入）
+Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池；不支持 master 重启后的查询恢复、Worker 重启后保留重建或持久游标偏移恢复。
 
-```text
-CSPARK_CLUSTER 1 open_result 1 "request-id" "cursor-id" ROW_LIMIT BYTE_LIMIT
-CSPARK_CLUSTER 1 fetch_batch 1 "request-id" "cursor-id" SEQUENCE
-CSPARK_CLUSTER 1 close_result 1 "request-id" "cursor-id"
-```
+## 只读观测
 
-仅自有计划产生的显式 Schema 结果可打开；结果投影必须已纳入计划。每查询一个消费游标，同 ID/同限制 Open 重放返回不可变 descriptor（结果 token、完整字段 ID/名称/类型/精度/标度/可空性、协商限制）。不同游标/限制或关闭后重开拒绝；Close 幂等，Release 在游标关闭前拒绝。
+Observe 返回 observed_at_ms 和最多最近 16 个活跃、16 个已释放查询的结构化记录：身份、state/phase、创建/开始/完成时间、诊断、实际计划、Attempt events、Coordinator timings、Stage statistics、Worker timings。计划/events 各限 32 KiB，timings/statistics 各 8 KiB，Worker timings 32 KiB；只作观测，不授权结果复用、调度或完整审计。
 
-Fetch 从序号 0 起。只接受下一序号或最近一次序号；最近批次原样重放以处理响应丢失，跳号、旧序号和终止批次之后继续拉取拒绝。下一批次隐式确认上批，最多保留一个编码批次、一个待发行和一个 DuckDB chunk。结果读取使用 master 独立连接、共享 64 MB 实例；不在全局 Query 锁下取数。Close 中断本连接并同步清理，不影响其他连接。精确 wire 行/字节双限制，超大单行显式报错，错误后不会跳过坏行继续。
-
-正常 PG gateway 采用 `fetch_batch 2 "request-id" "cursor-id" SEQUENCE`。Master 以独立有界工作池（4 个工作线程、最多 64 个排队作业）执行下载/校验/取批，RPC 不等待分区就绪：未完成或队列满返回 `CSPARK_RESULT_PENDING 1 SEQUENCE`。该响应最多 128 字节，严格验证版本、序号、NUL 和尾部，不是行批次或 EOF。PG 保持当前序号，约 25 ms 后继续轮询；请求会续服务消费租约，PG 辅助线程仍检查停止，不把分区下载时间计入一次 500 ms RPC。数据/消费错误就绪后沿原响应格式交付；不增大普通 RPC 超时来等待整个分区。
-
-每个游标首次 Fetch 固定 v1 或 v2，不能混用；v2 每查询仅一个在途序号，同序号轮询复用原 future，不启动第二次取数，不同在途序号拒绝。结果就绪取出后才释放 future，响应丢失仍由游标最后批次重放。工作结果和游标重放共享同一个不可变编码字符串，避免每个待领取 future 再保留一份大批次。Close 撤销在途取数并保留原同步清理规则，关闭后不交付迟到 future；服务关闭先关闭游标，再排空工作池，最后销毁 RPC。旧 fetch_batch 1 保留同步行为；匹配 PG/master 构建使用 v2，不自动切换版本重提。异步队列满表示等待，不扩大磁盘额度或绕过取消。
-
-Fetch 的数据读取失败返回 `CSPARK_RESULT_ERROR 1 SQLSTATE "message"`，这是消费响应而非 Query 执行失败、数据批次或 EOF。message 最多 4096 字节，wire 最多 16 KiB，独立于协商的数据批次字节上限；SQLSTATE 必须五位大写字母/数字且非 00000，版本/尾部/引号/NUL/上限严格校验。decode_result_batch 在识别该响应后抛出带状态的 ResultFetchError，PG 网关保留状态到 C ABI。Master 本地分区容量不足为 54000，远端租约/传输失效为 08006，取消为 57014，分配失败为 53200，已有非法参数为 0A000，不能精确归因的错误保持 XX000；不从消息字符串猜码，也不据此自动重算。游标保留错误状态及最多 4096 字节消息，包含空消息；后续同失败序号保持同类型失败，之前成功的最后批次仍可重放。请求序号/身份等畸形控制请求仍按原 RPC 错误处理。
-
-`CSPARK_RESULT_BATCH 1` 携带序号、列数、end 及 rows；end 可随最后一批数据或空批返回。NULL 和空串分别编码，非 NULL 是规范文本的十六进制字节；SQL 类型由 descriptor 决定。最大 1024 行/1 MiB，最小 256 B。字符串中的 NUL 能穿过该中立传输层，但 PG 类型是否可表示须由 PG 入口另行拒绝。
-
-
-
-## 消费租约与提交未知时取消
-
-类型化提交从接收起即有消费租约，默认 30 秒；相同内容 SubmitPlan、Status、OpenResult、FetchBatch 续租。调用方在规划/计算等待和 Portal 挂起期间也必须定期 Status，超过期限即视为放弃，不因服务端仍在计算而自动续租。后台默认每 250 ms 检查，先围栏新操作、取消共享调度与在途执行，再在 Query 锁外关闭结果连接，待执行退出和引用清理后释放结果及查询目录。释放身份持久标记阻止迟到重试重执行；停止服务也关闭全部结果连接。此租约是进程死亡的兜底机制，不能代替正常 End/错误回调的主动取消关闭。旧 SQL 兼容入口仍用显式 Release，无此租约。
-
-Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的 SubmitPlan 只绑定原请求内容并进入 cancelled，不能开始规划或调度。已释放 ID 的 Cancel 返回 terminal。该内部接口要求可信集群调用者；记录的有效期为当前 master 服务命名空间，master 重启不承诺自动重放/HA。
-
-
-
-## 结构化 Query 状态 v1
-
-`CSPARK_CLUSTER 1 query_status "request-id"` 返回 `CSPARK_QUERY_STATUS 1 "id" state phase "sqlstate" "message"`，并续消费租约。phase 为 admission/planning/execution/publication/result；非错误状态 SQLSTATE 为空，cancelled 为 57014；规划阶段的 `std::invalid_argument`（不支持的计划/表达式）与 Worker 能力拒绝返回 0A000，保持前端相同异常的分类；当前不能结构化归因的其他规划/Worker 异常明确返回 XX000，保留最多 4096 字节诊断，不通过错误字符串猜测数据库错误码，也不承诺这些错误可重试。PG 自身解析/绑定/权限/取消的原生 SQLSTATE 应由 PG 保持。协议畸形/身份冲突及传输不可达仍是 RPC 错误，不冒充 Query 已经失败。旧 status 文件接口保留兼容。
-
-
-
-## 固定读取上下文 v1
-
-`CSPARK_CLUSTER 1 read_context 1 "principal" COUNT "registered-source" ...` 返回 `CSPARK_READ_CONTEXT 1 COUNT "BoundPlan source binding" ...`，当前一次最多 129 个不同来源（最多 128 个关系输入加一个 INSERT 目标）。绑定仅含名称、Schema、可选固定 Catalog revision/metadata URI/原生或内部 snapshot，无物理文件、PG OID 或授权执行的 SQL。它是不可变读取身份，不持有独立长期事务；SubmitPlan 必须再次校验来源和固定版本。多表绑定逐表固定，不声称已有跨表原子 Catalog 快照。
-
-默认 coordinator 现已安装此解析器和 SubmitPlan，允许 `--table NAME=FILE`（本地验收）及 `--catalog-table NAME=CATALOG_NAME --catalog ENDPOINT --extensions PATH`（当前 LocalFileIO Iceberg）。Catalog 按读取上下文的固定 revision 重新解析；lowering 检查表 ID/metadata/snapshot/Schema 一致，不能用最新 head 替换已固定版本。CLI `--frontend-role ROLE` 配置可信 frontend 可转交的角色集合（缺省 postgres）；PG 表权限仍须 PG 自身检查，此集合不构成 RPC 密码认证或细粒度业务 ACL。
-
-默认 coordinator 不安装逐查询私有 PG 编译器；旧 SQL 服务需显式 `--sql-compat on`，仅本地表。生产 frontend 在每次执行刷新该上下文，复核 Schema 后提交；snapshot 已固定的 SubmitPlan 在 head 变化后仍按原 revision 解析。
-
-
-
-## 只读执行观测 v2
-
-`CSPARK_CLUSTER 1 observe` 返回 `CSPARK_OBSERVATIONS 2 OBSERVED_AT_MS COUNT`，随后每条记录依次为：quoted request-id、state、phase，毫秒 Unix created/started/finished（0 为未知），quoted error、actual execution plan、Attempt events、Coordinator timings JSON、Stage statistics、Worker Attempt timings。OBSERVED_AT_MS 是 master 最近采样的 Unix 毫秒时间。Web 读取器仍接受无新增计时文本的 v1。文本编码与现有 `std::quoted` 协议一致，可包含换行。
-
-最多返回最近 16 个活跃请求及最近 16 个已释放请求。计划/事件分别限 32 KiB，timings/statistics 分别限 8 KiB，Worker Attempt timings 限 32 KiB；诊断可能截断，不作为调度决定或完整审计记录。已释放记录只留内存诊断文本，不保留结果或任务文件，随 master 重启清空。接口不续消费租约、不打开游标、不改变查询状态。
-
-frontend 生成的随机 request-id 使用 `pg-PID-RANDOM` 形式；PID 是提交该请求的 PG backend PID，不是 postmaster PID。Web 为每条 SQL 使用独立 PG 连接，以 libpq 的 backend PID 和时间范围关联 master 生成的实际身份，不自行生成或提交 master Query。该命名只提供观测关联，不提供认证。
-
-`CSPARK_CLUSTER 1 sources` 返回 `CSPARK_SOURCES 1 COUNT`，随后每项为 quoted source、Catalog endpoint、完整 Catalog table 名称。映射由 CLI 部署时注入（当前仅 `--metadata` 来源），不枚举数据文件、不 acquire 快照、不续租。Web 以此关联 SQL 别名与 catalog 表，不能从表名或 Schema 相似性推测身份。
-
-Attempt events 保持原五个字段和 `round=`，新增可选 `started_ms=`、`finished_ms=`、`duration_ns=`。开始指 Worker 接收确认，结束指 master 观测到终态；duration 来自 master 单调时钟。invalidated 不覆盖已完成时长；恢复但没有原始开始事件的 Attempt 不补造计时。Worker 实测记录另存 `task-timings.log`，每行为 quoted task-name、stage-round、下述 `CSPARK_ATTEMPT_TIMINGS` 文本。
-
-
-
-## 内部表写入提交与确认（T02）
-
-新增 `submit_write_plan 1 "request-id" PARTITIONS "principal" "CSPARK_STATEMENT 1 INSERT …"`，以及 `write_result 1 "request-id"`。Statement 内携带两个 quoted BoundPlan：输入查询和 identity target binding。target 只有稳定身份、Schema 和固定版本，不带数据文件或 SQL 文本；现有 SELECT 的 submit_plan/BoundPlan wire 不变。Statement 总大小仍限 512 KiB；master 入口验证目标必须是已注册内部表，并注入 Writer sink 和事务发布回调。相同身份绑定完整 Statement、角色与分区配置，重发不重复执行。
-
-write_result 只对已确认成功的写入返回 `CSPARK_WRITE_RESULT 1 "operation" "table-id" "metadata" ROWS REVISION`。PG 校验操作/目标身份和提交版本，返回 INSERT 0 ROWS，不打开结果游标。写入提交未知为 08007，明确版本冲突为 40001；不根据异常字符串猜错误码。
-
-master 在有效终端输出选择后，在查询锁下从 execution 进入 publication，随后在锁外调用事务发布。此前取消可阻止发布，此后 Cancel 返回 terminal（表示取消太迟），消费租约及正常停机等待发布结果，不把已提交状态改为 cancelled。发布结束后继续既有消费/释放流程；持久事务回执不随 Query 目录删除。调用方中断不得重新生成身份盲目追加；PG 保留最近写入操作 ID 供查询，backend/服务死亡按持久日志人工确认，不承诺 master HA。
-
-coordinator 新增 `--internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT`，内部读取使用 C++17 CatalogClient 和 InternalTableFormat；旧 `--catalog-table`/`--metadata` 仍走既有 Iceberg 路径。新增能力需要配套前后端/PG patch，不宣称旧服务可接受新写协议或任意外部 Catalog 可写。
-
-
+Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、不 acquire 快照、不续租。Diagnostics 返回既有只读诊断内容。PG request-id 仍使用 backend PID 与随机数；控制台通过原生 PG 连接关联实际请求，不另行提交业务查询。
 
 ## PG 私有函数权限元数据（Portal ABI 2）
 

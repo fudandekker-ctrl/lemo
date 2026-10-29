@@ -20,7 +20,6 @@ class CatalogRouter final : public CatalogProvider {
     void refresh(const std::string &) const override;
     void manage(const std::string &, const std::string &, const std::string &, const std::string &,
                 const MetadataProperties &) override;
-    void legacy_manage(const std::string &, const std::string &, const std::string &) override;
   private:
     struct Mount { std::string id, name, connector, warehouse; };
     CatalogProvider &internal_;

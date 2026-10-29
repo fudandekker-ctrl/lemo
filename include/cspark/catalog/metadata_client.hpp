@@ -108,11 +108,10 @@ MetadataRead metadata_read(std::istream &);
 // Trusted cluster protocol v1; each mutating call has an immutable operation ID.
 class MetadataClient {
   public:
-    explicit MetadataClient(Endpoint endpoint) : client_(std::move(endpoint), 300000) {}
-    std::string call(const std::string &body);
-    std::string call_v2(const std::string &body);
+    explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
     MetadataCatalogDescription describe_catalog_v2(const std::string &);
     MetadataTableDescription describe_table_v2(const MetadataTable &);
+    MetadataTableDescription describe_layout(const MetadataTable &,const std::string &metadata_uri);
     void attach_catalog(const std::string &name, const std::string &connector,
                         const std::string &warehouse, const std::string &operation);
     void detach_catalog(const std::string &name, const std::string &operation);
@@ -143,7 +142,6 @@ class MetadataClient {
     void reclaim(const MetadataWrite &);
 
   private:
-    std::string exchange(const std::string &body, int version);
-    RpcClient client_;
+    Endpoint endpoint_;
 };
 } // namespace cspark

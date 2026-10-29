@@ -1,4 +1,3 @@
-#include "cspark/protocol/rpc_commands.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/worker.hpp"
@@ -6,12 +5,12 @@
 #include "cspark/storage/immutable_file.hpp"
 #include "staging_cleanup.hpp"
 #include "resource_publication.hpp"
-#include "../transport/detail.hpp"
+#include "../transport/grpc_detail.hpp"
+#include "../protocol/worker_wire.hpp"
 
 namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
-using namespace worker_rpc;
 namespace {
 // DuckDB 2.0 rebuilds the thread pool even when increasing its size.
 // Wait outside the node/instance locks so status, heartbeat and cancellation
@@ -114,21 +113,48 @@ Socket lock_worker_root(const fs::path &root) {
 using FetchFailure = ShuffleFetchFailure;
 
 }
-struct WorkerServer::Impl {
-    std::string inventory() {
-        std::ostringstream out;
+struct WorkerServer::Impl : wire::Worker::CallbackService {
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, ReleasePublication, ReleasePrevious, ReconcilePublication, ReconcilePrevious, Timings, Profile, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
+    struct Request {
+        std::string incarnation, previous, lease_action, key, query, digest;
+        TaskIdentity identity;
+        std::optional<RemoteTask> task;
+        std::optional<ResultManifest> manifest;
+        std::optional<WorkerResourceConfig> config;
+        uint64_t revision = 0;
+        std::string request_id;
+        uint32_t output = 0, lease_ms = 0;
+    };
+    struct Response {
+        std::string state, profile;
+        WorkerCapacity capacity;
+        WorkerInventory inventory;
+        WorkerResourceStatus resources;
+        WorkerTimings timings;
+        wire::AttemptTimingsResponse attempt_timings;
+        std::vector<std::string> hashes;
+        RemoteStatus status;
+    };
+
+    WorkerInventory inventory_value() {
         std::lock_guard<std::mutex> lock(mutex);
-        out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(stable_worker_id) << ' '
-            << std::quoted(DuckDBExecutor::version()) << " 5 7 \"duckdb_hash_2_0_0\" "
-            << execution_slots << ' ' << resource_status.effective.threads << ' '
-            << resource_status.effective.memory_bytes;
-        std::vector<std::string> active;
-        for (const auto &item : entries)
-            if (item.second->active || item.second->state == "queued") active.push_back(item.first);
-        out << ' ' << active.size();
-        for (const auto &key : active) out << ' ' << std::quoted(key);
-        out << ' ' << resource_status.revision << ' ' << resources_ready() << ' '
-            << std::quoted(encode_worker_resources(resource_status.effective)) << " 1 1";
+        WorkerInventory value;
+        value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
+        value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
+        value.slots=execution_slots; value.threads=resource_status.effective.threads;
+        value.memory_bytes=resource_status.effective.memory_bytes;
+        for (const auto &item:entries) if(item.second->active || item.second->state=="queued")value.active_attempts.push_back(item.first);
+        value.resource_revision=resource_status.revision; value.resource_ready=resources_ready();
+        value.resource_config=resource_status.effective; value.result_lease_protocol=1; value.task_status_protocol=1;
+        return value;
+    }
+    std::string inventory() {
+        const auto value=inventory_value();
+        std::ostringstream out;
+        out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
+            << " 5 8 \"duckdb_hash_2_0_0\" " << value.slots << ' ' << value.threads << ' ' << value.memory_bytes << ' ' << value.active_attempts.size();
+        for (const auto &key:value.active_attempts) out << ' ' << std::quoted(key);
+        out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1";
         return out.str();
     }
     struct Entry {
@@ -271,9 +297,8 @@ struct WorkerServer::Impl {
         resource_status.confirmed_revision=resource_status.revision;
         if (resource_status.state=="unavailable") resource_status.state="failed";
         save_resources();
-        transport.set_rpc_handler([this](uint8_t command, const std::string &payload) {
-            return handle(command, payload);
-        }, [this] { std::lock_guard<std::mutex> lock(mutex); return total_executions; });
+        transport.add_service(this);
+        transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return total_executions;});
         transport.set_artifact_drained_handler([this](const std::string &key) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto retained=retained_results.find(key);
@@ -389,36 +414,30 @@ struct WorkerServer::Impl {
         return complete;
     }
 
-    RpcResponse handle(uint8_t command, const std::string &payload) {
-        RpcResponse response;
-        const auto reply = [&](uint8_t status, const std::string &text) { response = {status, text}; };
-        if (command == timings_command) {
-            require(payload.empty(), "Worker timing endpoint required");
-            WorkerTimings snapshot;
-            { std::lock_guard<std::mutex> lock(mutex); snapshot = timing_totals; }
-            struct rusage usage{};
-            require(getrusage(RUSAGE_SELF, &usage) == 0, "cannot read Worker process CPU counters");
-            const auto cpu_ns = [](const timeval &value) {
-                return static_cast<uint64_t>(value.tv_sec) * 1000000000ULL +
-                    static_cast<uint64_t>(value.tv_usec) * 1000ULL;
-            };
-            reply(0, "CSPARK_WORKER_TIMINGS 5 " + std::to_string(snapshot.completed_attempts) + " " +
-                std::to_string(snapshot.total_ns) + " " + std::to_string(snapshot.input_fetch_ns) + " " +
-                std::to_string(snapshot.task_execute_ns) + " " + std::to_string(snapshot.publication_ns) + " " +
-                std::to_string(snapshot.source_fetch_ns) + " " + std::to_string(snapshot.exchange_fetch_ns) + " " +
-                std::to_string(snapshot.unknown_fetch_ns) + " " + std::to_string(snapshot.source_bytes) + " " +
-                std::to_string(snapshot.exchange_bytes) + " " + std::to_string(snapshot.unknown_bytes) + " " +
-                std::to_string(cpu_ns(usage.ru_utime)) + " " + std::to_string(cpu_ns(usage.ru_stime)));
+    Response handle(Operation command, const Request &call) {
+        Response response;
+        const auto reply = [&](uint8_t status, const std::string &text) {
+            if (status == 2) throw NetworkError(text);
+            if (status == 3) throw WorkerBusy(text);
+            if (status) throw std::invalid_argument(text);
+            response.state = text;
+        };
+        if (command == Operation::Timings) {
+            std::lock_guard<std::mutex> lock(mutex);
+            response.timings = timing_totals;
+            struct rusage usage{}; require(::getrusage(RUSAGE_SELF,&usage)==0,"cannot read Worker process CPU counters");
+            const auto cpu_ns=[](const timeval &value){return static_cast<uint64_t>(value.tv_sec)*1000000000ULL+static_cast<uint64_t>(value.tv_usec)*1000ULL;};
+            response.timings.process_user_ns = cpu_ns(usage.ru_utime);
+            response.timings.process_system_ns = cpu_ns(usage.ru_stime);
+            response.timings.process_cpu_available = true;
             return response;
         }
-        std::istringstream in(payload);
-        if (quoted(in) != session) { reply(2, "worker incarnation changed"); return response; }
-        in >> std::ws;
-        std::string rest((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (command == result_lease_command) {
-            std::istringstream input(rest);std::string verb;input>>verb;
+        if (call.incarnation != session) throw RpcStatusError({grpc::StatusCode::FAILED_PRECONDITION,"worker incarnation changed"});
+        const auto rest = call.identity.query_id.empty() ? std::string{} : remote_task_key(call.identity);
+        if (command == Operation::ResultLease) {
+            const auto &verb = call.lease_action;
             if(verb=="release_query") {
-                const auto query=quoted(input);finish(input);remote_task_key({query,0,0,0});
+                const auto query=call.query;remote_task_key({query,0,0,0});
                 std::lock_guard<std::mutex> lock(mutex);bool drained=true;
                 for(auto it=retained_results.begin();it!=retained_results.end();) {
                     const auto current=it++;
@@ -427,14 +446,15 @@ struct WorkerServer::Impl {
                 reply(0,drained?"released":"draining");return response;
             }
             if(verb=="release") {
-                const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
+                const auto key=call.key;require(valid_key(key),"invalid result lease key");
                 std::lock_guard<std::mutex> lock(mutex);
                 reply(0,release_retained(key)?"released":"draining");return response;
             }
-            std::string duration;input>>duration;const auto lease_ms=integer(duration,3600000);
+            const auto lease_ms=call.lease_ms;
+            require(lease_ms<=3600000,"result lease too long");
             require(lease_ms>=100,"result lease too short");
             if(verb=="renew_query") {
-                const auto query=quoted(input);finish(input);remote_task_key({query,0,0,0});
+                const auto query=call.query;remote_task_key({query,0,0,0});
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto now=std::chrono::steady_clock::now();bool found=false;
                 for(const auto &item:retained_results) if(item.second.query==query) {
@@ -446,7 +466,7 @@ struct WorkerServer::Impl {
                 reply(0,"renewed");return response;
             }
             if(verb=="renew") {
-                const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
+                const auto key=call.key;require(valid_key(key),"invalid result lease key");
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto found=retained_results.find(key);
                 if(found==retained_results.end() || found->second.retiring || std::chrono::steady_clock::now()>=found->second.deadline) {
@@ -456,10 +476,12 @@ struct WorkerServer::Impl {
                 reply(0,"renewed");return response;
             }
             require(verb=="hold","invalid result lease action");
-            std::string index_text;input>>index_text;const auto index=integer(index_text,9999);
-            const auto digest=quoted(input), wire=quoted(input);finish(input);
+            const auto index=call.output;
+            const auto &digest=call.digest;
             require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid result digest");
-            const auto manifest=decode_result_manifest(wire);
+            require(call.manifest.has_value(), "missing retained result manifest");
+            const auto &manifest=*call.manifest;
+            const auto wire=encode_result_manifest(manifest);
             const auto manifest_digest=fingerprint_bytes(wire).sha256;
             require(index<manifest.outputs.size() && !is_table_output(manifest),"invalid retained result output");
             const auto task=remote_task_key(manifest.identity);
@@ -531,22 +553,17 @@ struct WorkerServer::Impl {
             }
             reply(0,key);return response;
         }
-        if (command == inventory_command) {
-            require(rest.empty(), "inventory request has trailing data");
-            reply(0, inventory()); return response;
+        if (command == Operation::Inventory) {
+            response.inventory = inventory_value(); return response;
         }
-        if (command == resources_command) {
-            std::istringstream input(rest); std::string verb; input >> verb;
-            if (verb=="get") {
-                finish(input); std::lock_guard<std::mutex> lock(mutex);
-                reply(0,encode_worker_resource_status(resource_status)); return response;
+        if (command == Operation::Resources) {
+            if (!call.config) { std::lock_guard<std::mutex> lock(mutex);
+                response.resources=resource_status; return response;
             }
-            require(verb=="set","invalid resource command");
-            std::string revision; require(bool(input>>revision),"missing resource revision");
-            const auto expected=integer(revision,UINT64_MAX);
-            auto id=quoted(input), config=quoted(input); finish(input);
+            const auto expected=call.revision;
+            auto id=call.request_id;
             require(valid_key(id) && id.size()<=80,"invalid resource request id");
-            auto target=decode_worker_resources(config);
+            auto target=*call.config; validate_worker_resources(target);
             std::lock_guard<std::mutex> request_lock(resource_request_mutex);
             const auto receipt=root/("resource-request-"+id+".state");
             if(fs::exists(receipt)) {
@@ -554,13 +571,13 @@ struct WorkerServer::Impl {
                 std::ifstream in(receipt);std::string wire((std::istreambuf_iterator<char>(in)),{});
                 const auto saved=decode_worker_resource_status(wire);
                 require(saved.request_id==id && saved.target==target && expected<UINT64_MAX && saved.target_revision==expected+1,"resource request id conflict");
-                reply(0,wire);return response;
+                response.resources=saved;return response;
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (resource_status.request_id==id) {
                     require(resource_status.target==target && resource_status.target_revision==expected+1,"resource request id conflict");
-                    reply(0,encode_worker_resource_status(resource_status)); return response;
+                    response.resources=resource_status; return response;
                 }
                 require(resources_ready(),"resource update already active or unavailable");
                 require(expected==resource_status.revision && expected<UINT64_MAX,"stale resource revision");
@@ -581,21 +598,19 @@ struct WorkerServer::Impl {
                     try { save_resources(); } catch(...) { resource_status.state="unavailable"; }
                     throw;
                 }
-                reply(0,encode_worker_resource_status(resource_status));
+                response.resources=resource_status;
             }
             return response;
         }
-        if (command == capacity_command) {
-            require(rest.empty(), "capacity request has trailing data");
+        if (command == Operation::Capacity) {
             std::lock_guard<std::mutex> lock(mutex);
             uint32_t running = 0;
             for (const auto &entry : entries) running += entry.second->active;
-            reply(0, std::to_string(execution_slots) + " " + std::to_string(running) + " " + std::to_string(queue.size()));
+            response.capacity={execution_slots,running,static_cast<uint32_t>(queue.size())};
             return response;
         }
-        if (command == close_query_command) {
-            std::istringstream query_input(rest);
-            const auto query = quoted(query_input); finish(query_input);
+        if (command == Operation::CloseQuery) {
+            const auto query = call.query;
             remote_task_key({query, 0, 0, 0});
             std::lock_guard<std::mutex> lock(mutex);
             close_query_fence(query);
@@ -614,15 +629,14 @@ struct WorkerServer::Impl {
             task_ready.notify_all();
             reply(0, reap_query(query) ? "closed" : "draining"); return response;
         }
-        if (command == release_publication_command || command == release_previous_command ||
-            command == reconcile_publication_command || command == reconcile_previous_command) {
-            const bool recovering = command == reconcile_publication_command || command == reconcile_previous_command;
+        if (command == Operation::ReleasePublication || command == Operation::ReleasePrevious ||
+            command == Operation::ReconcilePublication || command == Operation::ReconcilePrevious) {
+            const bool recovering = command == Operation::ReconcilePublication || command == Operation::ReconcilePrevious;
             require(recovering ? bool(reconcile) : bool(release_check), "publication lifecycle handler unavailable");
-            std::istringstream input(rest);
-            const bool previous = command == release_previous_command || command == reconcile_previous_command;
-            const auto target_session = previous ? quoted(input) : session;
+            const bool previous = command == Operation::ReleasePrevious || command == Operation::ReconcilePrevious;
+            const auto target_session = previous ? call.previous : session;
             require(valid_key(target_session) && (!previous || target_session != session), "invalid previous incarnation");
-            const auto query = quoted(input), key = quoted(input); finish(input);
+            const auto query = call.identity.query_id, key = remote_task_key(call.identity);
             remote_task_key({query, 0, 0, 0}); require(valid_key(key), "invalid release key");
             std::lock_guard<std::mutex> release_lock(release_mutex);
             const auto release_root = root / ("session-" + target_session);
@@ -657,8 +671,11 @@ struct WorkerServer::Impl {
             fs::remove_all(garbage);
             reply(0, "released"); return response;
         }
-        if (command == submit_command) {
-            auto request = decode_remote_task(rest);
+        if (command == Operation::Submit) {
+            require(call.task.has_value(), "missing task");
+            auto request = *call.task;
+            validate_task_spec(request.spec);
+            (void)encode_remote_task(request);
             require(request.native_write.empty() || bool(native_writer), "native writer unavailable");
             require(!request.publication || bool(publisher), "table publisher unavailable");
             auto canonical = encode_remote_task(request);
@@ -690,10 +707,10 @@ struct WorkerServer::Impl {
             reply(0, "accepted");
             return response;
         }
-        if (command == cancel_command) {
+        if (command == Operation::Cancel) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found = entries.find(rest);
-            if (found == entries.end()) { reply(2, "unknown task attempt"); return response; }
+            if (found == entries.end()) throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"unknown task attempt"});
             auto &entry = *found->second;
             if (entry.cancelled) { reply(0, "accepted"); return response; }
             if (entry.state != "queued" && entry.state != "running") { reply(0, "terminal"); return response; }
@@ -708,16 +725,16 @@ struct WorkerServer::Impl {
             }
             reply(0, "accepted"); return response;
         }
-        if(command==attempt_timings_command) {
+        if(command==Operation::AttemptTimings) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found=entries.find(rest);require(found!=entries.end(),"unknown timing attempt");
             const auto &entry=*found->second;const auto &t=entry.measurement;
-            std::ostringstream out;
-            out << "CSPARK_ATTEMPT_TIMINGS 1 " << entry.measurement_ready << ' ' << entry.started_ms << ' ' << entry.finished_ms
-                << ' ' << t.total_ns << ' ' << t.input_fetch_ns << ' ' << t.task_execute_ns << ' ' << t.publication_ns;
-            reply(0,out.str());return response;
+            auto &out=response.attempt_timings;
+            out.set_ready(entry.measurement_ready); out.set_started_ms(entry.started_ms); out.set_finished_ms(entry.finished_ms);
+            out.set_total_ns(t.total_ns); out.set_input_fetch_ns(t.input_fetch_ns); out.set_task_execute_ns(t.task_execute_ns); out.set_publication_ns(t.publication_ns);
+            return response;
         }
-        if (command == profile_command) {
+        if (command == Operation::Profile) {
             std::string data;
             {
                 // Keep cleanup from removing the file during this bounded read.
@@ -736,32 +753,32 @@ struct WorkerServer::Impl {
                     require(bool(source) && source.peek() == EOF, "profile file changed");
                 }
             }
-            reply(0, data);
+            response.profile = std::move(data);
             return response;
         }
-        if (command == output_metadata_command) {
+        if (command == Operation::OutputMetadata) {
             try {
-                const auto expected = decode_result_manifest(rest);
+                require(call.manifest.has_value(), "missing expected output");
+                const auto &expected = *call.manifest;
                 std::shared_ptr<Entry> entry;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     const auto found = entries.find(remote_task_key(expected.identity));
                     require(!stopping && found != entries.end() && !found->second->cancelled && found->second->state == "succeeded" && found->second->result &&
-                        encode_result_manifest(*found->second->result) == rest, "output attempt unavailable");
+                        encode_result_manifest(*found->second->result) == encode_result_manifest(expected), "output attempt unavailable");
                     entry = found->second;++entry->metadata_readers;
                 }
                 MetadataRead reading{this,entry};
                 const auto check=[&] {
                     std::lock_guard<std::mutex> lock(mutex);if(stopping || entry->cancelled)throw Cancelled();
                 };
-                std::ostringstream out;
-                out << "CSPARK_OUTPUT_HASHES 1 " << expected.outputs.size();
+
                 for (const auto &file : expected.outputs) {
                     const auto path = session_root / "tasks" / remote_task_key(expected.identity) / "output" /
                         output_file_name(expected.operation, file.port, file.partition);
                     const auto fingerprint = fingerprint_local_file(path,check);
                     require(fingerprint.bytes == file.bytes, "output size changed");
-                    out << ' ' << std::quoted(fingerprint.sha256);
+                    response.hashes.push_back(fingerprint.sha256);
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -769,25 +786,214 @@ struct WorkerServer::Impl {
                     require(!stopping && found != entries.end() && found->second == entry && entry->state == "succeeded" &&
                         !entry->cancelled, "output attempt retired");
                 }
-                reply(0, out.str());
+
             } catch (const std::exception &error) {
                 reply(2, error.what());
             }
             return response;
         }
-        if (command == status_command) {
+        if (command == Operation::Status) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found = entries.find(rest);
-            if (found == entries.end()) { reply(2, "unknown task attempt"); return response; }
+            if (found == entries.end()) throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"unknown task attempt"});
             const auto &entry = *found->second;
-            std::ostringstream out;
-            out << entry.state << ' ' << entry.executions << ' ' << std::quoted(entry.detail) << ' '
-                << std::quoted(entry.result ? encode_result_manifest(*entry.result) : "");
-            if (entry.state == "fetch_failed") out << ' ' << *entry.failed_input;
-            reply(0, out.str());
+            response.status = {entry.state, entry.executions, entry.detail, entry.result, entry.failed_input};
             return response;
         }
         throw std::runtime_error("unknown RPC command");
+    }
+
+    grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
+        const wire::SubmitTaskRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.task=protobuf::from_wire(request->task());
+            for(size_t i=0;i<call.task->files.size();++i)
+                require(call.task->files[i].origin!=InputOrigin::ExchangeOutput || call.task->input_sha256.count(static_cast<uint32_t>(i)),"selected Exchange input lacks digest");
+            const auto value=handle(Operation::Submit,call);
+            response->set_state(value.state);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *TaskStatus(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *request, wire::RemoteStatus *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.identity=protobuf::from_wire(request->identity());
+            const auto value=handle(Operation::Status,call);
+            *response=protobuf::to_wire(value.status);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.identity=protobuf::from_wire(request->identity());
+            const auto value=handle(Operation::Cancel,call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
+        const wire::QueryRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.query=request->query_id();
+            const auto value=handle(Operation::CloseQuery,call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *Capacity(grpc::CallbackServerContext *context,
+        const wire::WorkerSession *request, wire::WorkerCapacity *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+
+            const auto value=handle(Operation::Capacity,call);
+            *response=protobuf::to_wire(value.capacity);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
+        const wire::WorkerSession *request, wire::WorkerInventory *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+
+            const auto value=handle(Operation::Inventory,call);
+            *response=protobuf::to_wire(value.inventory);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *Resources(grpc::CallbackServerContext *context,
+        const wire::WorkerSession *request, wire::WorkerResourceStatus *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+
+            const auto value=handle(Operation::Resources,call);
+            *response=protobuf::to_wire(value.resources);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *ConfigureResources(grpc::CallbackServerContext *context,
+        const wire::ConfigureResourcesRequest *request, wire::WorkerResourceStatus *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.revision=request->expected_revision(); call.request_id=request->request_id(); call.config=protobuf::from_wire(request->config());
+            const auto value=handle(Operation::Resources,call);
+            *response=protobuf::to_wire(value.resources);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *context,
+        const wire::Empty *request, wire::WorkerTimings *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+
+
+            const auto value=handle(Operation::Timings,call);
+            *response=protobuf::to_wire(value.timings);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *AttemptTimings(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *request, wire::AttemptTimingsResponse *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.identity=protobuf::from_wire(request->identity());
+            const auto value=handle(Operation::AttemptTimings,call);
+            *response=value.attempt_timings;
+        }, false);
+    }
+    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *request, wire::ProfileResponse *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.identity=protobuf::from_wire(request->identity());
+            const auto value=handle(Operation::Profile,call);
+            response->set_json(value.profile);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *context,
+        const wire::OutputMetadataRequest *request, wire::OutputMetadataResponse *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.manifest=protobuf::from_wire(request->result());
+            const auto value=handle(Operation::OutputMetadata,call);
+            for (const auto &hash:value.hashes)response->add_sha256(hash);
+        }, false);
+    }
+    grpc::ServerUnaryReactor *ReleasePublication(grpc::CallbackServerContext *context,
+        const wire::PublicationRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.previous=request->previous_incarnation(); call.identity=protobuf::from_wire(request->identity());
+            const auto value=handle((call.previous.empty()?Operation::ReleasePublication:Operation::ReleasePrevious),call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *ReconcilePublication(grpc::CallbackServerContext *context,
+        const wire::PublicationRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.previous=request->previous_incarnation(); call.identity=protobuf::from_wire(request->identity());
+            const auto value=handle((call.previous.empty()?Operation::ReconcilePublication:Operation::ReconcilePrevious),call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *RetainResult(grpc::CallbackServerContext *context,
+        const wire::RetainResultRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.lease_action="hold"; call.manifest=protobuf::from_wire(request->result()); call.output=request->output(); call.digest=request->sha256(); call.lease_ms=request->lease_ms();
+            const auto value=handle(Operation::ResultLease,call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *RenewResult(grpc::CallbackServerContext *context,
+        const wire::ResultLeaseRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.lease_action="renew"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
+            const auto value=handle(Operation::ResultLease,call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *ReleaseResult(grpc::CallbackServerContext *context,
+        const wire::ResultLeaseRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.lease_action="release"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
+            const auto value=handle(Operation::ResultLease,call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *RenewResults(grpc::CallbackServerContext *context,
+        const wire::ResultLeaseRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.lease_action="renew_query"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
+            const auto value=handle(Operation::ResultLease,call);
+            response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *ReleaseResults(grpc::CallbackServerContext *context,
+        const wire::ResultLeaseRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;
+            call.incarnation=request->incarnation();
+            call.lease_action="release_query"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
+            const auto value=handle(Operation::ResultLease,call);
+            response->set_state(value.state);
+        }, true);
     }
 
     void execute(const std::shared_ptr<Entry> &entry) {
@@ -859,10 +1065,10 @@ struct WorkerServer::Impl {
         for (size_t i = 0; i < entry->request.files.size(); ++i) {
             check_cancel();
             if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
-            const auto digest = entry->request.broadcast_inputs.find(static_cast<uint32_t>(i));
+            const auto digest = entry->request.input_sha256.find(static_cast<uint32_t>(i));
             spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
             reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], spec.inputs[i].path,
-                digest == entry->request.broadcast_inputs.end() ? std::string{} : digest->second});
+                digest == entry->request.input_sha256.end() ? std::string{} : digest->second});
         }
         std::mutex measurements;
         const auto finished = [&](uint32_t i, uint64_t elapsed, bool succeeded) {
@@ -1060,6 +1266,7 @@ Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }
 std::string WorkerServer::worker_id() const { return impl_->stable_worker_id; }
 std::string WorkerServer::inventory() const { return impl_->inventory(); }
+WorkerInventory WorkerServer::inventory_value() const { return impl_->inventory_value(); }
 void WorkerServer::set_cluster_registration(const std::string &registration) {
     require(registration.empty() || valid_key(registration), "invalid cluster registration");
     std::lock_guard<std::mutex> lock(impl_->mutex);

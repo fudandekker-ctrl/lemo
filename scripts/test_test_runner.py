@@ -21,6 +21,28 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_grpc_dynamic_archive_checks_contents_modes_and_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def archive(name,stamp,content=b'api',mode=0o644,link='include'):
+                path=root/name
+                with tarfile.open(path,'w:gz') as bundle:
+                    member=tarfile.TarInfo('source/include/api.h');member.size=len(content);member.mode=mode;member.mtime=stamp
+                    bundle.addfile(member,io.BytesIO(content))
+                    member=tarfile.TarInfo('source/alias');member.type=tarfile.SYMTYPE;member.linkname=link;member.mtime=stamp
+                    bundle.addfile(member)
+                return path
+            original=archive('original.tar.gz',1)
+            pin={'sha256':grpc_bootstrap.sha256(original),'content_sha256':grpc_bootstrap.content_sha256(original)}
+            changed_time=archive('new-time.tar.gz',2)
+            self.assertNotEqual(grpc_bootstrap.sha256(changed_time),pin['sha256'])
+            self.assertTrue(grpc_bootstrap.archive_verified(changed_time,pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(archive('content.tar.gz',2,b'bad'),pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(archive('mode.tar.gz',2,mode=0o755),pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(archive('link.tar.gz',2,link='other'),pin))
+            bad=root/'partial';bad.write_bytes(b'partial download')
+            self.assertFalse(grpc_bootstrap.archive_verified(bad,pin))
+
     def test_grpc_archive_links_remain_inside_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

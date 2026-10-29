@@ -1,4 +1,5 @@
 #include "cspark/master/result_cursor.hpp"
+#include "../../src/protocol/result_wire.hpp"
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -23,12 +24,12 @@ int main() {
         rejects([&]{decode_result_descriptor(wire+"extra");});
         rejects([&]{decode_result_descriptor("CSPARK_RESULT 2");});
         ResultCursor cursor(instance,file.string(),descriptor);uint64_t count=0,sequence=0,batches=0;
-        rejects([&]{cursor.fetch(1);});
-        const auto shared=cursor.fetch_shared(0);
-        check(shared && cursor.fetch_shared(0)==shared);
+        rejects([&]{cursor.fetch_batch_shared(1);});
+        const auto shared=cursor.fetch_batch_shared(0);
+        check(shared && cursor.fetch_batch_shared(0)==shared);
         for(;;) {
-            const auto response=cursor.fetch(sequence);check(response.size()<=900 && cursor.fetch(sequence)==response);
-            const auto batch=decode_result_batch(response,descriptor.limits);check(batch.sequence==sequence && batch.rows.size()<=17);
+            const auto response=cursor.fetch_batch_shared(sequence);check(response->ByteSizeLong()+32<=900 && cursor.fetch_batch_shared(sequence)==response);
+            const auto batch=protobuf::from_wire(*response,descriptor.limits);check(batch.sequence==sequence && batch.rows.size()<=17);
             for(const auto &row:batch.rows) {
                 check(row[0]==std::to_string(count) && bool(row[1])==(count%7!=0));
                 if(row[1])check(*row[1]==std::string("你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好"));
@@ -36,19 +37,21 @@ int main() {
             }
             ++sequence;++batches;if(batch.end)break;
         }
-        check(count==3000 && batches>100);rejects([&]{cursor.fetch(sequence);});rejects([&]{cursor.fetch(0);});
-        cursor.close();cursor.close();check(cursor.closed());rejects([&]{cursor.fetch(sequence-1);});
+        check(count==3000 && batches>100);rejects([&]{cursor.fetch_batch_shared(sequence);});rejects([&]{cursor.fetch_batch_shared(0);});
+        cursor.close();cursor.close();check(cursor.closed());rejects([&]{cursor.fetch_batch_shared(sequence-1);});
         // The failed row is not skipped after a size error; retries keep failing.
-        ResultCursor small(instance,file.string(),{"result-small",schema,{1,256}});
-        check(decode_result_batch(small.fetch(0),{1,256}).rows[0][0]=="0");
-        rejects([&]{small.fetch(1);});rejects([&]{small.fetch(1);});small.close();
+        const auto oversized=root/"oversized.parquet";
+        db.query("COPY (SELECT i::BIGINT n,CASE WHEN i=0 THEN NULL ELSE repeat('x',300) END label FROM range(2) t(i)) TO "+sql_string(oversized.string())+" (FORMAT PARQUET)");
+        ResultCursor small(instance,oversized.string(),{"result-small",schema,{1,256}});
+        check(protobuf::from_wire(*small.fetch_batch_shared(0),{1,256}).rows[0][0]=="0");
+        rejects([&]{small.fetch_batch_shared(1);});rejects([&]{small.fetch_batch_shared(1);});small.close();
         const auto empty=root/"empty.parquet";
         db.query("COPY (SELECT NULL::BIGINT AS n, NULL::VARCHAR AS label WHERE FALSE) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
         ResultCursor parts(instance,std::vector<std::string>{empty.string(),file.string(),empty.string(),file.string(),empty.string()},descriptor);
         count=0;
         for(uint64_t seq=0;;++seq) {
-            const auto response=parts.fetch(seq);check(parts.fetch(seq)==response);
-            const auto batch=decode_result_batch(response,descriptor.limits);
+            const auto response=parts.fetch_batch_shared(seq);check(parts.fetch_batch_shared(seq)==response);
+            const auto batch=protobuf::from_wire(*response,descriptor.limits);
             for(const auto &row:batch.rows){check(row[0]==std::to_string(count%3000));++count;}
             if(batch.end)break;
         }
@@ -59,15 +62,15 @@ int main() {
             [&](size_t index,const std::function<void()> &check_cancelled) {
                 check_cancelled();check(!held);held=index;++acquired;return remote_paths.at(index);
             },[&](size_t index) {check(held && *held==index);held.reset();++released;});
-        const auto initial=lazy.fetch(0);
-        check(acquired==2 && released==1 && held==1 && lazy.fetch(0)==initial && acquired==2);
+        const auto initial=lazy.fetch_batch_shared(0);
+        check(acquired==2 && released==1 && held==1 && lazy.fetch_batch_shared(0)==initial && acquired==2);
         lazy.close();check(!held && released==2);
         {
             ResultCursor scoped(instance,std::vector<std::string>(1),descriptor,
                 [&](size_t index,const std::function<void()> &check_cancelled) {
                     check_cancelled();check(!held);held=index;++acquired;return file.string();
                 },[&](size_t index) {check(held && *held==index);held.reset();++released;});
-            scoped.fetch(0);check(held==0);
+            scoped.fetch_batch_shared(0);check(held==0);
         }
         check(!held && acquired==3 && released==3);
         unsigned cleanup_attempts=0;
@@ -79,7 +82,7 @@ int main() {
                     if(++cleanup_attempts==1)throw std::runtime_error("temporary cleanup failure");
                     held.reset();
                 });
-            retry_cleanup.fetch(0);retry_cleanup.close();
+            retry_cleanup.fetch_batch_shared(0);retry_cleanup.close();
             check(retry_cleanup.closed() && held==0 && cleanup_attempts==1);
         }
         check(!held && cleanup_attempts==2);
@@ -92,7 +95,7 @@ int main() {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             });
-        auto fetching=std::async(std::launch::async,[&] {return downloading.fetch(0);});
+        auto fetching=std::async(std::launch::async,[&] {return downloading.fetch_batch_shared(0);});
         check(entered_future.wait_for(std::chrono::seconds(2))==std::future_status::ready);
         downloading.close();bool cancelled=false;
         try {fetching.get();}catch(const Cancelled &){cancelled=true;}
@@ -101,12 +104,12 @@ int main() {
         ResultCursor empty_error(instance,std::vector<std::string>(1),descriptor,
             [&](size_t,const std::function<void()> &)->std::string {++failed_loads;throw ResultFetchError("08006","");});
         for(unsigned i=0;i<2;++i) {
-            bool typed=false;try {empty_error.fetch(0);}catch(const ResultFetchError &e){typed=e.sqlstate=="08006" && std::string(e.what()).empty();}
+            bool typed=false;try {empty_error.fetch_batch_shared(0);}catch(const ResultFetchError &e){typed=e.sqlstate=="08006" && std::string(e.what()).empty();}
             check(typed);
         }
         check(failed_loads==1);empty_error.close();
         ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
-        rejects([&]{broken.fetch(0);});rejects([&]{broken.fetch(0);});broken.close();
+        rejects([&]{broken.fetch_batch_shared(0);});rejects([&]{broken.fetch_batch_shared(0);});broken.close();
         std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

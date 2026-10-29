@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/executor.hpp"
@@ -33,6 +34,43 @@ void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(m
 cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
+}
+void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    using namespace cspark;
+    const auto selected=directory/"shuffle-selected.parquet",corrupt=directory/"shuffle-same-size.parquet";
+    executor.query("COPY (SELECT 1::BIGINT k) TO "+sql_string(selected.string())+" (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)");
+    executor.query("COPY (SELECT 2::BIGINT k) TO "+sql_string(corrupt.string())+" (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)");
+    const auto proof=fingerprint_local_file(selected),changed=fingerprint_local_file(corrupt);
+    require(proof.bytes==changed.bytes && proof.sha256!=changed.sha256,"same-length Shuffle corruption fixture invalid");
+    NetworkServer producer({"127.0.0.1",0},"127.0.0.1",directory/"shuffle-producer");
+    producer.publish("selected-block",corrupt);producer.start();
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",directory/"shuffle-consumer");worker.start();
+    const Schema schema{{1,"k",{},true}};
+    LocalPlan plan;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;plan.nodes={input};plan.outputs={{0,0,true}};
+    RemoteTask task;task.spec.identity={"normal-shuffle-digest",1,0,0};task.spec.operation=TaskOperation::LocalPlan;
+    task.spec.local_plan=plan;task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+    task.spec.inputs={{"/network/input.parquet",proof.bytes}};task.spec.output_directory="/network/output";
+    task.files={{producer.endpoint(),"selected-block",proof.bytes,{},{},InputOrigin::ExchangeOutput}};
+    task.input_sha256={{0,proof.sha256}};
+    const auto saved=decode_remote_task(encode_remote_task(task));
+    require(saved.input_sha256==task.input_sha256 && saved.broadcast_inputs.empty(),"ordinary Exchange proof lost in checkpoint");
+    NetworkClient client(worker.endpoint(),1000);client.submit(worker.incarnation(),task);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    for(;;) {
+        const auto status=client.status(worker.incarnation(),task.spec.identity);
+        if(terminal_task_status(status.state)) {
+            require(status.state=="fetch_failed" && status.failed_input==0 && !status.result &&
+                status.detail.find("digest differs from selected output")!=std::string::npos,
+                "ordinary Shuffle accepted same-length corrupt data or lost FetchFailed identity");break;
+        }
+        require(std::chrono::steady_clock::now()<deadline,"Shuffle digest failure did not finish");std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    auto missing=task;missing.spec.identity.attempt_id=1;missing.input_sha256.clear();bool rejected=false;
+    try {client.submit(worker.incarnation(),missing);}catch(const std::exception &){rejected=true;}
+    require(rejected,"typed Exchange submission accepted a missing digest");
+    while(!client.close_query(worker.incarnation(),task.spec.identity.query_id)) {
+        require(std::chrono::steady_clock::now()<deadline,"failed Shuffle input cleanup did not drain");std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
@@ -1444,6 +1482,7 @@ int main(int argc,char **argv) {
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"math exact integers/DECIMAL/nonfinite/NULL/duplicate mismatch");
         }
+        normal_shuffle_digest_contract(executor,directory);
         const std::vector<std::pair<std::string,bool>> timing_replies{
             {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 30 0 0 1 0 0 0 0",true},
             {"CSPARK_WORKER_TIMINGS 4 1 10 2 8 0 30 0 0 1 0 0 0 0",false},
@@ -1455,7 +1494,7 @@ int main(int argc,char **argv) {
         for(size_t i=0;i<timing_replies.size();++i) {
             NetworkServer timings({"127.0.0.1",0},"127.0.0.1",directory/("timings-"+std::to_string(i)));
             const auto reply=timing_replies[i].first;
-            timings.set_rpc_handler([reply](uint8_t,const std::string &) {return RpcResponse{0,reply};});
+            WorkerFixture rpc_fixture(timings,[reply](uint8_t,const std::string &) {return RpcResponse{0,reply};});
             timings.start();bool accepted=false;
             try {NetworkClient(timings.endpoint()).timings();accepted=true;}catch(const std::exception &) {}
             require(accepted==timing_replies[i].second,"parallel fetch timing version/bounds validation");
@@ -1850,6 +1889,7 @@ int main(int argc,char **argv) {
                 for (unsigned i=0; i<6; ++i) {
                     pipeline.spec.inputs.push_back({"/network/source",fs::file_size(left_file)});
                     pipeline.files.push_back({server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::ExchangeOutput});
+                    pipeline.input_sha256.emplace(i,fingerprint_local_file(left_file).sha256);
                 }
                 require(supports_input_pipeline(pipeline.spec), "rowwise network task bypassed pipeline");
                 client.submit(server.incarnation(),pipeline);

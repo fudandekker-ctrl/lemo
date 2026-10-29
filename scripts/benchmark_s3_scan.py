@@ -21,11 +21,13 @@ from http_observer import HttpObserver, counter_delta
 
 
 def seed_catalog(endpoint, table):
-    from grpc_transport import rpc
-    payload = (f'CSPARK_CATALOG 1 commit\n"seed" "{table.metadata.table_uuid}" "orders" 0 '
-               f'"{table.metadata_location}"\n2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
-    if not rpc(endpoint, 6, payload, timeout=10).startswith('CSPARK_CATALOG 1 ok\n'):
-        raise RuntimeError('Catalog fixture registration failed')
+    from grpc_transport import channel,call,_messages
+    import importlib
+    m=_messages();v=importlib.import_module('values_pb2')
+    request=m.CatalogCommit(request_id='seed',table_id=str(table.metadata.table_uuid),name='orders',metadata_uri=table.metadata_location,
+        schema=[v.ColumnField(id=1,name='user_id',nullable=True),v.ColumnField(id=2,name='amount',nullable=True)])
+    with channel(endpoint) as connection:response=call(connection,'Catalog','Commit',request,timeout=10)
+    if not response.HasField('snapshot'):raise RuntimeError('Catalog fixture registration failed')
 
 
 def main():

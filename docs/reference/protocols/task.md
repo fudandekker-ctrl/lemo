@@ -2,16 +2,18 @@
 
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
+内部 RPC 使用生成的 Protobuf TaskSpec、LocalPlan、RemoteTask、ResultManifest；方法定义见[transport](transport.md)。以下版本号描述独立保存格式及 inventory 的能力门禁，不是网络文本信封。
+
 ## 协议对象和版本
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
 | Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
-| Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
+| Remote | v8 | 输入定位、来源分类、发布目标、全部 Exchange 摘要和独立缓存资格 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前托管集群准入要求 Task 5 / Remote 7 及固定 DuckDB 版本，见[Registry 校验](../../../src/master/cluster/registry.cpp)。编码器按实际字段选用兼容版本，不把最高版本当作所有消息的固定前缀；未知能力必须拒绝，不能降级重提为另一输出用途。混合版本滚动部署没有由兼容 reader 自动得到验证。
+当前托管集群准入要求 Task 5 / Remote 8 及固定 DuckDB 版本，见[Registry 校验](../../../src/master/cluster/registry.cpp)。编码器按实际字段选用兼容版本，不把最高版本当作所有消息的固定前缀；未知能力必须拒绝，不能降级重提为另一输出用途。混合版本滚动部署没有由兼容 reader 自动得到验证。
 
 ## 身份与发布
 
@@ -65,11 +67,11 @@ LocalPlan payload 最多 8 MiB，单个列表最多 10000、累计计数最多 1
 
 Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
 
-## Remote v7 广播证明
+## Remote v8 输入证明与缓存资格
 
-广播标记保存输入索引和选中完整块 SHA-256，要求完整 Exchange 文件，不与 URI、empty、range 或 native_write 混用。Worker 下载后核对字节与摘要，失败按对应索引报告 FetchFailed。恢复还须核对原 Broadcast 端口与选中回执。
+Remote v8 的 input_sha256 保存所有 Exchange 输入索引和选中完整块 SHA-256；broadcast_inputs 仅决定缓存资格，且必须与对应输入摘要一致。广播标记要求完整 Exchange 文件，不与 URI、empty 或 range 混用。Worker 下载后核对字节与摘要，失败按对应索引报告 FetchFailed。恢复对全部输入摘要核对选中回执，对广播资格另外核对原消费端口。网络使用 `Worker.SubmitTaskRequest` 的结构化 RemoteTask/TaskSpec/LocalPlan；本节文本编码仅用于本地保存与检查点。
 
-有证明的完整 payload 才可按既有容量和生命周期规则复用；未标记的旧输入仍是普通下载。Remote v6 原生写入和 v7 广播封装各有适用范围，不能只按最大版本推断字段组合有效。
+有证明且具有缓存资格的完整 payload 才可按既有容量和生命周期规则复用；普通 Exchange 即使不缓存，也必须下载后核对选中摘要。旧保存格式的解码不构成匹配新网络服务的执行保证。
 
 ## 旧格式明细与证据
 

@@ -7,14 +7,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "common": {"common"},
+    "client": {"client", "common", "plan", "protocol", "transport"},
     "transport": {"transport", "common"},
     "protocol": {"protocol", "common", "transport", "storage"},
     "plan": {"plan", "common", "protocol", "storage"},
     "executor": {"executor", "common"},
     "storage": {"storage", "common", "executor"},
-    "frontend": {"frontend", "plan", "common", "protocol", "transport"},
+    "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"master", "plan", "common", "protocol", "storage", "transport", "executor"},
-    "worker": {"worker", "common", "protocol", "storage", "transport", "executor"},
+    "worker": {"worker", "client", "common", "protocol", "storage", "transport", "executor"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "transaction": {"transaction", "table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
@@ -102,6 +103,7 @@ def main():
         occurrences = references.count(source)
         isolated_foundations = {
             "src/common/schema.cpp", "src/catalog/metadata_client.cpp",
+            "src/catalog/metadata_rpc_client.cpp", "src/catalog/metadata_wire.cpp", "src/transport/value_wire.cpp",
             "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp",
             "src/transport/endpoint.cpp", "src/transport/client.cpp", "src/transport/server.cpp", "src/transport/rpc_pool.cpp",
         }

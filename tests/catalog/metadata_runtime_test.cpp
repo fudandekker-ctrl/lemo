@@ -93,18 +93,18 @@ int main() {
         }
         {
             metadata::Service service(root);
-            NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root,
-                                 [&](const std::string &wire) { return service.request(wire); });
+            NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+            service.install_rpc(server);
             server.start();
             MetadataClient c(server.endpoint());
-            rejects(MetadataErrorCode::Validation, [&] { c.call("acquire"); });
+            rejects(MetadataErrorCode::Validation, [&] { c.acquire({"local","default",""},"invalid",-1); });
             check(c.list_catalogs().size() == 1, "initial catalog");
             c.create_catalog("analytics", "create-analytics");
             c.create_catalog("analytics", "create-analytics");
             catalog_id = c.describe_catalog("analytics").id;
             check(c.describe_catalog("analytics").type == "sqlite-iceberg", "catalog type");
-            rejects(MetadataErrorCode::Unsupported, [&] { c.call_v2("acquire"); });
-            rejects(MetadataErrorCode::Validation, [&] { c.call_v2("table-describe \"analytics\" \"sales\" \"orders\" trailing"); });
+            rejects(MetadataErrorCode::Validation, [&] { c.describe_table_v2({"analytics","sales",""}); });
+            rejects(MetadataErrorCode::Validation, [&] { c.describe_table_v2({"analytics","sales","bad/name"}); });
 
             rejects(MetadataErrorCode::Conflict, [&] { c.create_catalog("other", "create-analytics"); });
             rejects(MetadataErrorCode::Conflict, [&] { c.create_catalog("analytics", "duplicate"); });
@@ -135,13 +135,9 @@ int main() {
             check(info.schema == schema && info.format == "iceberg" && info.ownership == "managed" &&
                   info.revision == 1 && info.snapshot == 0 && !info.location.empty(), "table description");
             check_contract(c, t, schema);
-            const auto raw_v1 = service.request("CSPARK_METADATA 1 table-describe \"analytics\" \"sales\" \"orders\"");
-            std::ostringstream expected_v1; metadata_table_info(expected_v1, info);
-            check(raw_v1 == expected_v1.str(), "v1 wire format changed");
-            check(service.request("CSPARK_METADATA 3 table-describe").rfind("CSPARK_METADATA_ERROR 1 ", 0) == 0, "unknown version accepted");
-            const auto layout=c.call("table-layout \"analytics\" \"sales\" \"orders\" \""+metadata+"\"");
-            check(layout.rfind("CSPARK_TABLE_LAYOUT 2 ",0)==0 && layout.find(table_id)!=std::string::npos,"table layout identity");
-            check(layout.substr(layout.size()-7)=="0 1 0 0","unpartitioned specification only");
+            const auto layout=c.describe_layout(t,metadata);
+            check(layout.table.table_id==table_id && layout.table.metadata==metadata,"table layout identity");
+            check(layout.layout.default_spec_id==0 && layout.layout.specs.size()==1 && layout.layout.specs[0].fields.empty(),"unpartitioned specification only");
             check(c.describe_table({"local", "sales", "orders"}).table_id != table_id, "catalog isolation");
             check(c.describe_table({"analytics", "other", "orders"}).table_id != table_id, "namespace isolation");
             check(c.table_exists(t) && !c.table_exists({"analytics", "sales", "absent"}), "existence");
@@ -205,8 +201,8 @@ int main() {
         sql(root, "UPDATE ice_catalogs SET managed=0 WHERE name='analytics'");
         {
             metadata::Service service(root);
-            NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root,
-                                 [&](const std::string &wire) { return service.request(wire); });
+            NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+            service.install_rpc(server);
             server.start(); MetadataClient c(server.endpoint());
             check(c.describe_catalog("analytics").id == catalog_id, "restart catalog identity");
             auto info = c.describe_table(t);

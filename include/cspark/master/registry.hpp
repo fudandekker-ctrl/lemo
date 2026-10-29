@@ -1,5 +1,4 @@
 #pragma once
-#include "cspark/protocol/cluster.hpp"
 #include "cspark/master/resources.hpp"
 #include <map>
 #include <mutex>
@@ -73,6 +72,4 @@ private:
     bool valid(const SchedulingWorker &);
     void finish_query(const SchedulingWorker &, const std::string &, bool);
 };
-// Returns true when the command is handled; query commands belong to QueryService.
-bool handle_membership_request(ClusterRegistry &, const std::string &, std::string &response);
 } // namespace cspark

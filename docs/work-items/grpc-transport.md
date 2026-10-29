@@ -2,7 +2,7 @@
 
 ## 范围与状态
 
-基线为 `c15b1ce`。统一替换项目自有 CSP1 transport，包括控制消息和 artifact 文件流；不改变 PG 客户端、S3/HDFS、外部表适配协议，也不改变 Task/Attempt、注册、选中输出、事务和恢复权威。现有角色消息编码保留在 gRPC bytes 字段中。迁移源码已实现；下面分别记录完整回归与最终受影响制品的专项验证，不将本机功能验证作为部署或性能证明。
+初始传输替换基线为 `c15b1ce`；类型化业务接口的实现基线为 `e72d387`。内部网络统一使用 gRPC，包括业务方法、结构化计划/Task/结果/元信息，以及 artifact 文件流；不保留 command/body 或 status/body 信封。PG 客户端、S3/HDFS、表格式本机适配，以及 Task/Attempt、成员、输出选择、事务和恢复权威保持。保存计划、检查点、事务日志和本地 C ABI 的独立格式不是网络消息。
 
 契约唯一维护于[transport](../reference/protocols/transport.md)。旧内部端点不兼容，需要协调升级；不长期保留第二套 transport。
 
@@ -21,7 +21,33 @@
 
 尚未证明：跨平台与物理多机性能、TLS、任意混合版本升级、初始化后未 exec 子进程调用安全、gRPC 内部全部资源的全局硬上限。此次不声称迁移 Spark RPC 或 Shuffle 实现；采用的是 gRPC 自身通信机制。
 
-## 验证结果与边界
+## 类型化业务接口与输入完整性
+
+`Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 由明确的方法/请求/响应组成。values.proto 表达 Schema、表达式、LocalPlan、BoundPlan、Task、清单与资源；不把旧文本放回新的 bytes 字段。gRPC 仅传送本身有字节语义的文件块、结果单元格及明确不透明的连接器上下文。具体职责和限制只维护在[transport](../reference/protocols/transport.md)及各角色协议。
+
+采用固定 gRPC 的类型化 Stub/CallbackService、ClientContext 总 deadline、TryCancel、DefaultReactor/Finish 生命周期；阻塞工作继续进入原有有界池，生命周期控制与普通控制适度隔离。channel 默认缓存 128 项，可在首次使用前配置；淘汰不撤销在途引用。客户端不添加框架业务重放，服务端不把 deadline 当作回滚。
+
+实际重新检查 gRPC 固定提交的 `examples/cpp/route_guide/route_guide_callback_server.cc`、`include/grpcpp/support/server_callback.h`，以及 `test/cpp/end2end/client_callback_end2end_test.cc` 中的类型化调用、取消及终态测试。没有迁移 Spark RPC，也没有检查 gRPC TLS/认证或物理多机性能实现。
+
+Shuffle 对照 Spark 4.0.1 的 `core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala` 及同路径测试 Suite：损坏块不能作为成功输入，FetchFailed 必须保留块/生产者身份并交原调度恢复。这里沿用已有不可变文件 SHA-256、输入索引和 DAGScheduler 失效路径，不引入 Spark 的 Netty、checksum 诊断 RPC 或另一个 Attempt 权威。所有 Exchange 输入的摘要从 Tracker 经 SubmitTask 到 Reader，缓存资格另行表达；在下载、流水消费及缓存之前校验。保存 Remote v8 和已有检查点读取代码也核对全部输入摘要；这不恢复已退出 master 的查询接管能力。当前运行时仍按既有 DAG/Attempt 处理 FetchFailed，进程重启恢复不在此次验收范围。
+
+BoringSSL 固定提交未升级。Gitiles 的归档生成时间戳导致归档 SHA 不同，bootstrap 增加固定内容摘要：覆盖路径、成员类型、权限、链接和文件字节，不把仅时间戳变化当作源码变化；文件/模式/链接变化及损坏下载仍拒绝。主 C++17 与独立 C++23 仍分别编译，不复用另一活动 checkout 的构建对象。
+
+类型化迁移的聚焦验证已覆盖普通 Shuffle 同长度损坏拒绝、无摘要输入拒绝、控制队列隔离、缓存引用淘汰、结果游标、成员上报/重连、Worker 资源、PG Catalog 响应丢失、元信息事务/故障和工具适配。模块边界、文档链接与 runner 契约检查通过；迭代报告按各自制品解释。最终验收使用完整注册集合，因为这次改变公共 transport、计划/Task/结果表示及全部角色消费者，无法仅凭局部入口限定交互影响。
+
+以下历史报告只证明原传输制品，不能合并声称新协议已经全仓通过。
+
+## 类型化迁移最终验证
+
+环境为 macOS ARM64、本机回环、多进程 PG/master/Worker；主程序 C++17、独立 Metadata C++23 分别构建。全部准备、注册与执行经 `scripts/run_tests.py`，构建作业和测试资源槽位均为 4，未改变数据量、故障强度和超时。
+
+- 完整集合报告：`runs/test-runner/20261029T163103Z-fbd5764a/report.json`。116 个主入口中 115 通过，独立 Metadata 2/2、辅助入口 7/7 通过；共 124/125。transport_rpc 在原 60 秒限制内以 46.89 秒通过。覆盖计划/Task/结果、PG 类型和查询语义、成员与资源、响应丢失、Shuffle、原生 Catalog/Metadata、HDFS/S3/Iceberg/Hudi、Console 及模块/部署/文档/runner 检查。
+- 唯一失败为 cluster_service 在等待四个全局预留时错过观测窗口。保留的事件显示两组任务确有约 0.29 秒同时运行；逐次启动 CLI 查询会错过这一短窗口。仅将该小段提交/成员观测改为复用同一类型化连接，保留原 500000000 行 range 工作量、Worker SIGKILL、重试、旧 Attempt 排除及全部断言。
+- 最终专项报告：`runs/test-runner/20261029T164642Z-114bb2ba/report.json`，cluster_service 以 22.44 秒通过。所用 cspark、cluster_service_fixture、aggregate_contract_fixture 的 SHA-256 均与完整报告一致；最后没有改变生产实现，因此复用完整集合中其他 124 项证据，没有重跑全套。不能将这两个报告描述成“一次完整回归全绿”。
+
+剩余边界：没有验证物理多机或万级节点性能、Linux 发布包、TLS/认证、混合版本升级，也没有启用已退役的 master 重启查询接管测试。固定上游及采用/保留差异见上文；本次不声称迁移 Spark RPC 或整个 Shuffle 实现。交付分支为 `codex/typed-grpc`，改动尚未提交或推送。
+
+## 初始传输替换的历史验证
 
 环境为 macOS ARM64，本机 loopback，多进程 master/Worker/PG 及独立 C++23 元信息服务；主构建 Debug，独立服务 Release。全部准备、注册与执行均经 `scripts/run_tests.py`，构建作业 8，最终回归测试资源槽位 4，保持原数据量、故障与超时。
 

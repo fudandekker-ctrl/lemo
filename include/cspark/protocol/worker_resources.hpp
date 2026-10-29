@@ -22,6 +22,7 @@ struct WorkerResourceStatus {
     std::string state = "applied", request_id, error;
     WorkerResourceConfig effective, target;
 };
+void validate_worker_resource_status(const WorkerResourceStatus &);
 std::string encode_worker_resource_status(const WorkerResourceStatus &);
 WorkerResourceStatus decode_worker_resource_status(const std::string &);
 } // namespace cspark

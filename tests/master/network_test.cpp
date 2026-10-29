@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include "cspark/worker/server.hpp"
@@ -114,29 +115,27 @@ void verify_statistics(const fs::path &job, const std::string &query, bool succe
 }
 
 void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &session, const cspark::RemoteTask &task) {
-    std::ostringstream payload;
-    payload << std::quoted(session) << '\n' << cspark::encode_remote_task(task);
-    struct LostReply : cspark::wire::Transport::Service {
-        std::unique_ptr<cspark::wire::Transport::Stub> upstream;
-        grpc::Status Call(grpc::ServerContext *, const cspark::wire::Request *request,
-                          cspark::wire::Response *response) override {
+    struct LostReply : cspark::wire::Worker::Service {
+        std::unique_ptr<cspark::wire::Worker::Stub> upstream;
+        grpc::Status SubmitTask(grpc::ServerContext *, const cspark::wire::SubmitTaskRequest *request,
+                                cspark::wire::Ack *response) override {
             grpc::ClientContext context;
             context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(3));
-            const auto status=upstream->Call(&context,*request,response);
-            check(status.ok() && response->status()==0,"submit was not accepted before losing response");
+            const auto status=upstream->SubmitTask(&context,*request,response);
+            check(status.ok() && response->state()=="accepted","submit was not accepted before losing response");
             return {grpc::StatusCode::UNAVAILABLE,"injected lost submit reply"};
         }
     } proxy;
-    proxy.upstream=cspark::wire::Transport::NewStub(grpc::CreateChannel(endpoint.str(),grpc::InsecureChannelCredentials()));
+    proxy.upstream=cspark::wire::Worker::NewStub(grpc::CreateChannel(endpoint.str(),grpc::InsecureChannelCredentials()));
     grpc::ServerBuilder builder;int port=0;
     builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
     builder.RegisterService(&proxy);auto server=builder.BuildAndStart();
     check(server && port>0,"cannot start lost reply proxy");
-    auto stub=cspark::wire::Transport::NewStub(grpc::CreateChannel("127.0.0.1:"+std::to_string(port),grpc::InsecureChannelCredentials()));
+    auto stub=cspark::wire::Worker::NewStub(grpc::CreateChannel("127.0.0.1:"+std::to_string(port),grpc::InsecureChannelCredentials()));
     grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(3));
-    cspark::wire::Request request;request.set_command(2);request.set_body(payload.str());
-    cspark::wire::Response response;
-    check(stub->Call(&context,request,&response).error_code()==grpc::StatusCode::UNAVAILABLE,"lost submit reply was delivered");
+    cspark::wire::SubmitTaskRequest request;request.set_incarnation(session);*request.mutable_task()=cspark::protobuf::to_wire(task);
+    cspark::wire::Ack response;
+    check(stub->SubmitTask(&context,request,&response).error_code()==grpc::StatusCode::UNAVAILABLE,"lost submit reply was delivered");
     server->Shutdown();server->Wait();
 }
 
@@ -1866,10 +1865,11 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
 }
 
-// Use the public framing here so an old peer can be emulated independently.
+// Exercise generated stubs independently of the project client wrapper.
 void run_rpc_reuse(const fs::path &root) {
     std::atomic<int> calls{0};
-    cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "reuse",
+    cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "reuse");
+    cspark::test_rpc::EchoService echo(server,
         [&](const std::string &payload) -> std::string {
             ++calls;
             if (payload == "drop") throw cspark::NetworkError("lost reply");
@@ -1881,9 +1881,9 @@ void run_rpc_reuse(const fs::path &root) {
     // Long-call stress belongs to transport_rpc; here check the role lifecycle.
     for (int i = 0; i < 100; ++i)
         check(client.health() == server.incarnation(), "reused health mismatch");
-    rejects([&] { client.service("error"); }, "application error");
-    check(client.service("ok") == "ok", "application error corrupted stream");
-    rejects([&] { client.service("drop"); }, "lost reply");
+    rejects([&] { cspark::test_rpc::echo(client,"error"); }, "application error");
+    check(cspark::test_rpc::echo(client,"ok") == "ok", "application error corrupted stream");
+    rejects([&] { cspark::test_rpc::echo(client,"drop"); }, "lost reply");
     check(calls == 3, "user request was replayed after lost reply");
     check(client.health() == server.incarnation(), "broken stream was reused");
     const auto file = root / "payload";
@@ -1897,8 +1897,8 @@ void run_rpc_reuse(const fs::path &root) {
         channels.push_back(grpc::CreateChannel(server.endpoint().str(),grpc::InsecureChannelCredentials()));
         auto stub=cspark::wire::Transport::NewStub(channels.back());
         grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(1));
-        cspark::wire::Request request;request.set_command(1);cspark::wire::Response response;
-        check(stub->Call(&context,request,&response).ok(),"idle channel setup failed");
+        cspark::wire::HealthResponse response;
+        check(stub->Health(&context,cspark::wire::Empty{},&response).ok(),"idle channel setup failed");
     }
     check(client.health()==server.incarnation(),"idle channels blocked RPC workers");
     std::cout << "PASS gRPC lifecycle, idle channels, errors, no replay and file transfer\n";
