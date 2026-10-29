@@ -62,7 +62,7 @@ def assert_shared_hash_join(physical):
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
-    'domain-adoption', 'statistics-contract', 'source-statistics', 'optimizer',
+    'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
     'compound-exists', 'comparison-exists', 'expression-exists', 'scalar-consumers',
     'integer-series', 'timestamptz-range', 'count-domains', 'regr-demand',
