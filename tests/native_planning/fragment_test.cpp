@@ -1082,6 +1082,74 @@ void native_scalar_value_contracts() {
     }
 }
 
+void set_operation_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);
+    register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    const NativeTaskSource a{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> sources{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
+    const Schema output{{1,"k",{},true}};
+    const std::vector<std::pair<std::string,NativeQueryKind>> modes{
+        {"INTERSECT",NativeQueryKind::IntersectDistinct},{"INTERSECT ALL",NativeQueryKind::IntersectAll},
+        {"EXCEPT",NativeQueryKind::ExceptDistinct},{"EXCEPT ALL",NativeQueryKind::ExceptAll}};
+    for(const auto &mode:modes) {
+        const auto sql="SELECT k FROM cspark_fragment_input_1() "+mode.first+" SELECT k FROM cspark_fragment_input_2() ORDER BY k NULLS FIRST";
+        auto graph=plan_native_query(connection,parse(connection,sql));
+        const auto before=serialize_native_fragment(connection,graph).payload;
+        const auto complete=lower_native_query(connection,graph,sources,output,5);
+        const auto &final=complete.stages.back();
+        require(final.tasks.size()==1 && final.native_fragment->format_version==11 && final.native_fragment->set_operations &&
+            native_task_protocol(*final.native_fragment)==18 && final.native_fragment->composition &&
+            final.native_fragment->partitioning.scope==NativePartitionScope::Single,"set operation missing complete Task18 domain");
+        require(final.tasks[0].input_ports.size()==2 &&
+            std::all_of(final.tasks[0].input_ports.begin(),final.tasks[0].input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Gather;}),
+            "set operation did not retain complete branches");
+        size_t files=0;for(const auto &stage:complete.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)files+=!input.file.empty();
+        require(files==4 && serialize_native_fragment(connection,graph).payload==before,"set lowering changed fixed source domain or caller graph");
+        auto missing=complete;missing.stages.back().tasks[0].inputs.pop_back();missing.stages.back().tasks[0].input_ports.back().inputs.pop_back();
+        fails([&]{validate_plan(missing);},"incomplete broadcast/gather read");
+        auto wire=serialize_native_fragment(connection,graph);
+        auto actual=run(connection,wire,bind_inputs(connection,true));
+        auto expected=connection.Query("SELECT k FROM a "+mode.first+" SELECT k FROM b ORDER BY k NULLS FIRST");
+        require(actual==collect(*expected),"set bag/NULL semantics changed after native restore");
+        auto downgrade=wire;downgrade.set_operations=false;
+        fails([&]{(void)restore_native_fragment(connection,downgrade,bind_inputs(connection,true));},"set operation graph capability mismatch");
+        auto hash=wire;hash.partitioning=NativePartitionContract{NativePartitionScope::HashDistinct,{{1,0}}};
+        fails([&]{(void)restore_native_fragment(connection,hash,bind_inputs(connection,true));},"set operations require complete Single");
+
+        BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=12;owned.native_root=3;
+        owned.relational=LogicalPlan{};owned.relational->relations={{1,"a","s1",TableDefinition({},a.schema)},{2,"b","s2",TableDefinition({},b.schema)}};
+        owned.relational->output_schema=output;
+        for(const auto &input:std::vector<NativeTaskSource>{a,b}) {
+            NativeQueryBlock leaf;leaf.inputs={{input.port,0,"s1",input.schema}};leaf.joins={{1,0,0,NativeJoinKind::Inner,{}}};leaf.join_root=1;
+            leaf.projections={{"k",bind_column(1,"s1",input.schema,"k")}};leaf.output_schema=output;owned.native_blocks.push_back(leaf);
+        }
+        NativeQueryBlock root;root.kind=mode.second;root.left=1;root.right=2;root.output_schema=output;owned.native_blocks.push_back(root);
+        const auto compiled=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),
+            {{"a",TableDefinition({"/a.parquet"},a.schema)},{"b",TableDefinition({"/b.parquet"},b.schema)}},5);
+        require(compiled.stages.back().native_fragment->set_operations && compiled.stages.back().native_fragment->format_version==11,
+            "owned v12 set kind lost native set operation");
+        // The owned compiler uses its catalog relation identities (a/b), not
+        // this test's orders@snapshot/dimension@snapshot proxy identities.
+        // Rebuild in a genuinely independent receiver with the task contracts.
+        d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);setup(receiver);
+        const auto &task_fragment=*compiled.stages.back().native_fragment;
+        auto detached=restore_native_task_plan(receiver,task_fragment);
+        auto detached_wire=serialize_native_fragment(receiver,detached);
+        std::vector<NativeFragmentInput> detached_inputs;
+        for(const auto &source:task_fragment.sources)detached_inputs.push_back({native_source_definition(source),
+            query(receiver,source.port==1?"SELECT k,v,unused FROM a":"SELECT k,label FROM b")});
+        auto detached_rows=run(receiver,detached_wire,detached_inputs);
+        auto detached_expected=receiver.Query("SELECT k FROM a "+mode.first+" SELECT k FROM b");
+        auto reference=collect(*detached_expected);std::sort(detached_rows.begin(),detached_rows.end());std::sort(reference.begin(),reference.end());
+        require(detached_rows==reference,"owned set type/ALL choice changed after planner destruction");
+    }
+    auto plain=plan_native_query(connection,parse(connection,"SELECT k FROM cspark_fragment_input_1()"));
+    auto forged=serialize_native_fragment(connection,plain);forged.set_operations=true;
+    fails([&]{(void)restore_native_fragment(connection,forged,bind_inputs(connection));},"set operation graph capability mismatch");
+}
+
 void complete_join_stage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr);d::Connection connection(database);
@@ -1272,6 +1340,7 @@ int main() {
         multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        set_operation_stage_contracts();
         complete_join_stage_contracts();
         native_typed_value_contracts();
         native_scalar_value_contracts();

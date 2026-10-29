@@ -84,6 +84,10 @@ Worker 重建核对实际图和分区能力，旧 Worker 在派发前拒绝所�
 普通 Join/聚合/Top-N 的旧分区证明和编码保持原合同。
 范围与验证见[查询组合记录](../work-items/native-query-composition.md)。
 
+Native Query v12 补齐 INTERSECT/EXCEPT 的 DISTINCT/ALL，adapter只保留集合身份、分支和公共类型，
+由DuckDB原生集合执行NULL等价及bag次数。含新集合的闭合图先完整Gather，
+实际图需格式11/Task18，不重用UNION ALL拼接或单输入去重分布证明；见[集合记录](../work-items/native-set-operations.md)。
+
 Native Query v10 接入 row_number/rank/dense_rank 和普通 COUNT/SUM/MIN/MAX/AVG 窗口调用，
 沿完整 QueryNode 保留 PARTITION BY、ORDER BY 及 ROWS frame。分区完整性由 master 保证：
 同规格窗口按真实分区键 Hash，无分区或未证明形状 Gather，局部排序、排名及 frame 聚合交 DuckDB。

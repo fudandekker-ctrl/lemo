@@ -186,9 +186,9 @@ struct Adapter {
         BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=9;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){const auto &b=q.native_block[n];NativeQueryBlock out;
-            require(b.kind<=2 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
+            require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
             require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || b.target),"native block ABI arrays");
-            out.kind=static_cast<NativeQueryKind>(b.kind);out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
+            out.kind=static_cast<NativeQueryKind>(b.kind);if(b.kind>=3)result.native_query_version=12;out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
             out.output_schema=composition_schema(b.schema,b.outputs);native_schemas.clear();
             for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields);native_schemas.push_back(schema);out.inputs.push_back({input.source,input.query,text(input.alias),std::move(schema)});}
             if(b.kind)native_schemas.push_back(out.output_schema);

@@ -36,7 +36,10 @@ Native Query v9 接入派生表、非递归 CTE、普通 SELECT DISTINCT、UNION
 求值安全的共享物化 CTE 单独生产一次，各消费者复用其选中分区输出，并沿既有依赖恢复。
 可能改变提前停止/错误需求的 CTE 区域及未证明的去重形状保留完整 Gather 回退；格式 6 / Task v12 合同不变。
 执行边界和验证见[分布式组合记录](../work-items/native-composition-distribution.md)。
-递归/相关 CTE、lateral、DISTINCT ON、INTERSECT/EXCEPT 不由这批自动开放。
+Native Query v12另接INTERSECT/EXCEPT的DISTINCT/ALL，按闭合集合区域完整Gather；
+NULL等价和bag次数由DuckDB原生集合执行，不套UNION ALL拼接或单输入HashDistinct。
+实际集合图需格式11/Task18，见[集合记录](../work-items/native-set-operations.md)。
+递归/相关CTE、lateral、DISTINCT ON仍未由原生路径开放。
 实际覆盖见[查询组合记录](../work-items/native-query-composition.md)。
 Native Query v10 接入常用排名 row_number/rank/dense_rank 和 ROWS 窗口 COUNT/SUM/MIN/MAX/AVG，
 可组合 Join、分组后窗口、派生过滤、CTE 及排序切片。可证明分区键走 HashWindow，整分区到单桶后

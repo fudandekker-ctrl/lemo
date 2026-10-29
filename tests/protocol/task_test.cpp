@@ -270,6 +270,27 @@ void protocol_tests(const fs::path &root) {
             if(which==4)bad.native_fragment->partitioning.keys={{1,1}};
             rejects([&]{cspark::encode_task_spec(bad);},"invalid complete ANY Join capability");
         }
+        auto sets=frames;sets.native_fragment->format_version=11;sets.native_fragment->set_operations=true;
+        sets.native_fragment->any_join=true;
+        const auto version18=cspark::encode_task_spec(sets);
+        require(version18.rfind("CSPARK_TASK 18\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version18))==version18,
+            "native set operations Task18 roundtrip preserves graph capabilities");
+        auto downgrade18=version18;downgrade18.replace(0,std::string("CSPARK_TASK 18").size(),"CSPARK_TASK 16");
+        rejects([&]{cspark::decode_task_spec(downgrade18);},"set operations Task downgrade accepted");
+        sets.inputs={{{},0,"file:///fixed/set-input.parquet"}};
+        require(cspark::required_task_protocol(sets)==18 && cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(sets)))==cspark::encode_task_spec(sets),
+            "set object input reduced graph protocol to Task17");
+        auto bad_object_version=cspark::encode_task_spec(sets);bad_object_version.replace(0,std::string("CSPARK_TASK 18").size(),"CSPARK_TASK 17");
+        rejects([&]{cspark::decode_task_spec(bad_object_version);},"object Task17 accepted set graph");
+        for(unsigned which=0;which<5;++which) {
+            auto bad=sets;
+            if(which==0)bad.native_fragment->set_operations=false;
+            if(which==1)bad.native_fragment->format_version=10;
+            if(which==2)bad.native_fragment->composition=false;
+            if(which==3)bad.native_fragment->partitioning={cspark::NativePartitionScope::HashDistinct,{{1,1}}};
+            if(which==4)bad.native_fragment->window=false;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid native set capability");
+        }
         auto global_window=window;global_window.native_fragment->partitioning={};
         global_window.native_fragment->composition=true;global_window.native_fragment->state_codec=true;
         require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(global_window)))==cspark::encode_task_spec(global_window),

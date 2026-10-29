@@ -284,6 +284,17 @@ int main(){
             Handle value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(value),error.message);const std::string wire=cspark_pg_plan_wire(value.get());
             check(decode_bound_plan(wire).native_blocks.size()==2 && cspark_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
             blocks[1].distinct=0;Handle changed(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed),error.message);check(!cspark_pg_native_signature(wire.c_str(),changed.get(),&error),"cached DISTINCT changed silently");
+            CsparkPgNativeBlock set_blocks[3]{blocks[0],blocks[1],{}};
+            set_blocks[1].distinct=0;set_blocks[2].left=1;set_blocks[2].right=2;set_blocks[2].outputs=1;set_blocks[2].schema=&output;
+            auto set_compose=compose;set_compose.native_blocks=3;set_compose.native_root=3;set_compose.native_block=set_blocks;
+            for(uint32_t kind=3;kind<=6;++kind) {
+                set_blocks[2].kind=kind;Handle set_value(cspark_pg_adapt_native_query(&set_compose,&error),cspark_pg_plan_free);check(bool(set_value),error.message);
+                const std::string set_wire=cspark_pg_plan_wire(set_value.get());const auto set_plan=decode_bound_plan(set_wire);
+                check(set_plan.native_query_version==12 && unsigned(set_plan.native_blocks.back().kind)==kind && encode_bound_plan(set_plan)==set_wire,"native INTERSECT/EXCEPT ABI kind/version");
+                set_blocks[2].kind=kind==6?3:kind+1;Handle changed_set(cspark_pg_adapt_native_query(&set_compose,&error),cspark_pg_plan_free);
+                check(bool(changed_set) && !cspark_pg_native_signature(set_wire.c_str(),changed_set.get(),&error),"cached set operation changed silently");
+            }
+            set_blocks[2].kind=7;Handle invalid_set(cspark_pg_adapt_native_query(&set_compose,&error),cspark_pg_plan_free);check(!invalid_set,"unknown native set kind accepted");
             CsparkPgNativeWindow rank{};rank.function="row_number";rank.type=0;rank.start=0;rank.end=2;
             CsparkPgExpr reference{CSPARK_PG_WINDOW,0,0,1,0,nullptr,nullptr};CsparkPgOutput rank_target{"__pg_col_1",&reference};CsparkPgField rank_output{1,0,0,0,0,"__pg_col_1"};
             blocks[1].windows=1;blocks[1].window=&rank;blocks[1].target=&rank_target;blocks[1].schema=&rank_output;

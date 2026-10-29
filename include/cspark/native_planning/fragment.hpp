@@ -49,6 +49,7 @@ struct NativeFragment {
     bool window = false;
     bool window_frames = false;
     bool any_join = false; // Complete-domain LogicalAnyJoin capability.
+    bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
     std::optional<NativeTopNContract> topn;
 };
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);

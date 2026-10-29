@@ -286,3 +286,7 @@ Worker 的显式兼容错误函数只负责执行已降低的类型化守卫，�
 `plan/native_scalar.hpp` 为原生owned值的公开scalar名字/元数门禁，依赖common已有合同；
 不含DuckDB类。native_planning按族构造原生表达式，私有语义占位符仍由拥有阶段控制，
 见[标量接入](../work-items/native-scalars.md)。
+
+原生集合扩展的v12查询块仍由plan/frontend拥有，native_planning将其构造为固定DuckDB
+SetOperationNode并保留INTERSECT/EXCEPT闭合区域，完整Gather复用现有source producer。
+format11/Task18与实际图set_operations能力归protocol，不新增角色依赖，见[集合记录](../work-items/native-set-operations.md)。

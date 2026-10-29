@@ -1567,6 +1567,14 @@ int main() {
                 const auto wire=encode_bound_plan(composed);check(wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_bound_plan(decode_bound_plan(wire))==wire);
                 // New frontend literal/parameter mappings use the existing v9
                 // CAST(VARCHAR) representation, not a new wire expression kind.
+                for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptDistinct,NativeQueryKind::ExceptAll}) {
+                    auto sets=composed;sets.native_query_version=12;sets.native_blocks.back().kind=kind;
+                    const auto set_wire=encode_bound_plan(sets);
+                    check(set_wire.rfind("CSPARK_NATIVE_QUERY 12",0)==0 && set_wire.find("CSPARK_NATIVE_COMPOSITION 4")!=std::string::npos &&
+                        encode_bound_plan(decode_bound_plan(set_wire))==set_wire);
+                    for(const auto version:{9u,10u,11u}) {auto old=sets;old.native_query_version=version;rejects([&]{encode_bound_plan(old);});}
+                }
+                auto unnecessary_v12=composed;unnecessary_v12.native_query_version=12;rejects([&]{encode_bound_plan(unnecessary_v12);});
                 auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;
                 auto &typed_block=typed.native_blocks[0];typed_block.materialized=false;
                 typed_block.projections.clear();typed_block.output_schema.clear();
@@ -1628,6 +1636,14 @@ int main() {
                 for(const auto exclusion:{NativeWindowExclusion::NoOthers,NativeWindowExclusion::CurrentRow,NativeWindowExclusion::Group,NativeWindowExclusion::Ties}){
                     extended_window.exclusion=exclusion;const auto encoded=encode_bound_plan(extended);check(encode_bound_plan(decode_bound_plan(encoded))==encoded);
                 }
+                auto mixed_sets=extended;mixed_sets.native_query_version=12;
+                NativeQueryBlock intersect;intersect.kind=NativeQueryKind::IntersectAll;intersect.left=1;intersect.right=1;
+                intersect.output_schema=mixed_sets.native_blocks[0].output_schema;mixed_sets.native_blocks.push_back(intersect);
+                mixed_sets.native_root=2;mixed_sets.relational->output_schema=intersect.output_schema;
+                const auto mixed_set_wire=encode_bound_plan(mixed_sets);
+                const auto mixed_set_value=decode_bound_plan(mixed_set_wire);
+                check(encode_bound_plan(mixed_set_value)==mixed_set_wire && mixed_set_value.native_blocks[0].windows[0].frame_unit==NativeWindowFrameUnit::Range &&
+                    mixed_set_value.native_blocks[0].windows[0].exclusion==NativeWindowExclusion::Ties);
                 for(const auto function:{"percent_rank","cume_dist"}){
                     auto fractional=windowed;fractional.native_query_version=11;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={TypeKind::Double};
                     auto fraction_reference=reference;fraction_reference.type={TypeKind::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={TypeKind::Double};fractional.relational->output_schema=fractional_block.output_schema;

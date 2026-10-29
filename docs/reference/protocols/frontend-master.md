@@ -146,6 +146,16 @@ Worker 新能力另按真实图的格式9/Task15 核验，见[任务协议](task
 边界 NULL/负值在前端导出当前值时检查（22004/22013），位于 DuckDB 优化前；
 不承诺复现 PG planner 完全消去窗口后竞争错误的时机。范围见[窗口实施记录](../../work-items/native-window.md)。
 
+### 原生 INTERSECT / EXCEPT 值信封
+
+Native Query v12 / `CSPARK_NATIVE_COMPOSITION 4` 追加查询块kind：
+IntersectDistinct=3、IntersectAll=4、ExceptDistinct=5、ExceptAll=6；Select/Union的0..2含义保持。
+仅存在新集合kind时使用v12，旧v9..11不得夹带。布局沿composition3，保留每块windows列表及frame字段，
+新信封可无窗口，也可与旧/新帧窗口组合；不能把“版本>=10”当成必须有窗口。
+左右分支、列位置与公共类型仍由owned描述保存，master构造原生SetOperationNode；
+不在adapter自行计数、去重或生成SEMI/ANTI关系。
+Worker最低能力由实际图另行核验，见[任务协议](task.md#task-v18-intersect--except)。
+
 ### 只规划解释 v1
 
 ```text

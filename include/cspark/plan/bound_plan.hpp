@@ -128,7 +128,7 @@ struct NativeQueryWindow {
     NativeWindowFrameUnit frame_unit = NativeWindowFrameUnit::Rows;
     NativeWindowExclusion exclusion = NativeWindowExclusion::NoOthers;
 };
-enum class NativeQueryKind { Select, UnionAll, UnionDistinct };
+enum class NativeQueryKind { Select, UnionAll, UnionDistinct, IntersectDistinct, IntersectAll, ExceptDistinct, ExceptAll };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
     std::string alias;

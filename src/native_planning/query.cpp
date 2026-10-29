@@ -197,8 +197,14 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
         const auto &block=query.native_blocks.at(id-1);
         d::unique_ptr<d::QueryNode> result;
         if(block.kind!=NativeQueryKind::Select) {
-            auto set=d::make_uniq<d::SetOperationNode>();set->setop_type=d::SetOperationType::UNION;
-            set->setop_all=block.kind==NativeQueryKind::UnionAll;
+            auto set=d::make_uniq<d::SetOperationNode>();
+            switch(block.kind) {
+            case NativeQueryKind::UnionAll:case NativeQueryKind::UnionDistinct:set->setop_type=d::SetOperationType::UNION;break;
+            case NativeQueryKind::IntersectAll:case NativeQueryKind::IntersectDistinct:set->setop_type=d::SetOperationType::INTERSECT;break;
+            case NativeQueryKind::ExceptAll:case NativeQueryKind::ExceptDistinct:set->setop_type=d::SetOperationType::EXCEPT;break;
+            default:throw std::invalid_argument("invalid native set operation");
+            }
+            set->setop_all=block.kind==NativeQueryKind::UnionAll || block.kind==NativeQueryKind::IntersectAll || block.kind==NativeQueryKind::ExceptAll;
             for(auto child:{block.left,block.right}) {
                 auto statement=d::make_uniq<d::SelectStatement>();statement->node=build(child);
                 auto ref=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier("__set_input"));

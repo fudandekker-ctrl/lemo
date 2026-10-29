@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v17 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v18 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 17 / Remote 7；托管集群接受 Task 5..17 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 18 / Remote 7；托管集群接受 Task 5..18 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -363,3 +363,16 @@ URI须精确、无glob；path/bytes/empty不能同时携带，不接受range。�
 Worker按既有输入配置解析共享file、S3与HDFS，再把明确locations绑定至原生scan；不能枚举新对象。
 来源URI不进入原生计算载荷，EXPLAIN报告每Stage真实最低Task能力。
 见[固定对象接入](../../work-items/native-object-sources.md)。
+
+
+### Task v18 INTERSECT / EXCEPT
+
+原生格式11在分区字段后保存
+`native_set_operations SET ANY WINDOW WINDOW_FRAMES COMPOSITION STATE_CODEC`。
+SET与COMPOSITION必须为1，其余位从实际图推导，WINDOW_FRAMES依赖WINDOW。
+实际INTERSECT/EXCEPT图仅允许Single无键完整域，无Top-N候选；同一图可保留ANY/窗口/状态codec，
+不能仅修改旧format冒充支持新集合节点。旧Worker17在派发前拒绝。
+
+最低Task版本同时覆盖计算图与对象输入，故集合图含URI仍为Task18，不能降为Task17。
+Remote仍7；输出、Attempt与恢复权威不变。原生逻辑集合的ALL次数与NULL等价由固定DuckDB执行。
+见[集合记录](../../work-items/native-set-operations.md)。

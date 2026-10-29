@@ -20,6 +20,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_any_join.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
@@ -139,6 +140,12 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     case K::LOGICAL_UNION: case K::LOGICAL_DISTINCT:
     case K::LOGICAL_MATERIALIZED_CTE: case K::LOGICAL_CTE_REF:
         break;
+    case K::LOGICAL_INTERSECT: case K::LOGICAL_EXCEPT: {
+        const auto &set=op.Cast<d::LogicalSetOperation>();
+        require(op.children.size()==2 && set.column_count==op.types.size() && !op.types.empty(),"native set operation shape");
+        for(const auto &child:op.children)require(child->types==op.types,"native set operation branch type mismatch");
+        break;
+    }
     case K::LOGICAL_ANY_JOIN: {
         const auto &join=op.Cast<d::LogicalAnyJoin>();
         require(op.children.size()==2 && join.condition && join.condition->GetReturnType()==d::LogicalType::BOOLEAN,
@@ -341,9 +348,14 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
 }
 bool composition_graph(d::LogicalOperator &root) {
     using O=d::LogicalOperatorType;
-    if(root.type==O::LOGICAL_UNION || root.type==O::LOGICAL_DISTINCT ||
+    if(root.type==O::LOGICAL_UNION || root.type==O::LOGICAL_INTERSECT || root.type==O::LOGICAL_EXCEPT || root.type==O::LOGICAL_DISTINCT ||
         root.type==O::LOGICAL_MATERIALIZED_CTE || root.type==O::LOGICAL_CTE_REF)return true;
     for(auto &child:root.children)if(composition_graph(*child))return true;
+    return false;
+}
+bool set_operations_graph(d::LogicalOperator &root) {
+    if(root.type==d::LogicalOperatorType::LOGICAL_INTERSECT || root.type==d::LogicalOperatorType::LOGICAL_EXCEPT)return true;
+    for(auto &child:root.children)if(set_operations_graph(*child))return true;
     return false;
 }
 bool window_graph(d::LogicalOperator &root) {
@@ -492,7 +504,8 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.window = window_graph(*plan.root);
         result.window_frames = window_frames_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
-        if(result.any_join)result.partitioning=NativePartitionContract{};
+        result.set_operations = set_operations_graph(*plan.root);
+        if(result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -505,7 +518,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
-        require(!result.composition && !result.window && !result.any_join,"composition, window or arbitrary Join graph cannot carry local Top-N metadata");
+        require(!result.composition && !result.window && !result.any_join && !result.set_operations,"composition, window or arbitrary Join graph cannot carry local Top-N metadata");
         result.topn=topn_contract(*plan.root,role);result.partitioning=topn_partition(*plan.root,role);
         require(role!=NativeTopNRole::Global || result.partitioning->scope==NativePartitionScope::Single,"global Top-N complete domain");
     });
@@ -537,6 +550,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
+        require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");
+        require(!fragment.set_operations || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
+            fragment.partitioning->keys.empty() && !fragment.topn),"native set operations require complete Single domain");
         require(!fragment.any_join || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
         require(!fragment.window || (fragment.partitioning && !fragment.topn &&
@@ -547,7 +563,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
-        if(fragment.any_join || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
+        if(fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

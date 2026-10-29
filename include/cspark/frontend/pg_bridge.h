@@ -51,6 +51,7 @@ typedef struct CsparkPgNativeWindow {
     uint32_t frame_unit,exclusion;
 } CsparkPgNativeWindow;
 typedef struct CsparkPgNativeBlock {
+    /* 0 SELECT, 1/2 UNION ALL/DISTINCT, 3/4 INTERSECT DISTINCT/ALL, 5/6 EXCEPT DISTINCT/ALL. */
     uint32_t kind,left,right,inputs,joins,join_root,outputs,groups,orders;
     const CsparkPgNativeInput *input;
     const CsparkPgNativeJoin *join;

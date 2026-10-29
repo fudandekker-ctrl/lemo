@@ -180,6 +180,12 @@ ExecutionPlan complete_native_region(d::Connection &connection,NativeLogicalPlan
     result.strategy_reason=reason;
     validate_plan(result);return result;
 }
+bool contains_set_operations(d::LogicalOperator &root) {
+    using O=d::LogicalOperatorType;
+    if(root.type==O::LOGICAL_INTERSECT || root.type==O::LOGICAL_EXCEPT)return true;
+    for(auto &child:root.children)if(contains_set_operations(*child))return true;
+    return false;
+}
 ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
     const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets) {
     auto result=complete_native_region(connection,consumer,sources,std::move(output),buckets,
@@ -393,6 +399,11 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         consumer.root = std::move(bound.plan);
         consumer.root->ResolveOperatorTypes();
     });
+    // Both set branches must share one complete row equivalence/bag domain.
+    // Keep any enclosing CTE/Join/window region closed instead of treating this
+    // as UNION ALL concatenation or a single-input DISTINCT bucket.
+    if(contains_set_operations(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+        "native INTERSECT/EXCEPT region / complete Gather / native bag and NULL equality");
     if(retained_cte(*consumer.root))return distributed_cte_region(connection,consumer,sources,std::move(output_schema),buckets,*binder);
     auto *global=consumer.root.get();
     auto *global_slot=&consumer.root;

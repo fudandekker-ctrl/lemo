@@ -96,6 +96,7 @@ Task16能力隔离、21网络场景/输出丢失重算、29个PGJoin及参数重
 M2固定对象来源已接通：原生Query到Stage保留精确对象列表，Task17门禁复用既有Worker对象配置，
 7项验证含两Worker共享file URI/重复域/缺失清理/输出丢失重算，见[对象来源记录](native-object-sources.md)。
 实际S3/HDFS服务互操作、扫描Split配置齐平仍待后续对应证据，不能据此全部打勾。
-下一批接INTERSECT/EXCEPT的DISTINCT与ALL，复用DuckDB原生集合节点及完整域；随后聚合独立描述、
-DISTINCT/FILTER/统计函数与GROUPING SETS。多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
+M2四种INTERSECT/EXCEPT已接v12与Task18，复用原生bag/NULL语义和完整闭合Gather；
+十项选择含PG/网络/URI/重算及版本拒绝通过，见[集合记录](native-set-operations.md)。
+下一批聚合独立描述、DISTINCT/FILTER/统计函数与GROUPING SETS。多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。

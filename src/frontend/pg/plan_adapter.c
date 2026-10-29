@@ -2164,13 +2164,13 @@ static void native_block_terminal(Query *q,PlanContext *context,CsparkPgNativeBl
 static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build);
 static uint32 native_set_value(Node *node,QueryScope *scope,NativeComposeBuild *build) {
     check_stack_depth();
-    if(IsA(node,RangeTblRef)){Index index=((RangeTblRef *)node)->rtindex;if(index<=0 || index>=257 || !scope->children[index])native_unsupported("unsupported_set_branch","native UNION requires SELECT branches");return native_scope_value(scope->children[index],build);}
+    if(IsA(node,RangeTblRef)){Index index=((RangeTblRef *)node)->rtindex;if(index<=0 || index>=257 || !scope->children[index])native_unsupported("unsupported_set_branch","native set operations require SELECT branches");return native_scope_value(scope->children[index],build);}
     if(!IsA(node,SetOperationStmt))native_unsupported("unsupported_set_operation","invalid native set node");
     SetOperationStmt *set=(SetOperationStmt *)node;
-    if(set->op!=SETOP_UNION)native_unsupported("unsupported_set_operation","native composition supports UNION and UNION ALL");
-    CsparkPgNativeBlock block;memset(&block,0,sizeof(block));block.kind=set->all?1:2;
+    if(set->op!=SETOP_UNION && set->op!=SETOP_INTERSECT && set->op!=SETOP_EXCEPT)native_unsupported("unsupported_set_operation","native composition requires UNION, INTERSECT or EXCEPT");
+    CsparkPgNativeBlock block;memset(&block,0,sizeof(block));block.kind=set->op==SETOP_UNION?(set->all?1:2):set->op==SETOP_INTERSECT?(set->all?4:3):(set->all?6:5);
     block.left=native_set_value(set->larg,scope,build);block.right=native_set_value(set->rarg,scope,build);block.outputs=list_length(set->colTypes);
-    if(!block.outputs || block.outputs>10000 || block.outputs!=build->blocks[block.left-1].outputs || block.outputs!=build->blocks[block.right-1].outputs)native_unsupported("unsupported_set_width","native UNION width");
+    if(!block.outputs || block.outputs>10000 || block.outputs!=build->blocks[block.left-1].outputs || block.outputs!=build->blocks[block.right-1].outputs)native_unsupported("unsupported_set_width","native set operation width");
     CsparkPgField *fields=palloc0(sizeof(*fields)*block.outputs);uint32 i=0;ListCell *cell;
     foreach(cell,set->colTypes){Oid oid=lfirst_oid(cell);int32 typmod=list_nth_int(set->colTypmods,i);
         if(oid==NUMERICOID && typmod<VARHDRSZ){const CsparkPgField *l=&build->blocks[block.left-1].schema[i],*r=&build->blocks[block.right-1].schema[i];if(l->type==1 && r->type==1 && l->precision==r->precision && l->scale==r->scale)typmod=((l->precision<<16)|l->scale)+VARHDRSZ;}

@@ -1609,6 +1609,115 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     }
     std::cout<<"PASS complete window partitions, ranking fractions, ROWS/RANGE/GROUPS exclusions, nested consumers and input repair\n";
 }
+void set_operation_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<NativeSourceFiles> sources;std::vector<std::string> scans;
+    for(uint32_t side=0;side<2;++side) {
+        auto definition=source("set-operation-"+std::to_string(side));definition.port=side+1;
+        NativeSourceFiles fixed{definition,{}};std::string scan="read_parquet([";
+        for(uint32_t file=0;file<3;++file) {
+            const auto path=root/("set-operation-"+std::to_string(side)+"-"+std::to_string(file)+".parquet");
+            auto body="SELECT * FROM (VALUES (1::BIGINT,10::BIGINT,'same'::VARCHAR),(2,NULL,'null-value'),(NULL,7,NULL),(NULL,NULL,'both-null'),(1,"+
+                std::to_string(side?12:11)+",'different-tuple'),("+std::to_string(10+side*10+file)+",9,'unique')) t(k,v,unused)";
+            if(!side)body+=" UNION ALL SELECT 1::BIGINT,10::BIGINT,'same'::VARCHAR UNION ALL SELECT NULL::BIGINT,7::BIGINT,NULL::VARCHAR";
+            oracle.query("COPY ("+body+") TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+            if(file)scan+=",";scan+=sql_string(path.string());fixed.files.push_back(path);
+        }
+        scans.push_back(scan+"])");sources.push_back(std::move(fixed));
+    }
+    const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
+    const Schema pair{{1,"k",{},true},{2,"v",{},true}},key{{1,"k",{},true}},group{{1,"k",{},true},{2,"n",{},false}};
+    struct Case {std::string sql;Schema output;bool left_empty=false,right_empty=false,ordered=false,objects=false,recovery=false;};
+    std::vector<Case> cases;
+    for(const auto &op:std::vector<std::string>{"INTERSECT","INTERSECT ALL","EXCEPT","EXCEPT ALL"}) {
+        const auto sql="SELECT k,v FROM "+a+" "+op+" SELECT k,v FROM "+b;
+        cases.push_back({sql,pair});cases.push_back({sql,pair,true});cases.push_back({sql,pair,false,true});cases.push_back({sql,pair,true,true});
+    }
+    cases.push_back({"SELECT k FROM "+a+" INTERSECT ALL SELECT k FROM "+b+" UNION ALL SELECT NULL::BIGINT",key});
+    cases.push_back({"WITH x AS MATERIALIZED (SELECT k,v FROM "+a+") SELECT k,v FROM x EXCEPT ALL SELECT k,v FROM "+b,pair});
+    cases.push_back({"SELECT u.k,count(*) AS n FROM (SELECT k,v FROM "+a+" EXCEPT ALL SELECT k,v FROM "+b+") u GROUP BY u.k",group});
+    cases.push_back({"SELECT u.k,r.v FROM (SELECT k FROM "+a+" INTERSECT SELECT k FROM "+b+") u LEFT JOIN "+b+" r ON u.k=r.k",pair});
+    cases.push_back({"SELECT k,v FROM "+a+" EXCEPT ALL SELECT k,v FROM "+b+" ORDER BY k NULLS LAST,v NULLS FIRST LIMIT 5 OFFSET 1",pair,false,false,true});
+    cases.push_back({"SELECT k,v FROM "+a+" INTERSECT ALL SELECT k,v FROM "+b,pair,false,false,false,true});
+    cases.push_back({"SELECT k,v FROM "+a+" EXCEPT ALL SELECT k,v FROM "+b,pair,false,false,false,false,true});
+    bool audited=false;
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];auto fixed=sources;
+        if(item.left_empty)fixed[0].files.clear();if(item.right_empty)fixed[1].files.clear();
+        if(item.objects)for(auto &input:fixed){for(const auto &file:input.files)input.object_uris.push_back("file://"+file.string());input.files.clear();}
+        auto plan=compile_automatic(item.sql,fixed,item.output);const PlanStage *set_stage=nullptr;
+        for(const auto &stage:plan.stages)if(stage.native_fragment->set_operations) {
+            set_stage=&stage;
+            require(stage.native_fragment->format_version==11 && native_task_protocol(*stage.native_fragment)==18 &&
+                stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,
+                "set operation lost complete Task18 domain");
+            for(const auto &port:stage.tasks[0].input_ports)require(port.kind==PartitionReadKind::Gather,"set operation input is not complete Gather");
+        }
+        require(set_stage,"set operation capability missing");
+        for(uint32_t side=0;side<2;++side) {
+            size_t reads=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+                reads+=item.objects?!input.uri.empty() && std::find(fixed[side].object_uris.begin(),fixed[side].object_uris.end(),input.uri)!=fixed[side].object_uris.end():
+                    !input.file.empty() && std::find(fixed[side].files.begin(),fixed[side].files.end(),input.file)!=fixed[side].files.end();
+            const auto listed=fixed[side].files.size()+fixed[side].object_uris.size();
+            // The outer Join separately consumes its rhs as well as the set
+            // branch. This is a second relational use, not duplicate source
+            // entries within a retained set region.
+            const bool reused_rhs=side==1 && item.sql.find(" LEFT JOIN ")!=std::string::npos;
+            require(reads==listed || (reused_rhs && reads==2*listed),"set operation source domain was duplicated or lost");
+        }
+        if(!audited) {
+            auto incomplete=plan;auto &consumer=*std::find_if(incomplete.stages.begin(),incomplete.stages.end(),[&](const auto &stage){return stage.id==set_stage->id;});
+            require(!consumer.tasks[0].inputs.empty(),"set coverage fixture lacks producers");
+            consumer.tasks[0].inputs.pop_back();consumer.tasks[0].input_ports.back().inputs.pop_back();bool rejected=false;
+            try{validate_plan(incomplete);}catch(const std::exception &){rejected=true;}require(rejected,"set operation accepted missing producer");
+            auto request=task(root,"old-set-operations",set_stage->id,*set_stage->native_fragment,{},{});
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-set-worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"set operation dispatched to old Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 17 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task17 Worker accepted set operation");audited=true;
+        }
+        std::optional<ProducerPartition> lost;uint32_t consumer_stage=0;
+        if(item.recovery)for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            if(input.producer && !lost){lost=input.producer;consumer_stage=stage.id;}
+        require(!item.recovery || lost.has_value(),"set repair fixture missing producer");
+        plan=decode_plan(encode_plan(plan,"set-operations"),"set-operations");std::atomic<bool> removed{false};SchedulingHooks hooks;
+        if(lost)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+            if(identity.stage_id==consumer_stage && identity.attempt_id==0 && !removed.exchange(true)) {
+                const TaskIdentity producer{identity.query_id,lost->stage_id,lost->task_id,0};bool erased=false;
+                for(const auto *worker:{&first,&second}) {
+                    const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                        output_file_name(TaskOperation::LocalPlan,lost->port,lost->partition);
+                    if(fs::exists(path)){require(fs::remove(path),"set producer output removal failed");erased=true;break;}
+                }
+                require(erased,"selected set producer output not found");
+            }return true;
+        };
+        NetworkCoordinator coordinator(root/("set-operation-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        const auto result=coordinator.execute(plan);auto expected=item.sql;
+        for(uint32_t side=0;side<2;++side) {
+            const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
+            const auto replacement=(side?item.right_empty:item.left_empty)?"(SELECT * FROM "+scans[side]+" WHERE false)":scans[side];
+            for(size_t pos=0;(pos=expected.find(name,pos))!=std::string::npos;pos+=replacement.size())expected.replace(pos,name.size(),replacement);
+        }
+        if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),"set operation order mismatch");
+        else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) "
+            "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+            "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"set operation bag mismatch case "+std::to_string(number));
+        if(lost) {
+            size_t repaired=0,invalidated=0;bool fetched=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==lost->stage_id && attempt.identity.task_id==lost->task_id) {
+                    repaired+=attempt.identity.attempt_id==1 && attempt.state=="selected";invalidated+=attempt.state=="invalidated";
+                }
+                fetched|=attempt.identity.stage_id==consumer_stage && attempt.state=="fetch_failed";
+            }
+            require(removed && repaired==1 && invalidated==1 && fetched,"set operation selected-output repair failed");
+        }
+    }
+    std::cout<<"PASS INTERSECT/EXCEPT DISTINCT/ALL complete tuples, bag counts, empty/URI domains and selected-output repair\n";
+}
 // Existing exact file:// object identities exercise direct shared-source reads
 // across real Worker processes. This is not an S3/HDFS service acceptance test.
 void object_source_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
@@ -1763,9 +1872,10 @@ void run(const fs::path &executable,const fs::path &root) {
     composition_stages(root,first,second,oracle);
     distributed_set_stages(root,first,second,oracle);
     window_stages(root,first,second,oracle);
+    set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==17 && right.inventory(second.incarnation).task_protocol==17,
+    require(left.inventory(first.incarnation).task_protocol==18 && right.inventory(second.incarnation).task_protocol==18,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
