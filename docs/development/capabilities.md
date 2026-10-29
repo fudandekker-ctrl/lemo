@@ -39,7 +39,7 @@ Native Query v9 接入派生表、非递归 CTE、普通 SELECT DISTINCT、UNION
 Native Query v12另接INTERSECT/EXCEPT的DISTINCT/ALL，按闭合集合区域完整Gather；
 NULL等价和bag次数由DuckDB原生集合执行，不套UNION ALL拼接或单输入HashDistinct。
 实际集合图需格式11/Task18，见[集合记录](../work-items/native-set-operations.md)。
-递归/相关CTE、lateral、DISTINCT ON仍未由原生路径开放。
+递归/相关CTE、lateral 仍未由原生路径开放；DISTINCT ON 的 Query19 接入见下文。
 实际覆盖见[查询组合记录](../work-items/native-query-composition.md)。
 Native Query v10 接入常用排名 row_number/rank/dense_rank 和 ROWS 窗口 COUNT/SUM/MIN/MAX/AVG，
 可组合 Join、分组后窗口、派生过滤、CTE 及排序切片。可证明分区键走 HashWindow，整分区到单桶后
@@ -56,8 +56,9 @@ Native Query v17接typed numeric/calendar RANGE偏移，NULL/负值/时间运算
 NUMERIC偏移保留精确值与稳定重绑签名，INTERVAL仅metadata；无限INTERVAL明确拒绝。
 实际图需格式13/Task20，见[有类型RANGE](../work-items/native-window-frames.md#有类型range偏移)。
 共享 metadata-only NativeAnalysis 的 `describe_native` 仍只返回真实内核类型及可选公共类型，
-不执行 logical-plan 优化、不创建 Stage/Query 或执行数据。PG native prepare 已在含 VALUES 的作用域树中
-自底向上调用它，固定 VALUES 共同类型、精确 NUMERIC 与派生结果签名，再交 Query18/Composition10 运行载荷。
+不执行 logical-plan 优化、不创建 Stage/Query 或执行数据。PG native prepare 已在含 VALUES 或 Query19 关系特征的作用域树中
+自底向上调用它，固定共同类型、精确 NUMERIC 与派生结果签名；VALUES 使用 Query18/Composition10，
+新关系特征使用 Query19/Composition11，分析模板与运行载荷仍分离。
 可组合既有派生/CTE/集合、Join、聚合和窗口；具体公开类型/错误需求域仍按已有准入，不开放 lateral、
 单元格 SubLinks、series/ProjectSet。Query18 分析与生产共用 Binder 定型，`/` 为 DOUBLE，
 多态标量保留内核返回类型，TextMeasure/TextPosition 的 INTEGER ABI 保持；旧 Query<=17 不重解释。
@@ -65,6 +66,14 @@ NUMERIC偏移保留精确值与稳定重绑签名，INTERVAL仅metadata；无限
 实现已接通，最终组合验证仍按本批报告区分；不能把无数据 Binder 分析当成全部 SQL/生产能力证明。
 协议见[VALUES 交接](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)，
 验证与剩余限制见[迁移记录](../work-items/native-planning-completion.md#原生-values-接入)。
+Native Query19/Composition11 已接 CROSS/comma Join、USING/NATURAL、Join alias 和 DISTINCT ON。
+PG 已绑定合并列经 alias 展开后交 owned 表达式，FULL COALESCE/列序与 NULL 扩展保留；
+VALUES 或这些关系特征及父 scope 接公共 Describe 定型，其余 scope 未全量迁移。
+DISTINCT ON 按键和排序在完整 Single 域选首行，无排序或并列不保证稳定选择；
+普通 HashDistinct 仍只接受原有完整 tuple 去重证明，实际 CrossProduct 也保持完整域。
+不新增 Task 版本；具体能力仍由实际 VALUES/窗口/集合等图决定。
+协议见[关系语法](../reference/protocols/frontend-master.md#原生关系语法与-distinct-on)，
+实现及所选验证见[迁移记录](../work-items/native-planning-completion.md#原生关系语法接入)。
 原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
 NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
 [类型参数记录](../work-items/native-types-parameters.md)。

@@ -128,11 +128,14 @@ opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角
 CLI 组合层授权/固定来源后调用桥接库，未把 DuckDB 依赖引入 PG/frontend。
 `pg_adapter.cpp` 拥有分析模板与结果 C ABI handle，`pg_gateway.cpp` 只做有界异步 RPC。
 `pg/resident.c::cspark_pg_describe_native` 在 PG 侧持有请求/异步 RPC/结果生命周期，
-`plan_adapter.c::native_prepare_scope` 在含 VALUES 的 scope 树中消费结果，自底向上装配 PG
+`plan_adapter.c::native_prepare_scope` 在含 VALUES 或 Query19 关系特征的 scope 树中消费结果，自底向上装配 PG
 OID/typmod/coercion、派生 Var 与缓存结果签名；不在 frontend 复制通用类型推导。
 Query18 分析与生产共用 builder 的 Binder 定型规则，内部 LogicalExpressionGet 跨 Worker
 能力用格式14/Task21 隔离，原有调度/输出权威不变。
 详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析-v1)和[VALUES 交接](protocols/frontend-master.md#原生-values-与-pg-类型交接)。
+Query19/Composition11 的 DISTINCT ON 键及版本校验归 plan，CROSS/comma 和 USING/NATURAL/alias
+适配归 frontend；桥接库构造既有 DistinctModifier/JoinRef，Worker 不新增算子/协议。
+完整域与普通 HashDistinct 资格保持分离，见[关系语法协议](protocols/frontend-master.md#原生关系语法与-distinct-on)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

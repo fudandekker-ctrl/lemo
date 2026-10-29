@@ -387,6 +387,44 @@ int main(){
             NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",DataType{TypeKind::Decimal,4,3}}}},{{7,"HUGEINT",{}}}};const auto response=encode_native_analysis_result(result);std::unique_ptr<void,decltype(&cspark_pg_native_analysis_result_free)> output(cspark_pg_native_analysis_result(response.c_str(),&analysis_error),cspark_pg_native_analysis_result_free);check(bool(output),analysis_error.message);
             const char *kernel=nullptr;int public_type=0;CsparkPgField field{};check(cspark_pg_native_analysis_field(output.get(),0,&field,&kernel,&public_type) && public_type && field.precision==4 && field.scale==3 && std::string(kernel)=="DECIMAL(4,3)","analysis field ABI");check(cspark_pg_native_analysis_expression(output.get(),0,&field,&kernel,&public_type) && !public_type && field.id==7 && std::string(kernel)=="HUGEINT","analysis nonpublic expression ABI");
         }
+        {
+            CsparkPgExpr one{CSPARK_PG_INTEGER,0,0,0,0,"1",nullptr};
+            const CsparkPgExpr *cells[]={&one,&one};CsparkPgField hint{1,0,0,0,1,"v"};
+            CsparkPgNativeInput input{};input.kind=1;input.fields=1;input.alias="s1";input.schema=&hint;input.rows=1;input.values=cells;
+            CsparkPgExpr column{CSPARK_PG_COLUMN,0,1,1,0,nullptr,nullptr};
+            const CsparkPgExpr *sum_args[]={&column,&one};CsparkPgExpr sum{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",sum_args};
+            const CsparkPgExpr *keys[]={&sum,&column};CsparkPgOutput target{"v",&column};CsparkPgNativeJoin leaf{};leaf.source=1;
+            CsparkPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
+            block.outputs=1;block.schema=&hint;block.target=&target;block.distinct_on=1;block.distinct_on_expression=keys;
+            CsparkPgQuery query{};query.outputs=1;query.native_blocks=query.native_root=1;query.native_block=&block;query.native_relations=1;
+            Handle cached(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(cached),error.message);
+            const std::string wire=cspark_pg_plan_wire(cached.get());
+            one.value="2";Handle rebound(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(rebound) && cspark_pg_native_signature(wire.c_str(),rebound.get(),&error),"VALUES/DISTINCT ON parameter values changed cached structure");
+            block.distinct_on=2;Handle more_keys(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(more_keys) && !cspark_pg_native_signature(wire.c_str(),more_keys.get(),&error),"cached DISTINCT ON key count changed silently");
+            block.distinct_on=1;keys[0]=&column;Handle other_key(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(other_key) && !cspark_pg_native_signature(wire.c_str(),other_key.get(),&error),"cached DISTINCT ON key structure changed silently");
+            keys[0]=&sum;input.rows=2;Handle more_rows(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(more_rows) && !cspark_pg_native_signature(wire.c_str(),more_rows.get(),&error),"cached VALUES row count changed silently");
+            // Fixed numeric parameters export typed NULL during validation,
+            // then literal text under the same explicit DECIMAL cast at Bind.
+            input.rows=1;hint.type=column.type=1;hint.precision=column.precision=8;hint.scale=column.scale=3;
+            CsparkPgExpr numeric_null{CSPARK_PG_NULL,1,0,0,0,nullptr,nullptr};numeric_null.precision=8;numeric_null.scale=3;
+            const CsparkPgExpr *cast_args[]={&numeric_null};CsparkPgExpr fixed_cast{CSPARK_PG_CAST,1,0,0,1,nullptr,cast_args};fixed_cast.precision=8;fixed_cast.scale=3;
+            cells[0]=&fixed_cast;block.distinct_on=0;
+            Handle numeric_cached(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(numeric_cached),error.message);
+            const std::string numeric_wire=cspark_pg_plan_wire(numeric_cached.get());
+            CsparkPgExpr numeric_value{CSPARK_PG_DECIMAL,1,0,0,0,"1.250",nullptr};numeric_value.precision=8;numeric_value.scale=3;cast_args[0]=&numeric_value;
+            Handle numeric_bound(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(numeric_bound) && cspark_pg_native_signature(numeric_wire.c_str(),numeric_bound.get(),&error),"fixed numeric parameter literal carrier changed cached signature");
+            fixed_cast.scale=2;Handle numeric_changed(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(numeric_changed) && !cspark_pg_native_signature(numeric_wire.c_str(),numeric_changed.get(),&error),"changed fixed numeric boundary escaped cached signature");
+            hint.type=column.type=0;hint.precision=column.precision=hint.scale=column.scale=0;block.distinct_on=1;
+            input.rows=1;const CsparkPgExpr *cell_args[]={&one,&one};CsparkPgExpr computed_cell{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",cell_args};cells[0]=&computed_cell;
+            Handle computed(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+            check(bool(computed) && !cspark_pg_native_signature(wire.c_str(),computed.get(),&error),"cached VALUES cell structure changed silently");
+        }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};
         CsparkPgOutput expressions[]={{"sum",&add},{"id",&id}};auto extended=q;extended.target=expressions;
         Handle expression_plan(cspark_pg_adapt_native_query(&extended,&error),cspark_pg_plan_free);check(bool(expression_plan),error.message);

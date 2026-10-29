@@ -84,6 +84,8 @@ typedef struct CsparkPgNativeBlock {
     uint32_t grouping_sets;
     const uint32_t *grouping_set_sizes;
     const uint32_t **grouping_set;
+    uint32_t distinct_on;
+    const CsparkPgExpr **distinct_on_expression;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;
@@ -103,6 +105,7 @@ typedef struct CsparkPgQuery {
     uint32_t native_blocks,native_root;
     const CsparkPgNativeBlock *native_block;
     uint32_t native_join_kind; /* 0 Inner, 1 Left, 2 Right, 3 Full; native value carrier only. */
+    uint32_t native_relations; /* v19: CROSS/USING/NATURAL/alias/DISTINCT ON Query semantics. */
 } CsparkPgQuery;
 /* Composable PG plan handoff. Scan expressions name source attributes; other
  * nodes address their direct child's planned slots. PG slots end in this

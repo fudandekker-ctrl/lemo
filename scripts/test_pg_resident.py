@@ -61,7 +61,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'native-query', 'native-values',
+    'native-query', 'native-values', 'native-relations',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
@@ -78,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-query','native-values','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-query','native-values','native-relations','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -333,7 +333,7 @@ def main():
         master_process=children[-1]
         timing_phase('worker_start')
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
-        if args.case in ('native-query','native-values'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+        if args.case in ('native-query','native-values','native-relations'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
@@ -364,6 +364,59 @@ def main():
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='native-relations':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            evidence=[]
+            def relation_check(sql):
+                rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
+                oracle=sql.replace('business.orders','read_parquet('+literal(file)+')').replace('business.money','read_parquet('+literal(money)+')')
+                expected=db.execute(oracle).fetchall();assert len(rows)==len(expected),(sql,rows,expected)
+                def canonical(row):
+                    return tuple(None if value is None else Decimal(str(value)) for value in row)
+                assert [canonical(row) for row in rows]==[canonical(row) for row in expected],(sql,rows,expected)
+                evidence.append({'sql':sql,'rows':len(rows)})
+                return description
+            for sql in [
+                'SELECT a.n,b.m FROM (VALUES (1),(2)) a(n) CROSS JOIN (VALUES (10),(20)) b(m) ORDER BY 1,2',
+                'SELECT a.n,b.m FROM (VALUES (1),(1),(NULL::integer)) a(n) CROSS JOIN (VALUES (10),(NULL::integer)) b(m) ORDER BY 1 NULLS LAST,2 NULLS LAST',
+                'SELECT a.n,b.m FROM (VALUES (1),(2)) a(n) CROSS JOIN (SELECT m FROM (VALUES (10)) v(m) WHERE false) b ORDER BY 1,2',
+                'SELECT a.user_id,b.user_id FROM business.orders a,business.orders b WHERE a.user_id<2 AND b.user_id<2 ORDER BY 1,2',
+                'SELECT * FROM (VALUES (1::bigint,10),(1,11),(NULL,30)) l(n,a) FULL JOIN (VALUES (1::bigint,50),(2,60),(NULL,70)) r(n,b) USING(n) ORDER BY n NULLS LAST,a NULLS LAST,b NULLS LAST',
+                'SELECT l.user_id,r.amount FROM business.orders l LEFT JOIN business.orders r USING(user_id) WHERE l.user_id<3 ORDER BY 1,2 NULLS LAST',
+                'SELECT user_id,amount FROM business.orders l NATURAL JOIN business.orders r WHERE user_id<4 ORDER BY 1',
+                'SELECT j.user_id FROM (business.orders l FULL JOIN business.orders r USING(user_id)) j WHERE j.user_id<3 ORDER BY 1',
+                'SELECT n FROM (VALUES (1::integer),(2),(2147483647)) l(n) FULL JOIN (VALUES (1.25::numeric(8,2)),(2.00::numeric(8,2))) r(n) USING(n) ORDER BY 1',
+                'SELECT DISTINCT ON (n) n,v FROM (VALUES (1,10),(1,20),(2,30),(NULL,1),(NULL,2)) t(n,v) ORDER BY n NULLS LAST,v DESC',
+                'SELECT DISTINCT ON (user_id%3) user_id%3 AS k,amount FROM business.orders WHERE user_id<12 ORDER BY user_id%3,amount DESC NULLS LAST,user_id',
+                'SELECT DISTINCT ON (user_id%3) amount FROM business.orders WHERE user_id<12 ORDER BY user_id%3,amount DESC NULLS LAST,user_id LIMIT 2 OFFSET 1',
+                'SELECT DISTINCT ON (k,n) k,n,v FROM (VALUES (1,1,10),(1,1,20),(1,2,30),(2,NULL,40),(2,NULL,50)) t(k,n,v) ORDER BY k,n NULLS LAST,v DESC',
+            ]:relation_check(sql)
+            body='SELECT DISTINCT ON (n) n,v FROM (VALUES (1.250,10),(1.250,20),(2.500,30)) t(n,v) ORDER BY n,v DESC'
+            statement=b'native_relations_describe'
+            client.socket.sendall(packet(b'P',statement+b'\0'+body.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,statement_desc,_=client.read_until(b'Z');assert not errors and statement_desc,(errors,statement_desc)
+            for mode in ('force_generic_plan','force_custom_plan'):
+                query('SET plan_cache_mode='+mode);portal=('relations_'+mode).encode()
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                rows,errors,portal_desc,_=client.read_until(b'Z');assert not errors and portal_desc==statement_desc and rows==[['1.250','20'],['2.500','30']],(mode,errors,rows,portal_desc,statement_desc)
+            query('SET plan_cache_mode=auto')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(user_id) ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+            assert query('SELECT user_id FROM business.orders l JOIN business.orders r USING(user_id) WHERE user_id=1')==[['1']]
+            _,errors,_,_=client.query('SELECT amount FROM business.orders l NATURAL JOIN business.orders r WHERE user_id=1')
+            assert errors and errors[0]['C']=='42501',errors
+            query('PREPARE relation_acl AS SELECT user_id FROM business.orders l JOIN business.orders r USING(user_id) WHERE user_id=1')
+            query('RESET ROLE; REVOKE SELECT(user_id) ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+            _,errors,_,_=client.query('EXECUTE relation_acl');assert errors and errors[0]['C']=='42501',errors
+            query('RESET ROLE; DEALLOCATE relation_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            _,errors,_,_=client.query('SELECT DISTINCT ON (user_id) user_id,amount FROM business.orders ORDER BY amount')
+            assert errors and errors[0]['C']=='42P10',errors
+            physical=json.loads(query('EXPLAIN (FORMAT JSON) '+body)[0][0])[0]
+            assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
+            (root/'native-relations-acceptance.json').write_text(json.dumps({'queries':evidence,'stats':stats},indent=2)+'\n')
+            print('PASS native CROSS/USING/NATURAL/DISTINCT ON and Describe/cache',flush=True)
+            return
         if args.case=='native-values':
             query('SET cspark.native_planning=on; SET cspark.partitions=5')
             evidence=[]
@@ -464,12 +517,10 @@ def main():
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
             assert distributed_explain('EXECUTE native_cached')==join_explain
             query('SET cspark.native_planning=on')
-            for unsupported in ['SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r']:
-                failed(unsupported,'0A000')
-            refusals=[('SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r','unsupported_join')]
-            for body,code in refusals:
-                _,errors,_,_=client.query('EXPLAIN '+body)
-                assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
+            # CROSS is now admitted. Exercise this former negative through
+            # read-only planning; execution/bag semantics belong to native-relations.
+            cross_plan=distributed_explain('SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r')
+            assert 'complete Gather' in cross_plan,cross_plan
             range_join='SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id<r.user_id'
             range_join_plan=distributed_explain(range_join)
             assert 'scope 0' in range_join_plan and 'complete Gather' in range_join_plan,range_join_plan

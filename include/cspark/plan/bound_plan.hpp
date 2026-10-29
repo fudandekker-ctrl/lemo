@@ -166,6 +166,7 @@ struct NativeQueryBlock {
     std::vector<NativeQueryWindow> windows;
     std::vector<NativeQueryAggregate> aggregates;
     std::vector<std::vector<uint32_t>> grouping_sets; // Ordered sets of zero-based group expression positions; duplicates are meaningful.
+    std::vector<Expression> distinct_on; // Expression keys, never output ordinals.
 };
 struct BoundPlan {
     uint32_t format_version = 1;

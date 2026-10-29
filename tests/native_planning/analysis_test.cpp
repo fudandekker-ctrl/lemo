@@ -112,6 +112,15 @@ void contracts() {
     unused.output_schema={{1,"value",{},false}};missing.query.relational->output_schema=unused.output_schema;
     unused.aggregates[0].arguments={observe(99,bind_column(1,"s1",schema,"k"))};
     fails([&]{(void)analyze_native_query(missing,fixed);},"missing observed type id=99");
+    auto distinct=scalar(integer_expression(7));distinct.query.native_query_version=19;
+    distinct.query.native_blocks[0].distinct_on={integer_expression(2)};
+    const auto distinct_wire=encode_native_analysis(distinct);
+    require(decode_native_analysis(distinct_wire).query.native_blocks[0].distinct_on.size()==1,"DISTINCT ON codec lost key");
+    require(analyze_native_query(distinct,{}).fields[0].type.kernel_type=="BIGINT","DISTINCT ON constant was treated as output ordinal");
+    auto old_distinct=distinct;old_distinct.query.native_query_version=18;
+    fails([&]{(void)encode_native_analysis(old_distinct);},"DISTINCT ON");
+    auto future=distinct;future.query.native_query_version=20;
+    fails([&]{(void)encode_native_analysis(future);},"analysis-only");
     auto invalid=basic;invalid.query.native_analysis_only=false;
     fails([&]{(void)analyze_native_query(invalid,{});},"analysis");
     fails([&]{(void)compile_native_query(basic.query,{},2);},"analysis template cannot execute");

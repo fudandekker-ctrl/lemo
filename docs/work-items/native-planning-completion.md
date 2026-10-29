@@ -55,7 +55,7 @@
 | 阶段 | 待完成行为 | 现有源码缺口 | 验收出口 |
 |---|---|---|---|
 | M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
-| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES本批生产交接已实现、验证中；series/ProjectSet、Cross/USING/DISTINCT ON待补 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
+| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES已接并验收；Cross/USING/DISTINCT ON本批已接并验收；series/ProjectSet待补 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | PG `hasSubLinks` 拒绝；原生切分尚无完整依赖闭合区域与Mark完整域 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
 | M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
@@ -76,8 +76,8 @@ Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，
   新raw入口须在绑定前限制外部读/未准入table function，固定来源用结构化catalog view注册，
   共享原生内部编译管线；不能先旧BoundPlan再转原生。
 - 固定对象URI及非整数/非等值Join已有原生完整Gather闭环，已不属于最初切换阻塞；
-  VALUES 本批已接共享类型分析与生产交接，选定组合验证尚在收尾；
-  generator/ProjectSet、Cross/USING与DISTINCT ON及SubLinks仍需原生接入。
+  VALUES 已接共享类型分析与生产交接，Cross/USING/NATURAL/alias 与 DISTINCT ON 本批已实现、验证中；
+  generator/ProjectSet 及 SubLinks 仍需原生接入。
   Mark/Delim必须保留完整相关域，不能从普通outer Join能力自动推导。
 - 现有默认路径专项没有自动切native。新入口增加少量SQL通过，不等于旧能力已全部迁移；
   必须建立按功能族选择原生入口的专项覆盖。
@@ -127,9 +127,9 @@ REGR_COUNT采用明确的BIGINT宽度兼容映射，见[计数记录](native-agg
 typed numeric/calendar RANGE已接Query17/Task20并通过九项所选验证，见[帧记录](native-window-frames.md#有类型range偏移)。
 公共 NativeAnalysis 的值合同、无数据 Binder 分析器、独立 Describe resolver/RPC 及 C ABI 已实现，
 Query18/Composition10 承载分析模板与 VALUES 类型元数据，具体边界见下节。
-PG prepare/analyze 已在含 VALUES 的 scope 树中消费公共分析结果，生产载荷和 Worker ExpressionGet 已接通；
-本批仍须完成真实 PG 参数/Describe、组合及能力拒绝的最终验证，见[VALUES 接入](#原生-values-接入)。
-其后继续 series/ProjectSet、Join 语法及 DISTINCT ON，继而 SubLinks 与入口切换。
+PG prepare/analyze 已在含 VALUES 的 scope 树中消费公共分析结果，生产载荷和 Worker ExpressionGet 已接通，
+所选生产验证见[VALUES 接入](#原生-values-接入)。Cross/USING/NATURAL/alias 和 DISTINCT ON 已在本批接入 Query19，
+所选最终验证进行中，见[关系语法接入](#原生关系语法接入)。其后继续 series/ProjectSet，继而 SubLinks 与入口切换。
 普通无表 SELECT1 的 PG 本地分类保持，VALUES/series 本已属于 business；
 默认切换、写入入口和旧链退出门槛仍未达成，整体目标继续进行。
 
@@ -197,7 +197,8 @@ Worker 合同新增真实 LogicalExpressionGet 的格式14/Task21，保留完整
 旧 Worker20 在派发前拒绝，Remote7、Attempt/有效输出与恢复权威不变。
 协议细节见[Task21](../reference/protocols/task.md#task-v21-原生-values-图)。
 
-当前实现不代表整体迁移完成：series/ProjectSet、Join 语法/DISTINCT ON、SubLinks、写入与默认切换仍待后续。
+VALUES 批次完成时仍待 Join 语法/DISTINCT ON；其后接入见[关系语法批次](#原生关系语法接入)。
+series/ProjectSet、SubLinks、写入与默认切换仍待后续，不能据 VALUES 批次标记整体完成。
 普通无表 SELECT1 继续 PG 本地分类；lateral/相关 VALUES、单元格 SubLinks、超精度/无限 NUMERIC
 与未定标动态分数参数不因本批放宽。公开输出无适配时仍需明确边界 CAST 或拒绝。
 
@@ -224,8 +225,8 @@ PG 接入实现实际核对 PostgreSQL **17.4** 的以下具名源码与测试�
 
 采用差异是共同类型与表达式类型由 DuckDB 决定；PG 只按合法机制装配 coercion、调用签名、
 排序元数据及 Describe，原函数 ACL 身份保留。不新增 PG 业务执行或状态权威。
-当前只有 VALUES 及其受影响 scope 接入这个 Describe 定型流程，其余 scope 尚未全量迁移，
-不能据本批声明所有 PG 分析/表达式都已采用该公共内核。
+VALUES 批次先覆盖 VALUES 及其受影响 scope；关系语法批次再扩展 Query19 特征。
+其他 scope 尚未全量迁移，不能据这些批次声明所有 PG 分析/表达式都已采用该公共内核。
 
 ### 验证状态
 
@@ -247,3 +248,67 @@ PG 接入实现实际核对 PostgreSQL **17.4** 的以下具名源码与测试�
 没有按提交重复运行已覆盖的入口；这是本批聚焦验证，不替代整体切换后的最终回归。
 源码证据不等于运行了上游测试；未承诺物理多机、容量或生产 HA。
 本批本地提交，不推送，整体迁移及 main 集成门槛仍未完成。
+
+## 原生关系语法接入
+
+本批基线 `bd7a34f`，接入 CROSS/comma、USING/NATURAL、Join alias 和 DISTINCT ON。
+Query19/Composition11 的新增键表达式、C ABI 尾字段及分析18/19兼容规范只维护在
+[关系语法协议](../reference/protocols/frontend-master.md#原生关系语法与-distinct-on)，不另建私有表示或执行算法。
+
+PG 使用 parser 已绑定的条件及 Join 输出，`flatten_join_alias_vars` 保留合并列、FULL COALESCE、
+列顺序/标签和 NULL 扩展；CROSS/comma 转为已有 INNER+TRUE 二叉关系，WHERE 不混入 ON。
+`native_scope_needs_analysis` 在 VALUES 或新关系特征及其父 scope 中继续使用共享 Describe，
+合法装配调用签名和类型，原函数权限保留。未将所有普通映射表 scope 切换到新定型入口。
+
+master 构造原生 DistinctModifier 键，继承原生 Binder 的 order-aware 首行选择；
+实际 DISTINCT ON/CrossProduct 保留完整 Single 域，普通全元组 DISTINCT 的 HashDistinct 资格不放宽。
+没有排序或排序并列时不承诺稳定挑选；相关/lateral、递归 CTE、SubLinks 与 ProjectSet 仍未开放。
+Worker 既有原生 LogicalDistinct/CrossProduct codec 已覆盖所需图，本批不新增 Task 版本；
+真实图含 VALUES、窗口或集合时仍按其已有格式能力核验，不重解释历史计划。
+默认切换、写入、series/ProjectSet、SubLinks 及旧链退出仍未完成。
+
+### 源码依据与差异
+
+PG 接入实现实际核对固定 PostgreSQL **17.4**：
+
+- `src/backend/optimizer/util/var.c::flatten_join_alias_vars`（约744行）：展开已绑定 Join 别名表达式；
+- `src/backend/parser/parse_clause.c` 的 `buildMergedJoinVar` 及 Join 分析路径（约1242/1400/1666行）：
+  INNER/LEFT/RIGHT/FULL 的合并列、FULL COALESCE 与列序；同文件约3069行的 DISTINCT ON 绑定；
+- `src/test/regress/sql/join.sql` 与 `select_distinct_on.sql` 的 Join 合并/别名及选首行语法场景。
+
+DuckDB 内核/Worker 核对固定 **2.0.0**：
+
+- `parser/result_modifier.hpp::distinct_on_targets`、`bind_select_node.cpp::PrepareModifiers/BindModifiers`，
+  以及 `plan_query_node.cpp` 将排序复制到 `LogicalDistinct.order_by` 的路径；
+- `execution/physical_plan/plan_distinct.cpp`（约57–82行）的 ordered FIRST 实现，
+  `serialize_logical_operator.cpp` 的 type/targets/order_by 字段200/201/202，保留完整原生 codec；
+- DISTINCT ON、NULL、排序及 Cross/USING 的上游用例：`test_distinct_on.test`、
+  `distinct_on_order_by.test`、`distinct_on_nulls.test`、`test_cross_product.test`、`test_using_join.test`。
+
+采用 PG 语法绑定/alias 展开及元数据装配、DuckDB 关系绑定与局部选择；
+不导出 PG 物理 Join/Sort/Unique，不自建另一套选首行或分布算法。上游源码不等于运行了上游测试。
+
+### 验证状态
+
+新增 `pg_native_relations` 聚焦 Simple/Extended、Statement/Portal Describe、generic/custom、
+CROSS/comma 的空/NULL/重复、USING/NATURAL/FULL 合并/alias、类型重绑和 DISTINCT ON
+表达式/隐藏键/多键/排序切片。原生分析和 codec 检查版本/作用域/表达式键身份；
+Worker 仍沿原完整域与普通 HashDistinct 的既有拒绝边界。
+本批基线 `bd7a34f`，最终范围证据如下（均经统一 runner）：
+
+- `20261029T190412Z-79e83d67`：所选 CLI/PG 扩展与测试构建、注册通过。
+- `20261029T190504Z-5b7fe67f`：native_analysis、bound_plan、pg_adapter、pg_native_values、
+  module_boundaries 通过；混合类型 FULL USING 暴露 PG 已声明 NUMERIC typmod 未复制到 owned Expr。
+  修正只传递 `exprTypmod` 的 precision/scale（参照 PG nodeFuncs.c::exprTypmod 的 COALESCE 路径），
+  不重算共同类型、不放宽生产 projection 校验。
+- `20261029T190638Z-1227b74c`：pg_native_relations 全部通过，含宽整数与 DECIMAL 合并。
+- `20261029T190728Z-3f625b10`：旧 pg_native_query 的 CROSS 负例已失效，实际启动百万行查询并超时。
+  现将原 SQL 改为正向 EXPLAIN 准入检查，结果/袋次数由新 relations 专项验证；未改变原来源 fixture 或放宽超时/并发限制。
+- `20261029T191143Z-661e5727`：修正后的既有 pg_native_query 通过（91.25秒），
+  relations、adapter、module_boundaries 通过；新缓存结构检查暴露固定 DECIMAL 参数的 NULL 模板与文字载体差异。
+- `20261029T191519Z-7e0e5033`：最终 pg_adapter、pg_native_values、pg_native_relations、
+  module_boundaries、documentation 全部通过。相同固定 DECIMAL 类型的合法字面值载体可重绑，
+  DISTINCT ON 键和 VALUES 行/单元格结构改变仍拒绝；未重复运行不受此窄规范化影响的旧查询专项。
+
+这是本批聚焦验证，不替代整体默认切换后的最终验收；未运行上游测试，未验证生产容量、物理多机或 HA。
+本批本地提交，不推送；整体目标及 main 集成仍未完成。

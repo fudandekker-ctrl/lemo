@@ -68,7 +68,7 @@ master 按 DuckDB 优化后的树递归降低子图，中间结果按父 Join �
 带作用域查询块 DAG 描述；块引用只指向先前块，局部输入与全局固定来源身份分开。
 master 从完整描述构造 DuckDB QueryNode，再进行原生绑定和优化；普通派生表不被强制物化，
 避免外层过滤/列裁剪前提前计算可失败表达式。显式 MATERIALIZED CTE 保留原生物化偏好，
-共享定义保持同一身份。递归 CTE、相关/lateral 查询、DISTINCT ON 仍未开放。
+共享定义保持同一身份。递归 CTE、相关/lateral 查询仍未开放；DISTINCT ON 使用下述 Query19 合同。
 
 分布式切分保留集合分支和嵌套排序/截断边界。UNION ALL 沿既有 Narrow 拼接分支分区，
 用 read_group 保留分支来源身份及完整覆盖。可证明普通 DISTINCT 按真实去重键分桶，
@@ -131,6 +131,14 @@ Query18 的 `/` 和多态标量按原生定型，必要公开 INTEGER ABI 与显
 普通 Analyze/Describe 请求不执行数据，实际执行仍走正常 Stage/Task 和原权限/参数生命周期。
 具体版本、类型及 purpose 边界见[VALUES 协议](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)，
 实现和所选验证分别见[迁移记录](../work-items/native-planning-completion.md#原生-values-接入)。
+
+Query19/Composition11 接入 CROSS/comma、USING/NATURAL、Join alias 和 DISTINCT ON。
+CROSS/comma 导出已有 INNER+TRUE 关系；USING/NATURAL/alias 经 PG 已绑定 Join alias 展开，
+保留合并输出与 FULL COALESCE，再由公共 Binder 定型，不带入 PG 本地 Join/Sort/Unique 算法。
+DISTINCT ON 的键是表达式，原生图在完整域按键及排序选首行；不借普通去重的 HashDistinct 证明分桶。
+这些新关系特征及受影响父 scope 也接共享 Describe，其余映射表 scope 尚未全量切换定型入口。
+本批不增加 Worker Task 版本或改变 Attempt/完整输出权威；范围与验证见
+[关系协议](../reference/protocols/frontend-master.md#原生关系语法与-distinct-on)及[迁移记录](../work-items/native-planning-completion.md#原生关系语法接入)。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务

@@ -31,7 +31,7 @@ struct Reader {
 };
 }
 void validate_native_analysis(const NativeAnalysisRequest &request){
-    require(request.query.native_analysis_only && request.query.native_query && request.query.native_query_version==18,"expected analysis-only v18 template");
+    require(request.query.native_analysis_only && request.query.native_query && (request.query.native_query_version==18 || request.query.native_query_version==19),"expected analysis-only v18/v19 template");
     validate_native_composition(request.query);
 }
 std::string encode_native_analysis(const NativeAnalysisRequest &request){

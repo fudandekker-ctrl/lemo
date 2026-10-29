@@ -228,6 +228,38 @@ calendar窄复用既有有限months/days/micros、NULL、加减、取负、乘�
 原calendar运算函数权限/缓存依赖保持，不下发PG in_range算法，不新增其内部函数权限模型。
 详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。
 
+### 原生关系语法与 DISTINCT ON
+
+Native Query19 / Composition11 承载 CROSS/comma Join、USING/NATURAL、Join alias 及 DISTINCT ON
+适配后的 owned 关系语义。Composition11 保留 Composition10 全部字段，在每块的 `grouping_sets`
+之后、`projections` 之前新增 `distinct_on N` 和 N 个表达式；最多10000个键，
+仅 SELECT 块可用，不能与普通 `distinct` 同时设置。键使用本块表达式作用域，保留完整表达式身份，
+不编码成输出 ordinal；整数常量交给原生 builder 时显式保持常量含义。
+旧 Query<=18 / Composition<=10 不接受该字段，不能降级忽略。
+
+PG 将显式 CROSS JOIN 和逗号 FROM 列表导出为已有 INNER + TRUE 二叉树，WHERE 保持独立过滤。
+USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.4
+`flatten_join_alias_vars` 展开已绑定 Join 输出，再保留等值条件、合并列及 FULL COALESCE、
+列顺序/标签/NULL 扩展语义。受影响 scope 沿共享 Describe 装配共同类型和调用签名，
+不把 PG 本地 Join、Sort 或 Unique 物理实现当成分布式策略。
+
+C ABI 的 `CsparkPgNativeBlock` 尾部追加 distinct_on 数量和表达式数组，
+`CsparkPgQuery` 尾部追加布尔 `native_relations`，用于选择 Query19；它不是新的执行协议或 PG 指针载荷。
+`CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18/19 分析模板及 Composition10/11，结果协议不变。
+Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
+
+Portal 重绑检查 DISTINCT ON 键数量、类型与表达式结构；VALUES 保持 input kind、行数、
+行宽、推导列声明及单元格表达式结构。相同结构中的当前字面值可随参数改变，不以当前值冻结查询。
+这些检查不放宽公共结果类型或允许执行分析模板。
+
+master 将键构造成 DuckDB DistinctModifier 的 `distinct_on_targets`，原生 Binder 保留选择首行的
+排序要求，交现有 LogicalDistinct codec 执行。实际 DISTINCT ON 图在完整 Single 域内按 DISTINCT 键及
+ORDER BY 选首行；没有 ORDER BY 或排序键并列时不承诺稳定挑选。它不是全元组普通去重，
+不会获得现有 HashDistinct 桶内全元组去重资格；实际 CrossProduct 图同样保留完整域，不按每个输入分区复制；优化成其他关系形状后按真实图证明规划。
+既有 Worker 原生图能力已覆盖 LogicalDistinct/CrossProduct，本批不新增 Task 格式或放宽分布证明。
+Query19 的实际 Worker 版本仍由剩余图的已有 VALUES/窗口/集合等能力决定。
+具体 PG 语法接入及所选验证见[迁移记录](../../work-items/native-planning-completion.md#原生关系语法接入)。
+
 ### 共享原生类型分析 v1
 
 ```text
@@ -241,14 +273,14 @@ master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来�
 该链路经 DuckDB `Planner::CreatePlan` 获取绑定类型，不执行 logical-plan 优化或创建 Stage/Task，
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
-请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION 10 ..."`，
-内存模板标记 `native_analysis_only=true`、Native Query v18。Composition10 在每个 input 后
+请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION ..."`，
+内存模板标记 `native_analysis_only=true`，接受 Native Query18/19（Composition10/11）。Composition10 在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
 二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
 Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及更早布局保持不变。
 分析模板使用独立 magic：普通计划 reader、编码器、Submit/Execute 和原生执行编译器拒绝
 分析信封/标记；观察器和未定型列提示也各有 purpose 校验。已定型、无分析字段的合法 VALUES
-可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同，也不等于 PG 运行入口已开放。
+可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同；PG 生产准入和装配范围见下节。
 
 未定标的有限 NUMERIC 用私有 `__cspark_native_analysis_numeric` 保留精确十进制文本，
 nominal DECIMAL(38,0) 仅为载荷占位，不按该类型窄化真实值；尾部零和 scale 保留，
@@ -284,7 +316,8 @@ Describe 结果不授权执行、隐式 CAST 或能力回退。
 分配失败为 53200、其他已捕获标准异常为 XX000。异步 C ABI 的
 `cspark_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
 普通 plan field reader 不暴露分析模板字段。
-PG native prepare 已在含 VALUES 的作用域树中调用该交接；运行载荷不携带观察器或未定型列提示。
+PG native prepare 已在含 VALUES 或 Query19 关系特征的作用域树中调用该交接；
+运行载荷不携带观察器或未定型列提示。
 生产接入范围见[VALUES 类型交接](#原生-values-与-pg-类型交接)，分析内核证据见
 [迁移记录](../../work-items/native-planning-completion.md#共享原生分析交接)。
 
@@ -303,7 +336,7 @@ PG 原生路径的 VALUES 使用 Native Query18 / Composition10，不另增分�
 最后落实公开结果的 OID/NUMERIC typmod 与声明边界。opaque 中间类型留在内核，
 不能映射成任意 PG 标量；最终输出无公开适配时明确拒绝，必要边界仍需显式 CAST。
 原函数权限列表在装配前保留，仍按既有缓存/Portal 生命周期核验权限与参数签名。
-该流程只作用于 VALUES 及受影响 scope，其余 scope 的分析尚未全量迁移。
+该流程作用于 VALUES、Query19 关系特征及受影响 scope，其余 scope 的分析尚未全量迁移。
 
 Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多态标量返回类型由 DuckDB 决定，
 不根据 PG nominal 类型给中间结果加提示 CAST；`/` 使用原生除法并定型为 DOUBLE，

@@ -372,7 +372,20 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 auto value=expression(block.projections[i].expression,false,&block.windows,&block.aggregates,query.native_query_version>=18);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));
             }
-            if(block.distinct)select->AddDistinct();result=std::move(select);
+            if(block.distinct)select->AddDistinct();
+            if(!block.distinct_on.empty()) {
+                auto distinct=d::make_uniq<d::DistinctModifier>();
+                for(const auto &key:block.distinct_on) {
+                    auto target=expression(key,false,&block.windows,&block.aggregates,query.native_query_version>=18);
+                    // OrderBinder treats bare integer constants as output ordinals.
+                    // These owned keys are expressions; keep constant identity with a CAST.
+                    if(key->kind==ExpressionKind::Integer)
+                        target=d::make_uniq<d::CastExpression>(value_type(key->type),std::move(target));
+                    distinct->distinct_on_targets.push_back(std::move(target));
+                }
+                select->modifiers.push_back(std::move(distinct));
+            }
+            result=std::move(select);
         }
         modifiers(*result,block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,query.native_query_version>=18);
         return result;
