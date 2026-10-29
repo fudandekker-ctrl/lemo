@@ -37,6 +37,16 @@ PG 优化后变为无来源的图只属于 master 编译产物，不改变值信
 每次 Bind 按缓存 Query 的实际单/双源形状刷新来源，并核对版本、来源/Join/聚合形状和结果 Schema。
 详见[单源接入记录](../../work-items/native-single-source.md)。
 
+排序/切片使用 `CSPARK_NATIVE_QUERY 5 "CSPARK_NATIVE_VALUES 4 ..."`。
+内部允许 relations 1 或 2，join 存在标志必须与来源数匹配；aggregation/groups/having 后追加：
+`orders N`，每项 `order descending nulls_first` 与表达式；随后
+`slice has_slice has_limit limit_value offset`，再接原 projections/Schema。
+limit_value/offset 为 0..INT64_MAX，has_limit=0 表示无界且 limit_value 必须为 0；has_slice=0 必须没有 limit 且 offset=0。
+无排序也无切片的 v5 拒绝，以免旧形状任意换版本；旧内部版本不能夹带这些字段。
+PG 缓存签名保留排序数量/方向/NULL顺序及has_slice，不比较当前 bound 数字，允许 NULL 参数模板重绑定。
+公共排序表达式已经过 PG 位置/别名解析，master 不把其中的整数常量重新解释为输出列序号。
+来源、表达式、结果字段及版本预算仍按既有合同校验，见[排序切片记录](../../work-items/native-order-limit.md)。
+
 frontend Session 仍刷新固定读取上下文；master 授权并复核来源 Schema/快照后，将值描述
 转换为 DuckDB 原生 QueryNode、执行原生规划和自动 Stage 切分。原生标记不能进入旧
 BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计划决定，Execute 不重新读取 GUC

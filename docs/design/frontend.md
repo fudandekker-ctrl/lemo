@@ -24,8 +24,18 @@
 文本/BLOB 等变长 MIN/MAX 保留完整路径。单源聚合因此使用两个 Stage（源分区计算及完整组/状态合并）；
 优化后无来源的空结果/标量聚合可由一个完整 Task 执行。SUM/AVG 须显式转换到
 可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
-排序/LIMIT、派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
+派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
+
+ORDER BY、LIMIT/OFFSET 接受既有单源/Join/聚合后的顶层全局语义：原生图保留排序、
+隐藏键、方向与 NULL 顺序，已有分布计算后 Gather 到完整输入的单 Task，再由 DuckDB 执行排序、
+Top-N 或切片。LIMIT/OFFSET 仅接受整数常量或外部参数（及已支持整数 widen/负号表示），
+NULL LIMIT 为无界、NULL OFFSET 为 0，负数保留 PG 错误；WITH TIES 明确拒绝。
+有限 LIMIT 可能由 DuckDB 优化为全局 Top-N，但当前不在各源分区做局部候选裁剪；
+Explain 明确 `no partition-local pruning`，不将全局 Top-N 描述为已实现分布式 Top-N。
+隐藏排序字段仍须符合既有中间 Schema 类型合同；例如未适配的 HUGEINT 聚合键须显式转换为可交付类型。
+无 ORDER BY 不承诺任意 LIMIT 子集的固定次序，优化掉的空切片或无来源图可保持单 Stage。
+排序/切片使用 Native Query v5，旧 v2/v3/v4 不变，见[排序切片记录](../work-items/native-order-limit.md)。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务
@@ -33,11 +43,11 @@ PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；�
 按原始 targetList 返回标签，支持重复标签。GUC 决定新计划的编译路径，已有缓存计划
 按其载荷标记执行，不在 Execute 时因开关变化重解释。
 
-adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（双源表达式 v2、双源聚合 v3、单源含聚合 v4）；
+adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（双源表达式 v2、双源聚合 v3、单源含聚合 v4、单/双源全局排序切片 v5）；
 这是迁移载体，不是旧物理 Plan 导出或另一套通用 AST/Analyzer。master 入口的
 `native_planning/query.cpp` 将其构造成 DuckDB SelectNode/JoinRef/表达式，
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
-原生 v2/v3/v4 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
+原生 v2/v3/v4/v5 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
 旧 BoundPlan lowering 显式拒绝原生标记，尚未宣布 BoundPlan 或默认入口退出。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及

@@ -14,6 +14,10 @@ ExecutionPlan lower_native_query(duckdb::Connection &connection, const NativeLog
 // Hash a materialized group key before complete grouped aggregation; global aggregation uses Gather.
 ExecutionPlan lower_native_aggregate(duckdb::Connection &connection, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);
+// Global ordering/slicing preserves the original top operator chain after a complete Gather.
+// Base rows/aggregates still use their existing distributed stages; no per-partition offset.
+ExecutionPlan lower_native_order(duckdb::Connection &connection, const NativeLogicalPlan &plan,
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate = false);
 // Lower an explicitly bounded two-input native Join into the existing Stage graph.
 // Each source file is a producer Task; no location/Attempt is selected here.
 // left/right correspond to join.sources[0]/[1], independent of optimizer child order.

@@ -126,10 +126,16 @@ struct Adapter {
     }
     BoundPlan native_build(){
         require((q.sources==1?!q.join:q.sources==2 && q.join) && !q.group && q.aliases,"native one-source SELECT or two-source Join shape");
-        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.sources==1?4:q.aggregation?3:2;result.native_aggregation=q.aggregation;LogicalPlan select;
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_orders || q.native_has_slice?5:q.sources==1?4:q.aggregation?3:2;result.native_aggregation=q.aggregation;LogicalPlan select;
         require(q.native_groups<=10000 && (!q.native_groups || q.native_group),"native group dimensions");
         for(uint32_t i=0;i<q.native_groups;++i)result.native_groups.push_back(native_expression(q.native_group[i]));
         if(q.having)result.native_having=native_expression(q.having);
+        require(q.native_orders<=10000 && (!q.native_orders || q.native_order),"native ordering dimensions");
+        for(uint32_t i=0;i<q.native_orders;++i)result.native_order.push_back({native_expression(q.native_order[i].expression),bool(q.native_order[i].descending),bool(q.native_order[i].nulls_first)});
+        result.native_has_slice=q.native_has_slice;
+        require(q.native_has_slice || (!q.native_has_limit && !q.native_offset),"native slice context missing");
+        if(q.native_has_limit)result.native_limit=q.native_limit;
+        result.native_offset=q.native_offset;
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;
             select.relations.push_back({i+1,seeds[i].source_name,text(q.aliases[i]),source});}
         if(q.join)select.join_condition=native_expression(q.join);if(q.filter)select.filter=native_expression(q.filter);
@@ -227,7 +233,13 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
         expected.native_aggregation==actual.native_aggregation && expected.native_groups.size()==actual.native_groups.size() &&
         bool(expected.native_having)==bool(actual.native_having) && expected.relational && actual.relational &&
         expected.relational->relations.size()==actual.relational->relations.size() &&
-        bool(expected.relational->join_condition)==bool(actual.relational->join_condition),"parameter binding changed native source/Join signature");
+        bool(expected.relational->join_condition)==bool(actual.relational->join_condition) &&
+        expected.native_order.size()==actual.native_order.size() && expected.native_has_slice==actual.native_has_slice,
+        "parameter binding changed native source/Join/terminal signature");
+    for(size_t i=0;i<expected.native_order.size();++i)
+        cspark::require(expected.native_order[i].descending==actual.native_order[i].descending &&
+            expected.native_order[i].nulls_first==actual.native_order[i].nulls_first,
+            "parameter binding changed native ordering signature");
     for(size_t i=0;i<expected.relational->relations.size();++i) {
         const auto &a=expected.relational->relations[i],&b=actual.relational->relations[i];
         cspark::require(a.id==b.id && a.table==b.table && a.alias==b.alias && a.definition.schema==b.definition.schema,

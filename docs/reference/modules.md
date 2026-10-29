@@ -56,6 +56,9 @@ Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-ne
 每个固定文件独占一个源 Task（typed empty 保留一个），单源聚合沿原有末端 Hash/Gather 合并。
 `query.cpp` 按 owned 关系数量构造直接 FROM 或 Join；单源 Native Query v4 的值校验/codec
 仍归 plan，PG 直接 RangeTblRef 的绑定与缓存适配仍归 frontend，不新增 Worker 协议或状态权威。
+`split.cpp::lower_native_order` 保留顶部 Order/TopN/Limit 原生链，先降低下方来源/Join/聚合，
+再经现有完整 Gather 接回单 Task 全局执行；`query.cpp` 构造已绑定值语义对应的修饰节点。
+不放宽 RowLocal/Single，不新增分区局部 Top-N、任务协议或调度状态权威。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

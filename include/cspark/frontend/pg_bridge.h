@@ -32,6 +32,7 @@ typedef struct CsparkPgExpr {
     uint32_t transition; /* owned aggregate input evaluation order, zero unknown */
 } CsparkPgExpr;
 typedef struct CsparkPgOutput { const char *name; const CsparkPgExpr *expression; } CsparkPgOutput;
+typedef struct CsparkPgOrder {const CsparkPgExpr *expression;int descending,nulls_first;} CsparkPgOrder;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;
     int aggregation;
@@ -41,11 +42,14 @@ typedef struct CsparkPgQuery {
     const CsparkPgOutput *target;
     uint32_t native_groups;
     const CsparkPgExpr **native_group;
+    uint32_t native_orders;
+    const CsparkPgOrder *native_order;
+    int native_has_slice,native_has_limit;
+    uint64_t native_limit,native_offset;
 } CsparkPgQuery;
 /* Composable PG plan handoff. Scan expressions name source attributes; other
  * nodes address their direct child's planned slots. PG slots end in this
  * adapter; the public graph uses stable field identities and child ports. */
-typedef struct CsparkPgOrder {const CsparkPgExpr *expression;int descending,nulls_first;} CsparkPgOrder;
 typedef enum CsparkPgOperatorKind {CSPARK_PG_OP_INPUT,CSPARK_PG_OP_FILTER,CSPARK_PG_OP_PROJECT,
     CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN,CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL,CSPARK_PG_OP_WINDOW_AGGREGATE,CSPARK_PG_OP_WINDOW_RANK,CSPARK_PG_OP_WINDOW_ROWS,CSPARK_PG_OP_WINDOW_RANGE,CSPARK_PG_OP_SCALAR_SUBQUERY,CSPARK_PG_OP_SEMI_JOIN,CSPARK_PG_OP_MARK_SUBQUERY,CSPARK_PG_OP_SHARED_ROOT,CSPARK_PG_OP_EMPTY,CSPARK_PG_OP_VALUES,CSPARK_PG_OP_EXISTS_SUBQUERY,CSPARK_PG_OP_INTEGER_SERIES,CSPARK_PG_OP_CORRELATED_SCALAR,CSPARK_PG_OP_UNIQUE,CSPARK_PG_OP_PROJECT_SET} CsparkPgOperatorKind;
 typedef struct CsparkPgGroupingSet { uint32_t count; const uint32_t *keys; } CsparkPgGroupingSet;

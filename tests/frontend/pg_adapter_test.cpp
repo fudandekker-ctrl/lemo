@@ -249,6 +249,29 @@ int main(){
         Handle single_global(cspark_pg_adapt_native_query(&single_aggregate,&error),cspark_pg_plan_free);check(bool(single_global),error.message);
         const auto single_global_value=decode_bound_plan(cspark_pg_plan_wire(single_global.get()));
         check(single_global_value.native_query_version==4 && single_global_value.native_aggregation && single_global_value.native_groups.empty(),"single native global aggregate metadata");
+        CsparkPgOrder native_orders[]={{&id,1,1},{&right,0,0}};
+        auto ordered=single;ordered.native_orders=1;ordered.native_order=native_orders;
+        ordered.native_has_slice=1;ordered.native_has_limit=1;ordered.native_limit=7;ordered.native_offset=2;
+        Handle ordered_plan(cspark_pg_adapt_native_query(&ordered,&error),cspark_pg_plan_free);check(bool(ordered_plan),error.message);
+        const std::string ordered_wire=cspark_pg_plan_wire(ordered_plan.get());
+        const auto ordered_value=decode_bound_plan(ordered_wire);
+        check(ordered_value.native_query_version==5 && ordered_value.native_order.size()==1 && ordered_value.native_order[0].descending &&
+            ordered_value.native_order[0].nulls_first && ordered_value.native_has_slice && ordered_value.native_limit==7 && ordered_value.native_offset==2 &&
+            encode_bound_plan(ordered_value)==ordered_wire,"native terminal value roundtrip");
+        auto rebound=ordered;rebound.native_has_limit=0;rebound.native_limit=0;rebound.native_offset=0;
+        Handle unlimited(cspark_pg_adapt_native_query(&rebound,&error),cspark_pg_plan_free);check(bool(unlimited),error.message);
+        check(cspark_pg_native_signature(ordered_wire.c_str(),unlimited.get(),&error),"NULL bound changed cached native terminal signature");
+        native_orders[0].descending=0;
+        Handle direction(cspark_pg_adapt_native_query(&ordered,&error),cspark_pg_plan_free);check(bool(direction),error.message);
+        check(!cspark_pg_native_signature(ordered_wire.c_str(),direction.get(),&error),"ordering direction escaped cached signature");
+        native_orders[0].descending=1;
+        auto ordered_join=q;ordered_join.native_orders=2;ordered_join.native_order=native_orders;
+        Handle join_order(cspark_pg_adapt_native_query(&ordered_join,&error),cspark_pg_plan_free);check(bool(join_order),error.message);
+        check(decode_bound_plan(cspark_pg_plan_wire(join_order.get())).native_query_version==5,"ordered Join did not select native v5");
+        auto bad_slice=ordered;bad_slice.native_has_slice=0;
+        Handle no_slice(cspark_pg_adapt_native_query(&bad_slice,&error),cspark_pg_plan_free);check(!no_slice,"slice value without context accepted");
+        bad_slice=ordered;bad_slice.native_offset=UINT64_MAX;
+        Handle oversized_slice(cspark_pg_adapt_native_query(&bad_slice,&error),cspark_pg_plan_free);check(!oversized_slice,"oversized native slice accepted");
         native_count.value="count_distinct";
         Handle distinct_native(cspark_pg_adapt_native_query(&grouped,&error),cspark_pg_plan_free);check(!distinct_native,"native DISTINCT accepted");
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");

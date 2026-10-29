@@ -16,6 +16,8 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <set>
+#include <optional>
 #include <iostream>
 #include <sys/wait.h>
 #include <thread>
@@ -56,6 +58,30 @@ ExecutionPlan compile_automatic(const std::string &sql,const std::vector<NativeS
     auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
     if(aggregate)return lower_native_aggregate(connection,plan,sources,std::move(output),5);
     return lower_native_query(connection,plan,sources,std::move(output),5);
+}
+ExecutionPlan compile_order_automatic(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output,bool aggregate=false) {
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    for(const auto &input:sources)register_native_fragment_source(connection,native_source_definition(input.source));
+    duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
+    auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
+    return lower_native_order(connection,plan,sources,std::move(output),5,aggregate);
+}
+using OrderedRows=std::vector<std::vector<std::optional<std::string>>>;
+OrderedRows ordered_rows(DuckDBExecutor &executor,const std::string &sql) {
+    OrderedRows result;
+    executor.query(sql,[&](duckdb_data_chunk raw) {
+        auto &chunk=*reinterpret_cast<duckdb::DataChunk *>(raw);
+        for(duckdb::idx_t row=0;row<chunk.size();++row) {
+            std::vector<std::optional<std::string>> values;
+            for(duckdb::idx_t column=0;column<chunk.ColumnCount();++column) {
+                auto value=chunk.GetValue(column,row);
+                values.push_back(value.IsNull()?std::nullopt:std::optional<std::string>(value.ToString()));
+            }
+            result.push_back(std::move(values));
+        }
+        return true;
+    });
+    return result;
 }
 struct Worker {
     pid_t pid=-1;
@@ -503,6 +529,103 @@ void single_source_stages(const fs::path &root,const Worker &first,const Worker 
     }
     std::cout<<"PASS single-source multi-file pipelines, partial Hash/Gather aggregates, complete fallback and typed empty domains\n";
 }
+void ordered_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<fs::path> files;
+    const std::vector<std::string> values{
+        "(3::BIGINT,30::BIGINT,'r09'),(NULL,70,'r10'),(1,20,'r02'),(1,NULL,'r06')",
+        "(2::BIGINT,40::BIGINT,'r08'),(NULL,NULL,'r12'),(1,20,'r03'),(2,10,'r01')",
+        "(3::BIGINT,0::BIGINT,'r00'),(1,20,'r04'),(NULL,50,'r11'),(2,NULL,'r07'),(1,25,'r05')"};
+    std::string scan="read_parquet([";
+    for(size_t i=0;i<values.size();++i) {
+        const auto path=root/("order-source-"+std::to_string(i)+".parquet");
+        oracle.query("COPY (SELECT * FROM (VALUES "+values[i]+") t(k,v,unused)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        files.push_back(path);scan+=(i?",":"")+sql_string(path.string());
+    }
+    scan+="])";
+    const auto dimension=root/"order-dimension.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,100::BIGINT,'j1'),(2,200,'j2'),(3,300,'j3')) t(k,v,unused)) TO "+
+        sql_string(dimension.string())+" (FORMAT PARQUET)");
+    auto input=source("order-source@fixed"),right=source("order-dimension@fixed");right.port=2;
+    const std::string proxy="cspark_fragment_input_1()",rhs="cspark_fragment_input_2()";
+    const std::string select="SELECT k,v,unused FROM "+proxy;
+    const std::string multi=" ORDER BY k DESC NULLS FIRST,v ASC NULLS LAST,unused ASC";
+    const Schema key_count{{1,"g",{},true},{2,"n",{},true}};
+    struct Case {
+        std::string sql;
+        Schema output;
+        uint32_t stages;
+        bool aggregate=false,join=false,ordered=true,empty=false;
+        uint64_t rows=0;
+    };
+    const std::vector<Case> cases{
+        {select+" ORDER BY unused ASC",columns(),2},
+        {select+multi,columns(),2},
+        {select+multi+" LIMIT 4 OFFSET 3",columns(),2},
+        {"SELECT v FROM "+proxy+" ORDER BY k DESC NULLS FIRST,unused ASC LIMIT 4 OFFSET 2",{{1,"v",{},true}},2},
+        {select+multi+" LIMIT 0 OFFSET 3",columns(),1},
+        {select+multi+" LIMIT 5 OFFSET 50",columns(),2},
+        {select+multi+" LIMIT NULL OFFSET 2",columns(),2},
+        {select+" ORDER BY v DESC NULLS FIRST,k ASC NULLS LAST,unused DESC LIMIT 8",columns(),2},
+        {select+" LIMIT 5 OFFSET 4",columns(),2,false,false,false,false,5},
+        {select+" OFFSET 4",columns(),2,false,false,false,false,9},
+        {select+" LIMIT NULL OFFSET NULL",columns(),0,false,false,false,false,13},
+        {"SELECT x.k,x.v,y.v AS d FROM "+proxy+" x JOIN "+rhs+
+            " y ON x.k=y.k ORDER BY x.v DESC NULLS LAST,x.unused ASC LIMIT 4 OFFSET 2",
+            {{1,"k",{},true},{2,"v",{},true},{3,"d",{},true}},4,false,true},
+        {"SELECT k AS g,count(*) AS n FROM "+proxy+" GROUP BY k HAVING count(*)>0 ORDER BY n DESC,g ASC NULLS LAST LIMIT 2 OFFSET 1",
+            key_count,3,true},
+        {"SELECT x.k AS g,count(*) AS n FROM "+proxy+" x JOIN "+rhs+
+            " y ON x.k=y.k GROUP BY x.k ORDER BY n ASC,g DESC LIMIT 2 OFFSET 1",key_count,4,true,true},
+        {select+multi+" LIMIT 4 OFFSET 2",columns(),2,false,false,true,true}};
+    for(uint32_t test=0;test<cases.size();++test) {
+        const auto &item=cases[test];
+        std::vector<NativeSourceFiles> sources{{input,item.empty?std::vector<fs::path>{}:files}};
+        if(item.join)sources.push_back({right,{dimension}});
+        auto plan=compile_order_automatic(item.sql,sources,item.output,item.aggregate);
+        require(item.stages ? plan.stages.size()==item.stages : (plan.stages.size()==1 || plan.stages.size()==2),
+            "global order/limit Stage count case "+std::to_string(test));
+        if(plan.stages.size()>1) {
+            const auto &parent=plan.stages[plan.stages.size()-2],&final=plan.stages.back();
+            require(final.tasks.size()==1 && final.native_fragment->partitioning.scope==NativePartitionScope::Single,
+                "ordered result is not a single complete Task");
+            const auto &task=final.tasks[0];
+            require(task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Gather &&
+                task.inputs.size()==parent.tasks.size(),"global order omitted a producer domain");
+            std::set<uint32_t> covered;
+            for(const auto &block:task.inputs) {
+                require(block.producer && block.producer->stage_id==parent.id && block.producer->partition==0,
+                    "global order input does not read complete producer output");
+                covered.insert(block.producer->task_id);
+            }
+            require(covered.size()==parent.tasks.size(),"global order repeats a producer instead of full coverage");
+            if(test==2) {
+                auto missing=plan;
+                auto &consumer=missing.stages.back().tasks[0];
+                consumer.inputs.pop_back();consumer.input_ports[0].inputs.pop_back();
+                rejects([&]{validate_plan(missing);});
+            }
+        }
+        plan=decode_plan(encode_plan(plan,"order"),"order");
+        NetworkCoordinator coordinator(root/("ordered-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);
+        auto expected=item.sql;
+        expected.replace(expected.find(proxy),proxy.size(),item.empty?"(SELECT * FROM "+scan+" WHERE false)":scan);
+        if(item.join)expected.replace(expected.find(rhs),rhs.size(),"read_parquet("+sql_string(dimension.string())+")");
+        if(item.ordered) {
+            // Read the final file without re-sorting: the output order itself is the contract.
+            require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),
+                "native global order/offset differs from oracle case "+std::to_string(test));
+        } else {
+            require(scalar(oracle,"SELECT count(*)::BIGINT FROM read_parquet("+sql_string(result.string())+")")==
+                static_cast<int64_t>(item.rows),"unordered LIMIT/OFFSET applied independently per source Task");
+            require(scalar(oracle,"SELECT count(*)::BIGINT FROM (SELECT * FROM read_parquet("+sql_string(result.string())+") "
+                "EXCEPT ALL SELECT * FROM "+scan+") invalid")==0,"unordered limit returned rows outside the input bag");
+        }
+        size_t attempts=0;for(const auto &stage:plan.stages)attempts+=stage.tasks.size();
+        require(coordinator.attempts().size()==attempts,"global order Task domain was not completely executed");
+    }
+    std::cout<<"PASS native global ordered rows, hidden keys, NULL precedence, LIMIT/OFFSET and complete Gather coverage\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -520,6 +643,7 @@ void run(const fs::path &executable,const fs::path &root) {
     automatic_stages(root,first,second,a,b,oracle);
     aggregate_stages(root,first,second,a,b,oracle);
     single_source_stages(root,first,second,oracle);
+    ordered_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==10 && right.inventory(second.incarnation).task_protocol==10,
         "native capability missing");

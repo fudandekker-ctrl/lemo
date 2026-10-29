@@ -75,3 +75,5 @@ cluster_registry、worker_local_plan、pg_native_query、pg_network_frontend、m
 仅支持单层完整聚合，嵌套 Aggregate 不作分布复用证明。
 开发期间集中完成后统一聚焦验证；未运行全仓回归。默认开关仍关闭，验证限本机 loopback，
 未宣称多主机、容量或生产 HA 验证。实现与文档尚未提交，未推送；前阶段已提交为 `013b339`。
+
+后续提交状态：本阶段已随 `46b13e1` 统一本地提交，未推送；上述验证记录不因此重复运行。

@@ -595,6 +595,60 @@ void single_source_stage_contracts() {
             "single-source variable MIN did not retain complete aggregate fallback");
     }
 }
+void global_order_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    register_native_fragment_source(connection,source_a());
+    register_native_fragment_source(connection,source_b());
+    NativeSourceFiles a{{1,"orders@snapshot-11",{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}}},
+        {"/order-a.parquet","/order-b.parquet","/order-c.parquet"}};
+    NativeSourceFiles b{{2,"dimension@snapshot-7",{{1,"k",{},true},{2,"label",{TypeKind::Varchar,0,0},true}}},{"/dimension.parquet"}};
+    const Schema output{{1,"v",{},true}};
+    const std::string from=" FROM cspark_fragment_input_1() x";
+    for(const auto &tail:std::vector<std::string>{" ORDER BY x.k DESC NULLS FIRST,x.v ASC LIMIT 3 OFFSET 2",
+        " ORDER BY x.k DESC NULLS FIRST", " LIMIT 3 OFFSET 2", " OFFSET 3"}) {
+        auto plan=plan_native_query(connection,parse(connection,"SELECT x.v"+from+tail));
+        const auto before=serialize_native_fragment(connection,plan).payload;
+        auto lowered=lower_native_order(connection,plan,{a},output,5);
+        require(lowered.stages.size()==2 && lowered.stages.front().tasks.size()==3 &&
+            lowered.stages.back().tasks.size()==1,"global order source and complete task layout");
+        require(lowered.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+            "global order lost complete-domain contract");
+        const auto &task=lowered.stages.back().tasks.front();
+        require(task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Gather && task.inputs.size()==3,
+            "global order must gather every source partition");
+        require(lowered.strategy_reason.find("no partition-local pruning")!=std::string::npos,
+            "global order strategy must describe pruning boundary");
+        require(serialize_native_fragment(connection,plan).payload==before,"global split mutated original graph");
+        auto missing=lowered;missing.stages.back().tasks[0].inputs.pop_back();
+        missing.stages.back().tasks[0].input_ports[0].inputs.pop_back();
+        fails([&]{validate_plan(missing);},"incomplete broadcast/gather read");
+    }
+    auto zero=plan_native_query(connection,parse(connection,"SELECT x.v"+from+" ORDER BY x.k LIMIT 0"));
+    require(lower_native_order(connection,zero,{a},output,5).stages.size()==1,"LIMIT 0 should retain source-free result");
+    auto unlimited=plan_native_query(connection,parse(connection,"SELECT x.v"+from+" LIMIT NULL OFFSET 0"));
+    const auto unlimited_stages=lower_native_order(connection,unlimited,{a},output,5);
+    // DuckDB can retain LIMIT NULL as an INT64_MAX limit. Either eliminate the
+    // no-op or honor its complete-input contract; optimization is not required.
+    require(unlimited_stages.stages.size()==1 || unlimited_stages.stages.size()==2,
+        "unexpected unbounded slice stage layout");
+    require(unlimited_stages.stages.front().tasks.size()==3,"unbounded slice lost source file coverage");
+    if(unlimited_stages.stages.size()==2) {
+        const auto &final=unlimited_stages.stages.back();
+        require(final.tasks.size()==1 && final.tasks[0].input_ports[0].kind==PartitionReadKind::Gather &&
+            final.tasks[0].inputs.size()==3 && final.native_fragment->partitioning.scope==NativePartitionScope::Single,
+            "retained unbounded slice must gather the complete source domain");
+    }
+    auto joined=plan_native_query(connection,parse(connection,"SELECT x.v"+from+
+        " JOIN cspark_fragment_input_2() y ON x.k=y.k ORDER BY x.k,y.label LIMIT 4"));
+    require(lower_native_order(connection,joined,{a,b},output,5).stages.size()==4,"ordered Join stage layout");
+    auto grouped=plan_native_query(connection,parse(connection,"SELECT x.k,count(*) AS n"+from+
+        " GROUP BY x.k HAVING count(*)>0 ORDER BY n DESC,x.k LIMIT 4"));
+    const Schema groups{{1,"k",{},true},{2,"n",{},true}};
+    require(lower_native_order(connection,grouped,{a},groups,5,true).stages.size()==3,
+        "ordered aggregate must gather finalized groups");
+}
+
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
@@ -627,6 +681,12 @@ void native_query_compile_contracts() {
     require(single_plan.stages.size()==1 && single_plan.stages[0].tasks.size()==1 &&
         single_plan.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
         "single-source Query builder did not create a source-local plan");
+    auto ordered=single;ordered.native_query_version=5;
+    ordered.native_order={{integer_expression(0),false,false},{left,true,true}};
+    ordered.native_has_slice=true;ordered.native_limit=2;ordered.native_offset=1;
+    const auto ordered_plan=compile_native_query(ordered,fixed,5);
+    require(ordered_plan.stages.size()==2 && ordered_plan.stages.back().tasks.size()==1,
+        "ordered Query builder treated bound constant as a positional reference");
     auto invalid=query;invalid.native_query=false;
     diagnostic(invalid,fixed,5,"query_validation","invalid_native_query");
     diagnostic(query,fixed,0,"query_validation","invalid_buckets");
@@ -664,6 +724,7 @@ int main() {
         automatic_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        global_order_stage_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";
         return 0;
     } catch (const std::exception &error) {

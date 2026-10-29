@@ -50,10 +50,12 @@ struct Reader {
 }
 void validate_relational_bound_plan(const BoundPlan &p) {
     require(p.format_version==3 && p.semantic_version==1 && p.relational && p.source_name.empty() && !p.snapshot && p.source_schema.empty() && p.nodes.empty(),"version/legacy field mismatch");
+    const bool terminal_native=p.native_query && p.native_query_version==5;
     const bool single_native=p.native_query && p.native_query_version==4;
-    require(single_native ? p.relational->relations.size()==1 && !p.relational->join_condition :
+    require(terminal_native ? ((p.relational->relations.size()==1 && !p.relational->join_condition) ||
+        (p.relational->relations.size()==2 && p.relational->join_condition)) : single_native ? p.relational->relations.size()==1 && !p.relational->join_condition :
         p.relational->relations.size()==2 && p.relational->join_condition,
-        "native v4 requires one source without Join; other relational versions require two sources and Join");
+        "native relation count/Join shape mismatch");
     auto validation=*p.relational;
     for(auto &relation:validation.relations) {
         auto &source=relation.definition;
@@ -65,6 +67,11 @@ void validate_relational_bound_plan(const BoundPlan &p) {
     }
     if(p.native_query && p.native_query_version>=2) {
         require(!p.graph && !validation.group_key,"native value query shape");
+        require(terminal_native || (p.native_order.empty() && !p.native_has_slice && !p.native_limit && !p.native_offset),"terminal fields require native v5");
+        require(!terminal_native || (!p.native_order.empty() || p.native_has_slice),"native terminal context missing");
+        require(p.native_has_slice || (!p.native_limit && !p.native_offset),"native slice context missing");
+        require(p.native_offset<=INT64_MAX && (!p.native_limit || *p.native_limit<=INT64_MAX),"native slice bound limit");
+        require(p.native_order.size()<=10000,"native order limit");
         require(p.native_query_version>=3 || (!p.native_aggregation && p.native_groups.empty() && !p.native_having),"aggregate fields require native v3");
         require(p.native_aggregation || (p.native_groups.empty() && !p.native_having),"aggregate context missing");
         require(p.native_groups.size()<=10000,"native group limit");
@@ -103,6 +110,7 @@ void validate_relational_bound_plan(const BoundPlan &p) {
         };
         if(validation.join_condition)check(validation.join_condition,0);if(validation.filter)check(validation.filter,0);
         for(const auto &group:p.native_groups)check(group,0);if(p.native_having)check(p.native_having,0);
+        for(const auto &order:p.native_order)check(order.expression,0);
         for(size_t i=0;i<validation.projections.size();++i){const auto &output=validation.projections[i];
             require(output.aggregate==AggregateFunction::None && output.name==validation.output_schema[i].name &&
                 output.expression && output.expression->type==validation.output_schema[i].type,"native output signature");check(output.expression,0);}
@@ -111,19 +119,24 @@ void validate_relational_bound_plan(const BoundPlan &p) {
 std::string encode_relational_bound_plan(const BoundPlan &p) {
     validate_relational_bound_plan(p);const auto &query=*p.relational;std::ostringstream out;
     const bool native=p.native_query && p.native_query_version>=2;
-    out<<(native?(p.native_query_version==4?"CSPARK_NATIVE_VALUES 3":p.native_query_version==3?"CSPARK_NATIVE_VALUES 2":"CSPARK_NATIVE_VALUES 1"):"CSPARK_BOUND_PLAN 3")<<"\nsemantics 1\nrelations "<<query.relations.size()<<'\n';
+    out<<(native?(p.native_query_version==5?"CSPARK_NATIVE_VALUES 4":p.native_query_version==4?"CSPARK_NATIVE_VALUES 3":p.native_query_version==3?"CSPARK_NATIVE_VALUES 2":"CSPARK_NATIVE_VALUES 1"):"CSPARK_BOUND_PLAN 3")<<"\nsemantics 1\nrelations "<<query.relations.size()<<'\n';
     for(const auto &relation:query.relations) {
         out<<"relation "<<relation.id<<' '<<std::quoted(relation.table)<<' '<<std::quoted(relation.alias)<<"\nsnapshot "<<bool(relation.definition.snapshot);
         if(relation.definition.snapshot){const auto &s=*relation.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}
         out<<'\n';schema(out,relation.definition.schema);
     }
     out<<"join";
-    if(native && p.native_query_version==4)out<<' '<<bool(query.join_condition);
+    if(native && p.native_query_version>=4)out<<' '<<bool(query.join_condition);
     out<<'\n';if(query.join_condition)expression(out,query.join_condition);
     out<<"filter "<<bool(query.filter)<<'\n';if(query.filter)expression(out,query.filter);
     out<<"group "<<bool(query.group_key)<<'\n';if(query.group_key)expression(out,query.group_key);
     if(native && p.native_query_version>=3){out<<"aggregation "<<p.native_aggregation<<"\ngroups "<<p.native_groups.size()<<'\n';
         for(const auto &group:p.native_groups)expression(out,group);out<<"having "<<bool(p.native_having)<<'\n';if(p.native_having)expression(out,p.native_having);}
+    if(native && p.native_query_version==5) {
+        out<<"orders "<<p.native_order.size()<<'\n';
+        for(const auto &order:p.native_order){out<<"order "<<order.descending<<' '<<order.nulls_first<<'\n';expression(out,order.expression);}
+        out<<"slice "<<p.native_has_slice<<' '<<bool(p.native_limit)<<' '<<(p.native_limit?*p.native_limit:0)<<' '<<p.native_offset<<'\n';
+    }
     out<<"projections "<<query.projections.size()<<'\n';
     for(const auto &projection:query.projections){out<<"projection "<<std::quoted(projection.name)<<' '<<unsigned(projection.aggregate)<<' '<<bool(projection.expression)<<'\n';if(projection.expression)expression(out,projection.expression);}
     schema(out,query.output_schema);out<<"end\n";auto result=out.str();decode_relational_bound_plan(result);return result;
@@ -132,9 +145,9 @@ BoundPlan decode_relational_bound_plan(const std::string &text) {
     const bool native=text.rfind("CSPARK_NATIVE_VALUES",0)==0;
     require(!text.empty() && text.size()<=4*1024*1024 && text.find('\0')==std::string::npos,"payload size/NUL");Reader r(text,native);BoundPlan result;result.format_version=3;
     if(native){result.native_query=true;result.native_query_version=2;}
-    r.tag(native?"CSPARK_NATIVE_VALUES":"CSPARK_BOUND_PLAN");const auto version=r.number();require(native?(version==1 || version==2 || version==3):version==3,"unsupported version");
-    if(native)result.native_query_version=version==3?4:version==2?3:2;r.tag("semantics");require(r.number()==1,"unsupported semantics");
-    LogicalPlan query;r.tag("relations");auto n=r.number(2);require(native && version==3?n==1:n==2,"source count");
+    r.tag(native?"CSPARK_NATIVE_VALUES":"CSPARK_BOUND_PLAN");const auto version=r.number();require(native?(version==1 || version==2 || version==3 || version==4):version==3,"unsupported version");
+    if(native)result.native_query_version=version==4?5:version==3?4:version==2?3:2;r.tag("semantics");require(r.number()==1,"unsupported semantics");
+    LogicalPlan query;r.tag("relations");auto n=r.number(2);require(native && version==4?n>=1:native && version==3?n==1:n==2,"source count");
     for(uint32_t i=0;i<n;++i){
         r.tag("relation");auto id=r.number();auto table=r.text(),alias=r.text();TableDefinition source;
         r.tag("snapshot");if(r.number(1)){SourceSnapshot s;s.table_id=r.text();s.catalog_revision=r.signed_bound();s.metadata_uri=r.text();s.snapshot_id=r.signed_bound();source.snapshot=s;}
@@ -143,6 +156,12 @@ BoundPlan decode_relational_bound_plan(const std::string &text) {
     r.tag("join");if(!native || version<3 || r.number(1))query.join_condition=r.expression();r.tag("filter");if(r.number(1))query.filter=r.expression();
     r.tag("group");if(r.number(1))query.group_key=r.expression();
     if(native && version>=2){r.tag("aggregation");result.native_aggregation=r.number(1);r.tag("groups");n=r.count();for(uint32_t i=0;i<n;++i)result.native_groups.push_back(r.expression());r.tag("having");if(r.number(1))result.native_having=r.expression();}
+    if(native && version==4) {
+        r.tag("orders");n=r.count();
+        for(uint32_t i=0;i<n;++i){r.tag("order");bool descending=r.number(1),nulls_first=r.number(1);result.native_order.push_back({r.expression(),descending,nulls_first});}
+        r.tag("slice");result.native_has_slice=r.number(1);bool bounded=r.number(1);auto limit=r.signed_bound();
+        require(bounded || !limit,"unbounded native limit value");if(bounded)result.native_limit=limit;result.native_offset=r.signed_bound();
+    }
     r.tag("projections");n=r.count();
     for(uint32_t i=0;i<n;++i){r.tag("projection");auto name=r.text();auto function=static_cast<AggregateFunction>(r.number(unsigned(AggregateFunction::Max)));Expression e;if(r.number(1))e=r.expression();query.projections.push_back({name,e,function});}
     query.output_schema=r.schema();r.tag("end");wire_text::finish(r.in);result.relational=std::move(query);validate_relational_bound_plan(result);return result;

@@ -15,6 +15,9 @@ Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。SUM/AVG 输出需显
 单源扫描/过滤/投影为单 Stage；分组/全局聚合复用状态合并或完整聚合路径，通常为两 Stage，
 无来源的常量空结果或聚合为单完整 Task。单源使用独立 Native Query v4，旧双源 v1/v2/v3 不变，
 见[单源接入记录](../work-items/native-single-source.md)。
+原生顶层 ORDER BY / LIMIT / OFFSET 已接全局 Gather 后单 Task 排序/Top-N/切片，
+含多键方向、NULL 顺序、隐藏排序键和整数外部参数；不支持 WITH TIES 和复杂切片表达式。
+当前没有分区局部 Top-N 裁剪，未新增排序范围分区，见[排序切片记录](../work-items/native-order-limit.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

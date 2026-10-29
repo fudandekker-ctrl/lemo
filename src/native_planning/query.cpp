@@ -4,6 +4,7 @@
 #include <duckdb/main/relation.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/result_modifier.hpp>
 #include <duckdb/parser/tableref/joinref.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
@@ -123,6 +124,26 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
             auto value=expression(select.projections[i].expression);value->SetAlias(d::Identifier(select.output_schema[i].name));
             node->select_list.push_back(std::move(value));
         }
+        if(!query.native_order.empty()) {
+            auto order=d::make_uniq<d::OrderModifier>();
+            for(const auto &key:query.native_order) {
+                auto value=expression(key.expression);
+                // PG already resolved ordinals. A parameter bound to 1 is a
+                // constant sort key, not a new DuckDB SELECT-list position.
+                if(value->GetExpressionClass()==d::ExpressionClass::CONSTANT)
+                    value=d::make_uniq<d::CastExpression>(value_type(key.expression->type),std::move(value));
+                order->orders.emplace_back(
+                    key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,std::move(value));
+            }
+            node->modifiers.push_back(std::move(order));
+        }
+        if(query.native_has_slice) {
+            auto limit=d::make_uniq<d::LimitModifier>();
+            if(query.native_limit)limit->limit=d::ConstantExpression::FromValue(d::Value::UBIGINT(*query.native_limit));
+            limit->offset=d::ConstantExpression::FromValue(d::Value::UBIGINT(query.native_offset));
+            node->modifiers.push_back(std::move(limit));
+        }
         auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
         phase="native_binding";code="invalid_native_plan";
         auto plan=plan_native_query(connection,std::move(statement));
@@ -135,7 +156,9 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
             PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
             result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
             result.strategy_reason="native source-free plan / complete result";
-        } else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
+        } else if(!query.native_order.empty() || query.native_has_slice)
+            result=lower_native_order(connection,plan,sources,select.output_schema,buckets,query.native_aggregation);
+        else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
         else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
         for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
         validate_plan(result);return result;

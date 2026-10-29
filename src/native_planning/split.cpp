@@ -254,4 +254,91 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
         (hash?"native Hash Join followed by grouped Hash Exchange":"native Hash Join followed by complete aggregate Gather");
     validate_plan(result);return result;
 }
+ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &plan,
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate) {
+    require(plan.root && buckets && buckets<=4096,"ordered graph/buckets");
+    if(native_fragment_sources(*plan.root).empty()) {
+        NativeLogicalPlan complete;complete.names=plan.names;complete.types=plan.types;
+        owner.context->RunFunctionInTransaction([&] {complete.root=plan.root->Copy(*owner.context);});
+        PlanStage stage;stage.id=1;
+        stage.native_fragment=native_task_fragment(serialize_native_fragment(owner,complete),{},std::move(output_schema));
+        PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks.push_back(std::move(task));
+        ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
+        result.result_stage=1;result.stages.push_back(std::move(stage));
+        result.strategy_reason="native source-free global order/limit / complete result";
+        validate_plan(result);return result;
+    }
+    d::Connection connection(d::DatabaseInstance::GetDatabase(*owner.context));
+    for(const auto &source:native_fragment_sources(*plan.root))register_native_fragment_source(connection,source);
+    NativeLogicalPlan consumer;consumer.names=plan.names;consumer.types=plan.types;
+    d::shared_ptr<d::Binder> binder;
+    connection.context->RunFunctionInTransaction([&] {
+        binder=d::Binder::CreateBinder(*connection.context);
+        d::LogicalPlanStatement statement(plan.root->Copy(*connection.context));
+        consumer.root=std::move(binder->Bind(static_cast<d::SQLStatement &>(statement)).plan);
+        consumer.root->ResolveOperatorTypes();
+    });
+    using O=d::LogicalOperatorType;
+    auto *op=consumer.root.get();d::unique_ptr<d::LogicalOperator> *cut=nullptr;
+    bool sorted=false,limited=false,topn=false;
+    while(op->children.size()==1) {
+        if(op->type==O::LOGICAL_ORDER_BY || op->type==O::LOGICAL_LIMIT || op->type==O::LOGICAL_TOP_N) {
+            sorted=sorted || op->type==O::LOGICAL_ORDER_BY || op->type==O::LOGICAL_TOP_N;
+            limited=limited || op->type==O::LOGICAL_LIMIT || op->type==O::LOGICAL_TOP_N;
+            topn=topn || op->type==O::LOGICAL_TOP_N;
+            cut=&op->children[0];
+        } else if(op->type!=O::LOGICAL_PROJECTION)break;
+        op=op->children[0].get();
+    }
+    // Unbounded LIMIT NULL / OFFSET 0 can disappear during native optimization.
+    if(!cut)return aggregate?lower_native_aggregate(connection,consumer,sources,std::move(output_schema),buckets):
+        lower_native_query(connection,consumer,sources,std::move(output_schema),buckets);
+    NativeLogicalPlan producer;producer.root=std::move(*cut);producer.types=producer.root->types;
+    const auto old_bindings=producer.root->GetColumnBindings();
+    const auto schema=native_intermediate_schema(producer.types);
+    for(const auto &field:schema)producer.names.emplace_back(field.name);
+    connection.context->RunFunctionInTransaction([&] {
+        d::vector<d::unique_ptr<d::Expression>> fields;
+        for(size_t i=0;i<old_bindings.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(
+            d::Identifier(schema[i].name),producer.types[i],old_bindings[i]));
+        auto projection=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(fields));
+        projection->children.push_back(std::move(producer.root));projection->ResolveOperatorTypes();
+        producer.root=std::move(projection);
+    });
+    auto result=aggregate?lower_native_aggregate(connection,producer,sources,schema,buckets):
+        lower_native_query(connection,producer,sources,schema,buckets);
+    uint32_t port=1;std::set<uint32_t> used;
+    for(const auto &source:sources)used.insert(source.source.port);
+    while(port<=128 && used.count(port))++port;
+    require(port<=128,"no free global order input port");
+    NativeTaskSource exchange{port,"native-global-order-input",schema};
+    register_native_fragment_source(connection,native_source_definition(exchange));
+    auto query=connection.TableFunction(native_source_function(port))->GetQueryNode();
+    connection.context->RunFunctionInTransaction([&] {
+        auto child_binder=d::Binder::CreateBinder(*connection.context,binder.get());
+        *cut=std::move(child_binder->Bind(*query).plan);(*cut)->ResolveOperatorTypes();
+        d::ColumnBindingReplacer replacer;replacer.AddReplacements(old_bindings,(*cut)->GetColumnBindings());
+        replacer.VisitOperator(*consumer.root);consumer.root->ResolveOperatorTypes();
+        d::Planner::VerifyPlan(*connection.context,consumer.root);
+    });
+    uint32_t exchange_id=1;
+    for(const auto &stage:result.stages)for(const auto &edge:stage.exchanges)exchange_id=std::max(exchange_id,edge.id+1);
+    auto &parent=result.stages.back();const auto parent_id=parent.id;
+    parent.exchanges.push_back({exchange_id,0,ExchangeKind::Gather,1,0});
+    PlanStage final;final.id=parent_id+1;
+    final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{exchange},std::move(output_schema));
+    require(final.native_fragment->partitioning.scope==NativePartitionScope::Single,"global order requires complete input");
+    PlanTask task;task.id=0;PlanInputPort input;input.port=port;input.kind=PartitionReadKind::Gather;input.exchange=exchange_id;
+    for(const auto &producer_task:parent.tasks) {
+        input.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+        PlanInput block;block.producer=ProducerPartition{parent_id,producer_task.id,0,0};task.inputs.push_back(block);
+    }
+    task.input_ports.push_back(std::move(input));task.output_ports={{0,OutputLayout::Single,1,0,0}};
+    final.tasks.push_back(std::move(task));result.result_stage=final.id;result.stages.push_back(std::move(final));
+    result.strategy_reason+=topn?" / global Gather / DuckDB Top-N (no partition-local pruning)":
+        sorted?(limited?" / global Gather / ORDER BY and LIMIT/OFFSET (no partition-local pruning)":
+            " / global Gather / ORDER BY (no partition-local pruning)"):
+        " / global Gather / LIMIT/OFFSET (no partition-local pruning)";
+    validate_plan(result);return result;
+}
 } // namespace cspark

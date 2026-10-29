@@ -104,6 +104,10 @@ struct BoundOperatorGraph {
     std::vector<BoundAggregateFilter> aggregate_filters = {};
     std::vector<BoundAggregateCardinality> empty_aggregates = {};
 };
+struct NativeQueryOrder {
+    Expression expression;
+    bool descending = false, nulls_first = false;
+};
 struct BoundPlan {
     uint32_t format_version = 1;
     uint32_t semantic_version = 1; // SQL 3VL; SUM -> DECIMAL(38,input scale), NULL if no values, overflow error.
@@ -121,6 +125,10 @@ struct BoundPlan {
     bool native_aggregation = false;
     std::vector<Expression> native_groups;
     Expression native_having;
+    std::vector<NativeQueryOrder> native_order;
+    bool native_has_slice = false;
+    std::optional<uint64_t> native_limit;
+    uint64_t native_offset = 0;
 };
 const std::vector<BoundRelation> *bound_relations(const BoundPlan &plan);
 std::vector<BoundRelation> *bound_relations(BoundPlan &plan);

@@ -1498,6 +1498,23 @@ int main() {
             const auto decoded_single=decode_bound_plan(v4_grouped);
             check(decoded_single.native_aggregation && decoded_single.native_groups.size()==1 && decoded_single.native_having &&
                 encode_bound_plan(decoded_single)==v4_grouped);
+            auto terminal=single;terminal.native_query_version=5;
+            terminal.native_order={{left,true,true}};terminal.native_has_slice=true;terminal.native_limit=7;terminal.native_offset=2;
+            const auto v5=encode_bound_plan(terminal);const auto decoded_terminal=decode_bound_plan(v5);
+            check(v5.rfind("CSPARK_NATIVE_QUERY 5",0)==0 && encode_bound_plan(decoded_terminal)==v5 &&
+                decoded_terminal.native_order.size()==1 && decoded_terminal.native_order[0].descending && decoded_terminal.native_order[0].nulls_first &&
+                decoded_terminal.native_limit==7 && decoded_terminal.native_offset==2);
+            auto unbounded=terminal;unbounded.native_limit.reset();unbounded.native_offset=0;
+            check(!decode_bound_plan(encode_bound_plan(unbounded)).native_limit);
+            auto join_terminal=extended;join_terminal.native_query_version=5;join_terminal.native_order={{right,false,false}};
+            check(decode_bound_plan(encode_bound_plan(join_terminal)).relational->relations.size()==2);
+            auto invalid_terminal=terminal;invalid_terminal.native_query_version=4;rejects([&]{encode_bound_plan(invalid_terminal);});
+            invalid_terminal=terminal;invalid_terminal.native_has_slice=false;rejects([&]{encode_bound_plan(invalid_terminal);});
+            invalid_terminal=terminal;invalid_terminal.native_offset=UINT64_MAX;rejects([&]{encode_bound_plan(invalid_terminal);});
+            invalid_terminal=terminal;invalid_terminal.native_order={{right,false,false}};rejects([&]{encode_bound_plan(invalid_terminal);});
+            invalid_terminal=single;invalid_terminal.native_query_version=5;rejects([&]{encode_bound_plan(invalid_terminal);});
+            auto terminal_downgrade=v5;terminal_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 5").size(),"CSPARK_NATIVE_QUERY 4");
+            rejects([&]{decode_bound_plan(terminal_downgrade);});
             value.relational->projections[0].aggregate=AggregateFunction::Sum;
             rejects([&]{encode_bound_plan(value);});
         }

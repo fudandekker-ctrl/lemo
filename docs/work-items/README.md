@@ -231,3 +231,5 @@
 - [关联 COUNT DISTINCT 的 master 迁移](adapter-distinct-boundary.md)
 
 - [原生单源查询与聚合](native-single-source.md)：单源值合同、单 Stage 读取、两 Stage 聚合及验证边界。
+
+- [原生全局排序与切片](native-order-limit.md)：完整 Gather 后 ORDER BY/Top-N/LIMIT/OFFSET，局部 Top-N 的保留边界。

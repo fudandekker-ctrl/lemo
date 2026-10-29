@@ -1931,6 +1931,46 @@ static bool native_parameter(Node *node,void *opaque) {
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_parameter,NULL,0);
     return expression_tree_walker(node,native_parameter,NULL);
 }
+/* PG binds LIMIT/OFFSET to int8; export only literals and current external
+ * values, never evaluate a business expression through the PG Executor. */
+static int64 native_slice_value(Node *node,PlanContext *context,bool *isnull) {
+    check_stack_depth();
+    while(IsA(node,RelabelType))node=(Node *)((RelabelType *)node)->arg;
+    if(IsA(node,FuncExpr)) {
+        FuncExpr *cast=(FuncExpr *)node;
+        if(list_length(cast->args)==1 && (cast->funcid==F_INT8_INT4 || cast->funcid==F_INT8_INT2 || cast->funcid==F_INT4_INT2))
+            return native_slice_value(linitial(cast->args),context,isnull);
+    }
+    if(IsA(node,OpExpr)) {
+        OpExpr *op=(OpExpr *)node;Oid function=get_opcode(op->opno);
+        if(list_length(op->args)==1 && (function==F_INT8UM || function==F_INT4UM || function==F_INT2UM)) {
+            int64 value=native_slice_value(linitial(op->args),context,isnull);
+            if(*isnull)return 0;
+            if(value==PG_INT64_MIN || (exprType(node)==INT4OID && value==PG_INT32_MIN) ||
+                (exprType(node)==INT2OID && value==PG_INT16_MIN))ereport(ERROR,(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),errmsg("bigint out of range")));
+            return -value;
+        }
+    }
+    Datum value=0;Oid type=exprType(node);
+    if(IsA(node,Const)) {
+        Const *literal=(Const *)node;*isnull=literal->constisnull;value=literal->constvalue;
+    } else if(IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXTERN) {
+        Param *parameter=(Param *)node;ParamExternData fetched,*bound;
+        if(context->validating){*isnull=true;return 0;}
+        if(parameter->paramid<=0 || !context->params || parameter->paramid>context->params->numParams)
+            ereport(ERROR,(errcode(ERRCODE_UNDEFINED_PARAMETER),errmsg("cspark: missing slice parameter")));
+        bound=context->params->paramFetch?context->params->paramFetch(context->params,parameter->paramid,false,&fetched):&context->params->params[parameter->paramid-1];
+        if(!bound || bound->ptype!=type)ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: slice parameter type mismatch")));
+        *isnull=bound->isnull;value=bound->value;
+    } else native_unsupported("unsupported_slice_expression","native LIMIT/OFFSET require integer literals or external parameters");
+    if(type!=INT8OID && type!=INT4OID && type!=INT2OID)
+        native_unsupported("unsupported_slice_expression","native LIMIT/OFFSET require integer values");
+    /* The cached metadata template retains shape only. In particular, a
+     * literal negative bound is checked when adapted for a Portal, not PREPARE. */
+    if(context->validating){*isnull=true;return 0;}
+    if(*isnull)return 0;
+    return type==INT8OID?DatumGetInt64(value):type==INT4OID?DatumGetInt32(value):DatumGetInt16(value);
+}
 static void *native_query_value_impl(Query *q,PlanContext *context) {
     CsparkPgQuery query;CsparkPgOutput *outputs;ListCell *cell;unsigned count=0,index=0;
     Node *from=linitial(q->jointree->fromlist);JoinExpr *join=IsA(from,JoinExpr)?(JoinExpr *)from:NULL;
@@ -1946,6 +1986,23 @@ static void *native_query_value_impl(Query *q,PlanContext *context) {
     query.native_groups=list_length(q->groupClause);query.native_group=palloc0(sizeof(*query.native_group)*query.native_groups);index=0;
     foreach(cell,q->groupClause)query.native_group[index++]=owned_expr(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),q->targetList),NULL,context,0);
     query.having=q->havingQual?owned_expr(q->havingQual,NULL,context,0):NULL;
+    query.native_orders=list_length(q->sortClause);CsparkPgOrder *orders=palloc0(sizeof(*orders)*query.native_orders);index=0;
+    foreach(cell,q->sortClause) {
+        SortGroupClause *order=lfirst_node(SortGroupClause,cell);Oid function=get_opcode(order->sortop);char *name=get_opname(order->sortop);
+        if(!name || get_func_namespace(function)!=PG_CATALOG_NAMESPACE || (strcmp(name,"<") && strcmp(name,">")))
+            native_unsupported("unsupported_order_operator","native ORDER BY requires a built-in ascending or descending operator");
+        orders[index].expression=owned_expr(get_sortgroupclause_expr(order,q->targetList),NULL,context,0);
+        orders[index].descending=!strcmp(name,">");orders[index].nulls_first=order->nulls_first;++index;
+    }
+    query.native_order=orders;query.native_has_slice=q->limitCount || q->limitOffset;
+    /* OFFSET is checked before LIMIT, matching PG Limit's recompute_limits. */
+    if(q->limitOffset){bool isnull=false;int64 value=native_slice_value(q->limitOffset,context,&isnull);
+        if(!isnull && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE),errmsg("OFFSET must not be negative")));
+        query.native_offset=isnull?0:(uint64)value;}
+    if(q->limitCount){bool isnull=false;int64 value=native_slice_value(q->limitCount,context,&isnull);
+        if(!isnull && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),errmsg("LIMIT must not be negative")));
+        query.native_has_limit=!isnull;query.native_limit=isnull?0:(uint64)value;}
+
     query.join=join?owned_expr(join->quals,NULL,context,0):NULL;query.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,context,0):NULL;query.target=outputs;
     CsparkPgError error;void *owned=cspark_pg_adapt_native_query(&query,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
 }
@@ -1972,8 +2029,7 @@ static PlannedStmt *plan_native_query(Query *q) {
     if(q->setOperations)native_unsupported("unsupported_set_operation","native set operations are not supported");
     if(q->groupingSets)native_unsupported("unsupported_grouping_sets","native grouping sets are not supported");
     if(q->distinctClause)native_unsupported("unsupported_distinct","native SELECT DISTINCT is not supported");
-    if(q->sortClause)native_unsupported("unsupported_order","native global ordering is not supported");
-    if(q->limitCount || q->limitOffset)native_unsupported("unsupported_limit","native LIMIT/OFFSET is not supported");
+    if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     if(!q->jointree || list_length(q->jointree->fromlist)!=1)
         native_unsupported("unsupported_from","native planning requires one direct source or explicit two-source INNER JOIN ON");
