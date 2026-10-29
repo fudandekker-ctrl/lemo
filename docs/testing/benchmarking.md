@@ -109,3 +109,15 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 `consolidation_copy_bytes` 是合并循环实际复制的 payload 字节；Consolidated 为一份输出大小，Direct 为零，不代表缓存、Parquet spill、文件系统或网络的总 IO。`physical_output_files` 只统计生产端最终数据文件，排除 manifest、来源和消费者暂存文件。夹具及测量保留在输出打印的私有临时目录，失败样本同样保留；它们不是默认冷缓存样本，也不验证真实多机及容量。比较结果需连同固定源码/制品、主机负载、原始样本和注册报告一起解释；两轮样本只作诊断，不产生稳定百分比收益结论。
 
 三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和可被 Worker 访问的 `CSPARK_TEST_SHUFFLE_ADVERTISE_HOST`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景执行真实 LocalPlan Hash 聚合、重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。
+
+## 调度控制面规模 fixture
+
+`scheduler_scale`使用真实TaskSchedulerImpl、FIFO、ClusterRegistry和NetworkSchedulerBackend，轻量NetworkServer测试端只解码请求并返回合成结果。默认在本机执行64/512任务、1/8查询；不运行DuckDB、传输结果文件或验证SQL数据面。它验证选中数和清理后的预留均正确，并记录任务吞吐、从各Query提交到选中的p50/p95、进程CPU、进程累计峰值RSS及控制步骤数。延迟包含积压等待，吞吐不包含最终关闭清理；CPU同样截止全部选中，RSS峰值可能来自前一组，不可当作单组增量内存。
+
+统一入口先执行`python3 scripts/run_tests.py --list --tests scheduler_scale`，再按runner指南选择准备和运行参数。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`CSPARK_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`CSPARK_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
+
+专用端由已通过runner构建的`scheduler_scale_test --fixture-worker HOST:PORT NEW_DIRECTORY`启动，按隔离部署规则设置容器CPU/内存/PID限制，只读挂载匹配制品及依赖，使用独立目录和端口。停止只针对本次拥有的进程或容器，保留结果和环境记录。使用远端模式运行测试仍经`python3 scripts/run_tests.py --tests scheduler_scale`，不直接执行benchmark分支绕过runner。
+
+单独设置`CSPARK_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用、累计前序身份数、最大前序长度（列表hook计传入条目，借用view计实际访问条目）和FIFO placement墙钟时间。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
+
+此fixture使用兼容Worker的状态读取路径，不包含主动状态通知批处理、PG规划、DAG多Stage、结果文件验收或物理万节点。它能帮助识别任务积压、多Query真实前序证明、同步RPC及有界工作池的控制面成本；不能外推为业务SQL吞吐或集群容量。共享机器上的资源上限也不提供CPU独占，必须随结果记录背景负载。

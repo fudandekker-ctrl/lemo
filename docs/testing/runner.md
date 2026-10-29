@@ -64,7 +64,7 @@ CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽�
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
 
-DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验，在两种工具链内分别构建。Gitiles 动态归档另固定文件名、类型、权限、链接与内容摘要，只忽略生成时间等打包元数据；源码或权限变化仍拒绝。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
+DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验；BoringSSL Gitiles归档会重建tar时间/owner元数据，因此另外固定完整文件树摘要（路径、类型、权限、链接及文件内容），仅封装变化时允许匹配该摘要，内容变化仍拒绝。两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
 入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 

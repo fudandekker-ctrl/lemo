@@ -26,29 +26,27 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def content_sha256(path):
-    """Hash archive contents and modes, excluding generated tar/gzip timestamps."""
-    digest = hashlib.sha256()
+def archive_tree_sha256(path):
+    # Gitiles regenerates tar owner/time headers. Pin every source entry and
+    # executable bit instead of accepting a checksum-free archive fallback.
+    records, seen = [], set()
     with tarfile.open(path) as bundle:
-        for member in sorted(bundle.getmembers(), key=lambda item: item.name):
-            digest.update(json.dumps([member.name, member.type.decode('ascii'), member.mode,
-                                      member.linkname, member.size], separators=(',', ':')).encode())
-            digest.update(b'\0')
-            if member.isfile():
-                with bundle.extractfile(member) as source:
-                    for chunk in iter(lambda: source.read(1024 * 1024), b''):
-                        digest.update(chunk)
-            digest.update(b'\0')
-    return digest.hexdigest()
+        for member in bundle:
+            if member.name in seen or not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                raise ValueError('Invalid source archive entry')
+            seen.add(member.name)
+            content = hashlib.sha256(bundle.extractfile(member).read()).hexdigest() if member.isfile() else ''
+            records.append([member.name, member.type.decode('ascii'), member.mode & 0o777, member.linkname, content])
+    encoded = json.dumps(sorted(records), ensure_ascii=True, separators=(',', ':')).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def archive_verified(path, pin):
-    if not path.is_file():
+    try:
+        return (sha256(path) == pin['sha256'] or
+                bool(pin.get('tree_sha256')) and archive_tree_sha256(path) == pin['tree_sha256'])
+    except (OSError, ValueError, EOFError, tarfile.TarError):
         return False
-    if sha256(path) == pin['sha256']:
-        return True
-    # Gitiles +archive adds generation-time mtimes to otherwise fixed contents.
-    return bool(pin.get('content_sha256') and content_sha256(path) == pin['content_sha256'])
 
 
 def verified(directory):
@@ -121,8 +119,12 @@ def main():
 
     def acquire(pin):
         archive = cache / pin['archive']
-        if archive_verified(archive, pin):
+        if archive.is_file() and archive_verified(archive, pin):
             return archive
+        for candidate in sorted(cache.glob(archive.name + '.download-*')):
+            if archive_verified(candidate, pin):
+                candidate.replace(archive)
+                return archive
         temporary = archive.with_name(archive.name + '.download-' + uuid.uuid4().hex[:8])
         url = pin.get('url') or 'https://codeload.github.com/' + pin['repository'] + '/tar.gz/' + pin['commit']
         for attempt in range(3):

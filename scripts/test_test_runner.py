@@ -21,25 +21,33 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
-    def test_grpc_archive_content_pin_ignores_only_generation_metadata(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            def archive(name, mtime, payload=b'fixed source', mode=0o644):
+    def test_grpc_tree_pin_ignores_packaging_but_rejects_source_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def archive(name, stamp, content=b'api', mode=0o644, link='api.h'):
                 path = root / name
                 with tarfile.open(path, 'w:gz') as bundle:
-                    member = tarfile.TarInfo('source/file.cc')
-                    member.size = len(payload); member.mtime = mtime; member.mode = mode
-                    bundle.addfile(member, io.BytesIO(payload))
+                    member = tarfile.TarInfo('api.h'); member.size = len(content)
+                    member.mtime = stamp; member.uid = stamp; member.mode = mode
+                    bundle.addfile(member, io.BytesIO(content))
+                    member = tarfile.TarInfo('alias'); member.type = tarfile.SYMTYPE
+                    member.linkname = link; member.mtime = stamp
+                    bundle.addfile(member)
                 return path
             original = archive('original.tar.gz', 1)
-            regenerated = archive('regenerated.tar.gz', 2)
+            repacked = archive('repacked.tar.gz', 2)
             pin = {'sha256': grpc_bootstrap.sha256(original),
-                   'content_sha256': grpc_bootstrap.content_sha256(original)}
-            self.assertNotEqual(grpc_bootstrap.sha256(original), grpc_bootstrap.sha256(regenerated))
-            self.assertTrue(grpc_bootstrap.archive_verified(regenerated, pin))
-            self.assertFalse(grpc_bootstrap.archive_verified(regenerated, {'sha256': pin['sha256']}))
-            self.assertFalse(grpc_bootstrap.archive_verified(archive('modified.tar.gz', 2, b'changed source'), pin))
-            self.assertFalse(grpc_bootstrap.archive_verified(archive('mode.tar.gz', 2, mode=0o755), pin))
+                   'tree_sha256': grpc_bootstrap.archive_tree_sha256(original)}
+            self.assertNotEqual(grpc_bootstrap.sha256(original), grpc_bootstrap.sha256(repacked))
+            self.assertTrue(grpc_bootstrap.archive_verified(original, pin))
+            self.assertTrue(grpc_bootstrap.archive_verified(repacked, pin))
+            for changed in [archive('content.tar.gz', 2, content=b'bad'),
+                            archive('mode.tar.gz', 2, mode=0o755),
+                            archive('link.tar.gz', 2, link='outside')]:
+                self.assertFalse(grpc_bootstrap.archive_verified(changed, pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(repacked, {'sha256': pin['sha256']}))
+            truncated = root / 'truncated.tar.gz'; truncated.write_bytes(b'bad')
+            self.assertFalse(grpc_bootstrap.archive_verified(truncated, pin))
 
     def test_grpc_archive_links_remain_inside_source(self):
         with tempfile.TemporaryDirectory() as tmp:

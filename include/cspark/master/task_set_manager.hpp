@@ -3,6 +3,10 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <unordered_map>
+#include <deque>
+#include <map>
+#include <mutex>
 
 namespace cspark {
 class TaskSchedulerQuery;
@@ -28,9 +32,16 @@ public:
         std::future<int> submitting;
         std::future<RemoteStatus> reading;
         std::future<std::shared_ptr<PreparedTaskResult>> validating;
+        std::future<std::vector<std::string>> reading_result;
+        std::optional<std::vector<std::string>> output_hashes;
+        bool preparation_counted = false, serial_preparation = false, result_read_counted = false;
+        bool submission_counted = false, dispatch_counted = false;
         std::optional<ResultManifest> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
         std::future<RemoteStatus> retiring;
+        bool work_queued = false, counted_active = false, counted_selected = false;
+        size_t counted_node = 0;
+        std::optional<std::chrono::steady_clock::time_point> wake_at;
     };
     TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     bool finished() const;
@@ -38,11 +49,44 @@ public:
     std::vector<ResultManifest> results() const;
 private:
     friend class TaskSchedulerQuery;
-    void advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied);
-    void retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied);
+    using Clock = std::chrono::steady_clock;
+    // Background work only posts immutable identities. This mailbox may outlive
+    // its manager while callbacks drain; it never owns Task/Attempt state.
+    struct WorkInbox {
+        std::mutex mutex;
+        std::deque<std::pair<size_t, uint32_t>> events;
+        void post(size_t index, uint32_t attempt);
+        std::vector<std::pair<size_t, uint32_t>> take(size_t limit);
+        bool pending();
+    };
+    void enable_events(const NetworkOptions &options);
+    void queue_task(size_t index);
+    void arm(size_t index, Clock::time_point when);
+    void refresh_task(size_t index);
+    void release_preparation(Task &task, TaskSchedulerQuery &scheduler);
+    void release_result_read(Task &task, TaskSchedulerQuery &scheduler);
+    void release_submission(Task &task, TaskSchedulerQuery &scheduler);
+    void release_dispatch(Task &task, TaskSchedulerQuery &scheduler);
+    void reschedule(size_t index, TaskSchedulerQuery &scheduler);
+    std::function<void()> completion(size_t index, TaskSchedulerQuery &scheduler);
+    std::vector<size_t> take_work(TaskSchedulerQuery &scheduler, SchedulingOfferBatch &offers, size_t &budget);
+    void finish_work(const std::vector<size_t> &work, TaskSchedulerQuery &scheduler);
+    bool has_work();
+    void advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget);
+    void retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget);
     void fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input = {}, bool terminal = false);
     std::vector<RemoteTask> requests_;
     std::vector<Task> tasks_;
+    // Immutable partition lookup; current Attempt and registration are still
+    // checked against requests_/tasks_ before accepting a status notice.
+    std::unordered_map<uint32_t, size_t> task_indices_;
+    std::set<size_t> pending_, active_, announce_, queued_;
+    std::map<size_t, uint32_t> active_by_node_;
+    size_t selected_count_ = 0;
+    bool event_driven_ = false, retirement_started_ = false;
+    std::deque<size_t> runnable_;
+    std::map<std::pair<Clock::time_point, size_t>, uint32_t> deadlines_;
+    std::shared_ptr<WorkInbox> inbox_ = std::make_shared<WorkInbox>();
     StageExecutionIdentity execution_;
     bool zombie_ = false, event_emitted_ = false;
     std::optional<TaskSetEvent> failure_;

@@ -4,6 +4,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/scheduling.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include "../../src/worker/resource_publication.hpp"
@@ -331,6 +332,41 @@ int main(int argc,char **argv) {
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             check(bool(hooks.reserve_prioritized),"missing atomic priority reservation");
+            check(bool(hooks.reserve_prioritized_view), "missing lazy atomic priority reservation");
+            {
+                unsigned visits = 0;
+                const SchedulingPredecessorView front = [&](const SchedulingPredecessorCheck &check_prior) {
+                    for (unsigned i = 0; i < 10000; ++i) {
+                        ++visits;
+                        if (!check_prior({"lazy-front", 0, i, 0}, {})) return false;
+                    }
+                    return true;
+                };
+                check(hooks.reserve(node, a) && hooks.reserve(node, b), "lazy fixture did not fill slots");
+                check(!hooks.reserve_prioritized_view(node, c, front) && visits == 0,
+                    "full target traversed lazy predecessors");
+                // An exact already-reserved Attempt remains idempotent even
+                // with no free capacity and an otherwise blocking predecessor.
+                check(hooks.reserve_prioritized_view(node, a, front) && visits == 0,
+                    "lazy priority broke idempotent reservation");
+                hooks.release(node, a);
+                check(!hooks.reserve_prioritized_view(node, c, front) && visits == 1,
+                    "lazy priority ignored first eligible predecessor or scanned its tail");
+                const SchedulingPredecessorView excluded = [&](const SchedulingPredecessorCheck &check_prior) {
+                    return check_prior({"lazy-excluded", 0, 0, 0}, {node});
+                };
+                check(hooks.reserve_prioritized_view(node, c, excluded), "explicitly unavailable predecessor blocked capacity");
+                hooks.release(node, c);
+                check(!hooks.reserve_prioritized_view(node, c, [&](const SchedulingPredecessorCheck &check_prior) {
+                    return check_prior({"lazy-excluded", 0, 0, 0}, {node}) &&
+                        check_prior({"lazy-eligible", 0, 1, 0}, {});
+                }), "lazy priority skipped a later eligible predecessor");
+                auto stale = node; stale.registration = "stale-registration";
+                check(!hooks.reserve_prioritized_view(node, c, [&](const SchedulingPredecessorCheck &check_prior) {
+                    return check_prior({"lazy-stale", 0, 0, 0}, {stale});
+                }), "stale exclusion bypassed current registration priority");
+                hooks.release(node, b);
+            }
             {
                 FifoTaskQueue fifo;const auto first=fifo.admit("first"),second=fifo.admit("second");
                 const TaskIdentity head{"fifo-head",0,0,0},tail{"fifo-tail",0,0,0};
@@ -341,12 +377,13 @@ int main(int argc,char **argv) {
                 raced.can_reserve=[&](const auto &,const auto &){++probes;hooks.release(node,a);return false;};
                 auto earlier=fifo.scheduling(first,raced),later=fifo.scheduling(second,raced);
                 const std::vector<SchedulingCandidate> candidates{{node,true,0}};
-                earlier.ready(head,candidates);later.ready(tail,candidates);
-                check(!later.place(candidates,0,tail) && probes==0,"priority used a racy capacity probe");
+                earlier.ready_batch({head},candidates);later.ready_batch({tail},candidates);
+                SchedulingOfferBatch offers(candidates);
+                check(!reserve_worker(offers,0,tail,later) && probes==0,"priority used a racy capacity probe");
                 hooks.release(node,a);
-                check(!later.place(candidates,0,tail),"later query overtook a predecessor after capacity release");
-                check(bool(earlier.place(candidates,0,head)),"older ready task could not reserve");hooks.release(node,head);
-                check(bool(later.place(candidates,0,tail)),"later query did not proceed after predecessor dispatch");
+                check(!reserve_worker(offers,0,tail,later),"later query overtook a predecessor after capacity release");
+                check(bool(reserve_worker(offers,0,head,earlier)),"older ready task could not reserve");hooks.release(node,head);
+                check(bool(reserve_worker(offers,0,tail,later)),"later query did not proceed after predecessor dispatch");
                 hooks.release(node,tail);hooks.release(node,b);fifo.close(first);fifo.close(second);
                 check(!hooks.reserve_prioritized(node,a,{{head,{}}}),"eligible predecessor ignored");
                 check(hooks.reserve_prioritized(node,a,{{head,{node}}}),"failed predecessor registration blocked healthy work");hooks.release(node,a);

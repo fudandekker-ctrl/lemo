@@ -278,6 +278,13 @@ bool ClusterRegistry::reserve(const SchedulingWorker &worker,const TaskIdentity 
     record->reservations.emplace(key,Reservation{task.query_id}); return true;
 }
 bool ClusterRegistry::reserve_prioritized(const SchedulingWorker &worker,const TaskIdentity &task,const std::vector<SchedulingPredecessor> &predecessors) {
+    return reserve_prioritized_view(worker, task, [&](const SchedulingPredecessorCheck &check) {
+        for (const auto &prior : predecessors) if (!check(prior.identity, prior.unavailable)) return false;
+        return true;
+    });
+}
+bool ClusterRegistry::reserve_prioritized_view(const SchedulingWorker &worker, const TaskIdentity &task,
+    const SchedulingPredecessorView &predecessors) {
     const auto key=remote_task_key(task);
     std::lock_guard<std::mutex> lock(mutex_);expire_locked();auto *target=find_locked(worker);
     if(!target || target->member.state!="alive")return false;
@@ -287,11 +294,18 @@ bool ClusterRegistry::reserve_prioritized(const SchedulingWorker &worker,const T
     if(occupied(*target)>=target->member.worker.slots)return false;
     // No capacity release, inventory refresh, drain/resume or registration can
     // occur between this precedence check and committing the new reservation.
-    for(const auto &prior:predecessors)for(const auto &item:records_){
-        const auto &record=item.second;if(record.member.state!="alive")continue;
-        const auto excluded=std::any_of(prior.unavailable.begin(),prior.unavailable.end(),[&](const auto &w){return same(w,record.member.worker);});
-        if(!excluded && (record.reservations.count(remote_task_key(prior.identity)) || occupied(record)<record.member.worker.slots))return false;
-    }
+    const bool eligible = predecessors([&](const TaskIdentity &identity, const std::vector<SchedulingWorker> &unavailable) {
+        for (const auto &item : records_) {
+            const auto &record = item.second;
+            if (record.member.state != "alive") continue;
+            const auto excluded = std::any_of(unavailable.begin(), unavailable.end(),
+                [&](const auto &w) { return same(w, record.member.worker); });
+            if (!excluded && (record.reservations.count(remote_task_key(identity)) ||
+                occupied(record) < record.member.worker.slots)) return false;
+        }
+        return true;
+    });
+    if (!eligible) return false;
     target->reservations.emplace(key,Reservation{task.query_id});return true;
 }
 void ClusterRegistry::release(const SchedulingWorker &worker,const TaskIdentity &task) {
@@ -334,6 +348,9 @@ SchedulingHooks ClusterRegistry::scheduling() {
         }
     };
     hooks.reserve_prioritized=[this](const auto &worker,const auto &task,const auto &predecessors){return reserve_prioritized(worker,task,predecessors);};
+    hooks.reserve_prioritized_view = [this](const auto &worker, const auto &task, const auto &view) {
+        return reserve_prioritized_view(worker, task, view);
+    };
     hooks.membership_snapshot=[this](uint64_t &revision) -> std::optional<std::vector<SchedulingCandidate>> {
         std::lock_guard<std::mutex> lock(mutex_);expire_locked();
         if (revision==membership_revision_) return std::nullopt;

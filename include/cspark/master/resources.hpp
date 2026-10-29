@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace cspark {
+class SchedulingOfferBatch;
 // A registration is a membership generation, distinct from a process incarnation.
 struct SchedulingWorker {
     Endpoint endpoint;
@@ -24,6 +25,11 @@ struct SchedulingPredecessor {
     TaskIdentity identity;
     std::vector<SchedulingWorker> unavailable;
 };
+// Borrowed synchronous traversal: false stops at the first rejected predecessor.
+// The resource owner calls the view while holding its reservation lock. Neither
+// callback may retain references, perform I/O, or re-enter the queue/ledger.
+using SchedulingPredecessorCheck = std::function<bool(const TaskIdentity &, const std::vector<SchedulingWorker> &)>;
+using SchedulingPredecessorView = std::function<bool(const SchedulingPredecessorCheck &)>;
 
 // Cluster-owned resource boundary. Callbacks must outlive the coordinator.
 // reserve/release are identity-based and idempotent; accept fences publication
@@ -41,6 +47,15 @@ struct SchedulingHooks {
     std::function<void(const TaskIdentity &)> withdraw = {};
     std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
     std::function<bool(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &)> reserve_prioritized = {};
+    // Publish one immutable resource view for a batch of ready tasks. The
+    // per-task hook remains available to independent/compatibility callers.
+    std::function<void(const std::vector<TaskIdentity> &, const std::vector<SchedulingCandidate> &)> ready_batch = {};
+    // Reuse one control turn's resource offers; the queue still reserves only
+    // the exact Attempt being admitted, through the authoritative ledger.
+    std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
+    // Prefer short-circuit traversal over materializing every predecessor.
+    // Precedence and reservation still share the same authoritative lock.
+    std::function<bool(const SchedulingWorker &, const TaskIdentity &, const SchedulingPredecessorView &)> reserve_prioritized_view = {};
     // Versioned, atomic membership view. A missing value means unchanged; the
     // caller owns its version. Includes draining/updating registrations as
     // unavailable so their live output ownership is not mistaken for loss.
