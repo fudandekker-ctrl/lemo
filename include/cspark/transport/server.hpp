@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace cspark {
 struct RpcResponse {
@@ -10,16 +12,15 @@ struct RpcResponse {
     std::string body;
 };
 struct ConnectionStats {
-    uint64_t accepted = 0, requests = 0;
-    size_t active = 0, idle = 0;
+    uint64_t requests = 0;
+    size_t active = 0, active_files = 0;
 };
 struct ServerOptions {
     size_t connection_limit = 128, pending_limit = 32;
     unsigned rpc_threads = 6;
-    int backlog = 128;
 };
 using RpcHandler = std::function<RpcResponse(uint8_t, const std::string &)>;
-// Bounded-thread transport and artifact hosting. Handlers must be installed before start().
+// gRPC transport with separate bounded control and artifact work pools. Handlers must be installed before start().
 class NetworkServer {
 public:
     NetworkServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
@@ -27,11 +28,15 @@ public:
     ~NetworkServer();
     NetworkServer(const NetworkServer &) = delete;
     NetworkServer &operator=(const NetworkServer &) = delete;
+    // The advertised port is available after start().
     Endpoint endpoint() const;
     std::string incarnation() const;
     ConnectionStats connection_stats() const;
     void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
     void publish(const std::string &key, const std::filesystem::path &file);
+    // Validate and register all files atomically against readers and revocation.
+    // Failure preserves existing registrations and exposes none of this batch.
+    void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.
     bool erase_artifacts(const std::string &prefix);

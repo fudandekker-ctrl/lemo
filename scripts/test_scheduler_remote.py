@@ -217,6 +217,17 @@ class RemoteScheduler(unittest.TestCase):
                 (out/'reused-artifact.json').write_text(json.dumps(reuse,indent=2)+'\n')
                 log('REUSE exact Linux-tested release; runtime/fixture sources and every host checksum match')
             else:
+                # main's gRPC transport builds from pinned archives offline in
+                # the owned checkout, never from another checkout's build tree.
+                pins = json.loads((ROOT/'scripts/grpc-sources.json').read_text())
+                cache = ROOT/'.deps/grpc-downloads'
+                grpc_bundle = out/'grpc-sources.tar'
+                with tarfile.open(grpc_bundle,'w') as archive:
+                    for pin in pins:
+                        path = cache/pin['archive']
+                        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),pin['sha256'],
+                                         'prepare fixed gRPC archives locally through the runner first')
+                        archive.add(path,arcname=pin['archive'],recursive=False)
                 files = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard'], cwd=ROOT, text=True).splitlines()
                 manifest = {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                             for name in sorted(set(files)) if (ROOT/name).is_file()}
@@ -226,6 +237,9 @@ class RemoteScheduler(unittest.TestCase):
                         archive.add(ROOT/name, arcname=name, recursive=False)
                 with (out / 'source.tar.gz').open('rb') as stream:
                     ssh(config, build, ['tar', '-xzf', '-', '-C', remote + '/source'], stdin=stream, timeout=120)
+                with grpc_bundle.open('rb') as stream:
+                    ssh(config,build,['sh','-c','mkdir -p '+remote+'/source/.deps/grpc-downloads && tar -xf - -C '+
+                        remote+'/source/.deps/grpc-downloads'],stdin=stream,timeout=300)
                 start(build, names['build'], config['images'][build], ['sleep', 'infinity'], 1, '2g',
                       [(remote+'/source','/work',False),(config['dependencies'],'/deps',True)], network='none')
                 native = ['python3','scripts/run_tests.py','--tests','master_control','cluster_registry','scheduler_retry','network_cluster',

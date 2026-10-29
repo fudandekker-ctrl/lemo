@@ -34,7 +34,7 @@
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | BoundPlan、LogicalPlan、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
 | `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
-| `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient及进程内有界连接池、就绪驱动的多帧RPC服务与文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
+| `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
 | `executor/` | `cspark_executor` | DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
@@ -209,7 +209,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。
 
-统一连接池 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
+统一 gRPC channel 缓存 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
 
 adapter 关系语义的必须降低实现由 `cspark_master_planning` 拥有：
 `aggregate_semantics`、`window_semantics`、`series_semantics`、`slice_semantics`、

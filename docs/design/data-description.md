@@ -104,6 +104,8 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 
 有界轮次依次执行清理/Filter 合并与投影下推、Join 谓词下推、原有受限重关联及一般 InnerJoin 规则重排、需求裁列、连接键准备；下一轮继续清理新增投影。默认仍最多16轮、256次改写，四项规则共用预算。每个改写独立验证 BoundPlan，最终保留公共结果 Schema；规则、开关和预算耗尽状态继续进入现有编译说明。达到预算时交付最后一个有效计划，不承诺已到不动点。
 
+`reassociate-join` 另覆盖受限保留侧重关联：`(A LEFT JOIN B) INNER JOIN C` 在上层条件只依赖A/C时，可改为`(A INNER JOIN C) LEFT JOIN B`。输入、Join条件及共享边界必须通过严格安全证明；最终投影保持原候选行求值与NULL/重复行语义，不推广到nullable侧或其他outer类型。合同、上游identity及验证见[Q75记录](../work-items/q75-left-join-reassociation.md)。
+
 | 规则 | 当前适用条件与边界 |
 |---|---|
 | `combine-filters` | 单消费者相邻 Filter，两个谓词均不要求错误验收；保持 SQL 三值逻辑。共享根不删除。 |

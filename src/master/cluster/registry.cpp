@@ -152,6 +152,7 @@ ClusterRegistry::Record *ClusterRegistry::find_locked(const SchedulingWorker &wo
 std::string ClusterRegistry::register_worker(const std::string &id, const std::string &incarnation, const Endpoint &endpoint) {
     identity(id); identity(incarnation);
     std::string observed_registration;
+    bool observed_lost = false;
     {
         std::lock_guard<std::mutex> lock(mutex_); expire_locked();
         auto found=records_.find(id);
@@ -160,6 +161,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
             return found->second.member.worker.registration; // Lost ACK retry, not a new lease.
         if (found!=records_.end()) {
             observed_registration=found->second.member.worker.registration;
+            observed_lost=found->second.member.state=="lost";
             require(found->second.member.state=="lost" || found->second.member.worker.endpoint.str()==endpoint.str(),
                 "live Worker ID already registered at another endpoint");
         }
@@ -179,7 +181,8 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     require(owner==endpoints_.end() || owner->second==id,"endpoint already belongs to another Worker");
     const auto current=records_.find(id);
     const auto current_registration=current==records_.end() ? std::string{} : current->second.member.worker.registration;
-    if (current_registration!=observed_registration) {
+    if (current_registration!=observed_registration ||
+        (current!=records_.end() && (current->second.member.state=="lost")!=observed_lost)) {
         if (current!=records_.end() && current->second.member.state!="lost" &&
             current->second.member.worker.incarnation==incarnation && current->second.member.worker.endpoint.str()==endpoint.str())
             return current_registration;

@@ -93,7 +93,7 @@ def features_for(selection, commands):
                 features.add(feature)
     if selection['metadata']:
         features.add('metadata')
-    if 'resident_binding' in selection['auxiliary']:
+    if {'resident_binding', 'membership_remote', 'scheduler_remote'} & set(selection['auxiliary']):
         features.add('python')
     if features & {'extensions', 'fixture'}:
         features.add('python')
@@ -139,7 +139,7 @@ def selected_targets(root, commands, names):
 
 
 def source_fingerprint(root):
-    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches']
+    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
     return fingerprint(root, [name for name in names if (root / name).exists()])
 
 
@@ -399,6 +399,7 @@ class Runner:
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
+        env['CSPARK_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
             env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
@@ -421,7 +422,7 @@ class Runner:
                          env=env, allow_failure=True)
             self.report['results'].extend(junit_results(xml, namespace, names))
         for name in selection['auxiliary']:
-            python = environment.python if name == 'resident_binding' else sys.executable
+            python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
                                    '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=self.args.prepare_timeout)
             output = Path(self.report['commands'][-1]['log']).read_text()

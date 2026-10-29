@@ -200,7 +200,7 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 ## 通用 RPC 连接生命周期
 
-通用 transport 保留 CSP1 帧及逐请求响应，不解释任务/查询的提交权威。统一进程连接池采用32个peer、每peer最多4个独占连接，缓存和在途连接总量均有界；fork后子进程关闭继承描述符并建立独立池。服务端通过poll组织空闲连接，保留六个RPC处理线程和32个待处理请求限制，连接总上限128。具体取得、超时、空闲回收及停止规则见[transport契约](../reference/protocols/transport.md)。
+内部通信统一使用 gRPC：控制消息为 unary RPC，来源、Shuffle 和结果文件为流式 RPC。角色身份、消息版本与提交权威保持；控制与文件读取使用独立有界工作池和 channel。连接、多路复用及流控由框架负责，业务暂存预算和 reader 排空仍由所有者管理。具体 deadline、fork 和停止规则见[transport契约](../reference/protocols/transport.md)。
 
 保留command1的只读 `CSPARK_RPC_REUSE 1` 协商：新连接在发送业务请求前核对能力；旧端返回普通健康结果时，换用一次性连接并在完成后关闭。协商不建立Query、Attempt或提交权威，不计入业务request观测计数。客户端和已接受的TCP连接启用NODELAY，避免头/正文分写在复用流上产生停顿。
 

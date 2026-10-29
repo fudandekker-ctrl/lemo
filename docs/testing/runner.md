@@ -64,9 +64,9 @@ CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽�
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
 
-DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
+DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验，在两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
-入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 也可只读复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
+入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 
 环境准备调用现有 bootstrap，不覆盖旧安装。测试子进程移除 HTTP 代理和旧私有 PG debug 标志；依赖下载仍使用调用者的下载环境。选中完整 all 时逐项对照 CMake 源码声明与配置后注册，不能靠固定测试总数判断完整性。真实远程 S3/HDFS 的专用凭据/服务验收不由本机模拟测试自动覆盖。
 
@@ -92,7 +92,7 @@ CSPARK_MEMBERSHIP_REMOTE_CONFIG=/ops/membership.json \
 
 ## 显式跨机 TaskSet 验证
 
-`scheduler_remote` 必须按名称选择，不随 `all` 或 `system` 自动访问远端。先由操作端建立 SSH control sockets，再用 `CSPARK_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
+`scheduler_remote` 必须按名称选择，不随 `all` 或 `system` 自动访问远端。它使用 runner 的固定 Python；新建远端构建前，须经本地 runner 准备固定 gRPC 归档缓存 `.deps/grpc-downloads`，入口校验摘要后传入远端独立 checkout，在断网构建容器内沿同一 bootstrap 准备源码，不复用其他 checkout 的对象文件。先由操作端建立 SSH control sockets，再用 `CSPARK_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
 
 ```sh
 python3 scripts/run_tests.py --tests scheduler_remote --list
@@ -109,3 +109,4 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 结束或失败时仅停止并移除本轮带专属标签的容器，保留目录、源码清单、失败构建与查询证据。已有容器、镜像、依赖安装和数据保持原状；跨机库包记录确切构建制品和依赖摘要。
 
 同一制品补齐剩余场景时可在独立配置中给出 `cases` 子集，以及 `reuse` 的原远端 `root`、本地 `source_manifest`、`release_manifest`、`native_log`。入口核对运行/fixture/构建源码和三台主机上的全部制品摘要，并确认原 Linux 检查通过后，只读挂载原 release；新运行仍使用新的 root、name 和 output。不得通过复用跳过已变化制品的验证，也不覆盖先前失败报告。
+成员 gRPC 工具：`membership_wire` 是本机双 Worker 协议检查。显式选择 `membership_remote` 前须通过 runner 准备本地 native 制品，生成 `build/.../generated/transport_pb2.py` 并保留 `.deps/grpc-downloads` 固定归档；远端 load image 需预装 grpcio 1.76.0 / protobuf 6.33.0。runner 使用固定 Python，传送生成消息及校验过的归档，远端保持原有资源与故障约束，不自动触发远端测试。

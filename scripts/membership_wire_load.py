@@ -9,23 +9,14 @@ import json
 from pathlib import Path
 import random
 import shlex
-import struct
 import time
 
-HEADER = struct.Struct('!4sBQ')
+import grpc
+from grpc_transport import _messages, OPTIONS
+
 
 def quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
-
-async def packet(reader):
-    magic, status, size = HEADER.unpack(await reader.readexactly(13))
-    if magic != b'CSP1' or size > 8 * 1024 * 1024:
-        raise ValueError('invalid fixture frame')
-    return status, (await reader.readexactly(size)).decode()
-
-async def send(writer, command, body):
-    data = body.encode();writer.write(HEADER.pack(b'CSP1', command, len(data)) + data)
-    await writer.drain()
 
 class Load:
     def __init__(self, args):
@@ -33,6 +24,7 @@ class Load:
         self.counters = Counter();self.latencies = deque(maxlen=50000)
         self.nodes = [];self.tasks = [];self.changed = asyncio.Event()
         self.semaphore = asyncio.Semaphore(8);self.next_register = 0
+        self.messages = _messages()
         self.started = time.monotonic();self.stopping = False;self.last_epoch = 0
 
     def inventory(self, node):
@@ -40,47 +32,36 @@ class Load:
         return ('CSPARK_WORKER_INVENTORY 4 ' + quote(node['id']) +
                 ' "v2.0.0" 5 7 "duckdb_hash_2_0_0" 2 4 64000000 0 1 1 ' + quote(resources) + ' 1 1')
 
-    async def serve(self, node, reader, writer):
-        try:
-            while True:
-                command, body = await packet(reader)
-                if command == 1:
-                    await send(writer, 0, body if body == 'CSPARK_RPC_REUSE 1' else node['inc'])
-                elif command == 16 and shlex.split(body) == [node['inc']]:
-                    self.counters['inventory'] += 1
-                    await send(writer, 0, self.inventory(node))
-                elif command == 9:
-                    await send(writer, 0, 'closed')
-                else:
-                    await send(writer, 2, 'fixture incarnation changed or unsupported command')
-        except (OSError, EOFError, asyncio.IncompleteReadError, ValueError):
-            pass
-        finally:
-            writer.close()
+    async def serve(self, node, request, context):
+        command, body = request.command, request.body.decode()
+        if command == 1:
+            return self.messages.Response(body=node['inc'].encode())
+        if command == 16 and shlex.split(body) == [node['inc']]:
+            self.counters['inventory'] += 1
+            return self.messages.Response(body=self.inventory(node).encode())
+        if command == 9:
+            return self.messages.Response(body=b'closed')
+        return self.messages.Response(status=2, body=b'fixture incarnation changed or unsupported command')
 
     async def rpc(self, node, body):
-        async def call():
-            if node['writer'] is None:
-                node['reader'], node['writer'] = await asyncio.open_connection(self.args.master, self.args.port)
-                await send(node['writer'], 1, 'CSPARK_RPC_REUSE 1')
-                status, text = await packet(node['reader'])
-                if status or text != 'CSPARK_RPC_REUSE 1':raise ValueError('reuse negotiation')
-                self.counters['connections'] += 1
-            await send(node['writer'], 6, 'CSPARK_CLUSTER 1 ' + body)
-            status, text = await packet(node['reader'])
-            if status:raise ValueError('status=%s %s' % (status, text))
-            return text
-        if node.pop('reconnect',False):
-            if node['writer']:node['writer'].close()
-            node['writer']=node['reader']=None
+        if node.pop('reconnect', False) and node['channel'] is not None:
+            await node['channel'].close(); node['channel'] = None
+        if node['channel'] is None:
+            node['channel'] = grpc.aio.insecure_channel('%s:%s' % (self.args.master, self.args.port), options=OPTIONS)
+            self.counters['channels'] += 1
+        method = node['channel'].unary_unary('/cspark.wire.Transport/Call',
+            request_serializer=self.messages.Request.SerializeToString,
+            response_deserializer=self.messages.Response.FromString)
         begin = time.monotonic()
         try:
-            value = await asyncio.wait_for(call(), 1)
+            response = await method(self.messages.Request(command=6, body=('CSPARK_CLUSTER 1 ' + body).encode()),
+                                    timeout=1, wait_for_ready=True)
+            if response.status:
+                raise ValueError('status=%s %s' % (response.status, response.body.decode()))
             self.latencies.append((time.monotonic() - begin) * 1000)
-            return value
+            return response.body.decode()
         except Exception:
-            if node['writer']:node['writer'].close()
-            node['writer'] = node['reader'] = None
+            await node['channel'].close(); node['channel'] = None
             raise
 
     async def node_loop(self, node):
@@ -112,7 +93,7 @@ class Load:
                     self.counters['heartbeats'] += 1
                 failures = 0
                 await asyncio.sleep(random.uniform(8, 12))
-            except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError) as error:
+            except (OSError, ValueError, asyncio.TimeoutError, grpc.RpcError) as error:
                 self.counters['errors'] += 1
                 key = 'busy' if 'status=3' in str(error) else 'timeouts' if isinstance(error, asyncio.TimeoutError) else 'other_errors'
                 self.counters[key] += 1
@@ -124,9 +105,18 @@ class Load:
         self.root.mkdir(parents=True, exist_ok=True)
         for i in range(self.args.count):
             node = dict(index=i, id='wire-%s-%05d' % (self.args.prefix, i), inc='inc-0',
-                        registration='', old_registration='', reader=None, writer=None)
-            server = await asyncio.start_server(lambda r,w,n=node:self.serve(n,r,w), self.args.bind, 0)
-            node['server'] = server;node['endpoint'] = '%s:%s' % (self.args.bind, server.sockets[0].getsockname()[1])
+                        registration='', old_registration='', channel=None)
+            server = grpc.aio.server(options=OPTIONS)
+            async def handle(request, context, n=node):
+                return await self.serve(n, request, context)
+            server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('cspark.wire.Transport', {
+                'Call': grpc.unary_unary_rpc_method_handler(handle,
+                    request_deserializer=self.messages.Request.FromString,
+                    response_serializer=self.messages.Response.SerializeToString)}),))
+            port = server.add_insecure_port(self.args.bind + ':0')
+            if not port: raise RuntimeError('cannot bind simulated Worker')
+            await server.start()
+            node['server'] = server;node['endpoint'] = '%s:%s' % (self.args.bind, port)
             self.nodes.append(node);self.tasks.append(asyncio.create_task(self.node_loop(node)))
         print('READY %s logical Workers' % len(self.nodes), flush=True)
         try:
@@ -152,9 +142,8 @@ class Load:
             for task in self.tasks:task.cancel()
             await asyncio.gather(*self.tasks, return_exceptions=True)
             for node in self.nodes:
-                if node['writer']:node['writer'].close()
-                node['server'].close()
-            await asyncio.gather(*(n['server'].wait_closed() for n in self.nodes))
+                if node['channel'] is not None: await node['channel'].close()
+            await asyncio.gather(*(n['server'].stop(0) for n in self.nodes))
 
 if __name__ == '__main__':
     p=argparse.ArgumentParser();p.add_argument('--master',required=True);p.add_argument('--port',type=int,required=True)
