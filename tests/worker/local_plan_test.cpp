@@ -12,6 +12,7 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
 #include <thread>
 #include <filesystem>
@@ -671,6 +672,42 @@ void reader_contract(const std::filesystem::path &directory) {
         deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto same_owner = reader.fetch(22,mirrored,directory/"same-owner-fallback",check,&owners);
         require(bool(same_owner),"same-owner fallback did not release primary quota");
+    }
+    {
+        ShuffleReadBudget cleanup_budget(100);
+        // This lease models the retained deduplication Entry, not a stack-local
+        // permit that would disappear automatically when execution finishes.
+        auto retained=cleanup_budget.reserve_staging(100,[]{});
+        const auto task=directory/"staging-cleanup-retry";
+        // A self-referential symlink forces ELOOP for task/inputs, including
+        // under root. Whole-task removal can later remove the link itself.
+        std::filesystem::create_symlink(task.filename(),task);
+        require(!worker_detail::remove_staged_files(task/"inputs",retained) && bool(retained),
+            "failed input cleanup prematurely released staging quota");
+        std::atomic<bool> stop{false},signalled{false};std::promise<void> waiting;
+        auto ready=waiting.get_future();
+        auto successor=std::async(std::launch::async,[&] {
+            return cleanup_budget.reserve_staging(100,[&] {
+                if(!signalled.exchange(true))waiting.set_value();
+                if(stop.load())throw Cancelled();
+            });
+        });
+        struct CancelWaiter {std::atomic<bool> &stop;~CancelWaiter(){stop.store(true);}} cancel_waiter{stop};
+        require(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
+            successor.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout,
+            "failed cleanup did not retain its occupied staging budget");
+        require(worker_detail::remove_staged_files(task,retained) && !retained &&
+            !std::filesystem::exists(std::filesystem::symlink_status(task)),
+            "whole-task cleanup did not remove files and release the retained lease");
+        require(successor.wait_for(std::chrono::seconds(2))==std::future_status::ready,
+            "successful cancellation cleanup left the next task waiting for staging quota");
+        auto next_lease=successor.get();require(bool(next_lease),"successor did not acquire staging quota");
+        require(worker_detail::remove_staged_files(task,retained),"repeated cleanup was not idempotent");
+        next_lease.reset();
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto final_lease=cleanup_budget.reserve_staging(100,[&] {
+            require(std::chrono::steady_clock::now()<until,"repeated cleanup corrupted staging accounting");
+        });
     }
     bool oversized = false;
     try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &) { oversized = true; }

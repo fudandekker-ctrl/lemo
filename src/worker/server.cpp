@@ -4,6 +4,7 @@
 #include "cspark/worker/worker.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "staging_cleanup.hpp"
 #include "../transport/detail.hpp"
 
 namespace cspark {
@@ -839,10 +840,9 @@ struct WorkerServer::Impl {
             fs::path path;
             std::shared_ptr<void> &lease;
             ~InputCleanup() {
-                std::error_code error; fs::remove_all(path, error);
                 // Failed deletion still consumes disk. Retain the lease in the
-                // deduplication entry until query reaping removes its folder.
-                if (!error) lease.reset();
+                // deduplication entry until a later cleanup removes its files.
+                worker_detail::remove_staged_files(path, lease);
             }
         } input_cleanup{folder / "inputs", entry->staging_lease};
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
@@ -1001,8 +1001,8 @@ struct WorkerServer::Impl {
                     }
                 }
                 if (remove_cancelled) {
-                    std::error_code ignored;
-                    fs::remove_all(session_root / "tasks" / remote_task_key(entry->request.spec.identity), ignored);
+                    worker_detail::remove_staged_files(
+                        session_root / "tasks" / remote_task_key(entry->request.spec.identity), entry->staging_lease);
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
