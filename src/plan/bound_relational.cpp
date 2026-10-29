@@ -1,6 +1,8 @@
 #include "cspark/plan/native_scalar.hpp"
 #include "cspark/plan/native_aggregate.hpp"
 #include "cspark/plan/native_range.hpp"
+#include "cspark/plan/native_analysis.hpp"
+#include <map>
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <set>
@@ -229,17 +231,20 @@ BoundPlan decode_relational_bound_plan(const std::string &text) {
     query.output_schema=r.schema();r.tag("end");wire_text::finish(r.in);result.relational=std::move(query);validate_relational_bound_plan(result);return result;
 }
 void validate_native_composition(const BoundPlan &p) {
-    require(p.native_query && (p.native_query_version>=9 && p.native_query_version<=17) && p.format_version==3 && p.semantic_version==1 && p.relational && !p.graph && p.nodes.empty() && p.source_name.empty() && p.source_schema.empty() && !p.snapshot,"native composition envelope");
+    require(p.native_query && (p.native_query_version>=9 && p.native_query_version<=18) && p.format_version==3 && p.semantic_version==1 && p.relational && !p.graph && p.nodes.empty() && p.source_name.empty() && p.source_schema.empty() && !p.snapshot,"native composition envelope");
     require(!p.native_aggregation && p.native_groups.empty() && !p.native_having && p.native_order.empty() && !p.native_has_slice && !p.native_limit && !p.native_offset && p.native_joins.empty() && !p.native_join_root && p.native_join_kind==NativeJoinKind::Inner,"legacy metadata on composition");
+    require(!p.native_analysis_only || p.native_query_version==18,"native analysis requires v18");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
-    require(!p.relational->relations.empty() && p.relational->relations.size()<=128 && p.relational->projections.empty() && !p.relational->join_condition && !p.relational->filter && !p.relational->group_key,"native global source dimensions");
+    require((p.native_query_version>=18 || !p.relational->relations.empty()) && p.relational->relations.size()<=128 && p.relational->projections.empty() && !p.relational->join_condition && !p.relational->filter && !p.relational->group_key,"native global source dimensions");
     std::set<uint32_t> base_ids;
     for(const auto &source:p.relational->relations) {
         require(source.id && source.id<=128 && base_ids.insert(source.id).second && !source.table.empty(),"native global source identity");
         require(source.definition.files.empty() && source.definition.object_uris.empty() && !source.definition.empty_source && !source.definition.statistics && source.definition.file_statistics.empty() && source.definition.file_row_groups.empty(),"physical source on composition");
         (void)source_binding(source.table,source.definition);
     }
-    size_t entries=0;bool has_windows=false,extended_windows=false,extended_sets=false,has_aggregates=false,has_grouping=false,new_windows=false,count_compat=false,typed_range=false;
+    size_t entries=0;bool has_windows=false,extended_windows=false,extended_sets=false,has_aggregates=false,has_grouping=false,new_windows=false,count_compat=false,typed_range=false,has_values=false;
+    std::map<uint32_t,std::pair<size_t,std::string>> observer_ids;
+    std::map<std::pair<size_t,std::string>,uint32_t> observer_semantics;
     for(size_t index=0;index<p.native_blocks.size();++index) {
         const auto &b=p.native_blocks[index];const auto id=index+1;
         require(unsigned(b.kind)<=unsigned(NativeQueryKind::ExceptAll),"native block kind");
@@ -263,9 +268,19 @@ void validate_native_composition(const BoundPlan &p) {
             require(!b.left && !b.right && b.projections.size()==b.output_schema.size(),"native SELECT block shape");
             require(b.aggregation || (b.groups.empty() && !b.having),"native block aggregate context");
             for(const auto &input:b.inputs) {
-                require(bool(input.source)!=bool(input.query),"native input source/query identity");
+                require(unsigned(input.kind)<=1,"native input kind");
+                const bool values=input.kind==NativeQueryInputKind::Values;
+                has_values=has_values || values;
+                require(!values || (p.native_query_version>=18 && !input.source && !input.query),"native VALUES input version/identity");
+                require(values || (bool(input.source)!=bool(input.query)),"native input source/query identity");
+                require(values || (input.rows.empty() && input.infer_numeric_columns.empty()),"VALUES metadata on existing input");
                 require(!input.alias.empty() && input.alias.size()<=16384 && input.alias.find('\0')==std::string::npos,"native input alias");validate_schema(input.schema);
-                if(input.source) {
+                if(values){
+                    require(!input.schema.empty() && !input.rows.empty() && input.rows.size()<=10000 && input.rows.size()*input.schema.size()<=10000,"native VALUES dimensions");
+                    for(const auto &row:input.rows)require(row.size()==input.schema.size(),"native VALUES row width");
+                    require(p.native_analysis_only || input.infer_numeric_columns.empty(),"unknown VALUES numeric columns require analysis");
+                    std::set<uint32_t> inferred;for(auto col:input.infer_numeric_columns)require(col<input.schema.size() && input.schema[col].type==DataType{TypeKind::Decimal,38,0} && inferred.insert(col).second,"native VALUES numeric hint index/type");
+                } else if(input.source) {
                     auto source=std::find_if(p.relational->relations.begin(),p.relational->relations.end(),[&](const auto &s){return s.id==input.source;});
                     require(source!=p.relational->relations.end() && source->definition.schema==input.schema,"native base input signature");
                 } else require(input.query<id && input.schema==p.native_blocks.at(input.query-1).output_schema,"native derived input signature");
@@ -291,7 +306,7 @@ void validate_native_composition(const BoundPlan &p) {
             }
             require(leaves.size()==b.inputs.size(),"native scoped Join coverage");for(size_t i=1;i<parents.size();++i)require(parents[i]==(i==b.join_root?0u:1u),"native scoped Join disconnected");
         } else require(b.joins.empty() && !b.join_root,"native source-free Join tree");
-        bool allow_windows=false,allow_range_numeric=false;
+        bool allow_windows=false,allow_range_numeric=false,in_values=false;
         std::function<void(const Expression &,unsigned,bool,const std::set<uint32_t> *)> check;
         check=[&](const Expression &e,unsigned depth,bool aggregate,const std::set<uint32_t> *scope) {
             require(e && depth<64 && ++entries<=100000 && e->children.size()<=10000,"native composition expression limits");type_sql(e->type);
@@ -310,6 +325,17 @@ void validate_native_composition(const BoundPlan &p) {
             case E::Coalesce:require(count>=1,"native coalesce arity");break;
             case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
             case E::Scalar:
+                if(e->name=="__cspark_native_analysis_numeric"){
+                    require(p.native_query_version>=18 && (p.native_analysis_only || in_values) && e->type==DataType{TypeKind::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==DataType{TypeKind::Varchar} && e->children[0]->children.empty() && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer,"native analysis numeric signature/context");
+                    validate_native_analysis_numeric(e->children[0]->name);break;
+                }
+                if(e->name=="__cspark_native_analysis_expression"){
+                    require(p.native_analysis_only && p.native_query_version==18 && count==1 && e->children[0] && e->children[0]->type==e->type && e->integer>0 && uint64_t(e->integer)<=UINT32_MAX && !e->relation_id && !e->column_id && e->qualifier.empty(),"native analysis observer signature/context");
+                    size_t semantic_entries=0;std::function<Expression(const Expression &,unsigned)> semantic=[&](const Expression &v,unsigned depth)->Expression{require(v && depth<64 && ++semantic_entries<=100000,"native analysis semantic tree limits");if(v->kind==E::Scalar && v->name=="__cspark_native_analysis_expression" && v->children.size()==1)return semantic(v->children[0],depth+1);auto n=*v;n.children.clear();for(const auto &c:v->children)n.children.push_back(semantic(c,depth+1));return std::make_shared<const BoundExpression>(std::move(n));};
+                    std::ostringstream key;expression(key,semantic(e->children[0],0));const auto identity=std::make_pair(index,key.str());auto found=observer_ids.emplace(uint32_t(e->integer),identity);
+                    require(found.second || found.first->second==identity,"native analysis observer ID semantic mismatch");
+                    auto interned=observer_semantics.emplace(identity,uint32_t(e->integer));require(interned.second || interned.first->second==uint32_t(e->integer),"native analysis expression must use interned observer ID");break;
+                }
                 if(e->name=="__cspark_native_range_numeric"){
                     require(p.native_query_version>=17 && allow_range_numeric && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer && e->type==DataType{TypeKind::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==DataType{TypeKind::Varchar} && e->children[0]->children.empty(),"native RANGE numeric metadata context/signature");
                     require(canonical_native_range_numeric(e->children[0]->name)==e->children[0]->name,"noncanonical RANGE numeric lexeme");break;
@@ -333,6 +359,9 @@ void validate_native_composition(const BoundPlan &p) {
             for(const auto &child:e->children)check(child,depth+1,aggregate,scope);
             allow_windows=saved_windows;
         };
+        for(const auto &input:b.inputs)if(input.kind==NativeQueryInputKind::Values){
+            std::set<uint32_t> no_sources;in_values=true;for(const auto &row:input.rows)for(const auto &cell:row)check(cell,0,false,&no_sources);in_values=false;
+        }
         for(size_t i=0;i<b.joins.size();++i)if(b.joins[i].condition){check(b.joins[i].condition,0,false,&tree[i+1]);require(b.joins[i].condition->type.kind==TypeKind::Boolean,"native Join condition type");}
         if(b.filter){check(b.filter,0,false,nullptr);require(b.filter->type.kind==TypeKind::Boolean,"native filter type");}
         for(const auto &g:b.groups)check(g,0,false,nullptr);
@@ -405,7 +434,8 @@ void validate_native_composition(const BoundPlan &p) {
         for(size_t i=0;i<b.projections.size();++i){const auto &o=b.projections[i];require(o.aggregate==AggregateFunction::None && o.name==b.output_schema[i].name && o.expression && o.expression->type==b.output_schema[i].type,"native projection signature");check(o.expression,0,b.aggregation,nullptr);}
         for(const auto &o:b.order)check(o.expression,0,b.aggregation,nullptr);
     }
-    require((p.native_query_version==17)==typed_range,"native composition typed RANGE version mismatch");
+    require(p.native_query_version!=18 || p.native_analysis_only || has_values,"native v18 requires VALUES or analysis context");
+    if(p.native_query_version<18)require((p.native_query_version==17)==typed_range,"native composition typed RANGE version mismatch");
     if(p.native_query_version<17)require((p.native_query_version==16)==count_compat,"native composition count version mismatch");
     if(p.native_query_version<16)require((p.native_query_version==15)==new_windows,"native composition extended window version mismatch");
     if(p.native_query_version<15)require((p.native_query_version==14)==has_grouping,"native composition grouping version mismatch");
@@ -415,12 +445,13 @@ void validate_native_composition(const BoundPlan &p) {
     require(p.relational->output_schema==p.native_blocks.back().output_schema,"native root output signature");
 }
 std::string encode_native_composition(const BoundPlan &p) {
-    validate_native_composition(p);std::ostringstream out;out<<"CSPARK_NATIVE_COMPOSITION "<<(p.native_query_version==17?9:p.native_query_version==16?8:p.native_query_version==15?7:p.native_query_version==14?6:p.native_query_version==13?5:p.native_query_version==12?4:p.native_query_version==11?3:p.native_query_version==10?2:1)<<"\nrelations "<<p.relational->relations.size()<<'\n';
+    validate_native_composition(p);std::ostringstream out;out<<"CSPARK_NATIVE_COMPOSITION "<<(p.native_query_version==18?10:p.native_query_version==17?9:p.native_query_version==16?8:p.native_query_version==15?7:p.native_query_version==14?6:p.native_query_version==13?5:p.native_query_version==12?4:p.native_query_version==11?3:p.native_query_version==10?2:1)<<"\nrelations "<<p.relational->relations.size()<<'\n';
     for(const auto &r:p.relational->relations){out<<"relation "<<r.id<<' '<<std::quoted(r.table)<<' '<<std::quoted(r.alias)<<"\nsnapshot "<<bool(r.definition.snapshot);if(r.definition.snapshot){const auto &s=*r.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}out<<'\n';schema(out,r.definition.schema);}
     out<<"blocks "<<p.native_blocks.size()<<' '<<p.native_root<<'\n';
     for(const auto &b:p.native_blocks){
         out<<"block "<<unsigned(b.kind)<<' '<<b.left<<' '<<b.right<<' '<<b.materialized<<' '<<b.aggregation<<' '<<b.distinct<<'\n';schema(out,b.output_schema);
-        out<<"inputs "<<b.inputs.size()<<'\n';for(const auto &i:b.inputs){out<<"input "<<i.source<<' '<<i.query<<' '<<std::quoted(i.alias)<<'\n';schema(out,i.schema);}
+        out<<"inputs "<<b.inputs.size()<<'\n';for(const auto &i:b.inputs){out<<"input "<<i.source<<' '<<i.query<<' '<<std::quoted(i.alias)<<'\n';schema(out,i.schema);
+            if(p.native_query_version>=18){out<<"input_kind "<<unsigned(i.kind)<<"\nrows "<<i.rows.size()<<'\n';for(const auto &row:i.rows){out<<"row "<<row.size()<<'\n';for(const auto &e:row)expression(out,e);}out<<"infer_numeric_columns "<<i.infer_numeric_columns.size();for(auto c:i.infer_numeric_columns)out<<' '<<c;out<<'\n';}}
         out<<"joins "<<b.joins.size()<<' '<<b.join_root<<'\n';for(const auto &n:b.joins){out<<"join "<<n.source<<' '<<n.left<<' '<<n.right<<' '<<unsigned(n.kind)<<' '<<bool(n.condition)<<'\n';if(n.condition)expression(out,n.condition);}
         out<<"filter "<<bool(b.filter)<<'\n';if(b.filter)expression(out,b.filter);
         out<<"groups "<<b.groups.size()<<'\n';for(const auto &e:b.groups)expression(out,e);
@@ -445,13 +476,13 @@ std::string encode_native_composition(const BoundPlan &p) {
         out<<"projections "<<b.projections.size()<<'\n';for(const auto &o:b.projections){out<<"projection "<<std::quoted(o.name)<<'\n';expression(out,o.expression);}
     }out<<"end\n";auto wire=out.str();require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");return wire;
 }
-BoundPlan decode_native_composition(const std::string &wire) {
-    require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire,true);BoundPlan p;p.native_query=true;p.native_query_version=9;p.format_version=3;p.relational=LogicalPlan{};
-    r.tag("CSPARK_NATIVE_COMPOSITION");const auto version=r.number(9);require(version>=1 && version<=9,"native composition version");p.native_query_version=version==9?17:version==8?16:version==7?15:version==6?14:version==5?13:version==4?12:version==3?11:version==2?10:9;r.tag("relations");auto count=r.number(128);
+BoundPlan decode_native_composition(const std::string &wire,bool analysis_only) {
+    require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire,true);BoundPlan p;p.native_query=true;p.native_query_version=9;p.format_version=3;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
+    r.tag("CSPARK_NATIVE_COMPOSITION");const auto version=r.number(10);require(version>=1 && version<=10,"native composition version");p.native_query_version=version==10?18:version==9?17:version==8?16:version==7?15:version==6?14:version==5?13:version==4?12:version==3?11:version==2?10:9;r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(version>=4?6:2));b.left=r.number(128);b.right=r.number(128);b.materialized=r.number(1);b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema();r.tag("inputs");auto n=r.number(32);
-        for(uint32_t j=0;j<n;++j){NativeQueryInput a;r.tag("input");a.source=r.number(128);a.query=r.number(128);a.alias=r.text();a.schema=r.schema();b.inputs.push_back(std::move(a));}
+        for(uint32_t j=0;j<n;++j){NativeQueryInput a;r.tag("input");a.source=r.number(128);a.query=r.number(128);a.alias=r.text();a.schema=r.schema();if(version>=10){r.tag("input_kind");a.kind=static_cast<NativeQueryInputKind>(r.number(1));r.tag("rows");auto rows=r.number(10000);uint64_t cells=0;for(uint32_t row=0;row<rows;++row){r.tag("row");auto width=r.number(10000);cells+=width;require(cells<=10000,"VALUES cell limit");std::vector<Expression> values;for(uint32_t col=0;col<width;++col)values.push_back(r.expression());a.rows.push_back(std::move(values));}r.tag("infer_numeric_columns");auto cols=r.number(10000);for(uint32_t col=0;col<cols;++col)a.infer_numeric_columns.push_back(r.number(10000));}b.inputs.push_back(std::move(a));}
         r.tag("joins");n=r.number(63);b.join_root=r.number(63);for(uint32_t j=0;j<n;++j){NativeJoinNode a;r.tag("join");a.source=r.number(32);a.left=r.number(63);a.right=r.number(63);a.kind=static_cast<NativeJoinKind>(r.number(3));if(r.number(1))a.condition=r.expression();b.joins.push_back(std::move(a));}
         r.tag("filter");if(r.number(1))b.filter=r.expression();r.tag("groups");n=r.number(10000);for(uint32_t j=0;j<n;++j)b.groups.push_back(r.expression());r.tag("having");if(r.number(1))b.having=r.expression();r.tag("orders");n=r.number(10000);for(uint32_t j=0;j<n;++j){r.tag("order");bool descending=r.number(1),nulls=r.number(1);b.order.push_back({r.expression(),descending,nulls});}r.tag("slice");b.has_slice=r.number(1);bool has_limit=r.number(1);auto limit=r.signed_bound();b.offset=r.signed_bound();if(has_limit)b.limit=limit;else require(!limit,"native unused limit");if(version>=2){r.tag("windows");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryWindow w;r.tag("window");w.function=r.text();w.type=r.type();w.start=static_cast<NativeWindowBoundary>(r.number(4));w.end=static_cast<NativeWindowBoundary>(r.number(4));w.start_offset=r.signed_bound();w.end_offset=r.signed_bound();if(version>=3){w.frame_unit=static_cast<NativeWindowFrameUnit>(r.number(2));w.exclusion=static_cast<NativeWindowExclusion>(r.number(3));}r.tag("arguments");auto m=r.number(version>=8?100:version>=7?3:1);for(uint32_t k=0;k<m;++k)w.arguments.push_back(r.expression());r.tag("partitions");m=r.number(10000);for(uint32_t k=0;k<m;++k)w.partitions.push_back(r.expression());r.tag("orders");m=r.number(10000);for(uint32_t k=0;k<m;++k){r.tag("order");bool descending=r.number(1),nulls=r.number(1);w.order.push_back({r.expression(),descending,nulls});}if(version>=7){r.tag("filter");if(r.number(1))w.filter=r.expression();}if(version>=9){r.tag("range_expression");if(r.number(1))w.start_expression=r.expression();r.tag("range_expression");if(r.number(1))w.end_expression=r.expression();r.tag("range_calendar");if(r.number(1))w.start_calendar=r.calendar();r.tag("range_calendar");if(r.number(1))w.end_calendar=r.calendar();}b.windows.push_back(std::move(w));}}
         if(version>=5){r.tag("aggregates");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryAggregate a;

@@ -64,6 +64,7 @@ struct ClusterQueryService::Impl {
     ClusterPlanResolver plan_resolver;
     ClusterReadContextResolver read_context;
     ClusterWriteResolver write_resolver;
+    ClusterNativeDescribeResolver native_describe;
     std::vector<ClusterCatalogSource> catalog_sources;
     NetworkOptions options;
     ClusterRegistry registry;
@@ -87,8 +88,8 @@ struct ClusterQueryService::Impl {
     std::thread dispatcher;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write)
-        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe)
+        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](const std::string &event) {
               scheduling_events << event << std::endl;
               require(bool(scheduling_events),"cannot write scheduling diagnostics");
@@ -375,6 +376,25 @@ struct ClusterQueryService::Impl {
     std::string handle(const std::string &request) {
         std::string response;
         Reader in(request); const auto command=in.word();
+        if(command=="describe_native") {
+            // Binding metadata only: no admission ticket, execution directory,
+            // Stage, Worker reservation or query identity belongs to this path.
+            try {
+                require(in.number(1)==1 && bool(native_describe),"native description unavailable/version mismatch");
+                const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");
+                const auto analysis=decode_native_analysis(in.text(512*1024));in.end();
+                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
+                return encode_native_analysis_result(native_describe(analysis,principal));
+            } catch(const ClusterQueryError &e) {
+                return encode_result_error(ResultFetchError(e.sqlstate,std::string(e.what()).substr(0,4096)));
+            } catch(const std::invalid_argument &e) {
+                return encode_result_error(ResultFetchError("0A000",std::string(e.what()).substr(0,4096)));
+            } catch(const std::bad_alloc &) {
+                return encode_result_error(ResultFetchError("53200","native description allocation failed"));
+            } catch(const std::exception &e) {
+                return encode_result_error(ResultFetchError("XX000",std::string(e.what()).substr(0,4096)));
+            }
+        }
         if(command=="explain_plan") {
             // Planning is read-only: no Query identity, admission ticket, cursor,
             // Worker reservation or execution directory is created here.
@@ -699,8 +719,8 @@ struct ClusterQueryService::Impl {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 } // namespace cspark

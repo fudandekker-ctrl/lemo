@@ -228,6 +228,66 @@ calendar窄复用既有有限months/days/micros、NULL、加减、取负、乘�
 原calendar运算函数权限/缓存依赖保持，不下发PG in_range算法，不新增其内部函数权限模型。
 详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。
 
+### 共享原生类型分析 v1
+
+```text
+CSPARK_CLUSTER 1 describe_native 1 "frontend-principal" "CSPARK_NATIVE_ANALYSIS 1 ..."
+```
+
+这是 metadata-only Binder 请求，与 `explain_plan` 的分布规划及普通 Submit/Execute 分开。
+principal 必填且最多 256 字节，独立分析信封最多 512 KiB；没有 Query ID、分区数或执行配置。
+master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来源授权和固定来源校验，
+调用 `analyze_native_query`；不调用普通 PlanResolver、SQL compiler 或 write resolver。
+该链路经 DuckDB `Planner::CreatePlan` 获取绑定类型，不执行 logical-plan 优化或创建 Stage/Task，
+不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
+
+请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION 10 ..."`，
+内存模板标记 `native_analysis_only=true`、Native Query v18。Composition10 在每个 input 后
+增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
+二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
+Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及更早布局保持不变。
+分析模板使用独立 magic：普通计划 reader、编码器、Submit/Execute 和原生执行编译器拒绝
+分析信封/标记；观察器和未定型列提示也各有 purpose 校验。已定型、无分析字段的合法 VALUES
+可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同，也不等于 PG 运行入口已开放。
+
+未定标的有限 NUMERIC 用私有 `__cspark_native_analysis_numeric` 保留精确十进制文本，
+nominal DECIMAL(38,0) 仅为载荷占位，不按该类型窄化真实值；尾部零和 scale 保留，
+精确位数及 scale 均受 38 位合同约束，空文本为 typed NULL。
+`infer_numeric_columns` 仅可在分析模板中指定 nominal NUMERIC 列，让原生 Binder 决定整列共同类型。
+普通动态分数参数、执行端公共类型及 NUMERIC 输出合同不由此放宽。
+
+分析模板可用私有 `__cspark_native_analysis_expression` 标注正 uint32 观察 ID。
+ID 按块作用域及去掉观察包装后的完整表达式结构精确 intern，不用 hash 充当身份；
+同 ID 不得指向不同语义，同块相同语义必须使用同 ID。Binder callback 记录 child 的实际类型，
+bind-expression callback 交还原 child；绑定完成的图不允许残留观察器。
+请求 ID 缺失、冲突或多出观察结果均拒绝，不按 PG OID、nominal 或父表达式类型猜测。
+
+成功返回独立 `CSPARK_NATIVE_ANALYSIS_RESULT 1`：
+
+```text
+fields N
+field "name" 0 "kernel-type" HAS_PUBLIC [TYPE_KIND PRECISION SCALE]
+...
+expressions M
+expression ID "kernel-type" HAS_PUBLIC [TYPE_KIND PRECISION SCALE]
+...
+end
+```
+
+结果最多 512 KiB；输出字段为 1..10000，字段 type ID 固定 0，保留列顺序/名称；
+观察结果最多 100000 项，ID 严格递增且唯一。`kernel_type` 为有界、不可执行的内核类型文本，
+不是 PG OID 或 DuckDB 对象序列化；`public_type` 仅在已有公共 DataType 能精确表达时存在。
+例如 HUGEINT 保留 opaque 内核类型且无 public_type，不能统一当作 SUM 或偷偷映射 BIGINT。
+Describe 结果不授权执行、隐式 CAST 或能力回退。
+
+错误沿既有 `CSPARK_RESULT_ERROR` 保持显式 SQLSTATE；已知 invalid_argument 为 0A000、
+分配失败为 53200、其他已捕获标准异常为 XX000。异步 C ABI 的
+`cspark_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
+普通 plan field reader 不暴露分析模板字段。
+**当前 PG prepare/analyze 尚未调用这个公共分析交接，PG VALUES 运行入口仍未开放**；
+该接口不代表已经完成 OID/typmod/coercion、派生 Var 及缓存 Describe 的装配。
+剩余交接及本批证据见[迁移记录](../../work-items/native-planning-completion.md#共享原生分析交接)。
+
 ### 只规划解释 v1
 
 ```text

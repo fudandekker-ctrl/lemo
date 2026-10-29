@@ -1,4 +1,5 @@
 #include "cspark/native_planning/query.hpp"
+#include "query_internal.hpp"
 #include "cspark/plan/native_scalar.hpp"
 #include "cspark/plan/native_aggregate.hpp"
 #include "cspark/plan/native_range.hpp"
@@ -13,6 +14,8 @@
 #include <duckdb/parser/tableref/subqueryref.hpp>
 #include <duckdb/parser/tableref/basetableref.hpp>
 #include <duckdb/parser/tableref/emptytableref.hpp>
+#include <duckdb/parser/tableref/expressionlistref.hpp>
+#include <duckdb/parser/literal.hpp>
 #include <duckdb/parser/common_table_expression_info.hpp>
 #include <duckdb/parser/result_modifier.hpp>
 #include <duckdb/parser/tableref/joinref.hpp>
@@ -77,6 +80,22 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
+    if(value->kind==E::Scalar && value->name=="__cspark_native_analysis_numeric") {
+        require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native analysis numeric signature");
+        const auto &lexeme=value->children[0]->name;
+        if(lexeme.empty())return d::ConstantExpression::Null();
+        // Literal kind alone does not force DECIMAL: NumberToValue examines
+        // the text. A decimal point with scale zero preserves whole NUMERIC
+        // values (including 38 digits) without adding a fractional digit.
+        return d::ConstantExpression::FromLiteral(d::Literal::Number(lexeme.find('.')==std::string::npos?lexeme+".":lexeme));
+    }
+    if(value->kind==E::Scalar && value->name=="__cspark_native_analysis_expression") {
+        require(value->integer>0 && value->children.size()==1,"native analysis observer signature");
+        d::vector<d::unique_ptr<d::ParsedExpression>> children;
+        children.push_back(d::ConstantExpression::FromValue(d::Value::BIGINT(value->integer)));
+        children.push_back(expression(value->children[0],unqualified,windows,aggregates));
+        return d::make_uniq<d::FunctionExpression>(d::Identifier("__cspark_observe_type"),std::move(children));
+    }
     if(value->kind==E::Scalar && value->name=="__cspark_native_range_numeric") {
         require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native RANGE numeric literal");
         return range_numeric(value->children[0]->name);
@@ -285,7 +304,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 const auto &schema=query.native_blocks.at(child-1).output_schema;
                 for(size_t i=0;i<block.output_schema.size();++i) {
                     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(schema[i].name));
-                    value=d::make_uniq<d::CastExpression>(value_type(block.output_schema[i].type),std::move(value));
+                    if(!query.native_analysis_only)value=d::make_uniq<d::CastExpression>(value_type(block.output_schema[i].type),std::move(value));
                     value->SetAlias(d::Identifier(block.output_schema[i].name));cast->select_list.push_back(std::move(value));
                 }
                 set->children.push_back(std::move(cast));
@@ -296,7 +315,23 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
             d::vector<d::unique_ptr<d::TableRef>> inputs;
             for(size_t i=0;i<block.inputs.size();++i) {
                 const auto &input=block.inputs[i];d::unique_ptr<d::TableRef> ref;
-                if(input.source)ref=connection.TableFunction(native_source_function(input.source))->GetTableRef();
+                if(input.kind==NativeQueryInputKind::Values) {
+                    auto values=d::make_uniq<d::ExpressionListRef>();
+                    // ExpressionListRef binds its own expected_names; generic
+                    // TableRef column aliases are not consulted by this Binder.
+                    for(const auto &field:input.schema)values->expected_names.emplace_back(field.name);
+                    for(const auto &row:input.rows) {
+                        d::vector<d::unique_ptr<d::ParsedExpression>> entries;
+                        for(size_t column=0;column<row.size();++column) {
+                            auto value=expression(row[column],false,&block.windows,&block.aggregates);
+                            if(std::find(input.infer_numeric_columns.begin(),input.infer_numeric_columns.end(),column)==input.infer_numeric_columns.end())
+                                value=d::make_uniq<d::CastExpression>(value_type(input.schema[column].type),std::move(value));
+                            entries.push_back(std::move(value));
+                        }
+                        values->values.push_back(std::move(entries));
+                    }
+                    ref=std::move(values);
+                } else if(input.source)ref=connection.TableFunction(native_source_function(input.source))->GetTableRef();
                 else if(query.native_blocks.at(input.query-1).materialized) {
                     auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.query)));ref=std::move(table);
                 } else {
@@ -344,13 +379,38 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
     return root;
 }
 }
+namespace native_query_detail {
+d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const BoundPlan &query) {return composition_query(connection,query);}
+std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const BoundPlan &query,const TableCatalog &fixed) {
+    std::vector<NativeSourceFiles> sources;
+    for(size_t i=0;i<query.relational->relations.size();++i) {
+        const auto &relation=query.relational->relations[i];const auto found=fixed.find(relation.table);
+        if(found==fixed.end())throw NativeQueryPlanningError("source_binding","unresolved_source","unresolved native source: "+relation.table);
+        const auto &actual=found->second;
+        if(actual.schema!=relation.definition.schema || bool(actual.snapshot)!=bool(relation.definition.snapshot))
+            throw NativeQueryPlanningError("source_binding","stale_source_signature","stale native source signature: "+relation.table);
+        if(actual.snapshot) {
+            const auto &a=*actual.snapshot,&b=*relation.definition.snapshot;
+            if(a.table_id!=b.table_id || a.catalog_revision!=b.catalog_revision || a.snapshot_id!=b.snapshot_id || a.metadata_uri!=b.metadata_uri)
+                throw NativeQueryPlanningError("source_binding","stale_source_snapshot","stale native source snapshot: "+relation.table);
+        }
+        if((!actual.files.empty() && !actual.object_uris.empty()) ||
+            (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):(actual.files.empty() && actual.object_uris.empty())))
+            throw NativeQueryPlanningError("source_binding","unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
+        NativeTaskSource source{relation.id,relation.table,actual.schema};
+        register_native_fragment_source(connection,native_source_definition(source));
+        sources.push_back({std::move(source),actual.files,actual.object_uris});
+    }
+    return sources;
+}
+}
 NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
     : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
       phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
 ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fixed,uint32_t buckets) {
     const char *phase="query_validation", *code="invalid_native_query";
     try {
-        require(query.native_query,"missing native Query marker");validate_bound_plan(query);
+        require(query.native_query && !query.native_analysis_only,"native analysis template cannot execute");validate_bound_plan(query);
         if(!buckets || buckets>4096)throw NativeQueryPlanningError(phase,"invalid_buckets","native bucket count must be 1..4096");
         const auto &select=*query.relational;
         phase="native_binding";code="native_initialization_failed";
@@ -360,27 +420,9 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         config.SetDisabledOptimizers({d::OptimizerType::TOP_N_WINDOW_ELIMINATION, d::OptimizerType::WINDOW_SELF_JOIN});
         d::DuckDB database(nullptr, &config);d::Connection connection(database);
         phase="source_binding";code="invalid_source_contract";
-        std::vector<NativeSourceFiles> sources;
+        auto sources=native_query_detail::bind_sources(connection,query,fixed);
         d::vector<d::unique_ptr<d::TableRef>> inputs(select.relations.size());
-        for(size_t i=0;i<select.relations.size();++i) {
-            const auto &relation=select.relations[i];const auto found=fixed.find(relation.table);
-            if(found==fixed.end())throw NativeQueryPlanningError(phase,"unresolved_source","unresolved native source: "+relation.table);
-            const auto &actual=found->second;
-            if(actual.schema!=relation.definition.schema || bool(actual.snapshot)!=bool(relation.definition.snapshot))
-                throw NativeQueryPlanningError(phase,"stale_source_signature","stale native source signature: "+relation.table);
-            if(actual.snapshot) {
-                const auto &a=*actual.snapshot,&b=*relation.definition.snapshot;
-                if(a.table_id!=b.table_id || a.catalog_revision!=b.catalog_revision || a.snapshot_id!=b.snapshot_id || a.metadata_uri!=b.metadata_uri)
-                    throw NativeQueryPlanningError(phase,"stale_source_snapshot","stale native source snapshot: "+relation.table);
-            }
-            if((!actual.files.empty() && !actual.object_uris.empty()) ||
-                (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):(actual.files.empty() && actual.object_uris.empty())))
-                throw NativeQueryPlanningError(phase,"unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
-            NativeTaskSource source{relation.id,relation.table,actual.schema};
-            register_native_fragment_source(connection,native_source_definition(source));
-            inputs[i]=connection.TableFunction(native_source_function(relation.id))->Alias("s"+std::to_string(relation.id))->GetTableRef();
-            sources.push_back({std::move(source),actual.files,actual.object_uris});
-        }
+        for(size_t i=0;i<select.relations.size();++i)inputs[i]=connection.TableFunction(native_source_function(select.relations[i].id))->Alias("s"+std::to_string(select.relations[i].id))->GetTableRef();
         phase="expression_adapter";code="unsupported_expression";
         auto node=d::make_uniq<d::SelectNode>();
         if(query.native_query_version>=9) {

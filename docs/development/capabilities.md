@@ -55,6 +55,12 @@ Native Query v15接入lag/lead、first/last/nth、ntile、窗口FILTER及已有�
 Native Query v17接typed numeric/calendar RANGE偏移，NULL/负值/时间运算沿DuckDB实际消费。
 NUMERIC偏移保留精确值与稳定重绑签名，INTERVAL仅metadata；无限INTERVAL明确拒绝。
 实际图需格式13/Task20，见[有类型RANGE](../work-items/native-window-frames.md#有类型range偏移)。
+共享 metadata-only NativeAnalysis 已有独立 Query18/Composition10 模板、Binder 分析器与
+`describe_native` RPC；返回真实内核类型及可选公共类型，不执行 logical-plan 优化、不创建 Stage/Query 或执行数据。
+VALUES 共同类型、精确 NUMERIC 和表达式观察属于该分析合同；PG prepare 的类型装配及原生 VALUES
+运行入口尚未接通，不能将无数据 Binder 分析作为 SQL 执行能力。
+协议见[共享原生分析](../reference/protocols/frontend-master.md#共享原生类型分析-v1)，
+验证及剩余交接见[迁移记录](../work-items/native-planning-completion.md#共享原生分析交接)。
 原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
 NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
 [类型参数记录](../work-items/native-types-parameters.md)。

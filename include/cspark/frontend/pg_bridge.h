@@ -41,6 +41,10 @@ typedef struct CsparkPgNativeInput {
     uint32_t source,query,fields;
     const char *alias;
     const CsparkPgField *schema;
+    uint32_t kind,rows; /* 0 existing source/query, 1 literal VALUES; row-major cells. */
+    const CsparkPgExpr **values;
+    uint32_t infer_numeric_columns;
+    const uint32_t *infer_numeric_column; /* Zero-based columns, analysis only. */
 } CsparkPgNativeInput;
 typedef struct CsparkPgCalendarOffset CsparkPgCalendarOffset;
 typedef struct CsparkPgNativeWindow {
@@ -163,6 +167,16 @@ void *cspark_pg_decode_plan(const char *wire, CsparkPgError *error);
 void *cspark_pg_binding(const char *wire, CsparkPgError *error);
 void *cspark_pg_adapt(const CsparkPgQuery *query, CsparkPgError *error);
 void *cspark_pg_adapt_native_query(const CsparkPgQuery *query, CsparkPgError *error);
+/* Observer private scalar uses slot as its positive expression ID. Analysis handles
+ * expose only their independent wire; ordinary plan field readers return no fields. */
+void *cspark_pg_adapt_native_analysis(const CsparkPgQuery *query, CsparkPgError *error);
+void *cspark_pg_native_analysis_result(const char *wire, CsparkPgError *error);
+uint32_t cspark_pg_native_analysis_field_count(const void *result);
+uint32_t cspark_pg_native_analysis_expression_count(const void *result);
+int cspark_pg_native_analysis_field(const void *result,uint32_t index,CsparkPgField *out,const char **kernel_type,int *has_public_type);
+int cspark_pg_native_analysis_expression(const void *result,uint32_t index,CsparkPgField *out,const char **kernel_type,int *has_public_type);
+void cspark_pg_native_analysis_result_free(void *result);
+void *cspark_pg_describe_native_start(const char *endpoint,const char *principal,const char *wire,CsparkPgError *error);
 int cspark_pg_native_signature(const char *cached, const void *bound, CsparkPgError *error);
 void *cspark_pg_insert_plan(const char *query, const char *target, CsparkPgError *error);
 const char *cspark_pg_plan_wire(const void *plan);

@@ -124,38 +124,64 @@ GROUPING SETS/ROLLUP/CUBE与GROUPING已接v14，已补齐混合聚合暴露内�
 COUNT参数向量与REGR_COUNT已接Query16/Composition8并通过七项所选验证，
 REGR_COUNT采用明确的BIGINT宽度兼容映射，见[计数记录](native-aggregate-expressions.md#count参数向量与regr_count)。
 typed numeric/calendar RANGE已接Query17/Task20并通过九项所选验证，见[帧记录](native-window-frames.md#有类型range偏移)。
-下一批VALUES的公共Describe/定型交接，再补series/ProjectSet、Join语法及DISTINCT ON，继而SubLinks与入口切换。
-已核对旧VALUES支持无typmod分数与计算表达式；其共同列类型仍由旧GraphAdapter推断。
-完整迁移必须在PG冻结Describe前调用master DuckDB Binder并装配PG OID/typmod/coercion，
-不能只放开source0或用nominal Decimal38,0替代精确共同类型。分析请求必须与执行信封隔离，
-不产生Stage/Worker/Query运行状态；普通无表SELECT1的PG本地分类保持，VALUES/series本已属于business。
-默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。
+公共 NativeAnalysis 的值合同、无数据 Binder 分析器、独立 Describe resolver/RPC 及 C ABI 已实现，
+Query18/Composition10 承载分析模板与 VALUES 类型元数据，具体边界见下节。
+PG prepare/analyze 尚未消费公共分析结果，原生 VALUES 运行入口仍未开放；下一步完成冻结 Describe 前的
+OID/typmod/coercion 和派生 Var 装配，再接运行入口及真实 PG 参数/缓存/权限验证。
+其后继续 series/ProjectSet、Join 语法及 DISTINCT ON，继而 SubLinks 与入口切换。
+普通无表 SELECT1 的 PG 本地分类保持，VALUES/series 本已属于 business；
+默认切换、写入入口和旧链退出门槛仍未达成，整体目标继续进行。
 
-## 下一批公共分析交接约束（设计，尚未实现）
+## 共享原生分析交接
 
-旧 `normalize_values` 经GraphAdapter::infer/union_type决定共同NUMERIC精度，现原生入口跳过它；
-`VALUES(NULL),(1.25),(-3000.125)`、计算VALUES和派生消费因此不能仅靠source0准入齐平。
-下一批应将VALUES与公共Describe作为同一依赖闭环：
+本批实现 metadata-only 的公共 NativeAnalysis，未完成 PG prepare/runtime 的类型装配闭环。
+当前协议的唯一维护位置是[共享原生类型分析](../reference/protocols/frontend-master.md#共享原生类型分析-v1)，
+模块归属见[模块参考](../reference/modules.md)；这里区分已经实现的内核交接与剩余迁移。
 
-- analysis使用独立magic/入口和严格purpose校验，普通Submit/Execute拒绝分析模板；
-  master注入单独Describe resolver，复用授权/固定来源，不能调用会产生Stage的PlanResolver。
-- kernel仅Planner::CreatePlan读取绑定类型，不Optimize、不validate_fragment、不创建Stage/Task/Query运行状态。
-- bottom-up先让Binder确定整袋VALUES共同列，再由PG装配coltypes/typmods/coercion并刷新派生Var，
-  然后绑定scope最终输出。普通无表SELECT1仍归PG，VALUES/series已由business_shape识别。
-- 未定标NUMERIC literal必须保留精确值；可复用固定DuckDB `Literal` 的原生数值绑定，
-  不把nominal Decimal38,0变成实际窄化CAST，不复制commonNumericType。
-  普通无固定声明的动态分数NUMERIC参数限制不借该接口放宽。
-- 若中间表达式的OID/type改变，仅改Var与最终CAST不足以保证重组；类型必须来自Binder。
-  最终alias扫描会被no-op CAST、inline bind、重复聚合等路径丢弃，不能据此自写推导。
-- 固定DuckDB2 FunctionBinder支持analysis-only观察器：SPECIAL_HANDLING避免NULL在bind前折叠，
-  bind记录child实际type并设置returntype，bind_expression移交原child，最终图不得残留观察器。
-  collector归规划实例的ScalarFunctionInfo，不传Worker、不执行数据。
-- SELECT/GROUP BY必须按scope+完整语义结构精确intern后分配id（不能用hash充身份），
-  保持解析树相等；GroupBinder首次绑定记录，后续组引用可复用。named参数/展示alias保持原语义。
-  必需id缺失或同id类型冲突明确报analysis_incomplete，不用PG OID或父type猜测。
-- kernel type与公开输出适配分开。HUGEINT不能一概称SUM；需按既有公共合同说明边界CAST，
-  Describe宣告后实际计划落实同一边界，不能在中间表达式普遍插CAST。
+### 已实现的交接
 
-上述接口与观察器已只读核对固定DuckDB2 expression_binder、FunctionBinder、Group/Select/CTE/Subquery Binder，
-仍需先取得无数据绑定的合同实验、真实PG参数/Describe/ACL与严格执行拒绝证据。
-PG原函数权限列表在类型装配前保留；不增加PG业务Executor或改变来源/事务/Attempt权威。
+共享分析不再只是接口设计：`plan/native_analysis` 提供 metadata-only 值与 codec；
+`native_planning/analysis` 复用 `query_internal.hpp` 的来源绑定和 QueryNode builder，
+从原生 Binder 获取字段/表达式真实类型；master、CLI 组合层及 frontend C ABI 已有独立 Describe 链路。
+实例内观察器在绑定后移除，精确表达式身份和响应完整性由校验器检查；
+opaque 内核类型保留，不为适配已有 DataType 隐式窄化。
+具体 purpose、NUMERIC、观察 ID、版本和大小规则只维护在上述协议文档，不在这里复制规范。
+
+实现不创建分布式计划或执行运行态，也不扫描来源数据。
+固定 DuckDB `CreatePlan(unique_ptr)` 仍先经 `OptimizeStatement`；隔离实例没有 remote catalog，
+本批不执行 logical-plan 优化，但不能扩张成“没有进入任何名为 Optimizer 的入口”。
+
+### PG 侧剩余闭环
+
+旧 `normalize_values` 仍经 GraphAdapter::infer/union_type 决定共同 NUMERIC 精度；
+原生入口跳过该转换，不能仅靠 source0 或 nominal Decimal38,0 宣称 VALUES 齐平。
+尚须在 PG 冻结 Describe 前 bottom-up 调用公共 Binder 分析，先装配整袋 VALUES 列的
+coltypes/typmods/coercion、刷新派生 Var，再绑定 scope 最终输出。
+若中间表达式类型改变，必须按 Binder 结果重组，不能只改 Var 和最终 CAST；
+SELECT/GROUP BY 的精确 intern 身份、命名参数及 alias 语义也须由真实 PG 链路验证。
+Describe 宣告的公共边界 CAST 必须由实际执行计划落实，不能普遍给中间表达式插 CAST。
+未定标动态分数 NUMERIC 参数限制不因该分析接口放宽。
+PG 原函数权限列表须在类型装配前保留；缓存签名/失效、text/binary 参数、ACL 与取消仍待真实交接证据。
+本批未改 PG prepare/analyze 调用方，未开放原生 PG VALUES runtime，也未切换默认入口。
+
+### 源码与验证范围
+
+本批核对固定 DuckDB 2.0.0 的 `src/planner/planner.cpp::CreatePlan`、
+`src/optimizer/optimizer.cpp::OptimizeStatement`、`src/function/function_binder.cpp` 的
+NULL handling/bind-expression callback、`src/parser/literal.cpp` 及
+`test/common/test_literal.cpp`，以及 VALUES Binder 的
+`src/planner/binder/tableref/bind_expressionlistref.cpp`。采用公开 Planner API、SPECIAL_HANDLING 与绑定后移除观察器；
+独立实例没有 remote catalog，不触发该版本的远程语句重写，也不调用关系逻辑优化或执行。
+NUMERIC 字面值保留小数位，整数形式增加零 scale 的小数点避免走 HUGEINT 字面值路径。
+这是 owned 元数据适配和类型观察机制，不新增通用类型推导或执行状态权威；未运行 DuckDB 上游测试。
+本批新增 `native_analysis` / `native_analysis_network` 检查源码覆盖：无数据绑定、
+VALUES 精确共同类型与派生计算、重复/冲突/缺失观察 ID、opaque HUGEINT、固定来源、
+RPC/异步 C ABI、错误 SQLSTATE、purpose 拒绝及无 Query/调度副作用。
+验证：`20261029T184101Z-dc96e76b` 的既有 native_fragment/native_fragment_network、
+pg_adapter、bound_plan、module_boundaries 通过；新分析测试暴露 ID 的 native cast、VALUES 列名
+以及测试构造提前折叠 no-op CAST 的问题，已修正。
+最终 `native_analysis` 在 `20261029T184352Z-ef470c62` 通过；
+`20261029T184408Z-33fbaa94` 已构建 CLI 主程序，
+`20261029T184425Z-6e41154d` 的 native_analysis_network、module_boundaries 和 documentation 全部通过。
+初次增量编译曾错误调用 private Planner 重载，已恢复公开 API；这是编译错误，非环境依赖故障。
+不能据无数据 Binder 合同宣布 PG Prepare/VALUES 全链验收完成。

@@ -2,6 +2,7 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/optimizer_feedback.hpp"
 #include "cspark/plan/statement.hpp"
+#include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
 #include "cspark/master/registry.hpp"
 #include <stdexcept>
@@ -11,6 +12,7 @@ namespace cspark {
 using ClusterCompiler = std::function<CompiledQuery(const std::string &, uint32_t)>;
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
 using ClusterPlanResolver = std::function<CompiledQuery(const BoundPlan &, uint32_t, const std::string &)>;
+using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<BoundPlan>(const std::vector<std::string> &, const std::string &)>;
 struct ClusterQueryError : std::runtime_error {
     std::string sqlstate;
@@ -39,7 +41,7 @@ class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 60000,
-                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
 private:

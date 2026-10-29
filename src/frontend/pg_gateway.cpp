@@ -1,6 +1,7 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/plan/statement.hpp"
+#include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
 #include "cspark/protocol/cluster.hpp"
 #include "cspark/protocol/read_context.hpp"
@@ -103,16 +104,18 @@ struct RpcHandle {
     std::future<void> worker;
     std::string response;CsparkPgError failure{};int state=0;
     bool explanation=false;
-    RpcHandle(std::string endpoint,std::string request,bool explain=false)
-        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)),explanation(explain){}
+    bool analysis=false;
+    RpcHandle(std::string endpoint,std::string request,bool explain=false,bool describe=false)
+        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)),explanation(explain),analysis(describe){}
     int poll(CsparkPgError *out,const char **result) noexcept {
         if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
             if(guard(&failure,[&]()->void *{
                 response=future.get();
-                if(explanation) {
+                if(explanation || analysis) {
                     if(response.rfind("CSPARK_RESULT_ERROR ",0)==0)throw decode_result_error(response);
                     require(response.size()<=512*1024 && response.find('\0')==std::string::npos &&
-                        response.rfind("planning_path ",0)==0,"invalid plan explanation");
+                        (analysis || response.rfind("planning_path ",0)==0),"invalid metadata response");
+                    if(analysis)(void)decode_native_analysis_result(response);
                 }
                 state=1;return this;
             })==nullptr)state=-1;
@@ -263,6 +266,15 @@ void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *
         cspark::decode_bound_plan(wire);
         const auto request="explain_plan 1 "+std::to_string(partitions)+" "+cspark::quote(principal)+" "+cspark::quote(wire);
         return new cspark::RpcHandle(endpoint,cspark::cluster_request(request),true);
+    });
+}
+void *cspark_pg_describe_native_start(const char *endpoint,const char *principal,const char *wire,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 && wire &&
+            std::strlen(wire)<=512*1024,"invalid native description input");
+        cspark::decode_native_analysis(wire);
+        const auto request="describe_native 1 "+cspark::quote(principal)+" "+cspark::quote(wire);
+        return new cspark::RpcHandle(endpoint,cspark::cluster_request(request),false,true);
     });
 }
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}

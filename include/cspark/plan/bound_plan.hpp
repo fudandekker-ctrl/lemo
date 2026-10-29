@@ -139,10 +139,14 @@ struct NativeQueryAggregate {
     Expression filter;
 };
 enum class NativeQueryKind { Select, UnionAll, UnionDistinct, IntersectDistinct, IntersectAll, ExceptDistinct, ExceptAll };
+enum class NativeQueryInputKind { Existing, Values };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
     std::string alias;
     Schema schema;
+    NativeQueryInputKind kind = NativeQueryInputKind::Existing;
+    std::vector<std::vector<Expression>> rows;
+    std::vector<uint32_t> infer_numeric_columns;
 };
 struct NativeQueryBlock {
     NativeQueryKind kind = NativeQueryKind::Select;
@@ -175,6 +179,7 @@ struct BoundPlan {
     std::optional<LogicalPlan> relational = {};
     std::optional<BoundOperatorGraph> graph = {};
     // Transitional Query-value carrier: master binds DuckDB QueryNode, never old LP lowering.
+    bool native_analysis_only = false; // Metadata templates never enter executable readers or submission.
     bool native_query = false;
     uint32_t native_query_version = 1;
     NativeJoinKind native_join_kind = NativeJoinKind::Inner;
@@ -204,7 +209,7 @@ BoundPlan decode_bound_plan(const std::string &text);
 BoundPlan read_bound_plan(const std::filesystem::path &path);
 void validate_native_composition(const BoundPlan &plan);
 std::string encode_native_composition(const BoundPlan &plan);
-BoundPlan decode_native_composition(const std::string &wire);
+BoundPlan decode_native_composition(const std::string &wire, bool analysis_only = false);
 void validate_relational_bound_plan(const BoundPlan &plan);
 std::string encode_relational_bound_plan(const BoundPlan &plan);
 BoundPlan decode_relational_bound_plan(const std::string &text);

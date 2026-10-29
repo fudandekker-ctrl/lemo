@@ -3,6 +3,8 @@
 #include "relational_fixture.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/bound_semantics.hpp"
+#include "cspark/plan/native_analysis.hpp"
+#include "cspark/plan/statement.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/table/table.hpp"
@@ -1745,6 +1747,27 @@ int main() {
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression={};rejects([&]{encode_bound_plan(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression={};bad.native_blocks[0].windows[0].start=NativeWindowBoundary::UnboundedPreceding;bad.native_blocks[0].filter=comparison_expression("=",w.start_expression,w.start_expression);rejects([&]{encode_bound_plan(bad);});
                     lexeme.name="NaN";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);rejects([&]{encode_bound_plan(ranged);});
+                }
+                {
+                    NativeAnalysisRequest request;auto &q=request.query;q.native_query=true;q.native_query_version=18;q.native_analysis_only=true;q.format_version=3;q.relational=LogicalPlan{};q.native_root=1;
+                    NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{TypeKind::Decimal,38,0},true}};input.infer_numeric_columns={0};
+                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
+                    NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};
+                    auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};q.relational->output_schema=b.output_schema;
+                    const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("CSPARK_NATIVE_COMPOSITION 10")!=std::string::npos);
+                    rejects([&]{encode_bound_plan(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_bound_plan(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
+                    auto bad=request;observer.integer=2;bad.query.native_blocks[0].groups={std::make_shared<const BoundExpression>(observer)};rejects([&]{encode_native_analysis(bad);});
+                    bad=request;observer.integer=1;observer.children={decimal_expression("2.00")};observer.type=observer.children[0]->type;bad.query.native_blocks[0].groups={std::make_shared<const BoundExpression>(observer)};rejects([&]{encode_native_analysis(bad);});
+                    bad=request;bad.query.native_analysis_only=false;rejects([&]{encode_bound_plan(bad.query);});
+                    bad=request;bad.query.native_blocks[0].inputs[0].infer_numeric_columns={1};rejects([&]{encode_native_analysis(bad);});
+                    NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",DataType{TypeKind::Decimal,4,3}}}},{{1,"HUGEINT",{}},{2,"BIGINT",DataType{TypeKind::BigInt}}}};
+                    const auto result_wire=encode_native_analysis_result(result);check(encode_native_analysis_result(decode_native_analysis_result(result_wire))==result_wire);
+                    rejects([&]{decode_native_analysis_result(result_wire+" trailing");});
+                    auto invalid_result=result;invalid_result.fields[0].type.public_type=DataType{TypeKind::BigInt};rejects([&]{encode_native_analysis_result(invalid_result);});
+                    auto malformed=result_wire;auto version=malformed.find("RESULT 1");malformed.replace(version,8,"RESULT 2");rejects([&]{decode_native_analysis_result(malformed);});
+                    auto resolved=request.query;resolved.native_analysis_only=false;resolved.native_blocks[0].inputs[0].infer_numeric_columns.clear();resolved.native_blocks[0].projections[0].expression=c;resolved.native_blocks[0].groups={c};
+                    const auto resolved_wire=encode_bound_plan(resolved);check(encode_bound_plan(decode_bound_plan(resolved_wire))==resolved_wire);
+                    result.expressions[1].id=1;rejects([&]{encode_native_analysis_result(result);});
                 }
                 auto invalid_window=windowed;invalid_window.native_query_version=9;rejects([&]{encode_bound_plan(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].function="lag";rejects([&]{encode_bound_plan(invalid_window);});

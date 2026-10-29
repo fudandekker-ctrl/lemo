@@ -118,6 +118,17 @@ v10 窗口函数值、frame 边界及调用引用继续归 plan/frontend；桥�
 拥有窗口分布需求、规格切分和字段恢复。protocol 的格式8/Task14/HashWindow 保存所需能力，
 Worker 根据实际窗口图复核分区证明，固定 DuckDB 执行局部窗口；没有新增角色依赖或运行状态权威。
 详见[窗口实施记录](../work-items/native-window.md)。
+`plan/native_analysis.hpp` 与 `src/plan/native_analysis.cpp` 归 `cspark_query_plan`，
+拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
+opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
+`native_planning/analysis.hpp` / `analysis.cpp` 归 `cspark_duckdb_planning`，
+复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；
+实例内观察器在绑定后移除，不形成 Stage、Worker 调用或执行状态。
+`master/query/query_service.cpp` 的 `describe_native` 仅分派到单独注入的 Describe resolver；
+CLI 组合层授权/固定来源后调用桥接库，未把 DuckDB 依赖引入 PG/frontend。
+`pg_adapter.cpp` 拥有分析模板与结果 C ABI handle，`pg_gateway.cpp` 只做有界异步 RPC。
+PG prepare/analyze 的 OID/typmod/coercion 装配尚未消费它，不能据 codec/服务存在宣称 VALUES 运行入口已接通。
+详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析-v1)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
