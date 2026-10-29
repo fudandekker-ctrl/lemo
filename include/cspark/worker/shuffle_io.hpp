@@ -1,11 +1,37 @@
 #pragma once
-#include "cspark/executor/output_writer.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <map>
+#include <memory>
 
 namespace cspark {
+enum class MaterializedShuffleMode { Direct, Consolidated };
+// Explicit Worker storage policy, independent of Exchange partition semantics.
+MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
+struct ShuffleMaterializationMetrics {
+    // Payload bytes copied by consolidation, not physical filesystem IO.
+    uint64_t copied_bytes = 0;
+};
+// Worker-local location index for an accepted materialized output. One logical
+// block is a complete Parquet payload, even when backed by a container segment.
+// This is storage metadata, not a second selected-Attempt ledger.
+struct MaterializedShuffleBlock {
+    std::filesystem::path file;
+    uint64_t offset = 0, bytes = 0;
+    bool segmented = false;
+};
+// Called after local Task acceptance, before any remote artifact is published.
+// Direct preserves final bucket files without copying. Consolidated optionally
+// packs multi-bucket LocalPlan Hash/Range ports without decoding payloads.
+// The returned index follows manifest order. Single/table/legacy files stay whole.
+// A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
+std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
+    const ResultManifest &manifest, const std::function<void()> &check_cancelled,
+    MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
+    ShuffleMaterializationMetrics *metrics = nullptr);
+
 class ShuffleFetchFailure : public std::runtime_error {
 public:
     ShuffleFetchFailure(uint32_t index, const std::string &message) : std::runtime_error(message), input(index) {}
@@ -62,10 +88,12 @@ private:
 // adapter serves downloaded Source inputs; URI/empty bindings bypass it.
 class ShuffleReader {
 public:
+    // Verify an optional selected-output digest before accepting an owner.
     // Hold the successful owner's lease through validation. Failed primary
     // attempts release both quotas before reserving the actual fallback owner.
     std::shared_ptr<void> fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr) const;
+        const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr,
+        const std::string &expected_sha256 = {}) const;
     // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
     // All readers join before returning/throwing; first failure retains input ID.
     // finished(index, elapsed_ns, succeeded) can run concurrently; caller
@@ -81,20 +109,5 @@ public:
         const std::function<void(uint32_t, uint64_t, bool)> &finished,
         const std::function<void(uint32_t)> &consume) const;
 
-};
-// One output port of one Attempt. Single includes broadcast/gather/local output;
-// Hash uses the exact declared key/bucket layout. No selection or publication.
-class ShuffleWriter {
-public:
-    ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-        const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false);
-    void append(duckdb_data_chunk chunk);
-    std::vector<OutputFile> finish();
-    void request_stop();
-private:
-    TaskOutputPort port_;
-    std::filesystem::path committed_;
-    std::vector<std::filesystem::path> files_;
-    std::unique_ptr<ParquetOutputWriter> writer_;
 };
 } // namespace cspark

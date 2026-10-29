@@ -72,6 +72,20 @@ Join、GroupBy、Distinct和排序仍由master组织Exchange/Stage，Worker执�
 
 DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有效位；向量化不等于每个函数内部都有SIMD，也不等于所有路径不逐值处理。标量UDF可由向量执行包装后逐值调用，复杂函数可以自行处理批次；PG解析/折叠、计划/调度和结果协议也不是向量计算。类型接入不等于新增UDF注册或UDAF支持；函数签名、NULL/可失败性、实现版本及UDAF跨Task稳定状态仍遵守[函数扩展前置契约](#函数扩展的前置契约目标尚未实现)。
 
+## 类型合同的校验与错误归属
+
+| 边界 | 校验内容 | 不替代的保证 |
+|---|---|---|
+| 公共 Schema/表达式 | 稳定 kind/参数、字段身份、完整类型/nullable 与合法结构 | Schema 有效不表示某个运算或所有格式已支持该类型 |
+| PG 接入与结果描述 | 原绑定类型与公共推导一致，显式表达兼容拓宽/CAST，Describe 与 Portal 签名一致 | OID、显示名或相同物理宽度不能证明语义相同 |
+| Worker 原生绑定/输出批次 | 固定计划在当前 DuckDB 绑定；检查实际列数、类型及声明非空合同 | 不重复逐值证明所有原生算术，也不扩大全局求值域 |
+| Parquet 与结果读取 | 文件 Schema 与公共类型匹配，按规范单元格编码，区分 NULL/空/EOF | 显示为文本不表示业务类型变为 VARCHAR；文件可读不证明完整 SQL 操作集可用 |
+| 客户端返回 | PG Datum 输入、文本/二进制编码及当前准入范围检查 | 客户端转换失败仍是消费错误，不能跳过该行或据此重新执行 |
+
+类型不兼容在拥有信息的最早边界明确拒绝；跨任务聚合状态、Hash 键及版本要求仍由各自合同检查。DuckDB 原生错误与 cspark 显式兼容守卫分开，错误不能伪装成 NULL、零行或 EOF。批次句柄只在提供者声明的借用范围内有效，不能跨 RPC 或异步回调保存其指针。
+
+当前类型能力仍分散在公共校验、PG 映射、原生绑定及格式/结果适配中；尚无统一的逐类型/逐操作能力注册表。后续若收敛注册，须先明确谁维护来源、比较/Hash、状态编码与客户端能力，不改变既有语义或用一个“支持类型”布尔值替代整个链路。具体源码入口见[模块参考](../reference/modules.md#模块生命周期补充核对)。
+
 ## 4. 为什么剩余类型暂不实现
 
 暂缓原因是表示/协议链路尚未闭合，不能据此认定 DuckDB 缺少这些类型。当前正常输入/Shuffle/输出链路使用Parquet；只验证DuckDB内存中的SELECT会漏掉落盘后的损失。固定版本的`runs/integer-types-validation/remaining-types-probe.json`（当前工作区未保留）及[原生类型清单](../work-items/duckdb-type-compute-source-review.md)是下面取舍的依据。
@@ -103,7 +117,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 ## 函数扩展的前置契约（目标，尚未实现）
 
-一般 SQL UDF、原生 UDF 和 UDAF 尚未开放。下面保留有效的设计前提，不定义当前签名、不排定实现批次，也不授权新运行时或插件加载。当前拒绝范围由[能力矩阵](../development/capabilities.md)维护。
+一般 SQL UDF 注册、原生 UDF 和 UDAF 尚未开放；已有受控 SQL 表达式内联的范围见[函数准入](../reference/sql-foundations.md#函数内联与尚未实现的扩展)。下面保留一般扩展的有效设计前提，不定义当前签名、不排定实现批次，也不授权新运行时或插件加载。当前拒绝范围由[能力矩阵](../development/capabilities.md)维护。
 
 | 路径 | 开放之前需要闭合的条件 |
 |---|---|
@@ -115,7 +129,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 函数定义和版本的持久权威、PG 名称/ACL 映射、替换/撤权失效尚需明确；已固定的保存计划不能静默换实现。动态库分发、其他语言、环境和隔离须单独决策，不能从本节推导加载器或 Python 进程执行已获批准。
 
-验证应覆盖重载/替换/撤权、参数与 NULL 违约、求值次数、嵌套、取消和资源释放、发布前错误、Worker 未知实现及持久重放。固定 Spark 注册/表达式展开机制与 DuckDB 原生接口的对照见[源码梳理](../work-items/duckdb-type-compute-source-review.md)；PG inline 前门禁反例见[工作项](../work-items/architecture-evolution.md#sql-udf-admission)。
+验证应覆盖重载/替换/撤权、参数与 NULL 违约、求值次数、嵌套、取消和资源释放、发布前错误、Worker 未知实现及持久重放。固定 Spark 注册/表达式展开机制与 DuckDB 原生接口的对照见[源码梳理](../work-items/duckdb-type-compute-source-review.md)；PG 可解析或标记 IMMUTABLE 不足以证明安全内联，须保留原函数 ACL、依赖和实际参数需求。
 
 ## 6. 当前交付与证据边界
 

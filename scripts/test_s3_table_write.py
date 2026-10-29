@@ -153,7 +153,7 @@ try:
                 with CommitFaultProxy(address, failure == 'after-commit') as proxy:
                     args[2] = proxy.endpoint
                     result = run(args, False)
-                    assert proxy.dropped and 'socket read' in result.stderr
+                    assert proxy.dropped and ('injected request loss before commit' in result.stderr or 'injected response loss after commit' in result.stderr)
                 args[2] = address
             elif failure == 'metadata-put':
                 fault_key = '/cspark-test/' + prefix.split('/', 3)[3] + '/table.metadata.json'

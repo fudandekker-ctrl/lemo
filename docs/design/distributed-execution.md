@@ -2,7 +2,8 @@
 
 本文细化[总体设计](README.md)。Dataset/RDD 数据描述以[分层设计](data-description.md)为准；当前编码见[协议参考](../reference/protocols/execution-plan.md)。
 
-## 8. Shuffle
+<a id="8-shuffle"></a>
+## Shuffle
 
 Shuffle 职责为中间数据写入、完整发布、存储与索引、范围读取、统计和释放。默认控制能力在 master 侧、数据能力在 worker 侧；第三方实现通过相同契约接入。计算数据路径为 Worker → Shuffle 数据服务 → Worker；master 不常规中转或全量镜像 Shuffle 数据。同机可走本地快路径。
 
@@ -12,11 +13,11 @@ Worker 对下载并发和输入暂存分别准入：同一数据重试或主位�
 
 master 调度选择有效 Attempt；Shuffle 保存并提供数据及统计；AQE 决定下游读取映射。统计仅将已选完整输出计入有效规模，不合计失败和重复 Attempt。空结果与未知统计分开。
 
-普通 PG 主路径的恢复验证须区分：运行中计算故障、已终结结果交付故障、会话/成员管理的重建。暂停 Portal 时分布式计算可能已终结，不能删除终态记录来模拟运行中崩溃。现有计算恢复入口按持久计划和选中 Attempt 接管；固定 Worker 的恢复证据不自动证明 managed 注册、PG Portal 或 master 会话可恢复。具体边界见[长目标证据](../work-items/architecture-evolution.md)。
+运行期间的依赖修复、已终结结果的交付故障与 master 重启分别处理。暂停 Portal 时计算可能已终结，不能用删除终态记录模拟运行中故障。依赖修复依据当前内存图和有效选中输出；master 退出后未完成查询失败，旧日志、计划和结果文件不能授权接管。
 
-自适应读取映射必须在消费阶段首次派发前持久发布，记录原计划身份、产生统计的 generation 与完整选中 Attempt 集合。保存原始计划，恢复通过原选中回执重放变换并核对有效任务定义。历史统计只证明决策来源，不授权复用当前已失效数据；实际派发仍绑定当前有效输出，重试保留已发布读取映射和单调 Attempt。已派发阶段不得以改写任务数替换原身份空间。
+自适应读取映射必须在消费阶段首次派发前完成证明核验并安装到查询内存，绑定原计划身份、产生统计的 generation 与完整选中 Attempt 集合。运行期间的依赖修复核对当前有效任务定义与选中输出，不从旧磁盘回执重放查询。历史统计只证明决策来源，不授权复用已失效数据；重试保持已安装读取映射及单调 Attempt。已派发阶段不得以改写任务数替换原身份空间；master 退出后未完成查询失败。
 
-任务专属片段的限制应针对本次改写域：当前单输入合并只改写使用共同 Stage 片段的消费阶段及可证明逐行组合的下游；任一被改写阶段含任务覆盖片段时保守拒绝。未改动的生产者覆盖片段不构成全图禁用理由，其定义及输出契约保持，恢复仍用原回执重验候选。Join/倾斜候选保留各自独立限制，不由此放宽。
+任务专属片段的限制应针对本次改写域：当前单输入合并只改写使用共同 Stage 片段的消费阶段及可证明逐行组合的下游；任一被改写阶段含任务覆盖片段时保守拒绝。未改动的生产者覆盖片段不构成全图禁用理由，其定义及输出契约保持，运行期间的依赖修复仍按当前内存图和有效选中输出重验候选。Join/倾斜候选保留各自独立限制，不由此放宽。
 
 改变中间消费任务数时，后续依赖引用必须同步调整；整条受影响消费链均须未派发，不能只更新生产者而让旧消费者重复读取合并输出。聚合结果的验收边界继续保留；对可逐行组合的后续阶段可同步重映射，对需要成对分区或新分布的后续操作须另证等价变换。
 
@@ -28,7 +29,103 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 
 任务结束不等于 Shuffle 可释放，查询协调根据依赖及恢复需要组织释放。Worker 失联不直接证明独立 Shuffle 数据丢失；输出不可用时向 master 报告，由执行层组织重算。Shuffle 不决定表事务、Join 策略或任务拆并算法。
 
-## 9. 公共模块与核心抽象
+<a id="shuffle-partition-boundaries"></a>
+### 分区身份、批次分桶与引擎适配
+
+| 层次 | 当前表示与责任 | 不承担 |
+|---|---|---|
+| 规划的 Partition/Split | RDD 分区 ID、SourcePartition 的固定输入范围、RDDDependency 的父分区映射和 RDDExchange 的桶域；master 生成并验证 | 不由 Worker 按实时数据重划输入域 |
+| 批次分桶 | `common/partition_rows.hpp` 的 `PartitionRowSplitter` 将给定 Hash 或既定桶号映射为行索引区间 | 不定义值 Hash、Range 边界、Schema、Task、文件或 spill |
+| Worker 引擎适配 | `DuckDBShuffleWriter` 将 Task 输出契约适配为 `ParquetOutputWriter` 的候选路径/布局，桥接 DuckDB 批次、取消及输出统计 | 不选 Attempt 或提前发布 |
+| 物化 Shuffle 核心 | `shuffle_io` 的块位置、整块读取/校验、预算及存储策略；master 管理 Exchange 布局与当前选中输出引用 | 不接收 DuckDB chunk、连接、执行器或内部对象 |
+
+中立的物化数据交接仍是现有逻辑块、端口/桶、完整 payload、位置/长度和摘要，不新建通用行对象、未接入的虚拟 Writer 或插件 ABI。DuckDB 批次只穿过明确的 Worker 适配层；`ParquetOutputWriter` 作为编码实现只引用公共行索引工具，不引用 Shuffle/Task/远端角色。`shuffle_io` 和行索引工具的头文件/实现依赖闭包由模块检查阻止引入 executor/DuckDB。未来流式仍需另行设计有界批次传输合同，不能把本地行索引当网络协议。
+
+`PartitionRowSplitter` 采用单批次的计数→前缀区间→稳定散发行索引：给每桶一段索引范围，行值留在原批次，由适配器借用 selection 做切片。索引工作区按显式最大行数和桶数预分配并复用，空间为 `O(batch_rows + buckets)`，不缓存整 Stage 的数据。读取视图只在下一次 split 前有效；非法容量、缺失输入或越界桶拒绝，split 失败后旧 selection 不可再次读取，空批次清空全部桶。DuckDB 适配器默认按其向量容量创建工作区，较大合法批次先显式扩容，不截断行号。
+
+Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模；不替换为 Spark JVM 的 `hashCode`、NULL→0 或 signed `nonNegativeMod`。Range 仍消费计划已生成的非 NULL BIGINT 桶号，不在批次工具中重新采样或计算边界。每行恰好进入一个桶、桶内输入相对顺序和重复次数保持，空桶仍由编码器输出有效 Schema 文件。分桶不附加 SQL 排序保证。
+
+源码对照固定为 Spark **v4.0.1** 的 [Partition](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partition.scala)、[Partitioner/HashPartitioner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala)、[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala)、[ShuffleInMemorySorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorter.java) 与对应 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorterSuite.java)。采用分区身份/分区映射分离、确定性桶域及只组织记录引用的原则；既有规划模型保持，不新增第二份 Partition/Split，也不宣称完整 RDD/sorter 迁移。Spark 的指针排序与内存页服务跨批次数据，不直接替换此处单个向量批次的 selection。
+
+批次内机制适配固定 DuckDB **v2.0.0** 的 [PartitionedColumnData::BuildPartitionSel/AppendInternal](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/types/column/partitioned_column_data.cpp)：计数、前缀位置和一个可按分区切片的 selection。核对 `test/sql/copy/partitioned/partitioned_group_by.test` 及 `hive_partitioned_delayed_flush.test` 的多行、倾斜分区、NULL 和后续聚合边界；它们不是本项目的运行验收。保留差异是使用固定桶域的稠密偏移数组和 plain C++ 行号，不导入上游 map 类型、ColumnDataCollection、分区缓冲及 flush 策略。直接桶文件、可选合并、摘要、取消和 DAG 重算机制不变；行索引工具本身不提供跨批次缓冲/spill；已接入的可选缓冲路径及其限制见[Writer 演进](#shuffle-writer-evolution)。
+
+### 块、输入副本与读取许可的生命周期
+
+| 资源 | 拥有者 | 释放条件 |
+|---|---|---|
+| 有效逻辑块身份与位置 | master OutputTracker；ShuffleManager 提供布局/解析 | 经完整生产者身份失效或查询生命周期退出，不由消费者删除副本撤销 |
+| 生产 payload/物理容器 | Worker 的成功 Attempt 及 artifact 服务 | 撤销新读取并排空传输/元数据读者后才删除；独立结果保留另计 |
+| 私有输入暂存 | 消费 Worker 的 Attempt | 下载和本地消费者退出且文件删除成功后归还，删除失败保留额度 |
+| 广播/固定源共享副本 | Worker 输入缓存与各消费持有 | 全部本地消费者退出后按缓存/查询合同回收；不能因首个任务取消而提前删除 |
+| 网络读取许可 | Worker ShuffleReadBudget | 主地址读取/校验失败退出后，再按备用 owner 申请；许可不决定哪个 Attempt 有效 |
+
+输入管线的读取线程不持有网络许可等待计算确认；它在完整下载后交出文件，消费并删除成功后再读取下一项。整任务暂存预留不随逐文件删除递减，因此管线重叠不能被描述成增量磁盘准入。跨层的持有/等待表及活性限制由[Worker 资源设计](worker.md#跨层资源获取与等待关系)统一维护。
+
+当前 Reader 在带选中摘要时校验完整块；主地址失败可读取同一摘要的备用位置，不重新选择生产者。两个地址均失败保留输入索引交给 FetchFailed；取消优先，不能把校验失败改成空输入。多路下载失败先停止并等待其余读取退出，再把错误交回 Task，防止清理与在途写入竞态。
+
+完整输入暂存和网络并发分别准入：超出单任务暂存上限明确失败，容量暂时不足可响应取消地等待。普通来源无摘要时只有原读取检查，不能冒充选中 Shuffle 输出的内容证明。各模式与当前限制由[集群协议](../reference/protocols/cluster.md)维护；跨 Worker 缓存、任意段读取和传输中的 exactly-once 均不能由这些本地持有规则推导。
+
+### Exchange 的两种执行模式
+
+Exchange 的逻辑合同拥有 Schema、字段身份、分区规则和完整输入域，不以文件路径定义一张关系。分区由多个生产任务的贡献组成；存储位置可变化，逻辑块身份仍关联查询、Exchange、生产任务/Attempt、端口和桶。沿用现有 Dataset/RDD、Exchange、OutputTracker 与输入绑定，不建立 Catalog 中间表或第二份有效输出账本。
+
+| 执行模式 | 就绪和输入合同 | 实现状态 |
+|---|---|---|
+| 物化 Materialized | 生产输出完整验收并经调度选中后，下游扫描固定块集合；有效数据在查询恢复需要期间可重读 | 当前执行路径 |
+| 流式 Pipelined | 接收端先准备，上下游重叠执行；输入是有界批次通道及显式完成/失败状态 | 仅设计预留，未实现 |
+
+Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不能被强制转换成“已完成文件列表”，也不能用完整物化块的 ready/replay 保证冒充活跃通道能力。现在不增加无消费者的模式枚举、线协议字段或通用插件框架；引入流式时须显式协商能力，旧节点不能忽略模式并误执行。
+
+流式预留的边界是 Exchange Sink/Source：上游路由批次，下游经独立输入适配交给 DuckDB；不用 DuckDB 对象指针或 DataChunk 内存布局充当跨节点协议。接收就绪、通道及生产 Attempt 代次、批次顺序、每个预期 sender 的结束标志、完整输入域、背压/字节预算、取消排空和错误传播都属于必须设计的合同。网络批次到达不保证 Join/Sort 等阻塞算子立即产生结果。
+
+流式不沿用当前“完整上游选中后才派发下游”的就绪条件。调度需证明上下游能共同取得推进资源，防止接收任务占满槽位、发送任务无法启动的死锁。下游已消费失败 Attempt 的数据后，不能仅重发新 Attempt：必须先确定可重放/去重机制，或受影响执行区域整体重启；这项恢复语义和状态权威变更在实现前单独讨论。已派发流式消费者不能套用当前依赖完整物化统计的 AQE 修订。当前不实现流式网络、调度、接收缓冲或其 spill。
+
+<a id="shuffle-materialization"></a>
+### 物化输出：逻辑块与物理容器
+
+物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件，发布不增加 payload 复制。显式选择 Consolidated 时，Worker 才在远程发布多桶 LocalPlan Hash/Range 端口前，把该端口的候选 Parquet 文件按桶号合并为 `tasks/<attempt-key>/shuffle/port-<port>.data`。容器是完整 Parquet payload 的顺序串接，**容器本身不是一个可直接扫描的 Parquet 文件**。每个 payload 保留原 footer、Schema 和空桶表示；不重编码、不更换 Hash 语义。Single、表输出、历史专用 Task 及单桶输出保留普通文件。
+
+Worker Entry 的 `MaterializedShuffleBlock` 向量按结果 manifest 下标记录 `(file, offset, bytes)`。Exchange 和生产 Attempt 的身份仍来自计划及选中结果，布局索引只解释当前位置。索引留在 Worker 当前进程代内，不用于重启恢复，不从旧目录重新选取输出。当前无需额外持久索引格式或新的 Task/Remote wire 版本。
+
+Consolidated 的发布顺序为：
+
+1. 既有 Task 完成所有端口并写本地候选 manifest，Worker 验收其完整布局与文件长度。
+2. 在私有 `shuffle.tmp` 中以固定 64 KiB 复制缓冲逐桶合并；校验块长度、容器长度及 offset 溢出。全部端口完成后 rename 为 `shuffle`，再删除被合并的候选桶文件。
+3. 通用 gRPC 文件服务按原对象 key 在同一批次原子登记全部整文件/不可变区间，任一边界或 key 校验失败均不暴露该批次。全部登记成功后才报告 Task 成功；Master 仍按原路径验收并选中 Attempt。磁盘上的原本地 manifest 是合并前的候选验收记录，不作为后续物理位置索引；对外结果 manifest 的路径为对象 key。
+
+合并失败或取消不发布成功结果，不把部分容器计入有效统计。rename 前的 staging 由合并调用清理；rename 后的文件和剩余候选由原查询/Attempt 目录生命周期负责。输出未选中时，不启动消费者。重复提交继续由既有同 Attempt canonical 请求幂等机制处理，不重新合并或覆盖数据。
+
+文件服务的 `publish_segment` 只接受服务端登记的边界，客户端仍按原 key 和完整逻辑块长度下载，不能自行指定容器 offset。请求读取前检查区间仍在文件内，发送仅覆盖该块；原 artifact reader 计数、撤销与排空同样覆盖区间。Worker 元数据摘要按相同区间重新计算 SHA-256，保留原固定文件稳定性和取消检查，不用缓存摘要遮蔽损坏。
+
+结果保留沿同一位置索引校验块，在 `session/results` 固定容器 inode；下载只暴露对应块，查询普通输出删除不影响保留。整容器占用的预算及租约规则以[集群协议](../reference/protocols/cluster.md)为准。多个逻辑块共享存储不改变失效权威：容器丢失可导致多个块不可读，FetchFailed 仍携带原输入编号，由现有 DAG 撤销相应生产 Attempt 并重算，不在存储层选择备用 Attempt。
+
+这个布局减少发布后保留的物理桶文件数，没有减少逻辑块数、网络请求数或下游 Parquet 文件暂存量；写出阶段仍先生成各桶文件，合并额外复制一次，峰值磁盘可能同时容纳原文件和容器。不宣称减少总 IO 或加速查询。Writer 的总内存准入、直接向容器写块、块级预取/消费后回收和同机读取优化按各自证据继续演进；DuckDB 的算子 spill 不替代这些外围预算。
+
+<a id="shuffle-writer-evolution"></a>
+### Writer 演进与性能准入
+
+目标是减少正常路径重复读写和编解码，同时保持内存有界、完整输入域和原恢复边界。合并文件数不是独立优化目标。Direct 和 Consolidated 共用现有 Parquet Writer、逻辑桶与下游读取；没有数据支持时默认 Direct，不依据一个桶数阈值自动切换。Worker 启动配置见[部署指南](../guides/deployment/worker.md#shuffle-storage-policy)。
+
+后续 Writer 的机制对照固定为 Spark v4.0.1 的 [BypassMergeSortShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/BypassMergeSortShuffleWriter.java)、[UnsafeShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/UnsafeShuffleWriter.java)、[ShuffleExternalSorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleExternalSorter.java) 和 [LocalDiskSingleSpillMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskSingleSpillMapOutputWriter.java)。Bypass 自身也先写各分区再合并，适用性受 map-side combine 和分区数条件限制；它不能证明事后复制在本项目总有收益。Unsafe 路径先在受管内存中组织记录，按分区号写出运行文件，内存不足时 spill；只有一个运行文件且后端支持时直接接管，多文件才选择合并。`UnsafeShuffleWriterSuite` 的无 spill、强制 spill、压缩/加密合并及失败清理分别提供边界反例；本项目当前未迁移这套完整 Writer。
+
+当前提供显式可选的 `partitioned` 缓冲路径，默认仍为 `immediate`。只作用于 LocalPlan 多桶 Hash/Range 的 Worker 编码适配；Single、单桶、表输出和历史专用 Task 保留原路径。分桶后将带类型数据追加到每桶的 DuckDB `ColumnDataCollection`，采用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算；每次追加结束释放 pins，预算紧张时由原 BufferManager 驱逐到实例临时目录。追加阶段不创建最终 Parquet 文件。finish 按桶顺序扫描，每批最多一个 DuckDB 向量，使用 `prepare_batch` / `flush_batch` 同步生成一个 Parquet row group；逐批释放编码状态，桶结束即释放列集合和文件状态。完整文件、Task 原子发布和调度选择合同保持。
+
+对应固定 DuckDB **v2.0.0** 的源码依据为 `src/common/types/column/{column_data_collection,column_data_allocator,column_data_collection_segment}.cpp` 的追加/扫描、块 pin 和字符串重定位，以及 `src/storage/standard_buffer_manager.cpp` 的临时块读写。核对 `test/api/capi/v2/test_capi_v2_column_data_collection.cpp` 和 `test/sql/storage/temp_directory/{failed_spill_keeps_block_evictable,temp_file_truncation}.test` 的扫描生命周期、spill 失败与容量释放。排空使用 `DISALLOW_ZERO_COPY` 获得独立字符串后先解除源块 pin，再编码，避免源块和编码缓冲同时不可驱逐。
+
+编码沿 `src/execution/operator/persistent/physical_batch_copy_to_file.cpp` 的 prepare→flush→释放批次顺序适配，回调由 `extension/parquet/parquet_extension.cpp` 提供；核对 `test/sql/copy/parquet/batched_write/{batch_memory_usage_small,parquet_verify_row_group_size}.test_slow`。此版本的 `ParquetWriteBind` 已忽略废弃 `row_group_size` 选项，不能把向 bind 传入 2048 当成实际刷新保证；默认 immediate 继续原 sink/combine/finalize，partitioned 以批量回调明确限定行组行数。行数限制不是硬字节/RSS 上限，单个极宽值和编码临时区仍可能 OOM。
+
+采用 Spark 受管缓冲、内存压力 spill、按分区排空和失败不提交的约束；保留差异是使用 DuckDB 类型化列集合与已有实例资源归属，不引入 JVM 序列化页、Spark 多运行文件合并或新行格式。缓冲数据可能 spill 后再读，且扫描/编码存在复制；只保证最终桶文件直接生成，不承诺总数据仅一次读写或整体更快。列集合元数据、分桶索引和部分编码内存不等于进程 RSS 的硬准入，缓冲全 Task 也不等于已完成全节点 Shuffle 内存治理。直接向共享容器写块、块预取/消费后回收和独立编码运行文件合并仍未实现；流式继续仅预留设计。
+
+测试入口 `partitioned_output` 覆盖内存内、32 MiB 预算真实 spill、禁止 spill、取消、Range 空桶与文件失败；`partitioned_output_types` 覆盖现有 19 种类型的 Hash 往返。`shuffle_materialization` 比较 immediate/partitioned 与 Direct/Consolidated 的组合，核对 Worker 启动配置、实际 row group、结果保留和清理。指标边界以[计量指南](../testing/benchmarking.md#shuffle-storage-comparison)为准；两轮本机对照不能证明生产性能收益。
+
+### 固定上游实现依据与保留差异
+
+物化布局参考 Spark **v4.0.1** 的 [LocalDiskShuffleMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskShuffleMapOutputWriter.java)（递增分区写出、记录长度、完整提交/abort）、[IndexShuffleBlockResolver](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/shuffle/IndexShuffleBlockResolver.scala)（合并 data、offset 索引、文件区间解析）及 [IndexShuffleBlockResolverSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/shuffle/sort/IndexShuffleBlockResolverSuite.scala)（重复提交、data/index 一致性、缺失文件和分段长度）。采用逻辑块与合并文件分离、精确区间和完整后可见约束；保留 cspark 的目录/对象发布、调度输出选择及进程代生命周期，不移植 Spark 的多次提交复用或重启能力。当前未迁移 Spark sorter/spill、Netty 或 External Shuffle Service。
+
+Parquet payload 继续采用固定 DuckDB **v2.0.0**：核对 [ParquetWriter::Finalize](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/parquet_writer.cpp) 的 Schema/footer 完成和 `test/parquet/parquet_bound_schema_roundtrip.test` 的独立文件读取/绑定反例；本地固定源码归档摘要由 `scripts/bootstrap_duckdb.py` 维护。本布局不改 DuckDB Writer、Parquet footer 或读取类型合同，只在传输前后保留完整文件字节。Doris 流式仅作为未来 Exchange Sink/Source 的方向，尚未完成固定版本的调度、背压、重试源码与测试对照，不能宣称机制已经迁移。
+
+<a id="9-公共模块与核心抽象"></a>
+## 公共模块与核心抽象
 
 ### 表与存储访问
 
@@ -46,7 +143,7 @@ frontend 获取编译所需 Schema、固定来源引用和规划属性，不要�
 
 来源适配提供按规范文件/对象身份关联的逐文件统计，来自固定读取视图；远端对象规划不要求 master 使用本地文件系统探测。编译计划不夹带执行时文件清单或统计作为来源权威，master 在已固定读取视图中取得这些规划属性。
 
-格式范围必须随执行图与派发任务持久化，恢复核对范围而不重新取得 latest 或静默退回整文件。Parquet 可按连续行组对应的文件行号区间交接；Worker 在源读取关系上施加范围过滤并移除辅助列。辅助列名字冲突、不可分格式或规划元数据预算不足时保留完整文件任务。范围裁剪和底层网络传输粒度分别说明，不能以计算范围声称已经实现字节范围传输。
+格式范围必须保留在查询内存中的执行图与派发任务中，运行期间的依赖修复核对范围而不重新取得 latest 或静默退回整文件。Parquet 可按连续行组对应的文件行号区间交接；Worker 在源读取关系上施加范围过滤并移除辅助列。辅助列名字冲突、不可分格式或规划元数据预算不足时保留完整文件任务。范围裁剪和底层网络传输粒度分别说明，不能以计算范围声称已经实现字节范围传输。
 
 ### 执行与基础契约
 
@@ -65,9 +162,10 @@ Dataset、RDD 与 Stage 不固定一一对应。文件、Split、RDD 分区、Ex
 
 公共库还包括类型、Schema、表达式、稳定身份、自有计划及版本化任务/结果契约。类型、函数、存储、表格式和安全能力通过明确接口扩展；不预先冻结插件 ABI。类型/函数同名不代表跨 PG、DuckDB 与 Shuffle 的比较、Hash、NULL、排序、时区或溢出语义相同。不确定、副作用或非确定性计算的重排及重试受语义约束。
 
-### 9.1 分布式计算模型：已确认决策
+<a id="91-分布式计算模型已确认决策"></a>
+### 分布式计算模型：已确认决策
 
-本节按 2026-10-24 确认的分层更新目标契约：采用一套计算模型，Dataset 与 RDD 必须分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。当前源码已接入两层定义和单一规划链路，具体实现及验证以[本轮交付](../work-items/dataset-rdd-framework.md)为准；实现映射及工作分解见[计算框架收敛计划](../work-items/distributed-compute-plan.md)，历史 M02 证据只属于原制品。
+计算模型的分层契约：采用一套计算模型，Dataset 与 RDD 必须分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。当前源码已接入两层定义和单一规划链路，具体实现及验证以[框架交付记录](../work-items/dataset-rdd-framework.md)为准；实现映射及工作分解见[计算框架收敛计划](../work-items/distributed-compute-plan.md)，历史 M02 证据只属于原制品。
 
 ```text
 固定来源与已绑定计划
@@ -96,9 +194,9 @@ Dataset 到 RDD 是分布式规划，不是把一个类改名。一个数据转�
 | Attempt | 一次 Task 执行身份、节点绑定及运行状态 | 改写 Task 的计算语义 |
 | 有效物化结果 | 已选 Attempt 的完整输出、位置、摘要与统计 | 另一份计算定义或输出选择策略 |
 
-多输入、多输出、分支与共享引用是图能力，不依赖新增特定算子；是否共享实际执行由规划明确，不由引用次数隐含决定。算子和类型按需扩展。正常 PG 通过 BoundPlan v4 输出来源契约和组合式类型化算子图，列绑定只引用直接子节点稳定字段 ID。公共 OperatorContract 集中声明节点元数和 Source/Partition/Keyed/Global 作用域；master 生成显式分布要求，Worker 只构造对应 DuckDB 原生算子。当前 Sort/Limit 为 Global，通过 Gather 形成单任务，局部计划和保存执行计划均校验计算域。PG 物理 Sort/Join 的隐含顺序不传递为全局 SQL 保证；分析阶段保存语义排序键，在 Limit 前显式建立排序。扩展位置与验收要求见[算子扩展开发说明](../development/extending-operators.md)。
+多输入、多输出、分支与共享引用是图能力，不依赖新增特定算子；是否共享实际执行由规划明确，不由引用次数隐含决定。算子和类型按需扩展。正常 PG 通过 BoundPlan 输出来源契约和组合式类型化算子图；未降低关系语义使用 v7，具体编码及兼容范围见[BoundPlan 契约](../reference/protocols/bound-plan.md)。列绑定只引用直接子节点稳定字段 ID。公共 OperatorContract 集中声明节点元数和 Source/Partition/Keyed/Global 作用域；master 生成显式分布要求，Worker 只构造对应 DuckDB 原生算子。当前 Sort/Limit 为 Global，通过 Gather 形成单任务，局部计划和保存执行计划均校验计算域。PG 物理 Sort/Join 的隐含顺序不传递为全局 SQL 保证；分析阶段保存语义排序键，在 Limit 前显式建立排序。扩展位置与验收要求见[算子扩展开发说明](../development/extending-operators.md)。
 
-### 9.2 Dependency、Exchange 与 Stage：采用 Spark 机制
+### Dependency、Exchange 与 Stage：采用 Spark 机制
 
 RDD 层沿用 `Dependency`、`NarrowDependency.getParents(child_partition)` 与 `ShuffleDependency` 的组织方式。窄依赖不限于一对一，必须明确子分区的父分区集合并保持计算域；多输入不是 Shuffle 的充分条件。跨分区重新组织数据时由规划生成显式 Shuffle 依赖，不能用任意父分区映射掩盖宽依赖。
 
@@ -108,15 +206,15 @@ Exchange 的分布语义与具体传输方式分开。Hash 与需要跨分区收
 
 执行分区、源 Split、Exchange 桶、物理输出块、Task 与 Worker 槽位分别表达。依赖负责 RDD 分区关系，Task 读取规格负责物理输出引用，运行绑定再补选中 Attempt 和位置。数据依赖不提前指向某次执行。
 
-节点内局部阻塞、临时物化和必要语义验收由 Worker 执行适配承担。溢出等错误不得被后续过滤掩盖；当前实现若依靠额外 Stage 保证该语义，须先补齐等价的 Stage 内执行/验收能力，再迁移并验证，不能直接删除旧围栏。该实现差距不改变目标 Stage 规则。
+节点内局部阻塞和必要语义验收由 Worker 执行适配承担。master 降低后保留的显式兼容守卫须按声明的消费与求值边界执行，不能被 cspark 关系改写绕过；普通任务内表达式的裁剪及计算错误由固定 DuckDB 决定，不强制求值已裁剪子树，也不因表达式可能失败增加物化或 Stage。统一语义见[类型与计算契约](README.md#type-computation-contract)及[Worker 执行边界](worker.md)。
 
 纯计算的共享引用可以按明确规划重复展开或共享；副作用、非确定性与重试须遵守原语义。Stage 规划不申请资源，不选择 Worker，不因下游运行失败修改 RDD 定义。
 
 同一固定 RDD 输出的相同 Exchange 契约（种类、桶数和字段键）使用同一 Exchange 身份及生产 Stage；不同来源输出或分布要求不得合并。各消费者保留自己的读取端口和父分区映射，共享生产不等于合并消费次数，分支汇合必须保留袋语义。已完成的独立分支可继续使用其有效输出；修复只补缺失生产任务，并沿原图重新绑定选中 Attempt，不按消费者数量重复修复共享生产者。
 
-固定图基线与自适应演进分开：不将现有 AQE 的拆并策略或旧布局当作基础 RDD/Stage 的划分前提，不删除或停用已有 AQE。先前切片的“AQE 后置”只限制该次实施范围；长线按第 4.5 节逐步迁移，不永久冻结计划能力。
+固定图基线与自适应演进分开：不将现有 AQE 的拆并策略或旧布局当作基础 RDD/Stage 的划分前提，不删除或停用已有 AQE。先前切片的“AQE 后置”只限制该次实施范围；长线按[master AQE 契约](master.md#adaptive-plan-evolution)逐步迁移，不永久冻结计划能力。
 
-### 9.3 计划下发与 DuckDB 交接
+### 计划下发与 DuckDB 交接
 
 确认采用：master 决定分布式物理计划，DuckDB 决定计算片段内部的局部物理实现。Task 携带可序列化的类型化局部计划及输入绑定；不规定必须将计算转回 SQL。DuckDB 原生对象在 Worker 本地构造，不跨进程发送绑定了连接、目录或函数指针的内存对象。
 
@@ -132,9 +230,9 @@ PG 编译与自有计划适配
 
 master 固定任务读取范围、分布式依赖、计算语义、字段类型和输出 Schema/分布。DuckDB 可以选择本地算子实现、做保持契约的局部优化并管理向量化、线程、内存与 spill，但不能改变输入范围、全局 Exchange 或输出分布契约。Worker 内部绑定不是重新选择全局业务表、快照或 SQL 语义。
 
-#### DuckDB v1.4.3 源码核对结果及待验证限制
+#### 原生计划接入约束与历史源码依据
 
-以下为固定 v1.4.3 原生计划接入约束；入口探针、主路径迁移及后续完整交付分别保存在 [M02 实施进度](../work-items/M02-progress.md)、[M02 交付](../work-items/M02-result.md)和[框架交付](../work-items/dataset-rdd-framework.md)，不能从单个接口存在推断完整支持：
+当前依赖为 DuckDB 2.0.0，升级接入依据见[源码审计](../work-items/duckdb-2-upgrade-audit.md)。以下接口取证与已知反例最初基于 v1.4.3，涉及旧版本的缺陷与限制不自动作为 2.0.0 结论；保留的适配仍须按当前源码核对。入口探针、主路径迁移及后续完整交付分别保存在 [M02 实施进度](../work-items/M02-progress.md)、[M02 交付](../work-items/M02-result.md)和[框架交付](../work-items/dataset-rdd-framework.md)，不能从单个接口存在推断完整支持：
 
 - `LogicalPlanStatement(unique_ptr<LogicalOperator>)` 可以包装 DuckDB 原生逻辑算子树；其 Binder 接收已经具备必要类型和绑定的计划，不替我们补全任意未绑定表达式。
 - 对象形式的 `Connection::PendingQuery(SQLStatement)` 可以进入 Planner、逻辑优化器、`PhysicalPlanGenerator` 和 Executor。接入应保持这条完整生命周期路径，不绕过 ClientContext 直接驱动裸物理算子。
@@ -148,7 +246,7 @@ master 固定任务读取范围、分布式依赖、计算语义、字段类型�
 
 原生 Relation/语句对象也有不经完整 SQL 文本解析的构造路径，但不等价于已绑定逻辑计划。不要为了方便把已确认的直接计划接入目标悄悄退化为 SQL 字符串生成；如果主路径遇到实际阻碍，先提交精确源码、错误和可复现证据，再说明适配选项。
 
-### 9.4 分区读取与物化绑定
+### 分区读取与物化绑定
 
 分区读取分两层：规划层表达逻辑要求，运行层选择和绑定实际物化输出。
 
@@ -159,11 +257,11 @@ master 固定任务读取范围、分布式依赖、计算语义、字段类型�
 | Broadcast | 广播输入身份、完整输出集合要求 | 有效完整数据的位置与可用性 |
 | Gather | 要求汇入的逻辑分区集合 | 对应有效输出块 |
 
-读取规格按输入端口区分，不以扁平文件列表和 `left_input_count` 代替一般输入模型。Exchange 桶、RDD 执行分区、物理输出块和 Task 数量分开表达；第一版按固定计划工作，不实施 AQE 拆并。格式不支持的任意字节切分不得伪装成合法读取范围。
+读取规格按输入端口区分，不以扁平文件列表和 `left_input_count` 代替一般输入模型。Exchange 桶、RDD 执行分区、物理输出块和 Task 数量分开表达；基础图描述固定工作；AQE 对未派发部分的修订须遵守[激活契约](master.md#adaptive-plan-evolution)。格式不支持的任意字节切分不得伪装成合法读取范围。
 
 物化绑定在派发前根据已选择的完整输出生成。输出丢失后沿同一计算图和分区映射重算必要生产者，再重新绑定位置；Dataset/Operator 与 RDD 定义不因某个 Worker 失联而改写。原有查询快照、尝试编号、取消围栏、Stage 轮次和恢复预算继续生效。
 
-### 9.5 输出与执行管理的界限
+### 输出与执行管理的界限
 
 输入/输出数量、端口 Schema、输出分布、消费关系及是否形成任务边界，由执行计划决定。调度器只执行这些工作定义，不能重新解释 SQL 操作或自行发明多输出策略。
 
@@ -173,7 +271,7 @@ master 固定任务读取范围、分布式依赖、计算语义、字段类型�
 
 任务候选输出、作业有效输出交接和表事务提交是不同完成边界。表写任务完成后，master 验收并交接选中 Attempt 的文件；表适配获得提交确认后，查询服务才报告写入成功。输出发布后的核对与读取不得重新授权计算。此分工参考 Spark v4.0.1 的 [ResultTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ResultTask.scala)、[FileFormatWriter.writeAndCommit](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileFormatWriter.scala) 与 [FileCommitProtocol](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/internal/io/FileCommitProtocol.scala)；cspark 的表事务仍由现有来源适配负责，不将 Spark 文件提交等同于通用数据库事务。
 
-### 9.6 关系示例与接口职责
+### 关系示例与接口职责
 
 以过滤后的 A 与 B 按 k Join 后再按 k 聚合为例：
 
@@ -200,8 +298,10 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 ## 通用 RPC 连接生命周期
 
-通用 transport 保留 CSP1 帧及逐请求响应，不解释任务/查询的提交权威。统一进程连接池采用32个peer、每peer最多4个独占连接，缓存和在途连接总量均有界；fork后子进程关闭继承描述符并建立独立池。服务端通过poll组织空闲连接，保留六个RPC处理线程和32个待处理请求限制，连接总上限128。具体取得、超时、空闲回收及停止规则见[transport契约](../reference/protocols/transport.md)。
+内部通信统一使用 gRPC：控制消息为 unary RPC，来源、Shuffle 和结果文件为流式 RPC。角色身份、消息版本与提交权威保持；控制与文件读取使用独立有界工作池和 channel。连接、多路复用及流控由框架负责，业务暂存预算和 reader 排空仍由所有者管理。具体 deadline、fork 和停止规则见[transport契约](../reference/protocols/transport.md)。
 
-保留command1的只读 `CSPARK_RPC_REUSE 1` 协商：新连接在发送业务请求前核对能力；旧端返回普通健康结果时，换用一次性连接并在完成后关闭。协商不建立Query、Attempt或提交权威，不计入业务request观测计数。客户端和已接受的TCP连接启用NODELAY，避免头/正文分写在复用流上产生停顿。
+控制调用与文件流使用分域缓存的 gRPC channel；连接建立、多路复用、流控与重连由框架管理。transport 不自动重放业务请求，超时仍表示结果未知，由原状态所有者核对。文件流的取消、完整性校验与 reader 排空继续服从输出生命周期；不沿用旧 TCP 帧协商、独占连接池或一次性文件连接契约。具体资源上限和错误映射由[transport 参考](../reference/protocols/transport.md)统一维护。
 
-普通文件下载保持独立单次连接，不进入元数据池；已有显式协商流仍可在完整文件响应后继续下一帧。部分文件响应不能追加RPC错误帧，取消保留 `.download` 清理与reader租约。完整响应才可复用；发送业务请求后发生丢回复、半帧或错误时只上报原所有者核对，绝不自动重放。
+### 文件读取的完整性与备用副本
+
+现有文件 Reader 在提供选中输出摘要时，先下载并核对字节数/摘要，验证成功才接受该地址。主地址的传输失败或摘要不符均可沿已有 fallback 地址读取，仍要求同一选中输出摘要；失败地址释放读取许可后再申请备用地址许可。两个地址均失败保留原输入索引的 FetchFailed，交给原 DAG 恢复，不选择其他 Attempt 或改变输出权威。取消优先于备用读取。来源无摘要时保持既有传输检查，不因此获得选中 Shuffle 块证明。详见[摘要回退修复](../work-items/shuffle-digest-fallback.md)。

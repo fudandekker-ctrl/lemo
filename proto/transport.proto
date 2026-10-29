@@ -1,0 +1,12 @@
+syntax = "proto3";
+package cspark.wire;
+
+// Role payloads retain their own explicit versions and correctness checks.
+service Transport {
+  rpc Call(Request) returns (Response);
+  rpc Download(ArtifactRequest) returns (stream ArtifactChunk);
+}
+message Request { uint32 command = 1; bytes body = 2; }
+message Response { uint32 status = 1; bytes body = 2; }
+message ArtifactRequest { string key = 1; uint64 expected_bytes = 2; }
+message ArtifactChunk { bytes data = 1; }

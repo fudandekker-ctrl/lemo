@@ -3,6 +3,38 @@
 #include <stdexcept>
 
 namespace cspark {
+SchedulingOfferBatch::SchedulingOfferBatch(std::vector<SchedulingCandidate> candidates)
+    : candidates_(std::move(candidates)) {
+    for (size_t i = 0; i < candidates_.size(); ++i)
+        if (candidates_[i].available && candidates_[i].occupied < candidates_[i].worker.slots)
+            available_.insert(available_.end(), i);
+}
+void SchedulingOfferBatch::update(size_t index, bool available, uint32_t occupied) {
+    auto &candidate = candidates_.at(index);
+    candidate.available = available;
+    candidate.occupied = occupied;
+    if (available && occupied < candidate.worker.slots) available_.insert(index);
+    else available_.erase(index);
+}
+std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIdentity &attempt,
+    const std::function<bool(const SchedulingWorker &, const TaskIdentity &)> &reserve) {
+    if (empty()) return std::nullopt;
+    auto current = available_.lower_bound(start % candidates_.size());
+    if (current == available_.end()) current = available_.begin();
+    const auto first = current;
+    do {
+        const auto index = *current;
+        if (!reserve || reserve(candidates_[index].worker, attempt)) return index;
+        if (++current == available_.end()) current = available_.begin();
+    } while (current != first);
+    return std::nullopt;
+}
+std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
+    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks) {
+    if (hooks.place_offers) return hooks.place_offers(offers, start, attempt);
+    if (hooks.place) return hooks.place(offers.candidates(), start, attempt);
+    return offers.reserve(start, attempt, hooks.reserve);
+}
 std::optional<size_t> reserve_worker(const std::vector<SchedulingCandidate> &candidates,
     size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks) {
     if (hooks.place) return hooks.place(candidates, start, attempt);

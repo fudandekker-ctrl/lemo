@@ -18,6 +18,7 @@
 #include <cmath>
 #include <csignal>
 #include <cerrno>
+#include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
 #include <functional>
@@ -112,7 +113,7 @@ struct Worker {
     std::string incarnation;
     Worker(const fs::path &executable,fs::path directory):root(std::move(directory)) {
         fs::create_directories(root);
-        std::vector<std::string> arguments{executable.string(),"--worker",root.string()};
+        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string()};
         std::vector<char *> argv;for(auto &argument:arguments)argv.push_back(argument.data());argv.push_back(nullptr);
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,(root/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -2151,8 +2152,9 @@ void run(const fs::path &executable,const fs::path &root) {
 }
 } // namespace
 int main(int argc,char **argv) {
-    if(argc==3 && std::string(argv[1])=="--worker") {
+    if(argc==3 && std::string(argv[1])=="--worker-buffered") {
         try {
+            require(setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
             fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
             {std::ofstream ready(root/"ready");ready<<server.endpoint().str()<<' '<<server.incarnation()<<'\n';}
             server.wait();return 0;

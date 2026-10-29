@@ -37,6 +37,6 @@
 
 三个修改入口合计 28 次真实编译，只准备三次私有 Planner；复用检查覆盖类型/来源身份隔离、旧映射拒绝、编译错误后恢复、依赖/debug 门拒绝，以及默认独立模式与复用模式 wire 一致。没有为本次改动重复运行之前已通过的 resident 绑定专项。
 
-历史成功日志的 internal_tables 为 37.96～40.92 秒，hudi_cow 为 112.22～126.27 秒，见既有[审计](test-organization-audit-2026-10-28.md)。历史制品、负载和本次不同，不将差值视作本次受控提速比例；本次修改前内部表通过用于确认测试路径，未记录受控耗时。完整 107 项总耗时与并行收益仍未验证。
+历史成功日志的 internal_tables 为 37.96～40.92 秒，hudi_cow 为 112.22～126.27 秒，见既有审计。历史制品、负载和本次不同，不将差值视作本次受控提速比例；本次修改前内部表通过用于确认测试路径，未记录受控耗时。完整 107 项总耗时与并行收益仍未验证。
 
 证据位于 `runs/table-planner-speed/`：configure.log、registration.json、selected.txt、before-internal.log、final.log、final.xml、environment.json（依赖/借用二进制身份与摘要、注册差集）。生成目录不提交。未提交、未 push。

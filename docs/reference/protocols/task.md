@@ -233,18 +233,13 @@ v68新增`__cspark_deferred_error(value, state)`。state必须是非NULL BIGINT�
 
 候选值与错误状态应由生产者分别构建，在实际消费域恢复错误。守卫本身不隔离任意可失败子表达式，也不选择多个生产者的首个错误；一般嵌套转换必须另外保留条件需求和顺序，不能据此放开。节点布局沿v67，函数要求v68，旧版本编码及伪装旧前缀解码均拒绝。外层Task/BoundPlan/ExecutionPlan与19种行类型不变，混合版本部署未验证。
 
-嵌套切片的受控Sort及普通DISTINCT完整输入需求由PG绑定期私有cspark_sort_demand元数据确定，并在owned转换前消去；Query快照不进入LocalPlan/BoundPlan/Task，v68布局与错误枚举不变。新bootstrap建立并撤销PUBLIC执行权限，旧部署不原地修改。见[有序错误状态](../sql-foundations.md#嵌套参数切片的有序错误状态)。
-
-
-PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函数体拒绝执行；新bootstrap目录建立签名，旧部署不自动迁移。Worker/编解码及PG签名桥已完成；受控嵌套参数切片通过既有ROW_NUMBER/CASE/MIN提升有序状态，范围与阻塞边界限制见[有序状态契约](../sql-foundations.md#嵌套参数切片的有序错误状态)。受控全局及固定键分组聚合沿既有Window/Project/Aggregate携带生成连接前的生产位置，并独立归并各类别最早位置；[聚合输入状态](../sql-foundations.md#聚合输入内的嵌套标量状态)不增加wire字段或版本。多个聚合的transition顺序也仅在PG绑定时提取并消去，实际首错按原行位置及该顺序合并，Worker仍只消费既有v68状态。结果控制的聚合无需求须由同次PG常量化及原生计划共同确认，编译需求0仅用于消去错误状态，不引入新错误枚举或PG执行路径。独立HAVING的输入谓词使用既有Filter置于原生产位置之前，结果谓词继续保留；输入证明不是按错误状态数值改变SQL语义。混合HAVING的参数OR/总性CASE/COALESCE/严格NULL复用同次PG transition需求掩码，不增协议字段。常量化消去但原生Aggregate仍保留时，仅实际直接输入Result的一次性恒假/NULL门控可补无需求证明；仅输出为假不改变输入消费。纯外层行的独立总性HAVING通过既有CASE在消费端包住候选与最终延迟守卫，FALSE/NULL不消费该关联域状态；错误枚举、生产位置及协议版本保持。只有HAVING关联的封闭总性全局候选复用既有ScalarSubquery零/一行契约；纯候选按所需特性编码（本批owned样例LocalPlan52），不为组合强制升至v68，也不携带PG绑定对象。外部非递归CTE按声明者作用域证明后仍使用既有共享输入/ScalarSubquery契约；Query/所属Query证明键仅在前端内存，不发给Worker。普通分组的总性本层HAVING合取项先沿既有Filter进入原始输入，再赋生产位置；不增状态类别或wire字段，分组集不使用该移动。固定关联域内的完整分组表达式控制结果/HAVING时，复用既有聚合值、HAVING值及错误列，同次PG需求绑定在owned前消去；不增加分组字段或状态编码。显式分组WHERE恒假/NULL的零组证明仅用于前端同次聚合需求消去，不把全局空聚合的一行结果当作零组。
+PG 的 `cspark_deferred_error(anyelement,bigint)` 仅作 VOLATILE 转换签名，其 C 函数体拒绝业务计算；新部署建立签名，旧部署不自动迁移。PG 私有对象和指针不进入 LocalPlan；master 的生成状态与需求降低规则见[SQL 需求契约](../sql-foundations.md#按需消费延迟错误与缓存)。本协议只规定状态函数、类型、版本门禁和拒绝规则，不维护各 SQL 组合的转换算法。
 
 ### LocalPlan v69 窗口输出过滤的有限消费
 
 v69不新增节点或载荷字段，标记已开放的窗口输出依赖Filter→同序有限LIMIT/OFFSET能力。frontend保留原消费、排序和表达式，master核对独占消费、纯过滤及字段依赖证明，并在需要该能力时提升版本；旧reader拒绝v69，新的Worker也拒绝用v68描述该消费形状。
 
-Worker先完成原生窗口分区与原始行定位，再以任务私有的有序逐行Filter/StreamingLimit适配执行延迟窗口参数，累计TRUE匹配直到OFFSET+LIMIT；FALSE/NULL行仍属于已扫描域，其已消费窗口参数错误不能丢失，停止后的行不再计算。已有CASE/FILTER、目标行value与当前行offset/default边界保持。共享MATERIALIZED生产者保留自己的完整域，不从多个消费者取前缀交集。原生适配不进入公共wire或保存计划；恢复仍从原LocalPlan重建，不持久化本地算子状态。没有开放任意可失败过滤谓词、不同排序或一般异常捕获。
-
-实现、固定上游依据与制品验证见[公共关联域实施记录](../../work-items/sql-domain-adoption.md)。该语义不要求复制PG竞争错误的首错顺序，不能据此删除已有求值保护。
+v69 的有序扫描、有限消费者、共享生产域与错误需求由[窗口消费契约](../sql-foundations.md#窗口函数与有限消费者)定义。任务私有 Filter/StreamingLimit 适配不进入公共载荷，不保存其本地运行状态。该版本不开放任意失败谓词、不同排序或一般异常捕获。
 
 ### LocalPlan v70 ProjectSet 零步长错误状态
 

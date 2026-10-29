@@ -108,7 +108,7 @@ struct ClusterQueryService::Impl {
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
-                [this](const std::string &request) { return handle(request); });
+                [this](const std::string &request) { return handle(request); }, ServerOptions{32768,1024,12});
             options.advertise_host=advertise;
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });
@@ -374,7 +374,6 @@ struct ClusterQueryService::Impl {
     }
     std::string handle(const std::string &request) {
         std::string response;
-        if (handle_membership_request(registry,request,response)) return response;
         Reader in(request); const auto command=in.word();
         if(command=="explain_plan") {
             // Planning is read-only: no Query identity, admission ticket, cursor,
@@ -401,6 +400,13 @@ struct ClusterQueryService::Impl {
                 return encode_result_error(ResultFetchError("XX000",std::string(e.what()).substr(0,4096)));
             }
         }
+        if(command=="task_status_updates") {
+            const auto id=in.text(80),incarnation=in.text(80),registration=in.text(80),wire=in.text(65536);in.end();
+            const auto updates=decode_task_status_updates(wire);
+            const auto worker=registry.task_status_sender(id,incarnation,registration);
+            task_scheduler->status_updates(worker,updates);return "accepted";
+        }
+        if (handle_membership_request(registry,request,response)) return response;
         if(command=="read_context") {
             require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
             const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");

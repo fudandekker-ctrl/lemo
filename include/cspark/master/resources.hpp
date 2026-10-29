@@ -4,24 +4,19 @@
 #include <optional>
 
 namespace cspark {
+class SchedulingOfferBatch;
 // A registration is a membership generation, distinct from a process incarnation.
 struct SchedulingWorker {
     Endpoint endpoint;
     std::string incarnation, registration;
     uint32_t slots = 0;
+    bool task_status_updates = false;
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {
     SchedulingWorker worker;
     bool available = false;
     uint32_t occupied = 0;
-};
-
-// FIFO precedence is decided with capacity under the ledger lock. Failed
-// registrations are excluded; newly joined generations are eligible by default.
-struct SchedulingPredecessor {
-    TaskIdentity identity;
-    std::vector<SchedulingWorker> unavailable;
 };
 
 // Cluster-owned resource boundary. Callbacks must outlive the coordinator.
@@ -35,11 +30,21 @@ struct SchedulingHooks {
     std::function<bool(const SchedulingWorker &, const std::function<void()> &)> accept;
     std::function<void(const SchedulingWorker &, const std::string &, bool)> finish_query;
     std::function<bool(const SchedulingWorker &, const TaskIdentity &)> can_reserve = {};
-    // Optional shared-queue boundary, installed by the persistent query service.
-    std::function<void(const TaskIdentity &, const std::vector<SchedulingCandidate> &)> ready = {};
-    std::function<void(const TaskIdentity &)> withdraw = {};
+    // TaskSet summaries and grant diagnostics contain no per-Task candidate copies.
+    std::function<void(uint32_t, uint64_t, size_t)> task_set_pending = {};
+    std::function<void(const TaskIdentity &, const SchedulingWorker &, uint64_t)> dispatched = {};
     std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
-    std::function<bool(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &)> reserve_prioritized = {};
+    std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
+    // Spark FIFO priority: query admission ticket, then Stage ID.
+    uint64_t priority = 0;
+    // Shared resource domain: one offer snapshot per central scheduling round.
+    // The token is only compared, never dereferenced; its owner must outlive hooks.
+    const void *resource_domain = nullptr;
+    std::function<std::vector<SchedulingCandidate>()> offers = {};
+    // Versioned, atomic membership view. A missing value means unchanged; the
+    // caller owns its version. Includes draining/updating registrations as
+    // unavailable so their live output ownership is not mistaken for loss.
+    std::function<std::optional<std::vector<SchedulingCandidate>>(uint64_t &)> membership_snapshot = {};
 };
 
 } // namespace cspark

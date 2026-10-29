@@ -10,7 +10,7 @@
 CSPARK_CLUSTER 1 submit_plan 1 "request-id" PARTITIONS "frontend-principal" "CSPARK_BOUND_PLAN ..."
 ```
 
-request-id 沿用 1..80 字符集群身份，分区 1..10000，principal 必填且不超过 256 字节，计划文本不超过 512 KiB（整体仍受现有 1 MiB 消息限制）。公共 BoundPlan v1/v2/v3/v4/v5 均由共享校验器解析，不能携带任意物理文件绑定。语义版本和来源 Schema/固定快照仍属于公共计划。
+request-id 沿用 1..80 字符集群身份，分区 1..10000，principal 必填且不超过 256 字节，计划文本不超过 512 KiB（整体仍受现有 1 MiB 消息限制）。公共 BoundPlan 由共享校验器按其[现行版本合同](bound-plan.md#当前格式与交接)解析，不能携带任意物理文件绑定；外层格式不替代内嵌 LocalPlan 及必须降低的语义要求。语义版本和来源 Schema/固定快照仍属于公共计划。
 
 master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定来源解析和 lowering，接着复用既有 Query/FIFO/Stage/Worker 生命周期。该回调与 SQL 编译回调分开；plan-only 服务不安装 SQL 编译器也可运行。默认 coordinator CLI 和生产 PG frontend 均使用该回调（见下节）。
 
@@ -239,7 +239,7 @@ ResultCursor 按清单顺序逐分区获取：首次需要一个分区时先申�
 
 当前服务共享本地 payload 预算默认 8 GiB，QueryConsumptionOptions.result_staging_bytes 或 --result-staging-bytes 可覆盖，0 拒绝非空分区的消费。每次完整分区下载前申请，不等待其他消费者；不足在 fetch 时返回容量错误，查询仍可处于 succeeded，当前游标不会在容量恢复后跳过失败重试。EOF/Close 只有在流关闭且副本目录删除成功后才归还额度，删除失败保留到查询清理重试。文件系统可用空间另外检查，不是物理空间预留；单个分区仍须完整落地且不能超过本地剩余额度，尚未分块传输 Parquet 分区。容量错误通过独立消费错误响应传递 54000，不改变 query_status 的 succeeded/空 SQLSTATE。
 
-Worker 保留独立于本地暂存预算，默认各 Worker 8 GiB/4096 条，初始 TTL 1 小时。活跃消费由服务每约 10 分钟按 Worker/query 批量续租；续租失败约 1 分钟后重试，逐分区下载前也单独确认/续租。只有用户操作续租服务消费期限；后台 Worker 续租不延长无人消费查询。显式 release/消费过期停止本地读取后，锁外尝试按 Worker 批量释放保留，再删除本地查询目录；远端通信或排空不确定时 Worker 继续计账至 TTL 回收，Master 本地 released 不宣称远端物理删除已确认。服务关闭保留发布目录供人工恢复，未续租 Worker 仍会到期；不支持 Worker 重启后的保留重建或持久游标偏移恢复。
+Worker 保留独立于本地暂存预算，默认各 Worker 8 GiB/4096 条，初始 TTL 1 小时。活跃消费由服务每约 10 分钟按 Worker/query 批量续租；续租失败约 1 分钟后重试，逐分区下载前也单独确认/续租。只有用户操作续租服务消费期限；后台 Worker 续租不延长无人消费查询。显式 release/消费过期停止本地读取后，锁外尝试按 Worker 批量释放保留，再删除本地查询目录；远端通信或排空不确定时 Worker 继续计账至 TTL 回收，Master 本地 released 不宣称远端物理删除已确认。服务关闭保留的发布目录仅作诊断，不授权旧查询恢复；未续租 Worker 仍会到期；不支持 Worker 重启后的保留重建或持久游标偏移恢复。
 
 本地预算不包含远端保留、元数据、DuckDB spill、源镜像、旧整文件下载接口及历史服务会话。这里按需指逐分区获取，不是边计算边输出，也不提供吞吐/峰值/取消时延的运行证据。PG/master/Worker 需使用包含结果租约协议的匹配构建；不自动回退重复执行。该条目的原记录未提供编译/运行验收，本次文档整理未补验。
 

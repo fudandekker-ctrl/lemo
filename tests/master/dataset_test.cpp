@@ -533,8 +533,21 @@ void adaptive_coalescing() {
         if (id == consumer->id) break;
         lifecycle.complete(lifecycle.begin(id, {}));
     }
+    lifecycle.validate_unstarted_tasks(chain->plan, chain->revised_stages);
+    lifecycle.validate_unstarted_tasks(chain->plan, chain->revised_stages); // No state transition.
+    auto duplicate_stages=chain->revised_stages;duplicate_stages.push_back(duplicate_stages.front());
+    rejects([&] {lifecycle.validate_unstarted_tasks(chain->plan,duplicate_stages);});
+    auto cancelled=lifecycle;cancelled.abort(true);
+    rejects([&] {cancelled.validate_unstarted_tasks(chain->plan,chain->revised_stages);});
     lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages);
     lifecycle.begin(consumer->id, {});
+    StageOutputTracker guarded_outputs(plan,"adaptive",std::string(64,'a'),chain_directory);
+    const auto original_missing=guarded_outputs.missing(consumer->id);
+    rejects([&] {
+        lifecycle.validate_unstarted_tasks(chain->plan,chain->revised_stages);
+        guarded_outputs.replace_unstarted_tasks(chain->plan,chain->revised_stages);
+    });
+    check(guarded_outputs.missing(consumer->id)==original_missing);
     rejects([&] { lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
 }
 void adaptive_join_coalescing() {
@@ -577,6 +590,30 @@ void adaptive_join_coalescing() {
     check(broadcast && broadcast->broadcast_right && broadcast->task_groups.size() == join->tasks.size() &&
         broadcast->revised_stages == std::vector<uint32_t>{join->id});
     check(!broadcast_join_partitions(plan, join->id, views[0], views[1], 1));
+    // Reusing the Join proof within one decision must preserve the standalone
+    // rule order for every policy combination, including rejected candidates.
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        AdaptiveOptimizationOptions options;
+        options.skew = mask & 1; options.broadcast = mask & 2; options.coalesce = mask & 4;
+        std::optional<CoalescedResultPlan> expected;
+        if (options.skew) expected = split_skew_join_with_consumers(plan, join->id, views[0], views[1]);
+        if (!expected && options.broadcast) expected = broadcast_join_partitions(plan, join->id, views[0], views[1]);
+        if (!expected && options.coalesce) expected = coalesce_join_partitions(plan, join->id, views[0], views[1]);
+        const auto actual = select_adaptive_plan(plan, join->id, views[0], &views[1], options);
+        check(bool(actual) == bool(expected));
+        if (actual) {
+            check(encode_plan(actual->plan, "adaptive") == encode_plan(expected->plan, "adaptive"));
+            check(actual->task_groups == expected->task_groups && actual->revised_stages == expected->revised_stages);
+            check(actual->broadcast_right == expected->broadcast_right);
+        }
+    }
+    // No proof survives the call: a new selected Attempt or malformed plan is
+    // checked even immediately after a successful decision for the same Stage.
+    auto changed_view = views[1];
+    changed_view.blocks.front().producer.attempt_id++;
+    rejects([&] { select_adaptive_plan(plan, join->id, views[0], &changed_view); });
+    auto changed_plan = plan; changed_plan.stages.push_back(plan.stages.front());
+    rejects([&] { select_adaptive_plan(changed_plan, join->id, views[0], &views[1]); });
     AdaptiveOptimizationOptions policy;
     policy.skew=false;policy.coalesce=false;
     AdaptiveDecisionDiagnostic diagnostic;

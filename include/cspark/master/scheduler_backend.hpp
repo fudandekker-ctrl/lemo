@@ -12,7 +12,8 @@ struct SchedulingNode {
     bool schedulable = true;
     // Confirmed membership/session loss, distinct from transport quarantine.
     bool outputs_lost = false;
-    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots}; }
+    bool task_status_updates = false;
+    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.
@@ -55,6 +56,7 @@ public:
     std::function<void()> send_cancel(size_t worker, TaskIdentity identity) override;
 private:
     int timeout_ms_;
+    uint64_t membership_revision_ = 0;
     SchedulingHooks resources_;
     std::vector<SchedulingNode> nodes_;
     std::chrono::steady_clock::time_point next_probe_;

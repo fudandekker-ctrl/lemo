@@ -1,6 +1,6 @@
-# 分布式执行计划与持久化格式
+# 分布式执行计划与编码格式
 
-本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，恢复操作见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../include/cspark/plan/plan.hpp)，校验为 [plan.cpp](../../../src/plan/plan.cpp)，构造与 lowering 归 `src/master/planning/`。
+本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../include/cspark/plan/plan.hpp)，校验为 [plan.cpp](../../../src/plan/plan.cpp)，构造与 lowering 归 `src/master/planning/`。
 
 ## Dataset 与 RDD：单一规划链路
 
@@ -21,19 +21,21 @@ Worker 的 `execute_local_output` 在任务内部完整计算并校验受检查�
 
 当前 Preserve/Hash/Gather/Broadcast/Range 各自表达输入布局和完整域要求。窗口按完整 PARTITION BY 键分发，无分区键 Gather；集合按完整行等价类，GroupingSets 按每个 set 的实际组键处理。组合 Hash 仅用于路由，原始键比较始终保留。具体限制见[语义参考](../sql-semantics.md#distribution)。
 
+Auto 的非等值 Inner/Cross Join 可广播经全局 Aggregate 证明至多一行的左输入，并保留另一侧分区；Single属性本身不构成标量证明。物理片段镜像输入与表达式绑定以保留现有右侧完整Broadcast合同。Cross Join裁列保留条件和checked表达式；边界与证据见[Q23标量广播](../../work-items/q23-scalar-cross-broadcast.md)。
+
 Gather 表达的完整域要求可以由已有分布满足，保存图不要求保留 Gather 标签。`typed_execution.cpp` 在匹配/窗口算子处接受单个消费者 Task 的完整读取：Gather/Broadcast 继续核对完整发布块；无 Exchange 的 Narrow 必须精确读取同一生产 Stage/端口的全部输出块且无重复；Source 在唯一消费者 Task 中读取该端口声明的完整固定输入域时也可满足完整域；该证明不推导来源 RDD 分布。混合 Gather/Narrow 逐端口检查，普通单文件或单任务不构成来源 Single 证明；未满足完整域的算子仍须分区键证明，后续完整覆盖和 DAG 校验保留。StagePlanner 继续沿已有物化路径保护单分区计算：Keyed算子RDD只有一个分区时，即使Gather已变成Narrow，也不将其计算克隆进多分区消费者Stage。该修复不改变 wire 版本，反例及验收见[既有失败修复](../../work-items/existing-five-failures.md)。
 
 普通已支持聚合可选择 partial/merge；complete-only、DISTINCT 与统计函数保留完整组。`supports_partial_merge` 表示当前实现是否具备正确合并状态，不能把均值、方差等最终标量直接相加。多键和多参数 COUNT 的状态布局保留全部键及正确偏移。
 
-普通数据端口可以成为依赖或最终结果。表输出单独声明目标端口和 Schema，不作为下游 Exchange 输入。Task 成功表示候选文件完整，执行交接成功不等于原生事务提交。恢复前须调用输出动作校验，拒绝普通查询与表交接入口混用。
+普通数据端口可以成为依赖或最终结果。表输出单独声明目标端口和 Schema，不作为下游 Exchange 输入。Task 成功表示候选文件完整，执行交接成功不等于原生事务提交。使用计划前须调用输出动作校验，拒绝普通查询与表交接入口混用。
 
-## 持久化格式与兼容
+## 编码格式与兼容
 
-保存格式与原 query ID 绑定；`decode_plan` 校验完整图，恢复读取原计划，不重编译 SQL、不回读 latest。编码按所需能力选择版本，当前最高 v13，不强制所有简单图写成最高版本。
+编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。编码按所需能力选择版本，当前最高 v13，不强制所有简单图写成最高版本。
 
 | 格式 | 兼容内容 |
 |---|---|
-| v1/v2 | 旧 SQL Task 恢复契约，继续按原格式读取 |
+| v1/v2 | 旧 SQL Task 编码，codec 保留读取兼容；不提供旧查询恢复入口 |
 | v3 | 类型化 Stage/LocalPlan 及原生执行 |
 | v4 | 类型化图中的历史 WriteTable 终端；表交接与查询结果必须选择匹配的输出动作 |
 | v5 | 物理输入附 `range 0/1 [begin end]`，保存单文件半开行号范围 |

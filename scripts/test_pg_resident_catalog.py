@@ -6,9 +6,6 @@ import getpass
 import json
 import os
 from pathlib import Path
-import socket
-import socketserver
-import struct
 import subprocess
 import sys
 import tempfile
@@ -18,56 +15,43 @@ import pyarrow as pa
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.schema import Schema
 from pyiceberg.types import NestedField,IntegerType,LongType,StringType
-from catalog_fault_proxy import frame
+import grpc
+from grpc_transport import ProxyServer, call
 from test_pg_custom_scan import Client,packet
-from test_worker_resources import rpc,quote,receive
+from test_worker_resources import rpc,quote
 ROOT=Path(__file__).resolve().parents[1]
 
 class Proxy:
     def __init__(self,target):
-        owner=self;self.target=tuple(target.rsplit(':',1));self.lock=threading.Lock();self.requests=[];self.drops={};self.callback=None;self.callback_kind="read_context";self.errors=[];self.clients=set()
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(self):
-                with owner.lock:owner.clients.add(self.request)
-                try:
-                    with socket.create_connection((owner.target[0],int(owner.target[1])),timeout=5) as upstream:
-                        while True:
-                            packet=frame(self.request,eof_ok=True)
-                            if packet is None:return
-                            header,body=packet;assert len(body)<=1024*1024
-                            health=header[4]==1
-                            kind='health' if health else body.split(b' ',3)[2].decode()
-                            upstream.sendall(header+body);reply,payload=frame(upstream)
-                            if health:
-                                self.request.sendall(reply+payload);continue
-                            with owner.lock:
-                                owner.requests.append((kind,body,payload))
-                                pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')
-                                drop=owner.drops.get(kind,0)>0 and not pending
-                                if drop:owner.drops[kind]-=1
-                                callback=owner.callback if kind==owner.callback_kind and not pending else None
-                                if callback:owner.callback=None
-                            if callback:callback()
-                            if drop:return
-                            self.request.sendall(reply+payload)
-                except (ConnectionError,OSError):pass
-                except BaseException as e:owner.errors.append(repr(e))
-                finally:
-                    with owner.lock:owner.clients.discard(self.request)
-        class Server(socketserver.ThreadingMixIn,socketserver.TCPServer):daemon_threads=True;allow_reuse_address=True
-        self.server=Server(('127.0.0.1',0),Handler);self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
-        self.endpoint='127.0.0.1:'+str(self.server.server_address[1])
+        self.lock=threading.Lock();self.requests=[];self.drops={};self.callback=None;self.callback_kind="read_context";self.errors=[]
+        self.proxy=ProxyServer(target,self.handle)
+        self.endpoint=self.proxy.endpoint
+        self.proxy.start()
+    def handle(self,request,context,upstream):
+        body=request.body
+        assert len(body)<=1024*1024
+        response=call(upstream,request.command,body,timeout=5)
+        if request.command==1:return response
+        kind=body.split(b' ',3)[2].decode();payload=response.body
+        with self.lock:
+            self.requests.append((kind,body,payload))
+            pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')
+            drop=self.drops.get(kind,0)>0 and not pending
+            if drop:self.drops[kind]-=1
+            callback=self.callback if kind==self.callback_kind and not pending else None
+            if callback:self.callback=None
+        if callback:
+            try:callback()
+            except BaseException as error:
+                self.errors.append(repr(error));raise
+        if drop:context.abort(grpc.StatusCode.UNAVAILABLE,'injected response loss')
+        return response
     def arm(self,kind,n=1):
         with self.lock:self.drops[kind]=n;return len(self.requests)
     def matching(self,start,kind):
         with self.lock:return [entry for entry in self.requests[start:] if entry[0]==kind]
     def close(self):
-        self.server.shutdown()
-        with self.lock:
-            for client in self.clients:
-                try:client.shutdown(socket.SHUT_RDWR)
-                except OSError:pass
-        self.server.server_close();self.thread.join(timeout=2)
+        self.proxy.close()
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('binary',type=Path);p.add_argument('deps',type=Path);p.add_argument('module',type=Path);p.add_argument('extensions',type=Path)
@@ -180,7 +164,11 @@ def main():
             try:client.close()
             except Exception:pass
         if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
-        if proxy:proxy.close()
+        if proxy:
+            with proxy.lock:
+                (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request':body.decode(),'response':reply.decode()} for kind,body,reply in proxy.requests],indent=2)+'\n')
+                (root/'proxy-errors.json').write_text(json.dumps(proxy.errors,indent=2)+'\n')
+            proxy.close()
         for process in reversed(processes):
             if process.poll() is None:process.terminate()
             try:process.wait(timeout=5)

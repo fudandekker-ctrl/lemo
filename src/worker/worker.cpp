@@ -65,7 +65,10 @@ std::shared_ptr<DuckDBExecutor> WorkerNode::open_task() {
 void WorkerNode::configure(const WorkerResourceConfig &target) {
     validate_worker_resources(target);
     std::lock_guard<std::mutex> lock(mutex_);
-    if (target.mode != configuration_.mode || (target.mode == "fixed" && target.slots != configuration_.slots)) {
+    // A failed rebuild leaves no instance, even though configuration_ already
+    // names its target. Retrying that target must rebuild, never succeed empty.
+    if (instances_.empty() || target.mode != configuration_.mode ||
+        (target.mode == "fixed" && target.slots != configuration_.slots)) {
         for (const auto &instance : instances_) if (instance.use_count() != 1) throw std::runtime_error("resource rebuild requires drained connections");
         instances_.clear(); ++generation_; configuration_ = target;
         try { create_instances(); } catch (...) { instances_.clear(); throw; }
@@ -82,13 +85,13 @@ void WorkerNode::configure(const WorkerResourceConfig &target) {
         configuration_ = target;
     }
 }
-void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, const TaskInputPipeline &pipeline) {
+void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         bool found = false;
         for (const auto &instance : instances_) found |= executor.instance() == instance.get();
         if (!found) throw std::invalid_argument("task connection belongs to another Worker");
     }
-    execute_task(spec, &executor, pipeline);
+    execute_task(spec, &executor, pipeline, mode);
 }
 } // namespace cspark

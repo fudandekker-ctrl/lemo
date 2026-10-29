@@ -17,8 +17,10 @@ python3 scripts/run_tests.py --suite ut --tests pg_adapter transport_rpc
 python3 scripts/run_tests.py --tests pg_resident --case optimizer
 # 全仓，包括独立元信息构建和 Python 辅助检查
 python3 scripts/run_tests.py --suite all
-# 只验证测试入口自身；不下载/构建引擎依赖
+# 只验证测试入口及文档检查；不下载/构建引擎依赖
 python3 scripts/run_tests.py --suite tooling
+# 仅检查文档及检查器反例，不要求构建工具或引擎依赖
+python3 scripts/run_tests.py --suite tooling --tests documentation
 ```
 
 | 参数 | 含义 |
@@ -26,12 +28,14 @@ python3 scripts/run_tests.py --suite tooling
 | `--suite ut` | 当前 CTest `core` 标签与对应辅助检查。现有 core 包含组件/子进程测试，不能据此宣称全部是纯单元测试 |
 | `--suite it` | 当前 `integration` 标签与 resident binding 辅助检查 |
 | `--suite system` | 当前 `system` 标签 |
+| `--suite tooling` | 统一入口自身与文档检查；可用 `--tests documentation` 单独选择无引擎依赖的文档检查 |
 | `--suite all` | 源码声明的全部主测试、独立 metadata 两项及全部辅助检查；不允许可选依赖缺失而漏注册 |
 | `--tests NAME ...` | 所选范围内的精确名称；拼错、层级不匹配或空集合失败。独立服务可显式选择 iceberg_store / metadata_runtime |
 | `--case NAME` | 当前支持 `--tests pg_resident` 的具名 case，不把它报告成整个入口通过 |
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
+| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（cspark、cspark_pg、cluster_membership_server_fixture 或 cluster_service_fixture）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 900 秒；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |
@@ -42,11 +46,17 @@ python3 scripts/run_tests.py --suite tooling
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
+## resident 专项的夹具与公共检查
+
+`pg_resident`（不指定case）拥有公共DECIMAL往返/错误及固定Q96/Q19检查；这些断言在完整入口保留，各专项不再重复执行它们。专项仍独立启动自己的PG/master/Worker，保留其全部场景、分区数和故障检查。单独运行专项不代表公共检查也已通过。
+
+明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
+
 ## 并发与资源
 
 默认测试槽位 `min(8, CPU 数, max(1, 物理内存 GiB / 2))`；默认构建并发使用同样的内存约束、上限 12。内存探测失败时按 4 GiB 保守处理，可通过参数覆盖。此值是防止默认串行或无上限并发的启发式起点，不是已有性能校准结果，也不保证系统此刻的空闲内存。
 
-CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽，system 占 4 槽；占用按本次 `--jobs` 上限截断，避免小机器无法调度。已有 `RUN_SERIAL` 保持，由 CTest 决定排队。增加并发不会减少断言、故障等待或数据规模，也不会取消原有串行隔离。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
+CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽，system 占 4 槽；占用按本次 `--jobs` 上限截断，避免小机器无法调度。JVM较重的 `external_catalog`、`hudi_cow`、`hudi_distributed` 共享 `cspark_hudi_oracle` 资源锁，彼此互斥但允许无关测试使用剩余槽位。已核对私有目录、动态端口和自有进程的 `internal_tables`、`metadata_loop`、`pg_internal`、`pg_domain_adoption` 沿槽位正常并发，不再全局串行。策略由 `cmake/TestResources.cmake` 维护；其他显式 `RUN_SERIAL` 仍由 CTest 遵守。增加并发不会减少断言、故障等待或数据规模，审计和验证见[资源隔离记录](../work-items/test-resource-isolation-20261029.md)。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
 
 ## 环境与隔离
 
@@ -54,9 +64,9 @@ CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽�
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
 
-DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
+DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验；BoringSSL当前使用官方GitHub镜像同一提交的固定归档SHA，未启用可选的`tree_sha256`替代校验；获取来源和等价树核验见[gRPC来源说明](../work-items/grpc-transport.md#固定提交的归档校验)。两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
-入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 也可只读复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
+入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 
 环境准备调用现有 bootstrap，不覆盖旧安装。测试子进程移除 HTTP 代理和旧私有 PG debug 标志；依赖下载仍使用调用者的下载环境。选中完整 all 时逐项对照 CMake 源码声明与配置后注册，不能靠固定测试总数判断完整性。真实远程 S3/HDFS 的专用凭据/服务验收不由本机模拟测试自动覆盖。
 
@@ -65,3 +75,38 @@ DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 1
 每次准备/执行创建新目录，打印 `report.json` 路径。报告记录源码摘要、checkout、测试选择/具名场景、构建与测试并发、依赖需求、实际注册、逐步命令日志及逐项结果；CTest 另有 JUnit XML。预检或准备失败为 `environment-failure`，实际测试失败为 `test-failure`，缺失/跳过项不视为通过。只准备成功为 `prepared`，不声明测试通过。
 
 退出码：0 成功（须区分 list/check/prepare/run 模式），1 测试失败，2 环境/选择/准备失败，130 中断。失败复验不会追改首次日志。是否需要完整回归仍按[测试选择规则](README.md)确定；不得因为入口统一而每次默认全量，局部修改优先具名选择。
+
+## 显式远程组群验收
+
+`membership_remote` 是必须按名称显式选择的外部环境检查，不随 `--suite all` 或 `--suite system` 自动连接远端。通过 `CSPARK_MEMBERSHIP_REMOTE_CONFIG` 指定操作端独立JSON文件；没有配置时明确失败，不用跳过伪装成通过。配置只保存主机、独立目录、已存在的镜像ID、只读依赖位置和SSH control socket目录，不保存口令或私钥。
+
+```sh
+python3 scripts/run_tests.py --tests membership_remote --list
+CSPARK_MEMBERSHIP_REMOTE_CONFIG=/ops/membership.json \
+  python3 scripts/run_tests.py --tests membership_remote --jobs 1 --build-jobs 1 --prepare-timeout 3600
+```
+
+该检查在新建的远端目录内准备当前源码，通过远端同一runner核验固定依赖并单任务构建测试服务；不会复用其他活动checkout的build或安装软件。测试服务使用生产ClusterQueryService/Registry/transport，拒绝SQL；轻量Worker夹具通过真实TCP提供inventory并发送注册与上报心跳，不实例化大量DuckDB。当前场景为1000/5000/12000成员逐级接入、短暂停报、连接重建以及部分成员超过默认租约后的重新加入。停报只影响自有发送协程，不修改宿主防火墙或qdisc。
+
+构建容器限1核/2GiB，master限1核/1GiB，发生器限0.75核/768MiB；不调整宿主文件描述符或网络参数。既有镜像、依赖、服务和数据只读保留；finally仅停止/移除本轮记录的容器，目录、日志及制品继续保留。报告同时保存源码清单、原生准备记录、分阶段成员与延迟、容器资源和清理结果。通过只证明该受限环境中的真实协议控制面场景，不代表万台物理机器、完整Worker客户端或SQL执行容量。
+
+## 显式跨机 TaskSet 验证
+
+`scheduler_remote` 必须按名称选择，不随 `all` 或 `system` 自动访问远端。它使用 runner 的固定 Python；新建远端构建前，须经本地 runner 准备固定 gRPC 归档缓存 `.deps/grpc-downloads`，入口校验摘要后传入远端独立 checkout，在断网构建容器内沿同一 bootstrap 准备源码，不复用其他 checkout 的对象文件。先由操作端建立 SSH control sockets，再用 `CSPARK_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
+
+```sh
+python3 scripts/run_tests.py --tests scheduler_remote --list
+CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
+  python3 scripts/run_tests.py --tests scheduler_remote --prepare-timeout 3600 --jobs 1 --build-jobs 1
+```
+
+配置字段由 `scripts/test_scheduler_remote.py` 校验：`master`、`build`、两个 `workers` 合计三台主机；`images` 按主机指定已有镜像；`dependencies` 在构建主机提供含 `duckdb/`、`pg/` 的只读目录；`root` 必须为新的 `/tmp/cspark-taskset-*`，`name` 为独立同前缀容器名，`output` 必须位于本 checkout 的 `runs/`。
+
+原生构建和 Linux 聚焦测试经远端同一 runner 执行，构建容器限 1 核/2 GiB、单构建与测试任务、低 CPU 和 I/O 优先级。额外运行制品通过 `--prepare-target cspark --prepare-target cluster_service_fixture` 登记，不复用其他 checkout 的 build。master 限 0.5 核/512 MiB；两个 Worker 分别限 0.25/0.5 核及各 512 MiB，每个 Worker 一个槽位、一个计算线程、64 MB DuckDB 预算。运行进程使用新目录和动态端口，不改变宿主防火墙、资源设置或现有服务。
+
+测试编译器只接受固定 fixture，不走 PG SQL 绑定；一行 Parquet 来源在独立目录生成，经真实 Worker 计算及 master 结果交接。场景包括预热、单查询 128/512/2048 Task、四查询各 128 Task、运行中取消及取消后的再次查询。成功结果按行数和值校验，派发日志检查 FIFO，注册表检查容量和预留回收；进程 CPU/RSS/HWM、容器限制及原始日志随报告保存。fixture 的准入等待保持 15 秒，不为大批次放宽；查询失败会记录原状态并继续其余场景，整项测试仍返回失败。CLI 客户端在 master 容器内执行，分享其 CPU 配额；master 进程 CPU 不包含 CLI 子进程 CPU，因此这些样本不能当作独立 master 的极限吞吐。该入口是两台真实 Worker 的物理跨机证据，不代表大规模 Worker 数、SQL 优化器性能或其他服务不受任何系统噪声影响。
+
+结束或失败时仅停止并移除本轮带专属标签的容器，保留目录、源码清单、失败构建与查询证据。已有容器、镜像、依赖安装和数据保持原状；跨机库包记录确切构建制品和依赖摘要。
+
+同一制品补齐剩余场景时可在独立配置中给出 `cases` 子集，以及 `reuse` 的原远端 `root`、本地 `source_manifest`、`release_manifest`、`native_log`。入口核对运行/fixture/构建源码和三台主机上的全部制品摘要，并确认原 Linux 检查通过后，只读挂载原 release；新运行仍使用新的 root、name 和 output。不得通过复用跳过已变化制品的验证，也不覆盖先前失败报告。
+成员 gRPC 工具：`membership_wire` 是本机双 Worker 协议检查。显式选择 `membership_remote` 前须通过 runner 准备本地 native 制品，生成 `build/.../generated/transport_pb2.py` 并保留 `.deps/grpc-downloads` 固定归档；远端 load image 需预装 grpcio 1.76.0 / protobuf 6.33.0。runner 使用固定 Python，传送生成消息及校验过的归档，远端保持原有资源与故障约束，不自动触发远端测试。

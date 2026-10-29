@@ -1,6 +1,7 @@
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/native_plan.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/shuffle_io.hpp"
@@ -11,6 +12,7 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
 #include <thread>
 #include <filesystem>
@@ -20,6 +22,8 @@
 #include <set>
 #include <future>
 #include <atomic>
+#include <transport.grpc.pb.h>
+#include <grpcpp/grpcpp.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -29,6 +33,81 @@ void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(m
 cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
+}
+void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    using namespace cspark;
+    const Schema schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
+    const auto source=directory/"fan-in.parquet",empty=directory/"fan-in-empty.parquet";
+    executor.query("COPY (SELECT i::BIGINT k,CASE WHEN i%5=0 THEN NULL ELSE 'value-'||i END s FROM range(16) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    LocalPlan plan;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+    plan.nodes={input};plan.outputs={{0,0,true}};
+    for(bool ranged:{false,true}) {
+        LocalInputBinding binding;binding.port=0;std::string selections;
+        for(unsigned i=0;i<65;++i) {
+            const bool present=i%9!=0;
+            binding.locations.push_back((present?source:empty).string());
+            std::optional<ParquetReadRange> range;
+            if(ranged && i%4)range=i%7?ParquetReadRange{i%8,i%8+3}:ParquetReadRange{20,23};
+            if(ranged)binding.ranges.push_back(range);
+            if(i)selections+=',';
+            selections+="("+std::to_string(present)+","+(range?std::to_string(range->begin):"NULL::BIGINT")+","+
+                (range?std::to_string(range->end):"NULL::BIGINT")+")";
+        }
+        const auto output=directory/(ranged?"fan-in-ranges.parquet":"fan-in-whole.parquet");
+        if (!ranged) {
+            duckdb::DuckDB database(nullptr);
+            duckdb::Connection connection(database);
+            for (bool explicit_whole_ranges : {false, true}) {
+                auto whole=binding;
+                if (explicit_whole_ranges) whole.ranges.resize(whole.locations.size());
+                auto root=bind_local_output(plan,{whole},0).bind(connection);
+                size_t scans=0,unions=0;
+                std::function<void(const duckdb::LogicalOperator &)> inspect=[&](const auto &op) {
+                    scans+=op.type==duckdb::LogicalOperatorType::LOGICAL_GET;
+                    unions+=op.type==duckdb::LogicalOperatorType::LOGICAL_UNION;
+                    for (const auto &child:op.children) inspect(*child);
+                };
+                inspect(*root);
+                require(scans==1 && unions==0,"whole-file collection expanded into per-file execution branches");
+            }
+        }
+        {ParquetOutputWriter writer(executor,schema,{output});
+            executor.query(bind_local_output(plan,{binding},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+            writer.finish();}
+        const auto expected="SELECT s.* FROM read_parquet("+sql_string(source.string())+") s CROSS JOIN (VALUES "+selections+
+            ") r(present,lo,hi) WHERE present=1 AND (lo IS NULL OR (k>=lo AND k<hi))";
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "multi-file input lost duplicates, NULLs, empty files or range coverage");
+        for(unsigned mismatch=0;mismatch<3;++mismatch) {
+            const auto bad=directory/("fan-in-bad-"+std::to_string(mismatch)+".parquet");
+            if(!std::filesystem::exists(bad)) {
+                const std::string projection=mismatch==0?"k::INTEGER k,s":mismatch==1?"k renamed,s":"k";
+                executor.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(source.string())+")) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");
+            }
+            auto invalid=binding;invalid.locations.back()=bad.string();bool rejected=false;
+            try {executor.query(bind_local_output(plan,{invalid},0));}catch(const std::exception &){rejected=true;}
+            require(rejected,"multi-file input silently cast or hid a later file's schema mismatch");
+        }
+        auto missing=binding;missing.locations.back()=(directory/"missing-input.parquet").string();
+        uint64_t delivered=0;bool rejected=false;
+        try {executor.query(bind_local_output(plan,{missing},0),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
+        catch(const std::exception &){rejected=true;}
+        require(rejected && !delivered,"missing later file delivered a partial result");
+    }
+    // Real columns with virtual-column names remain ordinary whole-file data.
+    const Schema auxiliary{{1,"file_row_number",{},false},{2,"filename",{TypeKind::Varchar},true}};
+    const auto collision=directory/"auxiliary-names.parquet";
+    executor.query("COPY (SELECT 42::BIGINT file_row_number,NULL::VARCHAR filename) TO "+sql_string(collision.string())+" (FORMAT PARQUET)");
+    plan.inputs[0].schema=auxiliary;plan.nodes[0].schema=auxiliary;
+    LocalInputBinding named{0,{collision.string(),collision.string()}};
+    require(executor.query(bind_local_output(plan,{named},0)).rows==2,"whole-file scan hid an auxiliary-name source column");
+    named.ranges={ParquetReadRange{0,1},std::nullopt};bool rejected=false;
+    try {executor.query(bind_local_output(plan,{named},0));}catch(const std::exception &){rejected=true;}
+    require(rejected,"range ordinal collision silently hid a physical column");
+    require(executor.query("SELECT 42").rows==1,"multi-file input failure damaged the connection");
+    std::cout<<"PASS multi-file input: odd fan-in, duplicate/NULL/empty bags, mixed ranges and late schema rejection\n";
 }
 void regression_pair_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
@@ -178,7 +257,8 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
     require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy aggregate complete input/vector batch mismatch");
 
 }
-void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
+void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
+    cspark::PartitionWriteMode mode = cspark::PartitionWriteMode::Immediate) {
     using namespace cspark;
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
@@ -194,7 +274,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         std::vector<std::filesystem::path> paths;
         for (size_t bucket=0;bucket<count;++bucket)
             paths.push_back(directory/("writer-"+std::to_string(layout)+"-"+std::to_string(bucket)+".parquet"));
-        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key));
+        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
         uint64_t total=0;
@@ -211,6 +291,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         }
         require(total==6000,"writer lost or duplicated rows across batches");
     }
+    if (mode == PartitionWriteMode::Buffered) return; // Dedicated partitioned_output_types entry.
     // The v45 merge must retain every main type through offset windows and wire.
     const auto window_source=directory/"typed-window-input.parquet";
     executor.query("COPY ("+source+") TO "+sql_string(window_source.string())+" (FORMAT PARQUET)");
@@ -442,6 +523,35 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         require(executor.query("WITH expected AS MATERIALIZED ("+value_expected+"),actual AS MATERIALIZED ("+value_actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"typed frame values/chunk mismatch");
 
     }
+    {
+        const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
+        const std::string input = "SELECT (i%3)::BIGINT p,CASE WHEN i%7=0 THEN NULL ELSE 'v-'||(i%33) END v FROM range(5000) t(i)";
+        std::vector<std::filesystem::path> files;
+        for (unsigned i=0;i<5;++i) files.push_back(directory/("range-writer-"+std::to_string(i)+".parquet"));
+        ParquetOutputWriter writer(executor,fields,files,0,false,true);
+        executor.query(input,[&](duckdb_data_chunk chunk) {writer.append(chunk);return true;});
+        const auto outputs = writer.finish();
+        uint64_t rows = 0;
+        for (unsigned i=0;i<5;++i) {
+            const auto expected = "SELECT * FROM ("+input+") t WHERE p="+std::to_string(i);
+            const auto actual = "SELECT * FROM read_parquet("+sql_string(files[i].string())+")";
+            require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+                "Range splitter changed row bag, empty buckets or precomputed IDs");
+            rows += outputs[i].rows;
+        }
+        require(rows==5000,"Range splitter lost cross-chunk rows");
+        for (const auto &invalid : {"-1::BIGINT", "5::BIGINT", "NULL::BIGINT"}) {
+            const auto path = directory/"invalid-range.parquet";
+            bool failed = false;
+            try {
+                ParquetOutputWriter bad(executor,{{1,"p",{},true}},{path,directory/"invalid-range-1.parquet"},0,false,true);
+                executor.query("SELECT p FROM (VALUES (0::BIGINT),("+std::string(invalid)+")) t(p)",
+                    [&](duckdb_data_chunk chunk) {bad.append(chunk);return true;});
+            } catch (const std::invalid_argument &) {failed=true;}
+            require(failed && !std::filesystem::exists(path),"invalid Range batch wrote a partial bucket");
+        }
+    }
     // A file-open failure after another bucket was written must remain an error.
     bool rejected=false;
     try {
@@ -478,33 +588,19 @@ void reader_contract(const std::filesystem::path &directory) {
             require(key=="held", "wrong artifact drain notification");drained.set_value();
         });
         retiring.publish("held",payload);retiring.start();
-        struct Peer { int fd; ~Peer() { if(fd>=0)::close(fd); } } peer{::socket(AF_INET,SOCK_STREAM,0)};
-        require(peer.fd>=0,"cannot create artifact retirement peer");
-        int receive_bytes=4096;
-        require(::setsockopt(peer.fd,SOL_SOCKET,SO_RCVBUF,&receive_bytes,sizeof(receive_bytes))==0,"cannot bound retirement receive buffer");
-        timeval timeout{3,0};
-        require(::setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))==0,"cannot set retirement peer timeout");
-        sockaddr_in address{};address.sin_family=AF_INET;address.sin_port=htons(retiring.endpoint().port);
-        require(::inet_pton(AF_INET,"127.0.0.1",&address.sin_addr)==1 &&
-            ::connect(peer.fd,reinterpret_cast<sockaddr *>(&address),sizeof(address))==0,"cannot connect retirement peer");
-        // CSP1 file command, four-byte key; stop consuming after its reply header.
-        const unsigned char request[]{'C','S','P','1',4,0,0,0,0,0,0,0,4,'h','e','l','d'};
-        size_t sent=0;
-        while(sent<sizeof(request)) {
-            const auto n=::send(peer.fd,request+sent,sizeof(request)-sent,0);
-            require(n>0,"cannot request retirement payload");sent+=static_cast<size_t>(n);
-        }
-        unsigned char header[13];size_t received=0;
-        while(received<sizeof(header)) {
-            const auto n=::recv(peer.fd,header+received,sizeof(header)-received,0);
-            require(n>0,"cannot receive retirement header");received+=static_cast<size_t>(n);
-        }
-        require(header[4]==0 && !retiring.erase_artifacts("held"),"retirement ignored an in-flight reader");
+        auto stub = wire::Transport::NewStub(grpc::CreateChannel(retiring.endpoint().str(), grpc::InsecureChannelCredentials()));
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(10));
+        wire::ArtifactRequest request;request.set_key("held");request.set_expected_bytes(512ULL*1024*1024);
+        auto reader=stub->Download(&context,request);
+        wire::ArtifactChunk chunk;
+        require(reader->Read(&chunk) && !retiring.erase_artifacts("held"),"retirement ignored an in-flight reader");
         bool rejected=false;
         try { RpcClient(retiring.endpoint(),3000).download("held",512ULL*1024*1024,directory/"revoked-download"); }
         catch(const NetworkError &){rejected=true;}
         require(rejected && std::filesystem::exists(payload),"retirement admitted a new reader or lost its payload");
-        ::shutdown(peer.fd,SHUT_RDWR);::close(peer.fd);peer.fd=-1;
+        context.TryCancel();
+        require(!reader->Finish().ok(),"cancelled retirement stream succeeded");
         require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready && retiring.erase_artifacts("held"),
             "disconnected reader did not release artifact lease");
         std::filesystem::remove(payload);
@@ -518,6 +614,53 @@ void reader_contract(const std::filesystem::path &directory) {
     const auto output=directory/"reader-fallback";
     reader.fetch(7,file,output,[]{});
     require(fingerprint_local_file(output).sha256==fingerprint_local_file(source).sha256,"Reader fallback changed bytes");
+    {
+        const auto short_file=directory/"reader-short",long_file=directory/"reader-long";
+        {std::ofstream bytes(short_file);bytes<<"short";}
+        {std::ofstream bytes(long_file);bytes<<"complete-block-with-extra-bytes";}
+        depot.publish("short",short_file);depot.publish("long",long_file);
+        ShuffleReadBudget lengths(100,1,1);
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        const auto check=[&]{require(std::chrono::steady_clock::now()<until,"length mismatch retained a read permit");};
+        for(const auto &key:{"short","long"}) {
+            auto mirrored=file;mirrored.key=key;
+            const auto destination=directory/(std::string("length-mirror-")+key);
+            auto lease=reader.fetch(41,mirrored,destination,check,&lengths,fingerprint_local_file(source).sha256);
+            require(bool(lease) && fingerprint_local_file(destination).sha256==fingerprint_local_file(source).sha256,
+                "wrong-length primary did not recover from its intact mirror");
+        }
+        auto broken=file;broken.key="short";broken.fallback_key="long";bool length_rejected=false;
+        const auto destination=directory/"both-wrong-length";
+        try {reader.fetch(42,broken,destination,check,&lengths);}
+        catch(const ShuffleFetchFailure &failure){length_rejected=failure.input==42;}
+        require(length_rejected && !std::filesystem::exists(destination) && !std::filesystem::exists(destination.string()+".download"),
+            "wrong-length replicas lost failed input identity or retained partial files");
+        auto permit=lengths.reserve_read(depot.endpoint(),check);
+        require(bool(permit),"wrong-length replicas retained the owner's read permit");
+        const auto corrupt=directory/"reader-corrupt";
+        {std::ofstream bytes(corrupt);bytes<<"corrupt!-block";}
+        require(std::filesystem::file_size(corrupt)==std::filesystem::file_size(source),"corruption fixture must retain byte count");
+        depot.publish("corrupt",corrupt);
+        auto mirrored=file;mirrored.key="corrupt";
+        const auto expected=fingerprint_local_file(source).sha256;
+        ShuffleReadBudget single_owner(100,1,1);
+        auto lease=reader.fetch(31,mirrored,directory/"verified-mirror",[]{},&single_owner,expected);
+        require(fingerprint_local_file(directory/"verified-mirror").sha256==expected,"corrupt primary bypassed mirror verification");
+        lease.reset();
+        std::vector<ShuffleReadRequest> verified{{31,mirrored,directory/"verified-batch",expected}};
+        unsigned successes=0;
+        reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input,uint64_t,bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
+        require(successes==1 && fingerprint_local_file(verified[0].destination).sha256==expected,"verified batch did not recover mirror");
+        verified[0].destination=directory/"verified-pipeline";
+        reader.fetch_pipeline(verified,single_owner,[]{},[](uint32_t,uint64_t,bool ok){require(ok,"mirror pipeline failed");},
+            [&](uint32_t input){require(input==31 && fingerprint_local_file(verified[0].destination).sha256==expected,"pipeline consumed corrupt primary");});
+        mirrored.fallback_key="corrupt";bool rejected=false;
+        try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},&single_owner,expected);}
+        catch(const ShuffleFetchFailure &failure){rejected=failure.input==32;}
+        require(rejected && !std::filesystem::exists(directory/"both-corrupt"),"corrupt copies lost identity or retained invalid input");
+        auto released=single_owner.reserve_read(depot.endpoint(),[]{});
+        require(bool(released),"failed corrupt mirror retained read quota");
+    }
     file.fallback_key="also-missing";bool failed=false;
     try {reader.fetch(7,file,directory/"reader-missing",[]{});}
     catch (const ShuffleFetchFailure &error) {failed=error.input==7;}
@@ -570,6 +713,42 @@ void reader_contract(const std::filesystem::path &directory) {
         deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto same_owner = reader.fetch(22,mirrored,directory/"same-owner-fallback",check,&owners);
         require(bool(same_owner),"same-owner fallback did not release primary quota");
+    }
+    {
+        ShuffleReadBudget cleanup_budget(100);
+        // This lease models the retained deduplication Entry, not a stack-local
+        // permit that would disappear automatically when execution finishes.
+        auto retained=cleanup_budget.reserve_staging(100,[]{});
+        const auto task=directory/"staging-cleanup-retry";
+        // A self-referential symlink forces ELOOP for task/inputs, including
+        // under root. Whole-task removal can later remove the link itself.
+        std::filesystem::create_symlink(task.filename(),task);
+        require(!worker_detail::remove_staged_files(task/"inputs",retained) && bool(retained),
+            "failed input cleanup prematurely released staging quota");
+        std::atomic<bool> stop{false},signalled{false};std::promise<void> waiting;
+        auto ready=waiting.get_future();
+        auto successor=std::async(std::launch::async,[&] {
+            return cleanup_budget.reserve_staging(100,[&] {
+                if(!signalled.exchange(true))waiting.set_value();
+                if(stop.load())throw Cancelled();
+            });
+        });
+        struct CancelWaiter {std::atomic<bool> &stop;~CancelWaiter(){stop.store(true);}} cancel_waiter{stop};
+        require(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
+            successor.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout,
+            "failed cleanup did not retain its occupied staging budget");
+        require(worker_detail::remove_staged_files(task,retained) && !retained &&
+            !std::filesystem::exists(std::filesystem::symlink_status(task)),
+            "whole-task cleanup did not remove files and release the retained lease");
+        require(successor.wait_for(std::chrono::seconds(2))==std::future_status::ready,
+            "successful cancellation cleanup left the next task waiting for staging quota");
+        auto next_lease=successor.get();require(bool(next_lease),"successor did not acquire staging quota");
+        require(worker_detail::remove_staged_files(task,retained),"repeated cleanup was not idempotent");
+        next_lease.reset();
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto final_lease=cleanup_budget.reserve_staging(100,[&] {
+            require(std::chrono::steady_clock::now()<until,"repeated cleanup corrupted staging accounting");
+        });
     }
     bool oversized = false;
     try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &) { oversized = true; }
@@ -728,7 +907,7 @@ void reader_contract(const std::filesystem::path &directory) {
 }
 
 }
-int main() {
+int main(int argc,char **argv) {
     using namespace cspark;
     namespace fs = std::filesystem;
     const auto directory = fs::temp_directory_path() / ("cspark-local-adapter-" + std::to_string(getpid()));
@@ -736,6 +915,12 @@ int main() {
         setenv("CSPARK_WORKER_INTERVAL_TRACE", "1", 1);
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
+        if (argc==2 && std::string(argv[1])=="--buffered-writer-only") {
+            writer_contract(executor,directory,PartitionWriteMode::Buffered);
+            fs::remove_all(directory);return 0;
+        }
+        multi_file_input_contract(executor,directory);
+        if(argc==2 && std::string(argv[1])=="--multi-file-input-only") {fs::remove_all(directory);return 0;}
         {
             LocalPlan plan;plan.version=52;
             LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"value",{},false}};values.expressions={integer_expression(1)};
@@ -1537,6 +1722,55 @@ int main() {
             auto changed = result; changed.table_output = false; bool mismatch = false;
             try { validate_result_layout(writing,changed); } catch (const std::exception &) { mismatch = true; }
             require(mismatch,"ordinary data manifest accepted for table output");
+            for(const bool close_while_publishing : {false,true}) {
+                std::promise<void> entered,release;auto publishing=entered.get_future();
+                auto resume=release.get_future().share();std::atomic<bool> observed_stop{false};
+                const auto root=directory/(close_while_publishing?"publication-close":"publication-cancel");
+                WorkerServer publishing_worker({"127.0.0.1",0},"127.0.0.1",root,
+                    [&](const fs::path &file,const RemoteTableWrite &,const std::atomic<bool> *stop) {
+                        require(fs::is_regular_file(file),"publication entered without recovery payload");
+                        entered.set_value();
+                        require(resume.wait_for(std::chrono::seconds(5))==std::future_status::ready,"publication test gate expired");
+                        observed_stop.store(stop && stop->load());
+                    });
+                // Always let the callback unwind before destroying its Worker.
+                struct Release {std::promise<void> &gate;~Release(){try{gate.set_value();}catch(const std::future_error &){}}} unblock{release};
+                publishing_worker.start();NetworkClient publisher(publishing_worker.endpoint(),3000);
+                RemoteTask remote;remote.spec=writing;remote.spec.identity.query_id="publication-race";
+                remote.files={{{},"",0,{},{},InputOrigin::Unknown}};
+                remote.spec.inputs[0]={};remote.spec.inputs[0].uri="file://"+left_file;
+                remote.publication=RemoteTableWrite{{"127.0.0.1",4321},"publication-race","s3://bucket/publication-race.parquet"};
+                publisher.submit(publishing_worker.incarnation(),remote);
+                require(publishing.wait_for(std::chrono::seconds(5))==std::future_status::ready,"publication callback did not start");
+                const auto key=remote_task_key(remote.spec.identity);
+                const auto session=root/("session-"+publishing_worker.incarnation());
+                const auto recovery=session/"publications"/key;
+                require(fs::is_regular_file(recovery/"request.remote") && fs::is_regular_file(recovery/"data.parquet"),
+                    "publication lacked recoverable identity and payload");
+                if(close_while_publishing)
+                    require(!publisher.close_query(publishing_worker.incarnation(),remote.spec.identity.query_id),
+                        "query close acknowledged an active publisher as drained");
+                else require(publisher.cancel(publishing_worker.incarnation(),remote.spec.identity),"publication cancellation was rejected");
+                require(publisher.capacity(publishing_worker.incarnation()).running==1 && fs::exists(session/"tasks"/key/"output"),
+                    "publication cancellation released its slot or files before callback exit");
+                release.set_value();
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                while(publisher.capacity(publishing_worker.incarnation()).running) {
+                    require(std::chrono::steady_clock::now()<until,"cancelled publisher did not release its slot");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                require(observed_stop.load(),"publisher did not observe its cancellation signal");
+                if(!close_while_publishing) {
+                    const auto cancelled=publisher.status(publishing_worker.incarnation(),remote.spec.identity);
+                    require(cancelled.state=="cancelled" && !cancelled.result,"cancelled publisher reported success");
+                }
+                require(publisher.close_query(publishing_worker.incarnation(),remote.spec.identity.query_id),"completed publisher did not drain");
+                bool unavailable=false;
+                try {publisher.download(key+output_suffix(TaskOperation::LocalPlan,0,0),result.outputs[0].bytes,directory/"cancelled-publication.parquet");}
+                catch(const NetworkError &error){unavailable=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+                require(unavailable && !fs::exists(session/"tasks"/key) && fs::is_regular_file(recovery/"request.remote") &&
+                    fs::is_regular_file(recovery/"data.parquet"),"cancelled publication exposed output or lost recovery evidence");
+            }
             writing.table_output->schema[0].id = 99; mismatch = false;
             try { validate_task_spec(writing); } catch (const std::exception &) { mismatch = true; }
             require(mismatch,"table target ID differs from fragment output");
@@ -1561,6 +1795,63 @@ int main() {
             if (file.port == 9) aggregate_rows += file.rows;
         }
         require(join_rows == 4 && aggregate_rows == 1, "multiple typed output data");
+        {
+            auto packed_spec = task;
+            packed_spec.output_directory = directory / "pack-contract" / "output";
+            fs::create_directories(packed_spec.output_directory);
+            auto candidate = manifest;
+            for (auto &file : candidate.outputs) {
+                const auto target = packed_spec.output_directory / file.path.filename();
+                fs::copy_file(file.path, target); file.path = target;
+            }
+            ShuffleMaterializationMetrics direct_metrics;
+            const auto direct = materialize_shuffle_outputs(packed_spec,candidate,[] {},MaterializedShuffleMode::Direct,&direct_metrics);
+            require(direct_metrics.copied_bytes==0 && direct.size()==candidate.outputs.size() &&
+                !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "direct storage copied bucket files");
+            for (size_t i=0;i<direct.size();++i)
+                require(!direct[i].segmented && direct[i].file==candidate.outputs[i].path &&
+                    direct[i].offset==0 && direct[i].bytes==candidate.outputs[i].bytes, "direct block identity changed");
+            unsigned checks = 0;
+            struct PackCancelled {};
+            bool stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] { if (++checks == 3) throw PackCancelled{}; },MaterializedShuffleMode::Consolidated); }
+            catch (const PackCancelled &) { stopped = true; }
+            require(stopped && !fs::exists(packed_spec.output_directory.parent_path()/"shuffle.tmp") &&
+                !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "cancelled consolidation leaked a container");
+            for (const auto &file : candidate.outputs) require(fs::exists(file.path), "cancelled packing removed an original block");
+            auto invalid = candidate; ++invalid.outputs.back().bytes; stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,invalid,[] {},MaterializedShuffleMode::Consolidated); }
+            catch (const std::exception &) { stopped = true; }
+            require(stopped, "packing accepted resized output metadata");
+            const auto blocks = materialize_shuffle_outputs(packed_spec,candidate,[] {},MaterializedShuffleMode::Consolidated);
+            std::map<uint32_t,uint64_t> offsets;
+            std::set<fs::path> containers;
+            for (size_t i = 0; i < blocks.size(); ++i) {
+                const auto &block = blocks[i]; const auto &file = candidate.outputs[i];
+                require(block.offset == offsets[file.port] && block.bytes == file.bytes, "packing changed block boundaries");
+                offsets[file.port] += file.bytes; containers.insert(block.file);
+                require(fingerprint_local_segment(block.file,block.offset,block.bytes).sha256 ==
+                    fingerprint_local_file(manifest.outputs[i].path).sha256, "packing changed a Parquet payload");
+                require(!fs::exists(file.path), "packing retained per-bucket files");
+            }
+            require(containers.size() == 2 && std::distance(fs::directory_iterator(packed_spec.output_directory.parent_path()/"shuffle"),
+                fs::directory_iterator{}) == 2, "multi-port packing did not produce one container per port");
+            packed_spec.output_directory = directory / "pack-late-cancel" / "output";
+            fs::create_directories(packed_spec.output_directory);
+            candidate = manifest;
+            for (auto &file : candidate.outputs) {
+                const auto target = packed_spec.output_directory / file.path.filename();
+                fs::copy_file(file.path,target); file.path = target;
+            }
+            stopped = false;
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] {
+                if (fs::exists(packed_spec.output_directory.parent_path()/"shuffle")) throw PackCancelled{};
+            },MaterializedShuffleMode::Consolidated); } catch (const PackCancelled &) { stopped = true; }
+            require(stopped && fs::exists(packed_spec.output_directory.parent_path()/"shuffle"),
+                "late consolidation cancellation was hidden");
+            // The task owner retains and cleans installed-but-unpublished bytes.
+            fs::remove_all(packed_spec.output_directory.parent_path());
+        }
         {
             WorkerNode fixed(directory/"fixed",WorkerResourceConfig{"fixed",2,2,128000000,64000000,false});
             auto connection=fixed.open_task();auto other=fixed.open_task();
@@ -1587,7 +1878,9 @@ int main() {
         try { validate_result_layout(task, crossed); } catch (const std::exception &) { rejected = true; }
         require(rejected, "mixed output ports selected");
         {
+            setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
             WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
+            unsetenv("CSPARK_SHUFFLE_STORAGE"); // Worker captured its startup policy.
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
             const auto transfers_before=client.stats().files_sent;
@@ -1675,6 +1968,62 @@ int main() {
             remote.spec.output_directory = "/network/output";
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},
                 {server.endpoint(), "right", fs::file_size(right_file), {}, {}, InputOrigin::CoordinatorSource}};
+            {
+                auto failing=remote;failing.spec.identity.query_id="typed-publication-conflict";
+                const auto key=remote_task_key(failing.spec.identity);
+                const auto &first=manifest.outputs.at(0), &second=manifest.outputs.at(1);
+                const auto first_key=key+output_suffix(manifest.operation,first.port,first.partition);
+                const auto conflict_key=key+output_suffix(manifest.operation,second.port,second.partition);
+                server.publish(conflict_key,right_file); // Test-owned conflict on a later output.
+                client.submit(server.incarnation(),failing);
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                RemoteStatus failed;
+                do {
+                    failed=client.status(server.incarnation(),failing.spec.identity);
+                    if(terminal_task_status(failed.state))break;
+                    require(std::chrono::steady_clock::now()<until,"publication conflict task deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                } while(true);
+                require(failed.state=="failed" && !failed.result,"publication conflict produced successful task output");
+                bool rejected=false;
+                try {client.download(first_key,first.bytes,directory/"partial-publication.parquet");}
+                catch(const NetworkError &error){rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+                require(rejected,"failed multi-output publication exposed its first artifact");
+                client.download(conflict_key,fs::file_size(right_file),directory/"conflict-original.parquet");
+                require(fingerprint_local_file(directory/"conflict-original.parquet").sha256==fingerprint_local_file(right_file).sha256,
+                    "failed publication overwrote the preexisting artifact");
+                while(!client.close_query(server.incarnation(),failing.spec.identity.query_id)) {
+                    require(std::chrono::steady_clock::now()<until,"failed publication did not drain on close");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            {
+                const auto short_file=directory/"worker-short-input",long_file=directory/"worker-long-input";
+                {std::ofstream bytes(short_file);bytes<<"short";}
+                {std::ofstream bytes(long_file);bytes<<"longer";}
+                require(fs::file_size(long_file)!=remote.files[0].bytes && fs::file_size(short_file)!=remote.files[0].bytes,
+                    "length failure fixture matched the expected Parquet size");
+                server.publish("wrong-length-primary",short_file);server.publish("wrong-length-mirror",long_file);
+                auto failing=remote;failing.spec.identity.query_id="wrong-length-input";
+                failing.files[0].key="wrong-length-primary";failing.files[0].fallback=server.endpoint();
+                failing.files[0].fallback_key="wrong-length-mirror";
+                client.submit(server.incarnation(),failing);
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                RemoteStatus failed;
+                do {
+                    failed=client.status(server.incarnation(),failing.spec.identity);
+                    if(terminal_task_status(failed.state))break;
+                    require(std::chrono::steady_clock::now()<until,"wrong-length Worker task deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                } while(true);
+                require(failed.state=="fetch_failed" && failed.failed_input==0 && !failed.result &&
+                    failed.detail.find("artifact size mismatch")!=std::string::npos,
+                    "Worker did not preserve the wrong-length input's fetch failure classification");
+                while(!client.close_query(server.incarnation(),failing.spec.identity.query_id)) {
+                    require(std::chrono::steady_clock::now()<until,"wrong-length task cleanup deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
             const auto checkpoint = directory / "checkpoint";
             reserve_attempt(checkpoint, remote.spec.identity, server.endpoint(), server.incarnation());
             save_attempt_request(checkpoint, remote);
@@ -1688,6 +2037,13 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             } while (true);
             require(status.state == "succeeded" && status.result.has_value(), status.detail.c_str());
+            const auto remote_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
+                remote_task_key(remote.spec.identity);
+            require(fs::is_regular_file(remote_root/"shuffle/port-5.data") &&
+                fs::is_regular_file(remote_root/"shuffle/port-9.data"), "Worker did not install packed output storage");
+            for (const auto &file : status.result->outputs)
+                require(!fs::exists(remote_root/"output"/output_file_name(remote.spec.operation,file.port,file.partition)),
+                    "Worker retained original bucket files after publication");
             bool measured=false;uint64_t started=0,finished=0,total=0,input=0,compute=0,publish=0;
             do {
                 std::istringstream timing(client.attempt_timings(server.incarnation(),remote.spec.identity));
@@ -1738,8 +2094,52 @@ int main() {
                 const auto downloaded = directory / (expected + ".parquet");
                 client.download(expected, file.bytes, downloaded);
                 hashes.push_back(fingerprint_local_file(downloaded).sha256);
+                require(executor.query("SELECT * FROM read_parquet("+sql_string(downloaded.string())+")").rows == file.rows,
+                    "packed block is not independently readable Parquet");
             }
             require(hashes == metadata_hashes, "Worker output digests differ from downloaded files");
+            {
+                LocalPlan plan; plan.inputs = {{0,join.schema}};
+                LocalPlanNode scan; scan.schema = join.schema;
+                plan.nodes = {scan}; plan.outputs = {{0,0,true}};
+                RemoteTask consumer; consumer.spec.identity = {"packed-consumer",0,0,0};
+                consumer.spec.operation = TaskOperation::LocalPlan; consumer.spec.local_plan = plan;
+                consumer.spec.output_directory = "/network/packed-consumer";
+                consumer.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                TaskInputPort port; port.port = 0;
+                for (const auto &file : status.result->outputs) {
+                    if (file.port != 5) continue;
+                    port.inputs.push_back(static_cast<uint32_t>(consumer.spec.inputs.size()));
+                    consumer.spec.inputs.push_back({file.path,file.bytes});
+                    consumer.files.push_back({server.endpoint(),file.path.filename().string(),file.bytes,{},{},InputOrigin::ExchangeOutput});
+                }
+                consumer.spec.input_ports = {port};
+                client.submit(server.incarnation(),consumer);
+                const auto until = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                for (;;) {
+                    const auto consumed = client.status(server.incarnation(),consumer.spec.identity);
+                    if (consumed.state == "succeeded") {
+                        require(consumed.result && consumed.result->outputs[0].rows == join_rows, "packed fan-in changed row bag");
+                        break;
+                    }
+                    require(consumed.state == "queued" || consumed.state == "running",consumed.detail.c_str());
+                    require(std::chrono::steady_clock::now()<until,"packed fan-in deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                const auto whole_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
+                    remote_task_key(consumer.spec.identity)/"output";
+                const auto whole = whole_root/output_file_name(TaskOperation::LocalPlan,0,0);
+                { std::ofstream append(whole,std::ios::binary|std::ios::app); append << 'x'; }
+                bool resized = false;
+                try { const auto completed = client.status(server.incarnation(),consumer.spec.identity);
+                    client.output_hashes(server.incarnation(),*completed.result); }
+                catch (const NetworkError &) { resized = true; }
+                require(resized,"whole-file output metadata ignored appended bytes");
+                while (!client.close_query(server.incarnation(),"packed-consumer")) {
+                    require(std::chrono::steady_clock::now()<until,"packed consumer cleanup deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
             try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
             catch (const std::exception &) { rejected = true; }
@@ -1797,6 +2197,32 @@ int main() {
             rejected=false;
             try {client.output_hashes(server.incarnation(),*status.result);}catch(const NetworkError &){rejected=true;}
             require(rejected,"closed query admitted a new metadata reader");
+            // Reap must release task state without forgetting the query fence.
+            require(client.close_query(server.incarnation(), remote.spec.identity.query_id),
+                "repeated query close was not idempotent");
+            rejected=false;
+            try {client.submit(server.incarnation(),remote);}catch(const std::exception &){rejected=true;}
+            require(rejected,"closed query restarted a delayed attempt after reaping");
+            auto late=remote;++late.spec.identity.attempt_id;rejected=false;
+            try {client.submit(server.incarnation(),late);}catch(const std::exception &){rejected=true;}
+            require(rejected,"closed query admitted a new attempt identity");
+            const auto fences=directory/"network-worker"/("session-"+server.incarnation())/"closed-queries";
+            // More historical closes than the live Attempt registry capacity
+            // must not consume that registry or expire the original fence.
+            for(unsigned i=0;i<4100;++i)
+                require(client.close_query(server.incarnation(),"historical-"+std::to_string(i)),"historical close failed");
+            const auto marker=fences/remote_task_key({remote.spec.identity.query_id,0,0,0});
+            require(fs::is_regular_file(marker) && fs::file_size(marker)==0,"closed query fence was not retained on disk");
+            rejected=false;
+            try {client.submit(server.incarnation(),remote);}catch(const std::exception &){rejected=true;}
+            require(rejected,"historical closes expired an older query fence");
+            // Failed recording cannot acknowledge a successful close.
+            const auto blocked=fences/remote_task_key({"blocked-close",0,0,0});
+            fs::create_directory(blocked);rejected=false;
+            try {client.close_query(server.incarnation(),"blocked-close");}catch(const std::exception &){rejected=true;}
+            require(rejected,"failed fence recording acknowledged query close");
+            fs::remove(blocked);
+            require(client.close_query(server.incarnation(),"blocked-close"),"query close could not retry after recording failure");
             const auto &file = status.result->outputs.front(); rejected = false;
             try { client.download(file.path.filename().string(), file.bytes, directory / "released.parquet"); }
             catch (const std::exception &) { rejected = true; }
@@ -1937,8 +2363,11 @@ int main() {
             {TypeKind::Integer}, true, 0, 0, {}, {}, 0, {big}})};
         failing.output_ports[1] = {9, OutputLayout::Single, 1, 0, 0};
         rejected = false;
-        try { execute_task(failing, &executor); } catch (const std::exception &) { rejected = true; }
-        require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
+        for (const auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+            rejected = false;
+            try { execute_task(failing, &executor, {}, mode); } catch (const std::exception &) { rejected = true; }
+            require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
+        }
         require(executor.query("SELECT 42").rows == 1, "adapter cleanup");
         std::cout << "PASS typed local Worker adapter: multiple ports, Join/SUM, NULL, empty, duplicates\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }

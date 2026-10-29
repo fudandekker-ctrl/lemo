@@ -23,27 +23,37 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、绑�
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
 | frontend / PG | 协议、会话、解析绑定、权限、初始规划、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
-| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系改写向 master RBO 迁移；不选择全局 Join 顺序、分布策略或运行时调度 |
+| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系语义由 master 必须降低及关系优化处理；不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布 | 不修改全局输入域、Exchange、字段身份或输出契约 |
-| Catalog | 对象身份、Schema、定位与元信息发布 | PG 目录是受控映射，不能成为业务元信息第二权威 |
+| Catalog | 目录对象身份、受控表入口和元信息发布；Schema 的权威按表类型区分 | PG 目录是受控映射，不能成为业务元信息第二权威 |
 | 内部 transaction | 内部表快照、提交、结果确认、恢复与回收 | 业务提交不由 PG 本地事务决定 |
 | 外部表适配 | 固定原生读取、提交交接及结果确认 | Iceberg/Hudi 等保留各自原生权威 |
-| Shuffle | 中间输出登记、数据访问、统计和释放 | 使用调度选中输出，不另选 Attempt |
+| Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
+| 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |
 
 角色不要求一一对应进程。基本部署为多个 frontend、一个 master 和多个 worker；Catalog、transaction 和内置 Shuffle 可按职责同进程组合。物理多机、HA 和容量需独立验证。
 
 ```mermaid
 flowchart LR
-    C[PG 客户端] --> F[frontend / PG]
-    F --> A[语义 adapter]
-    A --> M[C++ master]
-    M --> W[Worker / DuckDB]
-    F <--> CAT[Catalog 与表适配]
-    M <--> CAT
-    W <--> S[Shuffle / 持久存储]
+    C[PG 客户端] <--> F[frontend / PG 与语义 adapter]
+    subgraph MASTER[C++ master]
+        M[查询服务 / 规划 / 调度 / 协调]
+        R[结果游标与读取适配]
+        M --> R
+    end
+    F -->|固定读取 / 自有计划 / 取消| M
+    R -->|有界结果批次 / 消费错误| F
+    M -->|Task 与 Attempt| W[Worker / DuckDB]
+    W -->|状态 / 候选输出元信息| M
+    W -->|选中结果分区按需传输| R
+    W -->|选中 Shuffle 块| W
+    M <-.->|入口注入的来源与提交回调| CAT[Catalog / transaction / 外部表适配]
+    W <--> S[固定来源 / 表存储]
 ```
+
+图中实线区分控制交接与数据传输，虚线表示入口层注入的能力，并不要求 master 链接 Catalog/transaction 实现。正常中间输出在 Worker 之间传输；普通 PG 结果按需经 master 的结果服务返回。master 为结果文件读取和批次编码使用 DuckDB 适配，不因此取得重新规划或重算业务 SQL 的职责；frontend 不链接 DuckDB。进程与构建依赖以[模块参考](../reference/modules.md#构建依赖与组装)为准。
 
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
@@ -66,6 +76,33 @@ PG 初始 PlannedStmt/Plan 是既定交接入口。adapter 可读取 Query 的�
 
 去关联等通用关系改写归 master 关系规划；adapter 保留相关绑定、词法共享身份及消费边界。BoundPlan v7 表达尚未降低的子查询、聚合、去重、切片及 ProjectSet 语义；master 在可选规则之前完成必须的语义降低，再校验严格可执行图。旧 v6 保存计划仍按旧合同读取。迁移不能扩大 PG 业务 Executor 职责，不能以第三条长期后备路径代替已有路径退出。实现与验证状态见[迁移记录](../work-items/adapter-semantic-migration.md)。
 
+## 跨模块交接契约
+
+交接同时传递工作定义、身份与生效条件。接收方完成能力及契约校验后才推进自己的状态；传输成功、请求接纳、计算完成、结果选中及业务提交不能互相代替。下表规定交接边界，字段和版本仍由对应协议维护；当前调用链见[源码核对入口](../reference/modules.md#跨模块主链路核对)。
+
+| 交接 | 必须交付的内容 | 接收与失败边界 |
+|---|---|---|
+| PG → adapter → master | 已绑定关系、完整输出 Schema、字段/作用域、参数值、必要求值边界及身份上下文 | Describe 与执行结果类型一致；不传 PG 运行句柄。能力不支持明确拒绝，不回退业务 Executor；详见[frontend](frontend.md) |
+| 表适配 → 执行准备 | 与绑定 Schema 匹配的固定来源身份/版本、文件或合法范围及来源稳定性条件 | 首次执行刷新读取上下文，Schema 不匹配须重新准备；进入执行后重试不追随 latest。多表分别固定不构成跨表一致快照；详见[元信息](metadata.md) |
+| master 关系规划 → 分区规划 | 完成必须降低的语义、物理输入要求/输出保证、Dataset/RDD 与字段映射 | 统计用于策略，不能证明分布；具体化核对完整输入域和布局，再生成 Stage/Task；详见[数据分层](data-description.md) |
+| DAG → TaskScheduler → Registry/Backend | 就绪 Stage 轮次、固定 TaskSet、Attempt 和目标 Worker 身份 | DAG 决定依赖与补算，TaskScheduler 决定执行选择，Registry 原子预留容量，Backend 传输；派发未知保留占用可能性；详见[master](master.md) |
+| master → Worker | 固定 LocalPlan、逐端口输入绑定、输出布局及 Attempt/注册关系 | 同 Attempt 同规范请求幂等接收，内容冲突拒绝；本地容量和能力仍须检查，局部优化不能改变全局域；详见[Worker](worker.md) |
+| Worker → 选中输出 → Shuffle | 所有必需端口的完整 Manifest、位置、字节及摘要 | Worker 成功只是候选；调度验收并选择完整 Attempt，OutputTracker 登记，Shuffle 解析其块。FetchFailed 交 DAG，不另选输出；详见[分布式执行](distributed-execution.md) |
+| Coordinator → 表适配 → QueryService | 完整选中写入集合、操作身份、固定目标和原生提交确认 | Task 成功不等于表已提交；进入原生 publication 后不宣称取消回滚，结果未知按原操作核对；详见[内部事务](internal-transactions.md)及各外部格式契约 |
+| 结果服务 → frontend/Portal | 固定结果 Schema、游标身份、批次序号、行/字节上限、EOF 或独立消费错误 | 丢回复只重放最近批次；发布后消费失败不重新执行或跳行，不改写执行成功事实；详见[结果协议](../reference/protocols/frontend-master.md) |
+
+### 身份与版本的作用域
+
+表/字段身份描述业务对象，来源版本固定本次读取；计划格式版本表示编码和能力，AQE 修订表示本次查询内的有效工作定义；Stage 轮次、Task/Attempt 表示实际执行；Worker incarnation 与 registration 分别围栏进程实例和成员关系。这些身份不能用路径、显示名称或单一递增版本替代，迟到事件必须按对应作用域核对。
+
+客户端请求身份、内部执行 Query 身份、表写 operation 和结果游标也分别承担幂等、执行、提交确认及消费职责。当前 PG 写入用请求身份派生 operation，不表示计算重试可以创建新的业务写入身份。结果批次序号只在当前游标内有效，不是跨服务重启的消费进度。
+
+### 依赖与信任边界
+
+公共 plan/protocol 只保存自有值和校验契约，不持有角色运行状态；transport 只传输，不裁决重试、输出或提交。入口层通过回调组合 Catalog、表适配与 master，回调及其捕获资源须覆盖使用者的生命周期；关闭须先停止新接纳并排空在途使用，再销毁所有者。
+
+当前内部 RPC 使用受信任部署边界，frontend 转交的 principal 是身份上下文；PG 的认证/ACL 与 master 的入口授权检查分别负责。incarnation、registration 和内容摘要用于生命周期与完整性核对，不是对端认证。内部明文 gRPC、能力门禁及升级限制见[传输契约](../reference/protocols/transport.md)和[集群协议](../reference/protocols/cluster.md)，不据此声明不受信任多租户隔离或任意版本混用。
+
 <a id="type-computation-contract"></a>
 ## 数据与计算语义
 
@@ -82,6 +119,26 @@ Join、分组、排序和 Shuffle 必须保持同一值域与等价类；Hash �
 AQE 只依据当前有效物化结果调整未执行部分，保留身份、完整计算域、Schema 和已选输出权威。修订在查询内存中校验并安装后才激活新任务；当前不支持 master 重启后的查询恢复，观测信息不能授权结果复用。激活多对象状态不具备已证明的原子安装保证，异常围栏见[master 设计](master.md)。
 
 取消、业务发布、结果消费和资源释放分别表达。进入原生提交后的取消不等于回滚；结果未知必须核对。内部事务的详细规则见[事务设计](internal-transactions.md)。
+
+### 完成、保留与释放
+
+| 对象 | 完成或有效的依据 | 生命周期终点 |
+|---|---|---|
+| Task 输出 | Worker 完整发布并经 master 选择 | 中间输出按依赖及查询生命周期释放；已经验收的下游不因上游随后丢失而失效 |
+| 查询执行 | 读结果发布，或写入取得提交确认，再完成查询服务终态交接 | 执行终结不代表客户端读完或远端资源已全部清理 |
+| 结果消费 | 当前游标按序取批，最近批次可重放 | EOF、Close、显式 release、消费租约过期分别处理；关闭读者后才回收暂存 |
+| Worker 资源 | Registry 预留与本地接纳分别核对 | 有效成员域内确认终止/关闭才释放对应预留，未知关闭留待核对；代次撤销不证明旧进程已停，独立结果保留另计 |
+| 表提交 | 内部 Catalog 持久回执或外部原生证据 | 查询释放不授权删除已提交数据；历史引用、放弃和回收由表事务决定 |
+
+查询登记、调度选择、Stage 轮次与有效 AQE 状态的执行权威在 master 内存。查询目录、拒绝复用的身份标记和诊断文件即使保存在磁盘，也不授权 master 重启后接管查询。表提交日志及回执的持久恢复是独立契约；客户端在写入结果未知时先核对原 operation，不能直接把重新提交 SQL 当作安全恢复。
+
+资源预算按所有者区分：Registry 管槽位预留，Worker 管本地接纳、输入和输出外围资源，DuckDB 管实例内执行内存/spill，结果服务管结果暂存和消费持有。一个预算不能证明另一个预算已经被覆盖；现有接口未提供端到端统一资源预留或进程 RSS 硬隔离。具体保证以[Worker 设计](worker.md)及各输入/结果协议为准。
+
+## 设计目标与待闭合边界
+
+已确认主链路沿现有角色演进，不因发现缺口引入平行优化器、第二份输出/表头权威或隐式恢复路径。总体仍需逐项明确的跨模块问题包括来源读取持有的统一退出契约、跨层资源预算与等待关系、AQE 多对象安装的异常边界，以及身份授权与能力升级范围；具体源码依据、责任文档和下一步设计问题统一维护于[跨模块设计缺口](../development/roadmap.md#跨模块设计契约的待闭合项)。这些是待完善设计，不是新增实现承诺。
+
+master HA、重启后查询接续、流式 Exchange、单实例 Task 固定份额等未实现能力，须在各自详细设计中明确状态权威、失败和生命周期后再推进；当前范围由[开发进展](../development/README.md)维护。源码核对只能说明所读路径，不能代替运行验收或物理多机、容量和隔离证明。
 
 ## 详细设计与维护入口
 

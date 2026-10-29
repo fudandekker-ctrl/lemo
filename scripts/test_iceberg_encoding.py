@@ -237,7 +237,7 @@ with tempfile.TemporaryDirectory(prefix='cspark-encoding-') as temp:
                 args = append_args(proxy.endpoint, request_id, directory)
                 args[4] = str(revision); args[6] = str(50 + case); args[7] = str(1700000000010 + case)
                 failed = subprocess.run(args, capture_output=True, text=True, timeout=20)
-                assert failed.returncode != 0 and 'socket read' in failed.stderr, failed.stderr
+                assert failed.returncode != 0 and ('injected request loss before commit' in failed.stderr or 'injected response loss after commit' in failed.stderr), failed.stderr
                 assert proxy.dropped
                 assert (proxy.commit_reply is not None) == after_commit
             assert (directory / 'table.metadata.json').exists()

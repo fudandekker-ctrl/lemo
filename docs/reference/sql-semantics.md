@@ -11,7 +11,7 @@
 
 等值 Join 保留原键和残余谓词，NULL 安全等值使用 NOT DISTINCT 语义。安全计算键与扩宽 CAST 可以通过私有 Project 准备，整个谓词仍须通过可失败求值门禁；不能为路由提前执行会失败的输入。
 
-外连接仅在 NULL 扩宽侧改变可空性；Semi/Anti 只输出保留侧，重复行遵循袋语义。固定 DuckDB 1.4.3 等值加残余 Semi/Anti 有独立重复行反例：Anti 用左外连接存在标记，Semi 用任务局部行身份及实际 Inner 匹配保留原袋，详见[反例及修正](../work-items/shuffle-distribution.md)。不要删除这些适配仅因为存在同名原生算子。
+外连接仅在 NULL 扩宽侧改变可空性；Semi/Anti 只输出保留侧，重复行遵循袋语义。历史 DuckDB 1.4.3 等值加残余 Semi/Anti 有独立重复行反例，当前保留对应适配（不据此断言 2.0.0 仍有同一缺陷）：Anti 用左外连接存在标记，Semi 用任务局部行身份及实际 Inner 匹配保留原袋，详见[反例及修正](../work-items/shuffle-distribution.md)。不要删除这些适配仅因为存在同名原生算子。
 
 Mark/IN/NOT IN 保留右侧全局空/NULL 域与 SQL 三值逻辑；非等值外连接仍须完整匹配域。USING/NATURAL 沿 PG 合并列和列序，FULL 合并键保留 COALESCE。
 
@@ -86,7 +86,7 @@ LPAD/RPAD 按 Unicode 码点处理长度；NULL、负长度、空填充与分配
 
 默认不可变多引用非递归 SELECT CTE 安全内联；显式 MATERIALIZED 使用 BoundPlan v5 查询内共享根。词法作用域、独立引用字段、完整生产者求值域及未引用定义不执行的规则保留。递归、易变、修改型和一般 STABLE/UDF 不由该入口开放。
 
-共享根经 Dataset/RDD 形成单生产者中立物化 Stage，各消费者独立布局。已有 Hash/Broadcast Exchange 仅在生产计算、分发契约和位置字段映射可证明一致时保守复用，不代表任意子图自动物化、一般子查询结果复用或成本选择完成。见[共享 SQL 证据](../work-items/architecture-evolution.md#cte-materialized-sql)与[Exchange 记录](../work-items/exchange-semantic-reuse.md)。
+共享根经 Dataset/RDD 形成单生产者中立物化 Stage，各消费者独立布局。已有 Hash/Broadcast Exchange 仅在生产计算、分发契约和位置字段映射可证明一致时保守复用，不代表任意子图自动物化、一般子查询结果复用或成本选择完成。机制见[Exchange 说明](../work-items/exchange-semantic-reuse.md)。
 
 <a id="empty"></a>
 <a id="empty-relation-v35"></a>
@@ -94,7 +94,7 @@ LPAD/RPAD 按 Unicode 码点处理长度；NULL、负长度、空填充与分配
 
 PG 恒假 Result 可转换为有 Schema 的零行 Empty，沿零来源图、单分区零输入 Task 到 DuckDB LogicalEmptyResult。不得借用业务表、伪造文件或制造一行 NULL。全局 COUNT=0/SUM=NULL，普通分组无组，ROLLUP 空集合按分组集契约产生总计。
 
-恢复使用原保存 DAG、选中 Attempt 和重试预算，不依赖 PG 重编译。一般非空 literal/VALUES 与完整空关系传播优化未由 Empty 叶自动开放。未合入实验与反例保留在[历史状态](../history/development-snapshot-2026-10-27.md)。
+恢复使用原保存 DAG、选中 Attempt 和重试预算，不依赖 PG 重编译。一般非空 literal/VALUES 与完整空关系传播优化未由 Empty 叶自动开放。未合入实验与反例保留在历史状态。
 
 <a id="distribution"></a>
 <a id="distribution-ordering-slice"></a>
@@ -111,4 +111,4 @@ PG 恒假 Result 可转换为有 Schema 的零行 Empty，沿零来源图、单�
 <a id="udf-contract-next"></a>
 ## 尚未开放的扩展契约
 
-受控SQL表达式函数已具备[安全内联路径](sql-foundations.md#sql-expression-udf)，一般SQL函数、原生和Python UDF尚未开放。PG接受函数、IMMUTABLE标记或能够inline，不独立证明权限、缓存失效、参数求值次数、错误/NULL、版本和Worker分发契约成立。实际内联边界以该路径为准，历史拒绝基线见[反例记录](../work-items/architecture-evolution.md#sql-udf-admission)，原生扩展前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)。
+受控SQL表达式函数已具备[安全内联路径](sql-foundations.md#sql-expression-udf)，一般SQL函数、原生和Python UDF尚未开放。PG接受函数、IMMUTABLE标记或能够inline，不独立证明权限、缓存失效、参数求值次数、错误/NULL、版本和Worker分发契约成立。实际内联边界以该路径为准；原生扩展前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)。

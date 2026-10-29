@@ -1,64 +1,26 @@
 # 开发进展
 
-更新日期：2026-10-28。本页维护当前工作、已知阻塞与近期证据入口；能力细节见[能力矩阵](capabilities.md)，后续依赖见[路线图](roadmap.md)。历史任务的收尾指令保存在对应记录，不作为新任务授权。
-
-## 当前工作
-
-adapter/master 边界迁移按单一切片推进：首个纯等值非聚合标量子集导出 BoundPlan v6，由 master 做必须的语义降低；其他旧转换仍保留。当前实施和实际验证状态见[迁移记录](../work-items/adapter-master-boundary.md)，不宣称第一项整体完成。
-
-SQL 基础能力已按 `2729db7` 阶段性合入，原持续目标已暂停；当前 LocalPlan 最高 v69。窗口需求域、子查询/CTE、表达式类型和受控扩展的进度见[任务清单](sql-foundations.md)、[八项收口审计](sql-foundations-closeout.md)、[能力矩阵](capabilities.md)与[固定制品证据](../work-items/sql-foundations.md)；阶段性提交不表示总目标完成。
-
-文档职责与目录整理已完成，只修改文档和引用；检查与证据保留见[整理记录](../work-items/documentation-reorganization.md)，没有新增运行能力或新引擎验收。随后补齐了四条阅读路径、当前协议说明与部署排查入口，见[阅读路径整理记录](../work-items/documentation-reading-paths.md)。既有 Exchange/框架优化批次已分别收尾；SQL 基础能力保留上述清单中的剩余缺口；本轮公共关联域/窗口消费已单独授权，原持续目标不恢复。
-
-当前分支新增首个 RBO 切片：Filter 合并、InnerJoin 谓词下推、列需求传播与有界规则重排，四项编译规则默认开启。设计及限制见[关系规则设计](../design/data-description.md#首个-rbo-规则切片)，制品与验证状态见[RBO 首片记录](../work-items/rbo-first-slice.md)。随后已接入显式来源列统计和 Project/Filter 估计，见[统计切片](../work-items/source-statistics.md)；本轮有界估计与成本/AQE 增量见下文；一般 CBO 和 AQE 重优化仍待后续。
-
-随后处理首片范围回归中的五项既有失败：完整域 Narrow 读取的计划校验，以及自连接/diamond/恢复测试对旧图形的固定断言。修复范围和组合制品验收见[既有失败修复](../work-items/existing-five-failures.md)；首片18/23记录保留为历史制品证据。
-
-
-Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；新增三项规则默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。
-
-本轮按用户授权持续推进 RBO/CBO/AQE：已实现 opt-in 重复 Sort 清理、InnerJoin/Aggregate 等有界估计、初始 Hash/Broadcast 成本比较、AQE 子规则控制和 opt-in 稀疏广播抑制。工作基线、开关、源码对照与实际验收统一见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。后续有界NULL/范围/outer估计和Join顺序搜索见[本轮记录](../work-items/optimizer-estimates-order.md)；完整Join搜索、直方图、通用AQE重规划和性能收益仍未宣称完成。
+核对日期：2026-10-29；既有SQL/规划条目源码核对基线：`e326dd4`；集群成员增量以对应协议和工作项为准。本页维护已实现状态、主要缺口与验证证据入口；能力细节见[能力矩阵](capabilities.md)，后续依赖见[路线图](roadmap.md)。核对方式为源码与现有交付记录对照，不表示该基线重新通过完整运行验收。
 
 ## 当前实现与主要缺口
 
-| 领域 | 当前结论 | 依据与剩余边界 |
+| 领域 | 当前状态 | 边界与依据 |
 |---|---|---|
-| 计算主链路 | PG→adapter→C++ 关系优化/分布式规划→Dataset/RDD/Stage/Task→Worker/DuckDB | [设计](../design/README.md)、[框架交付](../work-items/dataset-rdd-framework.md)；不代表完整 Spark 迁移 |
-| SQL 与类型 | 公共类型 19 种；LocalPlan 最高 v69；有界子查询、共享 CTE、空关系、窗口和白名单函数已有对应范围接入 | [能力矩阵](capabilities.md)；一般 Apply/UDF、未开放类型和聚合窗口帧仍有缺口 |
-| 分布与复用 | Hash/Range、保守 Exchange 语义复用和精确单键分布沿用已有交付 | [复用集成](../work-items/exchange-reuse-main-integration.md)；已补齐有界 Dataset 属性推导与 opt-in 复合 Hash 沿用；一般属性/成本选择仍有缺口 |
-| 调度与 AQE | 共享任务调度、恢复、默认开启及显式关闭 AQE 已接通 | [框架集成](../work-items/framework-overhead-integration.md)；物理多机、HA、容量需独立验证 |
-| 性能分析 | Q14/Q64 计划优化及 SQL 框架开销专项已收尾 | [计划收尾](../work-items/q14-q64-exchange-closeout.md)、[框架集成](../work-items/sql-framework-main-integration.md)；本机固定输入证据不外推生产收益 |
+| 计算主链路 | PG→adapter→owned 关系语义→C++ master→Dataset/RDD/Stage/Task→Worker/DuckDB | [总体设计](../design/README.md)；不代表完整 Spark 迁移 |
+| adapter/master 职责 | adapter 导出绑定语义；master 在可选优化之前完成子查询、聚合、窗口、去重、切片与 ProjectSet 的必须降低；旧 adapter 通用改写链已删除 | [BoundPlan 契约](../reference/protocols/bound-plan.md)、[迁移与 main 集成证据](../work-items/adapter-semantic-migration.md)；受控支持范围不等于一般运行时 Apply |
+| SQL 与类型 | 公共类型 19 种；BoundPlan 图格式最高 v7，LocalPlan 最高 v70；有界子查询、共享 CTE、常量/空关系、窗口与白名单函数可用 | [能力矩阵](capabilities.md)；未开放类型、一般原生/Python UDF 与未证明的求值需求组合仍有缺口 |
+| RBO/CBO | 有界关系规则、来源统计、Project/Filter/Join/Aggregate 估计、可选 Join 顺序搜索和 Hash/Broadcast 成本选择可用 | [优化器框架](../reference/optimizer-framework.md)、[策略对照与依赖](roadmap.md)；完整 Join 搜索、直方图与通用成本模型仍有缺口 |
+| 分布与复用 | Hash/Range、保守 Exchange 复用、Dataset 属性推导与受控分布沿用可用 | [分布式执行](../design/distributed-execution.md)、[优化开关](../guides/deployment/cluster.md#优化开关使用手册)；一般属性与成本选择仍有缺口 |
+| 统计采集 | 本地 Parquet 页脚及已有元信息提供统计；每项指标独立标记未知与来源，缺失时保守回退 | [统计信息策略](../reference/optimizer-statistics.md)；不提供主动扫描数据补齐统计的 API/CLI |
+| 调度与 AQE | 共享任务调度、有效输出驱动的依赖恢复与 AQE 可用；总开关及子规则可独立控制，候选/核验/激活与预计/实际反馈可诊断 | [master 设计](../design/master.md)、[优化器框架](../reference/optimizer-framework.md)；AQE 修订在查询内存激活，不支持 master 重启后接管旧查询，不宣称多对象原子安装 |
+| 集群成员与扩展 | 已实现有界注册核验、上报心跳、随机重连、成员到期回收与带版本资源视图，保留旧代次围栏；当前阶段已收口 | [成员协议](../reference/protocols/cluster.md#大规模成员生命周期)、[源码对照与证据边界](../work-items/large-cluster-membership.md)；已做12000模拟成员的两机真实协议验证，不能等同物理万机生产容量或长期稳定性保证 |
+| Worker 资源份额 | 启动可配置资源总预算和 Task 槽位上限；默认 shared 单实例共享，历史 fixed 多实例切份；单实例固定份额未实现 | [需求与现状](../design/worker.md#52-单实例-task-固定份额目标尚未实现)、[待办](roadmap.md#worker-fixed-shares)；现有配置及多实例验收不能证明单实例内 Task 不越额 |
+| 性能与部署证据 | 已有固定输入的查询计划与框架开销专项证据 | [性能计量方法](../testing/benchmarking.md)、[工作项索引](../work-items/README.md)；物理多机、HA、容量和生产收益需独立验证 |
 
-本次合并的冲突处理、静态/构建检查与未验证组合见[SQL 基础能力集成记录](../work-items/sql-foundations-main-integration.md)。
+SQL 组合能力的具体限制由[能力矩阵](capabilities.md)与[SQL 转换契约](../reference/sql-foundations.md)维护；固定基线审计和任务过程见[工作项索引](../work-items/README.md)。
 
 ## 验证边界
 
-原始 TPC-DS **99/99 分批累计正确**，来自 7 份报告、5 个 binary 版本；原始 SQL 摘要、数据 manifest 与精确比较标准一致。这不是最新组合制品一次完整回归，也不是默认 20 秒内 99/99。累计证据见[收尾记录](../work-items/architecture-evolution.md#regression-means-v37)与逐条审计路径 `runs/sql-capabilities-cumulative-closeout/correctness-audit.json`（本工作树未保留）。
+支持范围由能力矩阵与实现契约维护；源码核对不等于运行验收。开发期实验、分批通过数和不同提交的成功结果不作为当前制品的全仓通过声明，也不作为部署或阅读本文的前置材料。
 
-最近一次完整原始 99 整批运行时为 `3117538`，默认 20 秒 78/99，同制品 Q88 延长后累计 79；其旧 CTE 门禁后来已补齐，不能作为当前拒绝范围。详见[历史整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。
-
-各集成记录属于不同制品，结果不能拼接成当前全仓通过：
-
-| 集成 | 实际证据 |
-|---|---|
-| [框架开销与 AQE](../work-items/framework-overhead-integration.md) | 主检查 68/68、metadata 2/2、AQE 关闭恢复 19/19 |
-| [Shuffle](../work-items/shuffle-main-integration.md) | 主检查 62/68，6 项期限/RPC 失败未复验；metadata 2/2 |
-| [类型](../work-items/type-main-integration.md) | 构建、模块边界和注册检查；复用来源验收，未重跑引擎/性能 |
-| [算子扩展](../work-items/operator-extension-main-integration.md) | 构建与静态检查；未跑组合引擎回归 |
-| [SQL 框架](../work-items/sql-framework-main-integration.md) | 来源验收复用、trace 与复现制品；集成未重跑测试 |
-| [Exchange 复用](../work-items/exchange-reuse-main-integration.md) | 来源范围证据与静态检查；不代表新整批或性能回归 |
-
-所有更早的逐版本状态、反例、未合入实验和收尾过程保留在[开发历史快照](../history/development-snapshot-2026-10-27.md)及[工作项索引](../work-items/README.md)。
-
-统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。
-
-优化器框架与策略分开推进：本轮完成[RBO/CBO/AQE源码审计与13条代表查询估计对照](../work-items/optimizer-framework-audit.md)，未新增生产策略；框架优先级和后续验收见[框架参考](../reference/optimizer-framework.md)。
-
-规则执行与诊断框架已推进：三阶段、统一内置逻辑描述、预算/停止原因、有界事件及强制校验，未扩展具体策略。契约见[框架参考](../reference/optimizer-framework.md#规则执行与诊断契约)，实际验证见[交付记录](../work-items/optimizer-rule-execution.md)。
-
-CBO候选框架已接入纯Hash/Broadcast评估、统计前提/成本单位/接受拒绝原因及原Join顺序搜索的有界汇总，策略/模型/阈值保持原范围。见[候选契约](../reference/optimizer-framework.md#cbo候选决策与诊断契约)与[实际验收](../work-items/cbo-candidate-decisions.md)。
-
-AQE候选、核验与激活诊断已接入，保持原策略/优先级，补充有界事件、阶段结果与独立advisory文件；不声称原子安装或以诊断重放。契约见[master参考](../design/master.md#aqe-候选核验和激活诊断)，验证见[本轮记录](../work-items/aqe-candidate-lifecycle.md)。
-
-
-2026-10-28公共关联域与窗口消费的有限实施，见[工作项](../work-items/sql-domain-adoption.md)；其授权和验证独立于原已暂停持续目标，不因本轮推进恢复该目标。
+需要验证当前制品时，按[测试规则](../testing/README.md)选择实际受影响的行为和环境；性能、HA、物理多机与容量结论须有对应测量，不能从本机功能实验推导。本文不维护实验流水账或原始日志索引。

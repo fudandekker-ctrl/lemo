@@ -1,8 +1,14 @@
 # 工作项与验证证据索引
 
-本目录保存固定基线的分析、实施、交付和集成记录。方案、实现和验收分别表述；来源分支的通过不能直接写成合并制品通过，累计查询正确不能当作一次完整回归。当前架构见[设计](../design/README.md)，能力见[矩阵](../development/capabilities.md)，当前状态见[开发进展](../development/README.md)。
+本目录只保留仍有独立阅读价值的源码机制对照、设计取舍和问题分析。有效结论归入设计、参考或指南；旧计划、重复集成摘要及测试计时流水账被覆盖后可以删除，不要求逐次归档。
 
-记录至少说明问题与范围、基线/制品、源码或复现依据、选定测试及环境、实际结果（含首次失败）、未验证项和原始证据路径。结束后保留历史语境；新变化另记，不把旧记录追改成最新状态。本索引按领域查找，不在此复制测试明细或逐次合并摘要。
+当前架构见[设计](../design/README.md)，支持范围见[能力矩阵](../development/capabilities.md)，后续依赖见[路线图](../development/roadmap.md)。剩余记录中的提交、试验与环境描述只属于其固定基线，不是当前制品或生产可用性的证明。`runs/` 是开发运行材料，不是本目录或产品文档必须长期维护的附件库。
+
+- [内部通信统一迁移到 gRPC](grpc-transport.md)
+- [Q23 标量 Cross Join 广播与裁列](q23-scalar-cross-broadcast.md)
+- [Q75 保留侧 Inner/Left Join 重关联](q75-left-join-reassociation.md)
+
+- [万级组群机制与固定Spark源码对照](large-cluster-membership.md)
 
 - [main 全量测试与遗留断言修复](full-regression-fixes-20261028.md)
 
@@ -14,7 +20,18 @@
 
 - [Gather 保留与消除的完整输入合同核对](gather-input-contract.md)
 
+- [删除主动扫描补齐来源统计](remove-scan-statistics-20261029.md)：保留元信息、已有统计及执行期实际统计。
+
+
 ## 前端与 SQL 接入
+
+- [TPC-DS 99 三机基线与多文件输入绑定优化](tpcds99-sf10-main-20261029.md)
+
+- [测试资源隔离与全局串行约束审计](test-resource-isolation-20261029.md)
+
+- [resident 专项夹具与公共检查去重](resident-fixture-speedup-20261029.md)
+
+- [PG 全仓观察后的标量断言修正与目录连接观测](pg-regression-observations-20261029.md)
 
 - [adapter 全量关系职责迁移：实现、验证与基线失败记录](adapter-semantic-migration.md)
 - [TPC-DS 本地小数据覆盖与缺口分析](tpcds-small-audit-20261028.md)
@@ -61,7 +78,6 @@
 - [U02：Catalog 接入本地测试页面](U02-result.md)
 - [U03：模块目录与单表 PG 前端统一](U03-result.md)
 - [SchedulerBackend 查询关闭边界](backend-query-close.md)
-- [关系作用域、FROM 子查询与安全 CTE](relational-scopes.md)
 
 ## 关系规划、算子与类型
 
@@ -81,7 +97,6 @@
 - [M01：master 基础执行控制闭环](M01-result.md)
 - [M02 实施进度与验证证据](M02-progress.md)
 - [M02：类型化 master–worker 分布式计算](M02-result.md)
-- [C++ 规划、优化与主路径 AQE 长目标](architecture-evolution.md)
 - [BLOB / PG bytea 类型接入](blob-type.md)
 - [Dataset/RDD 固定图框架收敛](dataset-rdd-framework.md)
 - [批处理 SQL 分布式执行主链路推进](distributed-batch-execution.md)
@@ -99,7 +114,6 @@
 - [其他私有 PG 慢测试复用](private-pg-expansion.md)
 - [Q14/Q64 执行计划比较与本次收尾](q14-q64-exchange-closeout.md)
 - [排名帧与选首行转换](ranking-and-distinct.md)
-- [标量函数与集合判断扩展](scalar-functions.md)
 - [Stage/Task/Worker 执行契约收敛](task-computation-contract.md)
 - [TIME / TIMESTAMPTZ 批量类型接入](temporal-types.md)
 - [TIMESTAMP 微秒无时区类型接入](timestamp-type.md)
@@ -107,6 +121,8 @@
 - [UUID 类型纵向接入](uuid-type.md)
 
 ## 调度、Shuffle 与恢复
+
+- [Task 主动状态同步与 Attempt 围栏专项](task-status-updates-20261029.md)
 
 - [E01：DuckDB 资源配置与 Worker 预算切片](E01-executor-resources.md)
 - [E01 实施与验证记录](E01-result.md)
@@ -159,9 +175,7 @@
 
 - [Q2 共享本地源读取与复测](q2-shared-local-source-20261028.md)
 
-- [TPC-DS SF10 前 20 条 / Spark SQL 三机比较（2026-10-28）](tpcds99-sf10-three-host-20261028.md)
 
-- [main 与 Spark SQL 三机实测（2026-10-28）](main-spark-three-host-comparison-20261028.md)
 
 - [任务准备、结果选择与重复 RemoteTask 编码](framework-attempt-overhead.md)
 - [查询全周期观测与 PG adapter 重复编码优化](framework-cycle-optimization.md)
@@ -169,7 +183,6 @@
 - [Stage 完成职责：移除逐 Stage 全计划重查](framework-materialization-commit.md)
 - [五条 SQL：Portal 准备复用 adapter 已生成对象](framework-portal-prepare.md)
 - [来源 RPC 完成通知与剩余框架耗时](framework-source-rpc-latency.md)
-- [SQL framework overhead: current-main continuation](framework-sql-overhead.md)
 - [五条 SQL trace：统计收尾批量校验](framework-statistics-optimization.md)
 - [Q14 / Q64 SQL 框架墙钟分解](q14-q64-framework-breakdown.md)
 - [TPC-DS 99 SQL：AQE 开关与框架耗时诊断](tpcds99-aqe-timing.md)
@@ -193,33 +206,23 @@
 
 - [resident 来源绑定提速（2026-10-28）](resident-binding-speed-2026-10-28.md)
 
-- [resident 专项分段计时与重复准备分析（2026-10-28）](resident-timing-2026-10-28.md)
 
-- [测试环境与注册修复（2026-10-28）](test-environment-repair-2026-10-28.md)
 
-- [测试组织、注册与耗时审计（2026-10-28）](test-organization-audit-2026-10-28.md)
-- [文档职责与目录整理](documentation-reorganization.md)
-- [文档阅读路径与当前内容补齐](documentation-reading-paths.md)
 - [C03 / P07 合并验证](C03-P07-integration.md)
 - [E04 main 集成与测试耗时优化](E04-integration.md)
 - [B00：第一批分支基线](baseline.md)
 - [Web 控制台与常驻服务观测：main 集成](console-observability-integration.md)
 - [分布式批处理提交验证与修复](distributed-batch-validation.md)
-- [已有Exchange语义复用与Hash沿用 main集成](exchange-reuse-main-integration.md)
-- [框架开销与AQE观测 main集成](framework-overhead-integration.md)
+- [文件下载连接复用及 main 回归修复](file-download-pooling.md)
 - [五条 SQL：来源描述检查不再构造临时旧版计划](framework-source-validation.md)
 - [P01/S01/E01 集成记录](integration-result.md)
 - [DAG 边界 main 集成与网络测试提速](master-dag-integration.md)
 - [元信息分支 main 合并](metadata-integration.md)
 - [算子扩展 main集成](operator-extension-main-integration.md)
-- [Hash/Range分布补齐 main集成](shuffle-main-integration.md)
-- [SQL框架优化与Q14/Q64墙钟分解 main集成](sql-framework-main-integration.md)
 - [开源表与 Spark 调度 main 集成](table-scheduling-integration.md)
 - [测试选择与慢网络测试拆分](test-selection.md)
 - [TPC-DS 99 条基线与首项补齐](tpcds-baseline.md)
-- [Trace分段与框架开销优化 main集成](trace-timing-main-integration.md)
 - [内部事务与 Worker 直接输出 main 集成](transactions-direct-integration.md)
-- [19种公共类型与设计收口 main集成](type-main-integration.md)
 - [Worker 输入预扫描移除：main 接入验证](worker-input-prescan-integration.md)
 
 - [2026-10-28 优化器与 SQL main 整合](main-work-integration-20261028.md)：冲突组合、远端完整回归及本地合并记录。

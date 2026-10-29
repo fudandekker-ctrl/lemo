@@ -51,21 +51,21 @@ Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包�
 
 新增普通聚合同时完善公共枚举/参数、LocalPlan v3 codec/验证、PG 数值重解、C++ 状态身份、master 合并能力和 Worker 原生绑定。`supports_partial_merge` 当前只批准已实现标量合并的普通聚合；未实现可合并状态的新聚合在同一节点内触发Complete，先保证完整组，再考虑后续中心矩或 distinct 多阶段状态。`graph_builder` 和 StagePlanner 传播内嵌片段版本，不能漏掉非 PG 构造入口。Worker 出口明确投影公共列以承接 DuckDB 内部聚合裁剪。
 
-现有 local_plan、typed_execution、typed_recovery 和 pg_resident 增补 wire、完整组、重复/NULL/空/单行、高精度去重、混合 AVG、Describe、失败重放/重算/预算；原始 TPC-DS 不改写。源码参照与实际最终验收见[完整组聚合](../work-items/architecture-evolution.md#complete-aggregates)。
+现有 local_plan、typed_execution、typed_recovery 和 pg_resident 增补 wire、完整组、重复/NULL/空/单行、高精度去重、混合 AVG、Describe、失败重放/重算/预算；原始 TPC-DS 不改写。源码参照与实际最终验收见完整组聚合。
 
 ## 无键连接与 AVG 的后续实例
 
-LocalPlan v4 新 NestedLoopJoin/原生 Average 沿用 v3 编码布局；普通新增 kind 必须同步校验器、codec 上界、版本传播、master 选择、物理来源映射与 Worker 绑定。无键连接新增分布证明，但不放宽 InnerJoin 的等值键分布校验；在 RDD 与持久 Task 两端验证右 Broadcast，不能只相信 planner 的 reason。AQE 对新形状保守保持原图。DECIMAL AVG 作为完整组状态接入，不套同名标量 merge；原始 Q28 严格比较用于发现浮点换算顺序差异。本批不扩通用优化器，详细验证见[唯一记录](../work-items/architecture-evolution.md#nested-loop-slice)。
+LocalPlan v4 新 NestedLoopJoin/原生 Average 沿用 v3 编码布局；普通新增 kind 必须同步校验器、codec 上界、版本传播、master 选择、物理来源映射与 Worker 绑定。无键连接新增分布证明，但不放宽 InnerJoin 的等值键分布校验；在 RDD 与持久 Task 两端验证右 Broadcast，不能只相信 planner 的 reason。AQE 对新形状保守保持原图。DECIMAL AVG 作为完整组状态接入，不套同名标量 merge；原始 Q28 严格比较用于发现浮点换算顺序差异。本批不扩通用优化器，详细验证见唯一记录。
 
 ## 外连接、Anti 和日期实例
 
 外连接扩展必须分开 ON 与 post-Join Filter，再推导 NULL 扩宽后的输出；不能把常量子槽当作可在匹配缺失后重算的值。除 enum/codec/master/Worker，还要更新源字段 Hash 属性证明、编译期来源关联及持久读取域校验。左侧保留与全外保留的分布要求不同；右广播不可直接用于全外未匹配右行。当前通过 LocalPlan v5 完成这些边界，未扩外连接 AQE 或分区 Hash 策略。
 
-PG 的 LEFT ... IS NULL 可能已变成 ANTI/RIGHT_ANTI；按其行语义翻译，不要求 PG 保留 SQL 外形。固定 DuckDB RIGHT_ANTI 非等值算法缺口在原生子树内换向，不改变公共坐标。DATE±INTEGER 的公共类型推导、版本校验与实际计算必须同步，避免只在 Describe 猜类型。新增 `test_pg_resident.py --case outer-joins` 只执行相关集成及其既有前置用例，默认入口仍保留全部原断言；这不是 full CTest。证据与未覆盖项见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。
+PG 的 LEFT ... IS NULL 可能已变成 ANTI/RIGHT_ANTI；按其行语义翻译，不要求 PG 保留 SQL 外形。固定 DuckDB RIGHT_ANTI 非等值算法缺口在原生子树内换向，不改变公共坐标。DATE±INTEGER 的公共类型推导、版本校验与实际计算必须同步，避免只在 Describe 猜类型。新增 `test_pg_resident.py --case outer-joins` 只执行相关集成及其既有前置用例，默认入口仍保留全部原断言；这不是 full CTest。证据与未覆盖项见本批记录。
 
 ## 集合运算实例
 
-LocalPlan v6 追加四种 INTERSECT/EXCEPT 语义，保留公共节点而由 Worker 原生后端实现局部算法。PG 17.4 flagged Append 仅属于初始物理描述，adapter 必须恢复语义左右、移除比较域中的 flag，不能把其排序/标记当作 cspark 集合定义。完整域先双 Gather；RDD/ExecutionPlan 对不完整读取明确拒绝。现有测试扩展版本/Schema、真实多分区 NULL/重复/双空、DECIMAL/DATE/text、持久计划 roundtrip，以及 `test_pg_resident.py --case set-operations`（原始权限/类型前置用例仍保留）。详见[实际交付](../work-items/architecture-evolution.md#set-operations-slice)。
+LocalPlan v6 追加四种 INTERSECT/EXCEPT 语义，保留公共节点而由 Worker 原生后端实现局部算法。PG 17.4 flagged Append 仅属于初始物理描述，adapter 必须恢复语义左右、移除比较域中的 flag，不能把其排序/标记当作 cspark 集合定义。完整域先双 Gather；RDD/ExecutionPlan 对不完整读取明确拒绝。现有测试扩展版本/Schema、真实多分区 NULL/重复/双空、DECIMAL/DATE/text、持久计划 roundtrip，以及 `test_pg_resident.py --case set-operations`（原始权限/类型前置用例仍保留）。详见实际交付。
 
 ## 整分区窗口实例
 

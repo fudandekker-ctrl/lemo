@@ -83,6 +83,18 @@ Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，
 旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。BoundPlan仍作为native信封容器，
 不以删除整个类型作为完成指标。
 
+## 基线集成
+
+分组集合批次 `4eb032b` 后，将main `bb3b260` 同步入任务分支，保留gRPC、
+TaskSet FIFO/状态通知及Shuffle writer演进。原生Worker复用现行DuckDBShuffleWriter，
+显式传递PartitionWriteMode，成员inventory继续广告Task18/Remote7并保留status1/lease1。
+所选交互验证为原生片段/网络/PG、Task协议与成员、结果消费、typed execution、transport、
+Shuffle物化及文档/模块检查；网络子Worker显式走partitioned buffering。
+准备报告 `runs/test-runner/20261029T165923Z-b8796f91/report.json` 通过；
+交互报告 `runs/test-runner/20261029T170619Z-955ba10d/report.json` 所选10项引擎/合同及documentation通过。
+小规模分区缓冲验证不构成内存压力spill或物理多机容量证明。
+这不是迁移完成或向main交付，仍须继续下列入口/能力门槛。
+
 ## 当前下一批
 
 M1首批公共类型字面值与参数已完成：14个PG公共类型表示，typed literal/NULL跨codec/独立实例，

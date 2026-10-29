@@ -72,7 +72,7 @@ def finish(endpoint,id,expected='succeeded'):
     assert terminal==expected,cli('cluster-status',endpoint,id)
 
 def worker(coordinator,name):
-    return start([binary,'join-worker',coordinator,'127.0.0.1:0',root/name],root/name,'worker')
+    return start([binary,'join-worker',coordinator,'127.0.0.1:0',root/name,'--heartbeat-ms','250'],root/name,'worker')
 
 def stop(proc):
     if proc.poll() is None:
@@ -93,6 +93,9 @@ try:
     w1,e1,_=worker(address,'w1');w2,e2,_=worker(address,'w2')
     wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
     finish(address,'before-join')
+    initial_job=next((root/'fixture').glob('session-*/before-join'))
+    initial_control=json.loads((initial_job/'coordinator-timings.json').read_text())['control']
+    assert initial_control['phases']['result_status']['calls']==2,initial_control
     cli('cluster-submit',address,'before-join','--sql','fast') # exact retry is idempotent
     cli('cluster-submit',address,'before-join','--sql','slow',ok=False)
     # Admission order alone does not block capacity while an earlier compiler waits.
@@ -135,6 +138,8 @@ try:
         assert len(selected)==count and len({row[1] for row in selected})==count,selected
         assert all(any(field.startswith('round=') and int(field.split('=')[1])>0 for field in row) for row in selected),selected
         assert not (job/'stages.log').exists() and not (job/'stage-rounds').exists()
+        control=json.loads((job/'coordinator-timings.json').read_text())['control']
+        assert control['phases']['result_status']['calls']==count,control
     wait(lambda: all(m['reserved']==0 for m in members(address)))
     # Cancel a waiting query and verify the next query can use the released queue.
     cli('cluster-submit',address,'queue-head','--sql','slow-many')

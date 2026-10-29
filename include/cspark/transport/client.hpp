@@ -10,7 +10,7 @@ struct NetworkStats {
     uint64_t executions = 0;
 };
 
-// Generic metadata RPC and artifact transfer; no query/task execution dependency.
+// Shared gRPC unary calls and streaming artifact transfer; no query/task execution dependency.
 class RpcClient {
 public:
     explicit RpcClient(Endpoint endpoint, int timeout_ms = 500);

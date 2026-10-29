@@ -30,11 +30,11 @@
 
 后一个更新须等待前一个完成后提交；示例不表示两条更新可无等待连续执行。响应为 `CSPARK_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`；config 为有版本的 `CSPARK_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial`。`effective` 是最后核对的配置；unavailable 时不能据它推断当前实例仍可用。`confirmed_revision` 是 master 已确认的版本；独立 Worker 等于本地生效版本，托管 Worker 的配置整体确认需等心跳核对。历史幂等重放返回该请求回执，不冒充当前最新状态；读取当前状态用 get。
 
-- 内存、spill 和分段调度参数等不改变实际实例线程数的在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。
+- 内存、spill 和分段调度参数等不改变实际实例线程数的在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。spill SET/RESET 失败后强制恢复旧值，同时核对 DuckDB 配置记录和已初始化的实际 swap 上限；恢复未确认时后续回滚仍强制重试，不能因缓存额度相等跳过。
 - 实际实例线程数变化报告 draining，停止新接纳，等已接收任务退出后对同一实例执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
-- 模式切换与 fixed 槽位增减报告 draining，拒绝新的本地接纳，等待已接收的排队/活动/取消中任务退出，再原地重建实例。保留 Worker incarnation、网络服务、已发布输出及恢复证据；不调用会取消业务任务的 stop。
+- 模式切换与 fixed 槽位增减报告 draining，拒绝新的本地接纳，等待已接收的排队/活动/取消中任务退出，再原地重建实例。保留 Worker incarnation、网络服务、已发布输出及恢复证据；不调用会取消业务任务的 stop。实例重建失败时清除部分实例；`WorkerNode` 重试相同目标也必须重新创建完整实例集合，不能因配置值相同而空操作成功。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
-- 多参数、多实例 SET 不构成原子事务；失败时尝试恢复全部实例。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。
+- 多参数、多实例 SET 不构成原子事务；失败时尝试恢复全部实例。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
 - 请求及应用状态保存在 Worker root 的 `resources.state`，历史请求/生效配置分别保留 `resource-request-*.state`、`resource-revision-*.state`。同 ID 同内容可重试；ID 冲突、过期 revision、并行更新与未知模式明确拒绝。接受过管理更新后，持久配置优先于启动环境；未接受过管理更新则重启读取环境配置。重启时无在途本地执行，恢复持久 pending 目标并重新核对实例。
 
 实现归属：`WorkerNode` 管理实例组织及 SET/恢复；`DuckDBInstance` 管理单实例实际设置；`WorkerServer` 管理异步更新、持久回执、接纳围栏及 Attempt 版本。master `ClusterRegistry` 依据 inventory v2 的资源版本接受合法容量变化，保留 incarnation/registration 与预留账本。更新中成员标记 updating，停止新的全局预留，已有工作和输出仍有效。旧 inventory v1 可读取，但旧 master 不支持新 Worker 的 inventory v2，不能宣称混合版本滚动兼容。
@@ -76,7 +76,7 @@ Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WO
 
 可选 `CSPARK_WORKER_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v2.0.0 的默认 spill 限制，0 禁止磁盘 spill。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
 
-v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。验收包含真实写盘限制，不能只检查 `current_setting`。
+历史 v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。该反例属于旧版本，不推断 2.0.0 仍有相同缺陷；当前保留显式 SET 与真实写盘限制验收，不能只检查 `current_setting`。依赖升级依据见[2.0.0 审计](../../work-items/duckdb-2-upgrade-audit.md)。
 
 输入视图、`computed` 临时表和 profiling 参数按连接隔离；输出与 HDFS bridge 仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
 
@@ -113,3 +113,10 @@ Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `C
 聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。命令 14 的流水计时采用 v5，命令 17 的外层阶段格式不变；具体解释见 task-protocol.md。推进与验证见 work-items/input-compute-pipeline.md。
 
 2.0.0 的兼容计算 profile 显式启用 `legacy_metrics_format=true`，先选 JSON 再设置 `.json` 输出路径，保持现有摘要消费者字段。该上游格式开关已弃用；新格式迁移不在本次升级范围内。升级源码和验证边界见[审计记录](../../work-items/duckdb-2-upgrade-audit.md)。
+
+<a id="shuffle-storage-policy"></a>
+## 物化 Shuffle 存储选择
+
+`CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 保留显式对照路径，完整桶文件写出后再合并为每端口容器，由文件服务返回对应区间。后者减少最终文件数，但增加复制及峰值磁盘占用，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/distributed-execution.md#shuffle-materialization)。
+
+`CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 独立控制 Worker 编码适配，启动时固定，默认 `immediate`，空值/未知值拒绝启动。`partitioned` 先在共享 DuckDB 实例的受管列集合中缓冲多桶 Hash/Range 数据，按原内存/临时磁盘预算 spill，结束后逐桶按批次编码最终 Parquet；Single、单桶和表输出沿原路径。与存储选择正交，例如 `partitioned` + `direct` 不做事后容器复制。此选项仍需按数据形状测量，可能增加内存复制、spill IO 和小行组；不自动切换，也不保证加速。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。

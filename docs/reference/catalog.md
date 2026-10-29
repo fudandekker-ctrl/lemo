@@ -36,13 +36,13 @@ mkdir -p runs/catalog
 
 端口 0 自动分配；实际地址写入 SESSION_DIRECTORY/endpoint。数据库文件在会话目录之外，可用相同数据库和新的会话目录重启。当前用进程信号停止服务，不提供远程关闭命令。
 
-`CatalogClient(Endpoint)` 提供 commit/load/committed，与 CatalogStore 的输入输出一致。服务复用现有 CSP1 有界线程池与 8 MiB 元信息帧限制，新增传输命令 6；只有配置了服务处理器的端点可处理该命令。消息以 `CSPARK_CATALOG 1` 开头，操作为 commit、load、committed；响应为 ok、absent、conflict、error。整数、字段数量、Schema、版本及尾部内容均严格检查。load 的 wire revision=0 表示当前版本；公开客户端显式历史版本必须为正数。
+`CatalogClient(Endpoint)` 提供 commit/load/committed，与 CatalogStore 的输入输出一致。服务复用统一 gRPC Call、有界控制工作池与 8 MiB 元信息正文限制，使用角色命令 6；只有配置了服务处理器的端点可处理该命令。消息以 `CSPARK_CATALOG 1` 开头，操作为 commit、load、committed；响应为 ok、absent、conflict、error。整数、字段数量、Schema、版本及尾部内容均严格检查。load 的 wire revision=0 表示当前版本；公开客户端显式历史版本必须为正数。
 
 应用冲突保持 CatalogConflict 类型；传输超时/断连作为 NetworkError 传播，不据此断言提交失败。调用者应保留请求 ID，通过 committed 查询或原样重试恢复结果。当前不提供自动无限重试。
 
 这是可信网络内部协议，不是 Iceberg REST Catalog，也未提供认证/TLS。当前服务接受元信息指针提交，仍要求未来 TableFormat 层验证对象与 Schema；尚不能发布为面向不可信客户端的通用写入接口。
 
-`catalog_service` 测试通过公开 CLI 启动独立进程，验证远程创建、幂等、冲突类型、固定旧版本、畸形消息拒绝，并在已完成提交后 SIGKILL/重启，检查提交记录与旧请求重放。该测试不覆盖事务中途崩溃或丢失提交响应。因为复用了网络传输层，本轮同时运行 network_cluster 聚焦回归。
+`catalog_service` 测试通过公开 CLI 启动独立进程，验证远程创建、幂等、冲突类型、固定旧版本、畸形消息拒绝，并在已完成提交后 SIGKILL/重启，检查提交记录与旧请求重放。该测试不覆盖事务中途崩溃或丢失提交响应。固定制品的网络与目录验证范围见[工作项索引](../work-items/README.md)。
 
 ## Durable write intent
 
@@ -230,7 +230,7 @@ previous/next 必须保持 request ID、table ID、名称及完整 Schema，预�
 
 该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。新增 `revision-conflict` 响应映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。服务和客户端需一起升级，旧客户端不识别新增响应。
 
-本轮已增加实现及回归用例，按用户要求没有运行测试；既有验证记录不涵盖此扩展。
+实现与最初仅编译的验证边界见[T03 记录](../work-items/T03-append-retry.md)；后续组合制品的运行验收见[事务集成记录](../work-items/transactions-direct-integration.md)，两者按各自基线解释。
 
 ## 两层引用索引（T05）
 
@@ -250,4 +250,4 @@ C++ Store/Client 新接口及 `CSPARK_CATALOG 1` wire：
 
 原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。旧查询接口完整展开且最多 10000 项/1 MiB，超限报错指向新索引查询；旧 backfill 不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
 
-这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。本轮未运行测试。
+这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。实现与最初仅编译的边界见[T05 记录](../work-items/T05-reference-groups.md)，后续运行证据见[事务集成记录](../work-items/transactions-direct-integration.md)。

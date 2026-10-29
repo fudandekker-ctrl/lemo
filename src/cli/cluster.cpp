@@ -63,11 +63,10 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off] [--analyze-statistics on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
-        cspark::NetworkOptions execution_options;
+        cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::RelationalOptimizerOptions optimizer;
-        bool analyze_statistics = false;
         std::set<std::string> shared_tables;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
@@ -76,10 +75,6 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
-            else if(option=="--analyze-statistics") {
-                require(value=="on" || value=="off","--analyze-statistics requires on or off");
-                analyze_statistics=value=="on";
-            }
             else if(option=="--optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--optimizer-rule requires NAME=on|off");
                 const auto state=value.substr(equal+1);require(state=="on" || state=="off","--optimizer-rule requires NAME=on|off");
@@ -101,6 +96,10 @@ bool run_cluster_cli(int argc,char **argv) {
                 int timeout=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),timeout);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && timeout>0 && timeout<=3600000,"Coordinator timeout must be 1..3600000 ms");
                 if(option=="--task-timeout-ms")execution_options.task_timeout_ms=timeout;else execution_options.admission_timeout_ms=timeout;
+            }
+            else if(option=="--member-lease-ms") {
+                const auto parsed=std::from_chars(value.data(),value.data()+value.size(),member_lease_ms);
+                require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && member_lease_ms>=500 && member_lease_ms<=3600000,"member lease must be 500..3600000 ms");
             }
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
@@ -132,10 +131,9 @@ bool run_cluster_cli(int argc,char **argv) {
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         scan.validate();
         require(!sql_compat || shared_tables.empty(),"shared tables require the typed frontend");
-        require(!analyze_statistics || !tables.empty(),"--analyze-statistics on requires a local --table source");
         for(auto &entry:tables)entry.second=shared_tables.count(entry.first) ?
-            cspark::discover_shared_parquet_table(entry.second.files,analyze_statistics) :
-            cspark::discover_parquet_table(entry.second.files,analyze_statistics);
+            cspark::discover_shared_parquet_table(entry.second.files) :
+            cspark::discover_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);
@@ -171,7 +169,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(plan.native_query)return cspark::CompiledQuery(cspark::compile_native_query(plan,fixed,partitions));
                 return cspark::compile_feedback_query(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
             };
-        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,
+        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
@@ -214,12 +212,19 @@ bool run_cluster_cli(int argc,char **argv) {
         wait_for_stop(); return true;
     }
     if (command=="join-worker") {
-        require(argc==5 || (argc==7 && std::string(argv[5])=="--advertise-host"),
-            "join-worker COORDINATOR HOST:PORT ROOT [--advertise-host HOST]");
-        const auto bind=bind_endpoint(argv[3]);
-        cspark::WorkerServer worker(bind,argc==7?argv[6]:bind.host,argv[4]);
+        require(argc>=5 && (argc-5)%2==0,"join-worker COORDINATOR HOST:PORT ROOT [--advertise-host HOST] [--heartbeat-ms MS]");
+        const auto bind=bind_endpoint(argv[3]);std::string advertise=bind.host;int heartbeat_ms=10000;
+        for (int i=5;i<argc;i+=2) {
+            const std::string option=argv[i],value=argv[i+1];
+            if (option=="--advertise-host") advertise=value;
+            else if (option=="--heartbeat-ms") {
+                const auto parsed=std::from_chars(value.data(),value.data()+value.size(),heartbeat_ms);
+                require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && heartbeat_ms>=50 && heartbeat_ms<=60000,"heartbeat must be 50..60000 ms");
+            } else throw std::invalid_argument("unknown Worker membership option");
+        }
+        cspark::WorkerServer worker(bind,advertise,argv[4]);
         worker.set_cluster_registration(""); worker.start();
-        cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),worker);
+        cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),worker,heartbeat_ms);
         std::cout<<"worker="<<worker.endpoint().str()<<" id="<<worker.worker_id()<<" incarnation="<<worker.incarnation()<<std::endl;
         wait_for_stop(); return true;
     }

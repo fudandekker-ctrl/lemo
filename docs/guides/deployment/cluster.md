@@ -2,6 +2,8 @@
 
 默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
+需要重复部署独立 Linux/Docker 集群时，使用[统一部署脚本](script.md)；版本打包、动态库检查、分发与验收在那里维护。
+
 ## 部署前准备
 
 首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
@@ -25,7 +27,7 @@
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
-按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，恢复保留原上下文及已提交修订。
+按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
 
 ```sh
 ./build/cspark cluster-members 127.0.0.1:19090
@@ -84,21 +86,48 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 - 常驻PG/psql业务：在 `coordinator-serve` 启动时配置，作用于该Coordinator后续新编译的查询。修改时正常重启服务，不清理原查询目录；先妥善处理在途查询。
 - `sql` / `explain`：为本次编译传参，正常SQL编译仍要求已有 `CSPARK_FRONTEND_DSN`；显式 `--bound-plan` 可使用已有语义输入。`sql` 的输出目录必须新建。
 - 不是SQL `SET` 参数，也不是Worker参数；`cluster-sql` / `cluster-submit` 不接收这些编译开关，应配置服务端。
-- 保存的执行计划已经固定选择；改变开关不会修改旧图，恢复仍按原图执行。关闭优化不关闭类型、NULL、分区兼容、行袋及发布校验，显式共享输出边界继续保留。
+- 已编译的执行计划固定选择；改变开关不会修改活跃查询的原图，旧诊断计划不授权重启续跑。关闭优化不关闭类型、NULL、分区兼容、行袋及发布校验，显式共享输出边界继续保留。
 
-### 本轮三项默认关闭的规则
+### 编译规则清单
 
-|规则名|默认|作用与边界|
+源码核对：`e82816c` 的 `relational_optimizer.cpp` 内置描述与 `relational_optimizer.hpp`、`plan/dataset.hpp` 默认配置。共 26 项，21 项默认开启、5 项默认关闭；AQE 子规则是独立配置，不计入本表。其他文档引用此表，不再复制数量和默认值。
+
+| 规则名 | 默认 | 作用 |
 |---|---|---|
-|`auto-mapjoin`|off|执行前根据来源统计自动选广播。仅Auto等值InnerJoin可选任一侧，LeftSemiJoin只选右侧；保留Probe分区。未知或超限仍选Hash。|
-|`projection-normalization`|off|批处理单消费者安全纯投影链，帮助后续识别完整生产等价；保留类型、NULL、求值及独立输出边界。|
-|`composite-hash-satisfaction`|off|追踪多列隐藏Hash的有序列来源，已有相同桶布局可满足后续要求时沿用分区，避免重复Shuffle。|
+| `remove-identity-project` | on | 删除恒等投影 |
+| `collapse-project` | on | 安全投影合并 |
+| `push-filter` | on | Filter 穿过安全 Project |
+| `combine-filters` | on | 合并单消费者相邻安全 Filter |
+| `push-join-predicates` | on | InnerJoin 单侧谓词下推与跨侧条件归入 Join |
+| `prune-columns` | on | 传播列需求并裁剪输入/输出 |
+| `reorder-inner-joins` | on | 有界 InnerJoin 启发式重排 |
+| `prune-project` | on | 投影裁列 |
+| `reassociate-join` | on | 受限 Join 重关联 |
+| `project-join-keys` | on | Join 键投影 |
+| `top-k` | on | 有界 Top-K 选择 |
+| `range-sort` | on | 末端 Range 排序 |
+| `hash-satisfaction` | on | 已有单键 Hash 满足要求 |
+| `single-satisfaction` | on | 已有 Single 满足要求 |
+| `semi-hash-propagation` | on | SemiJoin 同键属性传递 |
+| `aggregate-hash-propagation` | on | 聚合分组键属性传递 |
+| `exchange-reuse` | on | 完整生产等价的 Exchange 复用 |
+| `aggregate-exchange-reuse` | on | 受控聚合及相关算子的 Exchange 复用扩展 |
+| `bucket-reuse` | on | Hash 桶数整除兼容复用 |
+| `source-packing-reuse` | on | 直接来源扫描打包不同仍可复用 |
+| `auto-mapjoin` | on | 来源统计驱动的初始自动广播 |
+| `projection-normalization` | off | 安全纯投影链规范化 |
+| `composite-hash-satisfaction` | off | 复合 Hash 分布沿用 |
+| `redundant-sort` | off | 相邻相同直接字段 Sort 清理 |
+| `cost-based-join` | off | 有界 Hash/Broadcast 传输成本比较 |
+| `cost-based-reorder` | off | 有预算的左深 Join 顺序搜索 |
+
+### MapJoin、投影规范化与复合 Hash 沿用
 
 `--projection-normalization on|off` 是第二项的兼容别名，与 `--optimizer-rule projection-normalization=on|off` 修改同一字段，仍按参数顺序最后一个值生效。
 
-MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤比例，不推测Join/Aggregate等中间结果规模。候选限制：来源stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。stored bytes是压缩文件量，不是解压后Hash表内存，限制是规划启发式；本轮没有新增阈值CLI。显式 `sql` / `explain --join-strategy shuffle` 不会被自动MapJoin覆盖；`--join-strategy broadcast-right` 仍是原有显式策略，不是自动选择。
+MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤比例，不推测Join/Aggregate等中间结果规模。候选限制：来源stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。stored bytes是压缩文件量，不是解压后Hash表内存，限制是规划启发式；阈值不提供 CLI 配置。显式 `sql` / `explain --join-strategy shuffle` 不会被自动MapJoin覆盖；`--join-strategy broadcast-right` 仍是原有显式策略，不是自动选择。
 
-先只试MapJoin，其他两项保持默认关闭；以下命令替换README中的Coordinator启动命令，Worker和常驻PG部署方式不变：
+MapJoin 默认开启，其他两项保持默认关闭；以下命令显式写出默认设置，Worker和常驻PG部署方式不变。需要关闭时改为 `--optimizer-rule auto-mapjoin=off`：
 
 ```sh
 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator-mapjoin \
@@ -114,7 +143,7 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 --optimizer-rule composite-hash-satisfaction=on
 ```
 
-上述片段是追加参数，不是单独命令。回退本轮三项新规则时分别改为 `off`，或省略这三项以使用默认值；已有Exchange复用仍保持默认开启。
+上述片段是追加参数，不是单独命令。关闭上述三项规则时分别改为 `off`；省略参数时采用上表默认值；已有Exchange复用仍保持默认开启。
 
 单次查看计划的完整示例（来源文件需存在，SQL编译服务须已部署）：
 
@@ -129,30 +158,7 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 
 此示例使用同表自连接展示MapJoin配置；是否触发取决于来源统计及阈值，可通过计划说明检查。
 
-### 默认开启的20项规则
-
-|规则名|作用|
-|---|---|
-|`remove-identity-project`|删除恒等投影|
-|`collapse-project`|原有投影合并|
-|`push-filter`|Filter穿过安全Project|
-|`combine-filters`|合并单消费者的相邻安全Filter|
-|`push-join-predicates`|InnerJoin单侧谓词下推，Filter跨侧条件归入Join|
-|`prune-columns`|传播列需求，裁剪Project/InnerJoin输出并缩窄Join/聚合输入|
-|`reorder-inner-joins`|有界InnerJoin规则重排，优先连接有条件的关系|
-|`prune-project`|投影裁列|
-|`reassociate-join`|受限Join重排|
-|`project-join-keys`|Join键投影优化|
-|`top-k`|有界TopK选择|
-|`range-sort`|末端Range排序选择|
-|`hash-satisfaction`|已有单键Hash满足要求|
-|`single-satisfaction`|已有Single满足要求|
-|`semi-hash-propagation`|SemiJoin同键属性传递|
-|`aggregate-hash-propagation`|聚合分组键属性传递|
-|`exchange-reuse`|完整生产计算等价的已有Exchange复用|
-|`aggregate-exchange-reuse`|将上述复用扩展到AVG/SUM、已准入可失败表达式、Scalar/Empty/Gather|
-|`bucket-reuse`|Hash桶数整除兼容复用|
-|`source-packing-reuse`|直接来源扫描打包不同仍可复用|
+### 规则依赖与回退
 
 四项 RBO 规则复用编译开关、改写记录和预算；适用条件及保守边界见[关系规则设计](../../design/data-description.md#首个-rbo-规则切片)。它们不启用 CBO 或修改 AQE。只回退这四项时分别追加 `combine-filters=off`、`push-join-predicates=off`、`prune-columns=off`、`reorder-inner-joins=off`，每项前均加 `--optimizer-rule`；已有规则继续独立生效。
 
@@ -162,33 +168,39 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 
 ### AQE、检查与性能对照
 
-`coordinator-serve --aqe on|off` 是独立的运行时总开关，默认on；AQE子策略目前尚未逐条拆分。它与执行前MapJoin、投影规范化和复合Hash沿用不是同一个开关。隔离初始规划效果时在服务启动参数中使用 `--aqe off`，正常默认值保持on。
+`coordinator-serve --aqe on|off` 是独立的运行时总开关，默认on；AQE 子策略可通过 `--aqe-rule` 独立控制，名称、默认值及总开关关系见下文 `--aqe-rule` 参数说明。它与执行前MapJoin、投影规范化和复合Hash沿用不是同一个开关。隔离初始规划效果时在服务启动参数中使用 `--aqe off`，正常默认值保持on。
 
 `explain` 的计划说明包含 `optimizer_rules=...`；投影另有 `projection_normalization` / `normalization_rewrites`，MapJoin触发时说明包含 `auto MapJoin build=0|1`、来源规模及阈值（0是左侧，1是右侧）。先确认配置与触发原因，再核对结果、实际保存执行图中的Stage和Exchange。Exchange/Stage编号可以不连续，不能按最大编号计数；一条规则没触发时先检查统计是否缺失、规模是否超限或算子是否不在支持范围。
+
+SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整基线与聚焦优化记录](../../work-items/tpcds99-sf10-main-20261029.md)。它不改变上述全局默认值；对已验证的专用工作负载，可保留现有数据、资源及 AQE 设置，仅显式启用 `auto-mapjoin`，并保留无收益、退化及失败查询。
 
 同一数据、制品和并行度下逐项开关对照，保持AQE配置一致，分别记录结果、实际Stage/Exchange和请求耗时；不要把Stage减少直接视为提速。当前SF0.01原Q14/Q64：默认46/49个Stage，仅MapJoin为36/27，三项组合为29/27；同制品三轮测量的Q14组合耗时中位数高于默认，因此三项继续默认off。这只是本机小数据证据。完整制品、结果及性能样本见[验收记录](../../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
 
 
 ## FIFO 与执行诊断
 
-真实集群在 Registry 同一把容量锁下检查前序就绪任务、成员资格并预留，防止槽位在探测与预留之间释放时后序查询插队。master 按查询接纳顺序裁决已就绪任务，查询内按就绪登记顺序；仅排队或编译中的前序查询不占槽，不抢占在途任务。前序任务在可用节点上无法执行时，后续查询可以使用剩余容量。普通重试保留查询优先级，输入丢失的依赖修复经原查询协调器重新提交任务子集，不改变固定计划。输入失效时该任务集先退役并停止新派发，后台核对旧在途执行；DAG 可以组织必要上游修复，其他查询及无关分支继续使用可用容量。未知终止仍保留预留。
+master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，再让各 TaskSet 的 pending 队列消费共享资源 offers。顺序不再按单个 Task 的全局就绪登记时间确定。同一注册表一轮共享容量快照，预留时仍原子核对当前成员资格和容量；资源变化可以使快照过期，但不能超额预留。仅排队或编译中的前序查询不占槽，不抢占在途任务；无可用资源的 TaskSet 允许后续使用剩余容量。查询状态锁忙时跳过该查询，避免其准备工作阻塞其他查询，此时不保证严格先后。普通重试保留查询优先级；输入失效使原 TaskSet 退役，DAG 在原查询内提交新的缺失任务子集，未知终止仍保留预留。
 
 ```sh
 ./build/cspark cluster-diagnostics 127.0.0.1:19090
 ./build/cspark cluster-release 127.0.0.1:19090 example-001
 ```
 
-`diagnostics` 返回 FIFO 接纳序号、就绪数量、累计派发数和等待原因（`no_ready_tasks` / `waiting_capacity` / `fifo_predecessor`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 ready-to-reserve 的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
+`diagnostics` 返回 FIFO 接纳序号、TaskSet pending 总数、累计派发数和等待状态（`no_ready_tasks` / `waiting_capacity`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 任务自进入 pending 至预留成功的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
 
 查询目录 `stages.log` 记录依赖等待、就绪、提交、完成、失效、失败及取消；`stage-rounds/` 标记消费过的轮次。恢复时仍须重验原有 Attempt 检查点与输出；Stage 日志不能作为结果证据。`events.log` 保留原有列并追加 `round=N` 关联执行轮次；恢复的旧 Attempt 没有新轮次证据时为 0。成功与失败 Attempt 不合计为有效数据统计。
 
-旧 SQL 兼容接口结果完成后仍由客户端持有消费权，不自动删除；新类型化计划接口另有消费租约和结果游标引用。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。该操作会放弃此查询的手动恢复资料，需在结果消费完成后调用。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
+旧 SQL 兼容接口结果完成后仍由客户端持有消费权，不自动删除；新类型化计划接口另有消费租约和结果游标引用。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。需在结果消费完成后调用；保留的诊断资料不提供查询重启恢复。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
 
 ## 成员与资源
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-Worker 主动每 500ms 心跳；Coordinator 对 Worker 反向读取 inventory，默认 5000ms 未完成有效心跳即标记 lost。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+
+大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
+
+按1万以上Worker准备部署时，master入口的32768连接上限包含空闲长连接、查询客户端和其他RPC。应按实际连接数与其他文件预留配置服务进程的文件描述符软/硬上限，例如至少65536，并核对操作系统listen backlog限制；服务管理器或容器的限制也需一致。普通Worker/其他服务仍使用小型默认连接预算。代码边界和12000逻辑成员测试不代表已完成同等机器/进程数的物理集群容量验收，相关源码取舍见[组群机制对照](../../work-items/large-cluster-membership.md)。
 
 members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
 
@@ -197,15 +209,15 @@ members 每行字段为 ID、incarnation、registration、endpoint、state、slo
 ./build/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
 ```
 
-draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。心跳会重试未完成的 query close 以回收资源。
+draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。新上报心跳路径将未完成的 query close 交给有界后台核对，只有确认关闭后才回收对应资源；旧心跳接口保留同步核对。
 
-Worker 重连前清空本地 admission token，注册成功后安装新 token。迟到 submit 若 token 过期被拒绝；尚待注册则返回 busy。已运行任务不因换 token 自动消失；Coordinator 只能在同一注册代租约有效时选中结果。任务依然保存 Attempt reservation、请求、选择日志、查询终态和物化统计，沿用原重试/lineage 修复路径。
+Worker 初次加入或收到master明确的重新注册要求时清空本地 admission token，注册成功后安装返回的 token；短暂通信失败和丢确认保留原关系重试。迟到 submit 若 token 过期被拒绝；尚待注册则返回 busy。已运行任务不因换 token 自动消失；Coordinator 只能在同一注册代租约有效时选中结果。任务依然保存 Attempt reservation、请求、选择日志、查询终态和物化统计，沿用原重试/lineage 修复路径。
 
 ## 服务边界与关闭
 
-当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述就绪任务 FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
+当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述 TaskSet FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
 
-Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。持久查询目录和原恢复工具保留，人工恢复需在原入口的约束下使用；不可把此能力当作 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
+Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。查询目录可保留计划与诊断，但旧续跑工具已撤下；未完成查询需重新提交，不提供 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
 
 SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQE 已接入，独立 Shuffle Service、HA 和容量仍需独立工作与验证。
 
@@ -214,22 +226,22 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 输入下载准入、广播 payload、结果保留和本地结果暂存分别计量，不与 DuckDB 内存预算混为一谈。完整分区需能容纳在相应预算内；删除失败或在途发送未排空时不能提前归还容量。字段、默认预算和能力协商见[集群协议参考](../../reference/protocols/cluster.md)。
 
-服务重启不会自动接管所有旧查询；人工续跑、发布核对和表交接见[恢复指南](../recovery.md)。查询执行终态、消费失效和资源释放分别处理。
+服务重启不会自动接管所有旧查询；未完成查询的重新提交及原生表提交边界见[查询失败指南](../recovery.md)。查询执行终态、消费失效和资源释放分别处理。
 
-### 显式分析本地来源统计
+### 本地来源元信息统计
 
-explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。默认另有本地页脚低成本统计；缺失指标保持未知。采集值供关系估计与显式CBO选项使用，AQE仍使用有效输出规模。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。
+来源统计只读取文件页脚/已有元信息；缺失指标保持未知，不提供额外扫描数据补齐统计的开关。已有来源统计供关系估计与显式 CBO 选项使用，AQE 仍读取有效输出的实际规模。详情见[来源元信息与固定文件约定](../../reference/scan-planning.md#来源元信息统计)。
 
 <a id="optimizer-rule-controls"></a>
 ### RBO、成本选择和 AQE 子规则
 
-新增编译开关 `--optimizer-rule redundant-sort=on`、`--optimizer-rule cost-based-join=on` 均默认关闭，分别清理相邻相同字段排序和启用有界 Hash/Broadcast 传输成本比较。来源分析与成本开关独立；没有列统计仍可利用固定宽度/行数，未知或溢出保留 Hash。显式 Join 策略优先于成本，可用取值以 CLI 原接口为准。
+编译开关 `--optimizer-rule redundant-sort=on`、`--optimizer-rule cost-based-join=on` 均默认关闭，分别清理相邻相同字段排序和启用有界 Hash/Broadcast 传输成本比较。来源分析与成本开关独立；没有列统计仍可利用固定宽度/行数，未知或溢出保留 Hash。显式 Join 策略优先于成本，可用取值以 CLI 原接口为准。
 
-sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coalesce=off`、`broadcast=off`、`skew=off` 可逐项关闭（默认均开启），`--aqe-rule avoid-sparse-broadcast=on` 启用非空桶比例低于20%时的广播抑制（默认关闭）。每项均需重复写完整 `--aqe-rule` 参数，未知名称/非 on-off 状态拒绝。总开关 off 时子规则 on 不生效。子规则仅控制新提交查询；已保存执行修订仍按原恢复契约验证和重放，不会被当前开关撤销。详见[机制和限制](../../design/data-description.md#optimizer-rbo-cbo-aqe)。
+sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coalesce=off`、`broadcast=off`、`skew=off` 可逐项关闭（默认均开启），`--aqe-rule avoid-sparse-broadcast=on` 启用非空桶比例低于20%时的广播抑制（默认关闭）。每项均需重复写完整 `--aqe-rule` 参数，未知名称/非 on-off 状态拒绝。总开关 off 时子规则 on 不生效。子规则仅控制新提交查询；活跃查询的已安装内存修订不会被后续配置撤销；master 退出后查询失败，不重放旧修订。详见[机制和限制](../../design/data-description.md#optimizer-rbo-cbo-aqe)。
 
 ### Join 顺序搜索开关
 
-`--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。要利用本地来源统计，可同时显式加 `--analyze-statistics on`；分析仍是完整扫描，不自动后台刷新。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
+`--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。本地来源统计来自页脚/已有元信息，信息不足时保守回退，不扫描补齐。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
 
 ### 所有 Worker 均有本地副本
 

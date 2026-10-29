@@ -6,22 +6,284 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
+#include "../../src/worker/resource_publication.hpp"
+#include <fstream>
 #include <filesystem>
 #include <iostream>
 #include <thread>
 #include <mutex>
 #include <sstream>
 #include <iomanip>
+#include <future>
 #include <unistd.h>
 
 namespace fs=std::filesystem;
 using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
-int main() {
+void reported_membership(const fs::path &root) {
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
+    ClusterRegistry registry(500,1000);
+    std::atomic<unsigned> registrations{0},reports{0};
+    std::atomic<bool> drop_ack{true},outage{false};
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master",[&](const std::string &request) {
+        if (request.find(" register_with_lease ")!=std::string::npos) ++registrations;
+        if (outage) throw NetworkError("fixture temporary control-plane outage");
+        std::string response;check(handle_membership_request(registry,request,response),"membership command unhandled");
+        if (request.find(" heartbeat_report ")!=std::string::npos) {
+            ++reports;
+            if (drop_ack.exchange(false)) throw NetworkError("fixture lost heartbeat ACK");
+        }
+        return response;
+    });master.start();
+    {
+        WorkerRegistration registration(master.endpoint(),worker,50);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (reports<3) {
+            check(std::chrono::steady_clock::now()<deadline,"reported heartbeat retry deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(registrations==1,"lost heartbeat ACK discarded a live registration");
+        const auto original=registry.members().at(0).worker.registration;
+        outage=true;std::this_thread::sleep_for(std::chrono::milliseconds(800));outage=false;
+        const auto recovered=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (registrations<2 || registry.members().at(0).worker.registration==original) {
+            check(std::chrono::steady_clock::now()<recovered,"membership did not recover from explicit expiry");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(registrations<8,"outage caused an unbounded registration storm");
+        const auto members=registry.members();const auto node=members.at(0).worker;
+        check(node.registration==registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint()),"duplicate registration changed lease");
+        auto inventory=decode_worker_inventory(worker.inventory());
+        auto broken=inventory;broken.resource_revision=0;
+        rejects([&]{registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,broken);});
+        registry.drain(worker.worker_id(),true);
+        check(registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,inventory) && registry.members()[0].state=="draining",
+            "report bypassed drain");
+    }
+}
+void cleanup_isolation(const fs::path &root) {
+    std::atomic<bool> entered{false},release{false};
+    std::atomic<unsigned> inventories{0};
+    NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
+    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+        if (command==worker_rpc::inventory_command) { ++inventories;return RpcResponse{0,wire}; }
+        check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while (!release && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return RpcResponse{0,"closed"};
+    });fixture.start();
+    ClusterRegistry registry(500,1000);const auto registration=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
+    auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
+    auto inventory=decode_worker_inventory(wire);
+    check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"initial report rejected");
+    check(hooks.reserve(node,{"cleanup",0,0,0}),"cleanup reservation failed");
+    hooks.finish_query(node,"cleanup",false);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (!entered) {check(std::chrono::steady_clock::now()<deadline,"background cleanup did not start");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    try {
+        for (unsigned i=0;i<8;++i) {
+            check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"blocked cleanup expired a healthy member");
+            check(hooks.valid(node) && registry.members()[0].reserved==1,"unknown close prematurely released reservation");
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        }
+        check(inventories==1,"report performed reverse inventory RPC");
+    } catch (...) {release=true;throw;}
+    release=true;
+    const auto finish=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (registry.members()[0].reserved) {check(std::chrono::steady_clock::now()<finish,"confirmed cleanup did not release reservation");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    // Expiry releases the endpoint index, but keeps the old generation fenced.
+    std::this_thread::sleep_for(std::chrono::milliseconds(530));
+    check(!registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory) && !hooks.valid(node),"expired generation was revived by a report");
+    check(!hooks.accept(node,[]{throw std::runtime_error("stale publication ran");}),"expired output selected");
+    const auto next=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
+    check(next!=registration && !registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"old heartbeat revived replacement");
+}
+void worker_status_outbox(const fs::path &root) {
+    std::promise<void> release;auto gate=release.get_future().share();std::atomic<bool> entered{false};std::atomic<unsigned> notifications{0};
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root,[&](const auto &,const auto &,const auto *) {
+        entered=true;check(gate.wait_for(std::chrono::seconds(3))==std::future_status::ready,"status fixture publication gate");
+    });
+    worker.set_cluster_registration("status-generation");worker.confirm_resource_revision(worker.resource_revision(),"status-generation");
+    worker.set_task_status_callback([&]{++notifications;});worker.start();
+    const auto wait=[&](const auto &predicate) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"Worker status outbox deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    };
+    RemoteTask task;task.registration="status-generation";task.spec.identity={"status-outbox",0,0,0};task.spec.operation=TaskOperation::LocalPlan;
+    const Schema schema{{1,"value",{},false}};LocalPlan plan;plan.version=52;
+    LocalPlanNode values;values.kind=LocalNodeKind::Values;values.schema=schema;values.expressions={integer_expression(42)};
+    plan.nodes={values};plan.outputs={{0,0,true}};task.spec.local_plan=plan;
+    task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};task.spec.table_output=TableOutput{0,schema};task.spec.output_directory="/ignored";
+    task.publication=RemoteTableWrite{{"127.0.0.1",1},"fixture-publication","s3://fixture/status.parquet"};
+    NetworkClient client(worker.endpoint(),1000);client.submit(worker.incarnation(),task);wait([&]{return entered.load();});
+    const auto running=worker.task_status_updates(task.registration);
+    check(running.size()==1 && running[0].state=="running" && notifications>=2,"Worker did not actively notify running state");
+    check(encode_task_status_updates(worker.task_status_updates(task.registration))==encode_task_status_updates(running),"unacknowledged update was not retained");
+    release.set_value();
+    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="succeeded";});
+    const auto terminal=worker.task_status_updates(task.registration);
+    check(terminal.size()==1 && terminal[0].sequence>running[0].sequence,"terminal state did not supersede queued/running update");
+    worker.acknowledge_task_status(task.registration,running);
+    worker.acknowledge_task_status("stale-generation",terminal);
+    check(worker.task_status_updates(task.registration).size()==1,"old acknowledgement erased a newer terminal notice");
+    worker.acknowledge_task_status(task.registration,terminal);worker.acknowledge_task_status(task.registration,terminal);
+    check(worker.task_status_updates(task.registration).empty(),"terminal acknowledgement was not idempotent");
+    task.spec.identity.task_id=1;client.submit(worker.incarnation(),task);
+    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && terminal_task_status(pending[0].state);});
+    worker.set_cluster_registration("");worker.set_cluster_registration("replacement-generation");
+    check(worker.task_status_updates("replacement-generation").empty(),"new registration inherited old status notices");
+    ClusterRegistry registry(500,1000);const auto registration=registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint());
+    check(registry.task_status_sender(worker.worker_id(),worker.incarnation(),registration).task_status_updates,"status capability was not negotiated");
+    rejects([&]{registry.task_status_sender(worker.worker_id(),worker.incarnation(),"stale");});
+    std::this_thread::sleep_for(std::chrono::milliseconds(520));
+    rejects([&]{registry.task_status_sender(worker.worker_id(),worker.incarnation(),registration);});
+    worker.set_task_status_callback({});
+    std::atomic<unsigned> terminal_deliveries{0};std::atomic<uint64_t> retried_sequence{0};
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master",[&](const std::string &wire) {
+        std::string response;if(handle_membership_request(registry,wire,response))return response;
+        std::istringstream in(wire);std::string magic,version,command,id,incarnation,generation,payload;
+        in>>magic>>version>>command>>std::quoted(id)>>std::quoted(incarnation)>>std::quoted(generation)>>std::quoted(payload);
+        check(command=="task_status_updates" && bool(in),"unexpected status retry fixture request");
+        registry.task_status_sender(id,incarnation,generation);
+        for(const auto &update:decode_task_status_updates(payload))if(terminal_task_status(update.state)) {
+            if(terminal_deliveries.fetch_add(1)==0) {retried_sequence=update.sequence;throw NetworkError("fixture dropped terminal ACK after receive");}
+            check(update.sequence==retried_sequence,"lost ACK retry changed terminal revision");
+        }
+        return std::string("accepted");
+    });master.start();
+    {
+        WorkerRegistration membership(master.endpoint(),worker,50);
+        std::string generation;
+        wait([&]{const auto members=registry.members();if(members.empty() || members[0].state!="alive")return false;generation=members[0].worker.registration;return generation!=registration;});
+        task.registration=generation;task.spec.identity.task_id=2;client.submit(worker.incarnation(),task);
+        wait([&]{return terminal_deliveries>=2;});
+        wait([&]{return worker.task_status_updates(generation).empty();});
+        check(registry.members()[0].worker.registration==generation && client.status(worker.incarnation(),task.spec.identity).executions==1,
+            "lost notification ACK changed registration or replayed execution");
+    }
+}
+void resource_persistence_failure(const fs::path &root) {
+    WorkerResourceStatus current;std::mutex view_mutex;
+    NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
+    fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+        check(command==worker_rpc::inventory_command,"unexpected persistence fixture request");
+        std::lock_guard<std::mutex> lock(view_mutex);
+        std::ostringstream wire;
+        wire << "CSPARK_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" "
+            << current.effective.slots << ' ' << current.effective.threads << ' ' << current.effective.memory_bytes
+            << " 0 " << current.revision << ' ' << (current.state=="applied" || current.state=="failed") << ' '
+            << std::quoted(encode_worker_resources(current.effective)) << " 1 1";
+        return RpcResponse{0,wire.str()};
+    });fixture.start();
+    ClusterRegistry registry(5000,2000);
+    const auto generation=registry.register_worker("resource-persist",fixture.incarnation(),fixture.endpoint());
+    auto hooks=registry.scheduling();const auto worker=hooks.discover().at(0);
+    check(hooks.reserve(worker,{"persist-survivor",0,0,0}),"persistence fixture could not reserve work");
+    WorkerResourceStatus candidate;
+    {
+        std::lock_guard<std::mutex> lock(view_mutex);
+        current.state="applying";current.target_revision=2;current.request_id="persist-2";current.target.slots=3;
+        candidate=current;candidate.state="applied";candidate.revision=2;candidate.effective=candidate.target;
+    }
+    const auto staged=root/"resources.tmp",blocked=root/"blocked";
+    fs::create_directory(blocked);
+    {std::ofstream out(blocked/"keep");out<<"test-owned rename conflict";check(bool(out),"cannot prepare persistence fault");}
+    std::promise<void> entered,release;auto writing=entered.get_future();auto resume=release.get_future().share();
+    auto applying=std::async(std::launch::async,[&] {
+        try {
+            worker_detail::publish_resource_status(current,candidate,[&](const WorkerResourceStatus &value) {
+                {std::ofstream out(staged);out<<encode_worker_resource_status(value);out.close();check(bool(out),"cannot stage resource snapshot");}
+                entered.set_value();
+                check(resume.wait_for(std::chrono::seconds(5))==std::future_status::ready,"persistence fixture gate expired");
+                fs::rename(staged,blocked); // Real filesystem failure, confined to this fixture.
+            });
+        }catch(const fs::filesystem_error &){return true;}
+        return false;
+    });
+    struct Release {std::promise<void> &gate;~Release(){try{gate.set_value();}catch(const std::future_error &){}}} unblock{release};
+    check(writing.wait_for(std::chrono::seconds(2))==std::future_status::ready,"resource snapshot was not staged");
+    registry.heartbeat("resource-persist",fixture.incarnation(),generation);
+    const auto during=registry.members().at(0);
+    check(during.state=="updating" && during.inventory.resource_revision==1 && during.inventory.slots==2 && during.reserved==1,
+        "heartbeat observed an uncommitted resource version");
+    release.set_value();check(applying.get(),"resource persistence fixture did not fail");
+    check(current.revision==1 && current.effective.slots==2,"failed persistence changed the confirmed resource view");
+    // The real Worker rolls its engine back before reporting failed/ready.
+    {std::lock_guard<std::mutex> lock(view_mutex);current.state="failed";}
+    registry.heartbeat("resource-persist",fixture.incarnation(),generation);
+    check(registry.members().at(0).state=="alive" && registry.members().at(0).reserved==1 && hooks.valid(worker),
+        "persistence rollback broke membership or lost a live reservation");
+    {
+        std::lock_guard<std::mutex> lock(view_mutex);
+        worker_detail::publish_resource_status(current,candidate,[&](const WorkerResourceStatus &value) {
+            {std::ofstream out(staged);out<<encode_worker_resource_status(value);out.close();check(bool(out),"cannot persist successful retry");}
+            fs::rename(staged,root/"resources.state");
+        });
+    }
+    registry.heartbeat("resource-persist",fixture.incarnation(),generation);
+    const auto after=registry.members().at(0);
+    check(after.worker.registration==generation && after.inventory.resource_revision==2 && after.inventory.slots==3 && after.reserved==1,
+        "successful persistence did not publish the new version within the same registration");
+}
+void concurrent_registration(const fs::path &root) {
+    for (const bool existing : {false,true}) {
+        ClusterRegistry registry(5000,2000);
+        std::promise<void> entered,release;auto reading=entered.get_future();auto resume=release.get_future().share();
+        std::atomic<bool> pause_old{false};
+        std::ostringstream inventory;
+        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+            << std::quoted(encode_worker_resources(WorkerResourceConfig{})) << " 1 1";
+        NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/(existing?"existing":"initial"));
+        fixture.set_rpc_handler([&](uint8_t command,const std::string &payload) {
+            check(command==worker_rpc::inventory_command,"unexpected registration race request");
+            std::istringstream in(payload);std::string incarnation;in>>std::quoted(incarnation);in>>std::ws;
+            check(bool(in.eof()) && (incarnation=="seed" || incarnation=="old" || incarnation=="new"),"invalid race fixture incarnation");
+            // Model an old inventory read still in flight when a new process
+            // registers at the same endpoint. Fault injection is fixture-only.
+            if(incarnation=="old" && pause_old.load()) {
+                entered.set_value();
+                check(resume.wait_for(std::chrono::seconds(5))==std::future_status::ready,"registration fixture gate expired");
+            }
+            return RpcResponse{0,inventory.str()};
+        });fixture.start();
+        if(existing)registry.register_worker("registration-race","seed",fixture.endpoint());
+        pause_old=true;
+        auto stale=std::async(std::launch::async,[&] {
+            try {registry.register_worker("registration-race","old",fixture.endpoint());}
+            catch(const std::exception &error) {
+                return std::string(error.what()).find("membership changed during registration")!=std::string::npos;
+            }
+            return false;
+        });
+        struct Release {std::promise<void> &gate;~Release(){try{gate.set_value();}catch(const std::future_error &){}}} unblock{release};
+        check(reading.wait_for(std::chrono::seconds(1))==std::future_status::ready,"old inventory did not enter fixture");
+        const auto generation=registry.register_worker("registration-race","new",fixture.endpoint());
+        auto hooks=registry.scheduling();const auto worker=hooks.discover().at(0);
+        const TaskIdentity task{"registration-survivor",0,0,0};
+        check(worker.incarnation=="new" && hooks.reserve(worker,task),"new incarnation could not reserve work");
+        release.set_value();
+        check(stale.get(),"late old inventory was not explicitly fenced");
+        const auto member=registry.members().at(0);
+        check(member.worker.incarnation=="new" && member.worker.registration==generation && member.reserved==1 && member.occupied==1,
+            "late registration replaced the new incarnation or cleared its reservation");
+        check(hooks.valid(worker) && registry.task_status_sender("registration-race","new",generation).registration==generation,
+            "late registration invalidated the current sender");
+        check(registry.register_worker("registration-race","new",fixture.endpoint())==generation &&
+            registry.members().at(0).reserved==1,"same-generation retry was not idempotent");
+    }
+}
+int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
         fs::create_directory(root);
+        reported_membership(root/"reported");
+        cleanup_isolation(root/"cleanup");
+        worker_status_outbox(root/"status-outbox");
+        if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
+        concurrent_registration(root/"registration-race");
+        resource_persistence_failure(root/"resource-persistence");
         {
             std::mutex wire_mutex;std::string inventory_wire;
             const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
@@ -39,6 +301,10 @@ int main() {
             set_wire(prefix.str()+" 1 trailing");rejects([&]{client.inventory(fixture.incarnation());});
             auto older=prefix.str();older.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 2");
             set_wire(older);check(client.inventory(fixture.incarnation()).result_lease_protocol==0,"inventory v2 guessed result capability");
+            auto pushed=prefix.str();pushed.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 4");
+            set_wire(pushed+" 1 1");check(client.inventory(fixture.incarnation()).task_status_protocol==1,"inventory v4 lost task status capability");
+            set_wire(pushed+" 1");rejects([&]{client.inventory(fixture.incarnation());});
+            set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
             ClusterRegistry registry(5000,1000);
             auto old_task = prefix.str(); const auto capability = old_task.find(" 5 7 ");
             check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 7 ");
@@ -66,26 +332,33 @@ int main() {
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
-            check(bool(hooks.reserve_prioritized),"missing atomic priority reservation");
+            // Priority is applied by TaskSchedulerImpl. The resource ledger
+            // only commits capacity atomically, without advisory FIFO probes.
             {
-                FifoTaskQueue fifo;const auto first=fifo.admit("first"),second=fifo.admit("second");
-                const TaskIdentity head{"fifo-head",0,0,0},tail{"fifo-tail",0,0,0};
-                check(hooks.reserve(node,a) && hooks.reserve(node,b),"fixture occupied capacity");
-                auto raced=hooks;unsigned probes=0;
-                // Deterministically reproduce full-at-probe, free-at-reserve.
-                // A separate probe would let the later query steal this slot.
-                raced.can_reserve=[&](const auto &,const auto &){++probes;hooks.release(node,a);return false;};
-                auto earlier=fifo.scheduling(first,raced),later=fifo.scheduling(second,raced);
-                const std::vector<SchedulingCandidate> candidates{{node,true,0}};
-                earlier.ready(head,candidates);later.ready(tail,candidates);
-                check(!later.place(candidates,0,tail) && probes==0,"priority used a racy capacity probe");
+                FifoTaskQueue fifo;
+                auto wrapped = fifo.scheduling(fifo.admit("offers"), hooks);
+                check(hooks.reserve(node,a) && hooks.reserve(node,b), "fixture occupied capacity");
+                const std::vector<SchedulingCandidate> stale{{node,true,0}};
+                check(!wrapped.place(stale,0,c), "stale offer bypassed authoritative capacity");
                 hooks.release(node,a);
-                check(!later.place(candidates,0,tail),"later query overtook a predecessor after capacity release");
-                check(bool(earlier.place(candidates,0,head)),"older ready task could not reserve");hooks.release(node,head);
-                check(bool(later.place(candidates,0,tail)),"later query did not proceed after predecessor dispatch");
-                hooks.release(node,tail);hooks.release(node,b);fifo.close(first);fifo.close(second);
-                check(!hooks.reserve_prioritized(node,a,{{head,{}}}),"eligible predecessor ignored");
-                check(hooks.reserve_prioritized(node,a,{{head,{node}}}),"failed predecessor registration blocked healthy work");hooks.release(node,a);
+                check(bool(wrapped.place(stale,0,c)), "released capacity not reusable");
+                hooks.release(node,c); hooks.release(node,b);
+            }
+            {
+                auto report = inventory;
+                report.active_attempts = {remote_task_key(a), remote_task_key(a)};
+                check(registry.heartbeat_report(stable,old_incarnation,lease,report),"active inventory rejected");
+                check(hooks.reserve(node,a) && hooks.reserve(node,b),"overlapping reservation rejected");
+                check(registry.members()[0].occupied==2 && hooks.offers()[0].occupied==2,"duplicate active key counted twice");
+                hooks.release(node,a); hooks.release(node,a);
+                check(registry.members()[0].occupied==2 && !hooks.reserve(node,c),"release forgot still-reported active Attempt");
+                check(hooks.reserve(node,a) && registry.members()[0].occupied==2,"re-reserving a reported active Attempt consumed a second slot");
+                hooks.release(node,a);
+                report.active_attempts.clear();
+                check(registry.heartbeat_report(stable,old_incarnation,lease,report),"empty inventory rejected");
+                check(registry.members()[0].occupied==1,"heartbeat removed unrelated reservation");
+                hooks.finish_query(node,b.query_id,true);
+                check(registry.members()[0].occupied==0,"query close did not update cached occupancy");
             }
             check(hooks.reserve(node,a) && hooks.reserve(node,a) && hooks.reserve(node,b) && !hooks.reserve(node,c),"cross-query reservations exceed slots");
             auto inflated=node; inflated.slots=100;

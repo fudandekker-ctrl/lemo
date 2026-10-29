@@ -25,8 +25,8 @@ StageExecutionState::StageExecutionState(const ExecutionPlan &plan, std::string 
     }
 }
 void StageExecutionState::event(uint32_t, const std::string &) {}
-void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry) {
-    AqeTelemetry::Scope lifecycle(telemetry, AqeTelemetry::LifecycleUpdate);
+std::map<uint32_t, std::set<uint32_t>> StageExecutionState::replacement_tasks(
+    const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const {
     std::map<uint32_t, std::set<uint32_t>> replacements;
     for (auto id : stages) {
         const auto &stage = stages_.at(id);
@@ -41,6 +41,14 @@ void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, con
         require(!tasks.empty() && parents == stage.parents && replacements.emplace(id, std::move(tasks)).second,
             "adaptive stage changes dependencies or duplicates stage");
     }
+    return replacements;
+}
+void StageExecutionState::validate_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const {
+    (void)replacement_tasks(plan, stages);
+}
+void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry) {
+    AqeTelemetry::Scope lifecycle(telemetry, AqeTelemetry::LifecycleUpdate);
+    auto replacements=replacement_tasks(plan, stages);
     for (auto &entry : replacements) stages_.at(entry.first).tasks = std::move(entry.second);
     for (auto id : stages) event(id, "adaptive task definition activated before first attempt");
 }

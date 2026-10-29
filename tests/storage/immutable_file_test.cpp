@@ -34,6 +34,18 @@ int main() {
         require(cspark::fingerprint_local_file(source).sha256 ==
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 known vector mismatch");
         write(source, original);
+        write(root / "segments", "leftabcRIGHT");
+        const auto segment = cspark::fingerprint_local_segment(root / "segments", 4, 3);
+        require(segment.bytes == 3 && segment.sha256 == cspark::fingerprint_bytes("abc").sha256,
+            "segment fingerprint included neighboring blocks");
+        require(cspark::fingerprint_local_segment(root / "segments", 12, 0).sha256 ==
+            cspark::fingerprint_bytes("").sha256, "empty terminal segment fingerprint");
+        for (const auto &bounds : {std::pair<uint64_t,uint64_t>{13,0}, {4,9}, {UINT64_MAX,2}}) {
+            bool invalid = false;
+            try { cspark::fingerprint_local_segment(root / "segments", bounds.first, bounds.second); }
+            catch (const std::runtime_error &) { invalid = true; }
+            require(invalid, "out-of-file segment fingerprint accepted");
+        }
         cspark::PublicationTimings measured;
         const auto direct = cspark::publish_local_bytes(original, root / "direct", &measured);
         require(direct.bytes==original.size() && read(direct.path)==original, "byte publication changed binary payload");
@@ -65,6 +77,12 @@ int main() {
             cspark::fingerprint_local_file(root / "absent", [] { throw HashCancelled{}; });
         } catch (const HashCancelled &) { hash_cancelled = true; }
         require(hash_cancelled, "fingerprint opened a path before checking cancellation");
+        hash_checks = 0; hash_cancelled = false;
+        try {
+            cspark::fingerprint_local_segment(target, 1, original.size()-2,
+                [&] { if (++hash_checks == 3) throw HashCancelled{}; });
+        } catch (const HashCancelled &) { hash_cancelled = true; }
+        require(hash_cancelled, "segment fingerprint ignored cancellation");
         struct stat status {};
         require(::stat(target.c_str(), &status) == 0 && (status.st_mode & 0222) == 0, "published file writable");
         write(source, "changed");

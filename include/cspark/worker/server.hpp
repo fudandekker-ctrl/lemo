@@ -19,10 +19,14 @@ public:
     Endpoint endpoint() const;
     std::string incarnation() const;
     std::string worker_id() const;
+    std::string inventory() const;
     uint64_t resource_revision() const;
     std::string resource_update_id() const;
     void confirm_resource_revision(uint64_t revision, const std::string &registration, const std::string &update_id = {});
     void set_cluster_registration(const std::string &registration);
+    void set_task_status_callback(std::function<void()> callback);
+    std::vector<TaskStatusUpdate> task_status_updates(const std::string &registration, size_t maximum = 64);
+    void acknowledge_task_status(const std::string &registration, const std::vector<TaskStatusUpdate> &updates);
     void publish(const std::string &key, const std::filesystem::path &file);
     void start();
     void wait();

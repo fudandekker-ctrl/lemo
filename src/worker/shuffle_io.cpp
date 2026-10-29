@@ -8,10 +8,102 @@
 #include <deque>
 #include <sstream>
 #include <iomanip>
+#include <fstream>
 #include "cspark/common/cancellation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value) {
+    if (value == "direct") return MaterializedShuffleMode::Direct;
+    if (value == "consolidated") return MaterializedShuffleMode::Consolidated;
+    throw std::invalid_argument("Shuffle storage must be direct or consolidated");
+}
+std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
+    const ResultManifest &manifest, const std::function<void()> &check_cancelled,
+    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics) {
+    if (metrics) *metrics = {};
+    check_cancelled();
+    if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
+        throw std::invalid_argument("invalid Shuffle storage mode");
+    validate_result_layout(spec, manifest);
+    std::vector<MaterializedShuffleBlock> blocks;
+    std::map<uint32_t, std::vector<size_t>> ports;
+    for (const auto &output : manifest.outputs) {
+        if (output.path.parent_path() != spec.output_directory ||
+            !std::filesystem::is_regular_file(std::filesystem::symlink_status(output.path)) ||
+            std::filesystem::file_size(output.path) != output.bytes)
+            throw std::runtime_error("materialized output missing or resized");
+        blocks.push_back({output.path, 0, output.bytes});
+    }
+    if (mode == MaterializedShuffleMode::Direct || spec.operation != TaskOperation::LocalPlan || is_table_output(manifest)) return blocks;
+    for (const auto &port : spec.output_ports) {
+        if (!partitioned_output(port.layout) || port.buckets < 2) continue;
+        for (size_t i = 0; i < manifest.outputs.size(); ++i)
+            if (manifest.outputs[i].port == port.port) ports[port.port].push_back(i);
+    }
+    if (ports.empty()) return blocks;
+    const auto staging = spec.output_directory.parent_path() / "shuffle.tmp";
+    const auto committed = spec.output_directory.parent_path() / "shuffle";
+    if (std::filesystem::exists(committed) || !std::filesystem::create_directory(staging))
+        throw std::runtime_error("Shuffle container already exists");
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+    } cleanup{staging};
+    char buffer[65536];
+    for (auto &[port, indices] : ports) {
+        std::sort(indices.begin(), indices.end(), [&](auto a, auto b) {
+            return manifest.outputs[a].partition < manifest.outputs[b].partition;
+        });
+        const auto name = "port-" + std::to_string(port) + ".data";
+        std::ofstream out(staging / name, std::ios::binary);
+        if (!out) throw std::runtime_error("cannot create Shuffle container");
+        uint64_t offset = 0;
+        for (auto index : indices) {
+            check_cancelled();
+            const auto &output = manifest.outputs[index];
+            if (output.bytes > uint64_t(INT64_MAX) - offset)
+                throw std::runtime_error("Shuffle container size overflow");
+            std::ifstream in(output.path, std::ios::binary);
+            if (!in) throw std::runtime_error("cannot open Shuffle block");
+            auto remaining = output.bytes;
+            while (remaining) {
+                check_cancelled();
+                const auto count = static_cast<std::streamsize>(std::min<uint64_t>(remaining, sizeof(buffer)));
+                in.read(buffer, count);
+                if (in.gcount() != count) throw std::runtime_error("Shuffle block truncated during consolidation");
+                out.write(buffer, count);
+                if (!out) throw std::runtime_error("cannot write Shuffle container");
+                if (metrics) {
+                    if (static_cast<uint64_t>(count) > UINT64_MAX - metrics->copied_bytes)
+                        throw std::runtime_error("Shuffle copy metric overflow");
+                    metrics->copied_bytes += static_cast<uint64_t>(count);
+                }
+                remaining -= static_cast<uint64_t>(count);
+            }
+            if (in.peek() != EOF) throw std::runtime_error("Shuffle block grew during consolidation");
+            blocks[index] = {committed / name, offset, output.bytes, true};
+            offset += output.bytes;
+        }
+        out.close();
+        if (!out || std::filesystem::file_size(staging / name) != offset)
+            throw std::runtime_error("incomplete Shuffle container");
+    }
+    check_cancelled();
+    std::filesystem::rename(staging, committed);
+    // No object key is visible yet. Failure here fails the whole Attempt; query
+    // cleanup owns the renamed container and any remaining candidate files.
+    for (const auto &[port, indices] : ports) {
+        (void)port;
+        for (auto index : indices) {
+            check_cancelled();
+            if (!std::filesystem::remove(manifest.outputs[index].path))
+                throw std::runtime_error("Shuffle candidate disappeared during consolidation");
+        }
+    }
+    check_cancelled();
+    return blocks;
+}
 namespace {
 struct ReadLease {
     std::function<void()> release;
@@ -82,12 +174,16 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::
     try {
         std::filesystem::create_directories(entry->path.parent_path());
         if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
-        auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget);
+        auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget, request.expected_sha256);
         check_cancelled();
-        const auto actual = fingerprint_local_file(entry->path, check_cancelled);
-        check_cancelled();
-        if (actual.bytes != entry->bytes || (!source && actual.sha256 != request.expected_sha256))
-            throw ShuffleFetchFailure(request.input, "broadcast cache digest differs from selected output");
+        // Selected Exchange blocks were verified while holding the successful
+        // owner's permit. Preserve the existing size check for fixed sources.
+        if (source) {
+            const auto actual = fingerprint_local_file(entry->path, check_cancelled);
+            check_cancelled();
+            if (actual.bytes != entry->bytes)
+                throw ShuffleFetchFailure(request.input, "broadcast source size differs from fixed input");
+        }
     } catch (...) {
         std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
         {
@@ -168,11 +264,19 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner, con
     return lease;
 }
 std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-    const std::function<void()> &check_cancelled, ShuffleReadBudget *budget) const {
+    const std::function<void()> &check_cancelled, ShuffleReadBudget *budget, const std::string &expected_sha256) const {
     check_cancelled();
     const auto download = [&](const Endpoint &owner, const std::string &key) {
         auto lease = budget ? budget->reserve_read(owner,check_cancelled) : std::shared_ptr<void>{};
         RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled);
+        if (!expected_sha256.empty()) {
+            const auto actual = fingerprint_local_file(destination, check_cancelled);
+            check_cancelled();
+            if (actual.bytes != source.bytes || actual.sha256 != expected_sha256) {
+                std::error_code ignored; std::filesystem::remove(destination, ignored);
+                throw NetworkError("Shuffle input digest differs from selected output");
+            }
+        }
         return lease;
     };
     try {
@@ -206,14 +310,7 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
                     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
                 };
                 try {
-                    auto lease = fetch(request.input, request.source, request.destination, check, &budget);
-                    if (!request.expected_sha256.empty()) {
-                        check();
-                        const auto actual = fingerprint_local_file(request.destination, check);
-                        check();
-                        if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
-                            throw ShuffleFetchFailure(request.input, "broadcast input digest differs from selected output");
-                    }
+                    auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);
                 }
                 catch (...) { finished(request.input, elapsed(), false); throw; }
                 finished(request.input, elapsed(), true);
@@ -265,13 +362,7 @@ void ShuffleReader::fetch_pipeline(const std::vector<ShuffleReadRequest> &reques
                 const auto elapsed = [&] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now()-start).count()); };
                 try {
-                    auto lease = fetch(request.input, request.source, request.destination, check, &budget);
-                    if (!request.expected_sha256.empty()) {
-                        const auto actual = fingerprint_local_file(request.destination, check);
-                        check();
-                        if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
-                            throw ShuffleFetchFailure(request.input, "pipeline input digest differs from selected output");
-                    }
+                    auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);
                 } catch (...) { finished(request.input, elapsed(), false); throw; }
                 finished(request.input, elapsed(), true);
                 auto slot = std::make_shared<Slot>(); slot->index = index;
@@ -317,36 +408,4 @@ void ShuffleReader::fetch_pipeline(const std::vector<ShuffleReadRequest> &reques
     if (failure) std::rethrow_exception(failure);
     check_cancelled();
 }
-ShuffleWriter::ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids)
-    : port_(port), committed_(committed) {
-    if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
-        port.buckets > 10000 || port.partition >= port.buckets ||
-        (port.layout == OutputLayout::Single && port.key_field != 0) ||
-        (partitioned_output(port.layout) && port.partition != 0))
-        throw std::invalid_argument("shuffle writer: invalid output layout");
-    const auto count = partitioned_output(port.layout) ? port.buckets : 1;
-    std::optional<size_t> key;
-    if (partitioned_output(port.layout)) {
-        const auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &f){return f.id == port.key_field;});
-        if (field == schema.end()) throw std::invalid_argument("shuffle writer: unknown key field");
-        key = static_cast<size_t>(field-schema.begin());
-    }
-    for (uint32_t bucket = 0; bucket < count; ++bucket) {
-        const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
-        files_.push_back(temporary / output_file_name(TaskOperation::LocalPlan,port.port,partition));
-    }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids,port.layout==OutputLayout::Range);
-}
-void ShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
-std::vector<OutputFile> ShuffleWriter::finish() {
-    const auto written = writer_->finish();
-    std::vector<OutputFile> result;
-    for (size_t i = 0; i < written.size(); ++i) {
-        const auto partition = partitioned_output(port_.layout) ? static_cast<uint32_t>(i) : port_.partition;
-        result.push_back({partition,committed_ / files_[i].filename(),written[i].rows,written[i].bytes,port_.port});
-    }
-    return result;
-}
-void ShuffleWriter::request_stop() { writer_->request_stop(); }
 } // namespace cspark

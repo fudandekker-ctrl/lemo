@@ -1,8 +1,8 @@
 # 优化器框架审计与实施顺序
 
-审计基线 `70b03a0`；后续规则执行与诊断已按下文落地，验收见[执行框架记录](../work-items/optimizer-rule-execution.md)。本页区分现有实现、框架缺口和按需策略；未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，本轮实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
+审计基线 `70b03a0`；后续规则执行与诊断已按下文落地，验收见[执行框架记录](../work-items/optimizer-rule-execution.md)。本页区分现有实现、框架缺口和按需策略；未实现项不代表已经交付。统计指标见[统计信息策略](optimizer-statistics.md)，现有层次见[数据描述](../design/data-description.md)，固定基线实测与验证见[任务记录](../work-items/optimizer-framework-audit.md)。
 
-当前策略、Spark 4.0.1 对照与后续依赖统一见[策略迁移顺序](../development/optimizer-strategy-migration.md)。
+当前策略、Spark 4.0.1 对照与后续依赖统一见[策略迁移顺序](../development/roadmap.md)。
 
 ## 优先原则
 
@@ -19,10 +19,10 @@
 | CBO候选 | Join顺序复用纯Join估计；`relational.cpp`明确Hash/Broadcast选择；显式策略优先，缺失/溢出保守回退 | Hash/Broadcast已抽出纯候选评估，区分合法性、成本资格、输入统计质量、单位和最终选择；Join顺序补充区域/搜索汇总与回退原因，算法及阈值不变。详见下文CBO契约 |
 | 物理要求 | Dataset推导分布、落实Exchange，RDD核对实际分区域；统计不证明分布满足 | 所有新策略须经过同一物理准备及RDD校验，不能靠新策略旁路强制契约 |
 | AQE候选 | `dataset.cpp::select_adaptive_plan`组合纯候选，目前按skew→broadcast→coalesce顺序首个可用；选中物化输出提供实际规模 | 已补固定三项候选结果及跳过/稀疏/优先覆盖诊断，原优先级不变，不等于通用成本最优。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断) |
-| AQE激活/恢复 | `query/coordinator.cpp`依赖有效输出、保存证明及持久修订后激活；恢复核对修订链，规则不在恢复时重跑 | 已在原提案、证明核验、writer发布和各owner安装边界加入有界诊断；completed/failed/stopped分开，诊断不授权恢复。多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
+| AQE激活与失效 | `query/coordinator.cpp`依赖有效输出与证明核验，在查询内存中安装修订并激活；master 重启不接管旧查询 | 已在原提案、证明核验、writer发布和各owner安装边界加入有界诊断；completed/failed/stopped分开，诊断不授权恢复。多对象安装的异常围栏仍遵守[master契约](../design/master.md)，不宣称已具事务原子安装 |
 | 诊断/反馈 | RBO有统一阶段/规则计数与有界调用事件、根映射；CBO有说明，AQE有阶段计时。Bindings保留完整统计；explain有执行摘要、事件省略数及statistics_omitted_nodes | 编译期结构化诊断由RelationalOptimization→RelationalPlanningResult→RelationalCompilation传递；事件索引关联已有rewrite，identity_aliases/links沿用原证明。CBO已补候选/搜索汇总；AQE已补候选/核验/激活结果；更细规则内部原因及预计/实际校准仍待按需推进；文本explain不是长期机器API |
 
-现有开关表共26项，混合逻辑规则、成本策略及物理准备策略；独立开关已存在，不能据此宣称统一插件框架完成。执行器的强制图/类型/输出检查和持久恢复核验不属于这26项可关闭策略。
+规则名称与默认值统一见[编译规则清单](../guides/deployment/cluster.md#编译规则清单)。逻辑规则、成本策略、物理准备与 AQE 分别保留职责；独立开关不代表通用插件框架完成。强制图、类型、输出和运行时修订核验不可关闭。
 
 ## RBO已有能力及暂缓项
 
@@ -30,9 +30,38 @@
 |---|---|---|
 | Filter | 安全合并、直接Project下推、InnerJoin谓词拆分下推 | 外连接/半反连接下推、一般约束传播；须有三值逻辑、null-rejecting和错误求值证明 |
 | Project/裁剪 | 身份投影消除、合并、需求传播、计算Join键准备；可关闭的安全规范化 | 更多表达式组合、跨Union/窗口/共享边界裁剪；保持字段映射与共享消费者需求 |
-| Join形状 | 安全InnerJoin重关联、规则重排；另有opt-in有界CBO左深搜索 | 外连接消除、更多搜索形状；规则重排与成本搜索分别管理，不能跨语义屏障 |
+| Join形状 | 安全InnerJoin重关联、规则重排；受限Left Join保留侧重关联见[Q75合同](../work-items/q75-left-join-reassociation.md)；另有opt-in有界CBO左深搜索 | 外连接消除、更多搜索形状；规则重排与成本搜索分别管理，不能跨语义屏障 |
 | Sort/Limit | TopK、范围排序策略；opt-in相邻相同直接字段排序清理 | 一般排序满足/Limit下推；必须保留SQL排序、OFFSET及求值边界 |
 | 表达式 | 已有纯度/可失败性判断；Worker DuckDB仍处理任务内优化 | 通用常量折叠、NULL传播、布尔化简、CAST消除，先统一表达式语义依据；不要重复实现另一套默认类型语义 |
+
+## 可关闭的安全投影规范化
+
+`RelationalOptimizerOptions::projection_normalization` 默认 false。关系优化阶段在已有规则批次之前，有界合并单消费者的连续纯投影，整体仍受既有 `max_changes` 上限约束；不开启时不进入该批处理，不提高原有16轮/256改动预算，不关闭既有 Exchange 复用。服务及 SQL/explain 入口通过 `--projection-normalization on|off` 传入同一编译选项。
+
+该规范化仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由该规范化处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
+
+复用原 `substitute` 的稳定字段映射、完整类型和精确 nullable 检查；保守 nullable 与实际非空常量不一致时保留边界。多消费者或显式共享根不能被删除/裁窄，公共输出 Schema 保持。每次改写重验 BoundPlan；记录 `normalize_projection` 改写及计划中的有效开关、次数和预算状态。纯函数规范化本身不产生新的执行/发布边界，后续 Dataset 等价识别继续决定已有 Exchange 是否共享。
+
+开关是编译设置，不加入运行时调度选项或公共 wire 版本。已编译执行图包含确定的 Stage/Task 和计划说明，活跃查询保持该选择；导出的计划文本仅用于诊断和 codec 校验，不授权查询重启续跑。固定制品的执行验证见[交付记录](../work-items/q14-q64-exchange-closeout.md)。
+
+## 基础 RBO 规则的适用边界
+
+对照 Spark 4.0.1 的 [CombineFilters / PushPredicateThroughJoin / ColumnPruning](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala) 和 [ReorderJoin](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)，现有 `optimize_bound_graph` 包含四项基础编译规则，默认值由[编译规则清单](../guides/deployment/cluster.md#编译规则清单)维护，不引入平行计划、动态插件 ABI、成本模型或运行时调度策略。
+
+有界轮次依次执行清理/Filter 合并与投影下推、Join 谓词下推、原有受限重关联及一般 InnerJoin 规则重排、需求裁列、连接键准备；下一轮继续清理新增投影。默认仍最多16轮、256次改写，四项规则共用预算。每个改写独立验证 BoundPlan，最终保留公共结果 Schema；规则、开关和预算耗尽状态继续进入现有编译说明。达到预算时交付最后一个有效计划，不承诺已到不动点。
+
+`reassociate-join` 另覆盖受限保留侧重关联：`(A LEFT JOIN B) INNER JOIN C` 在上层条件只依赖A/C时，可改为`(A INNER JOIN C) LEFT JOIN B`。输入、Join条件及共享边界必须通过严格安全证明；最终投影保持原候选行求值与NULL/重复行语义，不推广到nullable侧或其他outer类型。合同、上游identity及验证见[Q75记录](../work-items/q75-left-join-reassociation.md)。
+
+| 规则 | 当前适用条件与边界 |
+|---|---|
+| `combine-filters` | 单消费者相邻 Filter，两个谓词均不要求错误验收；保持 SQL 三值逻辑。共享根不删除。 |
+| `push-join-predicates` | 对 InnerJoin 条件及其上方单消费者 Filter，按完整 AND 项的字段引用分为左右单侧和剩余条件。单侧条件放到对应输入，跨侧及常量条件保留在 Join；OR 不拆分。先按 Join 输出表达式恢复输入字段，严格核对类型、NULL 和局部字段身份。 |
+| `prune-columns` | 从结果及共享根的完整 Schema 反向传播需求，裁剪 Project/InnerJoin 的未使用安全输出；先清理消费者表达式，再缩窄生产者。Filter 的谓词列仍保留，Schema 随子节点更新。聚合保留全部分组/聚合参数；其他算子作为完整输入需求边界。另在 Join/聚合输入增加必要的直接投影，以缩小 Exchange 输入；不修改来源 Schema 或固定读取域。 |
+| `reorder-inner-joins` | 展开单消费者 InnerJoin 和直接字段投影，按原叶序优先挑选存在连接条件的下一关系；只有无连接条件的中间 Join 数量严格减少才接纳。最多16个叶关系、32层展开、100000表达式处理预算，中间 Schema 不超过10000列；保持根 Schema、重复行和所有谓词。不是成本 Join 重排，也不保证消除非等值 Join。 |
+
+Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter/InnerJoin 区域；LIMIT、排序、聚合、外连接、子查询和显式共享根等均阻断该区域。算术、窄化 CAST 及其他未证明安全的可失败表达式保留原求值边界；沿用现有 `movable` 的安全整数常量和固定 substring 前缀证明，不扩大 Worker 的错误验收豁免。裁列保留所有需要验收的输出表达式；常量输出及 COUNT(*) 仍保留至少一个输入字段以保持行袋基数。多消费者需求取并集，公共输出及共享根不裁窄。
+
+开关入口见[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。实现与验证记录见[RBO 首片](../work-items/rbo-first-slice.md)；本节不宣称完整 Spark RBO、CBO 或通用 AQE 已完成。
 
 ## 建议实施顺序与验收
 
@@ -46,7 +75,7 @@
 - [RuleExecutor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/RuleExecutor.scala)：具名Batch、Once/FixedPoint、改写完整性校验和规则诊断，作为阶段/生命周期参考。
 - [Optimizer](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)：规则按批次编排，并区分不可排除规则；用于审计缺口，不据此批量移植全部策略。
 - [CostBasedJoinReorder](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/CostBasedJoinReorder.scala)：搜索资格与行数/大小成本；cspark当前只有有界左深模型，不等同其搜索覆盖。
-- [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)：物化边界、剩余计划及分布要求；cspark保留自己的Attempt和持久恢复权威。
+- [AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)：物化边界、剩余计划及分布要求；cspark保留自己的 Attempt 选择与查询内存状态权威。
 
 上述是源码机制对照，不是Spark运行对照，也不引入JVM生产规划链路。
 
@@ -88,7 +117,7 @@ fragment link 只证明分区内关系。反馈仅接纳同一逻辑节点在同
 
 成功发布计算输出后，Coordinator 从最终选中完整 ResultManifest 集合生成 `optimizer-feedback.txt`，绑定 query ID 和原 `execution.plan` SHA-256，校验实际身份、输出布局、重复 Task/Attempt 和溢出。只统计选中 Attempt，不把失败、被替换或失效输出累加。报告是计算诊断，不证明 Catalog 事务已提交、PG 已消费全部结果或数据可用于恢复。
 
-本切片对发生 AQE 定义变化的 Stage 保守标 `effective-stage-changed`；Stage 本身未变但上游生产谱系变化时标 `effective-input-lineage-changed`，固定来源上下文变化时标 `effective-source-context-changed`。只有本身及传递输入谱系保持不变的 Stage 才继续关联。即使实际变换保持全关系语义，也不凭 Stage ID 相同沿用旧 Task 覆盖证明。缺选中 Stage/port 分别标未知。恢复不重新编译、不加载旧反馈授权读取；先删除崩溃残留，成功后标 `missing-compilation-evidence`。更广的 AQE 修订映射需要沿已验证修订另补证明，不在本轮猜测。
+反馈关联对发生 AQE 定义变化的 Stage 保守标 `effective-stage-changed`；Stage 本身未变但上游生产谱系变化时标 `effective-input-lineage-changed`，固定来源上下文变化时标 `effective-source-context-changed`。只有本身及传递输入谱系保持不变的 Stage 才继续关联。即使实际变换保持全关系语义，也不凭 Stage ID 相同沿用旧 Task 覆盖证明。缺选中 Stage/port 分别标未知。反馈文件不授权恢复或结果复用；master 退出后旧查询失败。缺编译关联证据时标 `missing-compilation-evidence`。更广的 AQE 修订映射仍需沿有效修订补充证明。
 
 实际值分开表达 `actual_rows` 和 `actual_stored_bytes`（被观测 Stage 输出 Parquet 文件字节）；它不是原文件输入量、解压后逻辑有效载荷或 Hash 内存。manifest 不测逻辑字节，`actual_logical_bytes` 固定标未知，不计算跨单位字节偏差。行数比较区分 `exact-match/mismatch`、`within/exceeds-upper`、`estimate-unknown`；仅 Estimated 行数计算 q-error=max(预计,实际)/min(预计,实际)。均为零时 q-error=1；恰一侧为零标 `zero-mismatch`、q-error 未知，不生成无穷值。独立 rows 上界也有核验结果；违反证明只记录诊断，不改变计划或查询结果。
 

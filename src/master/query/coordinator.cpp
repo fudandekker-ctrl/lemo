@@ -3,6 +3,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
+#include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -61,6 +62,7 @@ struct NetworkCoordinator::Impl {
     bool used = false;
     std::atomic<bool> cancelled{false};
     std::mutex terminal_mutex;
+    DispatchFence dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool preserve_publication_staging = false;
     bool table_mode = false, partitioned_result = false;
@@ -166,12 +168,17 @@ struct NetworkCoordinator::Impl {
     }
 
     bool request_cancel(bool before_table_commit = false) {
-        std::lock_guard<std::mutex> lock(terminal_mutex);
-        if (cancelled.load()) return true;
-        if (terminal) return before_table_commit && table_handoff_published;
+        std::unique_lock<std::mutex> lock(terminal_mutex);
+        if (cancelled.load()) { dispatch_fence.close_and_wait(lock); return true; }
+        if (terminal) {
+            const bool accepted = before_table_commit && table_handoff_published;
+            if (accepted) dispatch_fence.close_and_wait(lock);
+            return accepted;
+        }
         if (table_mode) write_query_fence(job, query, QueryFence::Cancelled);
         cancelled.store(true);
         if (final_executor) final_executor->request_stop();
+        dispatch_fence.close_and_wait(lock);
         return true;
     }
 
@@ -193,9 +200,7 @@ struct NetworkCoordinator::Impl {
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
-            std::lock_guard<std::mutex> lock(terminal_mutex);
-            check_cancelled();
-            submit();
+            dispatch_fence.run(submit, [this] { check_cancelled(); });
         };
         callbacks.select_fenced = [this](const std::function<void()> &select) {
             std::unique_lock<std::mutex> lock(terminal_mutex, std::try_to_lock);
@@ -212,6 +217,10 @@ struct NetworkCoordinator::Impl {
                 check(publication_uris.insert(request.publication->uri).second,
                     "publication target reused across attempts");
             }
+        };
+        callbacks.concurrent_preparation = [this](const RemoteTask &request) {
+            return !(native_write.prepare && is_table_output(request.spec)) &&
+                !(prepare_publication && request.spec.identity.stage_id == publication_stage);
         };
         callbacks.validate_worker = [this](const RemoteTask &,const SchedulingWorker &worker) {
             if(!remote_result)return;
@@ -231,13 +240,22 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             if(protocol!=1)throw WorkerCapabilityError("Worker does not support result lease protocol 1; upgrade matching Worker before cursor execution");
         };
-        callbacks.prepare_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+        callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+            validate_output_candidate(request, result);
+            // Opaque native confirmations retain their original ordering with
+            // digest access; only ordinary immutable outputs are read ahead.
+            if (request.publication || !request.native_write.empty()) return std::vector<std::string>{};
+            return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
+        };
+        callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
+            const std::vector<std::string> &hashes) {
             auto selected = std::make_shared<Selected>(select_output(request, worker, result));
             PreparedTaskResult prepared;
             if (selected->publication) prepared.publication_sha256 = selected->publication->sha256;
             if (selected->publication) prepared.output_sha256.push_back(selected->publication->sha256);
-            else prepared.output_sha256 = NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms))
-                .output_hashes(worker.incarnation, result);
+            else if (!request.native_write.empty()) prepared.output_sha256 = NetworkClient(worker.endpoint,
+                std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
+            else prepared.output_sha256 = hashes;
             selected->sha256 = prepared.output_sha256;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
@@ -333,18 +351,22 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+    void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
         check_cancelled();
         const auto &spec = request.spec;
         check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
         validate_result_layout(spec, result);
-        if (!request.native_write.empty()) {
-            check(bool(native_write.confirm), "native confirmation unavailable");
-            native_write.confirm(spec.identity, request.native_write, result);
-        }
         for (const auto &file : result.outputs) {
             check(file.path.parent_path() == "/objects" && file.path.filename().string() ==
                   remote_task_key(spec.identity) + output_suffix(spec.operation, file.port, file.partition), "unexpected artifact key");
+        }
+    }
+    Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+        validate_output_candidate(request, result);
+        const auto &spec = request.spec;
+        if (!request.native_write.empty()) {
+            check(bool(native_write.confirm), "native confirmation unavailable");
+            native_write.confirm(spec.identity, request.native_write, result);
         }
         if (request.publication) {
             check(result.outputs.size() == 1 && bool(confirm_publication), "invalid publication result");
@@ -535,6 +557,10 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
             AdaptiveDiagnostics::Scope activation_scope(&adaptive_diagnostics,AdaptivePhase::Activation);
             const auto validated = adaptive_writer->validated_plan();
+            // This owner used to reject an already-attempted Stage only after
+            // output/Shuffle state had changed. Preflight it on the serialized
+            // query event path; each owner still checks its own installation.
+            stage_executions->validate_unstarted_tasks(decision->plan, decision->revised_stages);
             AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
             output_scope.complete();

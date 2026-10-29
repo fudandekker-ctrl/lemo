@@ -1,14 +1,14 @@
 #include "task_computation.hpp"
 #include "cspark/native_planning/task.hpp"
-#include "cspark/worker/shuffle_io.hpp"
+#include "cspark/worker/duckdb_shuffle_writer.hpp"
 
 namespace cspark::worker_detail {
 std::vector<OutputFile> execute_native_fragment(const NativeTaskFragment &fragment,
     const std::vector<LocalInputBinding> &inputs, const TaskOutputPort &output,
-    DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed) {
+    DuckDBExecutor &executor, const std::filesystem::path &temporary, const std::filesystem::path &committed, PartitionWriteMode mode) {
     std::vector<NativeFileInput> bindings;
     for (const auto &input : inputs) bindings.push_back({input.port, input.locations, input.empty});
-    auto writer = std::make_shared<ShuffleWriter>(executor, fragment.output_schema, output, temporary, committed);
+    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, fragment.output_schema, output, temporary, committed, false, mode);
     executor.set_stop_handler([writer] { writer->request_stop(); });
     struct WriterRegistration {
         DuckDBExecutor &executor;

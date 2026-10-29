@@ -1133,10 +1133,11 @@ private:
                 for (const auto &location : binding->locations) paths.emplace_back(location);
                 auto relation = connection_.TableFunction("read_parquet", {d::Value::LIST(d::LogicalType::VARCHAR, std::move(paths))});
                 const bool ranged = std::any_of(binding->ranges.begin(), binding->ranges.end(), [](const auto &r) { return r.has_value(); });
-                // Validate every file before Union: read_parquet(list) can
+                // Validate every file independently: read_parquet(list) can
                 // silently cast later files to the first file's physical type.
                 if (ranged || binding->locations.size()>1) {
-                    d::shared_ptr<d::Relation> combined;
+                    std::vector<d::shared_ptr<d::Relation>> parts;
+                    parts.reserve(binding->locations.size());
                     for (size_t i = 0; i < binding->locations.size(); ++i) {
                         const auto range = binding->ranges.empty() ? std::optional<ParquetReadRange>{} : binding->ranges[i];
                         d::named_parameter_map_t options;
@@ -1158,9 +1159,21 @@ private:
                             }
                             part = part->Project(projection);
                         }
-                        combined = combined ? combined->Union(part) : part;
+                        if (ranged) parts.push_back(std::move(part));
                     }
-                    relation = std::move(combined); // Relation::Union preserves bag semantics.
+                    // Whole-file collections keep the single native multi-file
+                    // scan above. Only range/mixed inputs need separate filters.
+                    // DuckDB's SetOpRelation constructor binds both subtrees.
+                    // A left-deep chain repeatedly binds every earlier file;
+                    // balanced UNION ALL keeps that work logarithmic per file.
+                    // Retain file order, duplicates and each file's range/checks.
+                    while (parts.size() > 1) {
+                        const auto count = parts.size();
+                        for (size_t i = 0; i < count; i += 2)
+                            parts[i / 2] = i + 1 < count ? parts[i]->Union(parts[i + 1]) : std::move(parts[i]);
+                        parts.resize((count + 1) / 2);
+                    }
+                    if (ranged) relation = std::move(parts.front());
                 }
                 const auto &columns = relation->Columns();
                 require(columns.size() == node.schema.size(), "scan schema width differs from contract");
