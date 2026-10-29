@@ -5,6 +5,7 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "staging_cleanup.hpp"
+#include "resource_publication.hpp"
 #include "../transport/detail.hpp"
 
 namespace cspark {
@@ -289,8 +290,9 @@ struct WorkerServer::Impl {
     }
 
     bool resources_ready() const { return resource_status.state=="applied" || resource_status.state=="failed"; }
-    void save_resources() {
-        const auto wire=encode_worker_resource_status(resource_status);
+    void save_resources() { save_resources(resource_status); }
+    void save_resources(const WorkerResourceStatus &status) {
+        const auto wire=encode_worker_resource_status(status);
         const auto write=[&](const fs::path &file) {
             const auto temporary=fs::path(file.string()+".tmp");
             { std::ofstream out(temporary);out<<wire;out.close();require(bool(out),"cannot persist resources"); }
@@ -298,8 +300,8 @@ struct WorkerServer::Impl {
             require(fd.fd>=0 && ::fsync(fd.fd)==0,"cannot sync resources");fs::rename(temporary,file);
         };
         write(root/"resources.state");
-        if(!resource_status.request_id.empty())write(root/("resource-request-"+resource_status.request_id+".state"));
-        if(resource_status.state=="applied")write(root/("resource-revision-"+std::to_string(resource_status.revision)+".state"));
+        if(!status.request_id.empty())write(root/("resource-request-"+status.request_id+".state"));
+        if(status.state=="applied")write(root/("resource-revision-"+std::to_string(status.revision)+".state"));
         Socket directory(::open(root.c_str(),O_RDONLY|O_CLOEXEC));
         require(directory.fd>=0 && ::fsync(directory.fd)==0,"cannot sync resource directory");
     }
@@ -320,11 +322,14 @@ struct WorkerServer::Impl {
         try {
             node->configure(target);
             std::lock_guard<std::mutex> lock(mutex);
-            execution_slots=target.slots; grow_threads(execution_slots);
-            resource_status.effective=target;resource_status.revision=resource_status.target_revision;
-            resource_status.state="applied";
-            if(!cluster_managed)resource_status.confirmed_revision=resource_status.revision;
-            try { save_resources(); } catch(...) { resource_status.state="applying";throw; }
+            grow_threads(target.slots);
+            auto applied=resource_status;
+            applied.effective=target;applied.revision=applied.target_revision;
+            applied.state="applied";
+            if(!cluster_managed)applied.confirmed_revision=applied.revision;
+            worker_detail::publish_resource_status(resource_status,std::move(applied),
+                [this](const WorkerResourceStatus &candidate) { save_resources(candidate); });
+            execution_slots=target.slots;
             task_ready.notify_all();
         } catch(const std::exception &error) {
             std::string message=error.what();bool restored=true;
