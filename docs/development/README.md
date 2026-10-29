@@ -15,7 +15,7 @@ SQL 基础能力已按 `2729db7` 阶段性合入，原持续目标已暂停；�
 随后处理首片范围回归中的五项既有失败：完整域 Narrow 读取的计划校验，以及自连接/diamond/恢复测试对旧图形的固定断言。修复范围和组合制品验收见[既有失败修复](../work-items/existing-five-failures.md)；首片18/23记录保留为历史制品证据。
 
 
-Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；新增三项规则默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。
+Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；初始自动 MapJoin 默认开启，投影规范化和复合 Hash 沿用默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。
 
 本轮按用户授权持续推进 RBO/CBO/AQE：已实现 opt-in 重复 Sort 清理、InnerJoin/Aggregate 等有界估计、初始 Hash/Broadcast 成本比较、AQE 子规则控制和 opt-in 稀疏广播抑制。工作基线、开关、源码对照与实际验收统一见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。后续有界NULL/范围/outer估计和Join顺序搜索见[本轮记录](../work-items/optimizer-estimates-order.md)；完整Join搜索、直方图、通用AQE重规划和性能收益仍未宣称完成。
 

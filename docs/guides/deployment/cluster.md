@@ -88,11 +88,11 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 - 不是SQL `SET` 参数，也不是Worker参数；`cluster-sql` / `cluster-submit` 不接收这些编译开关，应配置服务端。
 - 保存的执行计划已经固定选择；改变开关不会修改旧图，恢复仍按原图执行。关闭优化不关闭类型、NULL、分区兼容、行袋及发布校验，显式共享输出边界继续保留。
 
-### 本轮三项默认关闭的规则
+### 初始自动广播与其他物理规则
 
 |规则名|默认|作用与边界|
 |---|---|---|
-|`auto-mapjoin`|off|执行前根据来源统计自动选广播。仅Auto等值InnerJoin可选任一侧，LeftSemiJoin只选右侧；保留Probe分区。未知或超限仍选Hash。|
+|`auto-mapjoin`|on|执行前根据来源统计自动选广播。仅Auto等值InnerJoin可选任一侧，LeftSemiJoin只选右侧；保留Probe分区。未知或超限仍选Hash。|
 |`projection-normalization`|off|批处理单消费者安全纯投影链，帮助后续识别完整生产等价；保留类型、NULL、求值及独立输出边界。|
 |`composite-hash-satisfaction`|off|追踪多列隐藏Hash的有序列来源，已有相同桶布局可满足后续要求时沿用分区，避免重复Shuffle。|
 
@@ -100,7 +100,7 @@ Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定�
 
 MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤比例，不推测Join/Aggregate等中间结果规模。候选限制：来源stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。stored bytes是压缩文件量，不是解压后Hash表内存，限制是规划启发式；本轮没有新增阈值CLI。显式 `sql` / `explain --join-strategy shuffle` 不会被自动MapJoin覆盖；`--join-strategy broadcast-right` 仍是原有显式策略，不是自动选择。
 
-先只试MapJoin，其他两项保持默认关闭；以下命令替换README中的Coordinator启动命令，Worker和常驻PG部署方式不变：
+MapJoin 默认开启，其他两项保持默认关闭；以下命令显式写出默认设置，Worker和常驻PG部署方式不变。需要关闭时改为 `--optimizer-rule auto-mapjoin=off`：
 
 ```sh
 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator-mapjoin \
@@ -170,7 +170,7 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 
 SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整基线与聚焦优化记录](../../work-items/tpcds99-sf10-main-20261029.md)。它不改变上述全局默认值；对已验证的专用工作负载，可保留现有数据、资源及 AQE 设置，仅显式启用 `auto-mapjoin`，并保留无收益、退化及失败查询。
 
-同一数据、制品和并行度下逐项开关对照，保持AQE配置一致，分别记录结果、实际Stage/Exchange和请求耗时；不要把Stage减少直接视为提速。当前SF0.01原Q14/Q64：默认46/49个Stage，仅MapJoin为36/27，三项组合为29/27；同制品三轮测量的Q14组合耗时中位数高于默认，因此三项继续默认off。这只是本机小数据证据。完整制品、结果及性能样本见[验收记录](../../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
+同一数据、制品和并行度下逐项开关对照，保持AQE配置一致，分别记录结果、实际Stage/Exchange和请求耗时；不要把Stage减少直接视为提速。当前SF0.01原Q14/Q64：默认46/49个Stage，仅MapJoin为36/27，三项组合为29/27；同制品三轮测量的Q14组合耗时中位数高于默认，当时三项均默认off；2026-10-29按用户要求将MapJoin单项改为默认on，另两项仍默认off。这是历史本机小数据证据。完整制品、结果及性能样本见[验收记录](../../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
 
 
 ## FIFO 与执行诊断
