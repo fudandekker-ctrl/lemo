@@ -22,7 +22,7 @@ struct NetworkServer::Impl {
     std::map<int, Clock::time_point> idle;
     std::set<int> owned, negotiated;
     std::atomic<uint64_t> accepted{0}, requests{0};
-    static constexpr size_t connection_limit = 128;
+    ServerOptions options;
     void wake_poll() {
         const char byte = 1;
 #ifdef MSG_NOSIGNAL
@@ -56,8 +56,11 @@ struct NetworkServer::Impl {
     std::thread accept_thread;
     std::vector<std::thread> rpc_threads;
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         std::function<std::string(const std::string &)> service_handler)
-        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
+         std::function<std::string(const std::string &)> service_handler, ServerOptions config)
+        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)), options(config) {
+        require(options.connection_limit>0 && options.connection_limit<=131072 && options.pending_limit>0 &&
+            options.pending_limit<=options.connection_limit && options.rpc_threads>0 && options.rpc_threads<=128 &&
+            options.backlog>0,"invalid RPC server limits");
         fs::create_directories(root);
         fs::create_directories(root / ("session-" + session) / "tasks");
         int stop_pair[2];
@@ -81,7 +84,7 @@ struct NetworkServer::Impl {
         local.sin_port = htons(bind.port);
         require(inet_pton(AF_INET, bind.host.c_str(), &local.sin_addr) == 1, "bind host must be IPv4");
         require(::bind(listener.fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == 0, "cannot bind socket");
-        require(listen(listener.fd, 32) == 0, "cannot listen");
+        require(listen(listener.fd, options.backlog) == 0, "cannot listen");
         const int listener_flags = fcntl(listener.fd, F_GETFL, 0);
         require(listener_flags >= 0 && fcntl(listener.fd, F_SETFL, listener_flags | O_NONBLOCK) == 0,
                 "cannot make listener nonblocking");
@@ -152,7 +155,7 @@ struct NetworkServer::Impl {
         return true;
     }
     void start() {
-        for (int i = 0; i < 6; ++i) rpc_threads.emplace_back([this] {
+        for (unsigned i = 0; i < options.rpc_threads; ++i) rpc_threads.emplace_back([this] {
             while (true) {
                 int fd;
                 {
@@ -165,6 +168,7 @@ struct NetworkServer::Impl {
                 configure(fd, 3000);
                 bool reusable = false, file_response_started = false;
                 try { reusable = handle(fd, file_response_started); }
+                catch (const WorkerBusy &error) { if (!file_response_started) try { reply(fd, 3, error.what()); } catch (...) {} }
                 catch (const NetworkError &) {} // Broken streams cannot carry another error frame.
                 catch (const std::exception &error) { if (!file_response_started) try { reply(fd, 1, error.what()); } catch (...) {} }
                 {
@@ -199,18 +203,20 @@ struct NetworkServer::Impl {
                     const auto count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
                     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
                     idle.erase(found);
-                    if (count <= 0 || stopping || connections.size() >= 32) close_owned(fd);
+                    if (count <= 0 || stopping || connections.size() >= options.pending_limit) close_owned(fd);
                     else { connections.push_back(fd); rpc_ready.notify_one(); }
                 }
                 if (!(events[0].revents & POLLIN)) continue;
-                const int fd = accept(listener.fd, nullptr, nullptr);
-                if (fd < 0) continue;
-                const int flags = fcntl(fd, F_GETFL, 0);
-                if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0 ||
-                    fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); continue; }
-                std::lock_guard<std::mutex> lock(mutex);
-                if (stopping || owned.size() >= connection_limit) close(fd);
-                else { owned.insert(fd); idle.emplace(fd, Clock::now()); accepted.fetch_add(1); }
+                for (unsigned batch=0;batch<64;++batch) {
+                    const int fd = accept(listener.fd, nullptr, nullptr);
+                    if (fd < 0) break;
+                    const int flags = fcntl(fd, F_GETFL, 0);
+                    if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0 ||
+                        fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); continue; }
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (stopping || owned.size() >= options.connection_limit) close(fd);
+                    else { owned.insert(fd); idle.emplace(fd, Clock::now()); accepted.fetch_add(1); }
+                }
             }
         });
         const auto temporary = root / "endpoint.tmp";
@@ -237,8 +243,8 @@ struct NetworkServer::Impl {
     }
 };
 NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
-                           std::function<std::string(const std::string &)> service)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(service))) {}
+                           std::function<std::string(const std::string &)> service, ServerOptions options)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(service), options)) {}
 NetworkServer::~NetworkServer() = default;
 Endpoint NetworkServer::endpoint() const { return impl_->address; }
 std::string NetworkServer::incarnation() const { return impl_->session; }

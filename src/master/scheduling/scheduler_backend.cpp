@@ -2,6 +2,7 @@
 #include "cspark/worker/client.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace cspark {
 NetworkSchedulerBackend::NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources)
@@ -56,6 +57,27 @@ void NetworkSchedulerBackend::refresh() {
         }
         return;
     }
+    if (resources_.membership_snapshot) {
+        auto snapshot=resources_.membership_snapshot(membership_revision_);
+        if (!snapshot) return;
+        const auto key=[](const auto &node) { return node.endpoint.str()+"|"+node.incarnation+"|"+node.registration; };
+        std::unordered_map<std::string,const SchedulingCandidate *> current;
+        current.reserve(snapshot->size());
+        for (const auto &candidate:*snapshot) current.emplace(key(candidate.worker),&candidate);
+        for (auto &node:nodes_) {
+            auto found=current.find(key(node));
+            if (found==current.end()) {node.schedulable=false;node.outputs_lost=true;node.alive=false;continue;}
+            node.schedulable=found->second->available;node.slots=found->second->worker.slots;
+            node.task_status_updates=found->second->worker.task_status_updates;
+            current.erase(found);
+        }
+        // Preserve deterministic member order and stable existing node indices.
+        for (const auto &candidate:*snapshot) if (current.count(key(candidate.worker))) {
+            const auto &worker=candidate.worker;
+            nodes_.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,candidate.available,false,worker.task_status_updates});
+        }
+        return;
+    }
     for (auto &node : nodes_) {
         node.schedulable = false;
         if (resources_.valid && !resources_.valid(node.descriptor())) {
@@ -63,15 +85,17 @@ void NetworkSchedulerBackend::refresh() {
             node.alive = false;
         }
     }
+    const auto key=[](const auto &node) { return node.endpoint.str()+"|"+node.incarnation+"|"+node.registration; };
+    std::unordered_map<std::string,size_t> indexed;
+    indexed.reserve(nodes_.size());
+    for (size_t i=0;i<nodes_.size();++i) indexed.emplace(key(nodes_[i]),i);
     for (const auto &worker : resources_.discover()) {
-        auto found = std::find_if(nodes_.begin(), nodes_.end(), [&](const auto &node) {
-            return node.endpoint.str() == worker.endpoint.str() && node.incarnation == worker.incarnation &&
-                node.registration == worker.registration;
-        });
-        if (found == nodes_.end()) {
+        const auto found=indexed.find(key(worker));
+        if (found == indexed.end()) {
             nodes_.push_back({worker.endpoint, worker.incarnation, true, worker.slots, worker.registration, true});
             nodes_.back().task_status_updates=worker.task_status_updates;
-        } else { found->schedulable = true; found->slots = worker.slots;found->task_status_updates=worker.task_status_updates; }
+            indexed.emplace(key(worker),nodes_.size()-1);
+        } else { auto &node=nodes_[found->second];node.schedulable=true;node.slots=worker.slots;node.task_status_updates=worker.task_status_updates; }
     }
 }
 void NetworkSchedulerBackend::submit(size_t index, const RemoteTask &task) {

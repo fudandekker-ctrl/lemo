@@ -1,6 +1,6 @@
 # 开发进展
 
-核对日期：2026-10-29；源码基线：`e326dd4`。本页维护已实现状态、主要缺口与验证证据入口；能力细节见[能力矩阵](capabilities.md)，后续依赖见[路线图](roadmap.md)。核对方式为源码与现有交付记录对照，不表示该基线重新通过完整运行验收。
+核对日期：2026-10-29；既有SQL/规划条目源码核对基线：`e326dd4`；集群成员增量以对应协议和工作项为准。本页维护已实现状态、主要缺口与验证证据入口；能力细节见[能力矩阵](capabilities.md)，后续依赖见[路线图](roadmap.md)。核对方式为源码与现有交付记录对照，不表示该基线重新通过完整运行验收。
 
 ## 当前实现与主要缺口
 
@@ -13,6 +13,7 @@
 | 分布与复用 | Hash/Range、保守 Exchange 复用、Dataset 属性推导与受控分布沿用可用 | [分布式执行](../design/distributed-execution.md)、[优化开关](../guides/deployment/cluster.md#优化开关使用手册)；一般属性与成本选择仍有缺口 |
 | 统计采集 | 本地 Parquet 页脚及已有元信息提供统计；每项指标独立标记未知与来源，缺失时保守回退 | [统计信息策略](../reference/optimizer-statistics.md)；不提供主动扫描数据补齐统计的 API/CLI |
 | 调度与 AQE | 共享任务调度、有效输出驱动的依赖恢复与 AQE 可用；总开关及子规则可独立控制，候选/核验/激活与预计/实际反馈可诊断 | [master 设计](../design/master.md)、[优化器框架](../reference/optimizer-framework.md)；AQE 修订在查询内存激活，不支持 master 重启后接管旧查询，不宣称多对象原子安装 |
+| 集群成员与扩展 | 已实现有界注册核验、上报心跳、随机重连、成员到期回收与带版本资源视图，保留旧代次围栏；当前阶段已收口 | [成员协议](../reference/protocols/cluster.md#大规模成员生命周期)、[源码对照与证据边界](../work-items/large-cluster-membership.md)；已做12000模拟成员的两机真实协议验证，不能等同物理万机生产容量或长期稳定性保证 |
 | 性能与部署证据 | 已有固定输入的查询计划与框架开销专项证据 | [性能计量方法](../testing/benchmarking.md)、[工作项索引](../work-items/README.md)；物理多机、HA、容量和生产收益需独立验证 |
 
 SQL 组合能力的具体限制由[能力矩阵](capabilities.md)与[SQL 转换契约](../reference/sql-foundations.md)维护；固定基线审计和任务过程见[工作项索引](../work-items/README.md)。

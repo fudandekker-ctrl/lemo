@@ -134,7 +134,7 @@ Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter
 
 ### 编译规则与复合 Hash 沿用
 
-`RelationalOptimizerOptions` 分别控制关系规则和物理选择；`PhysicalOptimizationOptions` 随 DatasetGraph/RDDGraph 在编译期传递。规则登记表统一服务 CLI 解析和计划说明，未知规则或非 on/off 值拒绝。初始自动 MapJoin、投影规范化与复合 Hash 沿用默认关闭，其他已登记规则保持开启；完整目录见[任务记录](../work-items/q14-q64-exchange-closeout.md#compiler-switches)。关闭父规则时，其子扩展不产生决策；关闭一条规则不保证其他规则不能取得同样结果。
+`RelationalOptimizerOptions` 分别控制关系规则和物理选择；`PhysicalOptimizationOptions` 随 DatasetGraph/RDDGraph 在编译期传递。规则登记表统一服务 CLI 解析和计划说明，未知规则或非 on/off 值拒绝。初始自动 MapJoin 默认开启，投影规范化与复合 Hash 沿用默认关闭；完整规则和默认值见[编译规则清单](../guides/deployment/cluster.md#编译规则清单)。关闭父规则时，其子扩展不产生决策；关闭一条规则不保证其他规则不能取得同样结果。
 
 复合 Hash 的推导在 Dataset 物理准备完成：以有序列元组描述隐藏 `__cspark_partition_hash` 的值来源，通过精确直接投影、Filter 和保留左侧值的集合运算向后追踪。投影删除隐藏列后，若后续重算相同元组，且已有 Hash 要求已落实为相同桶数，可证明重复 Hash 要求已满足。未知表达式、不同顺序、计算列或桶数不匹配均保留 Exchange；不凭 Schema 相同或单源文件数量作分布推断，不新增物化或合并独立输出边界。
 
@@ -142,7 +142,7 @@ Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter
 
 ### 初始自动 MapJoin
 
-`PhysicalOptimizationOptions::auto_map_join` 默认 false，通过同一 `--optimizer-rule auto-mapjoin=on|off` 登记入口控制。C++ Master 的关系到 Dataset 物理降低在 Auto 模式选择现有广播输入要求；RDD 继续落实完整广播与 Probe 分区，不新增执行算子、输出权威或持久化协议。关闭规则不推导此统计提示，显式 Shuffle/BroadcastRight 仍按调用方策略执行，AQE不变。
+`PhysicalOptimizationOptions::auto_map_join` 默认 true，通过同一 `--optimizer-rule auto-mapjoin=on|off` 登记入口控制。C++ Master 的关系到 Dataset 物理降低在 Auto 模式选择现有广播输入要求；RDD 继续落实完整广播与 Probe 分区，不新增执行算子、输出权威或持久化协议。关闭规则不推导此统计提示，显式 Shuffle/BroadcastRight 仍按调用方策略执行，AQE不变。
 
 只对普通等值 InnerJoin（含NULL安全等值键及残余谓词）和 LeftSemiJoin启用。内连接可广播任一侧，两侧都有来源统计时按 stored bytes、rows取较小者，同值优先左侧；SemiJoin只能广播右侧，避免重复/遗漏左侧行。其他outer/anti/mark/non-equi及Join树重关联不在本切片。RDD校验接受内连接任一侧完整广播，但拒绝两侧均广播；原有覆盖和发布检查不关闭。
 

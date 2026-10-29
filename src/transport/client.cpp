@@ -19,37 +19,7 @@ NetworkStats RpcClient::stats() {
 }
 void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path &destination,
     const std::function<void()> &check_cancelled) {
-    if (check_cancelled) check_cancelled();
-    require(valid_key(key), "invalid artifact key");
-    auto socket = connect_to(endpoint_, timeout_ms_);
-    request(socket.fd, file_command, key);
-    const auto response = read_header(socket.fd);
-    if (response.first != 0) throw NetworkError(body(socket.fd, response.second));
-    if (response.second != bytes) throw NetworkError("artifact size mismatch");
-    const fs::path temporary = destination.string() + ".download";
-    require(!fs::exists(destination), "download destination exists");
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    require(bool(out), "cannot create download destination");
-    try {
-        char buffer[65536];
-        uint64_t remaining = bytes;
-        while (remaining) {
-            if (check_cancelled) check_cancelled();
-            const auto size = static_cast<size_t>(std::min<uint64_t>(remaining, sizeof(buffer)));
-            receive(socket.fd, buffer, size);
-            out.write(buffer, size);
-            require(bool(out), "cannot write download");
-            remaining -= size;
-        }
-        if (check_cancelled) check_cancelled();
-        out.close();
-        require(bool(out), "cannot finish download");
-        fs::rename(temporary, destination);
-    } catch (...) {
-        out.close();
-        fs::remove(temporary);
-        throw;
-    }
+    transport_detail::download(endpoint_, timeout_ms_, key, bytes, destination, check_cancelled);
 }
 
 } // namespace cspark

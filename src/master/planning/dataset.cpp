@@ -433,11 +433,10 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
     }
     return proof;
 }
-} // namespace
-std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+std::optional<CoalescedResultPlan> coalesce_join_impl(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes,
+    const std::optional<JoinReadProof> &proof) {
     require(target_bytes > 0, "zero Join coalescing target");
-    const auto proof = join_read_proof(plan, stage_id, left, right);
     if (!proof) return {};
     const auto stage = proof->stage;
     if (stage->tasks.size() < 2 || !stage->exchanges.empty()) return {};
@@ -476,10 +475,10 @@ std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan 
     validate_plan(result.plan);
     return result;
 }
-std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &left, const Materialization &right, uint64_t max_bytes) {
+std::optional<CoalescedResultPlan> broadcast_join_impl(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right, uint64_t max_bytes,
+    const std::optional<JoinReadProof> &binding) {
     require(max_bytes > 0, "zero adaptive broadcast limit");
-    const auto binding = join_read_proof(plan, stage_id, left, right);
     if (!binding) return {};
     const auto stage = binding->stage;
     if (stage->tasks.size() < 2) return {}; // No distribution benefit for one consumer.
@@ -525,11 +524,10 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
     validate_plan(decision.plan);
     return decision;
 }
-namespace {
 std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes, bool paired, bool remap) {
+    const Materialization &left, const Materialization &right, uint64_t target_bytes, bool paired, bool remap,
+    const std::optional<JoinReadProof> &proof) {
     require(target_bytes > 0, "zero skew split target");
-    const auto proof = join_read_proof(plan, stage_id, left, right);
     if (!proof || (!remap && (stage_id != plan.result_stage || !proof->stage->exchanges.empty()))) return {};
     const auto &stage = *proof->stage;
     for (const auto &node : stage.local_plan->nodes) if (node.kind == LocalNodeKind::Aggregate) return {};
@@ -667,17 +665,30 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     return decision;
 }
 } // namespace
+std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    require(target_bytes > 0, "zero Join coalescing target");
+    return coalesce_join_impl(plan, stage, left, right, target_bytes, join_read_proof(plan, stage, left, right));
+}
+std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization &right, uint64_t max_bytes) {
+    require(max_bytes > 0, "zero adaptive broadcast limit");
+    return broadcast_join_impl(plan, stage, left, right, max_bytes, join_read_proof(plan, stage, left, right));
+}
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes) {
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, false, false);
+    require(target_bytes > 0, "zero skew split target");
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, false, false, join_read_proof(plan, stage, left, right));
 }
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes) {
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, false);
+    require(target_bytes > 0, "zero skew split target");
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, false, join_read_proof(plan, stage, left, right));
 }
 std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes) {
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, true);
+    require(target_bytes > 0, "zero skew split target");
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, true, join_read_proof(plan, stage, left, right));
 }
 void ScanPlanningOptions::validate() const {
     require(max_partition_bytes > 0 && minimum_partitions <= 10000, "invalid scan planning options");
@@ -767,12 +778,17 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
         auto decision=coalesce_stage_partitions(plan,stage,left);
         trace.candidates[2]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;return decision;
     }
+    // A decision sees one immutable plan and pair of selected materializations.
+    // Keep this proof local: a later decision must validate its own generation,
+    // selected Attempts and plan again, including a previously rejected shape.
+    if (!options.skew && !options.broadcast && !options.coalesce) return std::nullopt;
+    const auto proof = join_read_proof(plan, stage, left, *right);
     if(options.skew) {
-        auto decision=split_skew_join_with_consumers(plan,stage,left,*right);
+        auto decision=split_skew_join_impl(plan,stage,left,*right,64ULL*1024*1024,true,true,proof);
         trace.candidates[0]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;
         if(decision)return decision;
     }
-    if (options.broadcast) {if (auto decision = broadcast_join_partitions(plan, stage, left, *right)) {
+    if (options.broadcast) {if (auto decision = broadcast_join_impl(plan, stage, left, *right, 8ULL*1024*1024, proof)) {
         bool sparse = false;
         if (options.avoid_sparse_broadcast) {
             const auto &consumer = *std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
@@ -793,7 +809,7 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
         if (!sparse) return decision;
     } else trace.candidates[1]=AdaptiveCandidateResult::NoCandidate;}
     if(!options.coalesce)return std::nullopt;
-    auto decision=coalesce_join_partitions(plan,stage,left,*right);
+    auto decision=coalesce_join_impl(plan,stage,left,*right,64ULL*1024*1024,proof);
     trace.candidates[2]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;
     return decision;
 }

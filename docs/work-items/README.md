@@ -4,6 +4,8 @@
 
 当前架构见[设计](../design/README.md)，支持范围见[能力矩阵](../development/capabilities.md)，后续依赖见[路线图](../development/roadmap.md)。剩余记录中的提交、试验与环境描述只属于其固定基线，不是当前制品或生产可用性的证明。`runs/` 是开发运行材料，不是本目录或产品文档必须长期维护的附件库。
 
+- [万级组群机制与固定Spark源码对照](large-cluster-membership.md)
+
 - [main 全量测试与遗留断言修复](full-regression-fixes-20261028.md)
 
 - [统一测试入口与隔离准备](test-runner-20261028.md)
@@ -194,6 +196,7 @@
 - [B00：第一批分支基线](baseline.md)
 - [Web 控制台与常驻服务观测：main 集成](console-observability-integration.md)
 - [分布式批处理提交验证与修复](distributed-batch-validation.md)
+- [文件下载连接复用及 main 回归修复](file-download-pooling.md)
 - [五条 SQL：来源描述检查不再构造临时旧版计划](framework-source-validation.md)
 - [P01/S01/E01 集成记录](integration-result.md)
 - [DAG 边界 main 集成与网络测试提速](master-dag-integration.md)

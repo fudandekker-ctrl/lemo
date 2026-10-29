@@ -135,8 +135,8 @@ int main() {
         int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "child reused inherited RPC state");
         check(server.connection_stats().accepted == before_fork + 1, "child did not create its own channel");
         check(RpcClient(server.endpoint()).health() == server.incarnation(), "child damaged parent channel");
-        // Streaming artifacts retain their own connection and cannot poison a
-        // reusable metadata response, including local cancellation cleanup.
+        // An artifact holds its pooled connection until its complete body is
+        // consumed; failed/cancelled streams must never return to the pool.
         const auto source = root / "source"; { std::ofstream out(source); out << std::string(200000, 'x'); }
         server.publish("payload", source);
         RpcClient(server.endpoint()).download("payload", 200000, root / "download");
@@ -179,10 +179,24 @@ int main() {
         }
         check(server.erase_artifacts("batch-"),"batch artifacts did not retire");
         unavailable("batch-first");unavailable("batch-second");
+        const auto before_downloads = server.connection_stats().accepted;
+        for (unsigned i = 0; i < 128; ++i) {
+            RpcClient(server.endpoint()).download("payload", 200000, root / "repeated");
+            check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
+            fs::remove(root / "repeated");
+        }
+        check(server.connection_stats().accepted <= before_downloads + 1,
+              "serial file downloads created a connection per artifact");
         unsigned checks = 0; bool cancelled = false;
         try { RpcClient(server.endpoint()).download("payload", 200000, root / "cancelled", [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
         check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "cancelled stream leaked partial artifact");
+        bool wrong_size = false;
+        try { RpcClient(server.endpoint()).download("payload", 1, root / "wrong-size"); }
+        catch (const std::exception &) { wrong_size = true; }
+        check(wrong_size && !fs::exists(root / "wrong-size"), "wrong artifact size was accepted");
+        RpcClient(server.endpoint()).download("payload", 200000, root / "after-error");
+        check(fs::file_size(root / "after-error") == 200000, "failed file stream returned to pool");
         check(RpcClient(server.endpoint()).service("after-file") == "after-file", "file stream contaminated metadata channel");
         std::cerr << "PASS RPC file isolation\n";
         partial_response(root);
@@ -198,6 +212,25 @@ int main() {
             check(limited.connection_stats().accepted == 128, "server connection bound exceeded");
             for (auto fd : clients) close(fd);
             wait_for([&] { return limited.connection_stats().active == 0; });
+        }
+        {
+            // Burst-connect more peers than the legacy 128-connection ceiling.
+            NetworkServer large({"127.0.0.1",0},"127.0.0.1",root/"large",{},ServerOptions{512,64,6,512});large.start();
+            std::vector<int> clients;
+            for (unsigned i=0;i<320;++i) clients.push_back(connect_raw(large.endpoint()));
+            wait_for([&]{return large.connection_stats().idle==clients.size();});
+            for (auto fd:clients) {
+                timeval timeout{3,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+                const char frame[13]={'C','S','P','1',1,0,0,0,0,0,0,0,0};
+                check(send(fd,frame,sizeof(frame),0)==sizeof(frame),"large peer request send");
+                char response[13];receive(fd,response,sizeof(response));uint64_t bytes=0;
+                for (unsigned j=5;j<13;++j) bytes=(bytes<<8)|uint8_t(response[j]);
+                check(response[4]==0 && bytes==large.incarnation().size(),"large peer response changed");
+                std::string body(bytes,'\0');receive(fd,body.data(),body.size());check(body==large.incarnation(),"large peer session changed");
+            }
+            check(large.connection_stats().accepted==320 && large.connection_stats().requests==320,"large peer connections were rejected or duplicated");
+            for (auto fd:clients) close(fd);
+            wait_for([&]{return large.connection_stats().active==0;});
         }
         fs::remove_all(root);
         std::cout << "PASS bounded RPC reuse: 60000 serial calls, concurrent isolation, idle fairness, fork, unknown result, streaming and restart\n";

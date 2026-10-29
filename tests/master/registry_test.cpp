@@ -21,6 +21,85 @@ namespace fs=std::filesystem;
 using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
+void reported_membership(const fs::path &root) {
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
+    ClusterRegistry registry(500,1000);
+    std::atomic<unsigned> registrations{0},reports{0};
+    std::atomic<bool> drop_ack{true},outage{false};
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master",[&](const std::string &request) {
+        if (request.find(" register_with_lease ")!=std::string::npos) ++registrations;
+        if (outage) throw NetworkError("fixture temporary control-plane outage");
+        std::string response;check(handle_membership_request(registry,request,response),"membership command unhandled");
+        if (request.find(" heartbeat_report ")!=std::string::npos) {
+            ++reports;
+            if (drop_ack.exchange(false)) throw NetworkError("fixture lost heartbeat ACK");
+        }
+        return response;
+    });master.start();
+    {
+        WorkerRegistration registration(master.endpoint(),worker,50);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (reports<3) {
+            check(std::chrono::steady_clock::now()<deadline,"reported heartbeat retry deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(registrations==1,"lost heartbeat ACK discarded a live registration");
+        const auto original=registry.members().at(0).worker.registration;
+        outage=true;std::this_thread::sleep_for(std::chrono::milliseconds(800));outage=false;
+        const auto recovered=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (registrations<2 || registry.members().at(0).worker.registration==original) {
+            check(std::chrono::steady_clock::now()<recovered,"membership did not recover from explicit expiry");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(registrations<8,"outage caused an unbounded registration storm");
+        const auto members=registry.members();const auto node=members.at(0).worker;
+        check(node.registration==registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint()),"duplicate registration changed lease");
+        auto inventory=decode_worker_inventory(worker.inventory());
+        auto broken=inventory;broken.resource_revision=0;
+        rejects([&]{registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,broken);});
+        registry.drain(worker.worker_id(),true);
+        check(registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,inventory) && registry.members()[0].state=="draining",
+            "report bypassed drain");
+    }
+}
+void cleanup_isolation(const fs::path &root) {
+    std::atomic<bool> entered{false},release{false};
+    std::atomic<unsigned> inventories{0};
+    NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
+    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+        if (command==worker_rpc::inventory_command) { ++inventories;return RpcResponse{0,wire}; }
+        check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while (!release && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return RpcResponse{0,"closed"};
+    });fixture.start();
+    ClusterRegistry registry(500,1000);const auto registration=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
+    auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
+    auto inventory=decode_worker_inventory(wire);
+    check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"initial report rejected");
+    check(hooks.reserve(node,{"cleanup",0,0,0}),"cleanup reservation failed");
+    hooks.finish_query(node,"cleanup",false);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (!entered) {check(std::chrono::steady_clock::now()<deadline,"background cleanup did not start");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    try {
+        for (unsigned i=0;i<8;++i) {
+            check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"blocked cleanup expired a healthy member");
+            check(hooks.valid(node) && registry.members()[0].reserved==1,"unknown close prematurely released reservation");
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        }
+        check(inventories==1,"report performed reverse inventory RPC");
+    } catch (...) {release=true;throw;}
+    release=true;
+    const auto finish=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (registry.members()[0].reserved) {check(std::chrono::steady_clock::now()<finish,"confirmed cleanup did not release reservation");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    // Expiry releases the endpoint index, but keeps the old generation fenced.
+    std::this_thread::sleep_for(std::chrono::milliseconds(530));
+    check(!registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory) && !hooks.valid(node),"expired generation was revived by a report");
+    check(!hooks.accept(node,[]{throw std::runtime_error("stale publication ran");}),"expired output selected");
+    const auto next=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
+    check(next!=registration && !registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"old heartbeat revived replacement");
+}
 void worker_status_outbox(const fs::path &root) {
     std::promise<void> release;auto gate=release.get_future().share();std::atomic<bool> entered{false};std::atomic<unsigned> notifications{0};
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root,[&](const auto &,const auto &,const auto *) {
@@ -160,7 +239,7 @@ void concurrent_registration(const fs::path &root) {
         fixture.set_rpc_handler([&](uint8_t command,const std::string &payload) {
             check(command==worker_rpc::inventory_command,"unexpected registration race request");
             std::istringstream in(payload);std::string incarnation;in>>std::quoted(incarnation);in>>std::ws;
-            check(bool(in.eof()) && (incarnation=="old" || incarnation=="new"),"invalid race fixture incarnation");
+            check(bool(in.eof()) && (incarnation=="seed" || incarnation=="old" || incarnation=="new"),"invalid race fixture incarnation");
             // Model an old inventory read still in flight when a new process
             // registers at the same endpoint. Fault injection is fixture-only.
             if(incarnation=="old" && pause_old.load()) {
@@ -169,7 +248,7 @@ void concurrent_registration(const fs::path &root) {
             }
             return RpcResponse{0,inventory.str()};
         });fixture.start();
-        if(existing)registry.register_worker("registration-race","old",fixture.endpoint());
+        if(existing)registry.register_worker("registration-race","seed",fixture.endpoint());
         pause_old=true;
         auto stale=std::async(std::launch::async,[&] {
             try {registry.register_worker("registration-race","old",fixture.endpoint());}
@@ -199,6 +278,8 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
         fs::create_directory(root);
+        reported_membership(root/"reported");
+        cleanup_isolation(root/"cleanup");
         worker_status_outbox(root/"status-outbox");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
         concurrent_registration(root/"registration-race");

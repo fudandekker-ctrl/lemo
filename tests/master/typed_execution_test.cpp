@@ -957,6 +957,7 @@ int main(int argc, char **argv) {
         }
         {
             RelationalOptimizerOptions defaults;
+            require(defaults.physical.auto_map_join,"initial MapJoin must be enabled by default");
             const auto settings=optimizer_rule_settings(defaults);
             const std::set<std::string> expected_rules{"cost-based-reorder","redundant-sort","cost-based-join","combine-filters","push-join-predicates",
                 "prune-columns","reorder-inner-joins","remove-identity-project","collapse-project","push-filter","prune-project",
@@ -1037,7 +1038,9 @@ int main(int argc, char **argv) {
                 // Intentionally supplied planning hints, never an exact runtime size assertion.
                 left.statistics=TableStatistics{build==0?12u:200001u,build==0?1024u:16777216u};
                 right.statistics=TableStatistics{build==1?12u:200001u,build==1?1024u:16777216u};
-                RelationalOptimizerOptions options;options.physical.auto_map_join=enabled;options.remove_identity_project=false;
+                RelationalOptimizerOptions options;
+                if (!enabled) set_optimizer_rule(options,"auto-mapjoin",false);
+                options.remove_identity_project=false;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 const auto compiled=compile_bound_graph(bound,{{"map-left",left},{"map-right",right}},3,JoinStrategy::Auto,scan,options);
                 const auto &choice=compiled.bindings.back().decision;

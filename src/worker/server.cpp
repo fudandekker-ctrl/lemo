@@ -115,6 +115,22 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl {
+    std::string inventory() {
+        std::ostringstream out;
+        std::lock_guard<std::mutex> lock(mutex);
+        out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(stable_worker_id) << ' '
+            << std::quoted(DuckDBExecutor::version()) << " 5 7 \"duckdb_hash_2_0_0\" "
+            << execution_slots << ' ' << resource_status.effective.threads << ' '
+            << resource_status.effective.memory_bytes;
+        std::vector<std::string> active;
+        for (const auto &item : entries)
+            if (item.second->active || item.second->state == "queued") active.push_back(item.first);
+        out << ' ' << active.size();
+        for (const auto &key : active) out << ' ' << std::quoted(key);
+        out << ' ' << resource_status.revision << ' ' << resources_ready() << ' '
+            << std::quoted(encode_worker_resources(resource_status.effective)) << " 1 1";
+        return out.str();
+    }
     struct Entry {
         RemoteTask request;
         std::string canonical;
@@ -517,20 +533,7 @@ struct WorkerServer::Impl {
         }
         if (command == inventory_command) {
             require(rest.empty(), "inventory request has trailing data");
-            std::ostringstream out;
-            std::lock_guard<std::mutex> lock(mutex);
-            out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 5 7 \"duckdb_hash_2_0_0\" "
-                << execution_slots << ' ' << resource_status.effective.threads << ' '
-                << resource_status.effective.memory_bytes;
-            std::vector<std::string> active;
-            for (const auto &item : entries)
-                if (item.second->active || item.second->state == "queued") active.push_back(item.first);
-            out << ' ' << active.size();
-            for (const auto &key : active) out << ' ' << std::quoted(key);
-            out << ' ' << resource_status.revision << ' ' << resources_ready() << ' '
-                << std::quoted(encode_worker_resources(resource_status.effective)) << " 1 1";
-            reply(0, out.str()); return response;
+            reply(0, inventory()); return response;
         }
         if (command == resources_command) {
             std::istringstream input(rest); std::string verb; input >> verb;
@@ -1056,6 +1059,7 @@ WorkerServer::~WorkerServer() = default;
 Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }
 std::string WorkerServer::worker_id() const { return impl_->stable_worker_id; }
+std::string WorkerServer::inventory() const { return impl_->inventory(); }
 void WorkerServer::set_cluster_registration(const std::string &registration) {
     require(registration.empty() || valid_key(registration), "invalid cluster registration");
     std::lock_guard<std::mutex> lock(impl_->mutex);
