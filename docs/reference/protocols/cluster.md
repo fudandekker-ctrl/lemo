@@ -4,6 +4,23 @@
 
 当前准入固定 DuckDB `v2.0.0` 与 Hash 标识 `duckdb_hash_2_0_0`；旧版本 Worker 和旧 Hash 标识均拒绝。Hash 分区保存计划也使用新标识，旧 Hash 保存计划需由旧运行制品处理；未承诺跨版本恢复或滚动升级。
 
+## 能力准入的检查层次
+
+核对日期：2026-10-30；源码基线 `f710057aa22a`，静态阅读，不是新运行验收。以下区分 codec 能读、集群可接纳和某查询可执行，不新增协商接口。
+
+| 检查 | 当前源码与合同 |
+|---|---|
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Task 5、Remote 7、duckdb_hash_2_0_0 精确匹配；并非大于等于比较 |
+| 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
+| inventory 编码与缺省 | [remote_task.cpp](../../../src/protocol/remote_task.cpp) 的 decode_worker_inventory 读取 v1—v4；缺失 result_lease_protocol 或 task_status_protocol 的旧编码显式为 0。Task/Remote 号不推导这两项能力 |
+| 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
+| 准备顺序 | [task_set_manager.cpp](../../../src/master/scheduling/task_set_manager.cpp) 先取得 offer/预留，再 validate_worker，再 prepare_attempt 和 Submit；托管模式走原有界 I/O 池，静态驱动保持同一先后关系。拒绝不构成全查询派发前预检 |
+| LocalPlan 内层要求 | [local_plan.cpp](../../../src/protocol/local_plan.cpp) 校验版本范围及逐类型/函数/节点最低版本；[WorkerInventory](../../../include/cspark/protocol/remote_task.hpp) 当前没有独立 LocalPlan 最高版本或逐算子/函数清单，不宣称自动匹配任意内层版本 |
+
+结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
+
+已阅读 [consumption_test.cpp](../../../tests/master/consumption_test.cpp) 的 capability_rejection 场景：旧能力 Worker 的游标查询失败且未向该 Worker Submit，随后独立的旧交付入口仍可使用它。此场景不证明整个混合能力集群可自动避让。[registry_test.cpp](../../../tests/master/registry_test.cpp) 包含旧 inventory 能力缺省及状态能力解码断言；本次未执行这些测试，也未验证跨版本滚动部署。
+
 ## 线协议
 
 复用[gRPC内部通信](transport.md)的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。

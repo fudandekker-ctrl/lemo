@@ -34,6 +34,35 @@
 | Sort/Limit | TopK、范围排序策略；opt-in相邻相同直接字段排序清理 | 一般排序满足/Limit下推；必须保留SQL排序、OFFSET及求值边界 |
 | 表达式 | 已有纯度/可失败性判断；Worker DuckDB仍处理任务内优化 | 通用常量折叠、NULL传播、布尔化简、CAST消除，先统一表达式语义依据；不要重复实现另一套默认类型语义 |
 
+## 可关闭的安全投影规范化
+
+`RelationalOptimizerOptions::projection_normalization` 默认 false。关系优化阶段在已有规则批次之前，有界合并单消费者的连续纯投影，整体仍受既有 `max_changes` 上限约束；不开启时不进入该批处理，不提高原有16轮/256改动预算，不关闭既有 Exchange 复用。服务及 SQL/explain 入口通过 `--projection-normalization on|off` 传入同一编译选项。
+
+该规范化仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由该规范化处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
+
+复用原 `substitute` 的稳定字段映射、完整类型和精确 nullable 检查；保守 nullable 与实际非空常量不一致时保留边界。多消费者或显式共享根不能被删除/裁窄，公共输出 Schema 保持。每次改写重验 BoundPlan；记录 `normalize_projection` 改写及计划中的有效开关、次数和预算状态。纯函数规范化本身不产生新的执行/发布边界，后续 Dataset 等价识别继续决定已有 Exchange 是否共享。
+
+开关是编译设置，不加入运行时调度选项或公共 wire 版本。已编译执行图包含确定的 Stage/Task 和计划说明，活跃查询保持该选择；导出的计划文本仅用于诊断和 codec 校验，不授权查询重启续跑。固定制品的执行验证见[交付记录](../work-items/q14-q64-exchange-closeout.md)。
+
+## 基础 RBO 规则的适用边界
+
+对照 Spark 4.0.1 的 [CombineFilters / PushPredicateThroughJoin / ColumnPruning](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala) 和 [ReorderJoin](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)，现有 `optimize_bound_graph` 包含四项基础编译规则，默认值由[编译规则清单](../guides/deployment/cluster.md#编译规则清单)维护，不引入平行计划、动态插件 ABI、成本模型或运行时调度策略。
+
+有界轮次依次执行清理/Filter 合并与投影下推、Join 谓词下推、原有受限重关联及一般 InnerJoin 规则重排、需求裁列、连接键准备；下一轮继续清理新增投影。默认仍最多16轮、256次改写，四项规则共用预算。每个改写独立验证 BoundPlan，最终保留公共结果 Schema；规则、开关和预算耗尽状态继续进入现有编译说明。达到预算时交付最后一个有效计划，不承诺已到不动点。
+
+`reassociate-join` 另覆盖受限保留侧重关联：`(A LEFT JOIN B) INNER JOIN C` 在上层条件只依赖A/C时，可改为`(A INNER JOIN C) LEFT JOIN B`。输入、Join条件及共享边界必须通过严格安全证明；最终投影保持原候选行求值与NULL/重复行语义，不推广到nullable侧或其他outer类型。合同、上游identity及验证见[Q75记录](../work-items/q75-left-join-reassociation.md)。
+
+| 规则 | 当前适用条件与边界 |
+|---|---|
+| `combine-filters` | 单消费者相邻 Filter，两个谓词均不要求错误验收；保持 SQL 三值逻辑。共享根不删除。 |
+| `push-join-predicates` | 对 InnerJoin 条件及其上方单消费者 Filter，按完整 AND 项的字段引用分为左右单侧和剩余条件。单侧条件放到对应输入，跨侧及常量条件保留在 Join；OR 不拆分。先按 Join 输出表达式恢复输入字段，严格核对类型、NULL 和局部字段身份。 |
+| `prune-columns` | 从结果及共享根的完整 Schema 反向传播需求，裁剪 Project/InnerJoin 的未使用安全输出；先清理消费者表达式，再缩窄生产者。Filter 的谓词列仍保留，Schema 随子节点更新。聚合保留全部分组/聚合参数；其他算子作为完整输入需求边界。另在 Join/聚合输入增加必要的直接投影，以缩小 Exchange 输入；不修改来源 Schema 或固定读取域。 |
+| `reorder-inner-joins` | 展开单消费者 InnerJoin 和直接字段投影，按原叶序优先挑选存在连接条件的下一关系；只有无连接条件的中间 Join 数量严格减少才接纳。最多16个叶关系、32层展开、100000表达式处理预算，中间 Schema 不超过10000列；保持根 Schema、重复行和所有谓词。不是成本 Join 重排，也不保证消除非等值 Join。 |
+
+Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter/InnerJoin 区域；LIMIT、排序、聚合、外连接、子查询和显式共享根等均阻断该区域。算术、窄化 CAST 及其他未证明安全的可失败表达式保留原求值边界；沿用现有 `movable` 的安全整数常量和固定 substring 前缀证明，不扩大 Worker 的错误验收豁免。裁列保留所有需要验收的输出表达式；常量输出及 COUNT(*) 仍保留至少一个输入字段以保持行袋基数。多消费者需求取并集，公共输出及共享根不裁窄。
+
+开关入口见[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。实现与验证记录见[RBO 首片](../work-items/rbo-first-slice.md)；本节不宣称完整 Spark RBO、CBO 或通用 AQE 已完成。
+
 ## 建议实施顺序与验收
 
 1. **规则生命周期和诊断已实施。** 内置描述、三阶段及预算/停止状态、强制改写契约、有界事件与截断计数已交付；根映射和rewrite区间连接既有编译期别名/字段链路。规则内无改写原因及估计假设的统一结构化表达尚待后续，详见下节。
