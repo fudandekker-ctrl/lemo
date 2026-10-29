@@ -1,5 +1,5 @@
 # Shared source ownership for full and frontend-only builds (root source directory).
-cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp)
+cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp)
 cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp)
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
 cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp

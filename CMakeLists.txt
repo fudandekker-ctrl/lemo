@@ -66,7 +66,7 @@ cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp
-  src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp)
+  src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
   src/master/planning/bound_plan.cpp src/master/planning/subquery_lowering.cpp src/master/planning/semantic_demand.cpp src/master/planning/unique_lowering.cpp
@@ -136,6 +136,10 @@ include(CTest)
 set(CSPARK_S3_TEST_PYTHON "" CACHE FILEPATH "Python with Moto/PyIceberg for S3 integration tests")
 set(CSPARK_ICEBERG_FIXTURE "" CACHE PATH "Generated Iceberg integration fixture directory")
 if(BUILD_TESTING)
+  add_executable(partition_rows_test tests/worker/partition_rows_test.cpp)
+  target_link_libraries(partition_rows_test PRIVATE cspark_common)
+  target_compile_options(partition_rows_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME partition_rows COMMAND partition_rows_test)
   add_test(NAME module_boundaries COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_module_boundaries.py")
   add_test(NAME console_diagnostics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_console_diagnostics.py")
   add_executable(transport_rpc_test tests/transport/rpc_test.cpp)

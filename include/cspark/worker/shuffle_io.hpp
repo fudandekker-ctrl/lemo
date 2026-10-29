@@ -1,9 +1,9 @@
 #pragma once
-#include "cspark/executor/output_writer.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include <condition_variable>
 #include <mutex>
 #include <map>
+#include <memory>
 
 namespace cspark {
 enum class MaterializedShuffleMode { Direct, Consolidated };
@@ -108,20 +108,5 @@ public:
         const std::function<void(uint32_t, uint64_t, bool)> &finished,
         const std::function<void(uint32_t)> &consume) const;
 
-};
-// One output port of one Attempt. Single includes broadcast/gather/local output;
-// Hash uses the exact declared key/bucket layout. No selection or publication.
-class ShuffleWriter {
-public:
-    ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-        const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false);
-    void append(duckdb_data_chunk chunk);
-    std::vector<OutputFile> finish();
-    void request_stop();
-private:
-    TaskOutputPort port_;
-    std::filesystem::path committed_;
-    std::vector<std::filesystem::path> files_;
-    std::unique_ptr<ParquetOutputWriter> writer_;
 };
 } // namespace cspark

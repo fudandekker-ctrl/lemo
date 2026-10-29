@@ -1,4 +1,6 @@
 #include "cspark/executor/output_writer.hpp"
+#include "cspark/common/partition_rows.hpp"
+#include <type_traits>
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog.hpp>
@@ -28,6 +30,9 @@ struct ParquetOutputWriter::Impl {
     std::vector<Bucket> buckets;
     bool finished = false;
     bool direct_buckets = false;
+    uint32_t split_capacity = STANDARD_VECTOR_SIZE;
+    std::unique_ptr<PartitionRowSplitter> splitter;
+    std::vector<int64_t> range_partitions;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
          std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct)
@@ -36,7 +41,7 @@ struct ParquetOutputWriter::Impl {
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
         validate_schema(schema);
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
-        if (files.empty() || (direct && !key) || (!key && files.size() != 1) || (key && *key >= schema.size()))
+        if (files.empty() || files.size() > UINT32_MAX || (direct && !key) || (!key && files.size() != 1) || (key && *key >= schema.size()))
             throw std::invalid_argument("invalid output writer layout");
         owner.check_stopped();
         sink.query("LOAD parquet");
@@ -89,6 +94,7 @@ struct ParquetOutputWriter::Impl {
         d::CopyFunctionBindInput input(info);
         bind = function.copy_to_bind(*connection.context, input, names, types);
         buckets.resize(files.size());
+        if (key) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
     }
     void open(size_t index) {
         auto &bucket = buckets[index];
@@ -110,29 +116,38 @@ struct ParquetOutputWriter::Impl {
         auto &chunk = *reinterpret_cast<d::DataChunk *>(handle);
         if (!chunk.size()) return;
         if (!hash_column) { write(0, chunk); return; }
-        std::vector<std::vector<d::sel_t>> rows(buckets.size());
+        static_assert(std::is_same<d::sel_t, uint32_t>::value, "partition row index representation changed");
+        if (chunk.size() > UINT32_MAX) throw std::invalid_argument("partition batch exceeds row index capacity");
+        const auto count = static_cast<uint32_t>(chunk.size());
+        if (count > split_capacity) {
+            split_capacity = count;
+            splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(buckets.size()), split_capacity);
+        }
         if(direct_buckets){
+            range_partitions.resize(count);
             for(d::idx_t row=0;row<chunk.size();++row){
                 const auto value=chunk.GetValue(*hash_column,row);
                 if(value.IsNull() || value.type()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
                 const auto bucket=value.GetValue<int64_t>();
                 if(bucket<0 || uint64_t(bucket)>=buckets.size())throw std::invalid_argument("range bucket outside layout");
-                rows[bucket].push_back(row);
+                range_partitions[row] = bucket;
             }
+            splitter->split_partitions(range_partitions.data(), count);
         }else{
             d::Vector hashes(d::LogicalType::HASH);
             d::VectorOperations::Hash(chunk.data[*hash_column], hashes, chunk.size());
             hashes.Flatten(chunk.size());
             const auto values = d::FlatVector::GetData<d::hash_t>(hashes);
-            for (d::idx_t row = 0; row < chunk.size(); ++row) rows[values[row] % buckets.size()].push_back(row);
+            splitter->split_hashes(values, count);
         }
-        for (size_t index = 0; index < rows.size(); ++index) {
+        for (uint32_t index = 0; index < buckets.size(); ++index) {
             owner.check_stopped();
-            if (rows[index].empty()) continue;
-            d::SelectionVector selection(rows[index].data(),rows[index].size());
+            const auto rows = splitter->selection(index);
+            if (!rows.count) continue;
+            d::SelectionVector selection(rows.rows, rows.count);
             d::DataChunk selected;
             selected.InitializeEmpty(chunk.GetTypes());
-            selected.Slice(chunk, selection, rows[index].size());
+            selected.Slice(chunk, selection, rows.count);
             write(index, selected);
         }
     }

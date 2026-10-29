@@ -518,6 +518,35 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         require(executor.query("WITH expected AS MATERIALIZED ("+value_expected+"),actual AS MATERIALIZED ("+value_actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"typed frame values/chunk mismatch");
 
     }
+    {
+        const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
+        const std::string input = "SELECT (i%3)::BIGINT p,CASE WHEN i%7=0 THEN NULL ELSE 'v-'||(i%33) END v FROM range(5000) t(i)";
+        std::vector<std::filesystem::path> files;
+        for (unsigned i=0;i<5;++i) files.push_back(directory/("range-writer-"+std::to_string(i)+".parquet"));
+        ParquetOutputWriter writer(executor,fields,files,0,false,true);
+        executor.query(input,[&](duckdb_data_chunk chunk) {writer.append(chunk);return true;});
+        const auto outputs = writer.finish();
+        uint64_t rows = 0;
+        for (unsigned i=0;i<5;++i) {
+            const auto expected = "SELECT * FROM ("+input+") t WHERE p="+std::to_string(i);
+            const auto actual = "SELECT * FROM read_parquet("+sql_string(files[i].string())+")";
+            require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+                "Range splitter changed row bag, empty buckets or precomputed IDs");
+            rows += outputs[i].rows;
+        }
+        require(rows==5000,"Range splitter lost cross-chunk rows");
+        for (const auto &invalid : {"-1::BIGINT", "5::BIGINT", "NULL::BIGINT"}) {
+            const auto path = directory/"invalid-range.parquet";
+            bool failed = false;
+            try {
+                ParquetOutputWriter bad(executor,{{1,"p",{},true}},{path,directory/"invalid-range-1.parquet"},0,false,true);
+                executor.query("SELECT p FROM (VALUES (0::BIGINT),("+std::string(invalid)+")) t(p)",
+                    [&](duckdb_data_chunk chunk) {bad.append(chunk);return true;});
+            } catch (const std::invalid_argument &) {failed=true;}
+            require(failed && !std::filesystem::exists(path),"invalid Range batch wrote a partial bucket");
+        }
+    }
     // A file-open failure after another bucket was written must remain an error.
     bool rejected=false;
     try {

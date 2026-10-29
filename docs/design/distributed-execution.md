@@ -28,6 +28,26 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 
 任务结束不等于 Shuffle 可释放，查询协调根据依赖及恢复需要组织释放。Worker 失联不直接证明独立 Shuffle 数据丢失；输出不可用时向 master 报告，由执行层组织重算。Shuffle 不决定表事务、Join 策略或任务拆并算法。
 
+<a id="shuffle-partition-boundaries"></a>
+### 分区身份、批次分桶与引擎适配
+
+| 层次 | 当前表示与责任 | 不承担 |
+|---|---|---|
+| 规划的 Partition/Split | RDD 分区 ID、SourcePartition 的固定输入范围、RDDDependency 的父分区映射和 RDDExchange 的桶域；master 生成并验证 | 不由 Worker 按实时数据重划输入域 |
+| 批次分桶 | `common/partition_rows.hpp` 的 `PartitionRowSplitter` 将给定 Hash 或既定桶号映射为行索引区间 | 不定义值 Hash、Range 边界、Schema、Task、文件或 spill |
+| Worker 引擎适配 | `DuckDBShuffleWriter` 将 Task 输出契约适配为 `ParquetOutputWriter` 的候选路径/布局，桥接 DuckDB 批次、取消及输出统计 | 不选 Attempt 或提前发布 |
+| 物化 Shuffle 核心 | `shuffle_io` 的块位置、整块读取/校验、预算及存储策略；master 管理 Exchange 布局与当前选中输出引用 | 不接收 DuckDB chunk、连接、执行器或内部对象 |
+
+中立的物化数据交接仍是现有逻辑块、端口/桶、完整 payload、位置/长度和摘要，不新建通用行对象、未接入的虚拟 Writer 或插件 ABI。DuckDB 批次只穿过明确的 Worker 适配层；`ParquetOutputWriter` 作为编码实现只引用公共行索引工具，不引用 Shuffle/Task/远端角色。`shuffle_io` 和行索引工具的头文件/实现依赖闭包由模块检查阻止引入 executor/DuckDB。未来流式仍需另行设计有界批次传输合同，不能把本地行索引当网络协议。
+
+`PartitionRowSplitter` 采用单批次的计数→前缀区间→稳定散发行索引：给每桶一段索引范围，行值留在原批次，由适配器借用 selection 做切片。索引工作区按显式最大行数和桶数预分配并复用，空间为 `O(batch_rows + buckets)`，不缓存整 Stage 的数据。读取视图只在下一次 split 前有效；非法容量、缺失输入或越界桶拒绝，split 失败后旧 selection 不可再次读取，空批次清空全部桶。DuckDB 适配器默认按其向量容量创建工作区，较大合法批次先显式扩容，不截断行号。
+
+Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模；不替换为 Spark JVM 的 `hashCode`、NULL→0 或 signed `nonNegativeMod`。Range 仍消费计划已生成的非 NULL BIGINT 桶号，不在批次工具中重新采样或计算边界。每行恰好进入一个桶、桶内输入相对顺序和重复次数保持，空桶仍由编码器输出有效 Schema 文件。分桶不附加 SQL 排序保证。
+
+源码对照固定为 Spark **v4.0.1** 的 [Partition](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partition.scala)、[Partitioner/HashPartitioner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala)、[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala)、[ShuffleInMemorySorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorter.java) 与对应 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorterSuite.java)。采用分区身份/分区映射分离、确定性桶域及只组织记录引用的原则；既有规划模型保持，不新增第二份 Partition/Split，也不宣称完整 RDD/sorter 迁移。Spark 的指针排序与内存页服务跨批次数据，不直接替换此处单个向量批次的 selection。
+
+批次内机制适配固定 DuckDB **v2.0.0** 的 [PartitionedColumnData::BuildPartitionSel/AppendInternal](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/types/column/partitioned_column_data.cpp)：计数、前缀位置和一个可按分区切片的 selection。核对 `test/sql/copy/partitioned/partitioned_group_by.test` 及 `hive_partitioned_delayed_flush.test` 的多行、倾斜分区、NULL 和后续聚合边界；它们不是本项目的运行验收。保留差异是使用固定桶域的稠密偏移数组和 plain C++ 行号，不导入上游 map 类型、ColumnDataCollection、分区缓冲及 flush 策略。直接桶文件、可选合并、摘要、取消和 DAG 重算机制不变；完整 Writer 的跨批次缓冲/spill 仍未实现。
+
 ### Exchange 的两种执行模式
 
 Exchange 的逻辑合同拥有 Schema、字段身份、分区规则和完整输入域，不以文件路径定义一张关系。分区由多个生产任务的贡献组成；存储位置可变化，逻辑块身份仍关联查询、Exchange、生产任务/Attempt、端口和桶。沿用现有 Dataset/RDD、Exchange、OutputTracker 与输入绑定，不建立 Catalog 中间表或第二份有效输出账本。

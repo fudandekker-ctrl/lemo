@@ -1,4 +1,5 @@
 #include "cspark/worker/shuffle_io.hpp"
+#include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"

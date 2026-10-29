@@ -1,5 +1,5 @@
 #include "task_computation.hpp"
-#include "cspark/worker/shuffle_io.hpp"
+#include "cspark/worker/duckdb_shuffle_writer.hpp"
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -24,7 +24,7 @@ std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vecto
         executor.check_stopped();
         auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == port.port; });
         auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const auto &n) { return n.id == output->node; });
-        auto writer = std::make_shared<ShuffleWriter>(executor, table_output ? table_output->schema : node->schema, port, temporary, committed, table_output.has_value());
+        auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : node->schema, port, temporary, committed, table_output.has_value());
         executor.set_stop_handler([hdfs, writer] {
             if (hdfs) hdfs->request_stop();
             writer->request_stop();

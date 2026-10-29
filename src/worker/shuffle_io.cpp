@@ -408,36 +408,4 @@ void ShuffleReader::fetch_pipeline(const std::vector<ShuffleReadRequest> &reques
     if (failure) std::rethrow_exception(failure);
     check_cancelled();
 }
-ShuffleWriter::ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids)
-    : port_(port), committed_(committed) {
-    if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
-        port.buckets > 10000 || port.partition >= port.buckets ||
-        (port.layout == OutputLayout::Single && port.key_field != 0) ||
-        (partitioned_output(port.layout) && port.partition != 0))
-        throw std::invalid_argument("shuffle writer: invalid output layout");
-    const auto count = partitioned_output(port.layout) ? port.buckets : 1;
-    std::optional<size_t> key;
-    if (partitioned_output(port.layout)) {
-        const auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &f){return f.id == port.key_field;});
-        if (field == schema.end()) throw std::invalid_argument("shuffle writer: unknown key field");
-        key = static_cast<size_t>(field-schema.begin());
-    }
-    for (uint32_t bucket = 0; bucket < count; ++bucket) {
-        const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
-        files_.push_back(temporary / output_file_name(TaskOperation::LocalPlan,port.port,partition));
-    }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids,port.layout==OutputLayout::Range);
-}
-void ShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
-std::vector<OutputFile> ShuffleWriter::finish() {
-    const auto written = writer_->finish();
-    std::vector<OutputFile> result;
-    for (size_t i = 0; i < written.size(); ++i) {
-        const auto partition = partitioned_output(port_.layout) ? static_cast<uint32_t>(i) : port_.partition;
-        result.push_back({partition,committed_ / files_[i].filename(),written[i].rows,written[i].bytes,port_.port});
-    }
-    return result;
-}
-void ShuffleWriter::request_stop() { writer_->request_stop(); }
 } // namespace cspark

@@ -1,0 +1,23 @@
+#pragma once
+#include "cspark/executor/output_writer.hpp"
+#include "cspark/protocol/task.hpp"
+
+namespace cspark {
+// Worker adapter: bridges the engine-neutral Task output contract and the
+// DuckDB batch/Parquet implementation. Not a Shuffle core interface.
+// One output port of one Attempt. Single includes broadcast/gather/local output;
+// Hash uses the exact declared key/bucket layout. No selection or publication.
+class DuckDBShuffleWriter {
+public:
+    DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
+        const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false);
+    void append(duckdb_data_chunk chunk);
+    std::vector<OutputFile> finish();
+    void request_stop();
+private:
+    TaskOutputPort port_;
+    std::filesystem::path committed_;
+    std::vector<std::filesystem::path> files_;
+    std::unique_ptr<ParquetOutputWriter> writer_;
+};
+} // namespace cspark
