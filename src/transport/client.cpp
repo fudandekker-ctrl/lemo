@@ -1,5 +1,8 @@
 #include "cspark/transport/client.hpp"
 #include "grpc_detail.hpp"
+#include <atomic>
+#include <algorithm>
+#include <iomanip>
 
 namespace cspark {
 namespace fs = std::filesystem;
@@ -21,6 +24,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
     const std::function<void()> &check_cancelled) {
     if (check_cancelled) check_cancelled();
     require(valid_key(key), "invalid artifact key");
+    const auto started=std::chrono::steady_clock::now();
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     // A large artifact has an idle-progress timeout, not a short whole-file
@@ -31,6 +35,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
         std::condition_variable changed;
         std::chrono::steady_clock::time_point progress = std::chrono::steady_clock::now();
         bool done = false;
+        std::atomic<bool> expired{false};
         std::thread thread;
         ProgressTimeout(grpc::ClientContext &value, int timeout) : context(value), thread([this, timeout] {
             std::unique_lock<std::mutex> lock(mutex);
@@ -38,6 +43,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
                 const auto expires = progress + std::chrono::milliseconds(timeout);
                 if (changed.wait_until(lock, expires) == std::cv_status::timeout &&
                     !done && std::chrono::steady_clock::now() >= progress + std::chrono::milliseconds(timeout)) {
+                    expired.store(true);
                     context.TryCancel(); return;
                 }
             }
@@ -71,7 +77,22 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
             require(bool(out), "cannot write download");
             remaining -= chunk.data().size();
         }
-        check_status(reader->Finish());
+        const auto status=reader->Finish();
+        if(!status.ok()) {
+            std::string debug=context.debug_error_string();
+            std::replace(debug.begin(),debug.end(),'\n',' ');
+            if(debug.size()>1024)debug.resize(1024);
+            std::ostringstream detail;
+            detail<<status.error_message()<<" [artifact_download endpoint="<<std::quoted(endpoint_.str())
+                <<" key="<<std::quoted(key)<<" expected="<<bytes<<" received="<<(bytes-remaining)
+                <<" statuscode="<<static_cast<int>(status.error_code())
+                <<" watchdog_expired="<<(progress.expired.load()?1:0)
+                <<" elapsed_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()
+                <<" peer="<<std::quoted(context.peer())<<" debug="<<std::quoted(debug)<<']';
+            // Reuse the same status classifier; callbacks and local file errors
+            // continue through the original catch/cleanup without translation.
+            check_status(grpc::Status(status.error_code(),detail.str(),status.error_details()));
+        }
         require(remaining == 0, "artifact size mismatch");
         if (check_cancelled) check_cancelled();
         out.close();

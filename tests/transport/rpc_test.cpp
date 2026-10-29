@@ -114,7 +114,17 @@ int main(int argc,char **argv) {
         const auto unavailable = [&](const std::string &key) {
             bool rejected=false;
             try {RpcClient(endpoint).download(key,200000,root/(key+"-download"));}
-            catch (const NetworkError &error) {rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+            catch (const NetworkError &error) {
+                const std::string detail=error.what();
+                rejected=detail.find("unknown or retired artifact")!=std::string::npos;
+                check(detail.find("endpoint=\""+endpoint.str()+"\"")!=std::string::npos &&
+                    detail.find("key=\""+key+"\"")!=std::string::npos &&
+                    detail.find("expected=200000 received=0 statuscode=5 watchdog_expired=0")!=std::string::npos &&
+                    detail.find("elapsed_ms=")!=std::string::npos && detail.find("peer=")!=std::string::npos &&
+                    detail.find("debug=")!=std::string::npos,"artifact failure lost route/status/progress context");
+            }
+            check(!fs::exists(root/(key+"-download")) && !fs::exists(root/(key+"-download.download")),
+                "failed contextual download leaked a temporary file");
             check(rejected,"failed publication exposed an artifact");
         };
         bool rejected=false;
