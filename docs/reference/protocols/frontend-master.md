@@ -98,6 +98,26 @@ Native Query v7 与普通 `CSPARK_BOUND_PLAN 7` 的版本相互独立，不改�
 PG 内部缓存使用动态 `_3` 信封保存全部来源绑定和原 Query；旧 `_2` 五槽及 v1..v7 编码保持原合同。
 该版本不扩展普通 BoundPlan、Task wire 或 Worker 算子白名单，见[实施记录](../../work-items/native-multi-join.md)。
 
+### 原生带作用域查询组合信封
+
+`CSPARK_NATIVE_QUERY 9 "CSPARK_NATIVE_COMPOSITION 1 ..."` 与旧 Native Values 编码独立。
+顶层保存 1..128 个全局固定来源（不含文件位置）与 1..128 个后序查询块，根为末块。
+每个 SELECT 块保存局部输入、Join 树、投影、WHERE、GROUP/HAVING、普通 DISTINCT 和排序/切片；
+局部输入恰好引用一个全局来源或更早的查询块，并保存该输入的列顺序/类型/别名。
+UNION ALL/UNION DISTINCT 块引用两个更早的分支块，保留 PG 选定的公共输出类型及按位置对应。
+每个块最多 32 个输入，表达式列引用只在当前块作用域内解释；Join ON 仍局限于对应子树。
+共享 CTE 使用同一块身份和 materialized 标志，不复制定义来隐式改变生产次数。
+
+decoder 核对无前向/循环引用、输入和结果 Schema、局部列/Join 作用域、块数和表达式预算。
+master 从该描述构造完整 DuckDB QueryNode，交 Binder/Optimizer；不把块边界统一当作执行物化边界。
+PG 内部缓存 `_4` 按 marker、wire、全部来源 binding、原 Query 保存；每次 Portal 重建当前参数值，
+核对块拓扑/类型/结果签名，并递归复查派生表和 CTE 的权限。旧 `_2`/`_3` 及 v1..v8 不改变。
+来源经过优化消去仍保留原绑定/权限核验，值参数不进入共享缓存模板。
+
+该信封不开放递归 CTE、lateral/相关子查询、DISTINCT ON、INTERSECT/EXCEPT、窗口或新聚合形式。
+Worker 的组合图执行能力另由 Task v12 核验，见[任务协议](task.md#task-v12-完整域查询组合)及
+[实施记录](../../work-items/native-query-composition.md)。
+
 ### 只规划解释 v1
 
 ```text

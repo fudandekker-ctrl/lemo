@@ -24,7 +24,7 @@
 文本/BLOB 等变长 MIN/MAX 保留完整路径。单源聚合因此使用两个 Stage（源分区计算及完整组/状态合并）；
 优化后无来源的空结果/标量聚合可由一个完整 Task 执行。SUM/AVG 须显式转换到
 可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
-派生查询、SEMI/ANTI 等其他 Join 前端、RLS/lateral 和写入明确拒绝，
+SEMI/ANTI 等其他 Join 前端、RLS/lateral 和写入明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
 
 ORDER BY、LIMIT/OFFSET 接受既有单源/Join/聚合后的顶层全局语义：原生图保留排序、
@@ -63,6 +63,19 @@ master 按 DuckDB 优化后的树递归降低子图，中间结果按父 Join �
 优化删除来源前仍校验全部原始来源，分布切分只接实际存活的来源。
 外连接恒假后若保留侧仍是多来源子树，先分布式执行该子树，再 Gather 完整输出到单 Task 补 NULL。
 详情与验证范围见[多 Join 记录](../work-items/native-multi-join.md)。
+
+派生表、非递归 CTE、普通 SELECT DISTINCT 和 UNION ALL/UNION DISTINCT 通过 Native Query v9 的
+带作用域查询块 DAG 描述；块引用只指向先前块，局部输入与全局固定来源身份分开。
+master 从完整描述构造 DuckDB QueryNode，再进行原生绑定和优化；普通派生表不被强制物化，
+避免外层过滤/列裁剪前提前计算可失败表达式。显式 MATERIALIZED CTE 保留原生物化偏好，
+共享定义保持同一身份。递归 CTE、相关/lateral 查询、DISTINCT ON 仍未开放。
+
+分布式切分保留集合分支和嵌套排序/截断边界；UNION/DISTINCT 的原生合并片段在完整 Gather 域执行，
+不会将分区局部去重作为最终去重。保留的物化 CTE 区域首版完整 Gather 后在单 Task 中运行，
+由 DuckDB 处理 producer/ref，每个 Attempt 内共享生产，不代表跨 Stage 的共享物化优化已实现。
+这些组合图需要原生格式 6 / Task v12，Worker 重建核对实际图能力，旧 Worker 在派发前拒绝。
+普通 Join/聚合/Top-N 的旧分区证明和编码保持原合同。
+范围与验证见[查询组合记录](../work-items/native-query-composition.md)。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
 PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；不调用业务

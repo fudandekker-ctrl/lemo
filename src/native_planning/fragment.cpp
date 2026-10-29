@@ -130,6 +130,8 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     case K::LOGICAL_CROSS_PRODUCT: case K::LOGICAL_ORDER_BY: case K::LOGICAL_LIMIT:
     case K::LOGICAL_TOP_N: case K::LOGICAL_EMPTY_RESULT: case K::LOGICAL_DUMMY_SCAN:
     case K::LOGICAL_AGGREGATE_AND_GROUP_BY:
+    case K::LOGICAL_UNION: case K::LOGICAL_DISTINCT:
+    case K::LOGICAL_MATERIALIZED_CTE: case K::LOGICAL_CTE_REF:
         break;
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }
@@ -279,6 +281,13 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
     } else if (op.type != d::LogicalOperatorType::LOGICAL_FILTER) return {};
     return source_key(*op.children.at(0), binding);
 }
+bool composition_graph(d::LogicalOperator &root) {
+    using O=d::LogicalOperatorType;
+    if(root.type==O::LOGICAL_UNION || root.type==O::LOGICAL_DISTINCT ||
+        root.type==O::LOGICAL_MATERIALIZED_CTE || root.type==O::LOGICAL_CTE_REF)return true;
+    for(auto &child:root.children)if(composition_graph(*child))return true;
+    return false;
+}
 NativePartitionContract partition_contract(d::LogicalOperator &root) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
@@ -370,6 +379,8 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         validate_fragment(*plan.root);
         result.partitioning = partition_contract(*plan.root);
         result.state_codec = native_state_fragment(*plan.root);
+        result.composition = composition_graph(*plan.root);
+        if(result.composition)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
@@ -381,6 +392,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
+        require(!result.composition,"composition graph cannot carry local Top-N metadata");
         result.topn=topn_contract(*plan.root,role);result.partitioning=topn_partition(*plan.root,role);
         require(role!=NativeTopNRole::Global || result.partitioning->scope==NativePartitionScope::Single,"global Top-N complete domain");
     });
@@ -408,9 +420,11 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
+        require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
+        require(!fragment.composition || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native composition requires complete Single domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
-        const auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
+        const auto actual_partition=fragment.composition?NativePartitionContract{}:fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

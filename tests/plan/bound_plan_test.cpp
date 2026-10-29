@@ -1555,6 +1555,23 @@ int main() {
                 {3,0,0,NativeJoinKind::Inner,{}},{0,3,4,NativeJoinKind::Full,comparison_expression("=",right,third)}};
             multi.native_join_root=5;const auto multi_wire=encode_bound_plan(multi);
             check(multi_wire.rfind("CSPARK_NATIVE_QUERY 8",0)==0 && encode_bound_plan(decode_bound_plan(multi_wire))==multi_wire);
+            {
+                BoundPlan composed;composed.format_version=3;composed.native_query=true;composed.native_query_version=9;composed.relational=LogicalPlan{};
+                composed.relational->relations={extended.relational->relations[0]};
+                NativeQueryBlock leaf;leaf.inputs={{1,0,"s1",fields}};leaf.joins={{1,0,0,NativeJoinKind::Inner,{}}};leaf.join_root=1;
+                leaf.output_schema={{1,"__pg_col_1",left->type,true}};leaf.projections={{"__pg_col_1",left}};leaf.materialized=true;
+                NativeQueryBlock derived;derived.inputs={{0,1,"s1",leaf.output_schema}};derived.joins=leaf.joins;derived.join_root=1;derived.output_schema=leaf.output_schema;
+                derived.projections={{"__pg_col_1",bind_column(1,"s1",leaf.output_schema,"__pg_col_1")}};derived.distinct=true;
+                NativeQueryBlock set;set.kind=NativeQueryKind::UnionDistinct;set.left=1;set.right=2;set.output_schema=leaf.output_schema;
+                composed.native_blocks={leaf,derived,set};composed.native_root=3;composed.relational->output_schema=set.output_schema;
+                const auto wire=encode_bound_plan(composed);check(wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_bound_plan(decode_bound_plan(wire))==wire);
+                auto bad=composed;bad.native_blocks[1].inputs[0].query=2;rejects([&]{encode_bound_plan(bad);});
+                bad=composed;bad.native_blocks[2].left=3;rejects([&]{encode_bound_plan(bad);});
+                bad=composed;bad.native_blocks[1].inputs[0].schema[0].name="wrong";rejects([&]{encode_bound_plan(bad);});
+                bad=composed;bad.native_blocks[1].projections[0].expression=bind_column(2,"s2",fields,"k");rejects([&]{encode_bound_plan(bad);});
+                bad=composed;bad.native_query_version=8;rejects([&]{encode_bound_plan(bad);});
+                bad=composed;bad.native_root=1;rejects([&]{encode_bound_plan(bad);});
+            }
             auto bad_multi=multi;bad_multi.native_joins[4].left=5;rejects([&]{encode_bound_plan(bad_multi);});
             bad_multi=multi;bad_multi.native_joins[3].source=2;rejects([&]{encode_bound_plan(bad_multi);});
             bad_multi=multi;bad_multi.native_joins[2].condition=comparison_expression("=",left,third);rejects([&]{encode_bound_plan(bad_multi);});

@@ -161,6 +161,20 @@ void protocol_tests(const fs::path &root) {
         const auto version11=cspark::encode_task_spec(candidates);
         require(version11.rfind("CSPARK_TASK 11\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version11))==version11 &&
             cspark::decode_task_spec(version11).native_fragment->state_codec,"native local Top-N Task v11 roundtrip");
+        auto composition=aggregate;composition.native_fragment->format_version=6;
+        composition.native_fragment->composition=true;composition.native_fragment->partitioning={};
+        composition.native_fragment->state_codec=true;
+        const auto version12=cspark::encode_task_spec(composition);
+        require(version12.rfind("CSPARK_TASK 12\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version12))==version12,
+            "native composition Task v12 roundtrip");
+        auto downgraded12=version12;downgraded12.replace(0,std::string("CSPARK_TASK 12").size(),"CSPARK_TASK 11");
+        rejects([&]{cspark::decode_task_spec(downgraded12);},"composition accepted Task v11 downgrade");
+        auto missing_composition=composition;missing_composition.native_fragment->composition=false;
+        rejects([&]{cspark::encode_task_spec(missing_composition);},"format6 without composition capability accepted");
+        auto unsafe_composition=composition;unsafe_composition.native_fragment->partitioning.scope=cspark::NativePartitionScope::RowLocal;
+        rejects([&]{cspark::encode_task_spec(unsafe_composition);},"composition accepted partition-local scope");
+        auto old_composition=aggregate;old_composition.native_fragment->composition=true;
+        rejects([&]{cspark::encode_task_spec(old_composition);},"composition accepted old fragment format");
         auto downgraded11=version11;downgraded11.replace(0,std::string("CSPARK_TASK 11").size(),"CSPARK_TASK 10");
         rejects([&]{cspark::decode_task_spec(downgraded11);},"native local Top-N accepted Task v10 downgrade");
         auto final_topn=candidates;final_topn.native_fragment->state_codec=false;

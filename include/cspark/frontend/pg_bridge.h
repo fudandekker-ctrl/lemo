@@ -37,6 +37,23 @@ typedef struct CsparkPgNativeJoin {
     uint32_t source,left,right,kind;
     const CsparkPgExpr *condition;
 } CsparkPgNativeJoin;
+typedef struct CsparkPgNativeInput {
+    uint32_t source,query,fields;
+    const char *alias;
+    const CsparkPgField *schema;
+} CsparkPgNativeInput;
+typedef struct CsparkPgNativeBlock {
+    uint32_t kind,left,right,inputs,joins,join_root,outputs,groups,orders;
+    const CsparkPgNativeInput *input;
+    const CsparkPgNativeJoin *join;
+    const CsparkPgOutput *target;
+    const CsparkPgField *schema;
+    const CsparkPgExpr *filter,*having;
+    const CsparkPgExpr **group;
+    const CsparkPgOrder *order;
+    int aggregation,distinct,materialized,has_slice,has_limit;
+    uint64_t limit,offset;
+} CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;
     int aggregation;
@@ -52,6 +69,8 @@ typedef struct CsparkPgQuery {
     uint64_t native_limit,native_offset;
     uint32_t native_joins,native_join_root;
     const CsparkPgNativeJoin *native_join;
+    uint32_t native_blocks,native_root;
+    const CsparkPgNativeBlock *native_block;
     uint32_t native_join_kind; /* 0 Inner, 1 Left, 2 Right, 3 Full; native value carrier only. */
 } CsparkPgQuery;
 /* Composable PG plan handoff. Scan expressions name source attributes; other

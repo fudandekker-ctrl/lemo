@@ -71,6 +71,10 @@ FULL 保留两侧未匹配输出；无比较键的 LogicalAnyJoin 继续拒绝�
 `partial.cpp` 与完整聚合追加边界时从已有图分配唯一 Exchange ID，避免多 Join 编号冲突。
 不新增 Worker、调度和恢复机制；当前中间结果按父 Join 需求重新 Hash，不宣称跨 Join 分区复用。
 见[多 Join 记录](../work-items/native-multi-join.md)。
+Native Query v9 的作用域块、codec 与权限/参数适配继续归 plan/frontend；桥接库从完整块 DAG
+构造原生查询图、递归切分集合/去重和嵌套全局边界。组合图能力格式 6/Task v12 归 protocol，
+Worker 仍经固定 DuckDB 原生片段恢复；保留物化 CTE 区域按 Single 完整域执行。
+不把派生表统一改为物化、不新增执行状态权威，详见[查询组合记录](../work-items/native-query-composition.md)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

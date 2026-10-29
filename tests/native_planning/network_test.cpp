@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <sstream>
 #include <set>
@@ -1020,6 +1021,138 @@ void multi_join_stages(const fs::path &root,const Worker &first,const Worker &se
     }
     std::cout<<"PASS multi Join trees, bushy four sources, outer NULL domains, complete files, grouping and Top-N\n";
 }
+void composition_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<NativeSourceFiles> sources;
+    std::vector<std::string> scans;
+    for(uint32_t side=0;side<2;++side) {
+        auto input=source("composition-source-"+std::to_string(side));input.port=side+1;
+        NativeSourceFiles fixed{input,{}};std::string scan="read_parquet([";
+        for(uint32_t file=0;file<3;++file) {
+            const auto path=root/("composition-"+std::to_string(side)+"-"+std::to_string(file)+".parquet");
+            oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT,'duplicate'),(1,10,'duplicate'),"
+                "(2,NULL,'null-value'),(NULL,7,'null-key'),("+std::to_string(10+side*10+file)+",9,'unique')) t(k,v,unused)) TO "+
+                sql_string(path.string())+" (FORMAT PARQUET)");
+            if(file)scan+=",";scan+=sql_string(path.string());fixed.files.push_back(path);
+        }
+        scans.push_back(scan+"])");sources.push_back(std::move(fixed));
+    }
+    const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
+    const Schema key{{1,"k",{},true}},pair{{1,"k",{},true},{2,"v",{},true}},
+        group{{1,"k",{},true},{2,"n",{},true},{3,"total",{},true}},
+        joined{{1,"k",{},true},{2,"av",{},true},{3,"bv",{},true}};
+    struct Case {std::string sql;Schema output;bool ordered=false,shared=false;};
+    const std::vector<Case> cases{
+        {"SELECT d.k FROM (SELECT k,abs(k-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM "+a+") d",key},
+        {"SELECT d.k,d.safe_value AS v FROM (SELECT k,abs(k-9223372036854775807::BIGINT-2::BIGINT) AS safe_value FROM "+a+") d WHERE d.k>1",pair},
+        {"SELECT d.k,d.v FROM (SELECT k,v FROM "+a+" WHERE v>0 OR v IS NULL) d WHERE k<3 OR k IS NULL",pair},
+        {"SELECT d.k,d.n,CAST(sum(r.v) AS BIGINT) AS total FROM (SELECT k,count(*) AS n FROM "+a+
+            " GROUP BY k HAVING count(*)>1) d LEFT JOIN "+b+" r ON d.k=r.k GROUP BY d.k,d.n",group},
+        {"SELECT d.k,d.v AS av,r.v AS bv FROM (SELECT k,v FROM "+a+" ORDER BY k NULLS LAST,v NULLS FIRST LIMIT 4 OFFSET 1) d JOIN "+b+" r ON d.k=r.k",joined},
+        {"SELECT DISTINCT k FROM "+a,key},
+        {"SELECT DISTINCT k,v FROM "+a,pair},
+        {"SELECT DISTINCT l.k,r.v FROM "+a+" l LEFT JOIN "+b+" r ON l.k=r.k",pair},
+        {"SELECT DISTINCT d.k FROM (SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 5 OFFSET 1) d",key},
+        {"SELECT k FROM "+a+" UNION ALL SELECT k FROM "+a,key},
+        {"SELECT k FROM "+a+" UNION ALL SELECT NULL::BIGINT",key},
+        {"SELECT k FROM "+a+" UNION SELECT 1::BIGINT UNION SELECT NULL::BIGINT",key},
+        {"SELECT k FROM "+a+" UNION SELECT k FROM "+a,key},
+        {"SELECT k FROM "+a+" WHERE false UNION ALL SELECT k FROM "+b,key},
+        {"SELECT k FROM "+a+" UNION SELECT k FROM "+b+" WHERE false",key},
+        {"SELECT k FROM "+a+" WHERE false UNION SELECT k FROM "+b+" WHERE false",key},
+        {"SELECT CAST(k AS INTEGER) AS k FROM "+a+" UNION ALL SELECT k FROM "+b,key},
+        {"SELECT u.k,count(*) AS n,CAST(sum(u.v) AS BIGINT) AS total FROM (SELECT k,v FROM "+a+
+            " UNION ALL SELECT k,v FROM "+b+") u GROUP BY u.k HAVING count(*)>1",group},
+        {"SELECT u.k,r.v FROM (SELECT k FROM "+a+" UNION SELECT k FROM "+b+" WHERE false) u LEFT JOIN "+b+" r ON u.k=r.k",pair},
+        {"(SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 3) UNION ALL (SELECT k FROM "+b+" ORDER BY k DESC NULLS LAST LIMIT 2)",key},
+        {"WITH x AS NOT MATERIALIZED (SELECT k FROM "+a+") SELECT k FROM x UNION ALL SELECT k FROM x",key},
+        {"WITH x AS MATERIALIZED (SELECT k,v FROM "+a+") SELECT l.k,l.v AS av,r.v AS bv FROM x l LEFT JOIN x r ON l.k=r.k",joined,false,true},
+        {"WITH x AS MATERIALIZED (SELECT DISTINCT k FROM "+a+") SELECT k FROM x UNION ALL SELECT k FROM x",key,false,true},
+        {"WITH x AS MATERIALIZED (SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 3), y AS (SELECT k FROM x) SELECT k FROM y UNION SELECT k FROM x",key,false,true},
+        {"SELECT DISTINCT k,v FROM "+a+" ORDER BY k NULLS LAST,v NULLS FIRST LIMIT 6 OFFSET 1",pair,true},
+        {"SELECT k FROM "+a+" UNION SELECT k FROM "+b+" ORDER BY k NULLS LAST LIMIT 5 OFFSET 1",key,true},
+        {"SELECT u.k FROM ((SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 3) UNION ALL (SELECT k FROM "+b+
+            " ORDER BY k DESC NULLS LAST LIMIT 2)) u ORDER BY u.k NULLS LAST",key,true},
+        {"WITH x AS MATERIALIZED (SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 4) SELECT k FROM x UNION ALL SELECT k FROM x ORDER BY k NULLS LAST LIMIT 5 OFFSET 1",key,true,true}
+    };
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+        for(const auto &input:sources)register_native_fragment_source(connection,native_source_definition(input.source));
+        duckdb::Parser parser(*connection.context);parser.ParseQuery(item.sql);
+        auto native=plan_native_query(connection,std::move(parser.statements.at(0)));
+        const auto used=native_fragment_sources(*native.root);std::vector<NativeSourceFiles> active;
+        for(const auto &input:sources)if(std::any_of(used.begin(),used.end(),[&](const auto &value){return value.port==input.source.port;}))
+            active.push_back(input);
+        ExecutionPlan plan;
+        try {plan=lower_native_query(connection,native,active,item.output,5);}
+        catch(const std::exception &error) {
+            throw std::runtime_error("composition planning case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
+        }
+        require(!plan.stages.empty(),"composition produced no stages");
+        // A shared CTE remains one native producer with multiple references in
+        // one complete region; it is not a distributed shared-producer DAG.
+        if(item.shared) {
+            size_t producers=0,references=0,regions=0;
+            const PlanStage *region=nullptr;
+            for(const auto &stage:plan.stages)if(stage.native_fragment->composition) {
+                ++regions;region=&stage;
+                require(stage.tasks.size()==1 && stage.native_fragment->format_version==6 &&
+                    stage.native_fragment->partitioning.scope==NativePartitionScope::Single,
+                    "materialized CTE must retain one complete native region Task");
+                duckdb::DuckDB inspected_database(nullptr);duckdb::Connection inspected(inspected_database);
+                auto graph=restore_native_task_plan(inspected,*stage.native_fragment);
+                std::function<void(duckdb::LogicalOperator &)> count=[&](auto &op) {
+                    producers+=op.type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+                    references+=op.type==duckdb::LogicalOperatorType::LOGICAL_CTE_REF;
+                    for(auto &child:op.children)count(*child);
+                };count(*graph.root);
+            }
+            require(regions==1 && producers==1 && references>=2,"shared CTE native producer/reference identity lost");
+            if(number==21) {
+                auto request=task(root,"old-composition",region->id,*region->native_fragment,{},{});
+                request.spec.input_ports.clear();
+                for(const auto &input:region->native_fragment->sources) {
+                    request.spec.input_ports.push_back({input.port,{static_cast<uint32_t>(request.spec.inputs.size())}});
+                    request.spec.inputs.push_back({sources[0].files[0],fs::file_size(sources[0].files[0])});
+                }
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-composition-Worker");
+                old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                    require(command==worker_rpc::inventory_command,"composition task dispatched to Task v11 Worker");
+                    return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 11 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                });old.start();
+                bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                require(rejected,"Task v11 Worker accepted native composition graph");
+            }
+        }
+        // Shared materialized producers retain one complete source domain even
+        // when independently filtered consumers reference their rows twice.
+        if(item.shared)for(const auto &file:sources[0].files) {
+            size_t count=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+                if(input.file==file)++count;
+            require(count==1,"shared CTE source domain was duplicated or lost");
+        }
+        plan=decode_plan(encode_plan(plan,"composition"),"composition");
+        NetworkCoordinator coordinator(root/("composition-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        fs::path result;
+        try {result=coordinator.execute(plan);}
+        catch(const std::exception &error) {
+            throw std::runtime_error("composition execution case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
+        }
+        auto expected=item.sql;
+        for(uint32_t side=0;side<2;++side) {
+            const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
+            for(size_t at=0;(at=expected.find(name,at))!=std::string::npos;at+=scans[side].size())expected.replace(at,name.size(),scans[side]);
+        }
+        if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),
+            "composition ordered result mismatch case "+std::to_string(number));
+        else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+            sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+            "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,
+            "composition bag mismatch case "+std::to_string(number));
+        size_t attempts=0;for(const auto &stage:plan.stages)attempts+=stage.tasks.size();
+        require(coordinator.attempts().size()==attempts,"composition repeated or missing Task execution");
+    }
+    std::cout<<"PASS native derived scopes, shared CTE domains, DISTINCT and UNION bags/order\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -1042,8 +1175,9 @@ void run(const fs::path &executable,const fs::path &root) {
     left_join_stages(root,first,second,oracle);
     right_full_join_stages(root,first,second,oracle);
     multi_join_stages(root,first,second,oracle);
+    composition_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==11 && right.inventory(second.incarnation).task_protocol==11,
+    require(left.inventory(first.incarnation).task_protocol==12 && right.inventory(second.incarnation).task_protocol==12,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

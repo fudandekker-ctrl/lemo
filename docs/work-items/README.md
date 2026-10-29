@@ -241,3 +241,5 @@
 - [原生 RIGHT/FULL JOIN](native-right-full-join.md)：两侧 NULL 扩展、跨桶分组、排序与完整域边界。
 
 - [原生多来源 Join 树与递归 Stage](native-multi-join.md)
+
+- [原生查询组合：派生表、CTE、去重和集合](native-query-composition.md)

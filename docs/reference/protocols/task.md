@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v11 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v12 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 11 / Remote 7；托管集群接受 Task 5..11 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 12 / Remote 7；托管集群接受 Task 5..12 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -99,7 +99,7 @@ HashAggregate 的多任务输入必须为匹配键的 Shuffle，沿用完整覆�
 
 原生格式 3 沿用格式 2 的字段布局，表示载荷含固定 DuckDB 状态值 codec；所有该格式的
 生产/消费 Task 均要求 v9，包括 scope 为 Single 或 HashAggregate 的最终合并片段。
-当前 Worker 最大 Task 能力为 11，Remote 仍为 7，Registry 接受 Task 5..11。
+当前 Worker 最大 Task 能力为 12，Remote 仍为 7，Registry 接受 Task 5..12。
 客户端按片段格式/作用域检查最低能力，旧 Worker 在接收状态任务前拒绝，不降级重提。
 Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍按原版本读取。
 
@@ -126,7 +126,7 @@ NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
 原生格式 4 沿用格式 2 字段布局，不含状态 codec，仅用于 HashJoinAggregate(5)。
 格式 4 的该作用域使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过
 修改版本号相互重解释。客户端在派发前检查最低能力，Worker 最大能力 11，
-Registry 接受兼容的 Task 5..11，Remote 能力仍为 7。
+Registry 接受兼容的 Task 5..12，Remote 能力仍为 7。
 
 片段保留完整 Aggregate/HAVING/Project，两个输入仍是成对 Join Hash 端口。Worker
 从实际原生图重新证明普通分组键继承同一个 INNER Join Hash 等值键，再提取两侧
@@ -275,7 +275,22 @@ Local 必须 offset=0，保留底层 RowLocal/HashJoin/HashAggregate/HashJoinAgg
 剥去该根后重新推导底层合同；Global 可有上层投影，但真实 TopN 的 limit/offset/orders 必须
 对应单输入代理及声明，分区合同仍为 Single。同形节点的用途由显式角色和 Stage 配对共同证明。
 
-两种角色均使用 Task v11；当前 Worker 最大能力为 11、Remote 仍为 7，旧格式 1..4 编码不变。
+两种角色均使用 Task v11；当前 Worker 最大能力为 12、Remote 仍为 7，旧格式 1..4 编码不变。
 ExecutionPlan 禁止 Local 成为结果、表输出或旁路输入，只能经唯一 Gather 交给唯一终端 Global
 Task；候选 Schema/keys 相同且 local.limit=global.limit+global.offset，完整生产者覆盖继续严格校验。
 见[执行图](execution-plan.md#原生-stage)与[验证记录](../../work-items/native-local-topn.md)。
+
+
+### Task v12 完整域查询组合
+
+原生格式 6 在分区字段后增加 `native_composition 1 STATE_CODEC`，标记允许含
+LogicalUnion、LogicalDistinct、非递归 LogicalMaterializedCTE/LogicalCTERef 的固定 DuckDB 图。
+只有 `Single`、无分区键、无局部/全局候选元数据的完整域片段可使用该格式；不扩大 RowLocal、
+HashJoin 或聚合分区证明。保留显式状态 codec 位供完整域中的状态函数使用。
+图编解码与 Worker 重建核对实际组合算子和 capability 标志，不能通过旧格式隐式开放算子。
+所有该片段输入均须通过单 Task 的完整 Source/Gather 域校验；共享 CTE 的 producer/ref 保留在
+同一原生片段内，执行一次的保证限每个 Attempt，不表示失败重试时只计算一次。
+
+格式 6 要求 Task v12；Worker 广告最大能力 12，Registry 保留 5..11 准入，Remote 仍为 7。
+派发时按片段要求核对能力，旧 Worker 11 不会收到组合任务；旧格式 1..5 与 Task 6..11 编码不变。
+来源固定、有效 Attempt 选择、输出发布和恢复权威均不改变。见[查询组合记录](../../work-items/native-query-composition.md)。

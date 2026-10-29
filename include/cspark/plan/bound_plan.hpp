@@ -114,6 +114,28 @@ struct NativeQueryOrder {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
+enum class NativeQueryKind { Select, UnionAll, UnionDistinct };
+struct NativeQueryInput {
+    uint32_t source = 0, query = 0;
+    std::string alias;
+    Schema schema;
+};
+struct NativeQueryBlock {
+    NativeQueryKind kind = NativeQueryKind::Select;
+    uint32_t left = 0, right = 0;
+    std::vector<NativeQueryInput> inputs;
+    std::vector<NativeJoinNode> joins;
+    uint32_t join_root = 0;
+    std::vector<BoundProjection> projections;
+    Schema output_schema;
+    Expression filter, having;
+    std::vector<Expression> groups;
+    bool aggregation = false, distinct = false, materialized = false;
+    std::vector<NativeQueryOrder> order;
+    bool has_slice = false;
+    std::optional<uint64_t> limit;
+    uint64_t offset = 0;
+};
 struct BoundPlan {
     uint32_t format_version = 1;
     uint32_t semantic_version = 1; // SQL 3VL; SUM -> DECIMAL(38,input scale), NULL if no values, overflow error.
@@ -131,6 +153,8 @@ struct BoundPlan {
     NativeJoinKind native_join_kind = NativeJoinKind::Inner;
     std::vector<NativeJoinNode> native_joins;
     uint32_t native_join_root = 0;
+    std::vector<NativeQueryBlock> native_blocks;
+    uint32_t native_root = 0;
     bool native_aggregation = false;
     std::vector<Expression> native_groups;
     Expression native_having;
@@ -151,6 +175,9 @@ void validate_bound_plan(const BoundPlan &plan);
 std::string encode_bound_plan(const BoundPlan &plan);
 BoundPlan decode_bound_plan(const std::string &text);
 BoundPlan read_bound_plan(const std::filesystem::path &path);
+void validate_native_composition(const BoundPlan &plan);
+std::string encode_native_composition(const BoundPlan &plan);
+BoundPlan decode_native_composition(const std::string &wire);
 void validate_relational_bound_plan(const BoundPlan &plan);
 std::string encode_relational_bound_plan(const BoundPlan &plan);
 BoundPlan decode_relational_bound_plan(const std::string &text);

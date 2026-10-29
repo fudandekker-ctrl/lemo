@@ -231,6 +231,20 @@ int main(){
         check(!cspark_pg_native_signature(tree_wire.c_str(),changed_tree.get(),&error),"cached multi Join kind change accepted");
         tree_nodes[4].left=5;Handle cyclic_tree(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(!cyclic_tree,"cyclic native tree accepted");tree_nodes[4].left=3;
         tree_nodes[3].source=2;Handle duplicate_tree(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(!duplicate_tree,"duplicate native leaf accepted");
+        {
+            void *binding=cspark_pg_binding(bindings[0],&error);check(binding,error.message);
+            const auto width=cspark_pg_field_count(binding);std::vector<CsparkPgField> fields(width);
+            for(uint32_t i=0;i<width;++i)check(cspark_pg_field(binding,i,&fields[i]),"source field");
+            CsparkPgField output{1,5,0,0,1,"__pg_col_1"};CsparkPgOutput target{"__pg_col_1",&id};
+            CsparkPgNativeInput input{1,0,width,"s1",fields.data()};CsparkPgNativeJoin leaf{1,0,0,0,nullptr};
+            CsparkPgNativeBlock blocks[2]{};blocks[0].inputs=1;blocks[0].input=&input;blocks[0].joins=1;blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].outputs=1;blocks[0].schema=&output;blocks[0].target=&target;blocks[0].materialized=1;
+            CsparkPgNativeInput derived{0,1,1,"s1",&output};blocks[1]=blocks[0];blocks[1].input=&derived;blocks[1].distinct=1;blocks[1].materialized=0;
+            CsparkPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.aliases=aliases;compose.outputs=1;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
+            Handle value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(value),error.message);const std::string wire=cspark_pg_plan_wire(value.get());
+            check(decode_bound_plan(wire).native_blocks.size()==2 && cspark_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
+            blocks[1].distinct=0;Handle changed(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed),error.message);check(!cspark_pg_native_signature(wire.c_str(),changed.get(),&error),"cached DISTINCT changed silently");
+            derived.query=2;Handle invalid(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid,"cyclic native scope accepted");cspark_pg_plan_free(binding);
+        }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};
         CsparkPgOutput expressions[]={{"sum",&add},{"id",&id}};auto extended=q;extended.target=expressions;
         Handle expression_plan(cspark_pg_adapt_native_query(&extended,&error),cspark_pg_plan_free);check(bool(expression_plan),error.message);

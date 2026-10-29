@@ -45,6 +45,7 @@ struct NativeFragment {
     // In this internal graph signature key fields are source column positions.
     std::optional<NativePartitionContract> partitioning;
     bool state_codec = false;
+    bool composition = false;
     std::optional<NativeTopNContract> topn;
 };
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);

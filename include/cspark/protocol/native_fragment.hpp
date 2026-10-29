@@ -54,6 +54,7 @@ struct NativeTaskFragment {
     NativePartitionContract partitioning = {};
     bool state_codec = false;
     std::optional<NativeTopNContract> topn;
+    bool composition = false; // Format 6: complete-domain UNION/DISTINCT graph capability.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

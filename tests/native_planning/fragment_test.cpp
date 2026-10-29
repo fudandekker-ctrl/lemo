@@ -508,7 +508,7 @@ void automatic_stage_contracts() {
     auto wrong_output=output;wrong_output[1].name="wrong";
     fails([&]{lower_native_query(connection,plan,{a,b},wrong_output,7);},"compiled signature");
     auto ordered=plan_native_query(connection,parse(connection,sql+" ORDER BY outkey LIMIT 5"));
-    fails([&]{lower_native_query(connection,ordered,{a,b},output,7);},"row-local consumers");
+    require(lower_native_query(connection,ordered,{a,b},output,7).stages.back().tasks.size()==1,"unified query order must retain complete domain");
     auto range=plan_native_query(connection,parse(connection,
         "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k<y.k"));
     fails([&]{lower_native_query(connection,range,{a,b},{{1,"k",{},true}},7);},"Hash key");
@@ -630,7 +630,7 @@ void single_source_stage_contracts() {
     auto grouped=plan_native_query(connection,parse(connection,
         "SELECT k AS g,count(*) AS n,CAST(sum(v) AS BIGINT) AS total FROM cspark_fragment_input_1() GROUP BY k HAVING count(*)>1"));
     const Schema grouped_output{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true}};
-    fails([&]{lower_native_query(connection,grouped,{source},grouped_output,7);},"row-local consumers");
+    require(lower_native_query(connection,grouped,{source},grouped_output,7).stages.size()==2,"unified single-source aggregate must retain merge boundary");
     const auto aggregate=lower_native_aggregate(connection,grouped,{source},grouped_output,7);
     require(aggregate.stages.size()==2 && aggregate.stages[0].tasks.size()==2 && aggregate.stages[1].tasks.size()==7,
         "single-source grouped partial aggregation Stage shape");
@@ -772,6 +772,42 @@ void global_order_stage_contracts() {
         "unrepresentable candidate bound must retain global-only slicing");
 }
 
+void composition_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    const NativeTaskSource a{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> inputs{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
+    const Schema output{{1,"k",{},true}};
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT DISTINCT k FROM cspark_fragment_input_1()",
+        "SELECT k FROM cspark_fragment_input_1() UNION ALL SELECT k FROM cspark_fragment_input_2()",
+        "SELECT k FROM cspark_fragment_input_1() UNION SELECT k FROM cspark_fragment_input_2()",
+        "SELECT q.k FROM (SELECT k,CAST(sum(v) AS BIGINT) AS total FROM cspark_fragment_input_1() GROUP BY k ORDER BY k LIMIT 2) q JOIN cspark_fragment_input_2() b ON q.k=b.k",
+        "WITH q AS MATERIALIZED (SELECT DISTINCT k FROM cspark_fragment_input_1()) SELECT a.k FROM q a JOIN q b ON a.k=b.k"}) {
+        auto graph=plan_native_query(connection,parse(connection,sql));std::vector<NativeSourceFiles> active;
+        for(const auto &definition:native_fragment_sources(*graph.root))active.push_back(inputs.at(definition.port-1));
+        auto lowered=lower_native_query(connection,graph,active,output,5);validate_plan(lowered);
+        require(!lowered.stages.empty(),"composition produced no stages");
+        if(sql.find("UNION")!=std::string::npos || sql.find("DISTINCT")!=std::string::npos) {
+            require(std::any_of(lowered.stages.begin(),lowered.stages.end(),[](const auto &stage){return stage.native_fragment->composition;}),
+                "composition graph missing new Worker capability");
+            auto wire=serialize_native_fragment(connection,graph);require(wire.composition,"composition capability not inferred");
+            auto downgraded=wire;downgraded.composition=false;
+            auto bindings=[&](){std::vector<NativeFragmentInput> result;
+                for(const auto &definition:native_fragment_sources(*graph.root))result.push_back({definition,connection.TableFunction(native_source_function(definition.port))->GetQueryNode()});
+                return result;};
+            fails([&]{(void)restore_native_fragment(connection,downgraded,bindings());},"composition graph capability mismatch");
+            auto partitioned=wire;partitioned.partitioning=NativePartitionContract{NativePartitionScope::RowLocal,{}};
+            fails([&]{(void)restore_native_fragment(connection,partitioned,bindings());},"composition requires complete Single domain");
+        }
+    }
+    auto plain=plan_native_query(connection,parse(connection,"SELECT k FROM cspark_fragment_input_1()"));
+    auto forged=serialize_native_fragment(connection,plain);forged.composition=true;forged.partitioning=NativePartitionContract{};
+    fails([&]{std::vector<NativeFragmentInput> bindings;bindings.push_back({source_a(),connection.TableFunction(native_source_function(1))->GetQueryNode()});
+        (void)restore_native_fragment(connection,forged,bindings);},"composition graph capability mismatch");
+}
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
@@ -885,6 +921,7 @@ int main() {
         multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        composition_stage_contracts();
         global_order_stage_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";
         return 0;
