@@ -126,7 +126,59 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
 
+void left_join_reassociation_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server) {
+    const auto sales=root/"left-reassoc-sales.parquet",returns=root/"left-reassoc-returns.parquet",books=root/"left-reassoc-books.parquet";
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS BIGINT) amount FROM (VALUES (1,10),(1,20),(2,30),(3,40),(NULL,50),(4,60)) t(k,v)) TO "+sql_string(sales.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS BIGINT) refund FROM (VALUES (1,2),(1,3),(2,4),(NULL,9),(6,9)) t(k,v)) TO "+sql_string(returns.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS VARCHAR) category FROM (VALUES (1,'Books'),(1,'Books'),(2,'Games'),(3,'Books'),(NULL,'Books'),(7,'Books')) t(k,v)) TO "+sql_string(books.string())+" (FORMAT PARQUET)");
+    const std::array<fs::path,3> files{{sales,returns,books}};std::array<fs::path,3> empty;
+    for(size_t i=0;i<3;++i){empty[i]=root/("left-reassoc-empty-"+std::to_string(i)+".parquet");db.query("COPY (SELECT * FROM read_parquet("+sql_string(files[i].string())+") WHERE false) TO "+sql_string(empty[i].string())+" (FORMAT PARQUET)");}
+    for(bool mirrored:{false,true})for(bool null_safe:{false,true})for(unsigned scenario=0;scenario<4;++scenario)for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::Auto}) {
+        const auto relation=relational_left_reassociation_fixture(mirrored,null_safe);const auto original=encode_bound_plan(relation);
+        auto inputs=files;if(scenario)inputs[scenario-1]=empty[scenario-1];TableCatalog tables;
+        for(size_t i=0;i<3;++i)tables.emplace(relation.graph->sources[i].table,TableDefinition({inputs[i]},relation.graph->sources[i].definition.schema));
+        tables.at("books").statistics=TableStatistics{6,1024};
+        const auto compiled=compile_bound_graph(relation,tables,3,strategy);
+        require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="reassociate_left_join";}),"LEFT preserved-side reassociation was not applied");
+        const std::string equal=null_safe?" IS NOT DISTINCT FROM ":"=";
+        const auto expected="SELECT a.k,b.refund,c.category,a.amount FROM (read_parquet("+sql_string(inputs[0].string())+") a LEFT JOIN read_parquet("+sql_string(inputs[1].string())+") b ON a.k"+equal+"b.k) JOIN read_parquet("+sql_string(inputs[2].string())+") c ON a.k"+equal+"c.k WHERE c.category='Books'";
+        if(!scenario)require(db.query(expected).rows==(null_safe?10u:9u),"LEFT reassociation fixture lost duplicate/NULL coverage");
+        const auto label=std::to_string(mirrored)+std::to_string(null_safe)+std::to_string(scenario)+(strategy==JoinStrategy::Auto?"auto":"hash");
+        NetworkCoordinator coordinator(root/("left-reassoc-"+label),{server.endpoint()});
+        const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"left-reassoc"),"left-reassoc"));
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(db.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"LEFT reassociation changed duplicate/NULL/unmatched bag semantics");
+        require(encode_bound_plan(relation)==original,"LEFT reassociation mutated input plan");
+    }
+    // Checked final projection stays after both Joins: a rejected sales row
+    // must not raise, while the same value on a surviving row must still fail.
+    const auto bad=root/"left-reassoc-checked.parquet",all_books=root/"left-reassoc-all-books.parquet";
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS BIGINT) amount FROM (VALUES (1,10),(2,40000)) t(k,v)) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST('Books' AS VARCHAR) category FROM (VALUES (1),(2)) t(k)) TO "+sql_string(all_books.string())+" (FORMAT PARQUET)");
+    for(unsigned mode=0;mode<3;++mode) {
+        auto relation=relational_left_reassociation_fixture();auto &output=relation.graph->operators.nodes.back();
+        output.expressions[3]=cast_expression(output.expressions[3],{TypeKind::SmallInt});output.schema[3].type={TypeKind::SmallInt};
+        TableCatalog tables{{"sales",TableDefinition({bad},relation.graph->sources[0].definition.schema)},
+            {"returns",TableDefinition({returns},relation.graph->sources[1].definition.schema)},
+            {"books",TableDefinition({mode==0?books:mode==1?all_books:empty[2]},relation.graph->sources[2].definition.schema)}};
+        const auto compiled=compile_bound_graph(relation,tables,3,JoinStrategy::Shuffle);
+        require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="reassociate_left_join";}),"checked final projection prevented safe LEFT reassociation");
+        bool failed=false;try {
+            NetworkCoordinator coordinator(root/("left-reassoc-checked-"+std::to_string(mode)),{server.endpoint()});
+            const auto result=coordinator.execute(compiled.plan);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==(mode==0?4u:0u),"checked final projection changed filtered/empty rows");
+        } catch(const std::exception &error) {
+            const std::string text=error.what();failed=text.find("range")!=std::string::npos || text.find("overflow")!=std::string::npos || text.find("Overflow")!=std::string::npos;
+            if(!failed)throw;
+        }
+        require(failed==(mode==1),"LEFT reassociation changed checked final projection demand");
+    }
+    std::cout<<"PASS LEFT preserved-side reassociation: mirrored inputs, NULL-safe keys, duplicates, unmatched rows, empty sources, Hash and Auto MapJoin\n";
+
+}
+
 void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server) {
+    left_join_reassociation_execution(db,root,server);
     const auto fixture=relational_rbo_fixture();
     std::array<fs::path,4> files;
     for(size_t i=0;i<files.size();++i) {
@@ -957,6 +1009,7 @@ int main(int argc, char **argv) {
         }
         {
             RelationalOptimizerOptions defaults;
+            require(defaults.physical.auto_map_join,"initial MapJoin must be enabled by default");
             const auto settings=optimizer_rule_settings(defaults);
             const std::set<std::string> expected_rules{"cost-based-reorder","redundant-sort","cost-based-join","combine-filters","push-join-predicates",
                 "prune-columns","reorder-inner-joins","remove-identity-project","collapse-project","push-filter","prune-project",
@@ -1037,7 +1090,9 @@ int main(int argc, char **argv) {
                 // Intentionally supplied planning hints, never an exact runtime size assertion.
                 left.statistics=TableStatistics{build==0?12u:200001u,build==0?1024u:16777216u};
                 right.statistics=TableStatistics{build==1?12u:200001u,build==1?1024u:16777216u};
-                RelationalOptimizerOptions options;options.physical.auto_map_join=enabled;options.remove_identity_project=false;
+                RelationalOptimizerOptions options;
+                if (!enabled) set_optimizer_rule(options,"auto-mapjoin",false);
+                options.remove_identity_project=false;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 const auto compiled=compile_bound_graph(bound,{{"map-left",left},{"map-right",right}},3,JoinStrategy::Auto,scan,options);
                 const auto &choice=compiled.bindings.back().decision;
@@ -1231,12 +1286,14 @@ int main(int argc, char **argv) {
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,10,1),(1,10,1),(NULL,NULL,2)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (2,5,1),(3,20,2),(NULL,NULL,2)) t(k,v,g)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT * FROM read_parquet("+sql_string(left.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-            for(bool condition:{false,true})for(unsigned empty_side=0;empty_side<3;++empty_side){
-                auto bound=relational_nested_loop_fixture(condition);const auto schema=bound.graph->sources.front().definition.schema;
+            for(bool scalar:{false,true})for(bool condition:{false,true})for(unsigned empty_side=0;empty_side<3;++empty_side){
+                auto bound=scalar?relational_scalar_cross_fixture(condition):relational_nested_loop_fixture(condition);const auto schema=bound.graph->sources.front().definition.schema;
                 const auto l=empty_side==1?empty:left,r=empty_side==2?empty:right;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
-                require(compiled.bindings[2].decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin,"nested loop decision");
+                const auto join=std::find_if(compiled.bindings.begin(),compiled.bindings.end(),[](const auto &b){return b.node==3;});
+                require(join!=compiled.bindings.end() && join->decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin,"nested loop decision");
+                require(join->decision.inputs[scalar?0:1].distribution==DataDistribution::Broadcast,"nested broadcast side");
                 auto wire=encode_plan(compiled.plan,"nested");require(encode_plan(decode_plan(wire,"nested"),"nested")==wire,"nested saved plan");
                 for(unsigned fault=0;fault<2;++fault){
                     auto malformed=compiled.plan;bool changed=false;
@@ -1250,10 +1307,13 @@ int main(int argc, char **argv) {
                     try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
                     require(rejected,"malformed nested pair coverage accepted");
                 }
-                NetworkCoordinator coordinator(root/("nested-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
+                NetworkCoordinator coordinator(root/("nested-"+std::to_string(scalar)+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-                const auto expected="SELECT a.v probe,b.v build,a.k k FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a CROSS JOIN read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b"+(condition?" WHERE a.v>b.v":"");
+                const auto left_sql="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"])";
+                const auto expected="SELECT a.v probe,b.v build,a.k k FROM "+
+                    (scalar?"(SELECT max(k) k,max(v) v,max(tag) tag FROM "+left_sql+")":left_sql)+
+                    " a CROSS JOIN read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b"+(condition?" WHERE a.v>b.v":"");
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"nested duplicate/NULL/empty pair coverage");
             }
         }

@@ -1,0 +1,54 @@
+[
+  {
+    "name": "grpc",
+    "repository": "grpc/grpc",
+    "commit": "f5ffb68d8a2fd603dff16287e90a4ac571e1fec6",
+    "archive": "grpc-source.tar.gz",
+    "sha256": "b523141f0d7df443cc4811e851db06178c4837bb4605bd2632ee4db34dd8a4e5"
+  },
+  {
+    "name": "abseil-cpp",
+    "repository": "abseil/abseil-cpp",
+    "commit": "76bb24329e8bf5f39704eb10d21b9a80befa7c81",
+    "archive": "abseil-cpp-source.tar.gz",
+    "sha256": "ed8f7d9f39139c449e79fd19765e23c96fdb774172d32d191323d3e3ea06e5ff"
+  },
+  {
+    "name": "protobuf",
+    "repository": "protocolbuffers/protobuf",
+    "commit": "74211c0dfc2777318ab53c2cd2c317a2ef9012de",
+    "archive": "protobuf-source.tar.gz",
+    "sha256": "d0e3a75876a81e1536028bb9cf9181382b198da4cc6fa6aef86879ef629ac807"
+  },
+  {
+    "name": "re2",
+    "repository": "google/re2",
+    "commit": "0c5616df9c0aaa44c9440d87422012423d91c7d1",
+    "archive": "re2-source.tar.gz",
+    "sha256": "05a1960729d1053f170ba1ac52bd442cd47cdfbb95348f935fa1921439a9b80c"
+  },
+  {
+    "name": "zlib",
+    "repository": "madler/zlib",
+    "commit": "f1f503da85d52e56aae11557b4d79a42bcaa2b86",
+    "archive": "zlib-source.tar.gz",
+    "sha256": "da8937719bb6e9600a671f320934c0db3b8020c9c30fecda60b5a5ebdc9a1ea0"
+  },
+  {
+    "name": "cares/cares",
+    "repository": "c-ares/c-ares",
+    "commit": "d3a507e920e7af18a5efb7f9f1d8044ed4750013",
+    "archive": "cares-cares-source.tar.gz",
+    "sha256": "cd1968cd09d384a5c553c82bf53ba458e47e9bfcdc253a3627f1b36ea6f814e2"
+  },
+  {
+    "name": "boringssl-with-bazel",
+    "repository": "google/boringssl",
+    "commit": "c63fadbde60a2224c22189d14c4001bbd2a3a629",
+    "archive": "boringssl-official-source.tar.gz",
+    "sha256": "6a47ee6c6f8d7abfb766bca95ed1ce009026983b97f06948b161ccde59f361fa",
+    "strip_root": false,
+    "url": "https://boringssl.googlesource.com/boringssl/+archive/c63fadbde60a2224c22189d14c4001bbd2a3a629.tar.gz",
+    "tree_sha256": "8f0211ba41c5bc95acdaa8ab4e163aac0915edb3db6e2ef9dcf38cabb07cf9b9"
+  }
+]

@@ -23,6 +23,7 @@ from test_environment import Environment, EnvironmentError, default_jobs, digest
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
 AUXILIARY = {
+    'membership_remote': ('system', 'test_membership_remote.py'),
     'deployment': ('ut', 'test_deploy_cluster.py'),
     'runner': ('ut', 'test_test_runner.py'),
     'documentation': ('ut', 'test_documentation.py'),
@@ -57,6 +58,8 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
+    if 'membership_remote' not in names:
+        auxiliary.discard('membership_remote')
     if suite == 'tooling':
         main, auxiliary = set(), {'runner', 'documentation'}
     metadata = set(metadata_names) if suite == 'all' else set()
@@ -88,7 +91,7 @@ def features_for(selection, commands):
                 features.add(feature)
     if selection['metadata']:
         features.add('metadata')
-    if 'resident_binding' in selection['auxiliary']:
+    if {'resident_binding', 'membership_remote'} & set(selection['auxiliary']):
         features.add('python')
     if features & {'extensions', 'fixture'}:
         features.add('python')
@@ -134,7 +137,7 @@ def selected_targets(root, commands, names):
 
 
 def source_fingerprint(root):
-    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches']
+    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
     return fingerprint(root, [name for name in names if (root / name).exists()])
 
 
@@ -201,7 +204,7 @@ def parser():
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
-    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg'], default=[],
+    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
@@ -394,6 +397,7 @@ class Runner:
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
+        env['CSPARK_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
             env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
@@ -416,7 +420,7 @@ class Runner:
                          env=env, allow_failure=True)
             self.report['results'].extend(junit_results(xml, namespace, names))
         for name in selection['auxiliary']:
-            python = environment.python if name == 'resident_binding' else sys.executable
+            python = environment.python if name in ('resident_binding', 'membership_remote') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
                                    '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=self.args.prepare_timeout)
             output = Path(self.report['commands'][-1]['log']).read_text()

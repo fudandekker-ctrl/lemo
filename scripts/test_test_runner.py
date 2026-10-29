@@ -16,10 +16,69 @@ from unittest.mock import patch
 from bootstrap_provenance import fingerprint, verify_receipt, write_receipt
 import run_tests as runner
 import test_environment as environment
+import bootstrap_grpc as grpc_bootstrap
 from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_grpc_tree_pin_ignores_packaging_but_rejects_source_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def archive(name, stamp, content=b'api', mode=0o644, link='api.h'):
+                path = root / name
+                with tarfile.open(path, 'w:gz') as bundle:
+                    member = tarfile.TarInfo('api.h'); member.size = len(content)
+                    member.mtime = stamp; member.uid = stamp; member.mode = mode
+                    bundle.addfile(member, io.BytesIO(content))
+                    member = tarfile.TarInfo('alias'); member.type = tarfile.SYMTYPE
+                    member.linkname = link; member.mtime = stamp
+                    bundle.addfile(member)
+                return path
+            original = archive('original.tar.gz', 1)
+            repacked = archive('repacked.tar.gz', 2)
+            pin = {'sha256': grpc_bootstrap.sha256(original),
+                   'tree_sha256': grpc_bootstrap.archive_tree_sha256(original)}
+            self.assertNotEqual(grpc_bootstrap.sha256(original), grpc_bootstrap.sha256(repacked))
+            self.assertTrue(grpc_bootstrap.archive_verified(original, pin))
+            self.assertTrue(grpc_bootstrap.archive_verified(repacked, pin))
+            for changed in [archive('content.tar.gz', 2, content=b'bad'),
+                            archive('mode.tar.gz', 2, mode=0o755),
+                            archive('link.tar.gz', 2, link='outside')]:
+                self.assertFalse(grpc_bootstrap.archive_verified(changed, pin))
+            self.assertFalse(grpc_bootstrap.archive_verified(repacked, {'sha256': pin['sha256']}))
+            truncated = root / 'truncated.tar.gz'; truncated.write_bytes(b'bad')
+            self.assertFalse(grpc_bootstrap.archive_verified(truncated, pin))
+
+    def test_grpc_archive_links_remain_inside_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for link, safe in [('include', True), ('../../outside', False)]:
+                archive = root / ('safe.tar' if safe else 'unsafe.tar')
+                with tarfile.open(archive, 'w') as bundle:
+                    member = tarfile.TarInfo('source/include/api.h'); member.size = 3
+                    bundle.addfile(member, io.BytesIO(b'api'))
+                    member = tarfile.TarInfo('source/alias'); member.type = tarfile.SYMTYPE; member.linkname = link
+                    bundle.addfile(member)
+                destination = root / ('safe' if safe else 'unsafe')
+                if safe:
+                    source = grpc_bootstrap.extract(archive, destination)
+                    self.assertEqual((source / 'alias/api.h').read_bytes(), b'api')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'Unsafe'):
+                        grpc_bootstrap.extract(archive, destination)
+
+    def test_grpc_provenance_checks_actual_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); lock = root / 'lock.json'; lock.write_text('[]')
+            source = root / 'api.h'; source.write_text('original')
+            (root / 'grpc-source-provenance.json').write_text(json.dumps({
+                'lock_sha256': grpc_bootstrap.sha256(lock), 'commit': grpc_bootstrap.COMMIT,
+                'files': {'api.h': grpc_bootstrap.sha256(source)}}))
+            with patch.object(grpc_bootstrap, 'LOCK', lock):
+                self.assertTrue(grpc_bootstrap.verified(root))
+                source.write_text('changed')
+                self.assertFalse(grpc_bootstrap.verified(root))
+
     def test_archive_internal_link_is_materialized_without_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); archive = root / 'source.tar'; staging = root / 'staging'; staging.mkdir()
@@ -59,7 +118,12 @@ class Contracts(unittest.TestCase):
         selected = runner.select_tests(commands, tiers, 'all', [])
         self.assertEqual(set(selected['main']), set(commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY))
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote'})
+        self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
+        remote = runner.select_tests(commands, tiers, 'all', ['membership_remote'])
+        self.assertEqual(runner.features_for(remote, commands), {'python'})
+        wire = runner.select_tests(commands, tiers, 'all', ['membership_wire'])
+        self.assertEqual(runner.features_for(wire, commands), {'native', 'python'})
         selected = runner.select_tests(commands, tiers, 'ut', ['pg_adapter'])
         self.assertEqual(selected['main'], ['pg_adapter'])
         self.assertEqual(runner.features_for(selected, commands), {'native'})
@@ -104,9 +168,12 @@ class Contracts(unittest.TestCase):
     def test_archive_cache_is_read_only_and_preserves_partial_download(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); (root / '.deps').mkdir()
+            (root / 'scripts').mkdir()
+            (root / 'scripts/grpc-sources.json').write_text(json.dumps([{'archive': 'grpc-source.tar.gz'}]))
             cache = root / 'cache'
             source = cache / 'metadata-build/_deps/croaring-subbuild/croaring-populate-prefix/src/v4.7.1.tar.gz'
             source.parent.mkdir(parents=True); source.write_bytes(b'reusable archive')
+            grpc_source = cache / 'grpc-source.tar.gz'; grpc_source.write_bytes(b'fixed source archive')
             target = root / '.deps/croaring-v4.7.1.tar.gz'; target.write_bytes(b'partial evidence')
             env = environment.Environment.__new__(environment.Environment)
             env.root = root; env.deps = root / '.deps'; env.metadata = root / '.deps/test-runner/metadata-build'
@@ -114,6 +181,7 @@ class Contracts(unittest.TestCase):
             env.extensions = root / '.deps/test-runner/extensions'; env.args = runner.parser().parse_args([])
             env.cache_archives(cache)
             self.assertEqual(source.read_bytes(), b'reusable archive')
+            self.assertEqual((root / '.deps/grpc-downloads/grpc-source.tar.gz').read_bytes(), grpc_source.read_bytes())
             self.assertEqual(target.read_bytes(), b'reusable archive')
             retained = list(target.parent.glob(target.name + '.retained-*'))
             self.assertEqual(len(retained), 1)

@@ -7,7 +7,7 @@ Web 是已部署 cspark 服务的客户端，只展示状态、浏览表、提�
 先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `cspark-metadata` 的 `CSPARK_METADATA 1` 接口，与 master 的 `--metadata` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
 
 ```sh
-python3 tools/console/server.py \
+CSPARK_GRPC_PYTHON=build/generated python3 tools/console/server.py \
   --frontend-dir /absolute/deployed/frontend \
   --catalog 127.0.0.1:19092 --port 18765
 ```
@@ -60,3 +60,5 @@ node --check tools/console/web/app.js
 角色按前端、元信息、计算节点分组；计算节点先 master 后 worker。同一角色按实例展示，分组不表示高可用。
 
 历史浏览器、PID、布局和范围回归结果见[控制台验证记录](../../history/console-validation-2026-10-23.md)。
+
+控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `CSPARK_GRPC_PYTHON` 指向该制品的 CMake `generated` 目录（包含由同一 proto 生成的 `transport_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。

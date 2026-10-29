@@ -6,9 +6,7 @@ import json
 import logging
 import os
 import pathlib
-import socket
 import shlex
-import struct
 import subprocess
 import time
 import boto3
@@ -23,26 +21,11 @@ from http_observer import HttpObserver, counter_delta
 
 
 def seed_catalog(endpoint, table):
-    # Fixture-only CSP1 service call; normal execution uses native CatalogClient.
+    from grpc_transport import rpc
     payload = (f'CSPARK_CATALOG 1 commit\n"seed" "{table.metadata.table_uuid}" "orders" 0 '
-               f'"{table.metadata_location}"\n2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n').encode()
-    host, port = endpoint.rsplit(':', 1)
-    with socket.create_connection((host, int(port)), timeout=10) as stream:
-        stream.sendall(b'CSP1' + bytes([6]) + struct.pack('>Q', len(payload)) + payload)
-        def exact(n):
-            data = b''
-            while len(data) < n:
-                part = stream.recv(n - len(data))
-                if not part:
-                    raise RuntimeError('short Catalog response')
-                data += part
-            return data
-        header = exact(13)
-        size = struct.unpack('>Q', header[5:])[0]
-        if header[:4] != b'CSP1' or header[4] != 0 or size > 8388608:
-            raise RuntimeError('invalid Catalog response')
-        if not exact(size).startswith(b'CSPARK_CATALOG 1 ok\n'):
-            raise RuntimeError('Catalog fixture registration failed')
+               f'"{table.metadata_location}"\n2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
+    if not rpc(endpoint, 6, payload, timeout=10).startswith('CSPARK_CATALOG 1 ok\n'):
+        raise RuntimeError('Catalog fixture registration failed')
 
 
 def main():

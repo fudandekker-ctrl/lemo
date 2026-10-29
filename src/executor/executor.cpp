@@ -1,5 +1,6 @@
 #include "cspark/executor/executor.hpp"
 #include <duckdb.hpp>
+#include <duckdb/main/config.hpp>
 #include <duckdb/storage/buffer_manager.hpp>
 #include <duckdb/parallel/task_scheduler.hpp>
 
@@ -134,14 +135,38 @@ void DuckDBInstance::configure(const ExecutorResources &target) {
         resources_.memory_bytes = duckdb::BufferManager::GetBufferManager(*native.context).GetMaxMemory();
         if (resources_.memory_bytes != target.memory_bytes) throw std::runtime_error("memory limit did not converge");
     }
-    if (target.max_temp_bytes != resources_.max_temp_bytes) {
-        if (target.max_temp_bytes) set("max_temp_directory_size", sql_string(std::to_string(*target.max_temp_bytes) + "B"));
-        else {
-            Result result;
-            if (duckdb_query(connection.value, "RESET max_temp_directory_size", &result.value) == DuckDBError)
-                throw std::runtime_error(error(duckdb_result_error(&result.value)));
+    if (spill_configuration_uncertain_ || target.max_temp_bytes != resources_.max_temp_bytes) {
+        const auto previous = resources_.max_temp_bytes;
+        const auto apply_spill = [&](const std::optional<uint64_t> &limit) {
+            if (limit) set("max_temp_directory_size", sql_string(std::to_string(*limit) + "B"));
+            else {
+                Result result;
+                if (duckdb_query(connection.value, "RESET max_temp_directory_size", &result.value) == DuckDBError)
+                    throw std::runtime_error(error(duckdb_result_error(&result.value)));
+            }
+            auto &native = *reinterpret_cast<duckdb::Connection *>(connection.value);
+            const auto configured = duckdb::DBConfig::GetConfig(*native.context).options.maximum_swap_space;
+            const auto expected = limit ? *limit : duckdb::DConstants::INVALID_INDEX;
+            if (configured != expected) throw std::runtime_error("spill configuration did not converge");
+            // The actual limit exists only after the temporary directory is used.
+            const auto actual = duckdb::BufferManager::GetBufferManager(*native.context).GetMaxSwap();
+            if (limit && actual.IsValid() && actual.GetIndex() != *limit)
+                throw std::runtime_error("spill limit did not converge");
+        };
+        spill_configuration_uncertain_ = true;
+        try {
+            apply_spill(target.max_temp_bytes);
+        } catch (...) {
+            const auto failure = std::current_exception();
+            // RESET in pinned 2.0.0 clears DBConfig before attempting SetSwapLimit.
+            // Force restoration even when the cached budget still equals previous.
+            // Leave uncertainty set if this throws so outer rollback cannot skip it.
+            apply_spill(previous);
+            spill_configuration_uncertain_ = false;
+            std::rethrow_exception(failure);
         }
         resources_.max_temp_bytes = target.max_temp_bytes;
+        spill_configuration_uncertain_ = false;
     }
     if (target.process_partial != resources_.process_partial) {
         set("scheduler_process_partial", target.process_partial ? "true" : "false");

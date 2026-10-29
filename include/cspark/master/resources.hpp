@@ -56,6 +56,10 @@ struct SchedulingHooks {
     // Prefer short-circuit traversal over materializing every predecessor.
     // Precedence and reservation still share the same authoritative lock.
     std::function<bool(const SchedulingWorker &, const TaskIdentity &, const SchedulingPredecessorView &)> reserve_prioritized_view = {};
+    // Versioned, atomic membership view. A missing value means unchanged; the
+    // caller owns its version. Includes draining/updating registrations as
+    // unavailable so their live output ownership is not mistaken for loss.
+    std::function<std::optional<std::vector<SchedulingCandidate>>(uint64_t &)> membership_snapshot = {};
 };
 
 } // namespace cspark

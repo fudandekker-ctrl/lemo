@@ -60,6 +60,18 @@ BoundPlan finish_semantic_lowering(BoundPlan plan) {
 bool single(const RelationalProperties &properties) {
     return properties.partitioning == OutputPartitioning::Single;
 }
+// Structural cardinality proof, independent of partition count or estimated
+// selectivity. A global aggregate emits one row, including for an empty input.
+bool scalar_aggregate(const BoundGraphView &view, uint32_t id) {
+    for (;;) {
+        const auto &node = view.node(id);
+        if (node.kind == LocalNodeKind::Aggregate) return node.expressions.empty();
+        if (node.children.size() != 1 || (node.kind != LocalNodeKind::Project &&
+            node.kind != LocalNodeKind::Filter && node.kind != LocalNodeKind::Sort &&
+            node.kind != LocalNodeKind::Limit)) return false;
+        id = node.children[0];
+    }
+}
 uint32_t projected_field(const LocalPlanNode &node, uint32_t input_field) {
     for (size_t i = 0; i < node.expressions.size(); ++i) {
         const auto &e = node.expressions[i];
@@ -322,9 +334,21 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     } else if (node.kind == LocalNodeKind::NestedLoopJoin ||
                (node.kind == LocalNodeKind::InnerJoin && !equi_join_keys(*node.predicate))) {
         decision.implementation=RelationalImplementation::BroadcastNestedLoopJoin;
-        decision.inputs[1].distribution=DataDistribution::Broadcast;
-        if(single(inputs[0]))decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="right identity broadcast; streamed bag coverage; nested loop inner pairs";
+        const unsigned build = strategy == JoinStrategy::Auto &&
+            scalar_aggregate(view, node.children[0]) && !scalar_aggregate(view, node.children[1]) ? 0 : 1;
+        const unsigned probe = 1 - build;
+        decision.inputs[build].distribution=DataDistribution::Broadcast;
+        if(single(inputs[probe]))decision.output.partitioning=OutputPartitioning::Single;
+        else if(inputs[probe].partitioning==OutputPartitioning::Hash) {
+            for(size_t i=0;i<node.expressions.size();++i) {
+                const auto &e=node.expressions[i];
+                if(e->kind==ExpressionKind::Column && e->relation_id==probe && e->column_id==inputs[probe].key_field) {
+                    decision.output.partitioning=OutputPartitioning::Hash;decision.output.key_field=node.schema[i].id;break;
+                }
+            }
+        }
+        decision.reason=std::string(build==0?"left scalar aggregate identity broadcast":"right identity broadcast")+
+            "; preserve streamed bag coverage; nested loop inner pairs";
     } else if (node.kind == LocalNodeKind::InnerJoin) {
         const auto keys = equi_join_keys(*node.predicate);
         (void)view.resolve(id, *keys->first); (void)view.resolve(id, *keys->second);
@@ -689,8 +713,24 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
                     decision.reason="composite equi-key Shuffle with complete original predicate";
                 }
             }
+            auto requirements=decision.inputs;
+            if(decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin &&
+                requirements[0].distribution==DataDistribution::Broadcast) {
+                // Keep the saved local-plan contract: streamed child first,
+                // complete broadcast child second. Logical field IDs/output
+                // order stay unchanged; only relation bindings are mirrored.
+                std::swap(parents[0],parents[1]);std::swap(requirements[0],requirements[1]);
+                const auto mirror=[](const Expression &expression) {
+                    return rewrite(expression,[](const BoundExpression &e) {
+                        auto result=e;result.relation_id=1-e.relation_id;
+                        return std::make_shared<const BoundExpression>(std::move(result));
+                    });
+                };
+                for(auto &expression:physical.expressions)expression=mirror(expression);
+                if(physical.predicate)physical.predicate=mirror(*physical.predicate);
+            }
             std::vector<DatasetInput> deps;std::vector<Schema> schemas;
-            for(uint32_t i=0;i<parents.size();++i){deps.push_back({parents[i],i,decision.inputs[i].distribution,decision.inputs[i].key_field});schemas.push_back(builder.dataset(parents[i]).schema);}
+            for(uint32_t i=0;i<parents.size();++i){deps.push_back({parents[i],i,requirements[i].distribution,requirements[i].key_field});schemas.push_back(builder.dataset(parents[i]).schema);}
             auto computation=physical_fragment(physical,schemas,view.graph().operators.version);
             if(decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin){
                 computation.version=std::max<uint32_t>(computation.version,4);computation.nodes.back().kind=LocalNodeKind::NestedLoopJoin;

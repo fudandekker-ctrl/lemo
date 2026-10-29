@@ -373,7 +373,13 @@ def main():
         server=ThreadingHTTPServer(('127.0.0.1',opts.port),Handler);server.daemon_threads=True;server.app=app
         info={'url':'http://127.0.0.1:'+str(server.server_address[1]),'workspace':str(app.root)}
         if opts.ready_file:
-            opts.ready_file.parent.mkdir(parents=True,exist_ok=True);opts.ready_file.write_text(json.dumps(info))
+            opts.ready_file.parent.mkdir(parents=True,exist_ok=True)
+            temporary=opts.ready_file.with_name(opts.ready_file.name+'.'+uuid.uuid4().hex+'.tmp')
+            try:
+                temporary.write_text(json.dumps(info))
+                temporary.replace(opts.ready_file)
+            finally:
+                temporary.unlink(missing_ok=True)
         print(json.dumps(info),flush=True)
         def stop(*_):threading.Thread(target=server.shutdown,daemon=True).start()
         signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)

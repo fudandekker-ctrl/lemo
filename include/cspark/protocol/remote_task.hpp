@@ -22,6 +22,8 @@ struct WorkerInventory {
     uint32_t task_status_protocol = 0; // Missing in inventory v1/v2/v3.
 };
 
+WorkerInventory decode_worker_inventory(const std::string &wire);
+
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
 struct RemoteFile {
     Endpoint owner;

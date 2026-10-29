@@ -3,8 +3,6 @@ import ctypes as C
 import json
 from pathlib import Path
 import shlex
-import socket
-import struct
 
 
 def quote(value):
@@ -12,24 +10,15 @@ def quote(value):
 
 
 def rpc(endpoint, body='', command=6, timeout=3, decode_errors='strict'):
-    host, port = endpoint.rsplit(':',1)
-    with socket.create_connection((host,int(port)),timeout=timeout) as connection:
-        connection.settimeout(timeout)
-        data=body.encode()
-        connection.sendall(b'CSP1'+bytes([command])+struct.pack('!Q',len(data))+data)
-        def read(n):
-            result=bytearray()
-            while len(result)<n:
-                part=connection.recv(n-len(result))
-                if not part: raise ConnectionError('Service response ended early')
-                result.extend(part)
-            return result
-        header=read(13)
-        size=struct.unpack('!Q',header[5:])[0]
-        if header[:4]!=b'CSP1' or size>8*1024*1024: raise ValueError('Invalid service response')
-        result=read(size).decode(errors=decode_errors)
-        if header[4]: raise RuntimeError(result)
-        return result
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+    from grpc_transport import channel, call
+    with channel(endpoint) as connection:
+        response = call(connection, command, body, timeout=timeout)
+    result = response.body.decode(errors=decode_errors)
+    if response.status:
+        raise RuntimeError(result)
+    return result
 
 
 def process_info(endpoint, incarnation=None):

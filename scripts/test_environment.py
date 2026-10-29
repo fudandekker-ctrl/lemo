@@ -16,7 +16,7 @@ from bootstrap_provenance import (HUDI_SOURCES, HUDI_OUTPUTS, ORACLE_SOURCES,
                                   ORACLE_OUTPUTS, fingerprint, verify_receipt)
 
 PYTHON_PACKAGES = {'duckdb': '2.0.0', 'pyiceberg': '0.10.0',
-                   'pyarrow': '26.0.0', 'moto': '5.2.4'}
+                   'pyarrow': '26.0.0', 'moto': '5.2.4', 'grpcio': '1.76.0', 'protobuf': '6.33.0'}
 
 
 class EnvironmentError(RuntimeError):
@@ -161,6 +161,7 @@ class Environment:
         self.root, self.args, self.command = Path(root), args, command
         self.deps = self.root / '.deps'
         self.base = local_path(root, self.deps / 'test-runner')
+        self.grpc = self.base / 'grpc-1.76.0'
         self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'
         self.pg = Path(args.pg_deps).absolute() if args.pg_deps else self.base / ('pg-' + digest(self.root / 'patches/postgresql/0001-portal-engine.patch')[:12])
         self.python_builder, builder_version = ((None, 'external') if args.test_python else venv_python(args.venv_python))
@@ -201,7 +202,8 @@ class Environment:
         if not cache:
             return
         cache = Path(cache).resolve()
-        targets = [(self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
+        targets = [(self.deps / 'grpc-downloads', cache, tuple(pin['archive'] for pin in json.loads((self.root / 'scripts/grpc-sources.json').read_text()))),
+                   (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
                    (self.pg, cache, ('postgresql-*.tar.bz2',)),
                    (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),
                    (self.deps, cache, ('avro-source.tar.gz', 'iceberg-cpp-source.tar.gz', 'pyarrow-25*.whl')),
@@ -251,6 +253,9 @@ class Environment:
             self.base.mkdir(exist_ok=True)
             self.cache_archives(self.args.cache_from)
         if 'native' in features:
+            grpc_pin = load_module(self.root, 'bootstrap_grpc')
+            require(lambda: grpc_pin.verified(self.grpc), 'gRPC source archive/provenance checksums mismatch',
+                    lambda: self.bootstrap('bootstrap_grpc.py', ['--destination', self.grpc, '--jobs', str(self.args.build_jobs)]))
             require(lambda: verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
                     lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--destination', self.duckdb]))
             require(lambda: verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
@@ -270,7 +275,7 @@ class Environment:
                 local_path(self.root, destination)
                 self.command([self.python_builder, '-m', 'venv', destination])
                 self.command([self.python, '-m', 'pip', 'install', 'duckdb==2.0.0',
-                              'pyiceberg[sql-sqlite,pyarrow]==0.10.0', 'pyarrow==26.0.0', 'moto[server]==5.2.4'])
+                              'pyiceberg[sql-sqlite,pyarrow]==0.10.0', 'pyarrow==26.0.0', 'moto[server]==5.2.4', 'grpcio==1.76.0', 'protobuf==6.33.0'])
             require(lambda: python_versions(self.python) == PYTHON_PACKAGES, 'Python package versions mismatch', prepare_python)
         if 'extensions' in features:
             require(lambda: verify_extensions(self.root, self.extensions), 'DuckDB extension checksums mismatch',
@@ -322,7 +327,7 @@ class Environment:
                           'assert d.duckdb_library_version().decode().removeprefix("v")=="2.0.0"', library])
 
     def cmake_arguments(self, features):
-        return ['-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
+        return ['-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
                 '-UCSPARK_PQ_LIBRARY', '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
                 '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
                 '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
@@ -334,7 +339,8 @@ class Environment:
                 '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
 
     def identity(self, features):
-        paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg)} if 'native' in features else {}
+        paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg), 'grpc': str(self.grpc),
+                 'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
         for feature, value in [('python', self.python), ('extensions', self.extensions),
                                ('hudi', self.hudi), ('oracle', self.oracle), ('metadata', self.metadata)]:
             if feature in features:

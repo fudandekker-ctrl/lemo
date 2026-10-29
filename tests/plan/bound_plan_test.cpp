@@ -268,6 +268,25 @@ void relational_boundaries() {
     check(select_relational_implementation(sorted,6,{d.output},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Preserve);
     check(select_relational_implementation(sorted,6,{{}},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Gather);
 }
+void scalar_cross_distribution() {
+    using namespace cspark;
+    auto scalar=relational_scalar_cross_fixture();BoundGraphView view(scalar);
+    RelationalProperties one;one.partitioning=OutputPartitioning::Single;
+    const auto automatic=select_relational_implementation(view,3,{one,{}},JoinStrategy::Auto);
+    check(automatic.inputs[0].distribution==DataDistribution::Broadcast);
+    check(automatic.output.partitioning==OutputPartitioning::Unknown);
+    const auto forced=select_relational_implementation(view,3,{one,{}},JoinStrategy::BroadcastRight);
+    check(forced.inputs[1].distribution==DataDistribution::Broadcast && forced.output.partitioning==OutputPartitioning::Single);
+    auto ordinary=relational_nested_loop_fixture();BoundGraphView plain(ordinary);
+    check(select_relational_implementation(plain,3,{one,{}},JoinStrategy::Auto).inputs[1].distribution==DataDistribution::Broadcast);
+    RelationalProperties hash;hash.partitioning=OutputPartitioning::Hash;hash.key_field=17;
+    auto &join=scalar.graph->operators.nodes[2];
+    auto &expr=join.expressions[2];auto column=*expr;column.relation_id=1;expr=std::make_shared<const BoundExpression>(column);
+    BoundGraphView hash_view(scalar);
+    const auto preserved=select_relational_implementation(hash_view,3,{one,hash},JoinStrategy::Auto);
+    check(preserved.output.partitioning==OutputPartitioning::Hash && preserved.output.key_field==73);
+}
+
 void relational_provenance() {
     const auto relation = relational_join_fixture();
     const auto unchanged = encode_bound_plan(relation);
@@ -439,6 +458,37 @@ void projection_normalization_rules() {
     const auto disabled=relational_projection_normalization_fixture(0);on.enabled=false;
     check(encode_bound_plan(optimize_bound_graph(disabled,on).plan)==encode_bound_plan(disabled));
 }
+void left_join_reassociation() {
+    const auto changed=[](const RelationalOptimization &r) {
+        return std::any_of(r.changes.begin(),r.changes.end(),[](const auto &c) { return c.rule=="reassociate_left_join"; });
+    };
+    for (bool mirrored : {false,true}) for (bool null_safe : {false,true}) {
+        const auto plan=relational_left_reassociation_fixture(mirrored,null_safe);const auto wire=encode_bound_plan(plan);
+        const auto optimized=optimize_bound_graph(plan);check(changed(optimized));
+        check(encode_bound_plan(plan)==wire && !changed(optimize_bound_graph(optimized.plan)));
+        BoundGraphView before(plan),after(optimized.plan);
+        check(before.node(before.result()).schema==after.node(after.result()).schema);
+        auto disabled=RelationalOptimizerOptions{};disabled.reassociate_join=false;
+        check(!changed(optimize_bound_graph(plan,disabled)));
+        disabled.enabled=false;check(encode_bound_plan(optimize_bound_graph(plan,disabled).plan)==wire);
+    }
+    for (unsigned fault=0;fault<7;++fault) {
+        auto plan=relational_left_reassociation_fixture();auto &g=plan.graph->operators;
+        const auto at=[&](uint32_t id) -> LocalPlanNode & { return *std::find_if(g.nodes.begin(),g.nodes.end(),[&](const auto &n) { return n.id==id; }); };
+        const auto col=[](uint32_t side,const ColumnField &f) {return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+        if(fault==0)at(6).predicate=comparison_expression("=",col(0,at(5).schema[3]),col(1,at(7).schema[0]));
+        if(fault==1)at(4).expressions[1]=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{},true,0,0,{},{},0,{at(4).expressions[1],null_expression()}});
+        if(fault==2){plan.format_version=5;plan.graph->shared_roots={4};}
+        if(fault==3){plan.format_version=5;plan.graph->shared_roots={7};}
+        if(fault==4){LocalPlanNode limit;limit.id=8;limit.kind=LocalNodeKind::Limit;limit.children={7};limit.schema=at(7).schema;limit.limit=1;at(6).children[1]=8;g.nodes.push_back(limit);}
+        if(fault==5){LocalPlanNode filter;filter.id=8;filter.kind=LocalNodeKind::Filter;filter.children={2};filter.schema=at(2).schema;
+            filter.predicate=comparison_expression(">",cast_expression(col(0,filter.schema[1]),{TypeKind::SmallInt}),cast_expression(integer_expression(0),{TypeKind::SmallInt}));
+            at(4).children[1]=8;g.nodes.push_back(filter);}
+        if(fault==6)at(6).predicate=comparison_expression("=",cast_expression(col(0,at(5).schema[1]),{TypeKind::SmallInt}),cast_expression(col(1,at(7).schema[0]),{TypeKind::SmallInt}));
+        validate_bound_plan(plan);const auto optimized=optimize_bound_graph(plan);
+        check(!changed(optimized));
+    }
+}
 void join_reassociation() {
     auto plan=relational_reassociation_fixture();const auto original=encode_bound_plan(plan);
     const auto rewritten=[](const RelationalOptimization &r) {
@@ -604,6 +654,14 @@ void rbo_rules() {
     auto shared_narrow=narrow;shared_narrow.format_version=5;shared_narrow.graph->shared_roots={3};
     const auto preserved=optimize_bound_graph(shared_narrow,prune);BoundGraphView sv(preserved.plan);
     check(sv.node(3).schema==ng.nodes[2].schema);
+    for(bool checked_expression:{false,true}) {
+        auto cross=checked_expression?checked_output:narrow;
+        cross.graph->operators.version=4;cross.graph->operators.nodes[2].kind=LocalNodeKind::NestedLoopJoin;
+        const auto result=optimize_bound_graph(cross,prune);BoundGraphView cv(result.plan);
+        check(cv.node(3).schema.size()==(checked_expression?2:1));
+        check(changed(result,"prune_join_input"));
+        check(result.plan.graph->sources[0].definition.schema.size()==3);
+    }
     auto exhausted=narrow;
     exhausted.graph->operators.nodes.back().id=UINT32_MAX;
     exhausted.graph->operators.outputs[0].node=UINT32_MAX;
@@ -1444,11 +1502,12 @@ int main() {
         finite_partition_window_distribution();
         legacy_source_binding_contract();
         source_descriptor_contract();
-        relational_boundaries();
+        relational_boundaries();scalar_cross_distribution();
         relational_provenance();
         relational_rules();
         projection_normalization_rules();
         join_reassociation();
+        left_join_reassociation();
         rbo_rules();
         complete_narrow_matching();
         relational_statistics_contract();

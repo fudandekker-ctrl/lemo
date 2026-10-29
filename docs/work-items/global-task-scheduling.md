@@ -6,6 +6,8 @@
 
 审查基线 `1d39fa6`。范围是 master 的任务队列、TaskSet 推进、派发及完成处理；节点注册、心跳、成员容量和网络服务容量不在此项内。下方2026-10-23的记录是原全局调度实现的历史证据，其停测授权不适用于此项。
 
+本节跨机调度计量对应合并前的CSP1制品；当前main已统一使用[gRPC](../reference/protocols/transport.md)，资源供给同时保留成员版本快照和任务批次/前序view。合并后的本地交互验证不替代新传输下的跨机吞吐或物理万节点验证，旧计时不能直接外推。
+
 重新实际读取官方 Spark v4.0.1 的 `TaskSchedulerImpl.scala`（`resourceOffers`、`resourceOfferSingleTaskSet`、`addRunningTask`、`statusUpdate`）、`TaskSetManager.scala`（`addPendingTask`、`handleSuccessfulTask`、zombie 生命周期）、`TaskResultGetter.scala::enqueueSuccessfulTask`、`Pool.scala::getSortedTaskSetQueue`，以及 `TaskSchedulerImplSuite` 的资源供给/CPU限制/SPARK-37300重复终态、`TaskSetManagerSuite` 的zombie和FetchFailed边界、`PoolSuite` 的FIFO顺序测试。原文和SHA256在本checkout `runs/task-scheduling-scale/upstream/manifest.json`；未执行Spark自身测试，未检查其全部调度实现。
 
 上游机制是按轮次共享资源offer、按序向TaskSet供给、使用任务索引路由状态、异步取得结果后串行裁决。无资源时保留pending任务；失败按当前任务集和Attempt处理，重复终态忽略，zombie不能重新接纳pending任务。cspark适配仍使用自有Query/Stage/Task/Attempt与注册身份，不引入JVM，不复制Spark wire或资源释放时机。

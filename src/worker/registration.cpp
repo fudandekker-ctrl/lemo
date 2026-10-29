@@ -4,6 +4,8 @@
 #include "../protocol/cluster_detail.hpp"
 #include <condition_variable>
 #include <thread>
+#include <random>
+#include <algorithm>
 
 namespace cspark {
 using namespace cluster_protocol;
@@ -26,27 +28,47 @@ struct WorkerRegistration::Impl {
         worker.set_task_status_callback([weak]{if(auto value=weak.lock())value->notify();});
         thread=std::thread([this] {
             std::string registration;
-            auto next_heartbeat=std::chrono::steady_clock::now(),retry_status=next_heartbeat;
+            std::mt19937_64 random(std::random_device{}());
+            const auto jitter=[&](int low,int high) { return std::chrono::milliseconds(std::uniform_int_distribution<int>(low,high)(random)); };
+            unsigned failures=0,status_failures=0;int heartbeat_interval=interval;
+            auto next_heartbeat=std::chrono::steady_clock::now()+jitter(0,std::min(interval,2000)),retry_status=next_heartbeat;
             while (true) {
                 { std::lock_guard<std::mutex> lock(signal->mutex); if (signal->stopping) break;signal->notified=false; }
                 if(std::chrono::steady_clock::now()>=next_heartbeat)try {
                     const auto resource_revision=worker.resource_revision();
                     const auto update_id=worker.resource_update_id();
-                    std::ostringstream body;
+                    std::ostringstream body;bool report_confirmed=false;
                     if (registration.empty()) {
-                        body << "register " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(endpoint.str());
+                        body << "register_with_lease " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(endpoint.str());
                         std::istringstream response(RpcClient(coordinator,1000).service(cluster_request(body.str())));
-                        response >> std::quoted(registration); require(bool(response) && !registration.empty(),"invalid registration reply");
-                        worker.set_cluster_registration(registration);
+                        std::string next;int lease=0;
+                        response >> std::quoted(next) >> lease;
+                        require(bool(response) && !next.empty() && lease>=500 && lease<=3600000,"invalid registration reply");
+                        response>>std::ws;require(response.eof(),"trailing registration reply");
+                        heartbeat_interval=std::min(interval,std::max(50,lease/4));
+                        registration=std::move(next);worker.set_cluster_registration(registration);
                     } else {
-                        body << "heartbeat " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(registration);
-                        require(RpcClient(coordinator,1000).service(cluster_request(body.str()))=="accepted","invalid heartbeat reply");
+                        body << "heartbeat_report " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(registration)
+                             << ' ' << std::quoted(worker.inventory());
+                        const auto response=RpcClient(coordinator,1000).service(cluster_request(body.str()));
+                        if (response=="reregister") {
+                            registration.clear();worker.set_cluster_registration("");failures=0;
+                            throw std::runtime_error("master fenced membership; register again");
+                        }
+                        require(response=="accepted","invalid heartbeat reply");report_confirmed=true;
                     }
-                    worker.confirm_resource_revision(resource_revision,registration,update_id);
-                    next_heartbeat=std::chrono::steady_clock::now()+std::chrono::milliseconds(interval);
+                    // A duplicate register reply can refer to an earlier
+                    // inventory. Only the acknowledged report proves that the
+                    // current resources/update fence reached this master.
+                    if (report_confirmed) worker.confirm_resource_revision(resource_revision,registration,update_id);
+                    failures=0;
+                    next_heartbeat=std::chrono::steady_clock::now()+jitter(std::max(1,heartbeat_interval*4/5),std::max(1,heartbeat_interval*6/5));
                 } catch (const std::exception &) {
-                    registration.clear();worker.set_cluster_registration("");
-                    next_heartbeat=std::chrono::steady_clock::now()+std::chrono::milliseconds(interval);
+                    // A missing ACK is not a revoked registration. Keep its
+                    // identity and pending notices until an explicit fence.
+                    failures=std::min(failures+1,8u);
+                    const int ceiling=static_cast<int>(std::min<int64_t>(30000,int64_t(std::max(heartbeat_interval,250))<<(failures-1)));
+                    next_heartbeat=std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling);
                 }
                 bool pending_retry=false;
                 if(!registration.empty()) {
@@ -57,12 +79,14 @@ struct WorkerRegistration::Impl {
                             std::ostringstream body;body<<"task_status_updates "<<std::quoted(worker_id)<<' '<<std::quoted(incarnation)<<' '
                                 <<std::quoted(registration)<<' '<<std::quoted(encode_task_status_updates(updates));
                             require(RpcClient(coordinator,1000).service(cluster_request(body.str()))=="accepted","invalid task status acknowledgement");
-                            worker.acknowledge_task_status(registration,updates);
+                            worker.acknowledge_task_status(registration,updates);status_failures=0;
                             if(updates.size()==64)signal->notify();
                         }catch(const std::exception &) {
                             // A lost acknowledgement may follow successful delivery.
                             // Retain the same revisions; never replay a Task submit.
-                            retry_status=std::chrono::steady_clock::now()+std::chrono::milliseconds(std::min(interval,100));pending_retry=true;
+                            status_failures=std::min(status_failures+1,6u);
+                            const int ceiling=std::min(5000,std::min(interval,100)*(1<<status_failures));
+                            retry_status=std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling);pending_retry=true;
                         }
                         } else pending_retry=true;
                     }

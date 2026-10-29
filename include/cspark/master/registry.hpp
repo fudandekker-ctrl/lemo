@@ -4,6 +4,9 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
+#include <condition_variable>
+#include <thread>
 
 namespace cspark {
 struct ClusterMember {
@@ -16,10 +19,18 @@ struct ClusterMember {
 // Single-authority, in-memory membership. Monotonic time governs all leases.
 class ClusterRegistry {
 public:
-    explicit ClusterRegistry(int lease_ms = 5000, int rpc_timeout_ms = 500);
+    using InventoryReader = std::function<WorkerInventory(const Endpoint &, const std::string &)>;
+    // The default reader verifies the exact remote process. Injected readers
+    // model Worker responses in isolated control-plane fixtures.
+    explicit ClusterRegistry(int lease_ms = 60000, int rpc_timeout_ms = 500, InventoryReader inventory_reader = {});
+    ~ClusterRegistry();
+    int lease_ms() const { return lease_ms_; }
     std::string register_worker(const std::string &id, const std::string &incarnation, const Endpoint &endpoint);
     void heartbeat(const std::string &id, const std::string &incarnation, const std::string &registration);
     SchedulingWorker task_status_sender(const std::string &id,const std::string &incarnation,const std::string &registration);
+    // Push inventory on the established registration; no reverse RPC on this path.
+    bool heartbeat_report(const std::string &id, const std::string &incarnation,
+                          const std::string &registration, WorkerInventory inventory);
     void drain(const std::string &id, bool enabled);
     std::vector<ClusterMember> members();
     SchedulingHooks scheduling();
@@ -32,11 +43,28 @@ private:
         std::chrono::steady_clock::time_point seen;
         std::map<std::string, Reservation> reservations;
         std::set<std::string> closing_queries;
+        std::string last_cleanup_query;
+        bool reports = false, cleanup_running = false;
+        std::chrono::steady_clock::time_point cleanup_due;
     };
     int lease_ms_, rpc_timeout_ms_;
+    InventoryReader inventory_reader_;
     std::mutex mutex_;
     std::map<std::string, Record> records_;
+    using Clock = std::chrono::steady_clock;
+    // Exactly one deadline per identity, including bounded lost-record retention.
+    std::set<std::pair<Clock::time_point, std::string>> deadlines_, cleanup_;
+    std::unordered_map<std::string, std::string> endpoints_, registrations_;
+    std::condition_variable maintenance_wake_;
+    std::vector<std::thread> maintenance_;
+    bool stopping_ = false;
+    size_t registrations_inflight_ = 0;
+    uint64_t membership_revision_ = 1;
+    static constexpr size_t member_limit_ = 65536;
     void expire_locked();
+    void renew_locked(Record &record);
+    void schedule_cleanup_locked(Record &record);
+    void maintain();
     Record *find_locked(const SchedulingWorker &worker);
     static uint32_t occupied(const Record &record);
     bool reserve(const SchedulingWorker &, const TaskIdentity &);

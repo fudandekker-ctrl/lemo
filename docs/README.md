@@ -65,7 +65,7 @@
 ## 接口与语义参考
 
 - [BoundPlan](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/LocalPlan/Result](reference/protocols/task.md)。
-- [TCP传输与连接生命周期](reference/protocols/transport.md)、[frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
+- [gRPC内部通信与生命周期](reference/protocols/transport.md)、[frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
 - [SQL 与分布语义](reference/sql-semantics.md)、[SQL 基础转换详细契约](reference/sql-foundations.md)、[聚合状态](reference/aggregation.md)、[语义兼容差异](reference/type-semantics-differences.md)。
 - [S3 发布与回收 API](reference/s3.md)。
 - [Catalog](reference/catalog.md)、[统一元信息描述](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[旧 Catalog Iceberg 写入 API](reference/iceberg-writing.md)。

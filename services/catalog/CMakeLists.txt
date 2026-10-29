@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
-project(cspark_metadata LANGUAGES CXX)
+project(cspark_metadata LANGUAGES C CXX)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Separate process/toolchain boundary: the C++17 execution targets do not link Iceberg.
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +56,7 @@ target_link_libraries(iceberg_store_test PRIVATE cspark_iceberg_store)
 add_test(NAME iceberg_store COMMAND iceberg_store_test)
 # Rebuild these shared foundations with this toolchain. C++ standard library
 # objects/exceptions never cross the C++17/C++23 process boundary.
+include(../../cmake/Grpc.cmake)
 add_library(metadata_foundations
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp
@@ -62,6 +64,7 @@ add_library(metadata_foundations
   ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
+target_link_libraries(metadata_foundations PUBLIC cspark_grpc_wire Threads::Threads)
 add_library(cspark_metadata_dispatch ../../src/catalog/metadata_dispatch.cpp)
 target_link_libraries(cspark_metadata_dispatch PUBLIC metadata_foundations)
 add_library(cspark_internal_catalog ../../src/catalog/iceberg/provider.cpp ../../src/catalog/external_catalog.cpp)

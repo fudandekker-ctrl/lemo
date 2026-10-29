@@ -329,7 +329,7 @@ uint32_t reserve_node(std::set<uint32_t> &reserved) {
     reserved.insert(id);
     return id;
 }
-bool total_region(const BoundPlan &plan, uint32_t root) {
+bool total_region(const BoundPlan &plan, uint32_t root, bool reject_checked = false) {
     const auto &g = plan.graph->operators;
     std::set<uint32_t> seen;
     size_t budget = 100000;
@@ -341,8 +341,8 @@ bool total_region(const BoundPlan &plan, uint32_t root) {
         const auto &n = node(g, id);
         if (n.kind != LocalNodeKind::Input && n.kind != LocalNodeKind::Project &&
             n.kind != LocalNodeKind::Filter && n.kind != LocalNodeKind::InnerJoin) return false;
-        if (n.predicate && !movable(*n.predicate, budget)) return false;
-        for (const auto &e : n.expressions) if (!movable(e, budget)) return false;
+        if (n.predicate && (!movable(*n.predicate, budget) || (reject_checked && expression_requires_acceptance(*n.predicate)))) return false;
+        for (const auto &e : n.expressions) if (!movable(e, budget) || (reject_checked && expression_requires_acceptance(e))) return false;
         for (auto child : n.children) if (!visit(child, depth + 1)) return false;
         return true;
     };
@@ -447,7 +447,7 @@ bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved)
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
         const auto &n = view.node(*it);
         auto &fields = needed[n.id];
-        if (n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::InnerJoin) {
+        if (n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::InnerJoin || n.kind == LocalNodeKind::NestedLoopJoin) {
             for (size_t i = 0; i < n.expressions.size(); ++i)
                 if (expression_requires_acceptance(n.expressions[i])) fields.insert(n.schema[i].id);
             if (fields.empty()) fields.insert(n.schema.front().id); // Preserve bag cardinality.
@@ -472,7 +472,7 @@ bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved)
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
         const auto id = *it;
         const auto &n = view.node(id);
-        if (n.kind != LocalNodeKind::Project && n.kind != LocalNodeKind::InnerJoin) continue;
+        if (n.kind != LocalNodeKind::Project && n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::NestedLoopJoin) continue;
         const auto &fields = needed[id];
         if (fields.size() >= n.schema.size()) continue;
         auto candidate = result.plan;
@@ -500,7 +500,7 @@ bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved)
     // descriptors or removing checked expressions in the producer.
     for (auto id : order) {
         const auto &n = view.node(id);
-        if (n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::Aggregate) continue;
+        if (n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::NestedLoopJoin && n.kind != LocalNodeKind::Aggregate) continue;
         for (uint32_t side = 0; side < n.children.size(); ++side) {
             std::set<uint32_t> fields;
             if (n.predicate) references(*n.predicate, side, fields);
@@ -786,7 +786,119 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
     }
     return false;
 }
+// PostgreSQL 17.4 optimizer/README, outer-join identity 1:
+// (A LEFT B ON ab) INNER C ON ac == (A INNER C ON ac) LEFT B ON ab.
+// Only the preserved side may occur in ac. Keep a Project at the original
+// root so nullable RHS fields and the public output coordinates remain exact.
+bool reassociate_left_join(RelationalOptimization &result) {
+    auto &g = result.plan.graph->operators;
+    const auto uses = consumers(result.plan);
+    for (const auto &outer : g.nodes) {
+        if (outer.kind != LocalNodeKind::InnerJoin || uses.at(outer.id).size() != 1) continue;
+        for (uint32_t nested = 0; nested < 2; ++nested) {
+            auto child = outer.children[nested];
+            std::vector<uint32_t> projections;
+            while (direct_project(node(g, child)) && uses.at(child).size() == 1 && projections.size() < 64) {
+                projections.push_back(child); child = node(g, child).children.front();
+            }
+            const auto &left = node(g, child);
+            if (g.nodes.size() >= 10000 || left.kind != LocalNodeKind::LeftJoin || uses.at(left.id).size() != 1 ||
+                !std::all_of(left.expressions.begin(), left.expressions.end(), [](const auto &e) { return e->kind == ExpressionKind::Column; })) continue;
+            const auto a = left.children[0], b = left.children[1], c = outer.children[1-nested];
+            if (!total_region(result.plan, a, true) || !total_region(result.plan, b, true) || !total_region(result.plan, c, true)) continue;
+            size_t budget = 100000;
+            if (expression_requires_acceptance(*left.predicate) || expression_requires_acceptance(*outer.predicate)) continue;
+            // The original output expressions remain above both Joins, so even
+            // checked arithmetic is retained at the same candidate-row boundary.
+            try {
+                const auto field = [&](uint32_t id, uint32_t key) -> const ColumnField & {
+                    const auto &schema = node(g,id).schema;
+                    const auto it = std::find_if(schema.begin(),schema.end(),[&](const auto &f) { return f.id == key; });
+                    if (it == schema.end()) throw std::logic_error("LEFT reassociation missing field");
+                    return *it;
+                };
+                std::function<Expression(uint32_t,uint32_t,unsigned)> origin = [&](uint32_t id,uint32_t key,unsigned depth) -> Expression {
+                    if (!budget || depth >= 64) throw std::length_error("LEFT reassociation projection budget");
+                    --budget;
+                    const auto &f = field(id,key);
+                    if (id == left.id || id == c) return attribute(id == left.id ? 0 : 1,f);
+                    const auto &project = node(g,id);
+                    const auto it = std::find_if(project.schema.begin(),project.schema.end(),[&](const auto &v) { return v.id == key; });
+                    const auto &e = project.expressions.at(std::distance(project.schema.begin(),it));
+                    auto value = origin(project.children.front(),e->column_id,depth+1);
+                    if (value->type != f.type || value->nullable != f.nullable) throw std::length_error("LEFT reassociation projection metadata");
+                    return value;
+                };
+                const ResolveColumn resolve = [&](uint32_t side,uint32_t key) { return origin(outer.children[side],key,0); };
+                const auto predicate = rewrite_columns(*outer.predicate,resolve,budget);
+                const ResolveColumn early_refs = [&](uint32_t side,uint32_t key) -> Expression {
+                    if (side == 1) return attribute(1,field(c,key));
+                    const auto &f = field(left.id,key);
+                    const auto &e = left.expressions.at(&f-left.schema.data());
+                    if (e->relation_id != 0) throw std::length_error("LEFT reassociation references nullable side");
+                    const auto &source = field(a,e->column_id);
+                    if (f.type != source.type || f.nullable != source.nullable) throw std::length_error("LEFT reassociation preserved metadata");
+                    return attribute(0,source);
+                };
+                const auto early_predicate = rewrite_columns(predicate,early_refs,budget);
+                if (!equi_join_keys(early_predicate)) continue;
+                if (node(g,a).schema.size()+node(g,c).schema.size() > 10000 || left.schema.size()+node(g,c).schema.size() > 10000) continue;
+                LocalPlanNode early; early.kind = LocalNodeKind::InnerJoin;
+                for (const auto &n : g.nodes) {
+                    if (n.id == UINT32_MAX) throw std::length_error("LEFT reassociation node budget");
+                    early.id = std::max(early.id,n.id+1);
+                }
+                early.children = {a,c}; early.predicate = early_predicate;
+                std::map<std::pair<uint32_t,uint32_t>,ColumnField> carried;
+                for (uint32_t side = 0; side < 2; ++side) for (const auto &f : node(g,side ? c : a).schema) {
+                    auto out = f; out.id = early.schema.size()+1;
+                    out.name = "__left_reassoc_"+std::to_string(outer.id)+"_"+std::to_string(side)+"_"+std::to_string(f.id);
+                    carried.emplace(std::make_pair(side,f.id),out);
+                    early.schema.push_back(out); early.expressions.push_back(attribute(side,f));
+                }
+                auto revised = left; revised.children = {early.id,b}; revised.expressions.clear();
+                const ResolveColumn left_refs = [&](uint32_t side,uint32_t key) {
+                    return side ? attribute(1,field(b,key)) : attribute(0,carried.at({0,key}));
+                };
+                revised.predicate = rewrite_columns(*left.predicate,left_refs,budget);
+                for (const auto &e : left.expressions) {
+                    // RHS output columns already carry the LEFT Join's null
+                    // extension; only remap the preserved side's coordinates.
+                    revised.expressions.push_back(e->relation_id ? e : attribute(0,carried.at({0,e->column_id})));
+                }
+                uint64_t next_field = 1;
+                for (const auto &f : revised.schema) next_field = std::max(next_field,uint64_t(f.id)+1);
+                std::map<uint32_t,ColumnField> c_fields;
+                for (const auto &f : node(g,c).schema) {
+                    if (next_field > UINT32_MAX) throw std::length_error("LEFT reassociation field budget");
+                    auto out = f; out.id = uint32_t(next_field++); out.name = carried.at({1,f.id}).name;
+                    c_fields.emplace(f.id,out); revised.schema.push_back(out);
+                    revised.expressions.push_back(attribute(0,carried.at({1,f.id})));
+                }
+                LocalPlanNode output; output.id = outer.id; output.kind = LocalNodeKind::Project;
+                output.children = {left.id}; output.schema = outer.schema;
+                const ResolveColumn final_refs = [&](uint32_t side,uint32_t key) {
+                    return attribute(0,side ? c_fields.at(key) : field(left.id,key));
+                };
+                for (const auto &e : outer.expressions) output.expressions.push_back(rewrite_columns(rewrite_columns(e,resolve,budget),final_refs,budget));
+                auto candidate = result.plan; auto &updated = candidate.graph->operators;
+                node(updated,left.id) = std::move(revised); node(updated,outer.id) = std::move(output);
+                for (auto id : projections) erase_node(updated,id);
+                updated.nodes.push_back(std::move(early));
+                if (!validate_rewrite(candidate)) continue;
+                const auto root = outer.id, changed = left.id;
+                result.plan = std::move(candidate); retire_aliases(result,changed);
+                for (auto id : projections) retire_aliases(result,id);
+                result.changes.push_back({"reassociate_left_join",root,root,0});
+                return true;
+            } catch (const std::length_error &) { /* Retain the original evaluation boundary. */ }
+        }
+    }
+    return false;
+}
+
 bool reassociate_join(RelationalOptimization &result) {
+    if (reassociate_left_join(result)) return true;
     auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (const auto &outer : g.nodes) {
         if (outer.kind != LocalNodeKind::InnerJoin || uses.at(outer.id).size() != 1) continue;
