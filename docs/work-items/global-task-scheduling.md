@@ -36,4 +36,4 @@
 
 验证入口为 `python3 scripts/run_tests.py`。直接检查选择 master_control、cluster_registry；最终范围另包含 scheduler_retry、network_cluster、cluster_service 以及模块边界和文档检查。覆盖共享 FIFO、资源预留/释放、真实 Worker 交接、取消、退役、重试与输出失效；不因此证明大集群吞吐或其他 SQL/表格式能力。Linux 和三机运行使用 [显式远程入口](../testing/runner.md#显式跨机-taskset-验证) 单独取得证据：固定两台 Worker、低 CPU 配额及 fixture 的 15 秒准入时限，规模查询可因排队超时而失败，不能把失败场景写成吞吐成功样本。实际制品、通过/失败及回收结果以交付报告为准。
 
-已有 Linux 与三机结果属于基线 `504f371` 上的调度变更及旧 TCP 传输制品，不能外推到与 gRPC main 的整合制品。整合保留 main 的注册期间 lost 状态围栏、Worker 生命周期及 gRPC 协议；按 master_control、cluster_registry、scheduler_retry、network_cluster、cluster_service、transport_rpc、membership_wire 与模块边界、runner、文档选择检查交互。未重新验证物理多机及大批量吞吐；原远程失败记录继续保留。
+已有 Linux 与三机结果属于基线 `504f371` 上的调度变更及旧 TCP 传输制品，不能外推到与 gRPC main 的整合制品。整合保留 main 的注册期间 lost 状态围栏、Worker 生命周期及 gRPC 协议；整合范围检查中 master_control、cluster_registry、scheduler_retry、network_cluster、cluster_service、membership_wire、模块边界 7 项通过，runner 和文档检查通过；transport_rpc 在 60000 次串行调用阶段超过原 60 秒上限，隔离单项复验仍超时，原因未定，不能记为通过。该传输实现、接口及测试相对整合前 main 无改动；未延长超时或降低请求量。未重新验证物理多机及大批量吞吐，原远程失败记录继续保留。
