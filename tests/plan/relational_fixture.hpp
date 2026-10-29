@@ -199,6 +199,21 @@ inline cspark::BoundPlan relational_nested_loop_fixture(bool condition=false) {
     validate_bound_plan(plan);return plan;
 }
 
+inline cspark::BoundPlan relational_scalar_cross_fixture(bool condition=false) {
+    using namespace cspark;
+    auto plan=relational_nested_loop_fixture(condition);
+    auto &g=plan.graph->operators;
+    LocalPlanNode aggregate;aggregate.id=5;aggregate.kind=LocalNodeKind::Aggregate;
+    aggregate.children={1};aggregate.schema=g.nodes[0].schema;
+    for(const auto &field:aggregate.schema) {
+        auto value=std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}});
+        aggregate.aggregates.push_back({LocalAggregateKind::Max,value});
+    }
+    g.nodes[2].children[0]=5;g.nodes.push_back(aggregate);
+    validate_bound_plan(plan);return plan;
+}
+
 inline cspark::BoundPlan relational_outer_fixture(cspark::LocalNodeKind kind,unsigned condition) {
     using namespace cspark;
     Schema source{{1,"k",{},true},{2,"v",{},false}};

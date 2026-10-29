@@ -447,7 +447,7 @@ bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved)
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
         const auto &n = view.node(*it);
         auto &fields = needed[n.id];
-        if (n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::InnerJoin) {
+        if (n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::InnerJoin || n.kind == LocalNodeKind::NestedLoopJoin) {
             for (size_t i = 0; i < n.expressions.size(); ++i)
                 if (expression_requires_acceptance(n.expressions[i])) fields.insert(n.schema[i].id);
             if (fields.empty()) fields.insert(n.schema.front().id); // Preserve bag cardinality.
@@ -472,7 +472,7 @@ bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved)
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
         const auto id = *it;
         const auto &n = view.node(id);
-        if (n.kind != LocalNodeKind::Project && n.kind != LocalNodeKind::InnerJoin) continue;
+        if (n.kind != LocalNodeKind::Project && n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::NestedLoopJoin) continue;
         const auto &fields = needed[id];
         if (fields.size() >= n.schema.size()) continue;
         auto candidate = result.plan;
@@ -500,7 +500,7 @@ bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved)
     // descriptors or removing checked expressions in the producer.
     for (auto id : order) {
         const auto &n = view.node(id);
-        if (n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::Aggregate) continue;
+        if (n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::NestedLoopJoin && n.kind != LocalNodeKind::Aggregate) continue;
         for (uint32_t side = 0; side < n.children.size(); ++side) {
             std::set<uint32_t> fields;
             if (n.predicate) references(*n.predicate, side, fields);
