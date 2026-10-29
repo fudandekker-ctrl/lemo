@@ -1407,21 +1407,25 @@ int main(int argc, char **argv) {
             }
         }
         {
-            for(bool empty:{false,true}){
-                auto bound=relational_window_fixture(2);auto &graph=bound.graph->operators;graph.version=12;auto &n=graph.nodes.back();
-                n.kind=LocalNodeKind::GroupingSets;n.aggregates.resize(3);n.schema.resize(2);
-                const auto source=graph.inputs.front().schema;n.schema={source[0],source[2]};n.schema[0].id=1;n.schema[1].id=2;
-                n.schema.insert(n.schema.end(),{{3,"total",{TypeKind::Decimal,38,2},true},{4,"nonnull",{},false},{5,"rows",{},false},{6,"gid",{},false}});
-                n.grouping_sets={{0,1},{0},{},{0,1},{}};n.grouping_functions={{0,1}};validate_bound_plan(bound);
+            for(bool computed:{false,true})for(bool distinct:{false,true})for(bool empty:{false,true}){
+                auto bound=relational_grouping_fixture(computed,distinct);const auto source=bound.graph->operators.inputs.front().schema;
                 const auto file=root/(empty?"set-empty.parquet":"set-left.parquet");ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},source)}},3,JoinStrategy::Auto,scan);
+                if(computed) {
+                    size_t unions=0;
+                    for(const auto &stage:compiled.plan.stages)if(stage.local_plan)
+                        for(const auto &node:stage.local_plan->nodes)unions+=node.kind==LocalNodeKind::UnionAll;
+                    require(unions==2,"grouping input Union was duplicated across grouping domains");
+                }
                 auto wire=encode_plan(compiled.plan,"grouping");require(encode_plan(decode_plan(wire,"grouping"),"grouping")==wire,"grouping saved plan");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"grouping accepted incomplete domain");
-                NetworkCoordinator coordinator(root/(empty?"grouping-empty":"grouping-data"),{server.endpoint()});
+                NetworkCoordinator coordinator(root/(std::string(empty?"grouping-empty":"grouping-data")+(computed?"-shared":"-direct")+(distinct?"-distinct":"-all")),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-                const auto expected="SELECT k,d,sum(v),count(v),count(*),grouping(k,d) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"]) GROUP BY GROUPING SETS ((k,d),(k),(),(k,d),())";
+                std::string files;
+                for(unsigned i=0;i<(computed?6u:3u);++i){if(i)files+=',';files+=sql_string(file.string());}
+                const auto expected="SELECT k,d,sum("+std::string(distinct?"DISTINCT ":"")+"v),count("+(distinct?"DISTINCT ":"")+"v),count(*),grouping(k,d) FROM read_parquet(["+files+"]) GROUP BY GROUPING SETS ((k,d),(k),(),(k,d),())";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"grouping NULL/subtotal/duplicate/empty mismatch");
             }
         }

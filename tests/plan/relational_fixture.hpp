@@ -266,6 +266,23 @@ inline cspark::BoundPlan relational_window_fixture(unsigned partition,bool avera
     validate_bound_plan(plan);return plan;
 }
 
+inline cspark::BoundPlan relational_grouping_fixture(bool computed=false, bool distinct=false) {
+    using namespace cspark;
+    auto bound=relational_window_fixture(2);auto &graph=bound.graph->operators;
+    graph.version=distinct?17:12;auto &group=graph.nodes.back();const auto source=graph.inputs.front().schema;
+    group.kind=LocalNodeKind::GroupingSets;group.aggregates.resize(3);
+    group.aggregates[0].distinct=distinct;group.aggregates[1].distinct=distinct;
+    group.schema={source[0],source[2]};group.schema[0].id=1;group.schema[1].id=2;
+    group.schema.insert(group.schema.end(),{{3,"total",{TypeKind::Decimal,38,2},true},
+        {4,"nonnull",{},false},{5,"rows",{},false},{6,"gid",{},false}});
+    group.grouping_sets={{0,1},{0},{},{0,1},{}};group.grouping_functions={{0,1}};
+    if(computed) {
+        group.children={4};LocalPlanNode input;input.id=4;input.kind=LocalNodeKind::UnionAll;
+        input.children={1,1};input.schema=source;graph.nodes.push_back(std::move(input));
+    }
+    validate_bound_plan(bound);return bound;
+}
+
 inline cspark::BoundPlan relational_rank_fixture(unsigned partition,unsigned order,cspark::LocalNodeKind kind=cspark::LocalNodeKind::WindowRank) {
     using namespace cspark;auto plan=relational_window_fixture(partition);auto &g=plan.graph->operators;
     g.version=kind==LocalNodeKind::WindowRank?9:11;auto &n=g.nodes.back();n.kind=kind;n.aggregates.clear();n.schema.resize(3);
