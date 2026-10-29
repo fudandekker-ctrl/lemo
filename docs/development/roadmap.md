@@ -62,6 +62,23 @@
 - [ ] 按 [Worker 验收边界](../design/worker.md#56-验证边界)完成真实资源约束验证：单 Task 不借额、先重后轻的到达顺序、满槽并发与超额接纳、辅助连接合并计费、OOM/spill 耗尽及取消后其他 Task 继续执行；证明资源退出后才复用份额。
 - [ ] 验证通过后更新使用指南、能力状态与证据范围；分别报告线程并发、DuckDB 管理内存、进程 RSS 和外围资源，未验证项不作隔离承诺。
 
+## Shuffle 元数据内存规模已知问题
+
+2026-10-30 按 `f710057` 源码静态核对，尚未量化实际分配字节、峰值 RSS 或可承载规模；以下是待评估的控制面内存问题，不是已经复现的 OOM，也不包含 DuckDB 计算内存。
+
+对于 M 个生产 Task、R 个输出桶的 Hash/Range Exchange，逻辑上存在 M×R 个潜在块关系。当前实现将关系展开为逐块描述，并在多个位置持有：
+
+| 位置 | 数量级与开销来源 |
+|---|---|
+| [消费计划构建](../../src/master/planning/compute_graph.cpp) | 逐桶、逐生产者构造 `PlanInput/ProducerPartition`，消费输入引用可达 O(M×R)；执行计划的多份持有进一步放大容器和引用开销 |
+| [选中输出](../../include/cspark/master/output_tracker.hpp)与[物化状态](../../src/master/query/materialization.cpp) | 输出清单、远端位置、摘要及 `MaterializedBlock` 列表可达 O(M×R)，部分身份和文件描述重复保存 |
+| [任务派发](../../src/master/query/coordinator.cpp) | 将消费输入展开为 `TaskSpec.inputs` 和 `RemoteTask.files`，任务请求及 Attempt 快照再次持有相应描述 |
+| [统计汇总](../../src/master/query/stage_statistics.cpp) | 单输出端口的持久汇总约为 O(M+R)，但构建时输出路径去重集合可达 O(M×R)；不能把汇总大小当作构建峰值 |
+
+后续先核对固定 Spark 上游对应的 Shuffle 元数据、读取描述及失效处理源码与测试，再评估消费关系按 Exchange/桶表达并按需解析、块元数据紧凑存储及不可变描述共享；这些是候选方向，尚未确定实施方案。逻辑上的多对多关系不等于每层都必须保存完整文件级对象，也不预先承诺消除所有 O(M×R) 信息。
+
+验收应分别增长 M、R 和并发查询数，测量计划建立、派发、Stage 完成、AQE 修订及查询清理的对象数量、分配字节和峰值内存；同时覆盖完整输入域、空桶、选中 Attempt、generation、摘要校验、FetchFailed、取消与释放，保留现有状态权威和正确性约束。该项没有隐含实施授权或排期。
+
 ## 从路线图到交付
 
 1. 根据用户指定范围选择阶段中的一个完整切片，核对main及相关分支的真实基线。
