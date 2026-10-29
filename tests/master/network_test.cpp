@@ -1769,9 +1769,10 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         if(loss) {
             NetworkClient client(second.endpoint);const auto instance=client.health();
             registry.register_worker(client.inventory(instance).worker_id,instance,second.endpoint);
-            hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place;
-            hooks.place=[&,place,instance](const auto &candidates,size_t start,const TaskIdentity &id) {
-                auto assigned=place(candidates,start,id);
+            hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place_offers;
+            check(bool(place),"FIFO resource-offer placement hook missing");
+            hooks.place_offers=[&,place,instance](auto &offers,size_t start,const TaskIdentity &id) {
+                auto assigned=place(offers,start,id);
                 if(assigned && id.stage_id==merge->id && !removed) {
                     const auto key=remote_task_key({id.query_id,map->id,0,0});
                     const auto name=output_file_name(TaskOperation::LocalPlan,map->local_plan->outputs[0].id,0);

@@ -165,17 +165,23 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash 和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 
 `master/output_tracker.hpp` / `master/query/output_tracker.cpp` 属于 master/query。OutputTracker 持有每个逻辑任务唯一有效的选中结果、Worker 启动/注册身份、Worker 物理块位置、字节和内容摘要、变更 epoch；MaterializationState 成为其内部完整阶段统计派生视图。Coordinator 不再另外维护 completed 与 stage_outputs；只保留调度围栏回调到 DAG 事件之间的短期待收集队列。输入绑定、精确失效、最终输出及统计读取统一使用 Tracker。Tracker 不探测存储、不选 Attempt、不决定依赖补算；调度、DAG 和验证过的持久检查点继续承担原职责。表发布类型供既有接口复用，不因此取得表提交权。见 [S03 记录](../work-items/S03-output-tracker.md)。
 
+## 批次行分区工具
+
+`common/partition_rows.hpp` / `src/common/partition_rows.cpp` 属于 `cspark_common`，只接收 plain C++ Hash/桶号与行数，返回借用的桶内行索引。executor 编码适配消费它，不引入 Worker、计划或 DuckDB 类型依赖；`partition_rows` 测试仅链接公共基础库。它与 master 的 RDD Partition/Split 分层，完整语义、固定上游依据及未迁移范围见[分区边界](../design/distributed-execution.md#shuffle-partition-boundaries)。
+
 ## S04 Shuffle 文件实现交接
 
 `master/shuffle_manager.hpp` / `master/query/shuffle_manager.cpp` 持有查询级 Exchange 布局登记和 Active/Retiring/Released 状态；BlockResolver 通过 OutputTracker 解析生产任务、端口和桶，也提供生产者/桶集合的完整块范围接口。布局登记不复制有效输出权威，不改调度选择或 DAG 恢复。Coordinator 在关闭文件服务并等待在途读取退出后释放登记和运行输出元数据；远程 Worker 仍遵循原 close_query 确认及未知占用规则。
 
-`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。Writer 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
+`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。`shuffle_io` 不再包含编码 Writer；`worker/duckdb_shuffle_writer` 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
+
+`worker/shuffle_io` 的 `materialize_shuffle_outputs` 在 Task 本地验收后、远程对象发布前，默认保留直接写出的桶文件；Worker 启动时显式选择 Consolidated 才将多桶 Hash/Range 端口的完整 Parquet payload 顺序合并为每端口一个容器。Worker Entry 持有按 manifest 下标排列的文件/offset/bytes 索引，Master 的选中块身份与 wire 不变；通用 transport 只提供不可变文件区间的 artifact 登记，不解释 Shuffle。Worker 摘要与结果保留读取同一索引，结果租约固定容器 inode 并按整个容器保守计费；查询关闭沿原发送/元数据读者排空后回收。详细布局、流式预留及限制见[Shuffle 设计](../design/distributed-execution.md#shuffle-materialization)。
 
 后续 Reader 的批次并发和 Worker 级读取/暂存许可属于同一 worker/shuffle_io；WorkerServer 组织输入索引、计量及任务退出后的私有输入清理。通用 RpcClient 只增加分块取消回调，不依赖 Worker 状态。当前并发交接及未验证边界见[主链路推进](../work-items/distributed-batch-execution.md)。
 

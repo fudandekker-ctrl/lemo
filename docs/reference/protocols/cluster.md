@@ -81,7 +81,7 @@ Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-querie
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 
-Worker RPC command 21 提供 incarnation 范围的结果保留：`hold <lease_ms> <output_index> "<sha256>" "<完整 ResultManifest>"` 返回确定性 artifact key，`renew <lease_ms> "<key>"` 续租，`release "<key>"` 返回 released/draining。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，计入完整 payload bytes，硬链接不额外复制内容。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
+Worker RPC command 21 提供 incarnation 范围的结果保留：`hold <lease_ms> <output_index> "<sha256>" "<完整 ResultManifest>"` 返回确定性 artifact key，`renew <lease_ms> "<key>"` 续租，`release "<key>"` 返回 released/draining。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费；合并 Shuffle 输出按每个租约固定的整个容器文件字节保守计费，同容器的多个租约不去重。硬链接不额外复制内容，下载仍只返回被保留块的区间。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 

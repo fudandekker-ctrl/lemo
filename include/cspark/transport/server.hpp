@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,12 @@ struct ServerOptions {
 };
 using RpcHandler = std::function<RpcResponse(uint8_t, const std::string &)>;
 // gRPC transport with separate bounded control and artifact work pools. Handlers must be installed before start().
+struct ArtifactPublication {
+    std::string key;
+    std::filesystem::path file;
+    uint64_t offset = 0;
+    std::optional<uint64_t> bytes;
+};
 class NetworkServer {
 public:
     NetworkServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
@@ -34,8 +41,13 @@ public:
     ConnectionStats connection_stats() const;
     void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
     void publish(const std::string &key, const std::filesystem::path &file);
+    // Expose an immutable file segment as an ordinary complete artifact. Offset
+    // and length stay server-local; clients cannot request arbitrary ranges.
+    void publish_segment(const std::string &key, const std::filesystem::path &file,
+                         uint64_t offset, uint64_t bytes);
     // Validate and register all files atomically against readers and revocation.
     // Failure preserves existing registrations and exposes none of this batch.
+    void publish_segments(const std::vector<ArtifactPublication> &files);
     void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.

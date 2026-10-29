@@ -127,6 +127,46 @@ int main() {
         try { RpcClient(endpoint, 3000).download("payload", 1, root / "wrong-size"); }
         catch (const NetworkError &error) { mismatch = std::string(error.what()).find("artifact size mismatch") != std::string::npos; }
         check(mismatch && !fs::exists(root / "wrong-size.download"), "size mismatch accepted");
+        const auto container = root / "container";
+        { std::ofstream out(container, std::ios::binary); out << "PREFIX" << std::string(140000, 'b') << "SUFFIX"; }
+        bool invalid_batch = false;
+        try { server->publish_segments({{"segment-not-visible",container,6,140000},
+            {"segment-invalid",container,UINT64_MAX,1}}); }
+        catch (const std::exception &) { invalid_batch = true; }
+        check(invalid_batch,"invalid segment batch accepted"); unavailable("segment-not-visible");
+        invalid_batch = false;
+        try { server->publish_segments({{"segment-not-visible",container,6,140000},
+            {"payload",container,6,140000}}); }
+        catch (const std::exception &) { invalid_batch = true; }
+        check(invalid_batch,"conflicting segment batch accepted"); unavailable("segment-not-visible");
+        server->publish_segments({{"middle",container,6,140000},{"empty-segment",container,140012,0}});
+        RpcClient(server->endpoint()).download("middle", 140000, root / "middle");
+        { std::ifstream in(root / "middle", std::ios::binary);
+          const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+          check(bytes == std::string(140000,'b'), "segment download exposed neighboring payloads"); }
+        RpcClient(server->endpoint()).download("empty-segment", 0, root / "empty-segment");
+        check(fs::file_size(root / "empty-segment") == 0, "empty segment changed size");
+        for (const auto &bounds : {std::pair<uint64_t,uint64_t>{140013,0}, {6,140007}, {UINT64_MAX,2}}) {
+            bool invalid = false;
+            try { server->publish_segment("invalid", container, bounds.first, bounds.second); }
+            catch (const std::exception &) { invalid = true; }
+            check(invalid, "invalid segment registration accepted");
+        }
+        checks = 0; cancelled = false;
+        try { RpcClient(server->endpoint()).download("middle", 140000, root / "cancelled-segment",
+            [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
+        catch (const std::runtime_error &) { cancelled = true; }
+        check(cancelled && !fs::exists(root / "cancelled-segment.download"), "cancelled segment leaked staging");
+        fs::resize_file(container, 10);
+        bool segment_unavailable = false;
+        try { RpcClient(server->endpoint()).download("middle", 140000, root / "truncated-segment"); }
+        catch (const std::exception &) { segment_unavailable = true; }
+        check(segment_unavailable && !fs::exists(root / "truncated-segment"), "truncated container served partial block");
+        wait_for([&] { return server->erase_artifacts("middle"); });
+        segment_unavailable = false;
+        try { RpcClient(server->endpoint()).download("middle", 140000, root / "retired-segment"); }
+        catch (const std::exception &) { segment_unavailable = true; }
+        check(segment_unavailable, "retired segment remained readable");
         // Four stalled data streams must not occupy the control dispatch pool.
         const auto sparse = root / "sparse";
         { std::ofstream out(sparse); out.seekp(512LL * 1024 * 1024 - 1); out.put('\0'); }

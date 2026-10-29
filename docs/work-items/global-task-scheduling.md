@@ -39,7 +39,7 @@
 - 删除每 Task 的完整候选副本，候选空间不再为 O(RH)。pending 有序下标与在途下标为 O(T)，历史和索引为 O(A)，查询 Worker 视图仍为 O(H)。每资源域一轮共享 O(W) offers，转换到查询视图时临时使用 O(W+H) 索引与候选。
 - 查询按优先级排序，查询内 K 个 TaskSet 按 Stage ID 排序；pending 在容量耗尽或当前准备/管线额度用尽后停止尝试，不对所有等待任务重新发布候选。自定义放置或实时容量拒绝仍可能扫描 offers，不宣称每次分配最坏 O(1)。
 - 注册表容量读取 O(1)；心跳以活跃身份去重，并遍历预留重建并集数量，平均 O(B)，空间 O(B)。预留/释放仍有成员及预留有序表查找，不是全路径 O(1)。
-- 状态分发、当前 Attempt 和历史定位使用哈希索引，平均 O(1) 定位；状态转换、验收、输出失效另计。
+- Query 路由使用有序索引，O(log(Q+1)) 定位；当前 Attempt 和历史使用哈希索引，平均 O(1) 定位。状态转换、验收、输出失效另计。Q 为已挂接查询数。
 - Stage 缺失任务筛选从 O(tm) 改为 O((t+m) log(m+1))，保留任务定义顺序与稀疏 Task ID。
 
 ## 验证边界
@@ -49,3 +49,5 @@
 已有 Linux 与三机结果属于基线 `504f371` 上的调度变更及旧 TCP 传输制品，不能外推到与 gRPC main 的整合制品。整合保留 main 的注册期间 lost 状态围栏、Worker 生命周期及 gRPC 协议；整合范围检查中 master_control、cluster_registry、scheduler_retry、network_cluster、cluster_service、membership_wire、模块边界 7 项通过，runner 和文档检查通过；transport_rpc 在 60000 次串行调用阶段超过原 60 秒上限，隔离单项复验仍超时，原因未定，不能记为通过。该传输实现、接口及测试相对整合前 main 无改动；未延长超时或降低请求量。未重新验证物理多机及大批量吞吐，原远程失败记录继续保留。
 
 统一到 main `39be865` 后的范围验证：`runs/test-runner/20261029T154540Z-45d9fac3/report.json` 主入口11/11通过（master_control、cluster_registry、scheduler_scale、scheduler_retry、network_cluster、cluster_service、network_lifecycle、consumption、pg_internal、membership_wire、module_boundaries）；documentation及runner通过，runner含33个契约用例。保留原数据量、故障和超时。该证据覆盖TaskSet FIFO与事件预算、并发准备/结果读取、派发取消、真实Worker重试/清理及PG内部表交接；没有重新执行物理跨机或万节点测试，transport_rpc此前超时仍需单独报告。
+
+随后接入 main `54f7407` 的Shuffle存储实现，调度源码无新增差异；补验其分桶、输出布局、对象段读取及网络恢复交接。`runs/test-runner/20261029T154920Z-e3690488/report.json` 中 partition_rows、module_boundaries、transport_rpc、worker_local_plan、partitioned_output、shuffle_materialization、immutable_file、network_cluster共8/8通过，documentation通过。transport_rpc原60000次串行调用及原60秒期限保持，完整入口42.73秒通过，不据此判定此前其他制品超时的根因。上述11项调度整合检查中未受Shuffle增量影响的状态机/runner证据复用，不重跑同一范围；这是两批按最终变更交互选择的证据，不是最终制品全仓一次回归。没有新增物理集群验收或性能排名。

@@ -1,0 +1,74 @@
+#include "cspark/common/partition_rows.hpp"
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+using namespace cspark;
+namespace {
+void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F action) {
+    bool failed = false;
+    try { action(); } catch (const std::exception &) { failed = true; }
+    require(failed, "invalid partition operation accepted");
+}
+}
+int main() {
+    try {
+        rejects([] { PartitionRowSplitter invalid(0, 10); });
+        rejects([] { PartitionRowSplitter invalid(3, 0); });
+        for (uint32_t partitions : {1u, 3u, 7u, 257u}) {
+            PartitionRowSplitter splitter(partitions, 2048);
+            rejects([&] { splitter.selection(0); });
+            for (uint32_t count : {2048u, 1u, 0u, 113u, 2048u}) {
+                std::vector<uint64_t> hashes(count);
+                std::vector<int64_t> ids(count);
+                for (uint32_t i = 0; i < count; ++i) {
+                    hashes[i] = i % 11 ? UINT64_MAX - i * 123456789ULL : 0;
+                    ids[i] = static_cast<int64_t>(hashes[i] % partitions);
+                }
+                for (bool prepartitioned : {false, true}) {
+                    if (prepartitioned) splitter.split_partitions(ids.data(), count);
+                    else splitter.split_hashes(hashes.data(), count);
+                    std::vector<bool> seen(count, false);
+                    uint32_t total = 0;
+                    for (uint32_t partition = 0; partition < partitions; ++partition) {
+                        const auto selected = splitter.selection(partition);
+                        for (uint32_t i = 0; i < selected.count; ++i) {
+                            const auto row = selected.rows[i];
+                            require(row < count && !seen[row], "partition split duplicated or invented a row");
+                            require(ids[row] == partition, "partition split changed unsigned hash routing");
+                            require(!i || selected.rows[i-1] < row, "partition split reordered rows within a bucket");
+                            seen[row] = true; ++total;
+                        }
+                    }
+                    require(total == count && std::all_of(seen.begin(), seen.end(), [](bool value) { return value; }),
+                        "partition split omitted rows");
+                    rejects([&] { splitter.selection(partitions); });
+                }
+            }
+            rejects([&] { splitter.split_hashes(nullptr, 1); });
+            rejects([&] { splitter.selection(0); });
+            const uint64_t hash = 1;
+            rejects([&] { splitter.split_hashes(&hash, 2049); });
+            const int64_t negative[] = {0, -1};
+            rejects([&] { splitter.split_partitions(negative, 2); });
+            rejects([&] { splitter.selection(0); });
+            const int64_t outside = partitions;
+            rejects([&] { splitter.split_partitions(&outside, 1); });
+            splitter.split_hashes(nullptr, 0);
+            for (uint32_t partition = 0; partition < partitions; ++partition)
+                require(splitter.selection(partition).count == 0, "empty batch reused failed selection");
+        }
+        PartitionRowSplitter known(3, 8);
+        const int64_t ids[] = {2, 0, 2, 1, 0, 2};
+        known.split_partitions(ids, 6);
+        const std::vector<std::vector<uint32_t>> expected{{1,4}, {3}, {0,2,5}};
+        for (uint32_t i=0;i<3;++i) {
+            const auto selection = known.selection(i);
+            require(std::vector<uint32_t>(selection.rows,selection.rows+selection.count) == expected[i], "known bucket coverage");
+        }
+        std::cout << "PASS engine-neutral partition row coverage, stable order, empty/skew and failed-batch isolation\n";
+    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}
