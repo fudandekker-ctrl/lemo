@@ -158,6 +158,7 @@ struct NativeQueryBlock {
     uint64_t offset = 0;
     std::vector<NativeQueryWindow> windows;
     std::vector<NativeQueryAggregate> aggregates;
+    std::vector<std::vector<uint32_t>> grouping_sets; // Ordered sets of zero-based group expression positions; duplicates are meaningful.
 };
 struct BoundPlan {
     uint32_t format_version = 1;

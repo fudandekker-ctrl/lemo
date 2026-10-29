@@ -101,5 +101,7 @@ M2四种INTERSECT/EXCEPT已接v12与Task18，复用原生bag/NULL语义和完整
 M2聚合独立描述已接v13：DISTINCT/FILTER、stddev/var、covar/corr、regr_avgx/y与布尔聚合，
 保留原生去重/CTE/Join改写和真实partial资格，七项证据见[聚合记录](native-aggregate-expressions.md)。
 退化CORR按DuckDB为NaN的差异已明确，不沿旧PG额外guard。
-下一批GROUPING SETS/ROLLUP/CUBE及剩余窗口；多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
+GROUPING SETS/ROLLUP/CUBE与GROUPING已接v14，已补齐混合聚合暴露内部HUGEINT的切分保护，
+证据见[分组集合记录](native-grouping-sets.md)。下一批统一补取值/偏移窗口、窗口FILTER与已有统计函数，
+随后补typed RANGE和COUNT适配；多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。

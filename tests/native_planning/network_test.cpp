@@ -1651,12 +1651,54 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
         {"WITH q AS MATERIALIZED (SELECT g,"+dedup+" FROM "+a+" GROUP BY g) SELECT * FROM q",distinct},
         {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g EXCEPT ALL SELECT g,"+dedup+" FROM "+b+" GROUP BY g HAVING count(*)>999999",distinct,false,true},
         {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g ORDER BY mean DESC,g NULLS LAST LIMIT 2",distinct},
-        {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g",distinct,false,false,true}
+        {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g",distinct,false,false,true},
+        // PG GROUPING exposes INTEGER; DuckDB's native BIGINT bitmap is
+        // explicitly cast here to exercise the public contract as well.
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY ROLLUP(g)",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}},false,false,true},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY GROUPING SETS ((g),(g),(),())",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}}},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY ROLLUP(g)",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}},true},
+        {"SELECT count(*) AS n,CAST(sum(x) AS BIGINT) AS total FROM "+a+" GROUP BY GROUPING SETS ((),())",Schema{{1,"n",{},true},{2,"total",{},true}}},
+        {"SELECT count(*) AS n,CAST(sum(x) AS BIGINT) AS total FROM "+a+" GROUP BY GROUPING SETS ((),())",Schema{{1,"n",{},true},{2,"total",{},true}},true},
+        {"SELECT count(*) AS n FROM "+a+" GROUP BY ()",Schema{{1,"n",{},true}},true},
+        {"SELECT g,y,CAST(grouping(g,y) AS INTEGER) AS forward,CAST(grouping(y,g) AS INTEGER) AS reverse,count(*) AS n FROM "+a+" GROUP BY CUBE(g,y)",
+            Schema{{1,"g",{},true},{2,"y",{TypeKind::Double},true},{3,"forward",{TypeKind::Integer},false},{4,"reverse",{TypeKind::Integer},false},{5,"n",{},true}}},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(DISTINCT x) FILTER (WHERE p) AS n,CAST(sum(DISTINCT x) FILTER (WHERE p) AS BIGINT) AS total,stddev_pop(x) FILTER (WHERE p) AS spread FROM "+a+" GROUP BY ROLLUP(g) HAVING count(*)>0 ORDER BY mask,g NULLS LAST LIMIT 3",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true},{4,"total",{},true},{5,"spread",{TypeKind::Double},true}}},
+        {"WITH q AS MATERIALIZED (SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY ROLLUP(g)) SELECT g,mask,n FROM q",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}}},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY g",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}}},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY ROLLUP(g) EXCEPT ALL SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+b+" GROUP BY ROLLUP(g) HAVING count(*)>999999",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}},false,true},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n,row_number() OVER (ORDER BY grouping(g),g NULLS LAST) AS pos FROM "+a+" GROUP BY ROLLUP(g)",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true},{4,"pos",{},true}}},
+        {"SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY GROUPING SETS ((g))",
+            Schema{{1,"g",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},true}}}
     };
     for(uint32_t number=0;number<cases.size();++number) {
         const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
         std::vector<NativeSourceFiles> inputs{fixed};if(item.join){auto rhs=source_files;rhs.source.port=2;rhs.source.identity="advanced-aggregate-rhs";inputs.push_back(rhs);}
         auto plan=compile_automatic(item.sql,inputs,item.output);
+        // Check actual restored operators: optimizer rewrites may produce
+        // ordinary groups with a valid Hash proof from grouping-set SQL.
+        for(const auto &stage:plan.stages)if(stage.native_fragment) {
+            duckdb::DuckDB inspected_database(nullptr);duckdb::Connection inspected(inspected_database);
+            auto graph=restore_native_task_plan(inspected,*stage.native_fragment);
+            std::function<void(duckdb::LogicalOperator &)> check_grouping=[&](duckdb::LogicalOperator &op) {
+                if(op.type==duckdb::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                    const auto &aggregate=op.Cast<duckdb::LogicalAggregate>();
+                    bool complete=aggregate.grouping_sets.size()<=1;
+                    if(!aggregate.grouping_sets.empty())complete&=aggregate.grouping_sets.front().size()==aggregate.groups.size();
+                    if(!complete || !aggregate.grouping_functions.empty())
+                        require(stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,
+                            "grouping-set aggregate lost complete Single input domain");
+                }
+                for(auto &child:op.children)check_grouping(*child);
+            };check_grouping(*graph.root);
+        }
         // DuckDB can first lower DISTINCT into a complete deduplication region
         // and then leave an ordinary aggregate above it. Audit the actual
         // exported calls rather than banning all partial stages by SQL spelling.
@@ -1721,6 +1763,9 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
                 require((std::isnan(x) && std::isnan(y)) || x==y || std::abs(x-y)<=1e-10*(1+std::abs(y)),"advanced aggregate floating mismatch");
             }else require(*actual==*reference,"advanced aggregate exact value mismatch");
         }
+        if(item.sql=="SELECT g,CAST(grouping(g) AS INTEGER) AS mask,count(*) AS n FROM "+a+" GROUP BY ROLLUP(g)" && !item.empty)
+            require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(result.string())+") WHERE g IS NULL AND ((mask=0 AND n=3) OR (mask=1 AND n=18))")==2,
+                "GROUPING confused actual NULL group with synthetic grand total");
         if(number==2)require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(result.string())+") WHERE g=1 AND "
             "abs(v_pop-2.0/3)<1e-12 AND abs(v_samp-0.75)<1e-12 AND abs(c_pop-4.0/3)<1e-12 AND abs(c_samp-1.5)<1e-12 "
             "AND abs(corr-1)<1e-12 AND abs(mean_x-2)<1e-12 AND abs(mean_y-5)<1e-12")==1,
@@ -1732,7 +1777,7 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
             }require(removed && retried==1 && invalidated==1 && fetched,"advanced aggregate selected-output repair failed");
         }
     }
-    std::cout<<"PASS extended aggregate DISTINCT/FILTER/statistical complete groups, NULL/empty pairs and selected-output repair\n";
+    std::cout<<"PASS extended aggregate DISTINCT/FILTER/statistics and grouping sets, bitmap/NULL/duplicate/empty domains and selected-output repair\n";
 }
 void set_operation_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     std::vector<NativeSourceFiles> sources;std::vector<std::string> scans;

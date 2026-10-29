@@ -1598,6 +1598,16 @@ int main() {
                     auto mixed=aggregated;auto other=block;other.aggregates[0].distinct=false;mixed.native_blocks.push_back(other);
                     auto difference=set;difference.kind=NativeQueryKind::ExceptAll;difference.output_schema=block.output_schema;mixed.native_blocks.push_back(difference);mixed.native_root=3;
                     check(encode_bound_plan(decode_bound_plan(encode_bound_plan(mixed)))==encode_bound_plan(mixed));
+                    auto grouping=aggregated;grouping.native_query_version=14;auto &gb=grouping.native_blocks[0];gb.groups={left};gb.grouping_sets={{0},{},{0}};
+                    const auto grouping_wire=encode_bound_plan(grouping);check(grouping_wire.find("CSPARK_NATIVE_COMPOSITION 6")!=std::string::npos && encode_bound_plan(decode_bound_plan(grouping_wire))==grouping_wire);
+                    auto old_grouping=grouping;old_grouping.native_query_version=13;rejects([&]{encode_bound_plan(old_grouping);});
+                    auto invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{1}};rejects([&]{encode_bound_plan(invalid_group);});
+                    invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{0,0}};rejects([&]{encode_bound_plan(invalid_group);});
+                    BoundExpression grouping_call{ExpressionKind::Scalar,{TypeKind::Integer},false};grouping_call.name="__cspark_native_grouping";grouping_call.children={left};
+                    gb.aggregates.clear();gb.grouping_sets.clear();gb.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(grouping_call)}};gb.output_schema[0].type={TypeKind::Integer};grouping.relational->output_schema=gb.output_schema;
+                    check(encode_bound_plan(decode_bound_plan(encode_bound_plan(grouping)))==encode_bound_plan(grouping));
+                    auto misplaced_group=grouping;misplaced_group.native_blocks[0].filter=gb.projections[0].expression;rejects([&]{encode_bound_plan(misplaced_group);});
+                    misplaced_group=grouping;misplaced_group.native_blocks[0].groups={gb.projections[0].expression};rejects([&]{encode_bound_plan(misplaced_group);});
                     auto unnecessary_v13=composed;unnecessary_v13.native_query_version=13;rejects([&]{encode_bound_plan(unnecessary_v13);});
                 }
                 auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;

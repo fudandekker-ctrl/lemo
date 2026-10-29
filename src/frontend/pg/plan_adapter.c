@@ -2040,6 +2040,7 @@ static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *conte
  * old plain-five scopes retain their original value envelope. */
 static bool native_extended_aggregate(Node *node,void *opaque) {
     (void)opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,GroupingFunc))return true;
     if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;const char *name=get_func_name(a->aggfnoid);
         return a->aggdistinct || a->aggfilter || a->aggorder || !name ||
             (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"));}
@@ -2190,7 +2191,7 @@ static void native_scope_permissions(QueryScope *scope,List **seen) {
     ListCell *cell;if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);
     Query *q=scope->query;
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasRecursive || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires nonrecursive read-only SELECT scopes");
-    if(q->hasTargetSRFs || q->hasSubLinks || q->groupingSets || q->hasDistinctOn)native_unsupported("unsupported_query_scope","native composition excludes sublinks, grouping sets and DISTINCT ON");
+    if(q->hasTargetSRFs || q->hasSubLinks || q->hasDistinctOn)native_unsupported("unsupported_query_scope","native composition excludes sublinks and DISTINCT ON");
     if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
@@ -2247,12 +2248,22 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;if(!context->relation_ids[index])continue;CsparkPgNativeInput *a=&in[slot];a->alias=psprintf("s%u",slot+1);
             if(r->rtekind==RTE_RELATION){a->source=scope->relation_ids[index];CsparkPgError error;void *binding=cspark_pg_binding(context->bindings[a->source-1],&error);if(!binding)cspark_pg_abi_error(&error);a->fields=cspark_pg_field_count(binding);CsparkPgField *fields=palloc0(sizeof(*fields)*a->fields);for(uint32 j=0;j<a->fields;++j){if(!cspark_pg_field(binding,j,&fields[j]))cspark_pg_unsupported("native source field");fields[j].name=pstrdup(fields[j].name);}cspark_pg_plan_free(binding);a->schema=fields;}
             else {a->query=scope->children[index]->native_id;a->fields=build->blocks[a->query-1].outputs;a->schema=build->blocks[a->query-1].schema;}++slot;}
-        block.inputs=inputs;block.input=in;block.schema=native_target_fields(q,&block.outputs);block.aggregation=q->hasAggs || q->groupClause || q->havingQual;block.distinct=q->distinctClause!=NIL;block.materialized=scope->native_materialized;
+        block.inputs=inputs;block.input=in;block.schema=native_target_fields(q,&block.outputs);block.aggregation=q->hasAggs || q->groupClause || q->groupingSets || q->havingQual;block.distinct=q->distinctClause!=NIL;block.materialized=scope->native_materialized;
         CsparkPgOutput *targets=palloc0(sizeof(*targets)*block.outputs);slot=0;
         foreach(cell,q->targetList){TargetEntry *entry=lfirst_node(TargetEntry,cell);if(entry->resjunk)continue;targets[slot].name=psprintf("__pg_col_%u",slot+1);targets[slot++].expression=owned_expr((Node *)entry->expr,NULL,context,0);}block.target=targets;
         if(inputs){Node *from=linitial(q->jointree->fromlist);if(native_from_count(from,0)!=inputs)native_unsupported("unsupported_from","native scoped Join leaf coverage");CsparkPgNativeJoin *joins=palloc0(sizeof(*joins)*(2*inputs-1));block.join_root=native_from_value(from,context,joins,&block.joins);block.join=joins;}
         block.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,context,0):NULL;block.having=q->havingQual?owned_expr(q->havingQual,NULL,context,0):NULL;
         block.groups=list_length(q->groupClause);const CsparkPgExpr **groups=palloc0(sizeof(*groups)*block.groups);slot=0;foreach(cell,q->groupClause)groups[slot++]=owned_expr(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),q->targetList),NULL,context,0);block.group=groups;
+        if(q->groupingSets){
+            List *sets=expand_grouping_sets(q->groupingSets,q->groupDistinct,4096);ListCell *setcell;uint32 setindex=0;
+            if(!sets)native_unsupported("unsupported_grouping_sets","native grouping sets exceed 4096 expansion limit");
+            block.grouping_sets=list_length(sets);uint32 *sizes=palloc0(sizeof(*sizes)*block.grouping_sets);const uint32 **values=palloc0(sizeof(*values)*block.grouping_sets);
+            foreach(setcell,sets){List *set=lfirst(setcell);ListCell *key;uint32 keyindex=0;sizes[setindex]=list_length(set);uint32 *indices=palloc0(sizeof(*indices)*sizes[setindex]);
+                foreach(key,set){uint32 position=0;bool found=false;ListCell *groupcell;foreach(groupcell,q->groupClause){SortGroupClause *group=lfirst_node(SortGroupClause,groupcell);if(group->tleSortGroupRef==(Index)lfirst_int(key)){found=true;break;}++position;}
+                    if(!found)native_unsupported("unsupported_grouping_sets","grouping set reference missing from group clause");indices[keyindex++]=position;}
+                values[setindex++]=indices;}
+            block.grouping_set_sizes=sizes;block.grouping_set=values;
+        }
         native_block_terminal(q,context,&block);block.windows=context->native_window_count;block.window=context->native_windows;block.aggregates=context->native_aggregate_count;block.aggregate=context->native_aggregates;scope->native_id=native_append_block(build,&block);
     }
     context->native_windows=saved_windows;context->native_window_nodes=saved_window_nodes;context->native_window_count=saved_window_count;
@@ -2268,7 +2279,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
 static bool native_composed_query(Query *q) {
-    ListCell *cell;if(q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause || native_extended_aggregate((Node *)q,NULL))return true;
+    ListCell *cell;if(q->groupingSets || q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause || native_extended_aggregate((Node *)q,NULL))return true;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE)return true;}return false;
 }
 
@@ -2280,7 +2291,6 @@ static PlannedStmt *plan_native_query(Query *q) {
     if(q->hasTargetSRFs)native_unsupported("unsupported_set_function","native target set-returning functions are not supported");
     if(!native_composed_query(q) && (q->hasSubLinks || q->cteList))native_unsupported("unsupported_subquery","native subqueries and CTEs are not supported");
     if(!native_composed_query(q) && q->setOperations)native_unsupported("unsupported_set_operation","native set operations are not supported");
-    if(q->groupingSets)native_unsupported("unsupported_grouping_sets","native grouping sets are not supported");
     if(!native_composed_query(q) && q->distinctClause)native_unsupported("unsupported_distinct","native SELECT DISTINCT is not supported");
     if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");

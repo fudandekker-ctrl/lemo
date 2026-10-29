@@ -119,6 +119,10 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         result->ElseMutable()=std::move(args.back());return result;
     }
     if(value->kind==E::Scalar) {
+        if(value->name=="__cspark_native_grouping") {
+            auto grouping=d::make_uniq<d::OperatorExpression>(d::ExpressionType::GROUPING_FUNCTION,std::move(args));
+            return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(grouping));
+        }
         if(value->name=="count_star" || value->name=="count" || value->name=="sum" || value->name=="min" || value->name=="max" || value->name=="avg")
             return d::make_uniq<d::FunctionExpression>(d::Identifier(value->name),std::move(args));
         const auto contract=native_scalar_contract(value->name,args.size());
@@ -256,6 +260,11 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
             else select->from_table=std::move(inputs.at(0));
             if(block.filter)select->where_clause=expression(block.filter,false,&block.windows,&block.aggregates);
             for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates));
+            for(const auto &indices:block.grouping_sets) {
+                d::GroupingSet grouping_set;
+                for(auto index:indices)grouping_set.insert(d::ProjectionIndex(index));
+                select->groups.grouping_sets.push_back(std::move(grouping_set));
+            }
             if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates);
             for(size_t i=0;i<block.projections.size();++i) {
                 auto value=expression(block.projections[i].expression,false,&block.windows,&block.aggregates);

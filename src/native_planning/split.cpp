@@ -120,6 +120,13 @@ void gather_input(ExecutionPlan &plan,PlanTask &task,uint32_t parent_id,uint32_t
     }
     task.input_ports.push_back(std::move(input));
 }
+bool exchange_types_supported(const d::vector<d::LogicalType> &types) {
+    try {(void)native_intermediate_schema(types);return true;}
+    catch(const std::invalid_argument &error) {
+        if(std::string(error.what()).find("unsupported native intermediate type: ")==0)return false;
+        throw;
+    }
+}
 bool split_window_groups(d::Connection &connection,NativeLogicalPlan &consumer,
     d::unique_ptr<d::LogicalOperator> &slot,d::Binder &binder) {
     auto &window=slot->Cast<d::LogicalWindow>();
@@ -219,7 +226,8 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
         if(op.type==d::LogicalOperatorType::LOGICAL_CTE_REF && op.template Cast<d::LogicalCTERef>().cte_index==candidate.table_index)++reference_count;
         for(auto &child:op.children)count(*child);
     };count(*candidate.children[1]);
-    if(reference_count<2 || !total_cte_producer(*candidate.children[0])) {
+    if(reference_count<2 || !total_cte_producer(*candidate.children[0]) ||
+        !exchange_types_supported(candidate.children[0]->types)) {
         auto result=complete_cte_region(connection,consumer,sources,std::move(output),buckets);
         result.strategy_reason+=" / retained demand-sensitive or unproved CTE producer";return result;
     }
@@ -434,6 +442,9 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         complete_nested_order(connection,result);return result;
     }
     if(global->type==Global::LOGICAL_UNION && !partial_prefix) {
+        if(!exchange_types_supported(global->types))
+            return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+                "native UNION region / complete Gather / internal types retained until public projection");
         ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
         const auto old_bindings=global->GetColumnBindings();const auto schema=native_intermediate_schema(global->types);
         std::vector<uint32_t> parents;
@@ -482,6 +493,9 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     const bool global_unary=global->children.size()==1 && (global->type==Global::LOGICAL_WINDOW || global->type==Global::LOGICAL_DISTINCT ||
         global->type==Global::LOGICAL_ORDER_BY || global->type==Global::LOGICAL_TOP_N || global->type==Global::LOGICAL_LIMIT);
     if(global->type==Global::LOGICAL_UNION || global_unary) {
+        for(const auto &child:global->children)if(!exchange_types_supported(child->types))
+            return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+                "native composition region / complete Gather / internal types retained until public projection");
         ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
         PlanTask task;task.id=0;std::vector<NativeTaskSource> inputs;
         std::set<uint32_t> ports;for(const auto &source:sources)ports.insert(source.source.port);
@@ -833,6 +847,9 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     if(has_group)producer.types.push_back(grouped.groups[0]->GetReturnType());
     // COUNT(*) can prune every visible input column; retain one row marker across Exchange.
     if(producer.types.empty())producer.types.push_back(d::LogicalType::BIGINT);
+    if(!exchange_types_supported(producer.types))
+        return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+            "native aggregate region / complete Gather / internal types retained until public projection");
     const auto schema=native_intermediate_schema(producer.types);
     for(const auto &field:schema)producer.names.emplace_back(field.name);
     producer.root=std::move(child);
@@ -931,6 +948,11 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     // Unbounded LIMIT NULL / OFFSET 0 can disappear during native optimization.
     if(!cut)return aggregate?lower_native_aggregate(connection,consumer,sources,std::move(output_schema),buckets):
         lower_native_query(connection,consumer,sources,std::move(output_schema),buckets);
+    // Native optimizers may lift the public CAST above Top-N. Do not export
+    // the wider SUM state below it as a public Exchange field or narrow it early.
+    if(!exchange_types_supported((*cut)->types))
+        return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+            "native ordered region / complete Gather / internal types retained until public projection");
     NativeLogicalPlan producer;producer.root=std::move(*cut);producer.types=producer.root->types;
     const auto old_bindings=producer.root->GetColumnBindings();
     const auto schema=native_intermediate_schema(producer.types);

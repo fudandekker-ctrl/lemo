@@ -316,6 +316,18 @@ int main(){
                 aggregate.filter=&condition;aggregate_ref.slot=2;Handle bad_reference(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);check(!bad_reference,"unknown native aggregate reference accepted");
                 aggregate_ref.slot=1;aggregate_block.filter=&aggregate_ref;Handle misplaced(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);check(!misplaced,"native aggregate reference accepted before grouping");
             }
+            {
+                const CsparkPgExpr *group_args[]={&id};CsparkPgExpr grouping{CSPARK_PG_GROUPING,5,0,0,1,nullptr,group_args};
+                CsparkPgOutput target{"__pg_col_1",&grouping};CsparkPgField output{1,5,0,0,0,"__pg_col_1"};
+                auto grouping_block=blocks[0];grouping_block.aggregation=1;grouping_block.target=&target;grouping_block.schema=&output;grouping_block.groups=1;grouping_block.group=group_args;
+                uint32_t sizes[]={1,0,1},key[]={0};const uint32_t *sets[]={key,nullptr,key};grouping_block.grouping_sets=3;grouping_block.grouping_set_sizes=sizes;grouping_block.grouping_set=sets;
+                auto grouping_query=compose;grouping_query.native_blocks=grouping_query.native_root=1;grouping_query.native_block=&grouping_block;
+                Handle value(cspark_pg_adapt_native_query(&grouping_query,&error),cspark_pg_plan_free);check(bool(value),error.message);auto wire=std::string(cspark_pg_plan_wire(value.get()));auto plan=decode_bound_plan(wire);
+                check(plan.native_query_version==14 && plan.native_blocks[0].grouping_sets==std::vector<std::vector<uint32_t>>{{0},{},{0}},"native grouping sets ABI/version");
+                grouping_block.grouping_sets=0;Handle ordinary(cspark_pg_adapt_native_query(&grouping_query,&error),cspark_pg_plan_free);check(bool(ordinary),error.message);
+                check(!cspark_pg_native_signature(wire.c_str(),ordinary.get(),&error),"cached grouping sets changed silently");
+                grouping_block.filter=&grouping;Handle invalid(cspark_pg_adapt_native_query(&grouping_query,&error),cspark_pg_plan_free);check(!invalid,"GROUPING accepted in WHERE");
+            }
             CsparkPgNativeWindow rank{};rank.function="row_number";rank.type=0;rank.start=0;rank.end=2;
             CsparkPgExpr reference{CSPARK_PG_WINDOW,0,0,1,0,nullptr,nullptr};CsparkPgOutput rank_target{"__pg_col_1",&reference};CsparkPgField rank_output{1,0,0,0,0,"__pg_col_1"};
             blocks[1].windows=1;blocks[1].window=&rank;blocks[1].target=&rank_target;blocks[1].schema=&rank_output;

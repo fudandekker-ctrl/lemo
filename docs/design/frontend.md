@@ -23,8 +23,8 @@
 再执行原 HAVING/投影。不具备条件的聚合保持完整组 Hash 或单 Task Gather；
 文本/BLOB 等变长 MIN/MAX 保留完整路径。单源聚合因此使用两个 Stage（源分区计算及完整组/状态合并）；
 优化后无来源的空结果/标量聚合可由一个完整 Task 执行。SUM/AVG 须显式转换到
-可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
-SEMI/ANTI 等其他 Join 前端、RLS/lateral 和写入明确拒绝，
+可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER及Grouping Sets现已接通，详见下文。
+SEMI/ANTI 等其他 Join 前端、RLS/lateral 和写入仍明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
 
 ORDER BY、LIMIT/OFFSET 接受既有单源/Join/聚合后的顶层全局语义：原生图保留排序、
@@ -51,8 +51,8 @@ ON 恒假/参数 FALSE 等导致一侧来源消去时，master 先校验原全�
 RIGHT/FULL 使用 Native Query v7：RIGHT 左侧表达式、FULL 两侧表达式保守可空，来源 Schema 不变。
 DuckDB 绑定 RIGHT 后可归一 LEFT 并换边，分布切分按实际来源身份和绑定完成；FULL 保留两侧
 未匹配行，后续分组仍须完整域。任意外连接优化后只剩一来源时沿同一单 Task 完整域回退。
-本阶段仍限可证明的整数等值键及额外 ON 条件；纯 FULL ON FALSE/NULL/无比较键形状不准入，
-不扩展 LogicalAnyJoin 白名单或旧 Worker 能力。见[RIGHT/FULL 记录](../work-items/native-right-full-join.md)。
+初始整数等值键切片之后，非等值/无比较键和LogicalAnyJoin已由完整Gather扩展，
+实际ANY图要求Task16；见[RIGHT/FULL 记录](../work-items/native-right-full-join.md)与[完整域扩展](../work-items/native-complete-join.md)。
 
 三个及以上来源使用 Native Query v8 的 owned 二叉 Join 树，保留每个节点的 ON 与根 WHERE，
 叶节点引用来源身份；不传 PG 本地 Join 算法。按树推导来源可空性，固定来源 Schema 保持不变。
@@ -87,6 +87,11 @@ Worker 重建核对实际图和分区能力，旧 Worker 在派发前拒绝所�
 Native Query v13增加独立聚合描述与块内调用引用，DISTINCT/FILTER、统计/相关/回归均值及布尔聚合
 交原生Binder。原生去重改写可先完成全域去重，再对普通聚合应用已有state资格，
 不能按SQL表面标志禁止所有partial，也不能按函数名直接拆状态；见[聚合记录](../work-items/native-aggregate-expressions.md)。
+
+Native Query v14保存PG展开后的GROUPING SETS/ROLLUP/CUBE与GROUPING调用，master构造
+DuckDB GroupByNode和GROUPING_FUNCTION operator。集合位置、重复集合、显式空集、
+GROUPING参数位序及PG INTEGER结果沿明确合同保存；完整域和真实优化图决定分布资格，
+不以SQL拼写推断partial。沿已有LogicalAggregate codec，无新Task版本；见[分组集合记录](../work-items/native-grouping-sets.md)。
 
 Native Query v12 补齐 INTERSECT/EXCEPT 的 DISTINCT/ALL，adapter只保留集合身份、分支和公共类型，
 由DuckDB原生集合执行NULL等价及bag次数。含新集合的闭合图先完整Gather，

@@ -61,8 +61,12 @@ IN三值逻辑、NULLIF、极值及去重比较；private语义guard不开放。
 见[固定对象记录](../work-items/native-object-sources.md)。
 Native Query v13提供独立聚合描述，普通聚合DISTINCT/FILTER及stddev/var、covar/corr、
 regr_avgx/y、bool_and/or直接交原生Binder；新函数与未消除的DISTINCT/FILTER不误入旧partial资格，
-按完整组Hash或Gather执行。REGR_COUNT、多参数COUNT和GROUPING SETS另行迁移。
+按完整组Hash或Gather执行。REGR_COUNT、多参数COUNT另行迁移。
 采用DuckDB退化统计语义（如部分零方差CORR为NaN），不沿旧PG额外guard，见[聚合描述](../work-items/native-aggregate-expressions.md)。
+Native Query v14接入GROUPING SETS/ROLLUP/CUBE与GROUPING，PG只展开集合与保存分组表达式位置，
+公共Binder和计算由DuckDB承担。重复集合、显式空集与真实NULL按原生语义保留，
+多集合/不完整集合/实际GROUPING图保留完整Single域，不误用普通partial；
+沿已有Task18及LogicalAggregate codec，见[分组集合记录](../work-items/native-grouping-sets.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

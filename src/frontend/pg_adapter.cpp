@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include <functional>
 
 namespace cspark {
 namespace {
@@ -121,6 +122,12 @@ struct Adapter {
             value.name="__cspark_native_aggregate";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
+        if(e->kind==CSPARK_PG_GROUPING && q.native_blocks){
+            require(e->children>=1 && e->children<=31 && e->type==unsigned(TypeKind::Integer),"native GROUPING signature");
+            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},false};value.name="__cspark_native_grouping";
+            for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
+            return std::make_shared<const BoundExpression>(std::move(value));
+        }
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
         if(e->type==unsigned(TypeKind::Decimal) && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
@@ -225,8 +232,13 @@ struct Adapter {
                 aggregate.distinct=bool(a.distinct);
                 for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
                 if(a.filter)aggregate.filter=native_expression(a.filter);
-                out.aggregates.push_back(std::move(aggregate));result.native_query_version=13;
+                out.aggregates.push_back(std::move(aggregate));result.native_query_version=std::max(result.native_query_version,13u);
             }
+            require(b.grouping_sets<=4096 && (!b.grouping_sets || (b.grouping_set_sizes && b.grouping_set)),"native grouping sets ABI dimensions");
+            for(uint32_t i=0;i<b.grouping_sets;++i){require(b.grouping_set_sizes[i]<=b.groups && (!b.grouping_set_sizes[i] || b.grouping_set[i]),"native grouping set ABI array");std::vector<uint32_t> set;for(uint32_t j=0;j<b.grouping_set_sizes[i];++j)set.push_back(b.grouping_set[i][j]);out.grouping_sets.push_back(std::move(set));}
+            std::function<bool(const Expression &)> grouping=[&](const Expression &e){if(!e)return false;if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_native_grouping")return true;for(const auto &c:e->children)if(grouping(c))return true;return false;};
+            bool has_grouping=!out.grouping_sets.empty() || grouping(out.having);for(const auto &o:out.projections)has_grouping=has_grouping || grouping(o.expression);for(const auto &o:out.order)has_grouping=has_grouping || grouping(o.expression);for(const auto &w:out.windows){for(const auto &a:w.arguments)has_grouping=has_grouping || grouping(a);for(const auto &a:w.partitions)has_grouping=has_grouping || grouping(a);for(const auto &a:w.order)has_grouping=has_grouping || grouping(a.expression);}
+            if(has_grouping)result.native_query_version=14;
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
         result.relational->output_schema=result.native_blocks.back().output_schema;validate_bound_plan(result);return result;
@@ -366,7 +378,7 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
         "parameter binding changed native source/Join/terminal signature");
     cspark::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
-        cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
         cspark::require(a.aggregates.size()==b.aggregates.size(),"parameter binding changed native aggregate count");
         for(size_t j=0;j<a.aggregates.size();++j){const auto &x=a.aggregates[j],&y=b.aggregates[j];
             cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&

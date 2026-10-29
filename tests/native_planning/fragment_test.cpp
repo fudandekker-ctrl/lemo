@@ -26,6 +26,8 @@
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <algorithm>
 #include <functional>
+#include <cmath>
+#include <limits>
 #include <iostream>
 #include <stdexcept>
 
@@ -1109,7 +1111,20 @@ void native_aggregate_expression_contracts() {
         const auto wire=serialize_native_fragment(connection,graph);
         auto expected=connection.Query("SELECT "+item.call+" AS value FROM a");
         require(!expected->HasError(),expected->GetError().c_str());
-        require(run(connection,wire,bind_inputs(connection))==collect(*expected),"native aggregate DISTINCT/FILTER or statistics changed after codec");
+        const auto actual=run(connection,wire,bind_inputs(connection));const auto reference=collect(*expected);
+        bool equal=actual==reference;
+        // DISTINCT hash iteration can change Welford's floating accumulation
+        // order between independent native plans. Preserve exact shape/NULLs;
+        // allow only a few rounding units for the approximate DOUBLE result.
+        if(!equal && item.schema==real && actual.size()==1 && reference.size()==1 &&
+            actual[0].size()==1 && reference[0].size()==1 && actual[0][0]!="<NULL>" && reference[0][0]!="<NULL>") {
+            const auto observed=std::stod(actual[0][0]),wanted=std::stod(reference[0][0]);
+            equal=std::isfinite(observed) && std::isfinite(wanted) &&
+                std::abs(observed-wanted)<=8*std::numeric_limits<double>::epsilon()*std::max(1.0,std::abs(wanted));
+        }
+        require(equal,
+            "native aggregate changed after codec: "+item.call+" actual="+
+            (actual.empty()?"<no rows>":actual[0][0])+" expected="+(reference.empty()?"<no rows>":reference[0][0]));
         const auto complete=lower_native_query(connection,graph,files,item.schema,5);
         require(complete.stages.back().tasks.size()==1 && complete.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
             "global advanced aggregate lost complete input domain");
@@ -1178,6 +1193,82 @@ void native_aggregate_expression_contracts() {
         }
         const auto restored_wire=serialize_native_fragment(receiver,restored);
         require(restored_wire.types==expected_output.types,"aggregate fragment codec changed restored output signature");
+    }
+}
+
+void grouping_sets_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);
+    register_native_fragment_source(connection,source_a());
+    // Exercise native bitmap semantics independently of frontend normalization:
+    // a real NULL key has bit zero, while an omitted key has bit one.
+    const std::vector<std::string> clauses{
+        "GROUP BY k,v", "GROUP BY GROUPING SETS ((k,v),(k),(v),())",
+        "GROUP BY ROLLUP(k,v)", "GROUP BY CUBE(k,v)",
+        "WHERE false GROUP BY GROUPING SETS ((),())"};
+    for(const auto &clause:clauses) {
+        const bool empty=clause.find("WHERE false")!=std::string::npos;
+        const auto projection=empty?"count(*) AS n":
+            "k,v,count(*) AS n,CAST(grouping(k,v) AS INTEGER) AS mask";
+        auto graph=plan_native_query(connection,parse(connection,"SELECT "+std::string(projection)+" FROM cspark_fragment_input_1() "+clause));
+        auto bindings=native_fragment_sources(*graph.root).empty()?std::vector<NativeFragmentInput>{}:bind_inputs(connection);
+        auto actual=run(connection,serialize_native_fragment(connection,graph),bindings);
+        auto expected=connection.Query("SELECT "+std::string(projection)+" FROM a "+clause);
+        require(!expected->HasError(),expected->GetError().c_str());
+        auto reference=collect(*expected);std::sort(actual.begin(),actual.end());std::sort(reference.begin(),reference.end());
+        require(actual==reference,"grouping sets bitmap, NULL or duplicate empty set changed after native restore");
+        if(empty)require(actual==Rows({{"0"},{"0"}}),"duplicate empty grouping sets lost zero-input aggregate rows");
+    }
+    // Grouping-analytics rewrites can retain HUGEINT SUM values below the
+    // public BIGINT cast. The complete region must stay native at that cut.
+    const std::string mixed_projection="k,CAST(grouping(k) AS INTEGER) AS mask,count(DISTINCT v) FILTER (WHERE v>10) AS n,"
+        "CAST(sum(DISTINCT v) FILTER (WHERE v>10) AS BIGINT) AS total,stddev_pop(v::DOUBLE) AS spread";
+    const std::string mixed_tail=" GROUP BY ROLLUP(k) HAVING count(*)>0 ORDER BY mask,k NULLS LAST LIMIT 3";
+    auto mixed=plan_native_query(connection,parse(connection,"SELECT "+mixed_projection+" FROM cspark_fragment_input_1()"+mixed_tail));
+    const Schema mixed_output{{1,"k",{},true},{2,"mask",{TypeKind::Integer},false},{3,"n",{},false},
+        {4,"total",{},true},{5,"spread",{TypeKind::Double},true}};
+    const NativeTaskSource mixed_source{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const auto mixed_plan=lower_native_query(connection,mixed,{{mixed_source,{"/mixed-a.parquet","/mixed-b.parquet"}}},mixed_output,5);
+    validate_plan(mixed_plan);
+    auto mixed_expected=connection.Query("SELECT "+mixed_projection+" FROM a"+mixed_tail);
+    require(!mixed_expected->HasError(),mixed_expected->GetError().c_str());
+    require(run(connection,serialize_native_fragment(connection,mixed),bind_inputs(connection))==collect(*mixed_expected),
+        "grouping DISTINCT/FILTER SUM changed native wider intermediate semantics");
+    for(const auto &stage:mixed_plan.stages) {
+        d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+        auto restored=restore_native_task_plan(receiver,*stage.native_fragment);
+        const auto expected=native_source_definition({1,"result",stage.native_fragment->output_schema});
+        require(std::vector<d::LogicalType>(restored.root->types.begin(),restored.root->types.end())==expected.types,
+            "grouping wider intermediate leaked through an Exchange signature");
+    }
+    const Schema source{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}};
+    const auto k=bind_column(1,"s1",source,"k"),v=bind_column(1,"s1",source,"v");
+    BoundExpression grouping{ExpressionKind::Scalar,{TypeKind::Integer},false};
+    grouping.name="__cspark_native_grouping";grouping.children={k,v};
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=14;owned.native_root=1;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"grouping-source","s1",TableDefinition({},source)}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.aggregation=true;block.groups={k,v};block.grouping_sets={{0,1},{0},{1},{},{}};
+    block.output_schema={{1,"k",{},true},{2,"v",{},true},{3,"mask",{TypeKind::Integer},false}};
+    block.projections={{"k",k},{"v",v},{"mask",std::make_shared<const BoundExpression>(grouping)}};
+    owned.native_blocks={block};owned.relational->output_schema=block.output_schema;
+    for(bool explicit_sets:{true,false}) {
+        auto input=owned;if(!explicit_sets)input.native_blocks[0].grouping_sets.clear();
+        const auto encoded=encode_bound_plan(input);const auto decoded=decode_bound_plan(encoded);
+        require(encode_bound_plan(decoded)==encoded,"grouping set codec lost ordering or duplicate empty sets");
+        const auto compiled=compile_native_query(decoded,{{"grouping-source",TableDefinition({"/g1.parquet","/g2.parquet"},source)}},5);
+        validate_plan(compiled);
+        require(std::none_of(compiled.stages.begin(),compiled.stages.end(),[](const auto &stage){
+            return stage.native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate;
+        }),"GROUPING function unexpectedly used partial aggregate state");
+        for(const auto &stage:compiled.stages) {
+            d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(*stage.native_fragment));
+            auto restored=restore_native_task_plan(receiver,fragment);
+            const auto signature=native_source_definition({1,"result",fragment.output_schema});
+            require(std::vector<d::LogicalType>(restored.root->types.begin(),restored.root->types.end())==signature.types,
+                "owned grouping sets changed output type after independent restore");
+        }
     }
 }
 
@@ -1440,6 +1531,7 @@ int main() {
         single_source_stage_contracts();
         native_query_compile_contracts();
         native_aggregate_expression_contracts();
+        grouping_sets_contracts();
         set_operation_stage_contracts();
         complete_join_stage_contracts();
         native_typed_value_contracts();

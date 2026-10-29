@@ -73,6 +73,9 @@ typedef struct CsparkPgNativeBlock {
     const CsparkPgNativeWindow *window;
     uint32_t aggregates;
     const CsparkPgNativeAggregate *aggregate;
+    uint32_t grouping_sets;
+    const uint32_t *grouping_set_sizes;
+    const uint32_t **grouping_set;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;

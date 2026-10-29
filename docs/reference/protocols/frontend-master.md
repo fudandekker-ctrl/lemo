@@ -170,6 +170,22 @@ Native Query v13 / `CSPARK_NATIVE_COMPOSITION 5` 在每块windows之后、projec
 Worker既有BoundAggregate codec已保存这些字段，不新增Task能力；partial资格仍按真实绑定图检查。
 范围与差异见[聚合记录](../../work-items/native-aggregate-expressions.md)。
 
+### 原生分组集合与 GROUPING
+
+Native Query v14 / `CSPARK_NATIVE_COMPOSITION 6` 在aggregates之后、projections之前增加
+`grouping_sets N`与逐项`grouping_set COUNT INDEX...`，索引为本块groups表达式的零基位置。
+每集合内部键不能重复或越界，外层重复集合保留次数；空vector表示普通分组，单个空集合`{{}}`
+表示显式全局组，重复空集合也保留。前端使用PG原生expand_grouping_sets展开语法，
+GROUP BY DISTINCT按该函数规则消除重复集合，不借业务PG物理计划实现。
+
+`__cspark_native_grouping`以children保留GROUPING参数顺序/重复，公开INTEGER、1..31参数；
+仅分组后的投影/HAVING/排序或合法窗口消费处允许，参数内不能夹带窗口/聚合引用。
+master构造DuckDB GROUPING_FUNCTION OperatorExpression，由Binder匹配组表达式并生成位图，
+再CAST INTEGER；右侧参数最低位，不根据数据NULL猜位图。
+v14仅在分组集合或GROUPING存在时使用，可不含聚合描述，也可与既有集合/窗口/描述组合。
+Worker原生LogicalAggregate codec已有grouping_sets/grouping_functions，不新增Task版本。
+分布资格按实际优化图验证，非完整普通组或多集合保留完整域，见[分组集合记录](../../work-items/native-grouping-sets.md)。
+
 ### 只规划解释 v1
 
 ```text
