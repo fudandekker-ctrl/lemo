@@ -18,8 +18,10 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, std::filesystem::pa
     check(!query_.empty(), "scheduler requires query identity");
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
-    check(callbacks_.check_cancelled && callbacks_.submit_fenced && callbacks_.prepare_result && callbacks_.event,
+    check(callbacks_.check_cancelled && callbacks_.submit_fenced &&
+        (callbacks_.prepare_result || (callbacks_.read_result && callbacks_.confirm_result)) && callbacks_.event,
         "incomplete network scheduling callbacks");
+    check(bool(callbacks_.read_result) == bool(callbacks_.confirm_result), "incomplete split result callbacks");
     check(options_.max_attempts > 0 && options_.max_attempts <= 1000 && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&
         options_.task_timeout_ms > 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms > 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
@@ -283,6 +285,7 @@ void TaskSchedulerQuery::drain_work() {
         if (task.submitting.valid()) task.submitting.wait();
         if (task.reading.valid()) task.reading.wait();
         if (task.validating.valid()) task.validating.wait();
+        if (task.reading_result.valid()) task.reading_result.wait();
         if (task.retiring.valid()) task.retiring.wait();
     }
 }

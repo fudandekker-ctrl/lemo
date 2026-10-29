@@ -637,6 +637,182 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void callback_concurrency(const fs::path &root) {
+    TaskSchedulerImpl owner;
+    AsyncGate prepare_gate, read_gate, confirm_gate;
+    std::atomic<unsigned> preparing{0}, reading{0}, confirming{0}, prepare_calls{0}, read_calls{0}, confirm_calls{0}, selected{0};
+    std::atomic<unsigned> prepare_peak{0}, read_peak{0}, confirm_peak{0};
+    const auto peak = [](auto &maximum, unsigned value) {
+        auto old = maximum.load(); while (old < value && !maximum.compare_exchange_weak(old, value)) {}
+    };
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.concurrent_preparation = [](const auto &) { return true; };
+    callbacks.validate_worker = [&](const auto &, const auto &) {
+        const auto active = ++preparing; peak(prepare_peak, active); ++prepare_calls;
+        check(active <= 2, "query exceeded concurrent preparation bound");
+        prepare_gate.wait(); --preparing;
+    };
+    callbacks.read_result = [&](const auto &, const auto &, const auto &) {
+        const auto active = ++reading; peak(read_peak, active); ++read_calls;
+        check(active <= 2, "query exceeded concurrent result read bound");
+        read_gate.wait(); --reading; return std::vector<std::string>{std::string(64, 'a')};
+    };
+    callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &hashes) {
+        const auto active = ++confirming; peak(confirm_peak, active);
+        check(active == 1, "stateful confirmation ran concurrently");
+        if (++confirm_calls == 1) confirm_gate.wait();
+        --confirming;
+        return PreparedTaskResult{{}, hashes, [&] { ++selected; }};
+    };
+    auto incomplete = callbacks; incomplete.confirm_result = {};
+    rejects([&] { owner.create_query("incomplete-split", root, {}, {}, incomplete, std::make_unique<AsyncBackend>()); });
+    auto backend = std::make_unique<AsyncBackend>(); backend->nodes[0].slots = 8;
+    auto query = owner.create_query("parallel-callbacks", root, {}, {}, callbacks, std::move(backend));
+    struct Release { AsyncGate &a, &b, &c; ~Release() { a.open(); b.open(); c.open(); } } release{prepare_gate, read_gate, confirm_gate};
+    query->initialize({}, false);
+    std::vector<RemoteTask> tasks;
+    for (uint32_t i = 0; i < 8; ++i) tasks.push_back(simulated_task("parallel-callbacks", 1, i));
+    query->submit_tasks({1, 1}, std::move(tasks));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto wait = [&](const auto &predicate) {
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now() < deadline, "concurrent callback fixture did not progress");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const auto peer = [&](const std::string &name) {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        NetworkSchedulingCallbacks hooks;
+        hooks.check_cancelled = [] {}; hooks.submit_fenced = [](const auto &action) { action(); }; hooks.event = [](const auto &) {};
+        hooks.prepare_result = [done](const auto &, const auto &, const auto &) {
+            return PreparedTaskResult{{}, {std::string(64, 'a')}, [done] { done->store(true); }};
+        };
+        auto other = owner.create_query(name, root / name, {}, {}, hooks, std::make_unique<AsyncBackend>());
+        other->initialize({}, false); other->submit_tasks({1, 1}, {simulated_task(name, 1, 0)});
+        wait([&] { return done->load(); });
+        other->detach();
+    };
+    wait([&] { return prepare_calls == 2; }); peer("prepare-peer");
+    check(prepare_calls == 2 && read_calls == 0, "blocked preparation exceeded bound or reached result phase");
+    prepare_gate.open();
+    wait([&] { return read_calls == 2; }); peer("read-peer");
+    check(read_calls == 2 && confirm_calls == 0, "blocked reads exceeded bound or confirmed partial candidate");
+    read_gate.open();
+    wait([&] { return confirm_calls == 1 && read_calls >= 4; }); peer("confirm-peer");
+    check(confirm_calls == 1 && selected == 0, "confirmation fence did not retain stateful handoff");
+    confirm_gate.open(); wait([&] { return selected == 8; });
+    std::vector<TaskSetEvent> events; wait([&] { events = query->poll(); return !events.empty(); });
+    check(events.size() == 1 && events[0].results.size() == 8 && prepare_peak == 2 && read_peak == 2 && confirm_peak == 1,
+        "bounded callback pipeline lost results or concurrency");
+    query->detach();
+    std::cout << "PASS callback concurrency: preparation=2, result reads=2, confirmation=1; peers progress behind all gates\n";
+}
+void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
+    TaskSchedulerImpl owner;
+    AsyncGate gate;
+    std::atomic<unsigned> calls{0}, active{0}, selected{0};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    if (explicit_marker) callbacks.concurrent_preparation = [](const auto &) { return false; };
+    callbacks.prepare_attempt = [&](auto &) {
+        check(++active == 1, "stateful preparation overlapped another callback");
+        if (++calls == 1) gate.wait();
+        --active;
+    };
+    callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+    };
+    auto query = owner.create_query("serial-prepare", root, {}, {}, callbacks, std::make_unique<AsyncBackend>());
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    query->initialize({}, false);
+    query->submit_tasks({1, 1}, {simulated_task("serial-prepare", 1, 0), simulated_task("serial-prepare", 1, 1)});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    const auto wait = [&](const auto &predicate) {
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now() < deadline, "serial preparation fixture did not progress");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    wait([&] { return calls == 1; });
+    std::atomic<bool> peer_done{false};
+    auto peer_callbacks = callbacks;
+    peer_callbacks.prepare_attempt = {};
+    peer_callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { peer_done.store(true); }};
+    };
+    auto peer = owner.create_query("serial-peer", root / "peer", {}, {}, peer_callbacks, std::make_unique<AsyncBackend>());
+    peer->initialize({}, false); peer->submit_tasks({1, 1}, {simulated_task("serial-peer", 1, 0)});
+    wait([&] { return peer_done.load(); });
+    check(calls == 1, "legacy or explicitly stateful preparation lost serialization");
+    gate.open(); wait([&] { return selected == 2; });
+    std::vector<TaskSetEvent> events; wait([&] { events = query->poll(); return !events.empty(); });
+    check(calls == 2 && active == 0 && events.size() == 1, "serial preparation lost an Attempt");
+    query->detach(); peer->detach();
+}
+void cancel_result_read(const fs::path &root) {
+    TaskSchedulerImpl owner;
+    AsyncGate gate;
+    std::atomic<bool> cancelled{false};
+    std::atomic<unsigned> reads{0}, confirms{0}, selected{0}, releases{0};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [&] { if (cancelled.load()) throw Cancelled(); };
+    callbacks.submit_fenced = [&](const auto &action) { callbacks.check_cancelled(); action(); };
+    callbacks.event = [](const auto &) {};
+    callbacks.concurrent_preparation = [](const auto &) { return true; };
+    callbacks.read_result = [&](const auto &, const auto &, const auto &) {
+        ++reads; gate.wait(); return std::vector<std::string>{std::string(64, 'a')};
+    };
+    callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &hashes) {
+        ++confirms; return PreparedTaskResult{{}, hashes, [&] { ++selected; }};
+    };
+    SchedulingHooks hooks; hooks.release = [&](const auto &, const auto &) { ++releases; };
+    auto query = owner.create_query("cancel-read", root, {}, hooks, callbacks, std::make_unique<AsyncBackend>());
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    query->initialize({}, false);
+    query->submit_tasks({1, 1}, {simulated_task("cancel-read", 1, 0), simulated_task("cancel-read", 1, 1)});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (reads != 2) {
+        check(std::chrono::steady_clock::now() < deadline, "cancel-read fixture did not fill bounded read slots");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    cancelled.store(true);
+    bool accepted = false;
+    while (!accepted) {
+        check(std::chrono::steady_clock::now() < deadline, "cancellation was blocked by independent read");
+        try { query->poll(); } catch (const Cancelled &) { accepted = true; }
+    }
+    query->abandon(true); gate.open(); query->detach();
+    check(confirms == 0 && selected == 0 && releases == 0, "cancelled read confirmed, selected or freed unknown output");
+}
+void failed_result_read(const fs::path &root) {
+    TaskSchedulerImpl owner;
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {}; callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.event = [](const auto &) {};
+    std::atomic<unsigned> confirms{0};
+    callbacks.read_result = [](const auto &, const auto &, const auto &) -> std::vector<std::string> {
+        throw std::runtime_error("fixture output metadata rejected");
+    };
+    callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
+        ++confirms; return PreparedTaskResult{};
+    };
+    auto query = owner.create_query("failed-read", root, {}, {}, callbacks, std::make_unique<AsyncBackend>());
+    query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task("failed-read", 1, 0)});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    std::vector<TaskSetEvent> events;
+    while (events.empty()) {
+        check(std::chrono::steady_clock::now() < deadline, "failed read did not return to TaskSet owner");
+        events = query->poll();
+    }
+    check(events.size() == 1 && events[0].kind == TaskSetEventKind::Failed && events[0].reason.kind == TaskFailureKind::InvalidResult &&
+        confirms == 0, "read failure reached confirmation or changed classification");
+    query->detach();
+}
 void scheduling_cycle(const fs::path &root) {
     constexpr uint32_t task_count = 1024, worker_count = 256;
     auto backend = std::make_unique<AsyncBackend>();
@@ -832,9 +1008,10 @@ public:
         return AsyncBackend::status(worker,id);
     }
 };
-void delayed_stage_validation(const fs::path &root) {
+void delayed_stage_validation(const fs::path &root, bool split = false) {
     TaskSchedulerImpl scheduler;
     AsyncGate gate;
+    std::atomic<uint32_t> expected_attempt{0};
     std::vector<TaskIdentity> selected;
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled=[]{};
@@ -844,6 +1021,20 @@ void delayed_stage_validation(const fs::path &root) {
         if(task.spec.identity.task_id==0 && task.spec.identity.attempt_id==0)gate.wait();
         return PreparedTaskResult{{},{std::string(64,'a')},[&,id=task.spec.identity]{selected.push_back(id);}};
     };
+    if (split) {
+        callbacks.concurrent_preparation = [&](const RemoteTask &task) {
+            check(task.spec.identity.attempt_id == expected_attempt, "concurrency marker received stale Attempt identity");
+            return true;
+        };
+        callbacks.read_result = [&](const RemoteTask &task, const auto &, const auto &) {
+            if (task.spec.identity.task_id == 0 && task.spec.identity.attempt_id == 0) gate.wait();
+            return std::vector<std::string>{std::string(64, 'a')};
+        };
+        callbacks.confirm_result = [&](const RemoteTask &task, const auto &, const auto &, const auto &hashes) {
+            check(task.spec.identity.attempt_id == 1, "retired pure read entered stateful confirmation");
+            return PreparedTaskResult{{}, hashes, [&, id = task.spec.identity] { selected.push_back(id); }};
+        };
+    }
     auto query=scheduler.create_query("delayed",root,{}, {},callbacks,std::make_unique<DelayedValidationBackend>(gate));
     struct Release { AsyncGate &gate; ~Release(){gate.open();} } release{gate};
     query->initialize({},false);
@@ -856,9 +1047,11 @@ void delayed_stage_validation(const fs::path &root) {
     };
     const auto failed=next();
     check(gate.entered.load() && failed.kind==TaskSetEventKind::FetchFailed,"sibling failure did not retire blocked validation");
+    expected_attempt.store(1);
     query->submit_tasks({1,2},tasks());
-    gate.open();
+    if (!split) gate.open();
     const auto done=next();
+    gate.open();
     check(done.kind==TaskSetEventKind::Completed && done.execution.round==2 && selected.size()==2,
         "new Stage Attempt did not complete after old validation retired");
     for(const auto &id:selected)check(id.attempt_id==1,"old Stage validation selected a late output");
@@ -1103,6 +1296,11 @@ int main(int argc,char **argv) {
         pushed_task_status(root/"pushed-status");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS pushed status, duplicate/stale fences, retirement and loss\n";return 0;}
         async_completion_notification();
+        callback_concurrency(root / "callback-concurrency");
+        serial_prepare_callbacks(root / "legacy-preparation", false);
+        serial_prepare_callbacks(root / "stateful-preparation", true);
+        cancel_result_read(root / "cancel-read");
+        failed_result_read(root / "failed-read");
         sparse_task_events(root / "sparse-events");
         event_deadlines(root / "notice-deadline", false);
         event_deadlines(root / "admission-deadline", true);
@@ -1124,6 +1322,7 @@ int main(int argc,char **argv) {
             RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand})
             dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario,true);
         delayed_stage_validation(root / "delayed-stage-validation");
+        delayed_stage_validation(root / "delayed-stage-read", true);
         membership_loss_classification(); selected_worker_loss(root / "batch-loss");
         fifo(); stages(root); backend_close(root / "close"); dag_scheduling(root / "dag"); dag_scheduling(root / "restored", RecoveryScenario::Restored); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
         dag_scheduling(root / "shared-stale", RecoveryScenario::StaleConsumer);

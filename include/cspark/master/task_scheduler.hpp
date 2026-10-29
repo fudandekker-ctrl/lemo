@@ -32,6 +32,14 @@ struct NetworkSchedulingCallbacks {
     // Query-specific immutable capability checks, after reservation and before
     // request preparation/submission. Managed queries run this on the I/O pool.
     std::function<void(const RemoteTask &, const SchedulingWorker &)> validate_worker;
+    // Explicit opt-in: preparation must only touch request-local or separately
+    // synchronized data. Legacy/stateful callbacks remain query-serial.
+    std::function<bool(const RemoteTask &)> concurrent_preparation;
+    // Optional split result pipeline: independent reads precede query-serial
+    // confirmation. Neither phase may select an Attempt itself.
+    std::function<std::vector<std::string>(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> read_result;
+    std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &,
+        const std::vector<std::string> &)> confirm_result;
 };
 
 class TaskSchedulerImpl;
@@ -106,6 +114,8 @@ private:
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
     std::function<void()> wake_scheduler_;
     bool preparation_busy_ = false, validation_busy_ = false;
+    static constexpr size_t preparation_limit_ = 2, result_read_limit_ = 2;
+    size_t preparations_ = 0, result_reads_ = 0;
     std::vector<std::future<void>> background_;
     std::exception_ptr failure_;
     std::vector<TaskSetEvent> delivered_;

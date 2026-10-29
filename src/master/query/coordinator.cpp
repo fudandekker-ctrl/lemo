@@ -213,6 +213,10 @@ struct NetworkCoordinator::Impl {
                     "publication target reused across attempts");
             }
         };
+        callbacks.concurrent_preparation = [this](const RemoteTask &request) {
+            return !(native_write.prepare && is_table_output(request.spec)) &&
+                !(prepare_publication && request.spec.identity.stage_id == publication_stage);
+        };
         callbacks.validate_worker = [this](const RemoteTask &,const SchedulingWorker &worker) {
             if(!remote_result)return;
             check_cancelled();
@@ -231,13 +235,22 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             if(protocol!=1)throw WorkerCapabilityError("Worker does not support result lease protocol 1; upgrade matching Worker before cursor execution");
         };
-        callbacks.prepare_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+        callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+            validate_output_candidate(request, result);
+            // Opaque native confirmations retain their original ordering with
+            // digest access; only ordinary immutable outputs are read ahead.
+            if (request.publication || !request.native_write.empty()) return std::vector<std::string>{};
+            return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
+        };
+        callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
+            const std::vector<std::string> &hashes) {
             auto selected = std::make_shared<Selected>(select_output(request, worker, result));
             PreparedTaskResult prepared;
             if (selected->publication) prepared.publication_sha256 = selected->publication->sha256;
             if (selected->publication) prepared.output_sha256.push_back(selected->publication->sha256);
-            else prepared.output_sha256 = NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms))
-                .output_hashes(worker.incarnation, result);
+            else if (!request.native_write.empty()) prepared.output_sha256 = NetworkClient(worker.endpoint,
+                std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
+            else prepared.output_sha256 = hashes;
             selected->sha256 = prepared.output_sha256;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
@@ -333,18 +346,22 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+    void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
         check_cancelled();
         const auto &spec = request.spec;
         check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
         validate_result_layout(spec, result);
-        if (!request.native_write.empty()) {
-            check(bool(native_write.confirm), "native confirmation unavailable");
-            native_write.confirm(spec.identity, request.native_write, result);
-        }
         for (const auto &file : result.outputs) {
             check(file.path.parent_path() == "/objects" && file.path.filename().string() ==
                   remote_task_key(spec.identity) + output_suffix(spec.operation, file.port, file.partition), "unexpected artifact key");
+        }
+    }
+    Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+        validate_output_candidate(request, result);
+        const auto &spec = request.spec;
+        if (!request.native_write.empty()) {
+            check(bool(native_write.confirm), "native confirmation unavailable");
+            native_write.confirm(spec.identity, request.native_write, result);
         }
         if (request.publication) {
             check(result.outputs.size() == 1 && bool(confirm_publication), "invalid publication result");
