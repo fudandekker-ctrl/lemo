@@ -65,7 +65,10 @@ std::shared_ptr<DuckDBExecutor> WorkerNode::open_task() {
 void WorkerNode::configure(const WorkerResourceConfig &target) {
     validate_worker_resources(target);
     std::lock_guard<std::mutex> lock(mutex_);
-    if (target.mode != configuration_.mode || (target.mode == "fixed" && target.slots != configuration_.slots)) {
+    // A failed rebuild leaves no instance, even though configuration_ already
+    // names its target. Retrying that target must rebuild, never succeed empty.
+    if (instances_.empty() || target.mode != configuration_.mode ||
+        (target.mode == "fixed" && target.slots != configuration_.slots)) {
         for (const auto &instance : instances_) if (instance.use_count() != 1) throw std::runtime_error("resource rebuild requires drained connections");
         instances_.clear(); ++generation_; configuration_ = target;
         try { create_instances(); } catch (...) { instances_.clear(); throw; }

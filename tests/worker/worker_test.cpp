@@ -5,6 +5,7 @@
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <chrono>
 #include <future>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
@@ -180,6 +181,29 @@ int main() {
             check(rejected && manager->GetMaxMemory()==64000000 && shared_a->query("SELECT 1 WHERE current_setting('memory_limit')=format_bytes(64000000)").rows==1,
                 "failed memory reduction left config and pool inconsistent");
 
+        }
+        {
+            const auto directory=root/"rebuild-retry";
+            WorkerResourceConfig target{"shared",2,2,32000000,0,false};
+            WorkerNode retry(directory,target);target.mode="fixed";
+            // Fail after the first slot was created; partial instances must not
+            // survive, and retrying an identical target must really rebuild.
+            for (unsigned generation=1;generation<=2;++generation) {
+                const auto blocker=directory/("resources-"+std::to_string(generation))/"slot-1";
+                fs::create_directories(blocker.parent_path());
+                {std::ofstream file(blocker);file<<"test-owned path conflict";check(bool(file),"cannot create rebuild fault");}
+                bool failed=false;
+                try {retry.configure(target);}catch(const fs::filesystem_error &){failed=true;}
+                check(failed,"same-target retry falsely succeeded without rebuilding instances");
+                failed=false;
+                try {retry.open_task();}catch(const std::runtime_error &){failed=true;}
+                check(failed,"failed rebuild exposed a partial instance set");
+                check(fs::is_regular_file(blocker),"rebuild removed an unrelated conflicting path");
+            }
+            retry.configure(target);
+            auto first=retry.open_task(),second=retry.open_task();
+            check(first->instance()!=second->instance() && scalar(*first,"SELECT 42::BIGINT")==42 &&
+                scalar(*second,"SELECT 43::BIGINT")==43,"same-target retry did not restore all fixed instances");
         }
         for (const bool restoration_fails : {false, true}) {
             const uint64_t spill_limit = 64ULL * 1024 * 1024;
