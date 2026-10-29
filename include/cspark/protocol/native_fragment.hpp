@@ -2,6 +2,7 @@
 #include "cspark/common/schema.hpp"
 #include <cstdint>
 #include <string>
+#include <optional>
 #include <vector>
 
 namespace cspark {
@@ -19,6 +20,22 @@ struct NativePartitionContract {
 inline bool operator==(const NativePartitionContract &a, const NativePartitionContract &b) {
     return a.scope == b.scope && a.keys == b.keys;
 }
+enum class NativeTopNRole { Local, Global };
+struct NativeTopNKey {
+    uint32_t column_index = 0;
+    bool descending = false, nulls_first = false;
+};
+inline bool operator==(const NativeTopNKey &a,const NativeTopNKey &b) {
+    return a.column_index==b.column_index && a.descending==b.descending && a.nulls_first==b.nulls_first;
+}
+struct NativeTopNContract {
+    NativeTopNRole role = NativeTopNRole::Local;
+    uint64_t limit = 0, offset = 0;
+    std::vector<NativeTopNKey> keys;
+};
+inline bool operator==(const NativeTopNContract &a,const NativeTopNContract &b) {
+    return a.role==b.role && a.limit==b.limit && a.offset==b.offset && a.keys==b.keys;
+}
 inline constexpr const char *native_fragment_build_id =
     "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-1";
 struct NativeTaskSource {
@@ -35,6 +52,8 @@ struct NativeTaskFragment {
     std::vector<NativeTaskSource> sources;
     Schema output_schema;
     NativePartitionContract partitioning = {};
+    bool state_codec = false;
+    std::optional<NativeTopNContract> topn;
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

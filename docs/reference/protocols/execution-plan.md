@@ -58,8 +58,15 @@ Task 保存 task ID、兼容分区字段与精确输入集合。输入按 produc
 
 ## 原生 Stage
 
+局部 Top-N 的格式 5 仍使用保存图 v13。可选 Local/Global 元数据不覆盖原输入分区 scope/keys，
+Local 只能经唯一 Gather 交给唯一终端单 Task Global；两端候选 Schema、排序列位置/方向/NULL 顺序
+与 K=limit+offset 一致，禁止结果暴露及绕过该 Gather 的读取。完整生产者覆盖沿既有校验，
+Worker 分别重算真实图与底层域证明，不能从信封角色直接推断图安全。
+状态 codec 在格式 5 内显式保存；见[Task v11](task.md#task-v11-局部-top-n-候选配对)。
+
+
 v13 的每个 Stage 在 `local_plan` 前保存 `native_plan "原生值合同文本"`。
-当前只准入全部 Stage 均为原生格式 2、3 或 4 的图；local_plan/task_plan 必须为空，
+当前只准入全部 Stage 均为原生格式 2、3、4 或 5 的图；local_plan/task_plan 必须为空，
 不混合旧片段、表输出、Range、Broadcast、倾斜或任务专属片段。
 所有原生任务仍使用 LocalPlan 操作码，计算载荷由 native_fragment 互斥区分。
 

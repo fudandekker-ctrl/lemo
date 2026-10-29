@@ -233,3 +233,5 @@
 - [原生单源查询与聚合](native-single-source.md)：单源值合同、单 Stage 读取、两 Stage 聚合及验证边界。
 
 - [原生全局排序与切片](native-order-limit.md)：完整 Gather 后 ORDER BY/Top-N/LIMIT/OFFSET，局部 Top-N 的保留边界。
+
+- [原生局部 Top-N 候选](native-local-topn.md)：显式角色与 Task v11、完整 Gather 配对及候选行数验证。

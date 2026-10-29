@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v7 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v11 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 7 / Remote 7；托管集群允许 Task 5、6 或 7 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 11 / Remote 7；托管集群接受 Task 5..11 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -99,7 +99,7 @@ HashAggregate 的多任务输入必须为匹配键的 Shuffle，沿用完整覆�
 
 原生格式 3 沿用格式 2 的字段布局，表示载荷含固定 DuckDB 状态值 codec；所有该格式的
 生产/消费 Task 均要求 v9，包括 scope 为 Single 或 HashAggregate 的最终合并片段。
-当前 Worker 最大 Task 能力为 10，Remote 仍为 7，Registry 接受 Task 5..10。
+当前 Worker 最大 Task 能力为 11，Remote 仍为 7，Registry 接受 Task 5..11。
 客户端按片段格式/作用域检查最低能力，旧 Worker 在接收状态任务前拒绝，不降级重提。
 Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍按原版本读取。
 
@@ -124,9 +124,9 @@ NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
 ### Task v10 Join 分布复用的完整聚合
 
 原生格式 4 沿用格式 2 字段布局，不含状态 codec，仅用于 HashJoinAggregate(5)。
-该作用域必须使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过
-修改版本号相互重解释。客户端在派发前检查最低能力，Worker 最大能力 10，
-Registry 接受兼容的 Task 5..10，Remote 能力仍为 7。
+格式 4 的该作用域使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过
+修改版本号相互重解释。客户端在派发前检查最低能力，Worker 最大能力 11，
+Registry 接受兼容的 Task 5..11，Remote 能力仍为 7。
 
 片段保留完整 Aggregate/HAVING/Project，两个输入仍是成对 Join Hash 端口。Worker
 从实际原生图重新证明普通分组键继承同一个 INNER Join Hash 等值键，再提取两侧
@@ -253,3 +253,29 @@ master 在 ProjectSet 原消费位置检查该状态，空 seed 或 LIMIT 0 不�
 非空 seed 必须报零步长错误，即使系列范围本身为空。状态不是普通常量折叠错误，
 沿现有显式守卫的原生 VOLATILE 属性执行。新计划标为 v70，旧 reader 明确拒绝；
 v1–v69 的原状态含义不变，v69 的字面状态 4 也拒绝。
+
+### Task v11 局部 Top-N 候选配对
+
+原生格式 5 沿用分区合同字段，在 `native_partition` / `native_key` 后增加：
+
+```text
+native_topn role limit offset state_codec key_count
+native_order_key column_index descending nulls_first
+...
+```
+
+role 为 Local(0) 或 Global(1)。limit 必须为正，limit/offset 及其和不超过 INT64_MAX；
+keys 非空且最多 10000。列为已核验候选 Schema 内零基位置：Local 使用完整 output_schema，
+Global 使用唯一输入 source.schema。方向与 NULL 顺序必须与真实 TopN 的直接列绑定匹配。
+显式 state_codec 标志与真实图核对，支持局部候选包住原有状态合并/解码图；
+旧格式 3 仍按原隐式状态格式读取，不能向旧格式添加显式标志或新元数据。
+
+Local 必须 offset=0，保留底层 RowLocal/HashJoin/HashAggregate/HashJoinAggregate scope 与 keys；
+不能用 PartialAggregate 或 Single。Worker 要求 Local 根为有限 TopN、无 unpruned_offset，
+剥去该根后重新推导底层合同；Global 可有上层投影，但真实 TopN 的 limit/offset/orders 必须
+对应单输入代理及声明，分区合同仍为 Single。同形节点的用途由显式角色和 Stage 配对共同证明。
+
+两种角色均使用 Task v11；当前 Worker 最大能力为 11、Remote 仍为 7，旧格式 1..4 编码不变。
+ExecutionPlan 禁止 Local 成为结果、表输出或旁路输入，只能经唯一 Gather 交给唯一终端 Global
+Task；候选 Schema/keys 相同且 local.limit=global.limit+global.offset，完整生产者覆盖继续严格校验。
+见[执行图](execution-plan.md#原生-stage)与[验证记录](../../work-items/native-local-topn.md)。

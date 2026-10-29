@@ -8,6 +8,7 @@ NativeFragmentSource native_source_definition(const NativeTaskSource &source);
 Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &types);
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema);
+NativeLogicalPlan restore_native_task_plan(duckdb::Connection &connection, const NativeTaskFragment &fragment);
 struct NativeFileInput {
     uint32_t port = 0;
     std::vector<std::string> locations;

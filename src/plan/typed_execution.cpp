@@ -189,7 +189,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4), "native Stage requires format 2, 3 or 4");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5), "native Stage requires format 2 through 5");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -240,6 +240,41 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     }
     require(stages.count(plan.result_stage), "missing result stage");
     if (native) {
+        // A local candidate fragment never exposes a terminal result. Its sole
+        // edge must be paired with the exact global ordering and complete domain.
+        for(const auto &stage:plan.stages)if(stage.native_fragment->topn) {
+            const auto &fragment=*stage.native_fragment;const auto &topn=*fragment.topn;
+            if(topn.role==NativeTopNRole::Local) {
+                require(stage.id!=plan.result_stage && !stage.table_output && stage.exchanges.size()==1 &&
+                    stage.exchanges[0].kind==ExchangeKind::Gather,"local Top-N requires one nonterminal Gather");
+                const auto &edge=stage.exchanges[0];size_t consumers=0;
+                for(const auto &child:plan.stages)for(const auto &task:child.tasks)for(const auto &port:task.input_ports) {
+                    const bool reads_candidates=std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto index) {
+                        const auto &ref=task.inputs.at(index).producer;
+                        return ref && ref->stage_id==stage.id && ref->port==edge.port;
+                    });
+                    if(port.exchange!=edge.id && !reads_candidates)continue;
+                    require(port.exchange==edge.id,"local Top-N candidates require their Gather edge");
+                    ++consumers;
+                    require(child.native_fragment && child.native_fragment->topn &&
+                        child.native_fragment->topn->role==NativeTopNRole::Global && child.tasks.size()==1 &&
+                        task.input_ports.size()==1 && port.kind==PartitionReadKind::Gather,"local Top-N requires paired global consumer");
+                    const auto &global=*child.native_fragment->topn;
+                    require(topn.keys==global.keys && topn.limit==global.limit+global.offset &&
+                        fragment.output_schema==child.native_fragment->sources[0].schema,"local/global Top-N ordering mismatch");
+                }
+                require(consumers==1,"local Top-N must have one global consumer");
+            } else {
+                require(stage.id==plan.result_stage && stage.exchanges.empty() && stage.tasks.size()==1 &&
+                    stage.tasks[0].input_ports.size()==1 && stage.tasks[0].input_ports[0].kind==PartitionReadKind::Gather,
+                    "global Top-N requires terminal complete Gather");
+                const auto &read=stage.tasks[0].input_ports[0];const auto edge=exchanges.find(read.exchange);
+                require(edge!=exchanges.end(),"global Top-N Gather missing");
+                const auto &parent=*stages.at(edge->second.first);
+                require(parent.native_fragment && parent.native_fragment->topn &&
+                    parent.native_fragment->topn->role==NativeTopNRole::Local,"global Top-N requires local candidates");
+            }
+        }
         require(plan.partition_rule == PartitionRule::DuckDBHash, "native Stage requires DuckDB hash rule");
         for (const auto &stage : plan.stages) {
             for (const auto &exchange : stage.exchanges)

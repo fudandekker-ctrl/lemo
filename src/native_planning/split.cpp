@@ -12,11 +12,13 @@
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <algorithm>
 #include <map>
 #include <set>
+#include <limits>
 #include <stdexcept>
 
 namespace cspark {
@@ -281,12 +283,15 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     using O=d::LogicalOperatorType;
     auto *op=consumer.root.get();d::unique_ptr<d::LogicalOperator> *cut=nullptr;
     bool sorted=false,limited=false,topn=false;
+    d::LogicalTopN *candidate_order=nullptr;
+    size_t global_operators=0;
     while(op->children.size()==1) {
         if(op->type==O::LOGICAL_ORDER_BY || op->type==O::LOGICAL_LIMIT || op->type==O::LOGICAL_TOP_N) {
             sorted=sorted || op->type==O::LOGICAL_ORDER_BY || op->type==O::LOGICAL_TOP_N;
             limited=limited || op->type==O::LOGICAL_LIMIT || op->type==O::LOGICAL_TOP_N;
             topn=topn || op->type==O::LOGICAL_TOP_N;
-            cut=&op->children[0];
+            cut=&op->children[0];++global_operators;
+            if(op->type==O::LOGICAL_TOP_N)candidate_order=&op->Cast<d::LogicalTopN>();
         } else if(op->type!=O::LOGICAL_PROJECTION)break;
         op=op->children[0].get();
     }
@@ -297,6 +302,31 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     const auto old_bindings=producer.root->GetColumnBindings();
     const auto schema=native_intermediate_schema(producer.types);
     for(const auto &field:schema)producer.names.emplace_back(field.name);
+    std::string pruning_reason="requires a finite direct-column Top-N";
+    std::optional<NativeTopNContract> requested_topn;
+    if(candidate_order && global_operators==1 && cut==&candidate_order->children[0] &&
+        candidate_order->limit>0 && !candidate_order->unpruned_offset.IsValid()) {
+        const auto maximum=static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+        if(candidate_order->limit<=maximum && candidate_order->offset<=maximum-candidate_order->limit) {
+            NativeTopNContract contract{NativeTopNRole::Global,candidate_order->limit,candidate_order->offset,{}};
+            bool direct=!candidate_order->orders.empty();
+            for(const auto &order:candidate_order->orders) {
+                if(order.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) {direct=false;break;}
+                const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
+                const auto found=std::find(old_bindings.begin(),old_bindings.end(),ref.Binding());
+                if(ref.Depth() || found==old_bindings.end()) {direct=false;break;}
+                const auto index=static_cast<uint32_t>(found-old_bindings.begin());
+                if(index>=producer.types.size() || producer.types[index]!=ref.GetReturnType() ||
+                    (order.type!=d::OrderType::ASCENDING && order.type!=d::OrderType::DESCENDING) ||
+                    (order.null_order!=d::OrderByNullType::NULLS_FIRST && order.null_order!=d::OrderByNullType::NULLS_LAST)) {
+                    direct=false;break;
+                }
+                contract.keys.push_back({index,order.type==d::OrderType::DESCENDING,
+                    order.null_order==d::OrderByNullType::NULLS_FIRST});
+            }
+            if(direct)requested_topn=std::move(contract);
+        } else pruning_reason="candidate bound exceeds INT64_MAX";
+    }
     connection.context->RunFunctionInTransaction([&] {
         d::vector<d::unique_ptr<d::Expression>> fields;
         for(size_t i=0;i<old_bindings.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(
@@ -307,6 +337,37 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     });
     auto result=aggregate?lower_native_aggregate(connection,producer,sources,schema,buckets):
         lower_native_query(connection,producer,sources,schema,buckets);
+    std::optional<NativeTaskFragment> local_candidates;
+    if(requested_topn) {
+        const auto &parent=result.stages.back();
+        const auto scope=parent.native_fragment->partitioning.scope;
+        const bool partitioned=scope==NativePartitionScope::RowLocal || scope==NativePartitionScope::HashJoin ||
+            scope==NativePartitionScope::HashAggregate || scope==NativePartitionScope::HashJoinAggregate;
+        if(parent.tasks.size()>1 && partitioned) {
+            // Rebuild only the terminal computation in a private proxy context.
+            // In particular, Join Exchange ports must not overwrite this global
+            // consumer's independent input proxy definitions.
+            d::Connection local_connection(d::DatabaseInstance::GetDatabase(*owner.context));
+            auto local=restore_native_task_plan(local_connection,*parent.native_fragment);
+            local_connection.context->RunFunctionInTransaction([&] {
+                const auto bindings=local.root->GetColumnBindings();
+                require(bindings.size()==schema.size() && local.types==producer.types,"local Top-N output signature");
+                d::vector<d::BoundOrderByNode> orders;
+                for(const auto &key:requested_topn->keys)orders.emplace_back(
+                    key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,
+                    d::make_uniq<d::BoundColumnRefExpression>(local.types[key.column_index],bindings[key.column_index]));
+                // A fresh node has no global dynamic filter or row-group pruning
+                // offset. Each partition keeps K candidates, never a local OFFSET.
+                auto top=d::make_uniq<d::LogicalTopN>(std::move(orders),
+                    requested_topn->limit+requested_topn->offset,0);
+                top->children.push_back(std::move(local.root));top->ResolveOperatorTypes();
+                local.root=std::move(top);
+            });
+            local_candidates=native_task_fragment(serialize_native_topn_fragment(local_connection,local,NativeTopNRole::Local),
+                parent.native_fragment->sources,schema);
+        } else pruning_reason=parent.tasks.size()<=1?"one upstream Task":"upstream fragment has no independent complete domain";
+    }
     uint32_t port=1;std::set<uint32_t> used;
     for(const auto &source:sources)used.insert(source.source.port);
     while(port<=128 && used.count(port))++port;
@@ -326,7 +387,15 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     auto &parent=result.stages.back();const auto parent_id=parent.id;
     parent.exchanges.push_back({exchange_id,0,ExchangeKind::Gather,1,0});
     PlanStage final;final.id=parent_id+1;
-    final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{exchange},std::move(output_schema));
+    if(local_candidates) {
+        auto global=native_task_fragment(serialize_native_topn_fragment(connection,consumer,NativeTopNRole::Global),{exchange},output_schema);
+        if(global.topn && *global.topn==*requested_topn && local_candidates->topn &&
+            local_candidates->topn->keys==global.topn->keys) {
+            parent.native_fragment=std::move(*local_candidates);final.native_fragment=std::move(global);
+        } else pruning_reason="global candidate ordering identity mismatch";
+    }
+    if(!final.native_fragment)
+        final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{exchange},std::move(output_schema));
     require(final.native_fragment->partitioning.scope==NativePartitionScope::Single,"global order requires complete input");
     PlanTask task;task.id=0;PlanInputPort input;input.port=port;input.kind=PartitionReadKind::Gather;input.exchange=exchange_id;
     for(const auto &producer_task:parent.tasks) {
@@ -335,7 +404,11 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     }
     task.input_ports.push_back(std::move(input));task.output_ports={{0,OutputLayout::Single,1,0,0}};
     final.tasks.push_back(std::move(task));result.result_stage=final.id;result.stages.push_back(std::move(final));
-    result.strategy_reason+=topn?" / global Gather / DuckDB Top-N (no partition-local pruning)":
+    if(result.stages.back().native_fragment->topn) {
+        result.strategy_reason+=" / partition-local Top-N candidates " +
+            std::to_string(requested_topn->limit+requested_topn->offset) +
+            " / global Gather / final Top-N with OFFSET/LIMIT";
+    } else result.strategy_reason+=topn?(" / global Gather / DuckDB Top-N (no partition-local pruning: "+pruning_reason+")"):
         sorted?(limited?" / global Gather / ORDER BY and LIMIT/OFFSET (no partition-local pruning)":
             " / global Gather / ORDER BY (no partition-local pruning)"):
         " / global Gather / LIMIT/OFFSET (no partition-local pruning)";

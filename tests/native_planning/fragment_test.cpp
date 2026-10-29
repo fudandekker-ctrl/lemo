@@ -605,6 +605,11 @@ void global_order_stage_contracts() {
     NativeSourceFiles b{{2,"dimension@snapshot-7",{{1,"k",{},true},{2,"label",{TypeKind::Varchar,0,0},true}}},{"/dimension.parquet"}};
     const Schema output{{1,"v",{},true}};
     const std::string from=" FROM cspark_fragment_input_1() x";
+    const auto restore_on_receiver=[](const NativeTaskFragment &fragment) {
+        d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+        const auto restored=restore_native_task_plan(receiver,fragment);
+        require(bool(restored.root),"receiver did not reconstruct native Top-N");
+    };
     for(const auto &tail:std::vector<std::string>{" ORDER BY x.k DESC NULLS FIRST,x.v ASC LIMIT 3 OFFSET 2",
         " ORDER BY x.k DESC NULLS FIRST", " LIMIT 3 OFFSET 2", " OFFSET 3"}) {
         auto plan=plan_native_query(connection,parse(connection,"SELECT x.v"+from+tail));
@@ -617,8 +622,38 @@ void global_order_stage_contracts() {
         const auto &task=lowered.stages.back().tasks.front();
         require(task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Gather && task.inputs.size()==3,
             "global order must gather every source partition");
-        require(lowered.strategy_reason.find("no partition-local pruning")!=std::string::npos,
-            "global order strategy must describe pruning boundary");
+        if(tail.find("ORDER BY")!=std::string::npos && tail.find("LIMIT 3")!=std::string::npos) {
+            const auto &local=*lowered.stages.front().native_fragment;
+            const auto &global=*lowered.stages.back().native_fragment;
+            require(local.format_version==5 && global.format_version==5 && local.topn && global.topn &&
+                local.topn->role==NativeTopNRole::Local && global.topn->role==NativeTopNRole::Global &&
+                local.topn->limit==5 && local.topn->offset==0 && global.topn->limit==3 && global.topn->offset==2 &&
+                local.topn->keys==global.topn->keys && local.partitioning.scope==NativePartitionScope::RowLocal,
+                "local Top-N must keep limit plus offset and pair the same global order");
+            require(lowered.strategy_reason.find("partition-local Top-N candidates 5")!=std::string::npos,
+                "local candidate pruning missing from strategy");
+            auto terminal=lowered;terminal.result_stage=terminal.stages.front().id;
+            fails([&]{validate_plan(terminal);},"");
+            auto unmatched=lowered;unmatched.stages.back().native_fragment->topn->keys[0].descending=
+                !unmatched.stages.back().native_fragment->topn->keys[0].descending;
+            fails([&]{validate_plan(unmatched);},"");
+            auto wrong_offset=lowered;wrong_offset.stages.front().native_fragment->topn->offset=1;
+            fails([&]{validate_plan(wrong_offset);},"");
+            // These remain valid wire values. The receiver must compare each
+            // declaration to the actual serialized graph, not trust metadata.
+            restore_on_receiver(local);restore_on_receiver(global);
+            auto false_limit=local;++false_limit.topn->limit;
+            validate_native_task_fragment(false_limit);
+            fails([&]{restore_on_receiver(false_limit);},"");
+            auto false_global_offset=global;++false_global_offset.topn->offset;
+            validate_native_task_fragment(false_global_offset);
+            fails([&]{restore_on_receiver(false_global_offset);},"");
+            auto false_direction=local;
+            false_direction.topn->keys[0].descending=!false_direction.topn->keys[0].descending;
+            validate_native_task_fragment(false_direction);
+            fails([&]{restore_on_receiver(false_direction);},"");
+        } else require(lowered.strategy_reason.find("no partition-local pruning")!=std::string::npos,
+            "fallback strategy must describe pruning boundary");
         require(serialize_native_fragment(connection,plan).payload==before,"global split mutated original graph");
         auto missing=lowered;missing.stages.back().tasks[0].inputs.pop_back();
         missing.stages.back().tasks[0].input_ports[0].inputs.pop_back();
@@ -641,12 +676,33 @@ void global_order_stage_contracts() {
     }
     auto joined=plan_native_query(connection,parse(connection,"SELECT x.v"+from+
         " JOIN cspark_fragment_input_2() y ON x.k=y.k ORDER BY x.k,y.label LIMIT 4"));
-    require(lower_native_order(connection,joined,{a,b},output,5).stages.size()==4,"ordered Join stage layout");
+    const auto join_topn=lower_native_order(connection,joined,{a,b},output,5);
+    require(join_topn.stages.size()==4 && join_topn.stages[2].native_fragment->topn &&
+        join_topn.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
+        join_topn.stages[2].native_fragment->partitioning.keys.size()==2,
+        "local Top-N must preserve the Join input-domain proof");
     auto grouped=plan_native_query(connection,parse(connection,"SELECT x.k,count(*) AS n"+from+
         " GROUP BY x.k HAVING count(*)>0 ORDER BY n DESC,x.k LIMIT 4"));
     const Schema groups{{1,"k",{},true},{2,"n",{},true}};
-    require(lower_native_order(connection,grouped,{a},groups,5,true).stages.size()==3,
-        "ordered aggregate must gather finalized groups");
+    const auto group_topn=lower_native_order(connection,grouped,{a},groups,5,true);
+    require(group_topn.stages.size()==3 && group_topn.stages[1].native_fragment->topn &&
+        group_topn.stages[1].native_fragment->partitioning.scope==NativePartitionScope::HashAggregate &&
+        group_topn.stages[1].native_fragment->state_codec,
+        "local Top-N must retain complete grouped state finalization");
+    restore_on_receiver(*group_topn.stages[1].native_fragment);
+    auto missing_state_codec=*group_topn.stages[1].native_fragment;missing_state_codec.state_codec=false;
+    validate_native_task_fragment(missing_state_codec);
+    fails([&]{restore_on_receiver(missing_state_codec);},"");
+    auto one_source=a;one_source.files.resize(1);
+    auto ordered=plan_native_query(connection,parse(connection,"SELECT x.v"+from+" ORDER BY x.k LIMIT 3 OFFSET 2"));
+    const auto single_task=lower_native_order(connection,ordered,{one_source},output,5);
+    require(!single_task.stages.front().native_fragment->topn && !single_task.stages.back().native_fragment->topn &&
+        single_task.strategy_reason.find("one upstream Task")!=std::string::npos,"single Task should not use local Top-N pairing");
+    auto huge=plan_native_query(connection,parse(connection,"SELECT x.v"+from+
+        " ORDER BY x.k LIMIT 9223372036854775807 OFFSET 1"));
+    const auto overflow=lower_native_order(connection,huge,{a},output,5);
+    require(!overflow.stages.front().native_fragment->topn && !overflow.stages.back().native_fragment->topn,
+        "unrepresentable candidate bound must retain global-only slicing");
 }
 
 void native_query_compile_contracts() {

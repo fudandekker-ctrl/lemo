@@ -27,7 +27,8 @@ CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；�
 支持单个映射表的扫描/过滤/投影及普通聚合，也支持当前双表 INNER 等值 Join 子集；
 单表通常分别形成一 Stage 或两 Stage，具体以 Explain 为准。
 顶层 ORDER BY、LIMIT/OFFSET 在完整 Gather 后全局执行，支持多键 NULL 顺序和整数参数，
-NULL LIMIT 为无界、NULL OFFSET 为 0，暂不支持 WITH TIES。当前没有分区局部 Top-N 裁剪。
+NULL LIMIT 为无界、NULL OFFSET 为 0，暂不支持 WITH TIES。
+符合条件的多 Task Top-N 会先保留每个 Task 的 LIMIT+OFFSET 个候选，再全局合并；Explain 显示候选上限及回退原因。
 不支持时会明确拒绝；不会自动改走旧规划器。`off` 选择既有路径，但不会重解释已经缓存的原生计划。
 具体准入仍以[能力矩阵](../development/capabilities.md)为准。
 

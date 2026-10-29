@@ -466,6 +466,11 @@ def main():
             assert order_wire.startswith('CSPARK_NATIVE_QUERY 5 '),order_wire[:100]
             order_explain=distributed_explain(order_cases[2])
             assert 'Gather' in order_explain and order_explain.count(' native_fragment\n')==2,order_explain
+            local_topn_explain=distributed_explain(sql+' ORDER BY 1 DESC LIMIT 5 OFFSET 2')
+            assert 'partition-local Top-N candidates 7' in local_topn_explain and 'required_task_protocol 11' in local_topn_explain,local_topn_explain
+            grouped_topn_explain=distributed_explain(order_cases[4])
+            assert 'partition-local Top-N candidates 4' in grouped_topn_explain and 'required_task_protocol 11' in grouped_topn_explain,grouped_topn_explain
+
             cli_wire.write_text(order_wire)
             order_cli=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert order_cli.count(' native_fragment\n')==2 and 'Gather' in order_cli,order_cli

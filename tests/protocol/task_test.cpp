@@ -155,6 +155,28 @@ void protocol_tests(const fs::path &root) {
             cspark::encode_task_spec(cspark::decode_task_spec(version10))==version10,"reused Join aggregate Task v10 roundtrip");
         auto downgraded10=version10;downgraded10.replace(0,std::string("CSPARK_TASK 10").size(),"CSPARK_TASK 9");
         rejects([&]{cspark::decode_task_spec(downgraded10);},"reused Join aggregate accepted Task v9 downgrade");
+        auto candidates=aggregate;candidates.native_fragment->format_version=5;
+        candidates.native_fragment->state_codec=true;
+        candidates.native_fragment->topn=cspark::NativeTopNContract{cspark::NativeTopNRole::Local,7,0,{{0,true,false}}};
+        const auto version11=cspark::encode_task_spec(candidates);
+        require(version11.rfind("CSPARK_TASK 11\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version11))==version11 &&
+            cspark::decode_task_spec(version11).native_fragment->state_codec,"native local Top-N Task v11 roundtrip");
+        auto downgraded11=version11;downgraded11.replace(0,std::string("CSPARK_TASK 11").size(),"CSPARK_TASK 10");
+        rejects([&]{cspark::decode_task_spec(downgraded11);},"native local Top-N accepted Task v10 downgrade");
+        auto final_topn=candidates;final_topn.native_fragment->state_codec=false;
+        final_topn.native_fragment->partitioning={cspark::NativePartitionScope::Single,{}};
+        final_topn.native_fragment->topn=cspark::NativeTopNContract{cspark::NativeTopNRole::Global,4,3,{{0,true,false}}};
+        require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(final_topn)))==cspark::encode_task_spec(final_topn),"native global Top-N Task v11 roundtrip");
+        for(unsigned which=0;which<6;++which) {
+            auto bad=candidates;
+            if(which==0)bad.native_fragment->topn->offset=1;
+            if(which==1)bad.native_fragment->topn->limit=0;
+            if(which==2)bad.native_fragment->topn->keys[0].column_index=1;
+            if(which==3)bad.native_fragment->partitioning={cspark::NativePartitionScope::Single,{}};
+            if(which==4)bad.native_fragment->topn.reset();
+            if(which==5)bad.native_fragment->format_version=3;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid native Top-N contract accepted");
+        }
         states.native_fragment->format_version=2;
         rejects([&]{cspark::encode_task_spec(states);},"partial state accepted native format 2");
         auto invalid=partitioned;invalid.output_ports[0].key_field=999;

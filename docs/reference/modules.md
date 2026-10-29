@@ -58,7 +58,10 @@ Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-ne
 仍归 plan，PG 直接 RangeTblRef 的绑定与缓存适配仍归 frontend，不新增 Worker 协议或状态权威。
 `split.cpp::lower_native_order` 保留顶部 Order/TopN/Limit 原生链，先降低下方来源/Join/聚合，
 再经现有完整 Gather 接回单 Task 全局执行；`query.cpp` 构造已绑定值语义对应的修饰节点。
-不放宽 RowLocal/Single，不新增分区局部 Top-N、任务协议或调度状态权威。
+局部候选通过显式 Local/Global 元数据保留原 RowLocal/Join/分组域证明，
+`fragment.cpp` 在 Worker 重建时核对真实 TopN，`typed_execution.cpp` 校验唯一完整 Gather 配对。
+`task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
+格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

@@ -254,6 +254,13 @@ std::string describe_plan(const ExecutionPlan &plan) {
                 << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
                 << "required_task_protocol " << native_task_protocol(*stage.native_fragment) << '\n';
             else out << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
+            if(stage.native_fragment && stage.native_fragment->topn) {
+                const auto &topn=*stage.native_fragment->topn;
+                out << "topn " << (topn.role==NativeTopNRole::Local?"local":"global")
+                    << " limit " << topn.limit << " offset " << topn.offset << '\n';
+                for(const auto &key:topn.keys)out << "topn_key " << key.column_index << " descending " << key.descending
+                    << " nulls_first " << key.nulls_first << '\n';
+            }
             for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
                 << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
             for (const auto &task : stage.tasks) {

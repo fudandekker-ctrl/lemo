@@ -54,7 +54,8 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.state_codec=fragment.format_version==3;
+    result.state_codec=fragment.format_version==3 || (fragment.format_version==5 && fragment.state_codec);
+    result.topn=fragment.topn;
     return result;
 }
 } // namespace
@@ -94,10 +95,22 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
             key.field = source->schema[key.field].id;
         }
     }
+    if(fragment.topn){result.format_version=5;result.topn=fragment.topn;result.state_codec=fragment.state_codec;}
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types != fragment.types)
         throw std::invalid_argument("native task output schema differs from compiled signature");
+    return result;
+}
+NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
+    validate_native_task_fragment(fragment);std::vector<NativeFragmentInput> inputs;
+    for(const auto &source:fragment.sources) {
+        auto definition=native_source(source);register_native_fragment_source(connection,definition);
+        inputs.push_back({std::move(definition),connection.TableFunction(native_source_function(source.port))->GetQueryNode()});
+    }
+    NativeLogicalPlan result;
+    result.root=restore_native_fragment(connection,native_fragment(fragment),inputs);
+    for(const auto &field:fragment.output_schema){result.names.emplace_back(field.name);result.types.push_back(native_type(field.type));}
     return result;
 }
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,

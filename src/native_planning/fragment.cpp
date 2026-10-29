@@ -19,6 +19,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <map>
 #include <mutex>
@@ -321,6 +322,43 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
     }
     return result;
 }
+NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role) {
+    require(role==NativeTopNRole::Local || role==NativeTopNRole::Global,"unknown native Top-N graph role");
+    auto *op=&root;
+    if(role==NativeTopNRole::Global)while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children[0].get();
+    require(op->type==d::LogicalOperatorType::LOGICAL_TOP_N && op->children.size()==1,"native Top-N graph shape");
+    const auto &top=op->Cast<d::LogicalTopN>();auto &child=*op->children[0];
+    require(!top.unpruned_offset.IsValid() && top.limit>0 && top.limit<=uint64_t(INT64_MAX) && top.offset<=uint64_t(INT64_MAX)-top.limit &&
+        (role!=NativeTopNRole::Local || top.offset==0),"native Top-N graph bounds");
+    NativeTopNContract result{role,top.limit,top.offset,{}};
+    std::vector<uint32_t> ports;
+    if(role==NativeTopNRole::Global)require(row_local(child,ports) && ports.size()==1,"global Top-N input proxy");
+    const auto bindings=child.GetColumnBindings();
+    for(const auto &order:top.orders) {
+        require(order.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,"native Top-N direct ordering key");
+        const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
+        require(ref.Depth()==0 && (order.type==d::OrderType::ASCENDING || order.type==d::OrderType::DESCENDING) &&
+            (order.null_order==d::OrderByNullType::NULLS_FIRST || order.null_order==d::OrderByNullType::NULLS_LAST),"native Top-N ordering direction");
+        const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
+        require(found!=bindings.end(),"native Top-N ordering binding");
+        const auto index=static_cast<uint32_t>(found-bindings.begin());
+        require(index<child.types.size() && child.types[index]==ref.GetReturnType(),"native Top-N ordering type");
+        uint32_t column=index;
+        if(role==NativeTopNRole::Global) {
+            const auto key=source_key(child,ref.Binding());require(key && key->port==ports[0],"global Top-N source ordering key");column=key->field;
+        }
+        result.keys.push_back({column,order.type==d::OrderType::DESCENDING,order.null_order==d::OrderByNullType::NULLS_FIRST});
+    }
+    require(!result.keys.empty(),"native Top-N requires ordering keys");return result;
+}
+NativePartitionContract topn_partition(d::LogicalOperator &root,NativeTopNRole role) {
+    if(role==NativeTopNRole::Global)return partition_contract(root);
+    require(root.type==d::LogicalOperatorType::LOGICAL_TOP_N && root.children.size()==1,"local Top-N root");
+    auto result=partition_contract(*root.children[0]);
+    require(result.scope==NativePartitionScope::RowLocal || result.scope==NativePartitionScope::HashJoin ||
+        result.scope==NativePartitionScope::HashAggregate || result.scope==NativePartitionScope::HashJoinAggregate,"local Top-N base partition scope");
+    return result;
+}
 } // namespace
 NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     check_version(); require(bool(plan.root), "missing native logical plan");
@@ -336,6 +374,15 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
         result.payload.assign(reinterpret_cast<const char *>(stream.GetData()), stream.GetPosition());
+    });
+    return result;
+}
+
+NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
+    auto result=serialize_native_fragment(connection,plan);
+    connection.context->RunFunctionInTransaction([&] {
+        result.topn=topn_contract(*plan.root,role);result.partitioning=topn_partition(*plan.root,role);
+        require(role!=NativeTopNRole::Global || result.partitioning->scope==NativePartitionScope::Single,"global Top-N complete domain");
     });
     return result;
 }
@@ -362,7 +409,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
-        const auto actual_partition=partition_contract(*root);
+        if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
+        const auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

@@ -626,6 +626,92 @@ void ordered_stages(const fs::path &root,const Worker &first,const Worker &secon
     }
     std::cout<<"PASS native global ordered rows, hidden keys, NULL precedence, LIMIT/OFFSET and complete Gather coverage\n";
 }
+void local_topn_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<fs::path> files;
+    std::string scan="read_parquet([";
+    for(uint32_t part=0;part<3;++part) {
+        const auto path=root/("local-topn-source-"+std::to_string(part)+".parquet");
+        const auto input="SELECT CASE WHEN i%23=0 THEN NULL ELSE i%120 END::BIGINT k,"
+            "CASE WHEN i%17=0 THEN NULL ELSE (i*7)%997 END::BIGINT v,"
+            "'top-'||lpad(i::VARCHAR,4,'0') AS unused FROM range("+std::to_string(part*240)+","+
+            std::to_string((part+1)*240)+") t(i)";
+        // Identical rows exercise bag multiplicity; unused resolves every observable tie.
+        oracle.query("COPY (WITH input_rows AS ("+input+") SELECT * FROM input_rows UNION ALL SELECT * FROM input_rows WHERE unused LIKE '%00') TO "+
+            sql_string(path.string())+" (FORMAT PARQUET)");
+        files.push_back(path);scan+=(part?",":"")+sql_string(path.string());
+    }
+    scan+="])";
+    const auto dimension=root/"local-topn-dimension.parquet";
+    oracle.query("COPY (SELECT i::BIGINT k,(i*10)::BIGINT v,'dimension-'||i::VARCHAR unused FROM range(120) t(i)) TO "+
+        sql_string(dimension.string())+" (FORMAT PARQUET)");
+    auto input=source("local-topn-source@fixed"),right=source("local-topn-dimension@fixed");right.port=2;
+    const std::string proxy="cspark_fragment_input_1()",rhs="cspark_fragment_input_2()";
+    const std::string ordering=" ORDER BY k DESC NULLS FIRST,v ASC NULLS LAST,unused ASC LIMIT 3 OFFSET 2";
+    struct Case {std::string sql;Schema output;bool aggregate=false,join=false,single_file=false,pruned=true;};
+    const Schema group_schema{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true},{4,"mean",{TypeKind::Double,0,0},true}};
+    const std::vector<Case> cases{
+        {"SELECT k,v,unused FROM "+proxy+ordering,columns()},
+        {"SELECT x.k,x.v,x.unused FROM "+proxy+" x JOIN "+rhs+
+            " y ON x.k=y.k ORDER BY x.k DESC,x.v ASC NULLS LAST,x.unused ASC LIMIT 3 OFFSET 2",columns(),false,true},
+        {"SELECT k AS g,count(*) AS n,CAST(sum(v) AS BIGINT) AS total,CAST(avg(v) AS DOUBLE) AS mean FROM "+proxy+
+            " GROUP BY k ORDER BY n DESC,g ASC NULLS LAST LIMIT 3 OFFSET 2",group_schema,true},
+        {"SELECT k,v,unused FROM "+proxy+ordering,columns(),false,false,true,false},
+        {"SELECT k,v,unused FROM "+proxy+" ORDER BY unused LIMIT 9223372036854775807 OFFSET 1",columns(),false,false,false,false}};
+    for(uint32_t test=0;test<cases.size();++test) {
+        const auto &item=cases[test];
+        const auto source_files=item.single_file?std::vector<fs::path>{files[0]}:files;
+        std::vector<NativeSourceFiles> sources{{input,source_files}};
+        if(item.join)sources.push_back({right,{dimension}});
+        auto plan=compile_order_automatic(item.sql,sources,item.output,item.aggregate);
+        require(plan.stages.size()>=2,"local Top-N lost global Stage");
+        const auto &parent=plan.stages[plan.stages.size()-2],&final=plan.stages.back();
+        if(item.pruned) {
+            require(parent.native_fragment->format_version==5 && final.native_fragment->format_version==5 &&
+                parent.native_fragment->topn && final.native_fragment->topn,"eligible Top-N did not carry paired format 5 contracts");
+            const auto &local=*parent.native_fragment->topn,&global=*final.native_fragment->topn;
+            require(local.role==NativeTopNRole::Local && global.role==NativeTopNRole::Global &&
+                local.limit==5 && local.offset==0 && global.limit==3 && global.offset==2 && local.keys==global.keys,
+                "local Top-N did not retain limit+offset candidates with zero local offset");
+            require(parent.native_fragment->partitioning.scope==(item.aggregate?NativePartitionScope::HashAggregate:
+                item.join?NativePartitionScope::HashJoin:NativePartitionScope::RowLocal),"Top-N discarded its base input-domain proof");
+            require(parent.native_fragment->state_codec==item.aggregate,"Top-N aggregate state codec flag was lost");
+            auto invalid=plan;invalid.result_stage=parent.id;rejects([&]{validate_plan(invalid);});
+            invalid=plan;invalid.stages.back().tasks[0].inputs.pop_back();invalid.stages.back().tasks[0].input_ports[0].inputs.pop_back();
+            rejects([&]{validate_plan(invalid);});
+            if(test==0) {
+                auto request=task(root,"old-local-topn",parent.id,*parent.native_fragment,{{files[0],fs::file_size(files[0])}},{});
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-local-topn-Worker");
+                old.set_rpc_handler([&](uint8_t command,const std::string &){
+                    require(command==worker_rpc::inventory_command,"local Top-N dispatched to Task v10 Worker");
+                    return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 10 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();
+                bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                require(rejected,"old Worker accepted local Top-N contract");
+            }
+        } else require(!parent.native_fragment->topn && !final.native_fragment->topn,
+            "ineligible Top-N did not preserve complete Gather fallback");
+        const auto parent_id=parent.id;const auto parent_tasks=parent.tasks.size();
+        plan=decode_plan(encode_plan(plan,"local-topn"),"local-topn");
+        const auto job=root/("local-topn-job-"+std::to_string(test));
+        NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);
+        auto expected=item.sql;
+        expected.replace(expected.find(proxy),proxy.size(),item.single_file?"read_parquet("+sql_string(files[0].string())+")":scan);
+        if(item.join)expected.replace(expected.find(rhs),rhs.size(),"read_parquet("+sql_string(dimension.string())+")");
+        require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),
+            "local Top-N changed global ordered rows case "+std::to_string(test));
+        if(item.pruned) {
+            const auto candidate_rows=selected_stage_rows(job,parent_id);
+            const auto complete_rows=item.aggregate?scalar(oracle,"SELECT count(*)::BIGINT FROM (SELECT k FROM "+scan+" GROUP BY k) complete_groups"):
+                item.join?scalar(oracle,"SELECT count(*)::BIGINT FROM "+scan+" x JOIN read_parquet("+sql_string(dimension.string())+") y ON x.k=y.k"):
+                scalar(oracle,"SELECT count(*)::BIGINT FROM "+scan);
+            require(candidate_rows<=5*parent_tasks && candidate_rows<static_cast<uint64_t>(complete_rows),
+                "local Top-N did not reduce selected candidate rows to K per Task");
+        }
+        size_t attempts=0;for(const auto &stage:plan.stages)attempts+=stage.tasks.size();
+        require(coordinator.attempts().size()==attempts,"local Top-N unexpectedly changed Stage Task domain");
+    }
+    std::cout<<"PASS paired local/global Top-N, candidate row reduction, offset, state codec and old Worker refusal\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -644,8 +730,9 @@ void run(const fs::path &executable,const fs::path &root) {
     aggregate_stages(root,first,second,a,b,oracle);
     single_source_stages(root,first,second,oracle);
     ordered_stages(root,first,second,oracle);
+    local_topn_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==10 && right.inventory(second.incarnation).task_protocol==10,
+    require(left.inventory(first.incarnation).task_protocol==11 && right.inventory(second.incarnation).task_protocol==11,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
