@@ -1489,7 +1489,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
         grouped{{1,"g",{TypeKind::Varchar},true},{2,"n",{},true},{3,"r",{},true}},
         fractions{{1,"k",{},true},{2,"p",{TypeKind::Double},false},{3,"c",{TypeKind::Double},false}},
         empty_frame{{1,"k",{},true},{2,"n",{},false},{3,"lo",{},true}};
-    struct Case {std::string sql;Schema schema;bool hash=true,ordered=false,empty=false,recovery=false;uint32_t windows=1;};
+    struct Case {std::string sql;Schema schema;bool hash=true,ordered=false,empty=false,recovery=false;uint32_t windows=1;bool complete_region=false;};
     const std::string bounded="(PARTITION BY unused ORDER BY k ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)";
     std::vector<Case> cases{
         {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input,pair},
@@ -1532,6 +1532,27 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             cases.push_back({"SELECT k,count(*) OVER "+frame+" AS n,min(v) OVER "+frame+" AS lo FROM "+input,empty_frame});
         }
     cases.push_back({"SELECT k,n FROM (SELECT k,count(*) OVER (PARTITION BY v ORDER BY k%10 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n FROM "+input+") d WHERE n>1 ORDER BY n,k LIMIT 5",pair,true,true});
+    const Schema values{{1,"k",{},true},{2,"a",{},true},{3,"b",{},true},{4,"c",{},true}},
+        tiles{{1,"k",{},true},{2,"n",{TypeKind::Integer},true}},
+        statistics{{1,"k",{},true},{2,"spread",{TypeKind::Double},true},{3,"variance",{TypeKind::Double},true}},
+        booleans{{1,"k",{},true},{2,"a",{TypeKind::Boolean},true},{3,"b",{TypeKind::Boolean},true}};
+    const std::string whole="(PARTITION BY unused ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+    cases.push_back({"SELECT k,lag(v) OVER "+whole+" AS a,lag(v,2) OVER "+whole+" AS b,lead(v,20,k) OVER "+whole+" AS c FROM "+input,values});
+    cases.push_back({"SELECT k,lag(v,-1,99) OVER "+whole+" AS a,lead(v,-2,88) OVER "+whole+" AS b,lag(v,k%3,NULL) OVER "+whole+" AS c FROM "+input,values});
+    cases.push_back({"SELECT k,first_value(v) OVER "+bounded+" AS a,last_value(v) OVER "+bounded+" AS b,nth_value(v,k%3+1) OVER "+bounded+" AS c FROM "+input,values});
+    cases.push_back({"SELECT k,first_value(v) OVER (PARTITION BY unused ORDER BY k%10 RANGE BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP) AS a,last_value(v) OVER (PARTITION BY unused ORDER BY k%10 GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE TIES) AS b,nth_value(v,NULL) OVER "+whole+" AS c FROM "+input,values});
+    cases.push_back({"SELECT k,CAST(ntile(CASE WHEN k%3=0 THEN NULL ELSE k%3+1 END) OVER "+whole+" AS INTEGER) AS n FROM "+input,tiles});
+    cases.push_back({"SELECT k,CAST(ntile(99) OVER (ORDER BY k) AS INTEGER) AS n FROM "+input,tiles,false});
+    cases.push_back({"SELECT k,lag(v,-1,99) OVER "+whole+" AS n FROM "+input,pair,true,false,false,true});
+    cases.push_back({"SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input,pair,true,false,true});
+    cases.push_back({"SELECT k,count(*) FILTER (WHERE k%2=0) OVER "+bounded+" AS n FROM "+input,pair});
+    cases.push_back({"SELECT k,stddev_pop(v) FILTER (WHERE k%2=0) OVER "+whole+" AS spread,var_samp(v) FILTER (WHERE k%2=0) OVER "+whole+" AS variance FROM "+input,statistics});
+    cases.push_back({"SELECT k,bool_and(v>1) FILTER (WHERE k%2=0) OVER "+whole+" AS a,bool_or(v>1) OVER "+whole+" AS b FROM "+input,booleans});
+    cases.push_back({"WITH q AS MATERIALIZED (SELECT k,v,unused FROM "+input+") SELECT k,lead(v,1,99) OVER "+whole+" AS n FROM q",pair,false});
+    cases.push_back({"SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" EXCEPT ALL SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" WHERE false",pair,true,false,false,false,1,true});
+    cases.push_back({"SELECT l.k,r.k AS rk,lag(r.v,1,99) OVER (PARTITION BY l.v ORDER BY l.k,r.k) AS n FROM "+input+" l JOIN "+input+" r ON l.v=r.v",joined});
+    cases.push_back({"SELECT g,n,last_value(n) OVER (ORDER BY g NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS r FROM (SELECT unused AS g,count(*) AS n FROM "+input+" GROUP BY ROLLUP(unused)) q",grouped,false});
+    bool values_guard_checked=false;
     for(uint32_t number=0;number<cases.size();++number) {
         const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
         auto plan=compile_automatic(item.sql,{fixed},item.schema);
@@ -1539,7 +1560,8 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
         for(const auto &stage:plan.stages)if(stage.native_fragment->window) {
             ++window_count;window_stage=&stage;
             const bool extended=stage.native_fragment->window_frames;
-            require(stage.native_fragment->format_version==(extended?9u:8u) && native_task_protocol(*stage.native_fragment)==(extended?15u:14u),
+            const bool window_values=native_task_protocol(*stage.native_fragment)==19;
+            require(stage.native_fragment->format_version==(window_values?12u:extended?9u:8u) && native_task_protocol(*stage.native_fragment)==(window_values?19u:extended?15u:14u),
                 "window graph did not retain its required Task capability");
             if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashWindow) {
                 ++hash_count;require(stage.tasks.size()==5 && stage.native_fragment->sources.size()==1 &&
@@ -1549,12 +1571,18 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             } else require(stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,
                 "unpartitioned window requires complete Single Task");
         }
-        require(window_count>=item.windows && (item.hash?hash_count>=item.windows:hash_count==0),
-            "window complete partition boundary missing case "+std::to_string(number));
+        if(item.complete_region)std::cout<<"window case "<<number<<" windows="<<window_count<<" hash="<<hash_count<<"\n"<<describe_plan(plan);
+        // A retained EXCEPT region owns its complete inputs in one Single
+        // Task. If DuckDB removes the empty RHS, the surviving window may
+        // instead retain its ordinary HashWindow proof. Both scopes above
+        // still require their complete input domain and exact Task coverage.
+        require(window_count>=item.windows && (item.complete_region || (item.hash?hash_count>=item.windows:hash_count==0)),
+            "window complete partition boundary missing case "+std::to_string(number)+
+            " windows="+std::to_string(window_count)+" hash="+std::to_string(hash_count)+"\n"+describe_plan(plan));
         for(const auto &file:source_files.files) {
             size_t reads=0;
             for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
-            require(reads==(item.empty?0u:number==15?2u:1u),"window fixed file domain changed case "+std::to_string(number));
+            require(reads==(item.empty?0u:item.sql.find(" l JOIN ")!=std::string::npos?2u:1u),"window fixed file domain changed case "+std::to_string(number));
         }
         if(number==0 || number==original_cases) {
             auto request=task(root,"old-window",window_stage->id,*window_stage->native_fragment,{},{});
@@ -1567,6 +1595,18 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             });old.start();bool rejected=false;
             try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"old Worker accepted native window");
+        }
+        if(!values_guard_checked)for(const auto &stage:plan.stages)if(native_task_protocol(*stage.native_fragment)==19) {
+            auto request=task(root,"old-window-values",stage.id,*stage.native_fragment,{},{});
+            request.spec.inputs={{source_files.files[0],fs::file_size(source_files.files[0])}};
+            request.spec.input_ports={{stage.native_fragment->sources[0].port,{0}}};
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-window-values-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"window values dispatched to Task v18 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 18 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task v18 Worker accepted native window values");values_guard_checked=true;break;
         }
         const auto window_stage_id=window_stage->id;
         plan=decode_plan(encode_plan(plan,"window"),"window");
@@ -1595,6 +1635,18 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
         for(size_t at=0;(at=expected.find(input,at))!=std::string::npos;at+=replacement.size())expected.replace(at,input.size(),replacement);
         if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),
             "window ordered mismatch case "+std::to_string(number));
+        else if(item.schema==statistics) {
+            const auto actual=ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+") ORDER BY ALL NULLS FIRST");
+            const auto reference=ordered_rows(oracle,"SELECT * FROM ("+expected+") q ORDER BY ALL NULLS FIRST");
+            require(actual.size()==reference.size(),"window statistics row count mismatch");
+            for(size_t row=0;row<actual.size();++row)for(size_t column=0;column<item.schema.size();++column) {
+                require(actual[row][column].has_value()==reference[row][column].has_value(),"window statistics NULL mismatch");
+                if(!actual[row][column])continue;
+                if(!column)require(actual[row][column]==reference[row][column],"window statistics identity mismatch");
+                else {const auto x=std::stod(*actual[row][column]),y=std::stod(*reference[row][column]);
+                    require((std::isnan(x)&&std::isnan(y)) || x==y || std::abs(x-y)<=1e-10*(1+std::abs(y)),"window statistics numerical mismatch");}
+            }
+        }
         else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) "
             "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
             "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"window bag mismatch case "+std::to_string(number));
@@ -1611,6 +1663,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             require(removed && invalidated==1 && repaired==1 && failed,"window input loss did not use existing lineage repair");
         } else require(coordinator.attempts().size()==tasks,"window Task domain duplicated or omitted");
     }
+    require(values_guard_checked,"window values capability fixture was optimized away");
     std::cout<<"PASS complete window partitions, ranking fractions, ROWS/RANGE/GROUPS exclusions, nested consumers and input repair\n";
 }
 // Aggregate kernels stay native; only complete groups may consume DISTINCT,
@@ -2047,7 +2100,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==18 && right.inventory(second.incarnation).task_protocol==18,
+    require(left.inventory(first.incarnation).task_protocol==19 && right.inventory(second.incarnation).task_protocol==19,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

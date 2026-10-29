@@ -344,6 +344,15 @@ int main(){
             rank.frame_unit=1;rank.start=0;rank.start_offset=0;Handle range_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(range_value),error.message);
             rank.function="percent_rank";rank.type=6;reference.type=6;rank_output.type=6;rank.frame_unit=0;rank.exclusion=0;
             Handle fractional_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(fractional_value),error.message);check(decode_bound_plan(cspark_pg_plan_wire(fractional_value.get())).native_query_version==11,"fractional ranking ABI version");
+            {
+                rank.function="lag";rank.type=0;reference.type=0;rank_output.type=0;const CsparkPgExpr *args[]={&id,&id,&id};rank.arguments=3;rank.argument=args;
+                Handle lag_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(lag_value),error.message);
+                const auto lag_wire=std::string(cspark_pg_plan_wire(lag_value.get()));check(decode_bound_plan(lag_wire).native_query_version==15,"value window ABI version");
+                rank.function="count";rank.arguments=1;const CsparkPgExpr *condition_args[]={&id};CsparkPgExpr condition{CSPARK_PG_IS_NOT_NULL,2,0,0,1,nullptr,condition_args};rank.filter=&condition;
+                Handle filtered(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(filtered),error.message);const auto filter_wire=std::string(cspark_pg_plan_wire(filtered.get()));check(decode_bound_plan(filter_wire).native_blocks[1].windows[0].filter!=nullptr,"window FILTER missing");
+                rank.filter=nullptr;Handle unfiltered(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(unfiltered) && !cspark_pg_native_signature(filter_wire.c_str(),unfiltered.get(),&error),"window FILTER signature changed silently");
+                rank.function="row_number";rank.arguments=0;rank.filter=&condition;Handle invalid_filter(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid_filter,"ranking FILTER accepted");rank.filter=nullptr;
+            }
             derived.query=2;Handle invalid(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid,"cyclic native scope accepted");cspark_pg_plan_free(binding);
         }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};

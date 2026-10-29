@@ -1,6 +1,7 @@
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/state.hpp"
+#include "cspark/plan/native_aggregate.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
@@ -163,10 +164,15 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
             require(bool(window.AggregateFunction())!=bool(window.WindowFunction()),"native window function binding");
             const auto name=window.AggregateFunction()?window.AggregateFunction()->GetName().GetIdentifierName():
                 window.WindowFunction()->GetName().GetIdentifierName();
-            const bool rank=name=="row_number" || name=="rank" || name=="rank_dense" || name=="dense_rank" ||
-                name=="percent_rank" || name=="cume_dist";
-            require(rank || name=="count" || name=="count_star" || name=="sum" || name=="sum_no_overflow" || name=="min" || name=="max" || name=="avg",("unsupported native window function: " + name).c_str());
-            require(!window.Distinct() && !window.Filter() && !window.IgnoreNulls() && window.ArgOrders().empty(),
+            const auto public_name=name=="sum_no_overflow"?"sum":name=="rank_dense"?"dense_rank":
+                name=="count" && window.GetChildren().empty()?"count_star":name;
+            try {native_window_contract(public_name,window.GetChildren().size(),bool(window.Filter()));}
+            catch(const std::invalid_argument &error) {
+                throw std::invalid_argument(std::string(error.what())+": bound window "+name+" arguments="+
+                    std::to_string(window.GetChildren().size()));
+            }
+            require(!window.Filter() || window.Filter()->GetReturnType()==d::LogicalType::BOOLEAN,"native window FILTER type");
+            require(!window.Distinct() && !window.IgnoreNulls() && window.ArgOrders().empty(),
                 "unsupported native window modifiers");
             using X=d::WindowExcludeMode;
             require(window.WindowExclude()==X::NO_OTHER || window.WindowExclude()==X::CURRENT_ROW ||
@@ -368,6 +374,18 @@ bool any_join_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(any_join_graph(*child))return true;
     return false;
 }
+bool window_values_graph(d::LogicalOperator &root) {
+    if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW)for(const auto &expression:root.expressions) {
+        const auto &window=expression->Cast<d::BoundWindowExpression>();
+        const auto name=window.AggregateFunction()?window.AggregateFunction()->GetName().GetIdentifierName():
+            window.WindowFunction()->GetName().GetIdentifierName();
+        const auto public_name=name=="sum_no_overflow"?"sum":name=="rank_dense"?"dense_rank":
+                name=="count" && window.GetChildren().empty()?"count_star":name;
+        if(native_extended_window(public_name,bool(window.Filter())))return true;
+    }
+    for(auto &child:root.children)if(window_values_graph(*child))return true;
+    return false;
+}
 bool window_frames_graph(d::LogicalOperator &root) {
     if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW) {
         using B=d::WindowBoundary;
@@ -503,6 +521,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.composition = composition_graph(*plan.root);
         result.window = window_graph(*plan.root);
         result.window_frames = window_frames_graph(*plan.root);
+        result.window_values = window_values_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
         if(result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
@@ -549,6 +568,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
+        require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
         require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");
         require(!fragment.set_operations || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

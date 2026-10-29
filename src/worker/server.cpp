@@ -135,7 +135,7 @@ struct WorkerServer::Impl {
         std::ostringstream out;
         std::lock_guard<std::mutex> lock(mutex);
         out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(stable_worker_id) << ' '
-            << std::quoted(DuckDBExecutor::version()) << " 18 7 \"duckdb_hash_2_0_0\" "
+            << std::quoted(DuckDBExecutor::version()) << " 19 7 \"duckdb_hash_2_0_0\" "
             << execution_slots << ' ' << resource_status.effective.threads << ' '
             << resource_status.effective.memory_bytes;
         std::vector<std::string> active;

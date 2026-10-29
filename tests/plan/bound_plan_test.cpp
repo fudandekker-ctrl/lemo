@@ -1698,6 +1698,22 @@ int main() {
                 block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__cspark_native_window";reference.integer=1;
                 auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});windowed.relational->output_schema=block.output_schema;
                 const auto window_wire=encode_bound_plan(windowed);check(window_wire.rfind("CSPARK_NATIVE_QUERY 10",0)==0 && encode_bound_plan(decode_bound_plan(window_wire))==window_wire);
+                {
+                    for(const auto &name:{"lag","lead","first_value","last_value","nth_value","ntile","stddev_samp","var_pop","covar_pop","corr","regr_avgx","regr_avgy","bool_and","bool_or"}){
+                        auto newer=windowed;newer.native_query_version=15;auto &w=newer.native_blocks[0].windows[0];w.function=name;w.arguments={left};
+                        if(w.function=="nth_value" || w.function=="covar_pop" || w.function=="corr" || w.function=="regr_avgx" || w.function=="regr_avgy")w.arguments.push_back(integer_expression(2));
+                        if(w.function=="ntile")w.type={TypeKind::Integer};else if(w.function=="bool_and" || w.function=="bool_or")w.type={TypeKind::Boolean};
+                        auto r=reference;r.type=w.type;newer.native_blocks[0].projections.back().expression=std::make_shared<const BoundExpression>(r);newer.native_blocks[0].output_schema.back().type=w.type;newer.relational->output_schema=newer.native_blocks[0].output_schema;
+                        const auto wire=encode_bound_plan(newer);check(wire.find("CSPARK_NATIVE_COMPOSITION 7")!=std::string::npos && encode_bound_plan(decode_bound_plan(wire))==wire);
+                        auto old=newer;old.native_query_version=14;rejects([&]{encode_bound_plan(old);});
+                        w.arguments.clear();rejects([&]{encode_bound_plan(newer);});
+                    }
+                    auto filtered=windowed;filtered.native_query_version=15;auto &w=filtered.native_blocks[0].windows[0];w.function="count_star";w.filter=comparison_expression(">",left,integer_expression(0));
+                    check(encode_bound_plan(decode_bound_plan(encode_bound_plan(filtered)))==encode_bound_plan(filtered));
+                    w.filter=ref;rejects([&]{encode_bound_plan(filtered);});w.filter=integer_expression(1);rejects([&]{encode_bound_plan(filtered);});
+                    w.filter={};rejects([&]{encode_bound_plan(filtered);});
+                    auto bad_rank=windowed;bad_rank.native_query_version=15;bad_rank.native_blocks[0].windows[0].filter=comparison_expression(">",left,integer_expression(0));rejects([&]{encode_bound_plan(bad_rank);});
+                }
                 auto invalid_window=windowed;invalid_window.native_query_version=9;rejects([&]{encode_bound_plan(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].function="lag";rejects([&]{encode_bound_plan(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].filter=ref;rejects([&]{encode_bound_plan(invalid_window);});

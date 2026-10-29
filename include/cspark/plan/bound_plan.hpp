@@ -127,6 +127,7 @@ struct NativeQueryWindow {
     uint64_t start_offset = 0, end_offset = 0;
     NativeWindowFrameUnit frame_unit = NativeWindowFrameUnit::Rows;
     NativeWindowExclusion exclusion = NativeWindowExclusion::NoOthers;
+    Expression filter;
 };
 struct NativeQueryAggregate {
     std::string function;

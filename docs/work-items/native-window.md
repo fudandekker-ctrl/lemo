@@ -114,3 +114,38 @@ PG 仅剩嵌套全局聚合采用合法完整 Single 域而用例硬性要求 Ha
 145659 报告，PG 使用最终测试角色配置的 145937 报告。未扩大至完整引擎回归。
 文档本地链接检查与 git diff --check 通过。
 实现不等于多机、容量或生产 HA 验证。本批已提交为 `e4b8e58`，未推送；后续帧扩展见[新记录](native-window-frames.md)。
+
+
+## 窗口取值与 FILTER
+
+在集成main的基线 `10ebc7d` 上扩展：Query15/Composition7保存窗口FILTER，
+lag/lead(1..3)、first/last(1)、nth(2)、ntile(1)及已有统计/布尔窗口直接构造原生WindowExpression。
+参数、filter与frame交固定DuckDB Binder/执行，不移植旧PG按需错误编码；NTILE结果显式适配INTEGER。
+词法窗口嵌套、DISTINCT/IGNORE NULLS、窗口内部ORDER BY及有偏移RANGE仍未在本批放开。
+负LAG偏移不是负frame offset，NTILE/NTH参数不得提前当uint64_t帧参数处理。
+
+实际阅读PG17.4 `parse_func.c` 824起的窗口参数/返回类型/FILTER绑定与DISTINCT拒绝；
+DuckDB2 `bind_window_expression.cpp` 的参数、CanFilter与嵌套绑定，
+`window_expression.hpp` 的GetArgumentsMutable/FilterMutable；
+`window_value_function.cpp` 的T输入、BIGINT offset/default转换及LeadLagIndex越界，
+`window_rownumber_function.cpp` 的Ntile BIGINT结果和分区首尾请求，
+`bound_window_expression.cpp` codec属性201保存children、204保存filters及函数序列化；以及固定归档的
+`test_lead_lag`、`test_ntile`、`test_nthvalue`、`test_window_filter`测试。
+采用原生函数与frame计算，cspark只证明完整分区域和公开输出类型；不新增局部算法或状态权威。
+协议按真实bound graph选择格式12/Task19，旧图/旧reader保持合同；见[Task协议](../reference/protocols/task.md#task-v19-窗口取值与-filter)。
+
+固定DuckDB `count.cpp::CountFun::GetFunctions` 将零参数CountStar重载注册在count集合；
+实测bound window为`count`、arguments=0。因此仅在原生绑定层规范为count_star，
+前端COUNT参数规则不放宽。Worker额外校验FILTER结果BOOLEAN并拒绝伪造BIGINT filter。
+
+准备 `runs/test-runner/20261029T171356Z-423ec7e2/report.json` 通过。
+初次所选8项合同/执行及documentation报告 `runs/test-runner/20261029T171518Z-ff5e73fa/report.json`：
+bound_plan、cluster_registry、task_protocol、module_boundaries、documentation通过；
+发现Stage格式上限未接12、零参数count绑定名及测试错误查询块下标，均已修复。
+诊断 `runs/test-runner/20261029T171929Z-b76fae53/report.json` 中pg_adapter通过，并定位上述绑定名。
+受影响报告 `runs/test-runner/20261029T172026Z-7c78d834/report.json` 中原生片段与PG通过；
+网络仅EXCEPT ALL空RHS组合硬性要求HashWindow的断言失败。该组合可合法保留完整Single集合域，
+修正后仍验证每种Stage的任务数/完整Shuffle或Gather覆盖、结果袋与重算。
+最终网络 `runs/test-runner/20261029T172440Z-52dd42f7/report.json` 通过（45.23秒）。
+九项所选证据齐备，复用上述未变组件/协议证据；未重复已覆盖的独立quick。
+这不是全仓回归或物理多机/内存压力spill证明。

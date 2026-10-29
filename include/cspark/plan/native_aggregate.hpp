@@ -17,4 +17,18 @@ inline void native_aggregate_contract(const std::string &name, size_t arguments,
     if((pair && arguments==2) || (single && arguments==1))return;
     throw std::invalid_argument("unsupported native aggregate name/arity");
 }
+inline bool native_value_window(const std::string &name) {
+    return name=="lag" || name=="lead" || name=="first_value" || name=="last_value" || name=="nth_value" || name=="ntile";
+}
+inline bool native_extended_window(const std::string &name, bool filter) {
+    return filter || native_value_window(name) || (name!="row_number" && name!="rank" && name!="dense_rank" && name!="percent_rank" && name!="cume_dist" && name!="count_star" && name!="count" && name!="sum" && name!="min" && name!="max" && name!="avg");
+}
+inline void native_window_contract(const std::string &name, size_t arguments, bool filter) {
+    const bool ranking=name=="row_number" || name=="rank" || name=="dense_rank" || name=="percent_rank" || name=="cume_dist";
+    if(ranking || native_value_window(name)) {
+        if(filter)throw std::invalid_argument("FILTER requires aggregate window");
+        const bool valid=ranking?arguments==0:(name=="lag" || name=="lead")?arguments>=1 && arguments<=3:name=="nth_value"?arguments==2:arguments==1;
+        if(!valid)throw std::invalid_argument("native window argument count");
+    } else native_aggregate_contract(name,arguments,false);
+}
 } // namespace cspark

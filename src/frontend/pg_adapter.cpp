@@ -1,5 +1,6 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/plan/statement.hpp"
+#include "cspark/plan/native_aggregate.hpp"
 #include "pg_plan_handle.hpp"
 #include <charconv>
 #include <algorithm>
@@ -213,15 +214,16 @@ struct Adapter {
             if(!b.kind)for(uint32_t i=0;i<b.outputs;++i)out.projections.push_back({text(b.target[i].name),native_expression(b.target[i].expression)});
             require(b.windows<=10000 && (!b.windows || b.window),"native window ABI dimensions");
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
-                require(w.arguments<=1 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
+                require(w.arguments<=3 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
                 window.function=text(w.function);window.type=type(w.type);if(w.type==1)window.type={TypeKind::Decimal,w.precision?w.precision:38,w.scale};
                 for(uint32_t j=0;j<w.arguments;++j)window.arguments.push_back(native_expression(w.argument[j]));
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
                 for(uint32_t j=0;j<w.orders;++j)window.order.push_back({native_expression(w.order[j].expression),bool(w.order[j].descending),bool(w.order[j].nulls_first)});
                 window.start=static_cast<NativeWindowBoundary>(w.start);window.end=static_cast<NativeWindowBoundary>(w.end);window.start_offset=w.start_offset;window.end_offset=w.end_offset;
                 window.frame_unit=static_cast<NativeWindowFrameUnit>(w.frame_unit);window.exclusion=static_cast<NativeWindowExclusion>(w.exclusion);
+                if(w.filter)window.filter=native_expression(w.filter);
                 const bool extended=w.frame_unit || w.exclusion || window.function=="percent_rank" || window.function=="cume_dist";
-                result.native_query_version=std::max(result.native_query_version,extended?11u:10u);
+                result.native_query_version=std::max(result.native_query_version,native_extended_window(window.function,bool(window.filter))?15u:extended?11u:10u);
                 out.windows.push_back(std::move(window));
             }
             require(b.aggregates<=10000 && (!b.aggregates || b.aggregate),"native aggregate ABI dimensions");
@@ -238,7 +240,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.grouping_sets;++i){require(b.grouping_set_sizes[i]<=b.groups && (!b.grouping_set_sizes[i] || b.grouping_set[i]),"native grouping set ABI array");std::vector<uint32_t> set;for(uint32_t j=0;j<b.grouping_set_sizes[i];++j)set.push_back(b.grouping_set[i][j]);out.grouping_sets.push_back(std::move(set));}
             std::function<bool(const Expression &)> grouping=[&](const Expression &e){if(!e)return false;if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_native_grouping")return true;for(const auto &c:e->children)if(grouping(c))return true;return false;};
             bool has_grouping=!out.grouping_sets.empty() || grouping(out.having);for(const auto &o:out.projections)has_grouping=has_grouping || grouping(o.expression);for(const auto &o:out.order)has_grouping=has_grouping || grouping(o.expression);for(const auto &w:out.windows){for(const auto &a:w.arguments)has_grouping=has_grouping || grouping(a);for(const auto &a:w.partitions)has_grouping=has_grouping || grouping(a);for(const auto &a:w.order)has_grouping=has_grouping || grouping(a.expression);}
-            if(has_grouping)result.native_query_version=14;
+            if(has_grouping)result.native_query_version=std::max(result.native_query_version,14u);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
         result.relational->output_schema=result.native_blocks.back().output_schema;validate_bound_plan(result);return result;
@@ -384,7 +386,7 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
             cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
                 x.distinct==y.distinct && bool(x.filter)==bool(y.filter),"parameter binding changed native aggregate signature");}
         cspark::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
-        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion,"parameter binding changed native window signature");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
+        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
         for(size_t j=0;j<a.inputs.size();++j)cspark::require(a.inputs[j].source==b.inputs[j].source && a.inputs[j].query==b.inputs[j].query && a.inputs[j].alias==b.inputs[j].alias && a.inputs[j].schema==b.inputs[j].schema,"parameter binding changed native input signature");
         for(size_t j=0;j<a.joins.size();++j)cspark::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
         for(size_t j=0;j<a.order.size();++j)cspark::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");

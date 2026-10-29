@@ -2052,22 +2052,33 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
     uint32 slot=1;ListCell *cell;foreach(cell,context->native_window_nodes){if(equal(window,lfirst(cell)))break;++slot;}
     CsparkPgExpr *out=palloc0(sizeof(*out));out->kind=CSPARK_PG_WINDOW;out->type=owned_type(window->wintype);out->slot=slot;
     if(out->type==1){out->precision=38;out->scale=0;}
+    const char *name=get_func_name(window->winfnoid);
+    if(name && !strcmp(name,"stddev"))name="stddev_samp";
+    if(name && !strcmp(name,"variance"))name="var_samp";
+    if(name && !strcmp(name,"every"))name="bool_and";
+    bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist"));
+    bool lag_lead=!window->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead"));
+    bool value_window=!window->winagg && name && (!strcmp(name,"first_value") || !strcmp(name,"last_value") || !strcmp(name,"nth_value") || !strcmp(name,"ntile"));
+    if(out->type==1 && (lag_lead || value_window) && window->args){
+        int32 typmod=exprTypmod(linitial(window->args));
+        if(typmod>=VARHDRSZ){typmod-=VARHDRSZ;out->precision=(typmod>>16)&65535;out->scale=typmod&2047;}
+    }
+    bool pair=window->winagg && name && pair_statistical_name(name);
+    bool single=window->winagg && name && (!strcmp(name,"count") || !strcmp(name,"sum") || !strcmp(name,"min") || !strcmp(name,"max") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"stddev_pop") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"bool_and") || !strcmp(name,"bool_or"));
+    if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->runCondition || (!ranking && !lag_lead && !value_window && !pair && !single) || (window->aggfilter && !window->winagg))
+        native_unsupported("unsupported_window_function","native window requires supported pg_catalog window or aggregate call");
+    int arity=list_length(window->args);
+    if((ranking && arity) || (lag_lead && (arity<1 || arity>3)) || (value_window && arity!=(!strcmp(name,"nth_value")?2:1)) || (window->winagg && arity!=(window->winstar?0:pair?2:1)) || (window->winstar && strcmp(name,"count")))
+        native_unsupported("unsupported_window_function","native window argument count");
     if(slot<=context->native_window_count)return out;
     if(context->native_window_count>=10000)native_unsupported("unsupported_window_count","native window call limit");
-    const char *name=get_func_name(window->winfnoid);
-    bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist"));
-    if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->aggfilter || window->runCondition)
-        native_unsupported("unsupported_window_function","native window requires supported pg_catalog functions without FILTER");
-    if(!ranking && (!window->winagg || (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"))))
-        native_unsupported("unsupported_window_function","native window supports ranking functions and plain COUNT/SUM/MIN/MAX/AVG");
-    if((ranking && window->args) || (!ranking && list_length(window->args)!=(window->winstar?0:1)) || (window->winstar && strcmp(name,"count")))
-        native_unsupported("unsupported_window_function","native window argument count");
     WindowClause *clause=NULL;foreach(cell,context->scope->query->windowClause){WindowClause *candidate=lfirst_node(WindowClause,cell);if(candidate->winref==window->winref){clause=candidate;break;}}
     if(!clause)native_unsupported("unsupported_window_scope","native window clause missing");
     CsparkPgNativeWindow *value=&context->native_windows[context->native_window_count];
     value->function=window->winstar?"count_star":pstrdup(name);value->type=out->type;value->precision=out->precision;value->scale=out->scale;
     value->arguments=list_length(window->args);value->argument=palloc0(sizeof(*value->argument)*value->arguments);uint32 index=0;
     foreach(cell,window->args)value->argument[index++]=owned_expr(lfirst(cell),NULL,context,0);
+    if(window->aggfilter)value->filter=owned_expr((Node *)window->aggfilter,NULL,context,0);
     value->partitions=list_length(clause->partitionClause);value->partition=palloc0(sizeof(*value->partition)*value->partitions);index=0;
     foreach(cell,clause->partitionClause){Node *key=get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),context->scope->query->targetList);
         if(exprType(key)==TEXTOID && !lc_collate_is_c(exprCollation(key)))native_unsupported("unsupported_window_collation","native text window partition requires C collation");
@@ -2078,7 +2089,7 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
         if(exprType(key)==TEXTOID && !lc_collate_is_c(exprCollation(key)))native_unsupported("unsupported_window_collation","native text window ORDER BY requires C collation");
         orders[index].expression=owned_expr(key,NULL,context,0);orders[index].descending=!strcmp(op,">");orders[index].nulls_first=order->nulls_first;++index;}
     value->start=0;value->end=2;
-    if(!ranking){int options=clause->frameOptions;
+    if(!ranking && !lag_lead && strcmp(name,"ntile")){int options=clause->frameOptions;
         value->frame_unit=options&FRAMEOPTION_ROWS?0:options&FRAMEOPTION_GROUPS?2:1;
         value->exclusion=options&FRAMEOPTION_EXCLUDE_CURRENT_ROW?1:options&FRAMEOPTION_EXCLUDE_GROUP?2:options&FRAMEOPTION_EXCLUDE_TIES?3:0;
         if(value->frame_unit==1 && (clause->startOffset || clause->endOffset))

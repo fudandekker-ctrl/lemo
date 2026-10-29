@@ -22,7 +22,9 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <algorithm>
 #include <functional>
@@ -953,6 +955,93 @@ void window_stage_contracts() {
     const auto owned_range=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
     require(owned_range.stages.back().native_fragment->format_version==9,"v11 peer RANGE frame lost capability");
 }
+void window_value_contracts() {
+    using namespace cspark;
+    d::DBConfig config;config.SetDisabledOptimizers({d::OptimizerType::TOP_N_WINDOW_ELIMINATION,d::OptimizerType::WINDOW_SELF_JOIN});
+    d::DuckDB database(nullptr,&config);d::Connection connection(database);setup(connection);
+    register_native_fragment_source(connection,source_a());
+    const NativeTaskSource source{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> files{{source,{"/window-a.parquet","/window-b.parquet"}}};
+    const std::string frame=" OVER (PARTITION BY k ORDER BY v NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
+    struct Case {std::string expression;DataType type;};
+    std::vector<Case> cases;
+    for(const auto &call:std::vector<std::string>{"lag(v)","lag(v,2)","lag(v,1,-9)","lead(v)","lead(v,2)","lead(v,1,-9)",
+        "first_value(v)","last_value(v)","nth_value(v,2)","nth_value(v,NULL)","count(*) FILTER (WHERE v>10)"})cases.push_back({call+frame,{}});
+    cases.push_back({"CAST(ntile(3)"+frame+" AS INTEGER)",{TypeKind::Integer}});
+    cases.push_back({"CAST(ntile(NULL)"+frame+" AS INTEGER)",{TypeKind::Integer}});
+    cases.push_back({"CAST(sum(v) FILTER (WHERE v>10)"+frame+" AS BIGINT)",{}});
+    cases.push_back({"bool_and(v>10) FILTER (WHERE k IS NOT NULL)"+frame,{TypeKind::Boolean}});
+    for(const auto &call:std::vector<std::string>{"stddev_samp(v::DOUBLE)","stddev_pop(v::DOUBLE)","var_samp(v::DOUBLE)",
+        "var_pop(v::DOUBLE)","covar_samp(v::DOUBLE,k::DOUBLE)","covar_pop(v::DOUBLE,k::DOUBLE)","corr(v::DOUBLE,k::DOUBLE)",
+        "regr_avgx(v::DOUBLE,k::DOUBLE)","regr_avgy(v::DOUBLE,k::DOUBLE)"})
+        cases.push_back({"round("+call+" FILTER (WHERE v>0) OVER (),10)",{TypeKind::Double}});
+    for(const auto &item:cases) {
+        auto graph=plan_native_query(connection,parse(connection,"SELECT k,"+item.expression+" AS r FROM cspark_fragment_input_1()"));
+        auto wire=serialize_native_fragment(connection,graph);
+        require(wire.window && wire.window_values,"new window graph failed to advertise values capability");
+        auto actual=run(connection,wire,bind_inputs(connection));
+        auto expected=connection.Query("SELECT k,"+item.expression+" AS r FROM a");
+        require(!expected->HasError(),expected->GetError().c_str());auto reference=collect(*expected);
+        std::sort(actual.begin(),actual.end());std::sort(reference.begin(),reference.end());
+        require(actual==reference,"native value/FILTER/statistical window changed after codec: "+item.expression);
+        require(run(connection,wire,bind_inputs(connection,false,"SELECT k,v,unused FROM a WHERE false")).empty(),
+            "empty window input unexpectedly produced rows: "+item.expression);
+        const Schema output{{1,"k",{},true},{2,"r",item.type,true}};
+        const auto compiled=lower_native_query(connection,graph,files,output,5);validate_plan(compiled);
+        const auto &final=*compiled.stages.back().native_fragment;
+        require(final.format_version==12 && final.window_values && native_task_protocol(final)==19,
+            "new window lost Task19 capability");
+        if(item.expression.find("PARTITION BY")!=std::string::npos)
+            require(final.partitioning.scope==NativePartitionScope::HashWindow,"value/FILTER window lost complete partition domain");
+        else require(final.partitioning.scope==NativePartitionScope::Single,"global statistics window lost complete domain");
+        auto downgrade=wire;downgrade.window_values=false;
+        fails([&]{(void)restore_native_fragment(connection,downgrade,bind_inputs(connection));},"window values graph capability mismatch");
+        const auto detached=decode_native_task_fragment(encode_native_task_fragment(final));
+        d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+        auto restored=restore_native_task_plan(receiver,detached);
+        require(serialize_native_fragment(receiver,restored).window_values,"independent receiver lost window values graph");
+    }
+    auto old_graph=plan_native_query(connection,parse(connection,"SELECT row_number() OVER (PARTITION BY k ORDER BY v) AS r FROM cspark_fragment_input_1()"));
+    auto old_wire=serialize_native_fragment(connection,old_graph);require(!old_wire.window_values,"legacy window unnecessarily upgraded");
+    old_wire.window_values=true;
+    fails([&]{(void)restore_native_fragment(connection,old_wire,bind_inputs(connection));},"window values graph capability mismatch");
+    auto invalid_filter=plan_native_query(connection,parse(connection,"SELECT count(*) FILTER (WHERE v>0) OVER (PARTITION BY k) FROM cspark_fragment_input_1()"));
+    bool changed_filter=false;
+    std::function<void(d::LogicalOperator &)> forge_filter=[&](auto &op) {
+        if(op.type==d::LogicalOperatorType::LOGICAL_WINDOW)for(auto &item:op.expressions) {
+            item->template Cast<d::BoundWindowExpression>().FilterMutable()=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
+            changed_filter=true;
+        }
+        for(auto &child:op.children)forge_filter(*child);
+    };forge_filter(*invalid_filter.root);
+    require(changed_filter,"FILTER rejection fixture lost its window");
+    fails([&]{(void)serialize_native_fragment(connection,invalid_filter);},"native window FILTER type");
+    for(const auto &call:std::vector<std::string>{"count(DISTINCT v)","first_value(v IGNORE NULLS)"})
+        fails([&]{(void)plan_native_query(connection,parse(connection,"SELECT "+call+frame+" FROM cspark_fragment_input_1()"));},"unsupported native window modifiers");
+
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=15;owned.native_root=1;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"window-source","s1",TableDefinition({},source.schema)}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    const auto k=bind_column(1,"s1",source.schema,"k"),v=bind_column(1,"s1",source.schema,"v");
+    NativeQueryWindow call;call.function="ntile";call.type={TypeKind::Integer};call.arguments={integer_expression(3)};call.partitions={k};call.order={{v,false,false}};
+    block.windows={call};block.output_schema={{1,"k",{},true},{2,"r",{TypeKind::Integer},true}};
+    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},true};value.name="__cspark_native_window";value.integer=1;
+    block.projections={{"k",k},{"r",std::make_shared<const BoundExpression>(value)}};
+    owned.native_blocks={block};owned.relational->output_schema=block.output_schema;
+    for(bool filter:{false,true}) {
+        if(filter) {
+            auto &window=owned.native_blocks[0].windows[0];window.function="count_star";window.type={};window.arguments.clear();window.filter=comparison_expression(">",v,integer_expression(10));
+            auto reference=value;reference.type={};owned.native_blocks[0].projections[1].expression=std::make_shared<const BoundExpression>(reference);
+            owned.native_blocks[0].output_schema[1].type={};owned.relational->output_schema=owned.native_blocks[0].output_schema;
+        }
+        const auto encoded=encode_bound_plan(owned);const auto decoded=decode_bound_plan(encoded);
+        require(encode_bound_plan(decoded)==encoded,"v15 window FILTER codec changed owned values");
+        const auto compiled=compile_native_query(decoded,{{"window-source",TableDefinition({"/w1.parquet","/w2.parquet"},source.schema)}},5);
+        require(compiled.stages.back().native_fragment->window_values && compiled.stages.back().native_fragment->format_version==12,
+            "owned value/FILTER window did not bind native nodes");
+    }
+}
+
 void native_typed_value_contracts() {
     using namespace cspark;
     // Values mirror the frontend's finite ISO / UTC / per-byte BLOB mapping.
@@ -1537,6 +1626,7 @@ int main() {
         native_typed_value_contracts();
         native_scalar_value_contracts();
         window_stage_contracts();
+        window_value_contracts();
         composition_stage_contracts();
         distributed_composition_contracts();
         global_order_stage_contracts();

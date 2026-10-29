@@ -219,7 +219,7 @@ BoundPlan decode_relational_bound_plan(const std::string &text) {
     query.output_schema=r.schema();r.tag("end");wire_text::finish(r.in);result.relational=std::move(query);validate_relational_bound_plan(result);return result;
 }
 void validate_native_composition(const BoundPlan &p) {
-    require(p.native_query && (p.native_query_version>=9 && p.native_query_version<=14) && p.format_version==3 && p.semantic_version==1 && p.relational && !p.graph && p.nodes.empty() && p.source_name.empty() && p.source_schema.empty() && !p.snapshot,"native composition envelope");
+    require(p.native_query && (p.native_query_version>=9 && p.native_query_version<=15) && p.format_version==3 && p.semantic_version==1 && p.relational && !p.graph && p.nodes.empty() && p.source_name.empty() && p.source_schema.empty() && !p.snapshot,"native composition envelope");
     require(!p.native_aggregation && p.native_groups.empty() && !p.native_having && p.native_order.empty() && !p.native_has_slice && !p.native_limit && !p.native_offset && p.native_joins.empty() && !p.native_join_root && p.native_join_kind==NativeJoinKind::Inner,"legacy metadata on composition");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require(!p.relational->relations.empty() && p.relational->relations.size()<=128 && p.relational->projections.empty() && !p.relational->join_condition && !p.relational->filter && !p.relational->group_key,"native global source dimensions");
@@ -229,7 +229,7 @@ void validate_native_composition(const BoundPlan &p) {
         require(source.definition.files.empty() && source.definition.object_uris.empty() && !source.definition.empty_source && !source.definition.statistics && source.definition.file_statistics.empty() && source.definition.file_row_groups.empty(),"physical source on composition");
         (void)source_binding(source.table,source.definition);
     }
-    size_t entries=0;bool has_windows=false,extended_windows=false,extended_sets=false,has_aggregates=false,has_grouping=false;
+    size_t entries=0;bool has_windows=false,extended_windows=false,extended_sets=false,has_aggregates=false,has_grouping=false,new_windows=false;
     for(size_t index=0;index<p.native_blocks.size();++index) {
         const auto &b=p.native_blocks[index];const auto id=index+1;
         require(unsigned(b.kind)<=unsigned(NativeQueryKind::ExceptAll),"native block kind");
@@ -336,7 +336,7 @@ void validate_native_composition(const BoundPlan &p) {
         for(const auto &window:b.windows) {
             const bool rank=window.function=="row_number" || window.function=="rank" || window.function=="dense_rank";
             const bool fractional=window.function=="percent_rank" || window.function=="cume_dist";
-            const bool frameless=rank || fractional;
+            const bool frameless=rank || fractional || window.function=="lag" || window.function=="lead" || window.function=="ntile";
             const bool count=window.function=="count" || window.function=="count_star";
             require(unsigned(window.frame_unit)<=2 && unsigned(window.exclusion)<=3,"native window frame unit/exclusion");
             const bool extended=window.frame_unit!=NativeWindowFrameUnit::Rows || window.exclusion!=NativeWindowExclusion::NoOthers || fractional;
@@ -345,9 +345,11 @@ void validate_native_composition(const BoundPlan &p) {
             require(window.frame_unit!=NativeWindowFrameUnit::Range ||
                 (window.start!=NativeWindowBoundary::Preceding && window.start!=NativeWindowBoundary::Following && window.end!=NativeWindowBoundary::Preceding && window.end!=NativeWindowBoundary::Following),"native RANGE offsets unsupported");
             require(window.frame_unit!=NativeWindowFrameUnit::Groups || !window.order.empty(),"native GROUPS requires ordering");
-            require(frameless || count || window.function=="sum" || window.function=="min" || window.function=="max" || window.function=="avg","native window function");
+            native_window_contract(window.function,window.arguments.size(),bool(window.filter));
+            const bool new_window=native_extended_window(window.function,bool(window.filter));new_windows=new_windows || new_window;
+            require(!new_window || p.native_query_version>=15,"native extended window requires v15");
             type_sql(window.type);
-            require(window.arguments.size()==(frameless || window.function=="count_star"?0u:1u) && window.partitions.size()<=10000 && window.order.size()<=10000,"native window dimensions");
+            require(window.partitions.size()<=10000 && window.order.size()<=10000,"native window dimensions");
             require(unsigned(window.start)<=3 && unsigned(window.end)>=1 && unsigned(window.end)<=4 && unsigned(window.start)<=unsigned(window.end),"native ROWS boundary order");
             require(window.start_offset<=INT64_MAX && window.end_offset<=INT64_MAX,"native ROWS offset bound");
             require((window.start==NativeWindowBoundary::Preceding || window.start==NativeWindowBoundary::Following) || !window.start_offset,"native unused starting offset");
@@ -355,6 +357,9 @@ void validate_native_composition(const BoundPlan &p) {
             if(frameless)require(window.frame_unit==NativeWindowFrameUnit::Rows && window.exclusion==NativeWindowExclusion::NoOthers && window.start==NativeWindowBoundary::UnboundedPreceding && window.end==NativeWindowBoundary::CurrentRow && !window.start_offset && !window.end_offset,"native rank frame normalization");
             if(rank || count)require(window.type==DataType{TypeKind::BigInt},"native ranking/count return type");
             if(fractional)require(window.type==DataType{TypeKind::Double},"native fractional ranking return type");
+            if(window.function=="ntile")require(window.type==DataType{TypeKind::Integer},"native NTILE return type");
+            if(window.function=="bool_and" || window.function=="bool_or")require(window.type==DataType{TypeKind::Boolean},"native boolean window return type");
+            if(window.filter){check(window.filter,0,b.aggregation,nullptr);require(window.filter->type==DataType{TypeKind::Boolean},"native window filter type");}
             for(const auto &arg:window.arguments)check(arg,0,b.aggregation,nullptr);
             for(const auto &key:window.partitions)check(key,0,b.aggregation,nullptr);
             for(const auto &key:window.order)check(key.expression,0,b.aggregation,nullptr);
@@ -363,14 +368,15 @@ void validate_native_composition(const BoundPlan &p) {
         for(size_t i=0;i<b.projections.size();++i){const auto &o=b.projections[i];require(o.aggregate==AggregateFunction::None && o.name==b.output_schema[i].name && o.expression && o.expression->type==b.output_schema[i].type,"native projection signature");check(o.expression,0,b.aggregation,nullptr);}
         for(const auto &o:b.order)check(o.expression,0,b.aggregation,nullptr);
     }
-    require((p.native_query_version==14)==has_grouping,"native composition grouping version mismatch");
+    require((p.native_query_version==15)==new_windows,"native composition extended window version mismatch");
+    if(p.native_query_version<15)require((p.native_query_version==14)==has_grouping,"native composition grouping version mismatch");
     if(p.native_query_version<14)require((p.native_query_version==13)==has_aggregates,"native composition aggregate version mismatch");
     if(p.native_query_version<13)require((p.native_query_version==12)==extended_sets,"native composition set version mismatch");
     if(p.native_query_version<12)require((p.native_query_version>=10)==has_windows && (p.native_query_version==11)==extended_windows,"native composition window version mismatch");
     require(p.relational->output_schema==p.native_blocks.back().output_schema,"native root output signature");
 }
 std::string encode_native_composition(const BoundPlan &p) {
-    validate_native_composition(p);std::ostringstream out;out<<"CSPARK_NATIVE_COMPOSITION "<<(p.native_query_version==14?6:p.native_query_version==13?5:p.native_query_version==12?4:p.native_query_version==11?3:p.native_query_version==10?2:1)<<"\nrelations "<<p.relational->relations.size()<<'\n';
+    validate_native_composition(p);std::ostringstream out;out<<"CSPARK_NATIVE_COMPOSITION "<<(p.native_query_version==15?7:p.native_query_version==14?6:p.native_query_version==13?5:p.native_query_version==12?4:p.native_query_version==11?3:p.native_query_version==10?2:1)<<"\nrelations "<<p.relational->relations.size()<<'\n';
     for(const auto &r:p.relational->relations){out<<"relation "<<r.id<<' '<<std::quoted(r.table)<<' '<<std::quoted(r.alias)<<"\nsnapshot "<<bool(r.definition.snapshot);if(r.definition.snapshot){const auto &s=*r.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}out<<'\n';schema(out,r.definition.schema);}
     out<<"blocks "<<p.native_blocks.size()<<' '<<p.native_root<<'\n';
     for(const auto &b:p.native_blocks){
@@ -387,7 +393,7 @@ std::string encode_native_composition(const BoundPlan &p) {
             for(const auto &w:b.windows){out<<"window "<<std::quoted(w.function)<<' ';type(out,w.type);out<<' '<<unsigned(w.start)<<' '<<unsigned(w.end)<<' '<<w.start_offset<<' '<<w.end_offset;if(p.native_query_version>=11)out<<' '<<unsigned(w.frame_unit)<<' '<<unsigned(w.exclusion);out<<'\n';
                 out<<"arguments "<<w.arguments.size()<<'\n';for(const auto &e:w.arguments)expression(out,e);
                 out<<"partitions "<<w.partitions.size()<<'\n';for(const auto &e:w.partitions)expression(out,e);
-                out<<"orders "<<w.order.size()<<'\n';for(const auto &o:w.order){out<<"order "<<o.descending<<' '<<o.nulls_first<<'\n';expression(out,o.expression);}}
+                out<<"orders "<<w.order.size()<<'\n';for(const auto &o:w.order){out<<"order "<<o.descending<<' '<<o.nulls_first<<'\n';expression(out,o.expression);}if(p.native_query_version>=15){out<<"filter "<<bool(w.filter)<<'\n';if(w.filter)expression(out,w.filter);}}
         }
         if(p.native_query_version>=13){
             out<<"aggregates "<<b.aggregates.size()<<'\n';
@@ -401,13 +407,13 @@ std::string encode_native_composition(const BoundPlan &p) {
 }
 BoundPlan decode_native_composition(const std::string &wire) {
     require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire,true);BoundPlan p;p.native_query=true;p.native_query_version=9;p.format_version=3;p.relational=LogicalPlan{};
-    r.tag("CSPARK_NATIVE_COMPOSITION");const auto version=r.number(6);require(version>=1 && version<=6,"native composition version");p.native_query_version=version==6?14:version==5?13:version==4?12:version==3?11:version==2?10:9;r.tag("relations");auto count=r.number(128);
+    r.tag("CSPARK_NATIVE_COMPOSITION");const auto version=r.number(7);require(version>=1 && version<=7,"native composition version");p.native_query_version=version==7?15:version==6?14:version==5?13:version==4?12:version==3?11:version==2?10:9;r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(version>=4?6:2));b.left=r.number(128);b.right=r.number(128);b.materialized=r.number(1);b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema();r.tag("inputs");auto n=r.number(32);
         for(uint32_t j=0;j<n;++j){NativeQueryInput a;r.tag("input");a.source=r.number(128);a.query=r.number(128);a.alias=r.text();a.schema=r.schema();b.inputs.push_back(std::move(a));}
         r.tag("joins");n=r.number(63);b.join_root=r.number(63);for(uint32_t j=0;j<n;++j){NativeJoinNode a;r.tag("join");a.source=r.number(32);a.left=r.number(63);a.right=r.number(63);a.kind=static_cast<NativeJoinKind>(r.number(3));if(r.number(1))a.condition=r.expression();b.joins.push_back(std::move(a));}
-        r.tag("filter");if(r.number(1))b.filter=r.expression();r.tag("groups");n=r.number(10000);for(uint32_t j=0;j<n;++j)b.groups.push_back(r.expression());r.tag("having");if(r.number(1))b.having=r.expression();r.tag("orders");n=r.number(10000);for(uint32_t j=0;j<n;++j){r.tag("order");bool descending=r.number(1),nulls=r.number(1);b.order.push_back({r.expression(),descending,nulls});}r.tag("slice");b.has_slice=r.number(1);bool has_limit=r.number(1);auto limit=r.signed_bound();b.offset=r.signed_bound();if(has_limit)b.limit=limit;else require(!limit,"native unused limit");if(version>=2){r.tag("windows");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryWindow w;r.tag("window");w.function=r.text();w.type=r.type();w.start=static_cast<NativeWindowBoundary>(r.number(4));w.end=static_cast<NativeWindowBoundary>(r.number(4));w.start_offset=r.signed_bound();w.end_offset=r.signed_bound();if(version>=3){w.frame_unit=static_cast<NativeWindowFrameUnit>(r.number(2));w.exclusion=static_cast<NativeWindowExclusion>(r.number(3));}r.tag("arguments");auto m=r.number(1);for(uint32_t k=0;k<m;++k)w.arguments.push_back(r.expression());r.tag("partitions");m=r.number(10000);for(uint32_t k=0;k<m;++k)w.partitions.push_back(r.expression());r.tag("orders");m=r.number(10000);for(uint32_t k=0;k<m;++k){r.tag("order");bool descending=r.number(1),nulls=r.number(1);w.order.push_back({r.expression(),descending,nulls});}b.windows.push_back(std::move(w));}}
+        r.tag("filter");if(r.number(1))b.filter=r.expression();r.tag("groups");n=r.number(10000);for(uint32_t j=0;j<n;++j)b.groups.push_back(r.expression());r.tag("having");if(r.number(1))b.having=r.expression();r.tag("orders");n=r.number(10000);for(uint32_t j=0;j<n;++j){r.tag("order");bool descending=r.number(1),nulls=r.number(1);b.order.push_back({r.expression(),descending,nulls});}r.tag("slice");b.has_slice=r.number(1);bool has_limit=r.number(1);auto limit=r.signed_bound();b.offset=r.signed_bound();if(has_limit)b.limit=limit;else require(!limit,"native unused limit");if(version>=2){r.tag("windows");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryWindow w;r.tag("window");w.function=r.text();w.type=r.type();w.start=static_cast<NativeWindowBoundary>(r.number(4));w.end=static_cast<NativeWindowBoundary>(r.number(4));w.start_offset=r.signed_bound();w.end_offset=r.signed_bound();if(version>=3){w.frame_unit=static_cast<NativeWindowFrameUnit>(r.number(2));w.exclusion=static_cast<NativeWindowExclusion>(r.number(3));}r.tag("arguments");auto m=r.number(version>=7?3:1);for(uint32_t k=0;k<m;++k)w.arguments.push_back(r.expression());r.tag("partitions");m=r.number(10000);for(uint32_t k=0;k<m;++k)w.partitions.push_back(r.expression());r.tag("orders");m=r.number(10000);for(uint32_t k=0;k<m;++k){r.tag("order");bool descending=r.number(1),nulls=r.number(1);w.order.push_back({r.expression(),descending,nulls});}if(version>=7){r.tag("filter");if(r.number(1))w.filter=r.expression();}b.windows.push_back(std::move(w));}}
         if(version>=5){r.tag("aggregates");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryAggregate a;
             r.tag("aggregate");a.function=r.text();a.type=r.type();a.distinct=r.number(1);
             r.tag("arguments");auto m=r.number(2);for(uint32_t k=0;k<m;++k)a.arguments.push_back(r.expression());

@@ -186,6 +186,17 @@ v14仅在分组集合或GROUPING存在时使用，可不含聚合描述，也可
 Worker原生LogicalAggregate codec已有grouping_sets/grouping_functions，不新增Task版本。
 分布资格按实际优化图验证，非完整普通组或多集合保留完整域，见[分组集合记录](../../work-items/native-grouping-sets.md)。
 
+### 原生窗口取值与 FILTER
+
+Native Query v15 / Composition7在每个window既有字段之后增加filter存在标志及表达式。
+仅新取值函数LAG/LEAD、FIRST/LAST/NTH、NTILE，窗口FILTER及新增统计/布尔窗口触发v15；
+旧窗口保持v10/v11，v15可组合v12集合、v13聚合与v14分组集合，不要求这些能力同时存在。
+LAG/LEAD保留1..3个参数，第2为偏移、第3为默认值；NTILE、NTH参数仍是有类型表达式，
+不当作ROWS frame非负整数常量。FILTER仅适用于聚合窗口，BOOLEAN且不可嵌套窗口。
+PG INTEGER的NTILE由master在原生窗口结果外显式CAST；其他绑定、NULL和帧求值交DuckDB。
+旧版本不得夹带新窗口或FILTER。Portal签名保存函数、arity、FILTER结构和结果类型，当前参数值独立重绑。
+有偏移RANGE、窗口DISTINCT、IGNORE NULLS、多参数COUNT和REGR_COUNT继续按原准入边界处理。
+
 ### 只规划解释 v1
 
 ```text

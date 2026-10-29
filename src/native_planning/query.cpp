@@ -50,6 +50,7 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         const auto &call=windows->at(static_cast<size_t>(value->integer-1));
         auto result=d::make_uniq<d::WindowExpression>("","",call.function);
         for(const auto &arg:call.arguments)result->GetArgumentsMutable().emplace_back(expression(arg,unqualified,windows,aggregates));
+        if(call.filter)result->FilterMutable()=expression(call.filter,unqualified,windows,aggregates);
         for(const auto &partition:call.partitions)result->PartitionsMutable().push_back(expression(partition,unqualified,windows,aggregates));
         for(const auto &order:call.order)result->OrderByMutable().emplace_back(
             order.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
@@ -82,6 +83,7 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
             result->StartExprMutable()=d::ConstantExpression::FromValue(d::Value::BIGINT(static_cast<int64_t>(call.start_offset)));
         if(call.end==NativeWindowBoundary::Preceding || call.end==NativeWindowBoundary::Following)
             result->EndExprMutable()=d::ConstantExpression::FromValue(d::Value::BIGINT(static_cast<int64_t>(call.end_offset)));
+        if(call.function=="ntile")return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(result));
         return result;
     }
     if(value->kind==E::Column) {

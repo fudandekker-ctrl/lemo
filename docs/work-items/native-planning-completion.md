@@ -54,8 +54,8 @@
 
 | 阶段 | 待完成行为 | 现有源码缺口 | 验收出口 |
 |---|---|---|---|
-| M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | `plan_adapter.c::native_parameter` 只收5类PG类型；`pg_adapter.cpp::native_expression` 与 `query.cpp::expression` 为窄白名单 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
-| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | `query.cpp` 拒绝object_uris；`split.cpp` Join强制双侧Hash；`native_scope_check/native_set_value` 仍拒绝多种旧能力 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
+| M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
+| M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合及分组集合已接；仍缺typed RANGE、COUNT兼容、VALUES/series/ProjectSet、Cross/USING/DISTINCT ON | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
 | M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | PG `hasSubLinks` 拒绝；原生切分尚无完整依赖闭合区域与Mark完整域 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
 | M4 写入与入口齐平 | INSERT SELECT/VALUES源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
@@ -73,9 +73,9 @@ Broadcast、分布复用、Scan Split、RangeSort通常是性能/资源优化，
   直接打开默认会使现支持INSERT退化。源查询应进入native，target/提交继续归现有StatementPlan与事务。
 - `src/cli/main.cpp` 和 `src/cli/cluster.cpp` 已将native信封送同一`compile_native_query`，
   但普通SQL仍经过旧`bind_sql/compile_feedback_query`，不能只切PG开关就宣称统一。
-- `src/native_planning/query.cpp` 只接固定local files/typedempty，尚未接现有object URI固定输入准备。
-- `src/native_planning/distribution.cpp` 与`split.cpp` 的Hash-only Join门禁会拒绝现有非整数键/非等值形状；
-  完整Gather可先补语义，不能把输入子集当完整outer/Mark域。
+- 固定对象URI及非整数/非等值Join已有原生完整Gather闭环，已不属于最初切换阻塞；
+  VALUES/常量、generator/ProjectSet、Cross/USING与DISTINCT ON及SubLinks仍需原生接入。
+  Mark/Delim必须保留完整相关域，不能从普通outer Join能力自动推导。
 - 现有默认路径专项没有自动切native。新入口增加少量SQL通过，不等于旧能力已全部迁移；
   必须建立按功能族选择原生入口的专项覆盖。
 
@@ -114,6 +114,6 @@ M2聚合独立描述已接v13：DISTINCT/FILTER、stddev/var、covar/corr、regr
 保留原生去重/CTE/Join改写和真实partial资格，七项证据见[聚合记录](native-aggregate-expressions.md)。
 退化CORR按DuckDB为NaN的差异已明确，不沿旧PG额外guard。
 GROUPING SETS/ROLLUP/CUBE与GROUPING已接v14，已补齐混合聚合暴露内部HUGEINT的切分保护，
-证据见[分组集合记录](native-grouping-sets.md)。下一批统一补取值/偏移窗口、窗口FILTER与已有统计函数，
-随后补typed RANGE和COUNT适配；多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
+证据见[分组集合记录](native-grouping-sets.md)。取值/偏移窗口、窗口FILTER与已有统计函数已完成实现及九项所选验证（Query15/Task19），
+随后补COUNT适配和typed RANGE；多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。

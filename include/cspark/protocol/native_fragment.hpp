@@ -59,6 +59,7 @@ struct NativeTaskFragment {
     bool window_frames = false; // Format 9: peer frames, exclusion or fractional ranking.
     bool any_join = false; // Complete-domain LogicalAnyJoin capability.
     bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
+    bool window_values = false; // Format 12: value/navigation functions, FILTER or extended aggregate windows.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

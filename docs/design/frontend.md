@@ -101,8 +101,13 @@ Native Query v10 接入 row_number/rank/dense_rank 和普通 COUNT/SUM/MIN/MAX/A
 沿完整 QueryNode 保留 PARTITION BY、ORDER BY 及 ROWS frame。分区完整性由 master 保证：
 同规格窗口按真实分区键 Hash，无分区或未证明形状 Gather，局部排序、排名及 frame 聚合交 DuckDB。
 不同分区域可拆为顺序窗口 Stage 并恢复原字段顺序；若切分暴露不支持的中间类型则保留完整区域。
-窗口聚合的有序默认 RANGE 保留 peer 边界；GROUPS、EXCLUDE 及分数排名由 v11 接入，RANGE 偏移与窗口 DISTINCT/FILTER 仍拒绝。
+窗口聚合的有序默认 RANGE 保留 peer 边界；GROUPS、EXCLUDE 及分数排名由 v11 接入，RANGE 偏移与窗口DISTINCT仍拒绝。
 窗口图需要格式8/Task14；新帧/分数排名实际图需要格式9/Task15，不能借旧 payload 扩大 Worker 白名单。
+
+Native Query v15补lag/lead、first/last/nth、ntile、窗口FILTER和已有统计/布尔聚合窗口。
+参数向量与FILTER进入DuckDB原生窗口绑定，NTILE输出显式CAST为PG INTEGER。
+实际新窗口图需格式12/Task19；优化消去后沿实际图能力，不由前端版本强制升级。
+原完整分区证明保持，见[窗口取值与FILTER](../work-items/native-window.md#窗口取值与-filter)。
 
 窗口结果可由派生查询外层过滤，再接现有 Join、聚合、CTE、去重和全局排序/Top-N；
 不得把局部候选裁剪越过窗口改变完整分区。含窗口的物化 CTE 当前不作总性提取证明，保留原生区域回退。

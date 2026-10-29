@@ -49,6 +49,7 @@ typedef struct CsparkPgNativeWindow {
     const CsparkPgOrder *order;
     uint64_t start_offset,end_offset;
     uint32_t frame_unit,exclusion;
+    const CsparkPgExpr *filter;
 } CsparkPgNativeWindow;
 typedef struct CsparkPgNativeAggregate {
     const char *function;

@@ -371,3 +371,17 @@ SET与COMPOSITION必须为1，其余位从实际图推导，WINDOW_FRAMES依赖W
 最低Task版本同时覆盖计算图与对象输入，故集合图含URI仍为Task18，不能降为Task17。
 Remote仍7；输出、Attempt与恢复权威不变。原生逻辑集合的ALL次数与NULL等价由固定DuckDB执行。
 见[集合记录](../../work-items/native-set-operations.md)。
+
+
+### Task v19 窗口取值与 FILTER
+
+原生格式12保存
+`native_window_values VALUES SET ANY WINDOW WINDOW_FRAMES COMPOSITION STATE_CODEC`。
+VALUES与WINDOW必须为1，其他位反映实际图；实际LAG/LEAD、FIRST/LAST/NTH、NTILE、
+窗口FILTER或新增统计/布尔窗口需要该能力，Query v15被优化消去窗口后不强制升档。
+窗口保留Single完整输入或HashWindow完整分区域；HashWindow不得混入组合/状态/ANY/集合图。
+组合集合仍要求Single及COMPOSITION，ANY仍要求Single，无Top-N候选元数据。
+
+旧Worker18在Submit前拒绝。Task19同时保留对象输入、帧、组合等已有能力，不降为Task17。
+Worker恢复重验真实图标志和分区域；Remote7及Attempt/输出选择、取消和重算权威保持。
+详见[原生窗口](../../work-items/native-window.md#窗口取值与-filter)。
