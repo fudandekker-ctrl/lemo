@@ -23,8 +23,11 @@
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/expression/window_range_info.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <algorithm>
 #include <functional>
@@ -931,7 +934,8 @@ void window_stage_contracts() {
     fails([&]{(void)restore_native_fragment(connection,frames_wire,bindings());},"window frames graph capability mismatch");
     auto forged_frames=wire;forged_frames.window_frames=true;
     fails([&]{(void)restore_native_fragment(connection,forged_frames,bindings());},"window frames graph capability mismatch");
-    fails([&]{(void)plan_native_query(connection,parse(connection,"SELECT sum(v) OVER (PARTITION BY k ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM cspark_fragment_input_1()"));},"RANGE offsets are unsupported");
+    const auto bounded_range=compile("SELECT k,count(*) OVER (PARTITION BY k ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS r FROM cspark_fragment_input_1()",ranked);
+    require(bounded_range.stages.back().native_fragment->window_ranges,"bounded RANGE did not advertise its actual graph capability");
     BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=10;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"a","s1",TableDefinition({},a.schema)}};
     owned.relational->output_schema=ranked;owned.native_root=1;
@@ -1039,6 +1043,120 @@ void window_value_contracts() {
         const auto compiled=compile_native_query(decoded,{{"window-source",TableDefinition({"/w1.parquet","/w2.parquet"},source.schema)}},5);
         require(compiled.stages.back().native_fragment->window_values && compiled.stages.back().native_fragment->format_version==12,
             "owned value/FILTER window did not bind native nodes");
+    }
+}
+
+void window_range_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);
+    register_native_fragment_source(connection,source_a());
+    const NativeTaskSource source{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> files{{source,{"/range-a.parquet","/range-b.parquet"}}};
+    struct Case {std::string order,offset;bool descending=false,exclude_ties=false;};
+    const std::vector<Case> cases{
+        {"v","1"},{"v","0"},{"v","CAST(NULL AS BIGINT)"},{"v","1",true},
+        {"v::DECIMAL(18,3)","0.125"},{"v::DOUBLE","0.5"},
+        {"v::DECIMAL(12,3)","CAST(0.125 AS DECIMAL(3,3))",false,true},
+        {"DATE '2024-01-01'+CAST(k AS INTEGER)","INTERVAL '1 day'"},
+        {"TIMESTAMP '2024-01-01'+k*INTERVAL '1 hour'","INTERVAL '30 minutes'"},
+        {"TIME '00:30:00'+k*INTERVAL '1 hour'","INTERVAL '2 hours'"},
+        {"CAST(TIMESTAMP '2024-01-01'+k*INTERVAL '1 hour' AS TIMESTAMPTZ)","INTERVAL '30 minutes'"}};
+    for(const auto &item:cases) {
+        const auto call="count(*) OVER (PARTITION BY k ORDER BY "+item.order+(item.descending?" DESC":" ASC")+
+            " NULLS FIRST RANGE BETWEEN "+item.offset+" PRECEDING AND "+item.offset+" FOLLOWING"+(item.exclude_ties?" EXCLUDE TIES":"")+")";
+        auto graph=plan_native_query(connection,parse(connection,"SELECT k,"+call+" AS n FROM cspark_fragment_input_1()"));
+        auto wire=serialize_native_fragment(connection,graph);
+        require(wire.window_ranges && wire.window_frames,"typed RANGE capability not derived from bound graph");
+        auto actual=run(connection,wire,bind_inputs(connection));
+        auto expected=connection.Query("SELECT k,"+call+" AS n FROM a");require(!expected->HasError(),expected->GetError().c_str());
+        auto reference=collect(*expected);std::sort(actual.begin(),actual.end());std::sort(reference.begin(),reference.end());
+        require(actual==reference,"native RANGE values changed after restore: "+item.order+" / "+item.offset);
+        require(run(connection,wire,bind_inputs(connection,false,"SELECT k,v,unused FROM a WHERE false")).empty(),"empty RANGE input produced rows");
+        const auto compiled=lower_native_query(connection,graph,files,{{1,"k",{},true},{2,"n",{},false}},5);
+        require(compiled.stages.back().native_fragment->format_version==13 &&
+            native_task_protocol(*compiled.stages.back().native_fragment)==20 &&
+            compiled.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
+            "typed RANGE lost Task20 or complete HashWindow domain");
+        for(const auto &stage:compiled.stages) {
+            auto fragment=decode_native_task_fragment(encode_native_task_fragment(*stage.native_fragment));
+            d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+            auto restored=restore_native_task_plan(receiver,fragment);
+            require(serialize_native_fragment(receiver,restored).window_ranges==fragment.window_ranges,"RANGE metadata changed on independent receiver");
+        }
+        auto downgrade=wire;downgrade.window_ranges=false;
+        fails([&]{(void)restore_native_fragment(connection,downgrade,bind_inputs(connection));},"window ranges graph capability mismatch");
+    }
+    auto wrong_origin=plan_native_query(connection,parse(connection,"SELECT count(*) OVER (ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM cspark_fragment_input_1()"));
+    bool changed=false;std::function<void(d::LogicalOperator &)> forge_origin=[&](auto &op) {
+        if(op.type==d::LogicalOperatorType::LOGICAL_WINDOW)for(auto &expression:op.expressions) {
+            auto &window=expression->template Cast<d::BoundWindowExpression>();
+            if(window.SQLRangeStartBoundaryMutable()) {window.SQLRangeStartBoundaryMutable()->direction=d::OrderType::DESCENDING;changed=true;}
+        }
+        for(auto &child:op.children)forge_origin(*child);
+    };forge_origin(*wrong_origin.root);require(changed,"RANGE origin fixture was optimized away");
+    fails([&]{(void)serialize_native_fragment(connection,wrong_origin);},"native RANGE boundary direction");
+    auto wrong_order=plan_native_query(connection,parse(connection,"SELECT count(*) OVER (ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM cspark_fragment_input_1()"));
+    bool changed_order=false;std::function<void(d::LogicalOperator &)> forge_order=[&](auto &op) {
+        if(op.type==d::LogicalOperatorType::LOGICAL_WINDOW)for(auto &expression:op.expressions) {
+            auto &window=expression->template Cast<d::BoundWindowExpression>();window.SQLRangeStartBoundaryMutable().reset();
+            auto *endpoint=window.StartExprMutable().get();
+            while(d::BoundCastExpression::IsCast(*endpoint))endpoint=d::BoundCastExpression::ChildMutable(endpoint->template Cast<d::BoundFunctionExpression>()).get();
+            auto &call=endpoint->template Cast<d::BoundFunctionExpression>();
+            call.GetChildrenMutable()[0]=d::make_uniq<d::BoundColumnRefExpression>(call.GetChildren()[0]->GetReturnType(),
+                d::ColumnBinding(d::TableIndex(99999),d::ProjectionIndex(0)));changed_order=true;
+        }
+        for(auto &child:op.children)forge_order(*child);
+    };forge_order(*wrong_order.root);require(changed_order,"RANGE identity fixture was optimized away");
+    fails([&]{(void)serialize_native_fragment(connection,wrong_order);},"native RANGE endpoint order identity mismatch");
+    auto negative=plan_native_query(connection,parse(connection,"SELECT count(*) OVER (ORDER BY v RANGE BETWEEN -1 PRECEDING AND CURRENT ROW) FROM cspark_fragment_input_1()"));
+    auto negative_wire=serialize_native_fragment(connection,negative);
+    fails([&]{(void)run(connection,negative_wire,bind_inputs(connection));},"Invalid RANGE PRECEDING value");
+    require(run(connection,negative_wire,bind_inputs(connection,false,"SELECT k,v,unused FROM a WHERE false")).empty(),
+        "negative RANGE offset was evaluated over an empty native input");
+    auto plain=plan_native_query(connection,parse(connection,"SELECT count(*) OVER (ORDER BY v) FROM cspark_fragment_input_1()"));
+    auto forged=serialize_native_fragment(connection,plain);forged.window_ranges=true;
+    fails([&]{(void)restore_native_fragment(connection,forged,bind_inputs(connection));},"window ranges graph capability mismatch");
+
+    const auto numeric=[](const std::string &text) {
+        BoundExpression lexeme{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};lexeme.name=text;
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},text.empty()};
+        value.name="__cspark_native_range_numeric";value.children={std::make_shared<const BoundExpression>(lexeme)};
+        return std::make_shared<const BoundExpression>(value);
+    };
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=17;owned.native_root=1;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"range-source","s1",TableDefinition({},source.schema)}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    const auto k=bind_column(1,"s1",source.schema,"k"),v=bind_column(1,"s1",source.schema,"v");
+    NativeQueryWindow call;call.function="count_star";call.partitions={k};call.order={{cast_expression(v,{TypeKind::Decimal,18,3}),false,true}};
+    call.frame_unit=NativeWindowFrameUnit::Range;call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
+    call.start_expression=numeric("0.125");call.end_expression=numeric("0");block.windows={call};
+    BoundExpression value{ExpressionKind::Scalar,{},false};value.name="__cspark_native_window";value.integer=1;
+    block.projections={{"k",k},{"n",std::make_shared<const BoundExpression>(value)}};block.output_schema={{1,"k",{},true},{2,"n",{},false}};
+    owned.native_blocks={block};owned.relational->output_schema=block.output_schema;
+    const TableCatalog fixed{{"range-source",TableDefinition({"/r1.parquet","/r2.parquet"},source.schema)}};
+    for(const auto &offset:std::vector<std::string>{"0.125","0.00000000000000000000000000000000000001",""}) {
+        auto input=owned;input.native_blocks[0].windows[0].start_expression=numeric(offset);
+        const auto encoded=encode_bound_plan(input);const auto decoded=decode_bound_plan(encoded);
+        require(encode_bound_plan(decoded)==encoded,"typed RANGE numeric metadata codec changed lexeme");
+        const auto compiled=compile_native_query(decoded,fixed,5);
+        require(compiled.stages.back().native_fragment->window_ranges && compiled.stages.back().native_fragment->format_version==13,
+            "owned exact NUMERIC/NULL RANGE did not bind native endpoint");
+    }
+    auto temporal=owned;auto temporal_source=source.schema;temporal_source[0].type={TypeKind::Date};
+    temporal.relational->relations[0].definition=TableDefinition({},temporal_source);
+    auto &temporal_block=temporal.native_blocks[0];temporal_block.inputs[0].schema=temporal_source;
+    const auto day=bind_column(1,"s1",temporal_source,"k");temporal_block.projections[0].expression=day;
+    temporal_block.output_schema[0].type={TypeKind::Date};temporal.relational->output_schema=temporal_block.output_schema;
+    auto &temporal_call=temporal_block.windows[0];temporal_call.partitions={day};temporal_call.order={{day,false,true}};
+    temporal_call.start_expression.reset();temporal_call.end_expression.reset();
+    LocalCalendarOffset literal;literal.days=1;LocalCalendarOffset null;null.operation=1;
+    LocalCalendarOffset scaled;scaled.operation=5;scaled.arguments={literal};scaled.factor=cast_expression(integer_expression(2),{TypeKind::Double});
+    for(const auto &calendar:std::vector<LocalCalendarOffset>{literal,null,scaled}) {
+        temporal_call.start_calendar=calendar;temporal_call.end_calendar=literal;
+        const auto encoded=encode_bound_plan(temporal);const auto decoded=decode_bound_plan(encoded);
+        require(encode_bound_plan(decoded)==encoded,"calendar RANGE metadata codec changed tree");
+        const auto compiled=compile_native_query(decoded,{{"range-source",TableDefinition({"/calendar.parquet"},temporal_source)}},5);
+        require(compiled.stages.back().native_fragment->window_ranges,"owned calendar RANGE did not bind native interval expression");
     }
 }
 
@@ -1695,6 +1813,7 @@ int main() {
         native_scalar_value_contracts();
         window_stage_contracts();
         window_value_contracts();
+        window_range_contracts();
         composition_stage_contracts();
         distributed_composition_contracts();
         global_order_stage_contracts();

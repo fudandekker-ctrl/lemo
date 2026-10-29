@@ -54,12 +54,13 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13) && fragment.state_codec);
     result.topn=fragment.topn;
     result.composition=fragment.composition;
     result.window=fragment.window;
     result.window_frames=fragment.window_frames;
     result.window_values=fragment.window_values;
+    result.window_ranges=fragment.window_ranges;
     result.any_join=fragment.any_join;
     result.set_operations=fragment.set_operations;
     return result;
@@ -107,6 +108,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.any_join){result.format_version=10;result.any_join=true;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.set_operations){result.format_version=11;result.set_operations=true;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.window_values){result.format_version=12;result.window_values=true;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.window_ranges){result.format_version=13;result.window_ranges=true;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types != fragment.types)

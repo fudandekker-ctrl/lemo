@@ -16,6 +16,11 @@
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/window_range_info.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/expression/cast_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -122,6 +127,81 @@ d::unique_ptr<d::FunctionData> deserialize_source(d::Deserializer &deserializer,
     return d::make_uniq<SourceData>(std::move(source));
 }
 
+const d::Expression &range_operand(const d::Expression &expression) {
+    const d::Expression *current=&expression;
+    while(d::BoundCastExpression::IsCast(*current)) {
+        const auto &cast=current->Cast<d::BoundFunctionExpression>();
+        require(d::BoundCastExpression::HasValidBindData(cast),"native RANGE cast binding");
+        if(d::BoundCastExpression::IsTryCast(cast))break;
+        current=&d::BoundCastExpression::Child(cast);
+    }
+    return *current;
+}
+void validate_range_boundary_shape(const d::BoundWindowExpression &window,bool start) {
+    const auto boundary=start?window.WindowStart():window.WindowEnd();
+    const auto &endpoint=start?window.StartExpr():window.EndExpr();
+    const auto &origin=start?window.SQLRangeStartBoundary():window.SQLRangeEndBoundary();
+    require(window.OrderBy().size()==1 && endpoint,"native RANGE boundary order/endpoint");
+    const auto &order=window.OrderBy()[0];
+    if(origin)require(origin->boundary==boundary && origin->direction==order.type,"native RANGE boundary direction");
+    const bool ascending=order.type==d::OrderType::ASCENDING;
+    require(ascending || order.type==d::OrderType::DESCENDING,"native RANGE order direction");
+    require(endpoint->GetReturnType().EqualsIncludingCollation(order.expression->GetReturnType()),"native RANGE endpoint type");
+    const auto validate_offset=[](const d::Expression &offset) {
+        require(offset.IsFoldable() && !offset.IsVolatile(),"native RANGE offset must be initialization-time value");
+        require(offset.GetReturnType().IsNumeric() || offset.GetReturnType()==d::LogicalType::INTERVAL,"native RANGE offset type");
+    };
+    // SQL-export metadata is a precise fast path when it survived native
+    // optimization. It is not required for execution (notably typed NULL).
+    if(origin) {
+        auto original_order=d::WindowRangeCast::Match(*order.expression,window.SQLRangeOrderCasts());
+        if(original_order && (!window.SQLRangeOrderType().IsComplete() ||
+            original_order->GetReturnType().EqualsIncludingCollation(window.SQLRangeOrderType()))) {
+            if(auto offset=origin->Match(*endpoint,*original_order)) {validate_offset(*offset);return;}
+        }
+    }
+    const auto &actual_order=range_operand(*order.expression);
+    const auto &actual_endpoint=range_operand(*endpoint);
+    if(actual_endpoint.GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT) {
+        const auto &value=actual_endpoint.Cast<d::BoundConstantExpression>().GetValue();
+        if(value.IsNull() || actual_order.IsFoldable())return;
+    }
+    // Algebraic simplification may replace order +/- zero by order itself.
+    if(d::Expression::Equals(actual_endpoint,actual_order))return;
+    require(actual_endpoint.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"native RANGE endpoint shape");
+    const auto &call=actual_endpoint.Cast<d::BoundFunctionExpression>();
+    const auto name=call.Function().GetName().GetIdentifierName();
+    // Binding/inlining can express subtraction as addition of a negated offset.
+    // The native range kernel checks the resulting endpoint against its boundary.
+    require((name=="-" || name=="+") && call.GetChildren().size()==2,"native RANGE endpoint arithmetic");
+    const auto matches_order=[&](const d::Expression &input) {
+        return d::Expression::Equals(range_operand(input),actual_order);
+    };
+    if(matches_order(*call.GetChildren()[0])) {validate_offset(*call.GetChildren()[1]);return;}
+    // Addition can be commuted by native expression rewriting; subtraction cannot.
+    if(name=="+" && matches_order(*call.GetChildren()[1])) {validate_offset(*call.GetChildren()[0]);return;}
+    throw std::invalid_argument("native RANGE endpoint order identity mismatch");
+}
+
+void validate_range_boundary(const d::BoundWindowExpression &window,bool start) {
+    try {validate_range_boundary_shape(window,start);}
+    catch(const std::invalid_argument &error) {
+        const auto &endpoint=start?window.StartExpr():window.EndExpr();
+        const auto &origin=start?window.SQLRangeStartBoundary():window.SQLRangeEndBoundary();
+        const auto &retained=start?window.SQLRangeStart():window.SQLRangeEnd();
+        std::string detail=std::string(error.what())+" ["+(start?"start":"end")+" boundary="+
+            std::to_string(unsigned(start?window.WindowStart():window.WindowEnd()))+" order_count="+std::to_string(window.OrderBy().size());
+        for(const auto &order:window.OrderBy())detail+=" order="+order.expression->ToString()+":"+order.expression->GetReturnType().ToString()+
+            " direction="+std::to_string(unsigned(order.type));
+        detail+=" endpoint="+(endpoint?endpoint->ToString()+":"+endpoint->GetReturnType().ToString():"<none>")+
+            " retained="+(retained?retained->ToString():"<none>")+" origin="+(origin?origin->function_name.ToString():"<none>");
+        if(origin)detail+=" origin_types="+origin->order_type.ToString()+","+origin->offset_type.ToString()+"->"+origin->return_type.ToString()+
+            " origin_boundary="+std::to_string(unsigned(origin->boundary))+" origin_direction="+std::to_string(unsigned(origin->direction))+
+            " order_casts="+std::to_string(origin->order_casts.size())+" result_casts="+std::to_string(origin->result_casts.size());
+        throw std::invalid_argument(detail+"]");
+    }
+}
+
 // Explicit first-slice surface, not a claim to support every native operator/CTE/Delim region.
 void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     require(depth < 128, "native fragment depth limit");
@@ -182,14 +262,17 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
                 switch(boundary) {
                 case B::UNBOUNDED_PRECEDING:case B::UNBOUNDED_FOLLOWING:return 0;
                 case B::CURRENT_ROW_ROWS:case B::EXPR_PRECEDING_ROWS:case B::EXPR_FOLLOWING_ROWS:return 1;
-                case B::CURRENT_ROW_RANGE:return 2;
+                case B::CURRENT_ROW_RANGE:case B::EXPR_PRECEDING_RANGE:case B::EXPR_FOLLOWING_RANGE:return 2;
                 case B::CURRENT_ROW_GROUPS:case B::EXPR_PRECEDING_GROUPS:case B::EXPR_FOLLOWING_GROUPS:return 3;
                 default:throw std::invalid_argument("native RANGE offsets are unsupported");
                 }
             };
             const auto start_unit=unit(window.WindowStart()),end_unit=unit(window.WindowEnd());
             require(!start_unit || !end_unit || start_unit==end_unit,"native window frame unit mismatch");
-            const auto offset=[](B boundary,const d::unique_ptr<d::Expression> &value) {
+            const auto offset=[&](B boundary,const d::unique_ptr<d::Expression> &value,bool start) {
+                if(boundary==B::EXPR_PRECEDING_RANGE || boundary==B::EXPR_FOLLOWING_RANGE) {
+                    validate_range_boundary(window,start);return;
+                }
                 const bool bounded=boundary==B::EXPR_PRECEDING_ROWS || boundary==B::EXPR_FOLLOWING_ROWS ||
                     boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
                 require(bool(value)==bounded,"native window boundary expression mismatch");
@@ -199,7 +282,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
                 const auto &constant=value->Cast<d::BoundConstantExpression>().GetValue();
                 require(!constant.IsNull() && constant.GetValue<int64_t>()>=0,"native window offset requires nonnegative value");
             };
-            offset(window.WindowStart(),window.StartExpr());offset(window.WindowEnd(),window.EndExpr());
+            offset(window.WindowStart(),window.StartExpr(),true);offset(window.WindowEnd(),window.EndExpr(),false);
 
         }
         break;
@@ -374,6 +457,17 @@ bool any_join_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(any_join_graph(*child))return true;
     return false;
 }
+bool window_ranges_graph(d::LogicalOperator &root) {
+    if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW)for(const auto &expression:root.expressions) {
+        const auto &window=expression->Cast<d::BoundWindowExpression>();
+        const auto bounded=[](d::WindowBoundary boundary) {
+            return boundary==d::WindowBoundary::EXPR_PRECEDING_RANGE || boundary==d::WindowBoundary::EXPR_FOLLOWING_RANGE;
+        };
+        if(bounded(window.WindowStart()) || bounded(window.WindowEnd()))return true;
+    }
+    for(auto &child:root.children)if(window_ranges_graph(*child))return true;
+    return false;
+}
 bool window_values_graph(d::LogicalOperator &root) {
     if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW)for(const auto &expression:root.expressions) {
         const auto &window=expression->Cast<d::BoundWindowExpression>();
@@ -392,6 +486,8 @@ bool window_frames_graph(d::LogicalOperator &root) {
         for(const auto &expression:root.expressions) {
             const auto &window=expression->Cast<d::BoundWindowExpression>();
             const auto name=window.WindowFunction()?window.WindowFunction()->GetName().GetIdentifierName():std::string();
+            if(window.WindowStart()==B::EXPR_PRECEDING_RANGE || window.WindowStart()==B::EXPR_FOLLOWING_RANGE ||
+                window.WindowEnd()==B::EXPR_PRECEDING_RANGE || window.WindowEnd()==B::EXPR_FOLLOWING_RANGE)return true;
             if(name=="percent_rank" || name=="cume_dist" || window.WindowExclude()!=d::WindowExcludeMode::NO_OTHER)return true;
             // Original Task14 ranking already admitted arbitrary frame units:
             // without argument ordering the kernels consume partition/peer bounds,
@@ -522,6 +618,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.window = window_graph(*plan.root);
         result.window_frames = window_frames_graph(*plan.root);
         result.window_values = window_values_graph(*plan.root);
+        result.window_ranges = window_ranges_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
         if(result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
@@ -569,6 +666,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
+        require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
         require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");
         require(!fragment.set_operations || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&

@@ -10,7 +10,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 7、duckdb_hash_2_0_0 精确匹配，Task允许5..19；每次派发还须按真实片段检查最低Task能力，不能仅凭成员注册通过推导查询可执行 |
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 7、duckdb_hash_2_0_0 精确匹配，Task允许5..20；每次派发还须按真实片段检查最低Task能力，不能仅凭成员注册通过推导查询可执行 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 编码与缺省 | [remote_task.cpp](../../../src/protocol/remote_task.cpp) 的 decode_worker_inventory 读取 v1—v4；缺失 result_lease_protocol 或 task_status_protocol 的旧编码显式为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |

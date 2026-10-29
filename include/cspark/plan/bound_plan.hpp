@@ -128,6 +128,8 @@ struct NativeQueryWindow {
     NativeWindowFrameUnit frame_unit = NativeWindowFrameUnit::Rows;
     NativeWindowExclusion exclusion = NativeWindowExclusion::NoOthers;
     Expression filter;
+    Expression start_expression, end_expression;
+    std::optional<LocalCalendarOffset> start_calendar, end_calendar;
 };
 struct NativeQueryAggregate {
     std::string function;

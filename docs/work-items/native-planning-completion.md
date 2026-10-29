@@ -123,5 +123,10 @@ GROUPING SETS/ROLLUP/CUBE与GROUPING已接v14，已补齐混合聚合暴露内�
 证据见[分组集合记录](native-grouping-sets.md)。取值/偏移窗口、窗口FILTER与已有统计函数已完成实现及九项所选验证（Query15/Task19），
 COUNT参数向量与REGR_COUNT已接Query16/Composition8并通过七项所选验证，
 REGR_COUNT采用明确的BIGINT宽度兼容映射，见[计数记录](native-aggregate-expressions.md#count参数向量与regr_count)。
-下一批typed RANGE，再补VALUES/series/ProjectSet、Join语法及DISTINCT ON，继而SubLinks与入口切换。
+typed numeric/calendar RANGE已接Query17/Task20并通过九项所选验证，见[帧记录](native-window-frames.md#有类型range偏移)。
+下一批VALUES的公共Describe/定型交接，再补series/ProjectSet、Join语法及DISTINCT ON，继而SubLinks与入口切换。
+已核对旧VALUES支持无typmod分数与计算表达式；其共同列类型仍由旧GraphAdapter推断。
+完整迁移必须在PG冻结Describe前调用master DuckDB Binder并装配PG OID/typmod/coercion，
+不能只放开source0或用nominal Decimal38,0替代精确共同类型。分析请求必须与执行信封隔离，
+不产生Stage/Worker/Query运行状态；普通无表SELECT1的PG本地分类保持，VALUES/series本已属于business。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。

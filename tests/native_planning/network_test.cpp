@@ -1552,7 +1552,20 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     cases.push_back({"SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" EXCEPT ALL SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" WHERE false",pair,true,false,false,false,1,true});
     cases.push_back({"SELECT l.k,r.k AS rk,lag(r.v,1,99) OVER (PARTITION BY l.v ORDER BY l.k,r.k) AS n FROM "+input+" l JOIN "+input+" r ON l.v=r.v",joined});
     cases.push_back({"SELECT g,n,last_value(n) OVER (ORDER BY g NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS r FROM (SELECT unused AS g,count(*) AS n FROM "+input+" GROUP BY ROLLUP(unused)) q",grouped,false});
-    bool values_guard_checked=false;
+    for(const auto &offset:std::vector<std::string>{"1::BIGINT","0::BIGINT","NULL::BIGINT"})
+        cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY v NULLS FIRST RANGE BETWEEN "+offset+" PRECEDING AND CURRENT ROW) AS n FROM "+input,pair});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY CAST(v AS FLOAT) DESC NULLS LAST RANGE BETWEEN 0.5::FLOAT PRECEDING AND 1.5::FLOAT FOLLOWING EXCLUDE TIES) AS n FROM "+input,pair});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY CAST(v AS DECIMAL(12,3)) RANGE BETWEEN 0.125::DECIMAL(12,3) PRECEDING AND 1.500::DECIMAL(12,3) FOLLOWING) AS n FROM "+input,pair,true,false,false,true});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY v RANGE BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS n FROM "+input,pair});
+    for(const auto &key:std::vector<std::string>{
+        "CASE WHEN v IS NULL THEN NULL::DATE ELSE DATE '2024-01-01'+CAST(k AS INTEGER) END",
+        "CASE WHEN v IS NULL THEN NULL::TIME ELSE CAST(TIMESTAMP '2024-01-01 23:30:00'+k*INTERVAL '1 hour' AS TIME) END",
+        "CASE WHEN v IS NULL THEN NULL::TIMESTAMP ELSE TIMESTAMP '2024-01-31 12:00:00'+k*INTERVAL '1 day' END",
+        "CASE WHEN v IS NULL THEN NULL::TIMESTAMPTZ ELSE TIMESTAMPTZ '2024-01-31 12:00:00+00'+k*INTERVAL '1 day' END"})
+        cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY "+key+" DESC NULLS LAST RANGE BETWEEN INTERVAL '1 day' PRECEDING AND INTERVAL '1 day' FOLLOWING EXCLUDE CURRENT ROW) AS n FROM "+input,pair});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS n,rank() OVER (PARTITION BY v ORDER BY k) AS r FROM "+input,Schema{{1,"k",{},true},{2,"n",{},true},{3,"r",{},true}},true,false,false,false,2});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM "+input,pair,true,false,true});
+    bool values_guard_checked=false,range_guard_checked=false;
     for(uint32_t number=0;number<cases.size();++number) {
         const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
         auto plan=compile_automatic(item.sql,{fixed},item.schema);
@@ -1561,7 +1574,8 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             ++window_count;window_stage=&stage;
             const bool extended=stage.native_fragment->window_frames;
             const bool window_values=native_task_protocol(*stage.native_fragment)==19;
-            require(stage.native_fragment->format_version==(window_values?12u:extended?9u:8u) && native_task_protocol(*stage.native_fragment)==(window_values?19u:extended?15u:14u),
+            const bool window_ranges=native_task_protocol(*stage.native_fragment)==20;
+            require(stage.native_fragment->format_version==(window_ranges?13u:window_values?12u:extended?9u:8u) && native_task_protocol(*stage.native_fragment)==(window_ranges?20u:window_values?19u:extended?15u:14u),
                 "window graph did not retain its required Task capability");
             if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashWindow) {
                 ++hash_count;require(stage.tasks.size()==5 && stage.native_fragment->sources.size()==1 &&
@@ -1607,6 +1621,18 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             });old.start();bool rejected=false;
             try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v18 Worker accepted native window values");values_guard_checked=true;break;
+        }
+        if(!range_guard_checked)for(const auto &stage:plan.stages)if(native_task_protocol(*stage.native_fragment)==20) {
+            auto request=task(root,"old-window-ranges",stage.id,*stage.native_fragment,{},{});
+            request.spec.inputs={{source_files.files[0],fs::file_size(source_files.files[0])}};
+            request.spec.input_ports={{stage.native_fragment->sources[0].port,{0}}};
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-window-ranges-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"bound RANGE dispatched to Task v19 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 19 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task v19 Worker accepted bound RANGE");range_guard_checked=true;break;
         }
         const auto window_stage_id=window_stage->id;
         plan=decode_plan(encode_plan(plan,"window"),"window");
@@ -1663,7 +1689,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             require(removed && invalidated==1 && repaired==1 && failed,"window input loss did not use existing lineage repair");
         } else require(coordinator.attempts().size()==tasks,"window Task domain duplicated or omitted");
     }
-    require(values_guard_checked,"window values capability fixture was optimized away");
+    require(values_guard_checked && range_guard_checked,"window values/RANGE capability fixture was optimized away");
     std::cout<<"PASS complete window partitions, ranking fractions, ROWS/RANGE/GROUPS exclusions, nested consumers and input repair\n";
 }
 // Aggregate kernels stay native; only complete groups may consume DISTINCT,
@@ -2131,7 +2157,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==19 && right.inventory(second.incarnation).task_protocol==19,
+    require(left.inventory(first.incarnation).task_protocol==20 && right.inventory(second.incarnation).task_protocol==20,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

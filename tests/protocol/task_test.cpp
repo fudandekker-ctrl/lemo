@@ -313,6 +313,32 @@ void protocol_tests(const fs::path &root) {
             if(which==5)bad.native_fragment->set_operations=true;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid extended window values capability");
         }
+        auto ranges=values;ranges.native_fragment->format_version=13;ranges.native_fragment->window_ranges=true;
+        const auto version20=cspark::encode_task_spec(ranges);
+        require(version20.rfind("CSPARK_TASK 20\n",0)==0 && cspark::required_task_protocol(ranges)==20 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(version20))==version20,
+            "native typed RANGE Task20 HashWindow roundtrip");
+        auto downgrade20=version20;downgrade20.replace(0,std::string("CSPARK_TASK 20").size(),"CSPARK_TASK 19");
+        rejects([&]{cspark::decode_task_spec(downgrade20);},"RANGE offsets accepted Task19 downgrade");
+        auto combined_ranges=combined_values;combined_ranges.native_fragment->format_version=13;combined_ranges.native_fragment->window_ranges=true;
+        const auto combined20=cspark::encode_task_spec(combined_ranges);
+        require(cspark::required_task_protocol(combined_ranges)==20 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(combined20))==combined20,
+            "RANGE offsets lost value/set/ANY/frame/CTE/state flags or URI capability");
+        auto plain_ranges=ranges;plain_ranges.native_fragment->window_values=false;
+        require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(plain_ranges)))==cspark::encode_task_spec(plain_ranges),
+            "plain RANGE window incorrectly requires value-function flag");
+        for(unsigned which=0;which<7;++which) {
+            auto bad=ranges;
+            if(which==0)bad.native_fragment->window_ranges=false;
+            if(which==1)bad.native_fragment->window=false;
+            if(which==2)bad.native_fragment->window_frames=false;
+            if(which==3)bad.native_fragment->format_version=12;
+            if(which==4)bad.native_fragment->partitioning={cspark::NativePartitionScope::HashJoin,{{1,1},{1,1}}};
+            if(which==5)bad.native_fragment->composition=true;
+            if(which==6)bad.native_fragment->set_operations=true;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid typed RANGE capability");
+        }
         auto global_window=window;global_window.native_fragment->partitioning={};
         global_window.native_fragment->composition=true;global_window.native_fragment->state_codec=true;
         require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(global_window)))==cspark::encode_task_spec(global_window),

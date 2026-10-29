@@ -1,6 +1,7 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/plan/native_scalar.hpp"
 #include "cspark/plan/native_aggregate.hpp"
+#include "cspark/plan/native_range.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include <duckdb/main/relation.hpp>
@@ -34,6 +35,29 @@ namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
 d::LogicalType value_type(DataType type) {return native_source_definition({1,"value",{{1,"v",type,true}}}).types[0];}
+d::unique_ptr<d::ParsedExpression> range_calendar(const LocalCalendarOffset &value,
+    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &factor) {
+    require(value.infinity==0,"native RANGE interval infinity is unsupported");
+    if(value.operation==0)return d::ConstantExpression::FromValue(d::Value::INTERVAL(value.months,value.days,value.micros));
+    if(value.operation==1)return d::ConstantExpression::FromValue(d::Value(d::LogicalType::INTERVAL));
+    d::vector<d::unique_ptr<d::ParsedExpression>> arguments;
+    for(const auto &child:value.arguments)arguments.push_back(range_calendar(child,factor));
+    if(value.factor)arguments.push_back(factor(*value.factor));
+    const auto name=value.operation==2?"+":value.operation==3 || value.operation==4?"-":value.operation==5?"*":value.operation==6?"/":nullptr;
+    require(name,"native RANGE interval operation");
+    return d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(arguments),nullptr,nullptr,false,true);
+}
+d::unique_ptr<d::ParsedExpression> range_numeric(const std::string &lexeme) {
+    require(canonical_native_range_numeric(lexeme)==lexeme,"noncanonical native RANGE numeric literal");
+    if(lexeme.empty())return d::ConstantExpression::FromValue(d::Value(d::LogicalType::DECIMAL(38,0)));
+    const auto begin=lexeme[0]=='-'?size_t(1):size_t(0),point=lexeme.find('.');
+    const auto integer_end=point==std::string::npos?lexeme.size():point;
+    const auto scale=point==std::string::npos?size_t(0):lexeme.size()-point-1;
+    const auto integers=integer_end-begin==1 && lexeme[begin]=='0'?size_t(0):integer_end-begin;
+    const auto width=std::max<size_t>(1,integers+scale);
+    require(width<=38 && scale<=width,"native RANGE numeric precision");
+    return d::ConstantExpression::FromValue(d::Value(lexeme).DefaultCastAs(d::LogicalType::DECIMAL(static_cast<uint8_t>(width),static_cast<uint8_t>(scale))));
+}
 // Keep COUNT compatibility inside native aggregate inputs. Filtering the
 // relation itself would remove groups whose arguments are all NULL.
 void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &arguments,
@@ -53,6 +77,10 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
+    if(value->kind==E::Scalar && value->name=="__cspark_native_range_numeric") {
+        require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native RANGE numeric literal");
+        return range_numeric(value->children[0]->name);
+    }
     if(value->kind==E::Scalar && value->name=="__cspark_native_aggregate") {
         require(aggregates && value->children.empty() && value->integer>0 && uint64_t(value->integer)<=aggregates->size(),
             "native aggregate reference");
@@ -85,13 +113,13 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
             switch(kind) {
             case NativeWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
             case NativeWindowBoundary::Preceding:
-                require(call.frame_unit!=U::Range,"native RANGE offsets are unsupported");
+                if(call.frame_unit==U::Range)return d::WindowBoundary::EXPR_PRECEDING_RANGE;
                 return call.frame_unit==U::Groups?d::WindowBoundary::EXPR_PRECEDING_GROUPS:d::WindowBoundary::EXPR_PRECEDING_ROWS;
             case NativeWindowBoundary::CurrentRow:
                 if(call.frame_unit==U::Range)return d::WindowBoundary::CURRENT_ROW_RANGE;
                 return call.frame_unit==U::Groups?d::WindowBoundary::CURRENT_ROW_GROUPS:d::WindowBoundary::CURRENT_ROW_ROWS;
             case NativeWindowBoundary::Following:
-                require(call.frame_unit!=U::Range,"native RANGE offsets are unsupported");
+                if(call.frame_unit==U::Range)return d::WindowBoundary::EXPR_FOLLOWING_RANGE;
                 return call.frame_unit==U::Groups?d::WindowBoundary::EXPR_FOLLOWING_GROUPS:d::WindowBoundary::EXPR_FOLLOWING_ROWS;
             case NativeWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
             }
@@ -104,10 +132,15 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         case NativeWindowExclusion::Ties:result->WindowExcludeMutable()=d::WindowExcludeMode::TIES;break;
         }
         result->WindowStartMutable()=boundary(call.start);result->WindowEndMutable()=boundary(call.end);
-        if(call.start==NativeWindowBoundary::Preceding || call.start==NativeWindowBoundary::Following)
-            result->StartExprMutable()=d::ConstantExpression::FromValue(d::Value::BIGINT(static_cast<int64_t>(call.start_offset)));
-        if(call.end==NativeWindowBoundary::Preceding || call.end==NativeWindowBoundary::Following)
-            result->EndExprMutable()=d::ConstantExpression::FromValue(d::Value::BIGINT(static_cast<int64_t>(call.end_offset)));
+        const auto offset=[&](bool start)->d::unique_ptr<d::ParsedExpression> {
+            const auto &numeric=start?call.start_expression:call.end_expression;
+            const auto &calendar=start?call.start_calendar:call.end_calendar;
+            if(calendar)return range_calendar(*calendar,[&](const Expression &value){return expression(value,unqualified,windows,aggregates);});
+            if(numeric)return expression(numeric,unqualified,windows,aggregates);
+            return d::ConstantExpression::FromValue(d::Value::BIGINT(static_cast<int64_t>(start?call.start_offset:call.end_offset)));
+        };
+        if(call.start==NativeWindowBoundary::Preceding || call.start==NativeWindowBoundary::Following)result->StartExprMutable()=offset(true);
+        if(call.end==NativeWindowBoundary::Preceding || call.end==NativeWindowBoundary::Following)result->EndExprMutable()=offset(false);
         if(call.function=="ntile")return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(result));
         return result;
     }

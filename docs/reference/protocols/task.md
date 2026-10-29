@@ -385,3 +385,18 @@ VALUES与WINDOW必须为1，其他位反映实际图；实际LAG/LEAD、FIRST/LA
 旧Worker18在Submit前拒绝。Task19同时保留对象输入、帧、组合等已有能力，不降为Task17。
 Worker恢复重验真实图标志和分区域；Remote7及Attempt/输出选择、取消和重算权威保持。
 详见[原生窗口](../../work-items/native-window.md#窗口取值与-filter)。
+
+
+### Task v20 有类型 RANGE 偏移
+
+原生格式13保存
+`native_window_ranges RANGE VALUES SET ANY WINDOW WINDOW_FRAMES COMPOSITION STATE_CODEC`。
+RANGE、WINDOW、WINDOW_FRAMES必须为1，其他位反映实际图。实际EXPR_PRECEDING_RANGE/
+EXPR_FOLLOWING_RANGE需要新能力；消去的新窗口按实际剩余图选择旧能力。
+分区域沿Single完整输入或干净HashWindow，集合/ANY仍只允许完整Single；不携带Top-N候选元数据。
+
+Worker重验单个ORDER键、实际字段身份/原生加减、offset类型与初始化期属性；
+可用SQL origin/cast作为旁证，不将缺失的SQL导出信息判为无效执行图。
+零偏移和typed NULL优化仍按固定内核合同保留。旧Worker19在派发前拒绝，
+对象URI与其他图能力同时保留，Remote7和Attempt/选中输出权威保持。
+详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。

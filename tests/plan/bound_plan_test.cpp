@@ -1727,6 +1727,25 @@ int main() {
                     auto old=compatible;old.native_query_version=15;rejects([&]{encode_bound_plan(old);});
                     w.arguments.assign(101,left);rejects([&]{encode_bound_plan(compatible);});
                 }
+                {
+                    auto ranged=windowed;ranged.native_query_version=17;auto &w=ranged.native_blocks[0].windows[0];w.function="count_star";w.frame_unit=NativeWindowFrameUnit::Range;w.start=NativeWindowBoundary::Preceding;w.start_expression=integer_expression(2);
+                    const auto wire=encode_bound_plan(ranged);check(wire.find("CSPARK_NATIVE_COMPOSITION 9")!=std::string::npos && encode_bound_plan(decode_bound_plan(wire))==wire);
+                    auto old=ranged;old.native_query_version=16;rejects([&]{encode_bound_plan(old);});
+                    auto bad=ranged;bad.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_bound_plan(bad);});
+                    bad=ranged;bad.native_blocks[0].windows[0].start_expression=left;rejects([&]{encode_bound_plan(bad);});
+                    bad=ranged;bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;rejects([&]{encode_bound_plan(bad);});
+                    LocalCalendarOffset literal{1,2,3,0};w.start_expression={};w.start_calendar=literal;
+                    check(encode_bound_plan(decode_bound_plan(encode_bound_plan(ranged)))==encode_bound_plan(ranged));
+                    w.start_calendar->operation=5;w.start_calendar->months=0;w.start_calendar->days=0;w.start_calendar->micros=0;w.start_calendar->arguments={literal};w.start_calendar->factor=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
+                    check(encode_bound_plan(decode_bound_plan(encode_bound_plan(ranged)))==encode_bound_plan(ranged));
+                    w.start_calendar->infinity=1;rejects([&]{encode_bound_plan(ranged);});w.start_calendar={};
+                    BoundExpression lexeme{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};lexeme.name="0.125";
+                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_range_numeric";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);
+                    check(encode_bound_plan(decode_bound_plan(encode_bound_plan(ranged)))==encode_bound_plan(ranged));
+                    bad=ranged;bad.native_blocks[0].windows[0].start_expression={};rejects([&]{encode_bound_plan(bad);});
+                    bad=ranged;bad.native_blocks[0].windows[0].start_expression={};bad.native_blocks[0].windows[0].start=NativeWindowBoundary::UnboundedPreceding;bad.native_blocks[0].filter=comparison_expression("=",w.start_expression,w.start_expression);rejects([&]{encode_bound_plan(bad);});
+                    lexeme.name="NaN";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);rejects([&]{encode_bound_plan(ranged);});
+                }
                 auto invalid_window=windowed;invalid_window.native_query_version=9;rejects([&]{encode_bound_plan(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].function="lag";rejects([&]{encode_bound_plan(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].filter=ref;rejects([&]{encode_bound_plan(invalid_window);});

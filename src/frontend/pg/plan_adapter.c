@@ -234,7 +234,7 @@ typedef struct PlanContext {
     const CsparkPgExpr **capture_args;
     ParamListInfo params;
     bool validating,mark_true_only;
-    bool child_refs,native_query,native_composition;
+    bool child_refs,native_query,native_composition,native_range_numeric;
     Node *case_argument;
     CsparkPgNativeWindow *native_windows;
     List *native_window_nodes;
@@ -318,6 +318,21 @@ static void slot_numeric_typmod(CsparkPgExpr *out,Oid type,int32 typmod) {
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth) {
     CsparkPgExpr *out;bool integral_numeric_parameter=false;
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
+    if(context->native_range_numeric && exprType(node)==NUMERICOID && exprTypmod(node)<VARHDRSZ && (IsA(node,Const) || IsA(node,Param))){
+        Datum datum=0;bool null=true;
+        if(IsA(node,Const)){Const *c=(Const *)node;datum=c->constvalue;null=c->constisnull;}
+        else {Param *p=(Param *)node;ParamExternData fetched,*value;
+            if(p->paramkind!=PARAM_EXTERN || p->paramid<=0)native_unsupported("unsupported_range_numeric","RANGE numeric parameter identity");
+            if(!context->validating){
+                if(!context->params || p->paramid>context->params->numParams)ereport(ERROR,(errcode(ERRCODE_UNDEFINED_PARAMETER),errmsg("cspark: missing RANGE numeric parameter")));
+                value=context->params->paramFetch?context->params->paramFetch(context->params,p->paramid,false,&fetched):&context->params->params[p->paramid-1];
+                if(!value || value->ptype!=NUMERICOID)ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: RANGE numeric parameter type mismatch")));
+                datum=value->value;null=value->isnull;
+            }
+        }
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_range_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));
+        CsparkPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=CSPARK_PG_TEXT;lexeme->type=3;lexeme->value=null?"":DatumGetCString(DirectFunctionCall1(numeric_out,datum));out->args[0]=lexeme;return out;
+    }
     /* Restore a complete PG-bound grouping operand before translating its
      * internals. A raw parameter is not the grouped value of that operand. */
     {ListCell *cell;foreach(cell,context->group_capture_bindings){GroupCaptureBinding *binding=lfirst(cell);
@@ -1902,6 +1917,7 @@ static const CsparkPgCalendarOffset *calendar_offset_tree(Node *node,PlanContext
     if(INTERVAL_IS_NOEND(value))result->infinity=1;
     else if(INTERVAL_IS_NOBEGIN(value))result->infinity=-1;
     else {result->months=value->month;result->days=value->day;result->micros=value->time;}
+    if(context->native_query && result->infinity)native_unsupported("unsupported_range_interval_infinity","DuckDB native RANGE does not represent infinite INTERVAL offsets");
     return result;
 }
 static const CsparkPgCalendarOffset *calendar_offset(Node *node,PlanContext *context) {
@@ -1947,16 +1963,24 @@ static bool nested_sql_order(Node *node,void *opaque) {
     return expression_tree_walker(node,nested_sql_order,opaque);
 }
 static bool native_parameter(Node *node,void *opaque) {
-    (void)opaque;if(!node)return false;
+    if(!node)return false;
+    if(IsA(node,WindowClause)){
+        WindowClause *w=(WindowClause *)node;
+        native_parameter((Node *)w->partitionClause,NULL);native_parameter((Node *)w->orderClause,NULL);
+        native_parameter(w->startOffset,(w->frameOptions&FRAMEOPTION_RANGE)?w:NULL);
+        native_parameter(w->endOffset,(w->frameOptions&FRAMEOPTION_RANGE)?w:NULL);return false;
+    }
     if(IsA(node,Param)){Param *p=(Param *)node;
         if(p->paramkind!=PARAM_EXTERN || p->paramid<=0 ||
             (p->paramtype!=INT8OID && p->paramtype!=INT4OID && p->paramtype!=INT2OID && p->paramtype!=BOOLOID && p->paramtype!=TEXTOID &&
              p->paramtype!=NUMERICOID && p->paramtype!=FLOAT4OID && p->paramtype!=FLOAT8OID && p->paramtype!=DATEOID &&
-             p->paramtype!=UUIDOID && p->paramtype!=BYTEAOID && p->paramtype!=TIMESTAMPOID && p->paramtype!=TIMEOID && p->paramtype!=TIMESTAMPTZOID))
+             p->paramtype!=UUIDOID && p->paramtype!=BYTEAOID && p->paramtype!=TIMESTAMPOID && p->paramtype!=TIMEOID && p->paramtype!=TIMESTAMPTZOID && !(opaque && p->paramtype==INTERVALOID)))
             native_unsupported("unsupported_parameter","native parameters require an admitted public PG type");
         return false;}
-    if(IsA(node,Query))return query_tree_walker((Query *)node,native_parameter,NULL,0);
-    return expression_tree_walker(node,native_parameter,NULL);
+    /* With flags=0 PG visits only WindowClause offset children, bypassing
+     * the clause node that establishes the narrow INTERVAL metadata scope. */
+    if(IsA(node,Query))return query_tree_walker((Query *)node,native_parameter,NULL,QTW_EXAMINE_SORTGROUP);
+    return expression_tree_walker(node,native_parameter,opaque);
 }
 /* PG binds LIMIT/OFFSET to int8; export only literals and current external
  * values, never evaluate a business expression through the PG Executor. */
@@ -2092,12 +2116,18 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
     if(!ranking && !lag_lead && strcmp(name,"ntile")){int options=clause->frameOptions;
         value->frame_unit=options&FRAMEOPTION_ROWS?0:options&FRAMEOPTION_GROUPS?2:1;
         value->exclusion=options&FRAMEOPTION_EXCLUDE_CURRENT_ROW?1:options&FRAMEOPTION_EXCLUDE_GROUP?2:options&FRAMEOPTION_EXCLUDE_TIES?3:0;
-        if(value->frame_unit==1 && (clause->startOffset || clause->endOffset))
-            native_unsupported("unsupported_window_frame","native RANGE frame offsets are not supported");
+
         value->start=options&FRAMEOPTION_START_UNBOUNDED_PRECEDING?0:options&FRAMEOPTION_START_OFFSET_PRECEDING?1:options&FRAMEOPTION_START_CURRENT_ROW?2:options&FRAMEOPTION_START_OFFSET_FOLLOWING?3:4;
         value->end=options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING?4:options&FRAMEOPTION_END_OFFSET_FOLLOWING?3:options&FRAMEOPTION_END_CURRENT_ROW?2:options&FRAMEOPTION_END_OFFSET_PRECEDING?1:0;
-        if(clause->startOffset)value->start_offset=native_window_offset(clause->startOffset,context,true);
-        if(clause->endOffset)value->end_offset=native_window_offset(clause->endOffset,context,false);
+        if(value->frame_unit==1){
+            const bool saved=context->native_range_numeric;context->native_range_numeric=true;
+            if(clause->startOffset){if(exprType(clause->startOffset)==INTERVALOID)value->start_calendar=calendar_offset(clause->startOffset,context);else value->start_expression=owned_expr(clause->startOffset,NULL,context,0);}
+            if(clause->endOffset){if(exprType(clause->endOffset)==INTERVALOID)value->end_calendar=calendar_offset(clause->endOffset,context);else value->end_expression=owned_expr(clause->endOffset,NULL,context,0);}
+            context->native_range_numeric=saved;
+        }else {
+            if(clause->startOffset)value->start_offset=native_window_offset(clause->startOffset,context,true);
+            if(clause->endOffset)value->end_offset=native_window_offset(clause->endOffset,context,false);
+        }
         // Preserve the old v10 carrier for the unordered default complete frame.
         if(value->frame_unit==1 && !value->exclusion && !clause->orderClause &&
             !(options&FRAMEOPTION_NONDEFAULT) && value->start==0 && value->end==2){value->frame_unit=0;value->end=4;}

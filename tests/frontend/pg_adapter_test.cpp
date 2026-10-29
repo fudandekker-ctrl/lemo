@@ -360,6 +360,19 @@ int main(){
                 for(const auto &name:{"count","regr_count"}){rank.function=name;Handle compatible(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(compatible),error.message);check(decode_bound_plan(cspark_pg_plan_wire(compatible.get())).native_query_version==16,"native compatible window count ABI version");}
                 rank.function="row_number";rank.arguments=0;rank.filter=&condition;Handle invalid_filter(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid_filter,"ranking FILTER accepted");rank.filter=nullptr;
             }
+            {
+                rank.function="count_star";rank.type=0;reference.type=0;rank_output.type=0;rank.arguments=0;rank.argument=nullptr;rank.frame_unit=1;rank.start=1;rank.end=2;rank.start_offset=0;
+                CsparkPgExpr lexeme{CSPARK_PG_TEXT,3,0,0,0,"",nullptr};const CsparkPgExpr *lexeme_args[]={&lexeme};CsparkPgExpr numeric{CSPARK_PG_SCALAR,1,0,0,1,"__cspark_native_range_numeric",lexeme_args};numeric.precision=38;rank.start_expression=&numeric;
+                Handle range_template(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(range_template),error.message);const auto range_wire=std::string(cspark_pg_plan_wire(range_template.get()));check(decode_bound_plan(range_wire).native_query_version==17,"typed RANGE ABI version");
+                for(const auto &value:{"1.500","0.125",""}){lexeme.value=value;Handle bound(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(bound) && cspark_pg_native_signature(range_wire.c_str(),bound.get(),&error),"numeric RANGE scale/NULL changed signature");}
+                lexeme.value="100000000000000000000000000000000000000";Handle too_wide(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!too_wide,"overwide numeric RANGE accepted");
+                lexeme.value="NaN";Handle nonfinite(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!nonfinite,"nonfinite numeric RANGE accepted");lexeme.value="1";
+                rank.start_expression=nullptr;CsparkPgCalendarOffset interval{};interval.months=1;rank.start_calendar=&interval;
+                Handle calendar_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(calendar_value),error.message);auto calendar_wire=std::string(cspark_pg_plan_wire(calendar_value.get()));interval.operation=1;interval.months=0;
+                Handle calendar_null(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(calendar_null) && cspark_pg_native_signature(calendar_wire.c_str(),calendar_null.get(),&error),"calendar NULL changed signature");
+                interval.operation=0;interval.infinity=1;Handle infinite(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!infinite,"infinite interval RANGE accepted");
+                rank.start_calendar=nullptr;rank.frame_unit=0;rank.start=0;
+            }
             derived.query=2;Handle invalid(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid,"cyclic native scope accepted");cspark_pg_plan_free(binding);
         }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};

@@ -1,6 +1,7 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_aggregate.hpp"
+#include "cspark/plan/native_range.hpp"
 #include "pg_plan_handle.hpp"
 #include <charconv>
 #include <algorithm>
@@ -123,6 +124,12 @@ struct Adapter {
             value.name="__cspark_native_aggregate";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
+        if(e->kind==CSPARK_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_range_numeric")==0){
+            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==CSPARK_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native RANGE numeric ABI signature");
+            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__cspark_native_range_numeric";
+            value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},canonical_native_range_numeric(text(e->args[0]->value)),0,{}}));
+            return std::make_shared<const BoundExpression>(std::move(value));
+        }
         if(e->kind==CSPARK_PG_GROUPING && q.native_blocks){
             require(e->children>=1 && e->children<=31 && e->type==unsigned(TypeKind::Integer),"native GROUPING signature");
             BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},false};value.name="__cspark_native_grouping";
@@ -222,6 +229,13 @@ struct Adapter {
                 window.start=static_cast<NativeWindowBoundary>(w.start);window.end=static_cast<NativeWindowBoundary>(w.end);window.start_offset=w.start_offset;window.end_offset=w.end_offset;
                 window.frame_unit=static_cast<NativeWindowFrameUnit>(w.frame_unit);window.exclusion=static_cast<NativeWindowExclusion>(w.exclusion);
                 if(w.filter)window.filter=native_expression(w.filter);
+                if(w.start_expression)window.start_expression=native_expression(w.start_expression);
+                if(w.end_expression)window.end_expression=native_expression(w.end_expression);
+                std::function<LocalCalendarOffset(const CsparkPgCalendarOffset *,unsigned)> calendar=[&](const CsparkPgCalendarOffset *v,unsigned depth){
+                    require(v && depth<64 && v->operation<=6 && v->arguments<=2 && (!v->arguments || v->args),"native calendar ABI dimensions");LocalCalendarOffset out{v->months,v->days,v->micros,v->infinity};out.operation=v->operation;if(v->factor)out.factor=native_expression(v->factor);for(uint32_t j=0;j<v->arguments;++j)out.arguments.push_back(calendar(v->args[j],depth+1));return out;
+                };
+                if(w.start_calendar)window.start_calendar=calendar(w.start_calendar,0);if(w.end_calendar)window.end_calendar=calendar(w.end_calendar,0);
+                if(window.start_expression || window.end_expression || window.start_calendar || window.end_calendar)result.native_query_version=17;
                 const bool extended=w.frame_unit || w.exclusion || window.function=="percent_rank" || window.function=="cume_dist";
                 result.native_query_version=std::max(result.native_query_version,native_count_compat(window.function,window.arguments.size())?16u:native_extended_window(window.function,bool(window.filter))?15u:extended?11u:10u);
                 out.windows.push_back(std::move(window));
@@ -379,6 +393,21 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
         bool(expected.relational->join_condition)==bool(actual.relational->join_condition) &&
         expected.native_order.size()==actual.native_order.size() && expected.native_has_slice==actual.native_has_slice,
         "parameter binding changed native source/Join/terminal signature");
+    std::function<bool(const cspark::Expression &,const cspark::Expression &)> range_signature;
+    range_signature=[&](const cspark::Expression &a,const cspark::Expression &b){
+        if(!a || !b)return bool(a)==bool(b);
+        if(a->type!=b->type || a->children.size()!=b->children.size() || a->relation_id!=b->relation_id || a->column_id!=b->column_id || a->qualifier!=b->qualifier)return false;
+        const auto literal=[](cspark::ExpressionKind k){using E=cspark::ExpressionKind;return k==E::Null || k==E::Integer || k==E::BooleanLiteral || k==E::TextLiteral || k==E::DecimalLiteral || k==E::DoubleLiteral;};
+        if(literal(a->kind) && literal(b->kind))return a->children.empty() && b->children.empty();
+        if(a->kind!=b->kind || a->name!=b->name)return false;
+        for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
+    };
+    std::function<bool(const cspark::LocalCalendarOffset &,const cspark::LocalCalendarOffset &)> calendar_signature;
+    calendar_signature=[&](const cspark::LocalCalendarOffset &a,const cspark::LocalCalendarOffset &b){
+        if((a.operation<=1?0:a.operation)!=(b.operation<=1?0:b.operation) || a.arguments.size()!=b.arguments.size() || bool(a.factor)!=bool(b.factor))return false;
+        if(a.factor && !range_signature(*a.factor,*b.factor))return false;
+        for(size_t j=0;j<a.arguments.size();++j)if(!calendar_signature(a.arguments[j],b.arguments[j]))return false;return true;
+    };
     cspark::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
@@ -387,7 +416,7 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
             cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
                 x.distinct==y.distinct && bool(x.filter)==bool(y.filter),"parameter binding changed native aggregate signature");}
         cspark::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
-        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
+        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");cspark::require(range_signature(x.start_expression,y.start_expression) && range_signature(x.end_expression,y.end_expression) && bool(x.start_calendar)==bool(y.start_calendar) && bool(x.end_calendar)==bool(y.end_calendar) && (!x.start_calendar || calendar_signature(*x.start_calendar,*y.start_calendar)) && (!x.end_calendar || calendar_signature(*x.end_calendar,*y.end_calendar)),"parameter binding changed native RANGE declaration");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
         for(size_t j=0;j<a.inputs.size();++j)cspark::require(a.inputs[j].source==b.inputs[j].source && a.inputs[j].query==b.inputs[j].query && a.inputs[j].alias==b.inputs[j].alias && a.inputs[j].schema==b.inputs[j].schema,"parameter binding changed native input signature");
         for(size_t j=0;j<a.joins.size();++j)cspark::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
         for(size_t j=0;j<a.order.size();++j)cspark::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");

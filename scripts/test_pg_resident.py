@@ -122,10 +122,11 @@ def main():
         file=root/'source.parquet';db=duckdb.connect();db.execute("CREATE MACRO cspark_c_lower(value) AS translate(value,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')");db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
         native_files={}
         if args.case=='native-query':
-            native_files={name:root/(name+'.parquet') for name in ['native_values','native_empty','native_hot']}
+            native_files={name:root/(name+'.parquet') for name in ['native_values','native_empty','native_hot','native_range_values']}
             db.execute("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,11),(NULL,30),(2,NULL),(-1,70),(99999,80)) t(user_id,amount)) TO "+literal(native_files['native_values'])+" (FORMAT PARQUET)")
             db.execute("COPY (SELECT * FROM read_parquet("+literal(file)+") WHERE false) TO "+literal(native_files['native_empty'])+" (FORMAT PARQUET)")
             db.execute("COPY (SELECT 1::BIGINT user_id,i::BIGINT amount FROM range(10000) t(i)) TO "+literal(native_files['native_hot'])+" (FORMAT PARQUET)")
+            db.execute("COPY (SELECT id::BIGINT AS id,g::BIGINT AS g,n::DECIMAL(12,3) AS n,n::FLOAT AS r,d::DATE AS d,t::TIME AS t,ts::TIMESTAMP AS ts,tz::TIMESTAMPTZ AS tz FROM (VALUES (1,1,'0.125','2024-01-31','23:30:00','2024-01-31 23:30:00','2024-01-31 23:30:00+00'),(2,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(3,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(4,2,'3.125','2024-03-01','12:00:00','2024-03-01 12:00:00','2024-03-01 12:00:00+00'),(5,2,NULL,NULL,NULL,NULL,NULL),(6,NULL,'4.000','2024-03-31','23:59:59','2024-03-31 23:59:59','2024-03-31 23:59:59+00')) v(id,g,n,d,t,ts,tz)) TO "+literal(native_files['native_range_values'])+" (FORMAT PARQUET)")
         typed=root/'typed.parquet';db.execute("COPY (SELECT i::INTEGER AS id, (i*10)::BIGINT AS amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::VARCHAR AS label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::BOOLEAN AS active, DATE '2026-10-23' AS day FROM range(23) t(i)) TO "+literal(typed)+" (FORMAT PARQUET)")
         money=root/'money.parquet'
         db.execute('CREATE TABLE money(id BIGINT,price DECIMAL(18,2),wide DECIMAL(38,0),fraction DECIMAL(38,38))')
@@ -982,7 +983,6 @@ def main():
                 _,errors,_,_=client.query('EXECUTE native_window('+arguments+')')
                 assert errors and errors[0]['C']==code,(arguments,errors)
             for body in [
-                'SELECT CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) FROM business.native_values',
                 'SELECT count(DISTINCT user_id,amount) OVER (PARTITION BY user_id) FROM business.native_values']:
                 _,errors,_,_=client.query('EXPLAIN '+body)
                 assert errors and errors[0]['C']=='0A000',(body,errors)
@@ -1250,6 +1250,84 @@ def main():
                 assert native_count_permission and native_count_permission[0]['C']=='42501',native_count_permission
                 query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
             print('PASS native multi-COUNT 2..100 and REGR_COUNT BIGINT mapping: NULL tuples, DISTINCT/FILTER, window frames, consumers, parameters, Describe and original ACL; no billion-row capacity claim',flush=True)
+            native_range_from=' FROM business.native_range_values'
+            native_range_cases=[]
+            for native_range_order,native_range_offset in [('id','1::BIGINT'),('r','0.5::REAL'),('n','0.125::NUMERIC'),('n','0::NUMERIC'),('n','NULL::NUMERIC')]:
+                for native_range_direction in ['ASC','DESC']:
+                    native_range_cases.append('SELECT id,count(*) OVER (PARTITION BY g ORDER BY '+native_range_order+' '+native_range_direction+' NULLS FIRST RANGE BETWEEN '+native_range_offset+' PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from)
+            for native_range_key,native_range_interval in [('d',"INTERVAL '1 month'"),('t',"INTERVAL '2 hours'"),('ts',"INTERVAL '1 month 1 day'"),('tz',"INTERVAL '1 day'")]:
+                for native_range_direction in ['ASC','DESC']:
+                    native_range_cases.append('SELECT id,count(*) OVER (PARTITION BY g ORDER BY '+native_range_key+' '+native_range_direction+' NULLS LAST RANGE BETWEEN '+native_range_interval+' PRECEDING AND '+native_range_interval+' FOLLOWING EXCLUDE CURRENT ROW) AS n'+native_range_from)
+            native_range_cases.extend([
+                'SELECT user_id,CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) AS total FROM business.native_values',
+                "SELECT id,count(*) OVER (ORDER BY ts RANGE BETWEEN (INTERVAL '1 month'+INTERVAL '2 days') PRECEDING AND CURRENT ROW) AS n"+native_range_from,
+                'SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n,rank() OVER (PARTITION BY n ORDER BY id) AS r'+native_range_from,
+                'SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN 2::NUMERIC FOLLOWING AND 1::NUMERIC FOLLOWING) AS n'+native_range_from,
+                'WITH q AS MATERIALIZED (SELECT id,g,n'+native_range_from+') SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n FROM q',
+                'SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n'+native_range_from+' EXCEPT ALL SELECT user_id,count(*) OVER (ORDER BY amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.native_empty',
+                'SELECT l.id,r.id AS rid,count(*) OVER (PARTITION BY l.g ORDER BY r.n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n FROM business.native_range_values l JOIN business.native_range_values r ON l.g=r.g',
+                'SELECT g,n,count(*) OVER (ORDER BY n RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS peers FROM (SELECT g,count(*) AS n'+native_range_from+' GROUP BY g) q',
+                "SELECT user_id,count(*) OVER (ORDER BY amount RANGE BETWEEN NULL::BIGINT PRECEDING AND CURRENT ROW) AS n FROM business.native_empty"])
+            for native_range_body in native_range_cases:
+                native_advanced_check(native_range_body)
+                native_range_wire=query('SELECT cspark_compile('+literal(native_range_body)+')')[0][0]
+                assert native_range_wire.startswith('CSPARK_NATIVE_QUERY 17 '),(native_range_body,native_range_wire[:100])
+                # Bound offset zero or optimized-away windows may downgrade.
+                assert ' native_fragment\n' in distributed_explain(native_range_body),native_range_body
+            native_range_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN $1::NUMERIC PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from
+            native_range_interval_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY ts RANGE BETWEEN $1::INTERVAL PRECEDING AND $1::INTERVAL FOLLOWING) AS n'+native_range_from
+            for native_range_cache in ['force_generic_plan','force_custom_plan']:
+                native_range_name='native_range_'+native_range_cache
+                query('SET plan_cache_mode='+native_range_cache+'; PREPARE '+native_range_name+'(numeric) AS '+native_range_parameter)
+                for native_range_value in [None,Decimal('1.5'),Decimal('0.125'),Decimal('0')]:
+                    native_range_arg='NULL' if native_range_value is None else str(native_range_value)
+                    native_advanced_check(native_range_parameter,[native_range_value],query('EXECUTE '+native_range_name+'('+native_range_arg+')'))
+                native_range_interval_name='native_range_interval_'+native_range_cache
+                query('PREPARE '+native_range_interval_name+'(interval) AS '+native_range_interval_parameter)
+                for native_range_value in [None,'1 month','2 days 03:00:00','0 seconds']:
+                    native_range_arg='NULL' if native_range_value is None else literal(native_range_value)
+                    native_advanced_check(native_range_interval_parameter,[native_range_value],query('EXECUTE '+native_range_interval_name+'('+native_range_arg+')'))
+                query('SET plan_cache_mode=auto')
+            # Check actual native consumption of negative offsets, including
+            # empty/LIMIT-zero domains, instead of PG's historical frame guard.
+            for native_range_suffix in ['', ' WHERE false',' LIMIT 0']:
+                native_range_body='SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN -1::NUMERIC PRECEDING AND CURRENT ROW) AS n'+native_range_from+native_range_suffix
+                native_range_reference_error=None
+                try:native_range_expected=native_expected(native_range_body)
+                except Exception as native_range_error:native_range_reference_error=str(native_range_error)
+                native_range_actual,native_range_errors,_,_=client.query(native_range_body)
+                if native_range_reference_error:
+                    assert native_range_errors and native_range_errors[0]['C']!='0A000',(native_range_body,native_range_reference_error,native_range_errors,native_range_actual)
+                else:
+                    assert not native_range_errors and native_advanced_rows(native_range_actual)==native_advanced_rows(native_range_expected.elements()),(native_range_body,native_range_errors,native_range_actual)
+            for native_range_infinity in ['infinity','-infinity']:
+                _,native_range_errors,_,_=client.query('EXECUTE native_range_interval_force_generic_plan('+literal(native_range_infinity)+')')
+                assert native_range_errors and native_range_errors[0]['C']=='0A000',native_range_errors
+            native_range_statement=b'native_range_describe'
+            native_range_sql='SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN $1::NUMERIC PRECEDING AND CURRENT ROW) AS n'+native_range_from
+            client.socket.sendall(packet(b'P',native_range_statement+b'\0'+native_range_sql.encode()+b'\0'+struct.pack('!HI',1,1700))+packet(b'D',b'S'+native_range_statement+b'\0')+packet(b'S'))
+            _,native_range_errors,native_range_desc,_=client.read_until(b'Z')
+            assert not native_range_errors and native_range_desc,native_range_errors
+            native_range_oids=[];native_range_at=2
+            for _ in range(struct.unpack_from('!H',native_range_desc)[0]):
+                native_range_at=native_range_desc.index(b'\0',native_range_at)+1
+                native_range_oids.append(struct.unpack_from('!I',native_range_desc,native_range_at+6)[0]);native_range_at+=18
+            assert native_range_oids==[20,20],native_range_oids
+            for native_range_number,native_range_value in enumerate([None,'1.5','0.125']):
+                native_range_portal=('native_range_portal_'+str(native_range_number)).encode();native_range_raw=None if native_range_value is None else native_range_value.encode()
+                native_range_bind=native_range_portal+b'\0'+native_range_statement+b'\0'+struct.pack('!HH',0,1)+struct.pack('!i',-1 if native_range_raw is None else len(native_range_raw))+(native_range_raw or b'')+struct.pack('!H',0)
+                client.socket.sendall(packet(b'B',native_range_bind)+packet(b'D',b'P'+native_range_portal+b'\0')+packet(b'E',native_range_portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                native_range_rows,native_range_errors,native_range_portal_desc,_=client.read_until(b'Z')
+                assert not native_range_errors and native_range_portal_desc==native_range_desc,(native_range_errors,native_range_portal_desc)
+                native_advanced_check(native_range_sql,[None if native_range_value is None else Decimal(native_range_value)],native_range_rows)
+                client.socket.sendall(packet(b'C',b'P'+native_range_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            query('GRANT SELECT ON business.native_range_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_range_acl AS SELECT count(*) OVER (ORDER BY n RANGE BETWEEN 0.125::NUMERIC PRECEDING AND CURRENT ROW) FROM business.native_range_values')
+            assert query('EXECUTE native_range_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_range_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,native_range_permission,_,_=client.query('EXECUTE native_range_acl')
+            assert native_range_permission and native_range_permission[0]['C']=='42501',native_range_permission
+            query('RESET ROLE')
+            print('PASS native typed RANGE numeric/calendar offsets: NULL peers, native negative demand, scale/interval rebinding, consumers, stable Describe and ACL',flush=True)
             single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
             single_before=native_stats()
             _,errors,_,_=client.query(single_overflow)

@@ -4,7 +4,7 @@
 
 本页是当前 SQL 支持范围和剩余缺口的唯一完整清单。未列出的签名、类型组合或语法不由相似能力自动开放；详细语义见[语义参考](../reference/sql-semantics.md)。当前实现与运行验证分别判断，验证边界见[开发进展](README.md#验证边界)。
 
-当前公共类型 19 种，BoundPlan 图格式最高 v7、LocalPlan 最高 v70、Task最高v19（旧局部图沿v5）、ExecutionPlan v13。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
+当前公共类型 19 种，BoundPlan 图格式最高 v7、LocalPlan 最高 v70、Task最高v20（旧局部图沿v5）、ExecutionPlan v13。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
 可选 `cspark.native_planning` 路径单独限定为一个直接来源或最多 32 个直接来源的 INNER/LEFT/RIGHT/FULL Join 树、受限表达式/参数；有资格用Hash，其他准入条件用原生完整Gather，
 及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING。具备状态合同的 COUNT、
@@ -46,12 +46,15 @@ Native Query v10 接入常用排名 row_number/rank/dense_rank 和 ROWS 窗口 C
 由 DuckDB 本地排序/计算；无分区/未证明规格使用 Gather，不切分全局排名。
 多规格切分受现有中间类型合同限制，必要时完整 Gather；SUM/AVG 仍需适配可交付输出类型。
 Native Query v11 增加有序默认/无偏移 RANGE、带整数偏移 GROUPS、EXCLUDE 四模式及
-percent_rank/cume_dist；有偏移 RANGE与窗口DISTINCT仍未开放。
+percent_rank/cume_dist；窗口DISTINCT仍未开放。
 新语义实际图需格式9/Task15，旧窗口仍格式8/Task14，见[窗口记录](../work-items/native-window.md)
 及[帧扩展](../work-items/native-window-frames.md)。
 Native Query v15接入lag/lead、first/last/nth、ntile、窗口FILTER及已有统计/布尔聚合窗口，
 沿原生参数/帧计算与完整HashWindow/Gather，实际扩展图需要格式12/Task19；NTILE公开INTEGER。
 实现与所选运行证据分别见[窗口记录](../work-items/native-window.md#窗口取值与-filter)。
+Native Query v17接typed numeric/calendar RANGE偏移，NULL/负值/时间运算沿DuckDB实际消费。
+NUMERIC偏移保留精确值与稳定重绑签名，INTERVAL仅metadata；无限INTERVAL明确拒绝。
+实际图需格式13/Task20，见[有类型RANGE](../work-items/native-window-frames.md#有类型range偏移)。
 原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
 NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
 [类型参数记录](../work-items/native-types-parameters.md)。

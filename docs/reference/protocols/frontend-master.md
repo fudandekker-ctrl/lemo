@@ -210,6 +210,24 @@ master构造原生BIGINT COUNT、IS NOT NULL过滤及必要的具名struct_pack�
 普通聚合按实际图沿既有最低能力。窗口DISTINCT仍未开放。
 实现与验证范围见[聚合记录](../../work-items/native-aggregate-expressions.md#count参数向量与regr_count)。
 
+### 原生有类型 RANGE 偏移
+
+Native Query v17 / Composition9在每个window尾部追加两个`range_expression`（start/end）及
+两个`range_calendar`存在标志与值树。仅有类型RANGE offset触发v17；旧layout不变。
+PRECEDING/FOLLOWING的每个边界恰好有数值表达式或calendar树之一，旧整数offset为0；
+其他边界/帧不可夹带这些字段，偏移无来源列/聚合/窗口依赖，RANGE offset恰有一个排序键。
+
+无typmod NUMERIC仅在偏移元数据内用`__cspark_native_range_numeric`表示：固定nominal
+DECIMAL(38,0)、单Varchar TextLiteral child，空lexeme为typed NULL，否则严格有限十进制规范值。
+nominal仅保持模板/NULL/不同scale参数的签名稳定，builder按真实digits/scale构造精确DECIMAL，
+不得按nominal窄化或转DOUBLE；超38位/scale及非有限NUMERIC拒绝。普通NUMERIC参数/输出合同不扩大。
+
+calendar窄复用既有有限months/days/micros、NULL、加减、取负、乘除因子值树，
+由原生INTERVAL常量/算术计算，不增加公共INTERVAL行类型。PG无限INTERVAL明确拒绝。
+签名比较边界模式/类型/运算树，不比较当前字面值；Portal重新复制当前值。
+原calendar运算函数权限/缓存依赖保持，不下发PG in_range算法，不新增其内部函数权限模型。
+详见[有类型RANGE](../../work-items/native-window-frames.md#有类型range偏移)。
+
 ### 只规划解释 v1
 
 ```text

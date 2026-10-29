@@ -42,6 +42,7 @@ typedef struct CsparkPgNativeInput {
     const char *alias;
     const CsparkPgField *schema;
 } CsparkPgNativeInput;
+typedef struct CsparkPgCalendarOffset CsparkPgCalendarOffset;
 typedef struct CsparkPgNativeWindow {
     const char *function;
     uint32_t type,precision,scale,arguments,partitions,orders,start,end;
@@ -50,6 +51,8 @@ typedef struct CsparkPgNativeWindow {
     uint64_t start_offset,end_offset;
     uint32_t frame_unit,exclusion;
     const CsparkPgExpr *filter;
+    const CsparkPgExpr *start_expression,*end_expression;
+    const CsparkPgCalendarOffset *start_calendar,*end_calendar;
 } CsparkPgNativeWindow;
 typedef struct CsparkPgNativeAggregate {
     const char *function;
@@ -103,12 +106,12 @@ typedef struct CsparkPgQuery {
 typedef enum CsparkPgOperatorKind {CSPARK_PG_OP_INPUT,CSPARK_PG_OP_FILTER,CSPARK_PG_OP_PROJECT,
     CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN,CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL,CSPARK_PG_OP_WINDOW_AGGREGATE,CSPARK_PG_OP_WINDOW_RANK,CSPARK_PG_OP_WINDOW_ROWS,CSPARK_PG_OP_WINDOW_RANGE,CSPARK_PG_OP_SCALAR_SUBQUERY,CSPARK_PG_OP_SEMI_JOIN,CSPARK_PG_OP_MARK_SUBQUERY,CSPARK_PG_OP_SHARED_ROOT,CSPARK_PG_OP_EMPTY,CSPARK_PG_OP_VALUES,CSPARK_PG_OP_EXISTS_SUBQUERY,CSPARK_PG_OP_INTEGER_SERIES,CSPARK_PG_OP_CORRELATED_SCALAR,CSPARK_PG_OP_UNIQUE,CSPARK_PG_OP_PROJECT_SET} CsparkPgOperatorKind;
 typedef struct CsparkPgGroupingSet { uint32_t count; const uint32_t *keys; } CsparkPgGroupingSet;
-typedef struct CsparkPgCalendarOffset {
+struct CsparkPgCalendarOffset {
     int32_t months,days;int64_t micros;int32_t infinity;
     uint32_t operation,arguments;
     const struct CsparkPgCalendarOffset **args;
     const CsparkPgExpr *factor;
-} CsparkPgCalendarOffset;
+};
 typedef struct CsparkPgOperator {
     uint32_t id,kind,source,children,outputs,groups,orders;
     const uint32_t *child_ids;

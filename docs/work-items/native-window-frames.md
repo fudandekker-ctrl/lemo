@@ -83,3 +83,41 @@ native_fragment_network，报告 `runs/test-runner/20261029T151208Z-2ee24d33/rep
 其余成功证据复用：新frame/fractional判定与PG规范ROWS排名路径未改变，协议载体和组件无新改动。
 网络新增21个帧/分数排名场景，保留先前22个窗口场景；PG新增对应帧、参数重绑定及错误边界。
 文档本地链接与 diff 检查通过。未运行上游测试，未作生产多机、容量、spill及完整HA验收。
+
+
+## 有类型RANGE偏移
+
+基线 `b35c4f9`。Query17/Composition9保存数值offset和calendar值树，
+master直接构造EXPR_PRECEDING_RANGE/EXPR_FOLLOWING_RANGE及原生表达式。
+无typmod NUMERIC的偏移使用稳定nominal+规范十进制元数据，NULL/1.5/.125重绑不改变声明树；
+真实DECIMAL精度由当前值确定，中间运算不强制nominal CAST，不以DOUBLE损失精度。
+calendar复用有限值树并构造DuckDB INTERVAL和原生算术，不采用旧evaluate_calendar边界算法。
+PG无限INTERVAL无内核表示，明确0A000拒绝；不以最大有限值替代。
+
+实际读取固定DuckDB2 `bind_window_expression.cpp`、`window_range_info`、
+`sql_export_window.cpp::ReconstructWindowFrame/RangeOffset`、`window_boundaries_state.cpp`及
+BoundWindow codec：208/209端点、215/216 retained offset、217 order type、218/219 origins、220 order casts。
+绑定后端点是ORDER值加减offset，且可能有CAST。WindowRangeCast/WindowRangeBoundary的Match仅是可用旁证：
+RetainSQLRange仅保留绑定时常量，SQL exporter的保守还原失败不代表执行图无效。
+Worker按实际ORDER字段身份、原生二元加减、offset的数值/INTERVAL及初始化期性质重验，
+保留零偏移等于ORDER、typed NULL及全常量折叠端点；原生代数可改变算术符号，
+负值由FindTypedRangeBound真实消费检查，不自行实现边界搜索或提前求值。
+已读 `test_window_range.test_slow`、`test_negative_range.test`、`window_null_range`与range optimisation相关测试；
+TSTZ新增项目oracle场景，不声称完整上游TSTZ窗口回归。
+
+typed NULL按peer域，负值按原生实际消费报错；空输入/LIMIT0不强制提前初始化。
+PG保留原显式calendar运算函数权限与缓存依赖；现检查器不捕获内部in_range OID，本批不扩大权限模型。
+实际有界RANGE图要求格式13/Task20，沿完整HashWindow/Gather；旧Worker19在派发前拒绝。
+准备 `runs/test-runner/20261029T174410Z-9d3e03e9/report.json` 通过。
+首轮所选8项合同/执行与documentation报告 `runs/test-runner/20261029T174610Z-09c7e7b9/report.json` 中
+bound_plan、pg_adapter、task_protocol、cluster_registry、module_boundaries及documentation通过，
+执行项暴露把SQL导出origin当执行前提的问题。
+诊断 `runs/test-runner/20261029T175113Z-2a7476d4/report.json` 明确typed NULL无origin/retained，
+按上述实际绑定形状适配并补精确DECIMAL(12,3)/0.125 EXCLUDE TIES及伪造字段反例后，
+native_fragment在 `runs/test-runner/20261029T180047Z-ee5feb83/report.json` 通过。
+PG/网络补验 `runs/test-runner/20261029T180327Z-b13604f3/report.json` 中网络通过；
+PG普通RANGE与numeric重绑通过，generic INTERVAL被默认Query walker绕过WindowClause上下文。
+按PG17.4 `nodeFuncs.c` 的QTW_EXAMINE_SORTGROUP机制修正局部遍历（不全局开放INTERVAL），
+最终PG `runs/test-runner/20261029T182216Z-d89b2104/report.json` 通过，92.75秒。
+九项所选证据齐备；网络12例含分区/时间/混合窗口/重算，PG27例及numeric/interval各8组绑定，
+跨Portal类型稳定、旧Worker拒绝及原权限保持。未扩大为全仓/生产容量验证。
