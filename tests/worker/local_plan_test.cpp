@@ -518,6 +518,31 @@ void reader_contract(const std::filesystem::path &directory) {
     const auto output=directory/"reader-fallback";
     reader.fetch(7,file,output,[]{});
     require(fingerprint_local_file(output).sha256==fingerprint_local_file(source).sha256,"Reader fallback changed bytes");
+    {
+        const auto corrupt=directory/"reader-corrupt";
+        {std::ofstream bytes(corrupt);bytes<<"corrupt!-block";}
+        require(std::filesystem::file_size(corrupt)==std::filesystem::file_size(source),"corruption fixture must retain byte count");
+        depot.publish("corrupt",corrupt);
+        auto mirrored=file;mirrored.key="corrupt";
+        const auto expected=fingerprint_local_file(source).sha256;
+        ShuffleReadBudget single_owner(100,1,1);
+        auto lease=reader.fetch(31,mirrored,directory/"verified-mirror",[]{},&single_owner,expected);
+        require(fingerprint_local_file(directory/"verified-mirror").sha256==expected,"corrupt primary bypassed mirror verification");
+        lease.reset();
+        std::vector<ShuffleReadRequest> verified{{31,mirrored,directory/"verified-batch",expected}};
+        unsigned successes=0;
+        reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input,uint64_t,bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
+        require(successes==1 && fingerprint_local_file(verified[0].destination).sha256==expected,"verified batch did not recover mirror");
+        verified[0].destination=directory/"verified-pipeline";
+        reader.fetch_pipeline(verified,single_owner,[]{},[](uint32_t,uint64_t,bool ok){require(ok,"mirror pipeline failed");},
+            [&](uint32_t input){require(input==31 && fingerprint_local_file(verified[0].destination).sha256==expected,"pipeline consumed corrupt primary");});
+        mirrored.fallback_key="corrupt";bool rejected=false;
+        try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},&single_owner,expected);}
+        catch(const ShuffleFetchFailure &failure){rejected=failure.input==32;}
+        require(rejected && !std::filesystem::exists(directory/"both-corrupt"),"corrupt copies lost identity or retained invalid input");
+        auto released=single_owner.reserve_read(depot.endpoint(),[]{});
+        require(bool(released),"failed corrupt mirror retained read quota");
+    }
     file.fallback_key="also-missing";bool failed=false;
     try {reader.fetch(7,file,directory/"reader-missing",[]{});}
     catch (const ShuffleFetchFailure &error) {failed=error.input==7;}

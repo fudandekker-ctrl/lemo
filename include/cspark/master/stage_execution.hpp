@@ -16,6 +16,8 @@ public:
     void fail(StageExecutionIdentity identity, bool cancelled, const std::string &detail);
     void invalidate(uint32_t stage);
     void abort(bool cancelled);
+    // Read-only preflight before any AQE output owner installs the revision.
+    void validate_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const;
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr);
 private:
     struct Stage {
@@ -23,6 +25,8 @@ private:
         std::string state = "waiting_dependencies";
         std::set<uint32_t> parents, tasks;
     };
+    std::map<uint32_t, std::set<uint32_t>> replacement_tasks(const ExecutionPlan &plan,
+        const std::vector<uint32_t> &stages) const;
     Stage &current(StageExecutionIdentity identity);
     void event(uint32_t stage, const std::string &detail = {});
     std::map<uint32_t, Stage> stages_;
