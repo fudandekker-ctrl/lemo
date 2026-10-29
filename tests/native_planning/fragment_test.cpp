@@ -1,4 +1,6 @@
 #include "cspark/native_planning/fragment.hpp"
+#include "cspark/native_planning/distribution.hpp"
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -205,6 +207,8 @@ void rejection_contracts() {
     fails([&] { cspark::restore_native_fragment(receiver, fragment, stale); }, "source identity mismatch");
     fails([&] { run(receiver, fragment, bind_inputs(receiver, false, "SELECT k,v::VARCHAR AS v,unused FROM a")); },
         "input type mismatch");
+    fails([&] { run(receiver, fragment, bind_inputs(receiver, false, "SELECT v,k,unused FROM a")); },
+        "input field mapping mismatch");
     auto bad = fragment; bad.engine_version = "v0.0.0";
     fails([&] { run(receiver, bad, bind_inputs(receiver)); }, "version mismatch");
     bad = fragment; bad.format_version = 2;
@@ -237,11 +241,95 @@ void rejection_contracts() {
 }
 } // namespace
 
+void distribution_contracts() {
+    using K = cspark::NativeDistributionKind;
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    cspark::register_native_fragment_source(connection, source_a());
+    cspark::register_native_fragment_source(connection, source_b());
+    execute(connection, "PRAGMA disable_optimizer");
+    const std::string from = " FROM cspark_fragment_input_1() x ";
+    const std::string right = " cspark_fragment_input_2() y ON ";
+    for (const auto &join : {"JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "SEMI JOIN", "ANTI JOIN"}) {
+        for (const auto &condition : {"x.k=y.k", "x.k IS NOT DISTINCT FROM y.k", "x.k=y.k AND x.v>y.k"}) {
+            auto plan = cspark::plan_native_query(connection, parse(connection, "SELECT x.v" + from + join + right + condition));
+            auto before = cspark::serialize_native_fragment(connection, plan).payload;
+            auto requirements = cspark::native_distribution_requirements(*plan.root, 7);
+            size_t joins = 0;
+            for (const auto &entry : requirements) {
+                auto *op = plan.root.get();
+                for (auto index : entry.path) op = op->children[index].get();
+                if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) continue;
+                ++joins;
+                require(entry.children.size() == 2, "missing two-sided requirements");
+                for (size_t side = 0; side < 2; ++side) {
+                    const auto &distribution = entry.children[side];
+                    require(distribution.kind == K::Hash && distribution.buckets == 7 && distribution.key_field,
+                        "missing compatible Hash requirement");
+                    auto &comparison = op->Cast<d::LogicalComparisonJoin>();
+                    const auto &expression = side ? comparison.conditions[0].GetRHS() : comparison.conditions[0].GetLHS();
+                    const auto &binding = expression.Cast<d::BoundColumnRefExpression>().Binding();
+                    require(op->children[side]->GetColumnBindings()[*distribution.key_field] == binding,
+                        "Hash key does not refer to child output binding");
+                }
+            }
+            require(joins == 1, "fixture did not test a native Join");
+            require(before == cspark::serialize_native_fragment(connection, plan).payload, "analysis modified native graph");
+        }
+    }
+    for (const auto &condition : {"x.k<y.k", "x.k+1=y.k", "x.unused=y.label", "x.k IS DISTINCT FROM y.k"}) {
+        auto plan = cspark::plan_native_query(connection, parse(connection, "SELECT x.v" + from + "JOIN" + right + condition));
+        for (const auto &entry : cspark::native_distribution_requirements(*plan.root, 3)) {
+            auto *op = plan.root.get();
+            for (auto index : entry.path) op = op->children[index].get();
+            if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) continue;
+            for (const auto &child : entry.children)
+                require(child.kind == K::Single && !child.key_field, "unsafe partitioned Join requirement");
+        }
+    }
+    auto reordered = cspark::plan_native_query(connection, parse(connection,
+        "SELECT x.v FROM (SELECT v,k FROM cspark_fragment_input_1()) x JOIN "
+        "cspark_fragment_input_2() y ON x.k=y.k"));
+    bool remapped = false;
+    for (const auto &entry : cspark::native_distribution_requirements(*reordered.root, 3)) {
+        if (entry.children.size() != 2 || entry.children[0].kind != K::Hash) continue;
+        require(entry.children[0].key_field == 1 && entry.children[1].key_field == 0,
+            "projection output position confused with original source position");
+        remapped = true;
+    }
+    require(remapped, "reordered child Join not analyzed");
+    auto mark = cspark::plan_native_query(connection, parse(connection,
+        "SELECT x.k IN (SELECT k FROM cspark_fragment_input_2())" + from));
+    bool marked = false;
+    for (const auto &entry : cspark::native_distribution_requirements(*mark.root, 3)) {
+        auto *op = mark.root.get();
+        for (auto index : entry.path) op = op->children[index].get();
+        if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+            op->Cast<d::LogicalComparisonJoin>().join_type != d::JoinType::MARK) continue;
+        marked = true;
+        require(entry.children[0].kind == K::Single && entry.children[1].kind == K::Single,
+            "MARK Join loses cross-partition NULL semantics");
+    }
+    require(marked, "MARK fixture did not retain native MARK Join");
+    execute(connection, "PRAGMA enable_optimizer");
+    auto plan = cspark::plan_native_query(connection, parse(connection,
+        "SELECT x.v" + from + "JOIN" + right + "x.k=y.k ORDER BY x.v LIMIT 5"));
+    size_t hash = 0, single = 0;
+    for (const auto &entry : cspark::native_distribution_requirements(*plan.root, 5))
+        for (const auto &child : entry.children) {
+            if (child.kind == K::Hash) ++hash;
+            if (child.kind == K::Single) ++single;
+        }
+    require(hash == 2 && single > 0, "optimized Join/global limit requirements missing");
+    fails([&] { cspark::native_distribution_requirements(*plan.root, 0); }, "bucket count");
+    fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
+}
+
 int main() {
     try {
         roundtrip_contracts();
         intermediate_batches_contract();
         rejection_contracts();
+        distribution_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";
         return 0;
     } catch (const std::exception &error) {

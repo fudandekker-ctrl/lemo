@@ -105,6 +105,54 @@ void remote_envelope_tests(const cspark::TaskSpec &spec) {
 
 void protocol_tests(const fs::path &root) {
     {
+        cspark::TaskSpec native;
+        native.identity={"native-codec",1,2,3};native.operation=TaskOperation::LocalPlan;
+        native.output_directory=root/"native-output";native.inputs={{root/"native-input.parquet",10}};
+        native.input_ports={{1,{0}}};native.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+        const cspark::Schema columns{{1,"k",{},true}};
+        native.native_fragment=cspark::NativeTaskFragment{1,"v2.0.0",cspark::native_fragment_build_id,
+            std::string("\0\xff\"\\\n",5),{{1,"fixed-source-11",columns}},columns};
+        const auto wire=cspark::encode_task_spec(native);
+        require(wire.rfind("CSPARK_TASK 6\n",0)==0 && wire.find('\0')==std::string::npos,"native binary payload was not framed");
+        const auto decoded=cspark::decode_task_spec(wire);
+        require(decoded.native_fragment && !decoded.local_plan &&
+            decoded.native_fragment->payload==native.native_fragment->payload &&
+            cspark::encode_task_spec(decoded)==wire,"native task roundtrip");
+        cspark::RemoteTask remote;remote.spec=native;remote.files={{{"127.0.0.1",1234},"native",10,{}, {},cspark::InputOrigin::CoordinatorSource}};
+        const auto encoded=cspark::encode_remote_task(remote);
+        require(cspark::encode_remote_task(cspark::decode_remote_task(encoded))==encoded,"native remote roundtrip");
+        auto partitioned=native; partitioned.native_fragment->format_version=2;
+        partitioned.native_fragment->partitioning.scope=cspark::NativePartitionScope::RowLocal;
+        partitioned.output_ports={{0,cspark::OutputLayout::Hash,5,0,1}};
+        const auto version7=cspark::encode_task_spec(partitioned);
+        require(version7.rfind("CSPARK_TASK 7\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(version7))==version7,"native Hash Task v7 roundtrip");
+        auto downgrade=version7;downgrade.replace(0,std::string("CSPARK_TASK 7\n").size(),"CSPARK_TASK 6\n");
+        rejects([&]{cspark::decode_task_spec(downgrade);},"native v2 payload accepted in Task v6");
+        auto invalid=partitioned;invalid.output_ports[0].key_field=999;
+        rejects([&]{cspark::encode_task_spec(invalid);},"native Hash nonexistent field");
+        invalid=partitioned;invalid.output_ports[0].buckets=4097;
+        rejects([&]{cspark::encode_task_spec(invalid);},"native Hash excessive buckets");
+        invalid=partitioned;invalid.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
+        rejects([&]{cspark::encode_task_spec(invalid);},"native Join missing keys");
+        for (unsigned which=0;which<8;++which) {
+            auto bad=native;
+            if(which==0)bad.local_plan=cspark::LocalPlan{};
+            if(which==1)bad.native_fragment->build_id="another-build";
+            if(which==2)bad.native_fragment->sources[0].identity.clear();
+            if(which==3)bad.input_ports[0].inputs.push_back(0);
+            if(which==4)bad.inputs[0].range=cspark::ParquetReadRange{0,2};
+            if(which==5)bad.output_ports[0].layout=cspark::OutputLayout::Hash;
+            if(which==6)bad.native_fragment->payload.assign(1024*1024+1,'x');
+            if(which==7)bad.table_output=cspark::TableOutput{0,columns};
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid native task contract");
+        }
+        auto broken=wire;broken.replace(0,std::string("CSPARK_TASK 6").size(),"CSPARK_TASK 5");
+        rejects([&]{cspark::decode_task_spec(broken);},"native payload downgraded to old protocol");
+        broken=wire;const auto start=broken.find("00ff");require(start!=std::string::npos,"hex fixture absent");broken[start]='g';
+        rejects([&]{cspark::decode_task_spec(broken);},"invalid native hex");
+    }
+    {
         cspark::LocalPlan empty;empty.version=35;cspark::LocalPlanNode node;node.id=1;node.kind=cspark::LocalNodeKind::Empty;node.schema={{1,"value",{},true}};
         empty.nodes={node};empty.outputs={{0,1,true}};cspark::TaskSpec spec;spec.identity={"empty",0,0,0};spec.operation=TaskOperation::LocalPlan;
         spec.output_directory=root/"empty-output";spec.local_plan=empty;spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};

@@ -51,6 +51,8 @@ int main() {
             set_wire(old_hash+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             set_wire(prefix.str()+" 1");
             const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
+            auto upgraded=prefix.str();upgraded.replace(upgraded.find(" 5 7 "),5," 6 7 ");
+            set_wire(upgraded+" 1");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
             set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
         }
         std::string stable,old_incarnation;
@@ -60,7 +62,7 @@ int main() {
             ClusterRegistry registry(500); const auto lease=registry.register_worker(stable,old_incarnation,worker.endpoint());
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.slots==2 && inventory.task_protocol==5 && inventory.remote_protocol==7 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.slots==2 && inventory.task_protocol==7 && inventory.remote_protocol==7 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};

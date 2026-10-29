@@ -1,0 +1,115 @@
+#include "cspark/native_planning/task.hpp"
+#include <duckdb/main/relation.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/tableref/emptytableref.hpp>
+#include <stdexcept>
+#include <algorithm>
+
+namespace cspark {
+namespace {
+namespace d = duckdb;
+d::LogicalType native_type(DataType type) {
+    switch (type.kind) {
+    case TypeKind::BigInt: return d::LogicalType::BIGINT;
+    case TypeKind::Decimal: return d::LogicalType::DECIMAL(type.precision, type.scale);
+    case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
+    case TypeKind::Varchar: return d::LogicalType::VARCHAR;
+    case TypeKind::Date: return d::LogicalType::DATE;
+    case TypeKind::Integer: return d::LogicalType::INTEGER;
+    case TypeKind::Double: return d::LogicalType::DOUBLE;
+    case TypeKind::SmallInt: return d::LogicalType::SMALLINT;
+    case TypeKind::Float: return d::LogicalType::FLOAT;
+    case TypeKind::Uuid: return d::LogicalType::UUID;
+    case TypeKind::Blob: return d::LogicalType::BLOB;
+    case TypeKind::Timestamp: return d::LogicalType::TIMESTAMP;
+    case TypeKind::Time: return d::LogicalType::TIME;
+    case TypeKind::TimestampTz: return d::LogicalType::TIMESTAMP_TZ;
+    case TypeKind::TinyInt: return d::LogicalType::TINYINT;
+    case TypeKind::UTinyInt: return d::LogicalType::UTINYINT;
+    case TypeKind::USmallInt: return d::LogicalType::USMALLINT;
+    case TypeKind::UInteger: return d::LogicalType::UINTEGER;
+    case TypeKind::UBigInt: return d::LogicalType::UBIGINT;
+    }
+    throw std::invalid_argument("unsupported native task type");
+}
+NativeFragmentSource native_source(const NativeTaskSource &source) {
+    NativeFragmentSource result; result.port = source.port; result.identity = source.identity;
+    for (const auto &field : source.schema) {
+        result.names.push_back(field.name); result.types.push_back(native_type(field.type));
+    }
+    return result;
+}
+NativeFragment native_fragment(const NativeTaskFragment &fragment) {
+    NativeFragment result; result.format_version = 1; result.engine_version = fragment.engine_version;
+    result.payload = fragment.payload;
+    for (const auto &field : fragment.output_schema) {
+        result.names.push_back(field.name); result.types.push_back(native_type(field.type));
+    }
+    if (fragment.format_version == 2) {
+        result.partitioning = fragment.partitioning;
+        for (auto &key : result.partitioning->keys) {
+            const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(), [&](const auto &s) { return s.port == key.port; });
+            const auto field = std::find_if(source->schema.begin(), source->schema.end(), [&](const auto &f) { return f.id == key.field; });
+            key.field = static_cast<uint32_t>(field - source->schema.begin());
+        }
+    }
+    return result;
+}
+} // namespace
+NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
+    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
+        fragment.payload, std::move(sources), std::move(output_schema), {}};
+    if (fragment.partitioning) {
+        result.format_version = 2;
+        result.partitioning = *fragment.partitioning;
+        for (auto &key : result.partitioning.keys) {
+            const auto source = std::find_if(result.sources.begin(), result.sources.end(), [&](const auto &s) { return s.port == key.port; });
+            if (source == result.sources.end() || key.field >= source->schema.size())
+                throw std::invalid_argument("native partition source mismatch");
+            key.field = source->schema[key.field].id;
+        }
+    }
+    validate_native_task_fragment(result);
+    const auto expected = native_fragment(result);
+    if (expected.names != fragment.names || expected.types != fragment.types)
+        throw std::invalid_argument("native task output schema differs from compiled signature");
+    return result;
+}
+d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs) {
+    validate_native_task_fragment(fragment);
+    std::vector<NativeFragmentInput> bindings;
+    for (const auto &source : fragment.sources) {
+        auto definition = native_source(source);
+        register_native_fragment_source(connection, definition);
+        const NativeFileInput *input = nullptr;
+        for (const auto &candidate : inputs) if (candidate.port == source.port) {
+            if (input) throw std::invalid_argument("duplicate native file input");
+            input = &candidate;
+        }
+        if (!input || (input->empty ? !input->locations.empty() : input->locations.empty()))
+            throw std::invalid_argument("invalid native file input");
+        d::unique_ptr<d::QueryNode> query;
+        if (input->empty) {
+            auto select = d::make_uniq<d::SelectNode>();
+            select->from_table = d::make_uniq<d::EmptyTableRef>();
+            select->where_clause = d::ConstantExpression::Boolean(false);
+            for (size_t i = 0; i < definition.types.size(); ++i) {
+                auto expression = d::ConstantExpression::FromValue(d::Value(definition.types[i]));
+                expression->SetAlias(d::Identifier(definition.names[i]));
+                select->select_list.push_back(std::move(expression));
+            }
+            query = std::move(select);
+        } else {
+            d::vector<d::Value> paths;
+            for (const auto &path : input->locations) paths.emplace_back(path);
+            query = connection.TableFunction("read_parquet", {d::Value::LIST(d::LogicalType::VARCHAR, std::move(paths))})->GetQueryNode();
+        }
+        bindings.push_back({std::move(definition), std::move(query)});
+    }
+    if (bindings.size() != inputs.size()) throw std::invalid_argument("unused native file input");
+    return restore_native_fragment(connection, native_fragment(fragment), bindings);
+}
+} // namespace cspark

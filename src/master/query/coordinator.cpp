@@ -463,7 +463,7 @@ struct NetworkCoordinator::Impl {
             AdaptiveDiagnostics::Scope preparation(&adaptive_diagnostics,AdaptivePhase::Preparation);
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
-            if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
+            if (sink.operation != TaskOperation::LocalPlan || !sink.local_plan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             if (sink.local_plan->inputs.size() == 2) {

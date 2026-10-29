@@ -29,7 +29,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 持久化格式与兼容
 
-保存格式与原 query ID 绑定；`decode_plan` 校验完整图，恢复读取原计划，不重编译 SQL、不回读 latest。编码按所需能力选择版本，当前最高 v12，不强制所有简单图写成最高版本。
+保存格式与原 query ID 绑定；`decode_plan` 校验完整图，恢复读取原计划，不重编译 SQL、不回读 latest。编码按所需能力选择版本，当前最高 v13，不强制所有简单图写成最高版本。
 
 | 格式 | 兼容内容 |
 |---|---|
@@ -44,6 +44,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 | v10 | 每个 Task 的依赖映射与类型化片段覆盖 |
 | v11 | 独立 TableOutput 端口及目标 Schema |
 | v12 | Range 布局、桶路由与结果分区顺序 |
+| v13 | 原生 Stage 片段与分区执行合同，保留原 Stage/Task/Exchange/输入引用格式 |
 
 不同格式保持原字段含义；未知版本和不能证明的读取布局应拒绝。旧源码中的类名和旧 SQL Task 格式不会恢复为第二套正常规划链路。
 
@@ -53,7 +54,26 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 Task 保存 task ID、兼容分区字段与精确输入集合。输入按 producer（Stage/Task/partition，类型化图再带 port）、empty、uri 或 file 编码。v5 起每项保留 range 标志；输入端口记录读取 kind、Exchange 及输入索引；v9 起可带 read_group，v10 起可带独立 task_plan。v11/v12 的 Stage 先保存 table_output 标志及可选 table_port/目标 Schema，v12 再允许 Range Exchange/OutputLayout。
 
-版本选择由实际特征决定，优先级为 Range→TableOutput→Task 片段→依赖组→倾斜消费者→双侧配对→单侧倾斜→范围输入→类型化/旧扩展图；编码器不会把所有图无条件写成 v12。空的 task_plan 表示沿用 Stage 片段，不是空计算。
+版本选择由实际特征决定，优先级为原生 Stage→Range→TableOutput→Task 片段→依赖组→倾斜消费者→双侧配对→单侧倾斜→范围输入→类型化/旧扩展图；编码器不会把所有图无条件写成 v13。空的 task_plan 表示沿用 Stage 片段，不是空计算。
+
+## 原生 Stage
+
+v13 的每个 Stage 在 `local_plan` 前保存 `native_plan "原生值合同文本"`。
+当前只准入全部 Stage 均为原生格式 2 的图；local_plan/task_plan 必须为空，
+不混合旧片段、表输出、Range、Broadcast、倾斜或任务专属片段。
+所有原生任务仍使用 LocalPlan 操作码，计算载荷由 native_fragment 互斥区分。
+
+Single 算子仅允许一个完整 Task，输入为 Source 或完整 Gather；RowLocal 可逐文件并行。
+HashJoin 在多个任务中必须使用两个成对 Shuffle 端口，其 Hash 键、类型、桶数和
+每个 Task 拥有的桶集合一致。复用现有覆盖校验：每桶仅一个消费者，且包含每个生产者的块；
+漏桶、重复块、桶拆分、缺生产者、错误 Exchange/Schema/任务引用均拒绝。
+Stage 输出布局与 Exchange 一致，ResultManifest 仍须覆盖全部桶，包括空桶。
+
+`native_planning/stage.hpp` 将显式编译好的两侧逐行片段和普通等值 Join 降低到现有
+ExecutionPlan，来源端口身份独立于优化器 Join 子树顺序。NetworkCoordinator、
+DAGScheduler、TaskScheduler 和选中输出链路保持；现有 AQE 仅处理旧 LocalPlan 图，
+原生图明确返回 UnsupportedShape，不解引用空 LocalPlan。
+这不是从任意完整原生图自动切 Stage，也未改变 PG 正常入口。
 
 解码 payload 非空、最多 8 MiB 且不含 NUL；单个计数最多 10000，累计计数最多 100000。query 必须与调用者预期身份一致，Schema/枚举、依赖拓扑、端口布局、完整读取域和输出动作继续由共享校验器重验。encode_plan 也经过同一 decode 校验，可返回独立解码图供 writer 使用；不能把一份结构可读文本当作有效恢复凭据。
 

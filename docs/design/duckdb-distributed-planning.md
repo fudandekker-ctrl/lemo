@@ -5,6 +5,11 @@
 DuckDB 的描述、分析、关系优化和局部执行，只为分布式计算增加必要机制。
 后续首片已增加独立原生规划桥接及同进程跨实例实验，范围与测试见
 [首片记录](../work-items/duckdb-native-fragment.md)；尚未接通生产主链路。
+后续 Task v6 / Worker 原生执行实现见[网络片段记录](../work-items/duckdb-native-network.md)。
+原生图的输入分布需求分析见[分布记录](../work-items/duckdb-native-distribution.md)，
+其后已增加显式两侧原生 Hash Join 的 Stage lowering 和覆盖校验，见
+[Hash Stage 记录](../work-items/duckdb-native-hash-stage.md)；尚非任意完整原生图自动切分。
+当前 PG/Stage 编译器仍沿旧入口，不能把 Worker 可接收新任务解释为整体迁移完成。
 现行入口、依赖和协议仍按[总体设计](README.md)、[frontend](frontend.md)及
 [模块参考](../reference/modules.md)执行。本提案不把尚未完成的迁移记为当前能力。
 

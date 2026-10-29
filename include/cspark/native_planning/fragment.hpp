@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "cspark/protocol/native_fragment.hpp"
+#include <optional>
 
 namespace cspark {
 // Compile-time input contract, not a table location or an execution snapshot resolver.
@@ -18,7 +20,8 @@ struct NativeFragmentSource {
 };
 
 std::string native_source_function(uint32_t port);
-// Register once per database. The proxy has unknown statistics and cannot execute.
+// Register the fixed contract per connection; immutable functions may share a database.
+// The proxy has unknown statistics and cannot execute.
 void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source);
 
 // Owned native objects remain tied to the caller's planning context until serialized.
@@ -37,6 +40,8 @@ struct NativeFragment {
     std::string payload;
     std::vector<std::string> names;
     std::vector<duckdb::LogicalType> types;
+    // In this internal graph signature key fields are source column positions.
+    std::optional<NativePartitionContract> partitioning;
 };
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 

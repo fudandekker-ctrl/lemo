@@ -29,11 +29,17 @@
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
 公共入口为 `native_planning/fragment.hpp`。它直接依赖固定 DuckDB 的原生规划接口，
-负责 SELECT 绑定/优化、内部片段 codec 和来源输入替换；不依赖角色、存储或执行器库，
-尚无生产 frontend/master/Worker 调用方。基础库及 frontend 不得反向依赖它。
-这是[规划复用方案](../design/duckdb-distributed-planning.md)的首片实验实现，
-同进程独立实例的证据见[交付记录](../work-items/duckdb-native-fragment.md)，
-不代表已经接通分布式执行或 PG Query 入口。
+其 `native_planning/distribution.hpp` 提供输入分布需求分析，范围见
+[实施记录](../work-items/duckdb-native-distribution.md)。该库
+负责 SELECT 绑定/优化、原生片段 codec、来源输入替换；另由 `native_planning/stage.hpp`
+将显式两侧 Join 降低到现有 Stage，见[实施记录](../work-items/duckdb-native-hash-stage.md)。
+它依赖 `cspark_plan` 及值协议、基础辅助库，
+不依赖角色服务、`cspark_storage` 或 `cspark_executor`。Worker 的 `native_fragment.cpp` 已接入它，
+正常 frontend/master 编译器尚不产生原生任务。基础库及 frontend 不得反向依赖它。
+这是[规划复用方案](../design/duckdb-distributed-planning.md)的分步实现；
+同进程证据见[首片记录](../work-items/duckdb-native-fragment.md)，
+Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-network.md)。
+它不代表自动分布式切分或 PG Query 入口已经完成。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|
@@ -60,6 +66,7 @@
 cspark_pg → frontend_runtime → query_plan / query_protocol / transport / common
 frontend（compile-only/debug 工具）→ frontend_runtime / pinned libpq
 plan ──────────────────→ protocol → common / storage_base / transport
+duckdb_planning ────────→ plan / pinned DuckDB
 master_planning ───────→ plan
 worker_client ─────────→ protocol / transport
 master ────────────────→ master_planning / worker_client / executor

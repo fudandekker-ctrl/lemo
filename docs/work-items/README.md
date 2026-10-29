@@ -66,6 +66,9 @@
 ## 关系规划、算子与类型
 
 - [DuckDB 原生规划与跨实例片段首片](duckdb-native-fragment.md)
+- [DuckDB 原生片段 Task v6 与两 Worker 交接](duckdb-native-network.md)
+- [DuckDB 原生图的分布需求分析](duckdb-native-distribution.md)
+- [原生 Hash Exchange 接入现有 Stage](duckdb-native-hash-stage.md)
 
 - [M01：master 基础执行控制闭环](M01-result.md)
 - [M02 实施进度与验证证据](M02-progress.md)

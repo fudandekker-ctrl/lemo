@@ -6,12 +6,16 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
+| Task | v7 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前托管集群准入要求 Task 5 / Remote 7 及固定 DuckDB 版本，见[Registry 校验](../../../src/master/cluster/registry.cpp)。编码器按实际字段选用兼容版本，不把最高版本当作所有消息的固定前缀；未知能力必须拒绝，不能降级重提为另一输出用途。混合版本滚动部署没有由兼容 reader 自动得到验证。
+当前 Worker 广告 Task 7 / Remote 7；托管集群允许 Task 5、6 或 7 / Remote 7 及固定 DuckDB。
+原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
+同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
+编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
+未知能力必须拒绝。此兼容检查不等于一般混合版本滚动部署验收。
 
 ## 身份与发布
 
@@ -30,8 +34,47 @@
 | v3 | 输入的单文件半开行号范围 `[begin,end)`；空输入不带范围 |
 | v4 | 表输出端口与目标 Schema，使用目标字段 ID 写 Parquet |
 | v5 | Range 分布及有界直接桶号路由 |
+| v6 | 与 LocalPlan 互斥的 DuckDB 原生逻辑片段，仍使用 local_plan 操作及既有 Attempt/Result |
+| v7 | 原生格式 2 的分区执行合同与 Hash 输出；原有 LocalPlan 编码不变 |
 
 字符串使用 `std::quoted`，不是 JSON。路径、计数、输入范围、Schema、版本、输出覆盖和尾随内容由 codec 与验收层拒绝检查；不能忽略范围后读取整个文件。源文件行号属于各文件，不能当作多文件全局行号。
+
+### Task v6 原生片段
+
+值定义为 [NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，
+不包含 DuckDB C++ 类型。前缀及身份后依次保存 `operation local_plan`、`table_output 0`、
+`output_directory`、`native_fragment FORMAT ENGINE BUILD HEX_PAYLOAD`、`native_sources N`，
+逐来源 `native_source PORT IDENTITY` / `native_schema`，然后 `native_output`、
+已有 input_ports/output_ports/inputs。每个输入仍显式编码 `range 0`。
+原生二进制逐字节转成小写 hex 后再引用，不以 NUL 结尾、不使用 SQL 或修改旧 LocalPlan codec。
+
+当前原生格式为 1、引擎 v2.0.0，build identity 固定源归档 SHA-256 和 cspark 原生接口版本；
+不匹配在解码/执行前拒绝。原生 payload 最多 1 MiB（hex 2 MiB），来源最多 128，
+port 限于 1..128，identity 非空、无 NUL、最多 4096 字节；Schema 沿公共合同校验。
+接收后还须由原生 codec 检查实际函数、来源标签、输入类型/列序及结果签名。
+它使用已有受信任 Task 通信边界，不是向任意客户端开放 DuckDB 原生反序列化接口。
+
+首个网络实现只支持完整已暂存 Parquet 文件或有类型 empty；不接受 URI、range、
+Hash/Range 输出、表输出、legacy 计算或同时提供 LocalPlan。只有一个 port=0、Single 输出。
+来源/输出身份、文件传输、资源、取消和 Manifest 发布继续使用既有流程；
+原生片段不自行选择 Attempt 或回读 latest。格式 1 保留以上限制。
+后续格式 2 见下节；首片证据见[网络片段记录](../../work-items/duckdb-native-network.md)。
+
+### Task v7 原生分区合同
+
+原生格式 2 保留 v6 字段，在 `native_output` 后新增
+`native_partition scope key_count`，然后每个键为 `native_key port field_id`。
+scope 为 Single(0)、RowLocal(1)、HashJoin(2)；Single/RowLocal 无键，
+RowLocal 必须一个来源；HashJoin 必须两个不同来源、两个同类型整数键。
+字段使用来源 Schema 的字段 ID，不是 DuckDB 表索引或输出序号。
+Worker 在输入替换前从实际原生图重新推导合同并比较，拒绝不符载荷。
+
+输出仍只有 port=0；可为 Single 或 Hash，Hash 桶数 1..4096、partition=0、
+键必须存在于输出 Schema。使用既有 ShuffleWriter/DuckDB Hash，空桶也发布带 Schema 文件。
+不增加 URI/range、Range、表输出或任务内第二套发布路径。
+Task v6 只接受格式 1，v7 只接受格式 2；客户端须确认 Worker Task 能力至少 7。
+Stage 端还需证明任务数、输入域、分区覆盖与成对 Join 布局，见
+[执行图格式](execution-plan.md#原生-stage)和[实现记录](../../work-items/duckdb-native-hash-stage.md)。
 
 ## LocalPlan
 

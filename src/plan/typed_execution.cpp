@@ -113,6 +113,7 @@ void validate_output_action(const ExecutionPlan &plan, bool table_files) {
     require(!table_files || plan.result_sql == "SELECT * FROM input", "table output cannot compute result SQL");
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
+    if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
     if (stage.operation != TaskOperation::LocalPlan) {
         require(port == 0, "legacy output port must be zero"); return stage.legacy.output_schema;
     }
@@ -129,6 +130,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
     if (stage.operation == TaskOperation::LocalPlan) {
         require(stage.legacy.empty() && task.legacy.empty(), "legacy contracts on fragment task");
         spec.local_plan = task.local_plan ? task.local_plan : stage.local_plan; spec.output_ports = task.output_ports;
+        spec.native_fragment = stage.native_fragment;
         spec.table_output = stage.table_output;
         for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
     } else {
@@ -148,6 +150,10 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
     require(plan.result_sql == "SELECT * FROM input", "typed result collection cannot compute SQL");
+    const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
+    if (native) require(std::all_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+        return s.native_fragment && !s.local_plan && !s.table_output;
+    }), "native Stage graph cannot mix legacy/local/table computation");
     auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
     if(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable){
         require(plan.result_port==0 && sink->tasks.size()==1 && !sink->table_output && !sink->local_plan && sink->exchanges.empty() &&
@@ -175,14 +181,19 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
     uint64_t total_blocks = 0, total_inputs = 0;
     for (const auto &stage : plan.stages) {
-        require(stage.operation == TaskOperation::LocalPlan && stage.local_plan.has_value(), "mixed typed and legacy stage graph");
+        require(stage.operation == TaskOperation::LocalPlan && (stage.local_plan.has_value() || stage.native_fragment.has_value()), "mixed typed and legacy stage graph");
         require(stage.legacy.empty(), "legacy contracts on typed stage");
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
                 "table output must be a terminal result port");
         }
-        validate_local_plan(*stage.local_plan);
-        for(const auto &node:stage.local_plan->nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
+        if (stage.native_fragment) {
+            require(stage.native_fragment->format_version == 2, "native Stage requires format 2");
+            validate_native_task_fragment(*stage.native_fragment);
+            if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
+                require(stage.tasks.size() == 1, "native global operator requires one complete Task");
+        } else validate_local_plan(*stage.local_plan);
+        if (stage.local_plan) for(const auto &node:stage.local_plan->nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
             require(stage.tasks.size()==1,"global operator requires one complete Task");
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
         for (const auto &exchange : stage.exchanges) {
@@ -193,9 +204,10 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(partitioned_exchange(exchange.kind) || (!exchange.key_field && exchange.buckets == 1), "non-hash exchange layout");
         }
         for (const auto &task : stage.tasks) {
+            require(!stage.native_fragment || !task.local_plan, "native task cannot override computation");
             require(task.legacy.empty() && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
-            if(std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}) && task.local_plan)
+            if(stage.local_plan && std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}) && task.local_plan)
                 require(encode_local_plan(*task.local_plan)==encode_local_plan(*stage.local_plan),"Range Tasks cannot change their canonical sort fragment");
             if(task.local_plan) {
                 const auto &fragment=*task.local_plan;
@@ -226,6 +238,41 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
     }
     require(stages.count(plan.result_stage), "missing result stage");
+    if (native) {
+        require(plan.partition_rule == PartitionRule::DuckDBHash, "native Stage requires DuckDB hash rule");
+        for (const auto &stage : plan.stages) {
+            for (const auto &exchange : stage.exchanges)
+                require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather,
+                    "unsupported native exchange kind");
+            const auto &contract = stage.native_fragment->partitioning;
+            for (const auto &task : stage.tasks) {
+                if (contract.scope == NativePartitionScope::RowLocal) continue;
+                const bool complete = stage.tasks.size() == 1 && std::all_of(task.input_ports.begin(), task.input_ports.end(),
+                    [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
+                if (complete) continue;
+                require(contract.scope == NativePartitionScope::HashJoin, "native Single requires complete inputs");
+                std::optional<std::pair<uint32_t, std::set<uint32_t>>> layout;
+                for (const auto &key : contract.keys) {
+                    const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });
+                    require(port != task.input_ports.end() && port->kind == PartitionReadKind::Shuffle,
+                        "native Join requires paired Shuffle reads");
+                    const auto exchange = exchanges.find(port->exchange);
+                    require(exchange != exchanges.end() && exchange->second.second->kind == ExchangeKind::Hash &&
+                        exchange->second.second->key_field == key.field, "native Join hash key mismatch");
+                    const auto buckets = exchange->second.second->buckets;
+                    std::set<uint32_t> owned;
+                    for (auto index : port->inputs) {
+                        const auto &input = task.inputs.at(index);
+                        require(input.producer.has_value(), "native Join requires producer blocks");
+                        owned.insert(input.producer->partition);
+                    }
+                    require(!owned.empty(), "native Join has no bucket ownership");
+                    const auto actual = std::make_pair(buckets, owned);
+                    require(!layout || *layout == actual, "native Join bucket ownership mismatch"); layout = actual;
+                }
+            }
+        }
+    }
     stage_output_schema(*stages.at(plan.result_stage),plan.result_port);
     for (const auto &task : stages.at(plan.result_stage)->tasks)
         require(std::any_of(task.output_ports.begin(), task.output_ports.end(), [&](const auto &o) { return o.port == plan.result_port; }), "task does not emit result port");
@@ -237,6 +284,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         return found->second;
     };
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
+        if (stage.native_fragment) continue;
         const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
         for(const auto &sort:fragment.nodes)if(sort.kind==LocalNodeKind::PartitionSort){
             require(stage.id==plan.result_stage && stage.exchanges.empty(),"range order currently requires a terminal Stage");
@@ -363,6 +411,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         return key_layout_fields(stage,task,id,{field},depth);
     };
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
+        if (stage.native_fragment) continue;
         const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
         for(const auto &node:fragment.nodes){
             const bool left=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin;
@@ -442,8 +491,18 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight, "unknown read kind");
             auto read_kind = read_kinds.emplace(logical_port,port.kind);
             require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
-            const auto &fragment=task.local_plan ? *task.local_plan : *stage.local_plan;
-            const auto schema = std::find_if(fragment.inputs.begin(),fragment.inputs.end(),[&](const auto &p) { return p.id == port.port; });
+            const Schema *input_schema = nullptr;
+            if (stage.native_fragment) {
+                const auto &sources = stage.native_fragment->sources;
+                const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto &s) { return s.port == port.port; });
+                require(source != sources.end(), "unknown native Stage input"); input_schema = &source->schema;
+                require(!port.read_group && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
+                    port.kind == PartitionReadKind::Gather), "unsupported native read kind");
+            } else {
+                const auto &fragment=task.local_plan ? *task.local_plan : *stage.local_plan;
+                const auto schema = std::find_if(fragment.inputs.begin(),fragment.inputs.end(),[&](const auto &p) { return p.id == port.port; });
+                require(schema != fragment.inputs.end(), "unknown input schema"); input_schema = &schema->schema;
+            }
             std::set<Block> task_blocks;
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index);
@@ -460,7 +519,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(stages.count(ref.stage_id) && tasks.count({ref.stage_id,ref.task_id}), "missing producer stage/task");
                 const auto &parent = *stages.at(ref.stage_id);
                 require(!is_table_output(parent), "table output cannot feed another stage");
-                require(schema->schema == stage_output_schema(parent,ref.port), "edge schema mismatch");
+                require(*input_schema == stage_output_schema(parent,ref.port), "edge schema mismatch");
                 const auto &available = emitted(ref.stage_id,ref.port);
                 require(available.count({ref.task_id,ref.port,ref.partition}), "producer does not emit requested block");
                 auto parent_port = parent_ports.emplace(logical_port,std::make_pair(ref.stage_id,ref.port));

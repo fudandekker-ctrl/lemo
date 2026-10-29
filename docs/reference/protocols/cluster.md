@@ -4,6 +4,11 @@
 
 当前准入固定 DuckDB `v2.0.0` 与 Hash 标识 `duckdb_hash_2_0_0`；旧版本 Worker 和旧 Hash 标识均拒绝。Hash 分区保存计划也使用新标识，旧 Hash 保存计划需由旧运行制品处理；未承诺跨版本恢复或滚动升级。
 
+Task 计算能力允许 5、6 或 7，Remote 保持 7；当前 Worker 广告 7。
+同一 incarnation 的 Task/Remote 能力不允许在 heartbeat 中变化。
+Task 6 增加原生逻辑片段，Task 7 增加分区合同及 Hash 输出；客户端先核对相应能力，
+具体见[Task 协议](task.md#task-v7-原生分区合同)。旧 Task 消息仍按原版本编码。
+
 ## 线协议
 
 复用[有界TCP长连接RPC](transport.md)的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。

@@ -1,10 +1,13 @@
 #include "cspark/native_planning/fragment.hpp"
+#include "cspark/native_planning/distribution.hpp"
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_context_state.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -13,8 +16,10 @@
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -50,9 +55,17 @@ void check_source(const NativeFragmentSource &actual, const NativeFragmentSource
         "native fragment source schema mismatch");
 }
 struct SourceInfo : d::TableFunctionInfo {
-    explicit SourceInfo(NativeFragmentSource source_p) : source(std::move(source_p)) {}
-    NativeFragmentSource source;
+    explicit SourceInfo(uint32_t port_p) : port(port_p) {}
+    uint32_t port;
 };
+struct SourceState : d::ClientContextState {
+    std::map<uint32_t, NativeFragmentSource> sources;
+};
+const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
+    auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    require(state && state->sources.count(port), "native source not registered on this connection");
+    return state->sources.at(port);
+}
 struct SourceData : d::FunctionData {
     explicit SourceData(NativeFragmentSource source_p) : source(std::move(source_p)) {}
     NativeFragmentSource source;
@@ -63,9 +76,9 @@ struct SourceData : d::FunctionData {
             same_types(source.types, rhs.types);
     }
 };
-d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &, d::TableFunctionBindInput &input,
+d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFunctionBindInput &input,
     d::vector<d::LogicalType> &types, d::vector<d::Identifier> &names) {
-    const auto &source = input.info->Cast<SourceInfo>().source;
+    const auto &source = registered_source(context, input.info->Cast<SourceInfo>().port);
     types.assign(source.types.begin(), source.types.end());
     for (const auto &name : source.names) names.emplace_back(name);
     return d::make_uniq<SourceData>(source);
@@ -92,7 +105,8 @@ d::unique_ptr<d::FunctionData> deserialize_source(d::Deserializer &deserializer,
     const auto types = deserializer.ReadProperty<d::vector<d::LogicalType>>(103, "types");
     source.names.assign(names.begin(), names.end()); source.types.assign(types.begin(), types.end());
     validate_source(source);
-    check_source(source, function.function_info->Cast<SourceInfo>().source);
+    require(source.port == function.function_info->Cast<SourceInfo>().port, "native source function port mismatch");
+    check_source(source, registered_source(deserializer.Get<d::ClientContext &>(), source.port));
     return d::make_uniq<SourceData>(std::move(source));
 }
 
@@ -136,6 +150,9 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     auto bound = child_binder->Bind(*query);
     require(same_types(std::vector<d::LogicalType>(bound.types.begin(), bound.types.end()), source.types),
         "native fragment input type mismatch");
+    require(bound.names.size() == source.names.size(), "native fragment input field mapping mismatch");
+    for (size_t i = 0; i < source.names.size(); ++i)
+        require(bound.names[i].GetIdentifierName() == source.names[i], "native fragment input field mapping mismatch");
     bound.plan->ResolveOperatorTypes();
     const auto actual_bindings = bound.plan->GetColumnBindings();
     const auto old_bindings = get.GetColumnBindings();
@@ -163,15 +180,28 @@ std::string native_source_function(uint32_t port) { return "cspark_fragment_inpu
 
 void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source) {
     check_version(); validate_source(source);
+    // A shared Worker database stores immutable function definitions; source contracts
+    // belong to the task connection. Serialize only our registration DDL, never execution.
+    static std::mutex registration_mutex;
+    std::lock_guard<std::mutex> guard(registration_mutex);
     connection.context->RunFunctionInTransaction([&] {
         d::TableFunction function(d::Identifier(native_source_function(source.port)),
             d::vector<d::LogicalType>{}, execute_source, bind_source);
-        function.function_info = d::make_shared_ptr<SourceInfo>(source);
+        function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
         function.projection_pushdown = true;
         function.cardinality = source_cardinality;
         function.serialize = serialize_source; function.deserialize = deserialize_source;
         d::CreateTableFunctionInfo info(std::move(function));
+        info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
         d::Catalog::GetSystemCatalog(*connection.context).CreateTableFunction(*connection.context, info);
+        auto &entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName("system", "main", d::Identifier(native_source_function(source.port))));
+        require(entry.functions.GetFunctionByArguments(*connection.context, {})->bind == bind_source,
+            "native source function registration conflict");
+        auto state = connection.context->registered_state->GetOrCreate<SourceState>("cspark_native_sources_v1");
+        const auto found = state->sources.find(source.port);
+        if (found != state->sources.end()) check_source(source, found->second);
+        else state->sources.emplace(source.port, source);
     });
 }
 
@@ -193,6 +223,62 @@ NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::
     return result;
 }
 
+namespace {
+bool row_local(d::LogicalOperator &op, std::vector<uint32_t> &ports) {
+    if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+        auto &get = op.Cast<d::LogicalGet>();
+        if (!get.bind_data || get.function.bind != bind_source) return false;
+        ports.push_back(get.bind_data->Cast<SourceData>().source.port);
+        return true;
+    }
+    if ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER) ||
+        op.children.size() != 1) return false;
+    return row_local(*op.children[0], ports);
+}
+std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding binding) {
+    const auto bindings = op.GetColumnBindings();
+    const auto found = std::find(bindings.begin(), bindings.end(), binding);
+    if (found == bindings.end()) return {};
+    const auto index = static_cast<size_t>(found - bindings.begin());
+    if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+        auto &get = op.Cast<d::LogicalGet>();
+        auto scan = get.projection_ids.empty() ? index : get.projection_ids.at(index).GetIndex();
+        const auto &column = get.GetColumnIds().at(scan);
+        if (!column.HasPrimaryIndex() || column.IsVirtualColumn()) return {};
+        return NativeHashKey{get.bind_data->Cast<SourceData>().source.port,
+            static_cast<uint32_t>(column.GetPrimaryIndex())};
+    }
+    if (op.type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
+        const auto &expr = *op.expressions.at(index);
+        if (expr.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return {};
+        const auto &ref = expr.Cast<d::BoundColumnRefExpression>();
+        if (ref.Depth()) return {};
+        binding = ref.Binding();
+    } else if (op.type != d::LogicalOperatorType::LOGICAL_FILTER) return {};
+    return source_key(*op.children.at(0), binding);
+}
+NativePartitionContract partition_contract(d::LogicalOperator &root) {
+    std::vector<uint32_t> ports;
+    if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
+    auto *op = &root;
+    while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
+        op->children.size() == 1) op = op->children[0].get();
+    if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
+    ports.clear();
+    if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
+    const auto requirements = native_distribution_requirements(*op, 1).front();
+    NativePartitionContract result{NativePartitionScope::HashJoin, {}};
+    for (size_t side = 0; side < 2; ++side) {
+        const auto &requirement = requirements.children.at(side);
+        if (requirement.kind != NativeDistributionKind::Hash || !requirement.key_field) return {};
+        auto &child = *op->children[side];
+        auto key = source_key(child, child.GetColumnBindings().at(*requirement.key_field));
+        if (!key) return {};
+        result.keys.push_back(*key);
+    }
+    return result;
+}
+} // namespace
 NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;
@@ -201,6 +287,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
     result.types.assign(plan.types.begin(), plan.types.end());
     connection.context->RunFunctionInTransaction([&] {
         validate_fragment(*plan.root);
+        result.partitioning = partition_contract(*plan.root);
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
@@ -230,6 +317,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
+        require(!fragment.partitioning || *fragment.partitioning == partition_contract(*root),
+            "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
         // Seed the receiver's native Binder above every table index in the incoming graph.

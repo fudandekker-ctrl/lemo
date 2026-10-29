@@ -2,6 +2,7 @@
 
 #include "cspark/common/schema.hpp"
 #include "cspark/protocol/local_plan.hpp"
+#include "cspark/protocol/native_fragment.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -85,6 +86,7 @@ struct TaskSpec {
     std::vector<TaskOutputPort> output_ports = {};
     LegacyTaskComputation legacy = {};
     std::optional<TableOutput> table_output = {};
+    std::optional<NativeTaskFragment> native_fragment = {};
 };
 
 struct OutputFile {

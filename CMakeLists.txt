@@ -52,9 +52,9 @@ cspark_module(cspark_executor src/executor/executor.cpp src/executor/native_plan
 target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_executor PUBLIC cspark_common "${DUCKDB_LIBRARY}" Threads::Threads)
 # Isolated native planning bridge; no production frontend/master caller yet.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/stage.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
-target_link_libraries(cspark_duckdb_planning PUBLIC cspark_common "${DUCKDB_LIBRARY}" Threads::Threads)
+target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
 target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
 
@@ -69,9 +69,9 @@ target_link_libraries(cspark_frontend PUBLIC cspark_frontend_runtime "${CSPARK_P
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
-  src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp
+  src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp src/worker/native_fragment.cpp
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp)
-target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
+target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
   src/master/planning/bound_plan.cpp src/master/planning/subquery_lowering.cpp src/master/planning/semantic_demand.cpp src/master/planning/unique_lowering.cpp
   src/master/planning/aggregate_semantics.cpp src/master/planning/window_semantics.cpp src/master/planning/series_semantics.cpp
@@ -508,6 +508,10 @@ if(BUILD_TESTING)
   target_link_libraries(native_fragment_test PRIVATE cspark_duckdb_planning)
   add_test(NAME native_fragment COMMAND native_fragment_test)
   set_tests_properties(native_fragment PROPERTIES TIMEOUT 30)
+  add_executable(native_fragment_network_test tests/native_planning/network_test.cpp)
+  target_link_libraries(native_fragment_network_test PRIVATE cspark_worker cspark_duckdb_planning cspark_master)
+  add_test(NAME native_fragment_network COMMAND native_fragment_network_test)
+  set_tests_properties(native_fragment_network PROPERTIES TIMEOUT 60)
   add_executable(task_test tests/protocol/task_test.cpp)
   target_link_libraries(task_test PRIVATE cspark_worker)
   target_link_libraries(task_test PRIVATE cspark_master)
