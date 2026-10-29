@@ -128,6 +128,13 @@ struct NativeQueryWindow {
     NativeWindowFrameUnit frame_unit = NativeWindowFrameUnit::Rows;
     NativeWindowExclusion exclusion = NativeWindowExclusion::NoOthers;
 };
+struct NativeQueryAggregate {
+    std::string function;
+    DataType type;
+    std::vector<Expression> arguments;
+    bool distinct = false;
+    Expression filter;
+};
 enum class NativeQueryKind { Select, UnionAll, UnionDistinct, IntersectDistinct, IntersectAll, ExceptDistinct, ExceptAll };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
@@ -150,6 +157,7 @@ struct NativeQueryBlock {
     std::optional<uint64_t> limit;
     uint64_t offset = 0;
     std::vector<NativeQueryWindow> windows;
+    std::vector<NativeQueryAggregate> aggregates;
 };
 struct BoundPlan {
     uint32_t format_version = 1;

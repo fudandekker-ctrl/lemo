@@ -290,3 +290,7 @@ Worker 的显式兼容错误函数只负责执行已降低的类型化守卫，�
 原生集合扩展的v12查询块仍由plan/frontend拥有，native_planning将其构造为固定DuckDB
 SetOperationNode并保留INTERSECT/EXCEPT闭合区域，完整Gather复用现有source producer。
 format11/Task18与实际图set_operations能力归protocol，不新增角色依赖，见[集合记录](../work-items/native-set-operations.md)。
+
+`plan/native_aggregate.hpp`为聚合描述的公开名字/元数合同，无DuckDB依赖。
+v13描述与作用域引用归plan/frontend，native_planning仅构造固定FunctionExpression；
+既有Worker BoundAggregate codec/分布与partial证明保持，见[聚合记录](../work-items/native-aggregate-expressions.md)。

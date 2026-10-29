@@ -239,9 +239,13 @@ typedef struct PlanContext {
     CsparkPgNativeWindow *native_windows;
     List *native_window_nodes;
     uint32 native_window_count;
+    CsparkPgNativeAggregate *native_aggregates;
+    List *native_aggregate_nodes;
+    uint32 native_aggregate_count;
     const char *bindings[128],*aliases[128];
 } PlanContext;
 static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context);
+static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context);
 static bool supported_join(JoinType type) {
     return type==JOIN_SEMI || type==JOIN_INNER || type==JOIN_LEFT || type==JOIN_RIGHT || type==JOIN_FULL || type==JOIN_ANTI || type==JOIN_RIGHT_ANTI;
 }
@@ -647,6 +651,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         }else children(out,list_make1(linitial(f->args)),owner,context,depth);
     }else if(IsA(node,Aggref)){
         Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);List *args=NIL;ListCell *cell;
+        if(context->native_composition && context->native_aggregates)return native_aggregate_value(a,context);
         const bool regression_count=name && !strcmp(name,"regr_count");
         if(context->native_query && !owner && (a->aggdistinct || a->aggfilter || a->aggorder || a->aggkind!=AGGKIND_NORMAL || a->agglevelsup ||
             !name || (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"))))
@@ -2000,6 +2005,47 @@ static uint64 native_window_offset(Node *node,PlanContext *context,bool start) {
     if(value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_PRECEDING_OR_FOLLOWING_SIZE),errmsg("frame %s offset must not be negative",start?"starting":"ending")));
     return (uint64)value;
 }
+/* Keep the PG aggregate identity for ACL/cache dependencies; export one owned
+ * call per scope and let the common native Binder own function resolution. */
+static CsparkPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context) {
+    if(!context->scope || !context->native_aggregates)native_unsupported("unsupported_aggregate_scope","native aggregate requires SELECT scope");
+    uint32 slot=1;ListCell *cell;foreach(cell,context->native_aggregate_nodes){if(equal(aggregate,lfirst(cell)))break;++slot;}
+    CsparkPgExpr *out=palloc0(sizeof(*out));out->kind=CSPARK_PG_NATIVE_AGGREGATE;out->type=owned_type(aggregate->aggtype);out->slot=slot;
+    if(out->type==1){out->precision=38;out->scale=0;}
+    if(slot<=context->native_aggregate_count)return out;
+    if(context->native_aggregate_count>=10000)native_unsupported("unsupported_aggregate_count","native aggregate call limit");
+    const char *name=get_func_name(aggregate->aggfnoid);
+    if(name && !strcmp(name,"stddev"))name="stddev_samp";
+    if(name && !strcmp(name,"variance"))name="var_samp";
+    if(name && !strcmp(name,"every"))name="bool_and";
+    const bool pair=pair_statistical_name(name);
+    const bool single=name && (!strcmp(name,"count") || !strcmp(name,"sum") || !strcmp(name,"min") || !strcmp(name,"max") || !strcmp(name,"avg") ||
+        !strcmp(name,"stddev_samp") || !strcmp(name,"stddev_pop") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"bool_and") || !strcmp(name,"bool_or"));
+    if(get_func_namespace(aggregate->aggfnoid)!=PG_CATALOG_NAMESPACE || !name || (!pair && !single) ||
+        aggregate->aggorder || aggregate->aggkind!=AGGKIND_NORMAL || aggregate->agglevelsup || aggregate->aggsplit!=AGGSPLIT_SIMPLE || aggregate->aggdirectargs)
+        native_unsupported("unsupported_aggregate","native aggregate requires supported plain/distinct/filter pg_catalog call");
+    List *args=NIL;foreach(cell,aggregate->args){TargetEntry *entry=lfirst_node(TargetEntry,cell);if(entry->resjunk)native_unsupported("unsupported_aggregate","native aggregate junk argument");args=lappend(args,entry->expr);}
+    if(aggregate->aggstar){if(strcmp(name,"count") || args || aggregate->aggdistinct)native_unsupported("unsupported_aggregate","native star aggregate");name="count_star";}
+    else if(list_length(args)!=(pair?2:1))native_unsupported("unsupported_aggregate","native aggregate argument arity");
+    CsparkPgNativeAggregate *value=&context->native_aggregates[context->native_aggregate_count];
+    value->function=pstrdup(name);value->type=out->type;value->precision=out->precision;value->scale=out->scale;
+    value->arguments=list_length(args);value->distinct=aggregate->aggdistinct!=NIL;
+    const CsparkPgExpr **arguments=palloc0(sizeof(*arguments)*value->arguments);uint32 index=0;
+    foreach(cell,args)arguments[index++]=owned_expr(lfirst(cell),NULL,context,0);value->argument=arguments;
+    if(aggregate->aggfilter)value->filter=owned_expr((Node *)aggregate->aggfilter,NULL,context,0);
+    context->native_aggregate_nodes=lappend(context->native_aggregate_nodes,aggregate);++context->native_aggregate_count;
+    return out;
+}
+/* New descriptors are needed only when a scope uses an extended aggregate;
+ * old plain-five scopes retain their original value envelope. */
+static bool native_extended_aggregate(Node *node,void *opaque) {
+    (void)opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;const char *name=get_func_name(a->aggfnoid);
+        return a->aggdistinct || a->aggfilter || a->aggorder || !name ||
+            (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"));}
+    if(IsA(node,Query))return query_tree_walker((Query *)node,native_extended_aggregate,NULL,0);
+    return expression_tree_walker(node,native_extended_aggregate,NULL);
+}
 static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context) {
     if(!context->scope || !context->native_windows)native_unsupported("unsupported_window_scope","native window requires SELECT scope");
     uint32 slot=1;ListCell *cell;foreach(cell,context->native_window_nodes){if(equal(window,lfirst(cell)))break;++slot;}
@@ -2185,6 +2231,9 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     CsparkPgNativeBlock block;memset(&block,0,sizeof(block));
     int saved[257];memcpy(saved,context->relation_ids,sizeof(saved));QueryScope *saved_scope=context->scope;context->scope=scope;memset(context->relation_ids,0,sizeof(context->relation_ids));
     CsparkPgNativeWindow *saved_windows=context->native_windows;List *saved_window_nodes=context->native_window_nodes;uint32 saved_window_count=context->native_window_count;
+    CsparkPgNativeAggregate *saved_aggregates=context->native_aggregates;List *saved_aggregate_nodes=context->native_aggregate_nodes;uint32 saved_aggregate_count=context->native_aggregate_count;
+    context->native_aggregates=native_extended_aggregate((Node *)q,NULL)?palloc0(sizeof(CsparkPgNativeAggregate)*10000):NULL;
+    context->native_aggregate_nodes=NIL;context->native_aggregate_count=0;
     context->native_windows=q->hasWindowFuncs?palloc0(sizeof(CsparkPgNativeWindow)*10000):NULL;context->native_window_nodes=NIL;context->native_window_count=0;
     if(q->setOperations){
         uint32 root=native_set_value(q->setOperations,scope,build);block=build->blocks[root-1];
@@ -2204,9 +2253,10 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         if(inputs){Node *from=linitial(q->jointree->fromlist);if(native_from_count(from,0)!=inputs)native_unsupported("unsupported_from","native scoped Join leaf coverage");CsparkPgNativeJoin *joins=palloc0(sizeof(*joins)*(2*inputs-1));block.join_root=native_from_value(from,context,joins,&block.joins);block.join=joins;}
         block.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,context,0):NULL;block.having=q->havingQual?owned_expr(q->havingQual,NULL,context,0):NULL;
         block.groups=list_length(q->groupClause);const CsparkPgExpr **groups=palloc0(sizeof(*groups)*block.groups);slot=0;foreach(cell,q->groupClause)groups[slot++]=owned_expr(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),q->targetList),NULL,context,0);block.group=groups;
-        native_block_terminal(q,context,&block);block.windows=context->native_window_count;block.window=context->native_windows;scope->native_id=native_append_block(build,&block);
+        native_block_terminal(q,context,&block);block.windows=context->native_window_count;block.window=context->native_windows;block.aggregates=context->native_aggregate_count;block.aggregate=context->native_aggregates;scope->native_id=native_append_block(build,&block);
     }
     context->native_windows=saved_windows;context->native_window_nodes=saved_window_nodes;context->native_window_count=saved_window_count;
+    context->native_aggregates=saved_aggregates;context->native_aggregate_nodes=saved_aggregate_nodes;context->native_aggregate_count=saved_aggregate_count;
     context->scope=saved_scope;memcpy(context->relation_ids,saved,sizeof(saved));return scope->native_id;
 }
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds) {
@@ -2218,7 +2268,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
 static bool native_composed_query(Query *q) {
-    ListCell *cell;if(q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause)return true;
+    ListCell *cell;if(q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause || native_extended_aggregate((Node *)q,NULL))return true;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE)return true;}return false;
 }
 

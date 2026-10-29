@@ -33,18 +33,27 @@ namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
 d::LogicalType value_type(DataType type) {return native_source_definition({1,"value",{{1,"v",type,true}}}).types[0];}
-d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr) {
+d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
+    if(value->kind==E::Scalar && value->name=="__cspark_native_aggregate") {
+        require(aggregates && value->children.empty() && value->integer>0 && uint64_t(value->integer)<=aggregates->size(),
+            "native aggregate reference");
+        const auto &call=aggregates->at(static_cast<size_t>(value->integer-1));
+        d::vector<d::unique_ptr<d::ParsedExpression>> children;
+        for(const auto &arg:call.arguments)children.push_back(expression(arg,unqualified));
+        auto filter=call.filter?expression(call.filter,unqualified):nullptr;
+        return d::make_uniq<d::FunctionExpression>(d::Identifier(call.function),std::move(children),std::move(filter),nullptr,call.distinct);
+    }
     if(value->kind==E::Scalar && value->name=="__cspark_native_window") {
         require(windows && value->integer>0 && uint64_t(value->integer)<=windows->size(),"native window reference");
         const auto &call=windows->at(static_cast<size_t>(value->integer-1));
         auto result=d::make_uniq<d::WindowExpression>("","",call.function);
-        for(const auto &arg:call.arguments)result->GetArgumentsMutable().emplace_back(expression(arg,unqualified,windows));
-        for(const auto &partition:call.partitions)result->PartitionsMutable().push_back(expression(partition,unqualified,windows));
+        for(const auto &arg:call.arguments)result->GetArgumentsMutable().emplace_back(expression(arg,unqualified,windows,aggregates));
+        for(const auto &partition:call.partitions)result->PartitionsMutable().push_back(expression(partition,unqualified,windows,aggregates));
         for(const auto &order:call.order)result->OrderByMutable().emplace_back(
             order.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-            order.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(order.expression,unqualified,windows));
+            order.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(order.expression,unqualified,windows,aggregates));
         const auto boundary=[&](NativeWindowBoundary kind) {
             using U=NativeWindowFrameUnit;
             switch(kind) {
@@ -89,7 +98,7 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         return d::ConstantExpression::FromValue(d::Value(type));
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
-    for(const auto &child:value->children)args.push_back(expression(child,unqualified,windows));
+    for(const auto &child:value->children)args.push_back(expression(child,unqualified,windows,aggregates));
     if(value->kind==E::Add || value->kind==E::Subtract || value->kind==E::Multiply || value->kind==E::Divide) {
         const auto integer=[](TypeKind kind) {
             return kind==TypeKind::TinyInt || kind==TypeKind::SmallInt || kind==TypeKind::Integer || kind==TypeKind::BigInt ||
@@ -161,11 +170,11 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     throw std::invalid_argument("unsupported native Query expression kind="+std::to_string(unsigned(value->kind))+" name="+value->name);
 }
 void modifiers(d::QueryNode &node,const std::vector<NativeQueryOrder> &orders,bool slice,
-    const std::optional<uint64_t> &limit,uint64_t offset,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr) {
+    const std::optional<uint64_t> &limit,uint64_t offset,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr) {
     if(!orders.empty()) {
         auto order=d::make_uniq<d::OrderModifier>();
         for(const auto &key:orders) {
-            auto value=expression(key.expression,unqualified,windows);
+            auto value=expression(key.expression,unqualified,windows,aggregates);
             if(value->GetExpressionClass()==d::ExpressionClass::CONSTANT)
                 value=d::make_uniq<d::CastExpression>(value_type(key.expression->type),std::move(value));
             order->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
@@ -240,21 +249,21 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 auto join=d::make_uniq<d::JoinRef>();
                 join->type=entry.kind==NativeJoinKind::Left?d::JoinType::LEFT:entry.kind==NativeJoinKind::Right?d::JoinType::RIGHT:
                     entry.kind==NativeJoinKind::Full?d::JoinType::OUTER:d::JoinType::INNER;
-                join->left=from(entry.left);join->right=from(entry.right);join->condition=expression(entry.condition,false,&block.windows);return std::move(join);
+                join->left=from(entry.left);join->right=from(entry.right);join->condition=expression(entry.condition,false,&block.windows,&block.aggregates);return std::move(join);
             };
             if(block.inputs.empty())select->from_table=d::make_uniq<d::EmptyTableRef>();
             else if(block.join_root)select->from_table=from(block.join_root);
             else select->from_table=std::move(inputs.at(0));
-            if(block.filter)select->where_clause=expression(block.filter,false,&block.windows);
-            for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows));
-            if(block.having)select->having=expression(block.having,false,&block.windows);
+            if(block.filter)select->where_clause=expression(block.filter,false,&block.windows,&block.aggregates);
+            for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates));
+            if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates);
             for(size_t i=0;i<block.projections.size();++i) {
-                auto value=expression(block.projections[i].expression,false,&block.windows);
+                auto value=expression(block.projections[i].expression,false,&block.windows,&block.aggregates);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));
             }
             if(block.distinct)select->AddDistinct();result=std::move(select);
         }
-        modifiers(*result,block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows);
+        modifiers(*result,block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates);
         return result;
     };
     auto root=build(query.native_root);

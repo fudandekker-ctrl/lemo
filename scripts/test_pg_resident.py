@@ -489,9 +489,11 @@ def main():
             assert query('EXECUTE native_single(998)')==[['999']]
             assert distributed_explain('EXECUTE native_single(998)')==single_cached_explain
             query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
-            for body,code in [('SELECT count(DISTINCT user_id) FROM business.orders','unsupported_aggregate')]:
-                _,errors,_,_=client.query('EXPLAIN '+body)
-                assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
+            native_distinct_count='SELECT count(DISTINCT user_id) FROM business.orders'
+            assert Counter(map(tuple,query(native_distinct_count)))==native_expected(native_distinct_count)
+            assert query('SELECT cspark_compile('+literal(native_distinct_count)+')')[0][0].startswith('CSPARK_NATIVE_QUERY 13 ')
+            native_distinct_physical=distributed_explain(native_distinct_count)
+            assert 'scope 3' in native_distinct_physical and 'kind 2 exchange' in native_distinct_physical,(native_distinct_count,native_distinct_physical)
             def native_ordered_expected(body,values=None):
                 oracle_body=body.replace('business.orders',"read_parquet("+literal(file)+")")
                 for name,path in native_files.items():oracle_body=oracle_body.replace('business.'+name,"read_parquet("+literal(path)+")")
@@ -964,6 +966,76 @@ def main():
             _,window_permission,_,_=client.query('EXECUTE native_window_acl')
             assert window_permission and window_permission[0]['C']=='42501',window_permission
             query('RESET ROLE')
+            # Public aggregate descriptors retain DISTINCT/FILTER separately;
+            # compare numerical kernels with tolerance, never rounded strings.
+            def native_advanced_rows(rows):
+                def value(item):
+                    if item is None:return None
+                    if item in ('t','f'):return item=='t'
+                    return float(item)
+                parsed=[tuple(value(item) for item in row) for row in rows]
+                return sorted(parsed,key=lambda row:tuple((item is not None,0 if item is None else item) for item in row))
+            def native_advanced_check(body,values=None,actual=None):
+                observed=native_advanced_rows(query(body) if actual is None else actual)
+                reference=native_advanced_rows(native_expected(body,values).elements())
+                assert len(observed)==len(reference),(body,observed,reference)
+                for left_row,right_row in zip(observed,reference):
+                    assert len(left_row)==len(right_row),(body,left_row,right_row)
+                    for left_value,right_value in zip(left_row,right_row):
+                        if left_value is None or right_value is None:assert left_value is right_value,(body,left_row,right_row)
+                        elif isinstance(left_value,bool) or isinstance(right_value,bool):assert left_value==right_value,(body,left_row,right_row)
+                        else:assert (math.isnan(left_value) and math.isnan(right_value)) or math.isclose(left_value,right_value,rel_tol=1e-9,abs_tol=1e-10),(body,left_row,right_row)
+            native_advanced_from=' FROM business.native_values'
+            native_advanced_distinct='count(DISTINCT amount) AS n,CAST(sum(DISTINCT amount) AS BIGINT) AS total,CAST(avg(DISTINCT amount) AS DOUBLE PRECISION) AS mean'
+            native_advanced_stats='stddev_pop(amount::DOUBLE PRECISION) AS sd_pop,stddev_samp(amount::DOUBLE PRECISION) AS sd_samp,var_pop(amount::DOUBLE PRECISION) AS v_pop,var_samp(amount::DOUBLE PRECISION) AS v_samp,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c_pop,covar_samp(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c_samp,corr(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS correlation,regr_avgx(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS mx,regr_avgy(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS my'
+            native_advanced_cases=[
+                ('SELECT '+native_advanced_distinct+native_advanced_from,True),
+                ('SELECT user_id,'+native_advanced_distinct+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT '+native_advanced_stats+native_advanced_from,True),
+                ('SELECT var_samp(DISTINCT amount::DOUBLE PRECISION) AS v,covar_pop(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c,corr(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS r,regr_avgx(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS mx'+native_advanced_from,True),
+                ('SELECT user_id,'+native_advanced_stats+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT '+native_advanced_stats+' FROM business.native_empty',True),
+                ('SELECT user_id,count(*) FILTER (WHERE amount>10) AS n,CAST(sum(amount) FILTER (WHERE amount>10) AS BIGINT) AS total'+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT user_id,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total'+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT min(DISTINCT amount) AS lo,max(DISTINCT amount) AS hi'+native_advanced_from,False),
+                ('SELECT stddev_pop(amount::DOUBLE PRECISION) FILTER (WHERE user_id>0) AS spread,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) FILTER (WHERE amount>10) AS paired'+native_advanced_from,True),
+                ('SELECT user_id,bool_and(amount>10) AS a,bool_or(amount>10) AS o'+native_advanced_from+' GROUP BY user_id',False),
+                ('SELECT user_id,bool_and(amount>10) FILTER (WHERE user_id>0) AS a,bool_or(amount>10) FILTER (WHERE user_id>0) AS o'+native_advanced_from+' GROUP BY user_id',False),
+                ('SELECT user_id,CAST(stddev(amount::DOUBLE PRECISION) AS DOUBLE PRECISION) AS spread,CAST(variance(amount::DOUBLE PRECISION) AS DOUBLE PRECISION) AS variance'+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT l.user_id,count(DISTINCT r.amount) AS n,CAST(avg(DISTINCT r.amount) AS DOUBLE PRECISION) AS mean FROM business.native_values l JOIN business.native_values r ON l.user_id=r.user_id GROUP BY l.user_id',True),
+                ('WITH a AS MATERIALIZED (SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id) SELECT user_id,n FROM a',True),
+                ('SELECT count(DISTINCT amount) AS n'+native_advanced_from+' EXCEPT ALL SELECT count(DISTINCT amount) AS n FROM business.native_empty',True),
+                ('SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id ORDER BY n DESC,user_id NULLS LAST LIMIT 3',True)]
+            for native_advanced_body,native_advanced_sensitive in native_advanced_cases:
+                native_advanced_check(native_advanced_body)
+                native_advanced_wire=query('SELECT cspark_compile('+literal(native_advanced_body)+')')[0][0]
+                assert native_advanced_wire.startswith('CSPARK_NATIVE_QUERY 13 '),(native_advanced_body,native_advanced_wire[:100])
+                native_advanced_physical=distributed_explain(native_advanced_body)
+                # A complete deduplication/filtered relational rewrite may feed
+                # a legal plain partial aggregate; network tests restore and
+                # audit each actual exported call rather than SQL spelling.
+                assert ' native_fragment\n' in native_advanced_physical,(native_advanced_body,native_advanced_physical)
+            native_advanced_parameter='SELECT user_id,count(DISTINCT amount) FILTER (WHERE amount>$1 AND $2) AS n,CAST(avg(amount) FILTER (WHERE amount>$1 AND $2) AS DOUBLE PRECISION) AS mean'+native_advanced_from+' GROUP BY user_id'
+            for native_advanced_cache in ['force_generic_plan','force_custom_plan']:
+                native_advanced_name='native_advanced_'+native_advanced_cache
+                query('SET plan_cache_mode='+native_advanced_cache+'; PREPARE '+native_advanced_name+'(bigint,boolean) AS '+native_advanced_parameter)
+                for native_advanced_limit,native_advanced_flag in [(0,True),(10,True),(None,True),(0,False),(0,None)]:
+                    native_advanced_arguments=('NULL' if native_advanced_limit is None else str(native_advanced_limit))+','+('NULL' if native_advanced_flag is None else 'TRUE' if native_advanced_flag else 'FALSE')
+                    native_advanced_actual=query('EXECUTE '+native_advanced_name+'('+native_advanced_arguments+')')
+                    native_advanced_check(native_advanced_parameter,[native_advanced_limit,native_advanced_flag],native_advanced_actual)
+                if native_advanced_cache=='force_generic_plan':
+                    query('SET cspark.native_planning=off')
+                    native_advanced_check(native_advanced_parameter,[10,True],query('EXECUTE '+native_advanced_name+'(10,TRUE)'))
+                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            # Permission checks use the original aggregate OID, including its
+            # cached plan dependency, rather than only the exported descriptor.
+            query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_advanced_acl AS SELECT stddev_pop(amount::DOUBLE PRECISION) FROM business.native_values')
+            assert query('EXECUTE native_advanced_acl')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) FROM PUBLIC; SET ROLE native_window_reader')
+            _,native_advanced_permission,_,_=client.query('EXECUTE native_advanced_acl')
+            assert native_advanced_permission and native_advanced_permission[0]['C']=='42501',native_advanced_permission
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+            print('PASS native aggregate descriptors: DISTINCT/FILTER/statistics, paired NULLs, empty/global/group/Join/set consumers, parameter rebinding and original aggregate ACL',flush=True)
             single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
             single_before=native_stats()
             _,errors,_,_=client.query(single_overflow)
@@ -999,9 +1071,10 @@ def main():
             assert source_free.count(' native_fragment\n')==1 and 'native source-free plan / complete result' in source_free,source_free
             aggregate_wire=query('SELECT cspark_compile('+literal(aggregate_cases[0])+')')[0][0]
             assert aggregate_wire.startswith('CSPARK_NATIVE_QUERY 3 '),aggregate_wire[:100]
-            for rejected in ['SELECT count(DISTINCT l.amount)'+aggregate_from,
-                             'SELECT count(*) FILTER (WHERE l.amount>0)'+aggregate_from,
-                             'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY ROLLUP(l.amount)',
+            for extended_join_aggregate in ['SELECT count(DISTINCT l.amount)'+aggregate_from,
+                                             'SELECT count(*) FILTER (WHERE l.amount>0)'+aggregate_from]:
+                assert Counter(map(tuple,query(extended_join_aggregate)))==native_expected(extended_join_aggregate),extended_join_aggregate
+            for rejected in ['SELECT l.amount,count(*)'+aggregate_from+' GROUP BY ROLLUP(l.amount)',
                              'SELECT sum(l.amount)'+aggregate_from]:
                 failed(rejected,'0A000')
             query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')

@@ -156,6 +156,20 @@ IntersectDistinct=3、IntersectAll=4、ExceptDistinct=5、ExceptAll=6；Select/U
 不在adapter自行计数、去重或生成SEMI/ANTI关系。
 Worker最低能力由实际图另行核验，见[任务协议](task.md#task-v18-intersect--except)。
 
+### 原生聚合调用值信封
+
+Native Query v13 / `CSPARK_NATIVE_COMPOSITION 5` 在每块windows之后、projections之前增加
+`aggregates N`：逐调用保存函数名、公开类型、distinct位、arguments向量和可选filter。
+`__cspark_native_aggregate`以integer保存本块1-based调用索引，无children，并匹配描述类型。
+引用只允许投影/HAVING/聚合后排序及合法窗口规格等消费位置，不能出现在WHERE/Join/组键，
+描述自身参数和filter禁止嵌套聚合/窗口引用，filter必须BOOLEAN。
+仅含描述时使用v13，旧v1..12布局和门禁不变；v13可以同时包含v12集合或已有窗口，也可两者皆无。
+简单plain五聚合scope继续沿旧carrier，扩展scope统一使用描述，PG原OID/权限和缓存依赖仍保存。
+
+名字/元数由窄合同检查，DuckDB FunctionExpression/filter/distinct及Binder决定实际函数和类型。
+Worker既有BoundAggregate codec已保存这些字段，不新增Task能力；partial资格仍按真实绑定图检查。
+范围与差异见[聚合记录](../../work-items/native-aggregate-expressions.md)。
+
 ### 只规划解释 v1
 
 ```text

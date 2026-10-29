@@ -1575,6 +1575,31 @@ int main() {
                     for(const auto version:{9u,10u,11u}) {auto old=sets;old.native_query_version=version;rejects([&]{encode_bound_plan(old);});}
                 }
                 auto unnecessary_v12=composed;unnecessary_v12.native_query_version=12;rejects([&]{encode_bound_plan(unnecessary_v12);});
+                {
+                    auto aggregated=composed;aggregated.native_query_version=13;aggregated.native_blocks={leaf};aggregated.native_root=1;
+                    auto &block=aggregated.native_blocks[0];block.materialized=false;block.aggregation=true;
+                    block.output_schema={{1,"__pg_col_1",{},true}};
+                    BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_aggregate";reference.integer=1;
+                    block.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(reference)}};
+                    NativeQueryAggregate call;call.function="count";call.type={};call.arguments={left};call.distinct=true;
+                    call.filter=comparison_expression(">",left,integer_expression(0));block.aggregates={call};
+                    aggregated.relational->output_schema=block.output_schema;
+                    const auto aggregate_wire=encode_bound_plan(aggregated);
+                    check(aggregate_wire.rfind("CSPARK_NATIVE_QUERY 13",0)==0 && aggregate_wire.find("CSPARK_NATIVE_COMPOSITION 5")!=std::string::npos &&
+                        encode_bound_plan(decode_bound_plan(aggregate_wire))==aggregate_wire);
+                    for(const auto version:{9u,10u,11u,12u}){auto old=aggregated;old.native_query_version=version;rejects([&]{encode_bound_plan(old);});}
+                    auto misplaced=aggregated;misplaced.native_blocks[0].filter=block.projections[0].expression;rejects([&]{encode_bound_plan(misplaced);});
+                    auto nested=aggregated;nested.native_blocks[0].aggregates[0].arguments={block.projections[0].expression};rejects([&]{encode_bound_plan(nested);});
+                    auto window_arg=aggregated;auto win=reference;win.name="__cspark_native_window";
+                    window_arg.native_blocks[0].aggregates[0].arguments={std::make_shared<const BoundExpression>(win)};rejects([&]{encode_bound_plan(window_arg);});
+                    auto bad_filter=aggregated;bad_filter.native_blocks[0].aggregates[0].filter=integer_expression(1);rejects([&]{encode_bound_plan(bad_filter);});
+                    auto bad_function=aggregated;bad_function.native_blocks[0].aggregates[0].function="regr_count";rejects([&]{encode_bound_plan(bad_function);});
+                    auto multi_count=aggregated;multi_count.native_blocks[0].aggregates[0].arguments.push_back(left);rejects([&]{encode_bound_plan(multi_count);});
+                    auto mixed=aggregated;auto other=block;other.aggregates[0].distinct=false;mixed.native_blocks.push_back(other);
+                    auto difference=set;difference.kind=NativeQueryKind::ExceptAll;difference.output_schema=block.output_schema;mixed.native_blocks.push_back(difference);mixed.native_root=3;
+                    check(encode_bound_plan(decode_bound_plan(encode_bound_plan(mixed)))==encode_bound_plan(mixed));
+                    auto unnecessary_v13=composed;unnecessary_v13.native_query_version=13;rejects([&]{encode_bound_plan(unnecessary_v13);});
+                }
                 auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;
                 auto &typed_block=typed.native_blocks[0];typed_block.materialized=false;
                 typed_block.projections.clear();typed_block.output_schema.clear();

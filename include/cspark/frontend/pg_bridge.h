@@ -16,7 +16,7 @@ typedef enum CsparkPgExprKind {
     CSPARK_PG_COLUMN, CSPARK_PG_INTEGER, CSPARK_PG_NULL, CSPARK_PG_COMPARE,
     CSPARK_PG_AND, CSPARK_PG_OR, CSPARK_PG_IS_NULL, CSPARK_PG_IS_NOT_NULL,
     CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT,
-    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR, CSPARK_PG_WINDOW, CSPARK_PG_GROUPING, CSPARK_PG_EXEC_PARAM, CSPARK_PG_SUBLINK_COLUMN, CSPARK_PG_SERIES_OUTPUT
+    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR, CSPARK_PG_WINDOW, CSPARK_PG_GROUPING, CSPARK_PG_EXEC_PARAM, CSPARK_PG_SUBLINK_COLUMN, CSPARK_PG_SERIES_OUTPUT, CSPARK_PG_NATIVE_AGGREGATE
 } CsparkPgExprKind;
 typedef struct CsparkPgExpr {
     CsparkPgExprKind kind;
@@ -50,6 +50,13 @@ typedef struct CsparkPgNativeWindow {
     uint64_t start_offset,end_offset;
     uint32_t frame_unit,exclusion;
 } CsparkPgNativeWindow;
+typedef struct CsparkPgNativeAggregate {
+    const char *function;
+    uint32_t type,precision,scale,arguments;
+    const CsparkPgExpr **argument;
+    int distinct;
+    const CsparkPgExpr *filter;
+} CsparkPgNativeAggregate;
 typedef struct CsparkPgNativeBlock {
     /* 0 SELECT, 1/2 UNION ALL/DISTINCT, 3/4 INTERSECT DISTINCT/ALL, 5/6 EXCEPT DISTINCT/ALL. */
     uint32_t kind,left,right,inputs,joins,join_root,outputs,groups,orders;
@@ -64,6 +71,8 @@ typedef struct CsparkPgNativeBlock {
     uint64_t limit,offset;
     uint32_t windows;
     const CsparkPgNativeWindow *window;
+    uint32_t aggregates;
+    const CsparkPgNativeAggregate *aggregate;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;

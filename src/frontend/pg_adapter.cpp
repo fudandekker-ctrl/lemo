@@ -114,6 +114,13 @@ struct Adapter {
             value.name="__cspark_native_window";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
+        if(e->kind==CSPARK_PG_NATIVE_AGGREGATE && q.native_blocks) {
+            require(!e->children && e->slot,"native aggregate reference");
+            BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
+            if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
+            value.name="__cspark_native_aggregate";value.integer=e->slot;
+            return std::make_shared<const BoundExpression>(std::move(value));
+        }
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
         if(e->type==unsigned(TypeKind::Decimal) && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
@@ -188,7 +195,7 @@ struct Adapter {
         for(uint32_t n=0;n<q.native_blocks;++n){const auto &b=q.native_block[n];NativeQueryBlock out;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
             require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || b.target),"native block ABI arrays");
-            out.kind=static_cast<NativeQueryKind>(b.kind);if(b.kind>=3)result.native_query_version=12;out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
+            out.kind=static_cast<NativeQueryKind>(b.kind);if(b.kind>=3)result.native_query_version=std::max(result.native_query_version,12u);out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
             out.output_schema=composition_schema(b.schema,b.outputs);native_schemas.clear();
             for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields);native_schemas.push_back(schema);out.inputs.push_back({input.source,input.query,text(input.alias),std::move(schema)});}
             if(b.kind)native_schemas.push_back(out.output_schema);
@@ -209,6 +216,16 @@ struct Adapter {
                 const bool extended=w.frame_unit || w.exclusion || window.function=="percent_rank" || window.function=="cume_dist";
                 result.native_query_version=std::max(result.native_query_version,extended?11u:10u);
                 out.windows.push_back(std::move(window));
+            }
+            require(b.aggregates<=10000 && (!b.aggregates || b.aggregate),"native aggregate ABI dimensions");
+            for(uint32_t i=0;i<b.aggregates;++i){const auto &a=b.aggregate[i];NativeQueryAggregate aggregate;
+                require(a.arguments<=2 && (!a.arguments || a.argument),"native aggregate ABI arrays");
+                aggregate.function=text(a.function);aggregate.type=type(a.type);
+                if(a.type==1)aggregate.type={TypeKind::Decimal,a.precision?a.precision:38,a.scale};
+                aggregate.distinct=bool(a.distinct);
+                for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
+                if(a.filter)aggregate.filter=native_expression(a.filter);
+                out.aggregates.push_back(std::move(aggregate));result.native_query_version=13;
             }
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
@@ -350,6 +367,10 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
     cspark::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        cspark::require(a.aggregates.size()==b.aggregates.size(),"parameter binding changed native aggregate count");
+        for(size_t j=0;j<a.aggregates.size();++j){const auto &x=a.aggregates[j],&y=b.aggregates[j];
+            cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
+                x.distinct==y.distinct && bool(x.filter)==bool(y.filter),"parameter binding changed native aggregate signature");}
         cspark::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
         for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion,"parameter binding changed native window signature");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
         for(size_t j=0;j<a.inputs.size();++j)cspark::require(a.inputs[j].source==b.inputs[j].source && a.inputs[j].query==b.inputs[j].query && a.inputs[j].alias==b.inputs[j].alias && a.inputs[j].schema==b.inputs[j].schema,"parameter binding changed native input signature");

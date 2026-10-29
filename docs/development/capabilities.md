@@ -59,6 +59,10 @@ IN三值逻辑、NULLIF、极值及去重比较；private语义guard不开放。
 原生来源已接固定精确对象URI（与本地files互斥），沿现有Worker输入读取，不枚举目录或latest；
 含URI的原生Task要求17，纯文件仍原版本。两Worker共享file对象链已验证，实际S3/HDFS服务互操作未验证，
 见[固定对象记录](../work-items/native-object-sources.md)。
+Native Query v13提供独立聚合描述，普通聚合DISTINCT/FILTER及stddev/var、covar/corr、
+regr_avgx/y、bool_and/or直接交原生Binder；新函数与未消除的DISTINCT/FILTER不误入旧partial资格，
+按完整组Hash或Gather执行。REGR_COUNT、多参数COUNT和GROUPING SETS另行迁移。
+采用DuckDB退化统计语义（如部分零方差CORR为NaN），不沿旧PG额外guard，见[聚合描述](../work-items/native-aggregate-expressions.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

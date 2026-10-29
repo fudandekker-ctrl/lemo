@@ -98,5 +98,8 @@ M2固定对象来源已接通：原生Query到Stage保留精确对象列表，Ta
 实际S3/HDFS服务互操作、扫描Split配置齐平仍待后续对应证据，不能据此全部打勾。
 M2四种INTERSECT/EXCEPT已接v12与Task18，复用原生bag/NULL语义和完整闭合Gather；
 十项选择含PG/网络/URI/重算及版本拒绝通过，见[集合记录](native-set-operations.md)。
-下一批聚合独立描述、DISTINCT/FILTER/统计函数与GROUPING SETS。多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
+M2聚合独立描述已接v13：DISTINCT/FILTER、stddev/var、covar/corr、regr_avgx/y与布尔聚合，
+保留原生去重/CTE/Join改写和真实partial资格，七项证据见[聚合记录](native-aggregate-expressions.md)。
+退化CORR按DuckDB为NaN的差异已明确，不沿旧PG额外guard。
+下一批GROUPING SETS/ROLLUP/CUBE及剩余窗口；多参数COUNT和REGR_COUNT类型差异须单独明确，不能盲目映射。
 默认切换/写入入口/旧链退出门槛仍未达成，整体目标继续进行。

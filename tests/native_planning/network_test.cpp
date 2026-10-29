@@ -10,9 +10,12 @@
 #include "cspark/protocol/rpc_commands.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/main/config.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/common/enums/optimizer_type.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cerrno>
 #include <fcntl.h>
@@ -1609,6 +1612,128 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     }
     std::cout<<"PASS complete window partitions, ranking fractions, ROWS/RANGE/GROUPS exclusions, nested consumers and input repair\n";
 }
+// Aggregate kernels stay native; only complete groups may consume DISTINCT,
+// FILTER or statistical calls without an explicit partial-state contract.
+void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const Schema input{{1,"g",{},true},{2,"x",{TypeKind::Double},true},{3,"y",{TypeKind::Double},true},{4,"p",{TypeKind::Boolean},true}};
+    NativeSourceFiles source_files{{1,"advanced-aggregate-source",input},{}};std::string scan="read_parquet([";
+    for(uint32_t file=0;file<3;++file) {
+        const auto path=root/("advanced-aggregate-"+std::to_string(file)+".parquet");
+        oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,1::DOUBLE,3::DOUBLE,true::BOOLEAN),(1,2,5,false),(1,3,7,NULL),"
+            "(2,NULL,9,true),(2,4,NULL,false),(NULL,5,11,true)) t(g,x,y,p)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        if(file)scan+=",";scan+=sql_string(path.string());source_files.files.push_back(path);
+    }scan+="])";
+    const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
+    const Schema distinct{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true},{4,"mean",{TypeKind::Double},true}},
+        counts{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true}},booleans{{1,"g",{},true},{2,"a",{TypeKind::Boolean},true},{3,"o",{TypeKind::Boolean},true}};
+    Schema statistics{{1,"g",{},true}};
+    for(const auto &name:{"sd_pop","sd_samp","v_pop","v_samp","c_pop","c_samp","corr","mean_x","mean_y"})
+        statistics.push_back({uint32_t(statistics.size()+1),name,{TypeKind::Double},true});
+    const std::string statistical="stddev_pop(x) AS sd_pop,stddev_samp(x) AS sd_samp,var_pop(x) AS v_pop,var_samp(x) AS v_samp,"
+        "covar_pop(y,x) AS c_pop,covar_samp(y,x) AS c_samp,corr(y,x) AS corr,regr_avgx(y,x) AS mean_x,regr_avgy(y,x) AS mean_y";
+    const std::string dedup="count(DISTINCT x) AS n,CAST(sum(DISTINCT x) AS BIGINT) AS total,avg(DISTINCT x) AS mean";
+    struct Case {std::string sql;Schema output;bool empty=false,join=false,recovery=false;};
+    auto global_statistics=statistics;global_statistics.erase(global_statistics.begin());
+    auto global_distinct=distinct;global_distinct.erase(global_distinct.begin());
+    const std::vector<Case> cases{
+        {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g",distinct},
+        {"SELECT "+dedup+" FROM "+a,global_distinct},
+        {"SELECT g,"+statistical+" FROM "+a+" GROUP BY g",statistics},
+        {"SELECT g,var_samp(DISTINCT x) AS v,covar_pop(DISTINCT y,x) AS c,corr(DISTINCT y,x) AS r,regr_avgx(DISTINCT y,x) AS mx FROM "+a+" GROUP BY g",
+            Schema{{1,"g",{},true},{2,"v",{TypeKind::Double},true},{3,"c",{TypeKind::Double},true},{4,"r",{TypeKind::Double},true},{5,"mx",{TypeKind::Double},true}}},
+        {"SELECT "+statistical+" FROM "+a,global_statistics},
+        {"SELECT g,stddev_pop(x) FILTER (WHERE p) AS sd_pop,covar_pop(y,x) FILTER (WHERE p) AS c_pop FROM "+a+" GROUP BY g",
+            Schema{{1,"g",{},true},{2,"sd_pop",{TypeKind::Double},true},{3,"c_pop",{TypeKind::Double},true}}},
+        {"SELECT g,bool_and(p) AS a,bool_or(p) AS o FROM "+a+" GROUP BY g",booleans},
+        {"SELECT g,count(*) FILTER (WHERE p) AS n,CAST(sum(x) FILTER (WHERE p) AS BIGINT) AS total FROM "+a+" GROUP BY g",counts},
+        {"SELECT "+statistical+" FROM "+a,global_statistics,true},
+        {"SELECT l.g,count(DISTINCT l.x) AS n,CAST(sum(DISTINCT l.x) AS BIGINT) AS total,avg(DISTINCT l.x) AS mean FROM "+a+" l JOIN "+b+" r ON l.g=r.g GROUP BY l.g",distinct,false,true},
+        {"WITH q AS MATERIALIZED (SELECT g,"+dedup+" FROM "+a+" GROUP BY g) SELECT * FROM q",distinct},
+        {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g EXCEPT ALL SELECT g,"+dedup+" FROM "+b+" GROUP BY g HAVING count(*)>999999",distinct,false,true},
+        {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g ORDER BY mean DESC,g NULLS LAST LIMIT 2",distinct},
+        {"SELECT g,"+dedup+" FROM "+a+" GROUP BY g",distinct,false,false,true}
+    };
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
+        std::vector<NativeSourceFiles> inputs{fixed};if(item.join){auto rhs=source_files;rhs.source.port=2;rhs.source.identity="advanced-aggregate-rhs";inputs.push_back(rhs);}
+        auto plan=compile_automatic(item.sql,inputs,item.output);
+        // DuckDB can first lower DISTINCT into a complete deduplication region
+        // and then leave an ordinary aggregate above it. Audit the actual
+        // exported calls rather than banning all partial stages by SQL spelling.
+        for(const auto &stage:plan.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate) {
+            duckdb::DuckDB inspected_database(nullptr);duckdb::Connection inspected(inspected_database);
+            auto graph=restore_native_task_plan(inspected,*stage.native_fragment);size_t exported=0;
+            std::function<void(duckdb::LogicalOperator &)> check_partial=[&](duckdb::LogicalOperator &op) {
+                if(op.type==duckdb::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                    const auto &aggregate=op.Cast<duckdb::LogicalAggregate>();
+                    require(aggregate.grouping_sets.size()<=1 && aggregate.grouping_functions.empty(),"unproved grouping sets in partial aggregate");
+                    for(const auto &expression:aggregate.expressions) {
+                        require(expression->GetExpressionClass()==duckdb::ExpressionClass::BOUND_AGGREGATE,"nonaggregate partial expression");
+                        const auto &call=expression->Cast<duckdb::BoundAggregateExpression>();
+                        const auto name=call.Function().GetName().GetIdentifierName();
+                        require(!call.IsDistinct() && !call.GetFilter() && !call.GetOrderBys() &&
+                            call.StateExportMode()==duckdb::AggregateStateExportMode::STATE_EXPORT && call.GetReturnType().IsAggregateState() &&
+                            call.Function().HasGetStateTypeCallback() && call.Function().HasStateCombineCallback() &&
+                            (name=="count" || name=="count_star" || name=="sum" || name=="min" || name=="max" || name=="avg"),
+                            "partial aggregate retained unsupported DISTINCT/FILTER/function case "+std::to_string(number)+"\n"+describe_plan(plan));
+                        ++exported;
+                    }
+                }
+                for(auto &child:op.children)check_partial(*child);
+            };
+            check_partial(*graph.root);require(exported>0,"partial capability lacks exported aggregates");
+        }
+        for(const auto &file:source_files.files) {
+            size_t reads=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
+            require(reads==(item.empty?0u:1u)+(item.join?1u:0u),"advanced aggregate fixed source domain changed");
+        }
+        std::optional<ProducerPartition> lost;uint32_t consumer=0;
+        if(item.recovery)for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            if(input.producer && !lost){lost=input.producer;consumer=stage.id;}
+        require(!item.recovery || lost.has_value(),"extended aggregate repair lacks producer");
+        plan=decode_plan(encode_plan(plan,"advanced-aggregate"),"advanced-aggregate");std::atomic<bool> removed{false};SchedulingHooks hooks;
+        if(lost)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+            if(identity.stage_id==consumer && identity.attempt_id==0 && !removed.exchange(true)) {
+                const TaskIdentity producer{identity.query_id,lost->stage_id,lost->task_id,0};bool erased=false;
+                for(const auto *worker:{&first,&second}) {
+                    const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                        output_file_name(TaskOperation::LocalPlan,lost->port,lost->partition);
+                    if(fs::exists(path)){require(fs::remove(path),"advanced aggregate producer removal failed");erased=true;break;}
+                }require(erased,"advanced aggregate selected output not found");
+            }return true;
+        };
+        NetworkCoordinator coordinator(root/("advanced-aggregate-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        const auto result=coordinator.execute(plan);auto expected=item.sql;
+        for(uint32_t port=1;port<=inputs.size();++port) {
+            const auto name="cspark_fragment_input_"+std::to_string(port)+"()";
+            const auto replacement=item.empty && port==1?"(SELECT * FROM "+scan+" WHERE false)":scan;
+            for(size_t pos=0;(pos=expected.find(name,pos))!=std::string::npos;pos+=replacement.size())expected.replace(pos,name.size(),replacement);
+        }
+        const auto actual_rows=ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+") ORDER BY ALL NULLS FIRST");
+        const auto expected_rows=ordered_rows(oracle,"SELECT * FROM ("+expected+") expected ORDER BY ALL NULLS FIRST");
+        require(actual_rows.size()==expected_rows.size(),"advanced aggregate row count mismatch");
+        for(size_t row=0;row<actual_rows.size();++row)for(size_t column=0;column<item.output.size();++column) {
+            const auto &actual=actual_rows[row][column],&reference=expected_rows[row][column];
+            require(actual.has_value()==reference.has_value(),"advanced aggregate NULL mismatch");
+            if(!actual)continue;
+            if(item.output[column].type.kind==TypeKind::Double) {
+                const auto x=std::stod(*actual),y=std::stod(*reference);
+                require((std::isnan(x) && std::isnan(y)) || x==y || std::abs(x-y)<=1e-10*(1+std::abs(y)),"advanced aggregate floating mismatch");
+            }else require(*actual==*reference,"advanced aggregate exact value mismatch");
+        }
+        if(number==2)require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(result.string())+") WHERE g=1 AND "
+            "abs(v_pop-2.0/3)<1e-12 AND abs(v_samp-0.75)<1e-12 AND abs(c_pop-4.0/3)<1e-12 AND abs(c_samp-1.5)<1e-12 "
+            "AND abs(corr-1)<1e-12 AND abs(mean_x-2)<1e-12 AND abs(mean_y-5)<1e-12")==1,
+            "advanced statistics violated independent repeated linear-pair formulas");
+        if(lost){size_t retried=0,invalidated=0;bool fetched=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==lost->stage_id && attempt.identity.task_id==lost->task_id){retried+=attempt.identity.attempt_id==1 && attempt.state=="selected";invalidated+=attempt.state=="invalidated";}
+                fetched|=attempt.identity.stage_id==consumer && attempt.state=="fetch_failed";
+            }require(removed && retried==1 && invalidated==1 && fetched,"advanced aggregate selected-output repair failed");
+        }
+    }
+    std::cout<<"PASS extended aggregate DISTINCT/FILTER/statistical complete groups, NULL/empty pairs and selected-output repair\n";
+}
 void set_operation_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     std::vector<NativeSourceFiles> sources;std::vector<std::string> scans;
     for(uint32_t side=0;side<2;++side) {
@@ -1872,6 +1997,7 @@ void run(const fs::path &executable,const fs::path &root) {
     composition_stages(root,first,second,oracle);
     distributed_set_stages(root,first,second,oracle);
     window_stages(root,first,second,oracle);
+    advanced_aggregate_stages(root,first,second,oracle);
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);

@@ -84,6 +84,10 @@ Worker 重建核对实际图和分区能力，旧 Worker 在派发前拒绝所�
 普通 Join/聚合/Top-N 的旧分区证明和编码保持原合同。
 范围与验证见[查询组合记录](../work-items/native-query-composition.md)。
 
+Native Query v13增加独立聚合描述与块内调用引用，DISTINCT/FILTER、统计/相关/回归均值及布尔聚合
+交原生Binder。原生去重改写可先完成全域去重，再对普通聚合应用已有state资格，
+不能按SQL表面标志禁止所有partial，也不能按函数名直接拆状态；见[聚合记录](../work-items/native-aggregate-expressions.md)。
+
 Native Query v12 补齐 INTERSECT/EXCEPT 的 DISTINCT/ALL，adapter只保留集合身份、分支和公共类型，
 由DuckDB原生集合执行NULL等价及bag次数。含新集合的闭合图先完整Gather，
 实际图需格式11/Task18，不重用UNION ALL拼接或单输入去重分布证明；见[集合记录](../work-items/native-set-operations.md)。

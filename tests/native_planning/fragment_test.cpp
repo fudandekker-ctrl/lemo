@@ -1082,6 +1082,105 @@ void native_scalar_value_contracts() {
     }
 }
 
+void native_aggregate_expression_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);
+    register_native_fragment_source(connection,source_a());
+    const NativeTaskSource source{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> files{{source,{"/aggregate-a.parquet","/aggregate-b.parquet"}}};
+    const Schema real{{1,"value",{TypeKind::Double},true}},integer{{1,"value",{},true}},boolean{{1,"value",{TypeKind::Boolean},true}};
+    struct Case {std::string call;Schema schema;};
+    const std::vector<Case> cases{
+        {"count(DISTINCT v) FILTER (WHERE v>10)",integer},
+        {"CAST(sum(DISTINCT v) FILTER (WHERE v>10) AS DOUBLE)",real},
+        {"avg(DISTINCT v) FILTER (WHERE k IS NOT NULL)",real},
+        {"CAST(min(v) FILTER (WHERE v>10) AS BIGINT)",integer},
+        {"CAST(max(DISTINCT v) FILTER (WHERE k IS NOT NULL) AS BIGINT)",integer},
+        {"stddev_samp(v::DOUBLE)",real},{"stddev_pop(DISTINCT v::DOUBLE)",real},
+        {"var_samp(v::DOUBLE) FILTER (WHERE k IS NOT NULL)",real},{"var_pop(DISTINCT v::DOUBLE)",real},
+        {"covar_samp(v::DOUBLE,k::DOUBLE)",real},{"covar_pop(DISTINCT v::DOUBLE,k::DOUBLE)",real},
+        {"corr(v::DOUBLE,k::DOUBLE) FILTER (WHERE k IS NOT NULL)",real},
+        {"regr_avgx(v::DOUBLE,k::DOUBLE)",real},{"regr_avgy(v::DOUBLE,k::DOUBLE)",real},
+        {"bool_and(v>10) FILTER (WHERE k IS NOT NULL)",boolean},{"bool_or(DISTINCT v>10)",boolean}
+    };
+    for(const auto &item:cases) {
+        const auto tail=" FROM cspark_fragment_input_1()";
+        auto graph=plan_native_query(connection,parse(connection,"SELECT "+item.call+" AS value"+tail));
+        const auto wire=serialize_native_fragment(connection,graph);
+        auto expected=connection.Query("SELECT "+item.call+" AS value FROM a");
+        require(!expected->HasError(),expected->GetError().c_str());
+        require(run(connection,wire,bind_inputs(connection))==collect(*expected),"native aggregate DISTINCT/FILTER or statistics changed after codec");
+        const auto complete=lower_native_query(connection,graph,files,item.schema,5);
+        require(complete.stages.back().tasks.size()==1 && complete.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+            "global advanced aggregate lost complete input domain");
+        require(std::none_of(complete.stages.begin(),complete.stages.end(),[](const auto &stage){return stage.native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate;}),
+            "advanced aggregate used unproved partial state");
+        auto empty=plan_native_query(connection,parse(connection,"SELECT "+item.call+" AS value"+tail+" WHERE false"));
+        auto empty_reference=connection.Query("SELECT "+item.call+" AS value FROM a WHERE false");
+        auto empty_bindings=native_fragment_sources(*empty.root).empty()?std::vector<NativeFragmentInput>{}:
+            bind_inputs(connection,false,"SELECT k,v,unused FROM a WHERE false");
+        require(run(connection,serialize_native_fragment(connection,empty),empty_bindings)==collect(*empty_reference),"empty advanced aggregate cardinality or NULL changed");
+    }
+    const auto k=bind_column(1,"s1",source.schema,"k"),v=bind_column(1,"s1",source.schema,"v");
+    const auto positive=comparison_expression(">",v,integer_expression(0));
+    const auto vd=cast_expression(v,{TypeKind::Double}),kd=cast_expression(k,{TypeKind::Double});
+    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=13;owned.native_root=1;
+    owned.relational=LogicalPlan{};owned.relational->relations={{1,"aggregate-source","s1",TableDefinition({},source.schema)}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.aggregation=true;block.groups={k};
+    block.aggregates={{"count",{}, {v},true,positive},{"stddev_pop",{TypeKind::Double},{vd},false,{}},
+        {"covar_pop",{TypeKind::Double},{vd,kd},false,{}},{"bool_and",{TypeKind::Boolean},{positive},false,null_test_expression(v,true)}};
+    block.output_schema={{1,"k",{},true},{2,"n",{},true},{3,"spread",{TypeKind::Double},true},
+        {4,"cov",{TypeKind::Double},true},{5,"all_positive",{TypeKind::Boolean},true}};
+    block.projections={{"k",k}};
+    for(size_t index=0;index<block.aggregates.size();++index) {
+        BoundExpression reference{ExpressionKind::Scalar,block.aggregates[index].type,true};
+        reference.name="__cspark_native_aggregate";reference.integer=static_cast<int64_t>(index+1);
+        block.projections.push_back({block.output_schema[index+1].name,std::make_shared<const BoundExpression>(std::move(reference))});
+    }
+    owned.relational->output_schema=block.output_schema;owned.native_blocks={block};
+    const auto encoded=encode_bound_plan(owned);const auto decoded=decode_bound_plan(encoded);
+    require(encode_bound_plan(decoded)==encoded,"aggregate descriptor codec changed owned values");
+    const auto compiled=compile_native_query(decoded,{{"aggregate-source",TableDefinition({"/aggregate-a.parquet","/aggregate-b.parquet"},source.schema)}},5);
+    validate_plan(compiled);
+    const auto &final=*compiled.stages.back().native_fragment;
+    // The pinned optimizer separates DISTINCT and regular aggregate branches,
+    // shares their input through a CTE, then joins the complete grouped results.
+    require(final.partitioning.scope==NativePartitionScope::HashJoin && compiled.stages.back().tasks.size()==5,
+        "mixed aggregate branch results lost their proved Hash Join domain: "+describe_plan(compiled));
+    const auto grouped_stages=std::count_if(compiled.stages.begin(),compiled.stages.end(),[](const auto &stage){
+        return stage.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate;
+    });
+    require(grouped_stages>=2,"mixed aggregate rewrite lost its complete grouped branches");
+    require(std::none_of(compiled.stages.begin(),compiled.stages.end(),[](const auto &stage){return stage.native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate;}),
+        "filtered/statistical fixture unexpectedly used partial state");
+    // This unit checks the actual compiled DAG and every portable fragment;
+    // the network/PG mixed cases execute the complete multi-branch DAG. Never
+    // replay just its final Join against an invented two-stage aggregate input.
+    for(const auto &stage:compiled.stages) {
+        const auto fragment=decode_native_task_fragment(encode_native_task_fragment(*stage.native_fragment));
+        d::DuckDB receiver_database(nullptr);d::Connection receiver(receiver_database);
+        auto restored=restore_native_task_plan(receiver,fragment);
+        const auto expected_output=native_source_definition({1,"output",fragment.output_schema});
+        require(std::vector<d::LogicalType>(restored.root->types.begin(),restored.root->types.end())==expected_output.types,
+            "compiled aggregate fragment changed output types after independent restore");
+        require(restored.names.size()==fragment.output_schema.size(),"compiled aggregate fragment changed output width");
+        for(size_t index=0;index<fragment.output_schema.size();++index)
+            require(restored.names[index].GetIdentifierName()==fragment.output_schema[index].name,
+                "compiled aggregate fragment changed output field identity");
+        const auto actual_inputs=native_fragment_sources(*restored.root);
+        require(actual_inputs.size()==fragment.sources.size(),"compiled aggregate fragment changed source count");
+        for(const auto &source_contract:fragment.sources) {
+            const auto actual=std::find_if(actual_inputs.begin(),actual_inputs.end(),[&](const auto &input){return input.port==source_contract.port;});
+            const auto expected=native_source_definition(source_contract);
+            require(actual!=actual_inputs.end() && actual->identity==expected.identity && actual->names==expected.names && actual->types==expected.types,
+                "compiled aggregate fragment changed source identity/schema after independent restore");
+        }
+        const auto restored_wire=serialize_native_fragment(receiver,restored);
+        require(restored_wire.types==expected_output.types,"aggregate fragment codec changed restored output signature");
+    }
+}
+
 void set_operation_stage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr);d::Connection connection(database);setup(connection);
@@ -1340,6 +1439,7 @@ int main() {
         multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        native_aggregate_expression_contracts();
         set_operation_stage_contracts();
         complete_join_stage_contracts();
         native_typed_value_contracts();

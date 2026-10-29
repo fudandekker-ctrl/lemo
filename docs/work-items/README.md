@@ -254,3 +254,4 @@
 - [原生 Join 完整输入域与非 Hash 执行](native-complete-join.md)
 - [原生固定对象来源](native-object-sources.md)
 - [原生 INTERSECT / EXCEPT 集合运算](native-set-operations.md)
+- [原生聚合表达式：DISTINCT、FILTER 与统计聚合](native-aggregate-expressions.md)

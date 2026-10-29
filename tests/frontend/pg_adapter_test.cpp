@@ -295,6 +295,27 @@ int main(){
                 check(bool(changed_set) && !cspark_pg_native_signature(set_wire.c_str(),changed_set.get(),&error),"cached set operation changed silently");
             }
             set_blocks[2].kind=7;Handle invalid_set(cspark_pg_adapt_native_query(&set_compose,&error),cspark_pg_plan_free);check(!invalid_set,"unknown native set kind accepted");
+            {
+                CsparkPgExpr aggregate_ref{CSPARK_PG_NATIVE_AGGREGATE,0,0,1,0,nullptr,nullptr};
+                const CsparkPgExpr *arguments[]={&id};
+                CsparkPgExpr condition{CSPARK_PG_IS_NOT_NULL,2,0,0,1,nullptr,arguments};
+                CsparkPgNativeAggregate aggregate{};aggregate.function="count";aggregate.type=0;aggregate.arguments=1;aggregate.argument=arguments;aggregate.distinct=1;aggregate.filter=&condition;
+                CsparkPgOutput aggregate_target{"__pg_col_1",&aggregate_ref};CsparkPgField aggregate_output{1,0,0,0,1,"__pg_col_1"};
+                auto aggregate_block=blocks[0];aggregate_block.aggregation=1;aggregate_block.aggregates=1;aggregate_block.aggregate=&aggregate;
+                aggregate_block.target=&aggregate_target;aggregate_block.schema=&aggregate_output;
+                auto aggregate_query=compose;aggregate_query.native_blocks=aggregate_query.native_root=1;aggregate_query.native_block=&aggregate_block;
+                Handle aggregate_value(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);check(bool(aggregate_value),error.message);
+                const std::string aggregate_wire=cspark_pg_plan_wire(aggregate_value.get());const auto aggregate_plan=decode_bound_plan(aggregate_wire);
+                check(aggregate_plan.native_query_version==13 && aggregate_plan.native_blocks[0].aggregates.size()==1 &&
+                    aggregate_plan.native_blocks[0].aggregates[0].distinct && aggregate_plan.native_blocks[0].aggregates[0].filter &&
+                    cspark_pg_native_signature(aggregate_wire.c_str(),aggregate_value.get(),&error),"native aggregate ABI/version/signature");
+                aggregate.distinct=0;Handle changed_aggregate(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);
+                check(bool(changed_aggregate) && !cspark_pg_native_signature(aggregate_wire.c_str(),changed_aggregate.get(),&error),"cached aggregate DISTINCT changed silently");
+                aggregate.distinct=1;aggregate.filter=nullptr;Handle changed_filter(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);
+                check(bool(changed_filter) && !cspark_pg_native_signature(aggregate_wire.c_str(),changed_filter.get(),&error),"cached aggregate FILTER changed silently");
+                aggregate.filter=&condition;aggregate_ref.slot=2;Handle bad_reference(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);check(!bad_reference,"unknown native aggregate reference accepted");
+                aggregate_ref.slot=1;aggregate_block.filter=&aggregate_ref;Handle misplaced(cspark_pg_adapt_native_query(&aggregate_query,&error),cspark_pg_plan_free);check(!misplaced,"native aggregate reference accepted before grouping");
+            }
             CsparkPgNativeWindow rank{};rank.function="row_number";rank.type=0;rank.start=0;rank.end=2;
             CsparkPgExpr reference{CSPARK_PG_WINDOW,0,0,1,0,nullptr,nullptr};CsparkPgOutput rank_target{"__pg_col_1",&reference};CsparkPgField rank_output{1,0,0,0,0,"__pg_col_1"};
             blocks[1].windows=1;blocks[1].window=&rank;blocks[1].target=&rank_target;blocks[1].schema=&rank_output;
