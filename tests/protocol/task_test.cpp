@@ -215,6 +215,23 @@ void protocol_tests(const fs::path &root) {
             "native HashWindow Task v14 roundtrip");
         auto downgraded14=version14;downgraded14.replace(0,std::string("CSPARK_TASK 14").size(),"CSPARK_TASK 13");
         rejects([&]{cspark::decode_task_spec(downgraded14);},"HashWindow accepted Task v13 downgrade");
+        auto frames=window;frames.native_fragment->format_version=9;frames.native_fragment->window_frames=true;
+        const auto version15=cspark::encode_task_spec(frames);
+        require(version15.rfind("CSPARK_TASK 15\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version15))==version15,
+            "native window frames Task v15 roundtrip");
+        auto downgraded15=version15;downgraded15.replace(0,std::string("CSPARK_TASK 15").size(),"CSPARK_TASK 14");
+        rejects([&]{cspark::decode_task_spec(downgraded15);},"window frames accepted Task v14 downgrade");
+        for(unsigned which=0;which<4;++which) {
+            auto bad=frames;
+            if(which==0)bad.native_fragment->window_frames=false;
+            if(which==1)bad.native_fragment->window=false;
+            if(which==2)bad.native_fragment->format_version=8;
+            if(which==3)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashDistinct;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid extended window capability");
+        }
+        frames.native_fragment->partitioning={};frames.native_fragment->composition=true;frames.native_fragment->state_codec=true;
+        require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(frames)))==cspark::encode_task_spec(frames),
+            "complete extended window composition/state codec roundtrip");
         auto global_window=window;global_window.native_fragment->partitioning={};
         global_window.native_fragment->composition=true;global_window.native_fragment->state_codec=true;
         require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(global_window)))==cspark::encode_task_spec(global_window),

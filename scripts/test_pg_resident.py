@@ -750,6 +750,45 @@ def main():
                 planned=distributed_explain(body)
                 assert 'required_task_protocol 14' in planned,(body,planned)
                 if partitioned:assert 'format 8 scope 7' in planned,(body,planned)
+            frame_cases=[
+                'SELECT user_id,amount,count(*) OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',
+                'SELECT user_id,amount,min(amount) OVER (ORDER BY user_id DESC NULLS LAST RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS n FROM business.native_values',
+                'SELECT user_id,amount,count(*) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS n FROM business.native_values',
+                'SELECT user_id,amount,count(*) OVER (ORDER BY user_id GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS n,min(amount) OVER (ORDER BY user_id GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS lo FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER (ORDER BY user_id NULLS FIRST) AS p,cume_dist() OVER (ORDER BY user_id NULLS FIRST) AS c FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS p,cume_dist() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS c FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER () AS p,cume_dist() OVER () AS c FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER (ORDER BY user_id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS p,cume_dist() OVER (ORDER BY user_id ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE CURRENT ROW) AS c FROM business.native_values',
+                'SELECT user_id,n FROM (SELECT user_id,count(*) OVER (ORDER BY user_id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n FROM business.native_values) d WHERE n>1 ORDER BY n,user_id NULLS LAST LIMIT 4']
+            for unit in ['ROWS','RANGE','GROUPS']:
+                for exclusion in ['CURRENT ROW','GROUP','TIES','NO OTHERS']:
+                    frame='(ORDER BY user_id NULLS FIRST '+unit+' BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE '+exclusion+')'
+                    frame_cases.append('SELECT user_id,amount,count(*) OVER '+frame+' AS n,min(amount) OVER '+frame+' AS lo FROM business.native_values')
+            for body in frame_cases:
+                actual=query(body);expected_frame=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_frame.elements()),(body,actual,expected_frame)
+                wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                planned=distributed_explain(body)
+                if 'ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE NO OTHERS' in body:
+                    assert wire.startswith('CSPARK_NATIVE_QUERY 10 '),wire[:100]
+                    assert 'required_task_protocol 14' in planned,(body,planned)
+                else:
+                    assert wire.startswith('CSPARK_NATIVE_QUERY 11 '),wire[:100]
+                    assert 'required_task_protocol 15' in planned,(body,planned)
+            groups_parameter='SELECT user_id,amount,count(*) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN $1 PRECEDING AND $2 FOLLOWING EXCLUDE TIES) AS n FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_groups(bigint,bigint,bigint) AS '+groups_parameter)
+            for values in [(0,0,5),(1,2,99),(2,1,3)]:
+                arguments=','.join(str(value) for value in values)
+                actual=query('EXECUTE native_groups('+arguments+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(groups_parameter,list(values)),(values,actual)
+            groups_cached=distributed_explain('EXECUTE native_groups(1,2,5)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_groups(1,2,5)')==groups_cached
+            assert numeric_bag(query('EXECUTE native_groups(1,2,5)'))==numeric_bag(native_expected(groups_parameter,[1,2,5]).elements())
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for arguments,code in [('NULL,1,5','22004'),('1,NULL,5','22004'),('-1,1,5','22013'),('1,-1,5','22013')]:
+                _,errors,_,_=client.query('EXECUTE native_groups('+arguments+')')
+                assert errors and errors[0]['C']==code,(arguments,errors)
             window_filter='SELECT user_id,amount,n FROM (SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values) d WHERE n<=1 ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 4'
             window_rank_order='SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values ORDER BY n,amount NULLS FIRST LIMIT 4 OFFSET 1'
             for body in [window_filter,window_rank_order]:
@@ -770,8 +809,7 @@ def main():
                 _,errors,_,_=client.query('EXECUTE native_window('+arguments+')')
                 assert errors and errors[0]['C']==code,(arguments,errors)
             for body in [
-                'SELECT CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount) AS NUMERIC(38,0)) FROM business.native_values',
-                'SELECT CAST(sum(amount) OVER (ORDER BY amount ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) AS NUMERIC(38,0)) FROM business.native_values',
+                'SELECT CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) FROM business.native_values',
                 'SELECT CAST(sum(amount) FILTER (WHERE amount>0) OVER (PARTITION BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) FROM business.native_values']:
                 _,errors,_,_=client.query('EXPLAIN '+body)
                 assert errors and errors[0]['C']=='0A000',(body,errors)

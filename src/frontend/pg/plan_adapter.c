@@ -1996,11 +1996,11 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
     if(slot<=context->native_window_count)return out;
     if(context->native_window_count>=10000)native_unsupported("unsupported_window_count","native window call limit");
     const char *name=get_func_name(window->winfnoid);
-    bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank"));
+    bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist"));
     if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->aggfilter || window->runCondition)
         native_unsupported("unsupported_window_function","native window requires supported pg_catalog functions without FILTER");
     if(!ranking && (!window->winagg || (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"))))
-        native_unsupported("unsupported_window_function","native window supports row_number/rank/dense_rank and plain COUNT/SUM/MIN/MAX/AVG");
+        native_unsupported("unsupported_window_function","native window supports ranking functions and plain COUNT/SUM/MIN/MAX/AVG");
     if((ranking && window->args) || (!ranking && list_length(window->args)!=(window->winstar?0:1)) || (window->winstar && strcmp(name,"count")))
         native_unsupported("unsupported_window_function","native window argument count");
     WindowClause *clause=NULL;foreach(cell,context->scope->query->windowClause){WindowClause *candidate=lfirst_node(WindowClause,cell);if(candidate->winref==window->winref){clause=candidate;break;}}
@@ -2020,17 +2020,17 @@ static CsparkPgExpr *native_window_value(WindowFunc *window,PlanContext *context
         orders[index].expression=owned_expr(key,NULL,context,0);orders[index].descending=!strcmp(op,">");orders[index].nulls_first=order->nulls_first;++index;}
     value->start=0;value->end=2;
     if(!ranking){int options=clause->frameOptions;
-        if(options&(FRAMEOPTION_GROUPS|FRAMEOPTION_EXCLUDE_CURRENT_ROW|FRAMEOPTION_EXCLUDE_GROUP|FRAMEOPTION_EXCLUDE_TIES))native_unsupported("unsupported_window_frame","native window supports ROWS without EXCLUDE");
-        if(!(options&FRAMEOPTION_ROWS)){
-            if(clause->orderClause || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(options&FRAMEOPTION_END_CURRENT_ROW) || clause->startOffset || clause->endOffset)
-                native_unsupported("unsupported_window_frame","native ordered aggregate window requires explicit ROWS frame");
-            value->end=4;
-        }else{
-            value->start=options&FRAMEOPTION_START_UNBOUNDED_PRECEDING?0:options&FRAMEOPTION_START_OFFSET_PRECEDING?1:options&FRAMEOPTION_START_CURRENT_ROW?2:options&FRAMEOPTION_START_OFFSET_FOLLOWING?3:4;
-            value->end=options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING?4:options&FRAMEOPTION_END_OFFSET_FOLLOWING?3:options&FRAMEOPTION_END_CURRENT_ROW?2:options&FRAMEOPTION_END_OFFSET_PRECEDING?1:0;
-            if(clause->startOffset)value->start_offset=native_window_offset(clause->startOffset,context,true);
-            if(clause->endOffset)value->end_offset=native_window_offset(clause->endOffset,context,false);
-        }
+        value->frame_unit=options&FRAMEOPTION_ROWS?0:options&FRAMEOPTION_GROUPS?2:1;
+        value->exclusion=options&FRAMEOPTION_EXCLUDE_CURRENT_ROW?1:options&FRAMEOPTION_EXCLUDE_GROUP?2:options&FRAMEOPTION_EXCLUDE_TIES?3:0;
+        if(value->frame_unit==1 && (clause->startOffset || clause->endOffset))
+            native_unsupported("unsupported_window_frame","native RANGE frame offsets are not supported");
+        value->start=options&FRAMEOPTION_START_UNBOUNDED_PRECEDING?0:options&FRAMEOPTION_START_OFFSET_PRECEDING?1:options&FRAMEOPTION_START_CURRENT_ROW?2:options&FRAMEOPTION_START_OFFSET_FOLLOWING?3:4;
+        value->end=options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING?4:options&FRAMEOPTION_END_OFFSET_FOLLOWING?3:options&FRAMEOPTION_END_CURRENT_ROW?2:options&FRAMEOPTION_END_OFFSET_PRECEDING?1:0;
+        if(clause->startOffset)value->start_offset=native_window_offset(clause->startOffset,context,true);
+        if(clause->endOffset)value->end_offset=native_window_offset(clause->endOffset,context,false);
+        // Preserve the old v10 carrier for the unordered default complete frame.
+        if(value->frame_unit==1 && !value->exclusion && !clause->orderClause &&
+            !(options&FRAMEOPTION_NONDEFAULT) && value->start==0 && value->end==2){value->frame_unit=0;value->end=4;}
     }
     context->native_window_nodes=lappend(context->native_window_nodes,window);++context->native_window_count;return out;
 }

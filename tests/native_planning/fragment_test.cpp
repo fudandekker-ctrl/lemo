@@ -900,7 +900,31 @@ void window_stage_contracts() {
     fails([&]{(void)restore_native_fragment(connection,wrong,bindings());},"window domain contract");
     wrong=wire;wrong.partitioning->keys[0].field=1;
     fails([&]{(void)restore_native_fragment(connection,wrong,bindings());},"partition contract mismatch");
-    fails([&]{(void)plan_native_query(connection,parse(connection,"SELECT sum(v) OVER (PARTITION BY k ORDER BY v) FROM cspark_fragment_input_1()"));},"requires ROWS frame");
+    for(const auto &frame:std::vector<std::string>{
+        "ORDER BY v", "ORDER BY v RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE GROUP",
+        "ORDER BY v GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES",
+        "ORDER BY v ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING EXCLUDE CURRENT ROW"}) {
+        const auto extended=compile("SELECT k,count(*) OVER (PARTITION BY k "+frame+") AS r FROM cspark_fragment_input_1()",ranked);
+        require(extended.stages.back().native_fragment->format_version==9 && extended.stages.back().native_fragment->window_frames &&
+            native_task_protocol(*extended.stages.back().native_fragment)==15 &&
+            extended.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
+            "extended frame must retain complete HashWindow domain and Task v15 capability");
+    }
+    const Schema ratio{{1,"k",{},true},{2,"r",{TypeKind::Double},false}};
+    for(const auto &function:std::vector<std::string>{"percent_rank", "cume_dist"}) {
+        const auto extended=compile("SELECT k,"+function+"() OVER (ORDER BY v NULLS FIRST) AS r FROM cspark_fragment_input_1()",ratio);
+        require(extended.stages.back().native_fragment->format_version==9 && extended.stages.back().native_fragment->window_frames &&
+            extended.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+            "relative ranking must require Task v15 and complete global domain");
+    }
+    auto frames_graph=plan_native_query(connection,parse(connection,"SELECT k,count(*) OVER (PARTITION BY k ORDER BY v GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES) AS r FROM cspark_fragment_input_1()"));
+    auto frames_wire=serialize_native_fragment(connection,frames_graph);
+    require(frames_wire.window_frames,"extended window graph capability not inferred");
+    frames_wire.window_frames=false;
+    fails([&]{(void)restore_native_fragment(connection,frames_wire,bindings());},"window frames graph capability mismatch");
+    auto forged_frames=wire;forged_frames.window_frames=true;
+    fails([&]{(void)restore_native_fragment(connection,forged_frames,bindings());},"window frames graph capability mismatch");
+    fails([&]{(void)plan_native_query(connection,parse(connection,"SELECT sum(v) OVER (PARTITION BY k ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM cspark_fragment_input_1()"));},"RANGE offsets are unsupported");
     BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=10;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"a","s1",TableDefinition({},a.schema)}};
     owned.relational->output_schema=ranked;owned.native_root=1;
@@ -913,6 +937,16 @@ void window_stage_contracts() {
     const auto built=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
     require(built.stages.back().native_fragment->window && built.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
         "v10 owned window must bind through native WindowExpression");
+    owned.native_query_version=11;
+    auto &extended_call=owned.native_blocks[0].windows[0];
+    extended_call.function="count_star";extended_call.frame_unit=NativeWindowFrameUnit::Groups;
+    extended_call.exclusion=NativeWindowExclusion::Ties;extended_call.start=NativeWindowBoundary::Preceding;extended_call.start_offset=1;
+    const auto owned_groups=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
+    require(owned_groups.stages.back().native_fragment->format_version==9 && owned_groups.stages.back().native_fragment->window_frames,
+        "v11 GROUPS/EXCLUDE must bind through native WindowExpression and advertise capability");
+    extended_call.frame_unit=NativeWindowFrameUnit::Range;extended_call.start=NativeWindowBoundary::CurrentRow;extended_call.start_offset=0;
+    const auto owned_range=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
+    require(owned_range.stages.back().native_fragment->format_version==9,"v11 peer RANGE frame lost capability");
 }
 void native_query_compile_contracts() {
     using namespace cspark;

@@ -127,10 +127,15 @@ ROWS 起止边界及偏移、参数、PARTITION BY、方向与 NULL 顺序明确
 只允许出现在窗口后的投影和查询排序等消费位置；窗口参数/规格、WHERE、GROUP/HAVING 不可引用窗口结果。
 旧 v9/custom1 不得夹带窗口字段或引用，仍按原布局读取。
 
-函数范围为 row_number/rank/dense_rank、普通 COUNT/SUM/MIN/MAX/AVG。排名函数按已采用的
-PG 支持函数规则忽略 frame；窗口聚合支持 ROWS、整数常量/外部参数边界，不开放 FILTER、DISTINCT、
-EXCLUDE、GROUPS、IGNORE NULLS 或参数内排序。无 ORDER 的默认整分区窗口可按全分区执行；
-有 ORDER 的默认 RANGE 明确拒绝，不改写成不等价的 ROWS。
+v10 函数范围为 row_number/rank/dense_rank、普通 COUNT/SUM/MIN/MAX/AVG，保留原 ROWS 布局。
+v11 / `CSPARK_NATIVE_COMPOSITION 3` 仅在新特性存在时使用，每条 window 的 start_offset/end_offset
+之后追加 frame_unit（Rows=0、Range=1、Groups=2）及 exclusion（NoOthers=0、CurrentRow=1、Group=2、Ties=3）。
+新增 percent_rank/cume_dist，公开返回 DOUBLE；有序默认/无偏移 RANGE 保留 peer 语义，
+GROUPS 边界偏移沿既有整数参数绑定，EXCLUDE 沿原生窗口帧执行。
+无排序默认整分区仍可规范到旧完整域，不为相同语义强制升级。
+有偏移 RANGE、窗口 FILTER/DISTINCT、IGNORE NULLS 或参数内排序仍不开放。
+旧 v10/custom2 不得夹带新字段、新函数或新帧，缓存签名保留帧种类与排除模式。
+Worker 新能力另按真实图的格式9/Task15 核验，见[任务协议](task.md#task-v15-原生窗口帧与分数排名)。
 
 缓存保留窗口函数/规格/返回签名/边界种类，偏移当前值按 Portal 绑定，Describe 模板用零偏移保留形状。
 边界 NULL/负值在前端导出当前值时检查（22004/22013），位于 DuckDB 优化前；

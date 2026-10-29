@@ -14,6 +14,7 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -145,20 +146,38 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
             require(bool(window.AggregateFunction())!=bool(window.WindowFunction()),"native window function binding");
             const auto name=window.AggregateFunction()?window.AggregateFunction()->GetName().GetIdentifierName():
                 window.WindowFunction()->GetName().GetIdentifierName();
-            const bool rank=name=="row_number" || name=="rank" || (name=="rank_dense" || name=="dense_rank");
+            const bool rank=name=="row_number" || name=="rank" || name=="rank_dense" || name=="dense_rank" ||
+                name=="percent_rank" || name=="cume_dist";
             require(rank || name=="count" || name=="count_star" || name=="sum" || name=="sum_no_overflow" || name=="min" || name=="max" || name=="avg",("unsupported native window function: " + name).c_str());
-            require(!window.Distinct() && !window.Filter() && !window.IgnoreNulls() && window.ArgOrders().empty() &&
-                window.WindowExclude()==d::WindowExcludeMode::NO_OTHER,"unsupported native window modifiers");
-            const auto rows=[](d::WindowBoundary boundary) {
-                return boundary==d::WindowBoundary::UNBOUNDED_PRECEDING || boundary==d::WindowBoundary::UNBOUNDED_FOLLOWING ||
-                    boundary==d::WindowBoundary::CURRENT_ROW_ROWS || boundary==d::WindowBoundary::EXPR_PRECEDING_ROWS || boundary==d::WindowBoundary::EXPR_FOLLOWING_ROWS;
+            require(!window.Distinct() && !window.Filter() && !window.IgnoreNulls() && window.ArgOrders().empty(),
+                "unsupported native window modifiers");
+            using X=d::WindowExcludeMode;
+            require(window.WindowExclude()==X::NO_OTHER || window.WindowExclude()==X::CURRENT_ROW ||
+                window.WindowExclude()==X::GROUP || window.WindowExclude()==X::TIES,"unsupported native window exclusion");
+            using B=d::WindowBoundary;
+            const auto unit=[](B boundary) {
+                switch(boundary) {
+                case B::UNBOUNDED_PRECEDING:case B::UNBOUNDED_FOLLOWING:return 0;
+                case B::CURRENT_ROW_ROWS:case B::EXPR_PRECEDING_ROWS:case B::EXPR_FOLLOWING_ROWS:return 1;
+                case B::CURRENT_ROW_RANGE:return 2;
+                case B::CURRENT_ROW_GROUPS:case B::EXPR_PRECEDING_GROUPS:case B::EXPR_FOLLOWING_GROUPS:return 3;
+                default:throw std::invalid_argument("native RANGE offsets are unsupported");
+                }
             };
-            // With no ordering, the default RANGE frame denotes the complete
-            // partition. Preserve that native meaning; ordered RANGE stays closed.
-            const bool whole_partition = window.OrderBy().empty() && !window.StartExpr() && !window.EndExpr() &&
-                window.WindowStart()==d::WindowBoundary::UNBOUNDED_PRECEDING &&
-                window.WindowEnd()==d::WindowBoundary::CURRENT_ROW_RANGE;
-            require(rank || whole_partition || (rows(window.WindowStart()) && rows(window.WindowEnd())),"native aggregate window requires ROWS frame");
+            const auto start_unit=unit(window.WindowStart()),end_unit=unit(window.WindowEnd());
+            require(!start_unit || !end_unit || start_unit==end_unit,"native window frame unit mismatch");
+            const auto offset=[](B boundary,const d::unique_ptr<d::Expression> &value) {
+                const bool bounded=boundary==B::EXPR_PRECEDING_ROWS || boundary==B::EXPR_FOLLOWING_ROWS ||
+                    boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
+                require(bool(value)==bounded,"native window boundary expression mismatch");
+                if(!bounded)return;
+                require(value->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && value->GetReturnType()==d::LogicalType::BIGINT,
+                    "native window offset requires constant BIGINT");
+                const auto &constant=value->Cast<d::BoundConstantExpression>().GetValue();
+                require(!constant.IsNull() && constant.GetValue<int64_t>()>=0,"native window offset requires nonnegative value");
+            };
+            offset(window.WindowStart(),window.StartExpr());offset(window.WindowEnd(),window.EndExpr());
+
         }
         break;
     }
@@ -322,6 +341,29 @@ bool window_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(window_graph(*child))return true;
     return false;
 }
+bool window_frames_graph(d::LogicalOperator &root) {
+    if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW) {
+        using B=d::WindowBoundary;
+        for(const auto &expression:root.expressions) {
+            const auto &window=expression->Cast<d::BoundWindowExpression>();
+            const auto name=window.WindowFunction()?window.WindowFunction()->GetName().GetIdentifierName():std::string();
+            if(name=="percent_rank" || name=="cume_dist" || window.WindowExclude()!=d::WindowExcludeMode::NO_OTHER)return true;
+            // Original Task14 ranking already admitted arbitrary frame units:
+            // without argument ordering the kernels consume partition/peer bounds,
+            // not the user frame. DuckDB SQL binding may retain default RANGE.
+            if(name=="row_number" || name=="rank" || name=="dense_rank" || name=="rank_dense")continue;
+            const bool old_complete=window.OrderBy().empty() && !window.StartExpr() && !window.EndExpr() &&
+                window.WindowStart()==B::UNBOUNDED_PRECEDING && window.WindowEnd()==B::CURRENT_ROW_RANGE;
+            const auto extended=[](B boundary) {
+                return boundary==B::CURRENT_ROW_RANGE || boundary==B::EXPR_PRECEDING_RANGE || boundary==B::EXPR_FOLLOWING_RANGE ||
+                    boundary==B::CURRENT_ROW_GROUPS || boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
+            };
+            if(!old_complete && (extended(window.WindowStart()) || extended(window.WindowEnd())))return true;
+        }
+    }
+    for(auto &child:root.children)if(window_frames_graph(*child))return true;
+    return false;
+}
 NativePartitionContract partition_contract(d::LogicalOperator &root) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
@@ -433,6 +475,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.state_codec = native_state_fragment(*plan.root);
         result.composition = composition_graph(*plan.root);
         result.window = window_graph(*plan.root);
+        result.window_frames = window_frames_graph(*plan.root);
         if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -475,6 +518,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root->ResolveOperatorTypes(); validate_fragment(*root);
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
+        require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(!fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition && !fragment.state_codec))),"native window domain contract");

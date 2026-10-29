@@ -2,6 +2,7 @@
 #include "cspark/plan/statement.hpp"
 #include "pg_plan_handle.hpp"
 #include <charconv>
+#include <algorithm>
 #include <cstring>
 #include <set>
 
@@ -172,7 +173,10 @@ struct Adapter {
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
                 for(uint32_t j=0;j<w.orders;++j)window.order.push_back({native_expression(w.order[j].expression),bool(w.order[j].descending),bool(w.order[j].nulls_first)});
                 window.start=static_cast<NativeWindowBoundary>(w.start);window.end=static_cast<NativeWindowBoundary>(w.end);window.start_offset=w.start_offset;window.end_offset=w.end_offset;
-                out.windows.push_back(std::move(window));result.native_query_version=10;
+                window.frame_unit=static_cast<NativeWindowFrameUnit>(w.frame_unit);window.exclusion=static_cast<NativeWindowExclusion>(w.exclusion);
+                const bool extended=w.frame_unit || w.exclusion || window.function=="percent_rank" || window.function=="cume_dist";
+                result.native_query_version=std::max(result.native_query_version,extended?11u:10u);
+                out.windows.push_back(std::move(window));
             }
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
@@ -315,7 +319,7 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
         cspark::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
-        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end,"parameter binding changed native window signature");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
+        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion,"parameter binding changed native window signature");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
         for(size_t j=0;j<a.inputs.size();++j)cspark::require(a.inputs[j].source==b.inputs[j].source && a.inputs[j].query==b.inputs[j].query && a.inputs[j].alias==b.inputs[j].alias && a.inputs[j].schema==b.inputs[j].schema,"parameter binding changed native input signature");
         for(size_t j=0;j<a.joins.size();++j)cspark::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
         for(size_t j=0;j<a.order.size();++j)cspark::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");

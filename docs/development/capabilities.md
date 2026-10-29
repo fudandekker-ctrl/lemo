@@ -42,8 +42,10 @@ Native Query v10 接入常用排名 row_number/rank/dense_rank 和 ROWS 窗口 C
 可组合 Join、分组后窗口、派生过滤、CTE 及排序切片。可证明分区键走 HashWindow，整分区到单桶后
 由 DuckDB 本地排序/计算；无分区/未证明规格使用 Gather，不切分全局排名。
 多规格切分受现有中间类型合同限制，必要时完整 Gather；SUM/AVG 仍需适配可交付输出类型。
-有序默认 RANGE、GROUPS、EXCLUDE、窗口 DISTINCT/FILTER、lag/lead 等不由本批开放。
-窗口图需格式8/Task14，见[窗口记录](../work-items/native-window.md)。
+Native Query v11 增加有序默认/无偏移 RANGE、带整数偏移 GROUPS、EXCLUDE 四模式及
+percent_rank/cume_dist；有偏移 RANGE、窗口 DISTINCT/FILTER、lag/lead 仍未开放。
+新语义实际图需格式9/Task15，旧窗口仍格式8/Task14，见[窗口记录](../work-items/native-window.md)
+及[帧扩展](../work-items/native-window-frames.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
 其他原生片段沿用 v6/v7，默认关闭，

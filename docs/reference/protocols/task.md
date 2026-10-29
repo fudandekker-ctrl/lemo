@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v14 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v15 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 14 / Remote 7；托管集群接受 Task 5..14 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 15 / Remote 7；托管集群接受 Task 5..15 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -328,3 +328,14 @@ Worker 从真实 LogicalWindow、窗口分区表达式及来源绑定重新核�
 格式 8 要求 Task14，旧 Worker13 在派发前拒绝；Remote 仍为7，旧窗口之外的编码和 scope 不变。
 局部排序/窗口缓冲/聚合计算仍归固定 DuckDB，不增加调度、Attempt 或恢复权威。
 见[窗口实施记录](../../work-items/native-window.md)。
+
+
+### Task v15 原生窗口帧与分数排名
+
+原生格式 9 沿格式 8 的 `native_window 1 COMPOSITION STATE_CODEC`，随后增加
+`native_window_frames 1`。此标志由实际图推导：分数排名、非默认 peer RANGE/GROUPS
+或 EXCLUDE 需要它，旧格式 8 不得夹带新能力。UP..UF 等语义无差别的完整分区及
+无排序默认完整 RANGE 仍可使用旧能力；旧排名在无 EXCLUDE 时帧独立，也保留旧能力。不能仅凭前端版本决定 Worker 最低版本。
+格式 9 仍只允许 Single 或 HashWindow，状态/组合及 Top-N 限制沿格式 8。
+Task14 Worker 在派发前拒绝该片段，Task15 不改变 Remote7 或 Attempt/输出恢复权威。
+帧边界、排除和函数由固定 DuckDB 执行，完整分区需求保持，见[实施记录](../../work-items/native-window-frames.md)。

@@ -44,16 +44,29 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         for(const auto &order:call.order)result->OrderByMutable().emplace_back(
             order.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
             order.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(order.expression,unqualified,windows));
-        const auto boundary=[](NativeWindowBoundary kind) {
+        const auto boundary=[&](NativeWindowBoundary kind) {
+            using U=NativeWindowFrameUnit;
             switch(kind) {
             case NativeWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
-            case NativeWindowBoundary::Preceding:return d::WindowBoundary::EXPR_PRECEDING_ROWS;
-            case NativeWindowBoundary::CurrentRow:return d::WindowBoundary::CURRENT_ROW_ROWS;
-            case NativeWindowBoundary::Following:return d::WindowBoundary::EXPR_FOLLOWING_ROWS;
+            case NativeWindowBoundary::Preceding:
+                require(call.frame_unit!=U::Range,"native RANGE offsets are unsupported");
+                return call.frame_unit==U::Groups?d::WindowBoundary::EXPR_PRECEDING_GROUPS:d::WindowBoundary::EXPR_PRECEDING_ROWS;
+            case NativeWindowBoundary::CurrentRow:
+                if(call.frame_unit==U::Range)return d::WindowBoundary::CURRENT_ROW_RANGE;
+                return call.frame_unit==U::Groups?d::WindowBoundary::CURRENT_ROW_GROUPS:d::WindowBoundary::CURRENT_ROW_ROWS;
+            case NativeWindowBoundary::Following:
+                require(call.frame_unit!=U::Range,"native RANGE offsets are unsupported");
+                return call.frame_unit==U::Groups?d::WindowBoundary::EXPR_FOLLOWING_GROUPS:d::WindowBoundary::EXPR_FOLLOWING_ROWS;
             case NativeWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
             }
             throw std::invalid_argument("native window boundary");
         };
+        switch(call.exclusion) {
+        case NativeWindowExclusion::NoOthers:result->WindowExcludeMutable()=d::WindowExcludeMode::NO_OTHER;break;
+        case NativeWindowExclusion::CurrentRow:result->WindowExcludeMutable()=d::WindowExcludeMode::CURRENT_ROW;break;
+        case NativeWindowExclusion::Group:result->WindowExcludeMutable()=d::WindowExcludeMode::GROUP;break;
+        case NativeWindowExclusion::Ties:result->WindowExcludeMutable()=d::WindowExcludeMode::TIES;break;
+        }
         result->WindowStartMutable()=boundary(call.start);result->WindowEndMutable()=boundary(call.end);
         if(call.start==NativeWindowBoundary::Preceding || call.start==NativeWindowBoundary::Following)
             result->StartExprMutable()=d::ConstantExpression::FromValue(d::Value::BIGINT(static_cast<int64_t>(call.start_offset)));

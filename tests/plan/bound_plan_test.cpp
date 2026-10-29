@@ -1588,6 +1588,25 @@ int main() {
                 auto framed=windowed;auto &aggregate_window=framed.native_blocks[0].windows[0];aggregate_window.function="count";aggregate_window.arguments={left};aggregate_window.start=NativeWindowBoundary::Preceding;aggregate_window.end=NativeWindowBoundary::Following;aggregate_window.start_offset=3;aggregate_window.end_offset=2;
                 const auto framed_wire=encode_bound_plan(framed);check(encode_bound_plan(decode_bound_plan(framed_wire))==framed_wire);
                 invalid_window=framed;invalid_window.native_blocks[0].windows[0].end_offset=UINT64_MAX;rejects([&]{encode_bound_plan(invalid_window);});
+                auto extended=framed;extended.native_query_version=11;
+                auto &extended_window=extended.native_blocks[0].windows[0];
+                extended_window.frame_unit=NativeWindowFrameUnit::Groups;extended_window.exclusion=NativeWindowExclusion::Ties;
+                const auto groups_wire=encode_bound_plan(extended);check(groups_wire.rfind("CSPARK_NATIVE_QUERY 11",0)==0 && encode_bound_plan(decode_bound_plan(groups_wire))==groups_wire);
+                invalid_window=extended;invalid_window.native_query_version=10;rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=extended;invalid_window.native_blocks[0].windows[0].order.clear();rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=extended;invalid_window.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Range;rejects([&]{encode_bound_plan(invalid_window);});
+                invalid_window=extended;invalid_window.native_blocks[0].windows[0].exclusion=static_cast<NativeWindowExclusion>(4);rejects([&]{encode_bound_plan(invalid_window);});
+                extended_window.frame_unit=NativeWindowFrameUnit::Range;extended_window.start=NativeWindowBoundary::UnboundedPreceding;extended_window.end=NativeWindowBoundary::CurrentRow;extended_window.start_offset=extended_window.end_offset=0;
+                for(const auto exclusion:{NativeWindowExclusion::NoOthers,NativeWindowExclusion::CurrentRow,NativeWindowExclusion::Group,NativeWindowExclusion::Ties}){
+                    extended_window.exclusion=exclusion;const auto encoded=encode_bound_plan(extended);check(encode_bound_plan(decode_bound_plan(encoded))==encoded);
+                }
+                for(const auto function:{"percent_rank","cume_dist"}){
+                    auto fractional=windowed;fractional.native_query_version=11;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={TypeKind::Double};
+                    auto fraction_reference=reference;fraction_reference.type={TypeKind::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={TypeKind::Double};fractional.relational->output_schema=fractional_block.output_schema;
+                    const auto encoded=encode_bound_plan(fractional);check(encode_bound_plan(decode_bound_plan(encoded))==encoded);
+                    invalid_window=fractional;invalid_window.native_query_version=10;rejects([&]{encode_bound_plan(invalid_window);});
+                }
+
 
             }
             auto bad_multi=multi;bad_multi.native_joins[4].left=5;rejects([&]{encode_bound_plan(bad_multi);});

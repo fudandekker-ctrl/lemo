@@ -31,7 +31,7 @@ CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；�
 NULL LIMIT 为无界、NULL OFFSET 为 0，暂不支持 WITH TIES。
 符合条件的多 Task Top-N 会先保留每个 Task 的 LIMIT+OFFSET 个候选，再全局合并；Explain 显示候选上限及回退原因。
 不支持时会明确拒绝；不会自动改走旧规划器。`off` 选择既有路径，但不会重解释已经缓存的原生计划。
-常用排名和普通聚合的显式 ROWS 窗口可组合使用；有序窗口聚合请显式声明 ROWS，默认 RANGE 暂不开放。
+常用排名、percent_rank/cume_dist 和普通聚合窗口可组合使用；支持 ROWS、无偏移 RANGE（含有序默认帧）、GROUPS 和 EXCLUDE，数值/时间 RANGE 偏移尚未开放。
 具体准入仍以[能力矩阵](../development/capabilities.md)为准。
 
 原生普通 `EXPLAIN` 向 master 请求规划，能看到 Stage、Exchange 和选择原因，不提交计算任务。

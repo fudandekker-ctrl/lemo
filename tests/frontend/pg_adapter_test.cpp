@@ -251,6 +251,14 @@ int main(){
             rank.function="dense_rank";Handle changed_window(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed_window),error.message);check(!cspark_pg_native_signature(window_wire.c_str(),changed_window.get(),&error),"cached window kind changed silently");
             rank.function="count_star";rank.start=1;rank.start_offset=2;Handle frame_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(frame_value),error.message);const std::string frame_wire=cspark_pg_plan_wire(frame_value.get());rank.start_offset=4;
             Handle changed_offset(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(changed_offset) && cspark_pg_native_signature(frame_wire.c_str(),changed_offset.get(),&error),"frame parameter value changed structural signature");
+            CsparkPgOrder window_order{&id,0,0};rank.orders=1;rank.order=&window_order;rank.frame_unit=2;rank.exclusion=3;
+            Handle groups_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(groups_value),error.message);
+            const std::string groups_wire=cspark_pg_plan_wire(groups_value.get());check(decode_bound_plan(groups_wire).native_query_version==11,"extended window ABI version");
+            rank.start_offset=8;Handle groups_rebound(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(groups_rebound) && cspark_pg_native_signature(groups_wire.c_str(),groups_rebound.get(),&error),"GROUPS parameter changed structural signature");
+            rank.exclusion=2;Handle groups_exclusion(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(groups_exclusion) && !cspark_pg_native_signature(groups_wire.c_str(),groups_exclusion.get(),&error),"EXCLUDE changed cached signature silently");
+            rank.frame_unit=1;rank.start=0;rank.start_offset=0;Handle range_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(range_value),error.message);
+            rank.function="percent_rank";rank.type=6;reference.type=6;rank_output.type=6;rank.frame_unit=0;rank.exclusion=0;
+            Handle fractional_value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(fractional_value),error.message);check(decode_bound_plan(cspark_pg_plan_wire(fractional_value.get())).native_query_version==11,"fractional ranking ABI version");
             derived.query=2;Handle invalid(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(!invalid,"cyclic native scope accepted");cspark_pg_plan_free(binding);
         }
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};

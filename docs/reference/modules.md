@@ -279,3 +279,6 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 frontend 只导出原绑定语义，`cspark_query_plan` 拥有编译期表示、codec 与作用域校验。
 必须降低完成后清理已消费的需求证明并验证严格可执行图，再进入可选 RBO/CBO；
 Worker 的显式兼容错误函数只负责执行已降低的类型化守卫，不负责全局域改写。
+
+原生窗口帧扩展沿 frontend 的 v11 owned 值、plan codec、native_planning 原生 WindowExpression
+与完整分区域证明接入，格式9/Task15 由实际图推导；无新增库依赖，见[帧扩展](../work-items/native-window-frames.md)。

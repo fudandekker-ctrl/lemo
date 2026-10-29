@@ -1343,10 +1343,12 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     const Schema pair{{1,"k",{},true},{2,"n",{},true}},
         aggregates{{1,"k",{},true},{2,"n",{},true},{3,"lo",{},true},{4,"hi",{},true},{5,"total",{},true},{6,"mean",{TypeKind::Double},true}},
         joined{{1,"k",{},true},{2,"rk",{},true},{3,"n",{},true}},
-        grouped{{1,"g",{TypeKind::Varchar},true},{2,"n",{},true},{3,"r",{},true}};
+        grouped{{1,"g",{TypeKind::Varchar},true},{2,"n",{},true},{3,"r",{},true}},
+        fractions{{1,"k",{},true},{2,"p",{TypeKind::Double},false},{3,"c",{TypeKind::Double},false}},
+        empty_frame{{1,"k",{},true},{2,"n",{},false},{3,"lo",{},true}};
     struct Case {std::string sql;Schema schema;bool hash=true,ordered=false,empty=false,recovery=false;uint32_t windows=1;};
     const std::string bounded="(PARTITION BY unused ORDER BY k ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)";
-    const std::vector<Case> cases{
+    std::vector<Case> cases{
         {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input,pair},
         {"SELECT k,rank() OVER (PARTITION BY unused ORDER BY v NULLS FIRST) AS n FROM "+input,pair},
         {"SELECT k,dense_rank() OVER (PARTITION BY unused ORDER BY v DESC NULLS LAST) AS n FROM "+input,pair},
@@ -1372,14 +1374,30 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
         {"SELECT k,row_number() OVER (PARTITION BY v ORDER BY k) AS n FROM "+input,pair,true,false,false,true},
         {"SELECT k,row_number() OVER w AS n FROM "+input+" WINDOW w AS (PARTITION BY v ORDER BY k)",pair}
     };
+    const size_t original_cases=cases.size();
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY v ORDER BY k%10) AS n FROM "+input,pair});
+    cases.push_back({"SELECT k,count(*) OVER (ORDER BY v NULLS FIRST RANGE BETWEEN CURRENT ROW AND CURRENT ROW) AS n FROM "+input,pair,false});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY v ORDER BY k%10 GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS n FROM "+input,pair});
+    cases.push_back({"SELECT k,count(*) OVER (PARTITION BY v ORDER BY k%10 DESC GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS n,min(v) OVER (PARTITION BY v ORDER BY k%10 DESC GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS lo FROM "+input,empty_frame});
+    cases.push_back({"SELECT k,percent_rank() OVER (PARTITION BY v ORDER BY k%10) AS p,cume_dist() OVER (PARTITION BY v ORDER BY k%10) AS c FROM "+input,fractions});
+    cases.push_back({"SELECT k,percent_rank() OVER (PARTITION BY k ORDER BY v) AS p,cume_dist() OVER (PARTITION BY k ORDER BY v) AS c FROM "+input,fractions});
+    cases.push_back({"SELECT k,percent_rank() OVER () AS p,cume_dist() OVER () AS c FROM "+input,fractions,false});
+    cases.push_back({"SELECT k,percent_rank() OVER (ORDER BY v DESC NULLS LAST GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS p,cume_dist() OVER (ORDER BY v DESC NULLS LAST ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE CURRENT ROW) AS c FROM "+input,fractions,false});
+    for(const auto &unit:std::vector<std::string>{"ROWS","RANGE","GROUPS"})
+        for(const auto &exclude:std::vector<std::string>{"CURRENT ROW","GROUP","TIES","NO OTHERS"}) {
+            const auto frame="(PARTITION BY v ORDER BY k%10 "+unit+" BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE "+exclude+")";
+            cases.push_back({"SELECT k,count(*) OVER "+frame+" AS n,min(v) OVER "+frame+" AS lo FROM "+input,empty_frame});
+        }
+    cases.push_back({"SELECT k,n FROM (SELECT k,count(*) OVER (PARTITION BY v ORDER BY k%10 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n FROM "+input+") d WHERE n>1 ORDER BY n,k LIMIT 5",pair,true,true});
     for(uint32_t number=0;number<cases.size();++number) {
         const auto &item=cases[number];auto fixed=source_files;if(item.empty)fixed.files.clear();
         auto plan=compile_automatic(item.sql,{fixed},item.schema);
         size_t window_count=0,hash_count=0;const PlanStage *window_stage=nullptr;
         for(const auto &stage:plan.stages)if(stage.native_fragment->window) {
             ++window_count;window_stage=&stage;
-            require(stage.native_fragment->format_version==8 && native_task_protocol(*stage.native_fragment)==14,
-                "window graph did not retain Task v14 capability");
+            const bool extended=stage.native_fragment->window_frames;
+            require(stage.native_fragment->format_version==(extended?9u:8u) && native_task_protocol(*stage.native_fragment)==(extended?15u:14u),
+                "window graph did not retain its required Task capability");
             if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashWindow) {
                 ++hash_count;require(stage.tasks.size()==5 && stage.native_fragment->sources.size()==1 &&
                     stage.native_fragment->partitioning.keys.size()==1,"window partition proof missing");
@@ -1395,14 +1413,14 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
             require(reads==(item.empty?0u:number==15?2u:1u),"window fixed file domain changed case "+std::to_string(number));
         }
-        if(number==0) {
+        if(number==0 || number==original_cases) {
             auto request=task(root,"old-window",window_stage->id,*window_stage->native_fragment,{},{});
             request.spec.inputs={{source_files.files[0],fs::file_size(source_files.files[0])}};
             request.spec.input_ports={{window_stage->native_fragment->sources[0].port,{0}}};
             NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-window-Worker");
             old.set_rpc_handler([&](uint8_t command,const std::string &) {
                 require(command==worker_rpc::inventory_command,"window dispatched to Task v13 Worker");
-                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 13 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(number==0?13:14)+" 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();bool rejected=false;
             try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"old Worker accepted native window");
@@ -1450,7 +1468,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
             require(removed && invalidated==1 && repaired==1 && failed,"window input loss did not use existing lineage repair");
         } else require(coordinator.attempts().size()==tasks,"window Task domain duplicated or omitted");
     }
-    std::cout<<"PASS complete window partitions, ranking peers, ROWS aggregates, nested consumers and input repair\n";
+    std::cout<<"PASS complete window partitions, ranking fractions, ROWS/RANGE/GROUPS exclusions, nested consumers and input repair\n";
 }
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
@@ -1478,7 +1496,7 @@ void run(const fs::path &executable,const fs::path &root) {
     distributed_set_stages(root,first,second,oracle);
     window_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==14 && right.inventory(second.incarnation).task_protocol==14,
+    require(left.inventory(first.incarnation).task_protocol==15 && right.inventory(second.incarnation).task_protocol==15,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

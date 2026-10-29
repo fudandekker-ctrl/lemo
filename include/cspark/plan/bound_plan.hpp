@@ -115,6 +115,8 @@ struct NativeQueryOrder {
     bool descending = false, nulls_first = false;
 };
 enum class NativeWindowBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
+enum class NativeWindowFrameUnit { Rows, Range, Groups };
+enum class NativeWindowExclusion { NoOthers, CurrentRow, Group, Ties };
 struct NativeQueryWindow {
     std::string function;
     DataType type;
@@ -123,6 +125,8 @@ struct NativeQueryWindow {
     NativeWindowBoundary start = NativeWindowBoundary::UnboundedPreceding;
     NativeWindowBoundary end = NativeWindowBoundary::CurrentRow;
     uint64_t start_offset = 0, end_offset = 0;
+    NativeWindowFrameUnit frame_unit = NativeWindowFrameUnit::Rows;
+    NativeWindowExclusion exclusion = NativeWindowExclusion::NoOthers;
 };
 enum class NativeQueryKind { Select, UnionAll, UnionDistinct };
 struct NativeQueryInput {
