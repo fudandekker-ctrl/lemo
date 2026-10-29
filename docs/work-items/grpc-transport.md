@@ -42,4 +42,4 @@
 
 ## 固定提交的归档校验
 
-BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。官方 Gitiles 归档的当前 SHA-256 为 `1e86f71aad41751fbbfb9c15e9774fc23a658b977a1534f452b1f47f50eaf814`，与原记录不同；更新归档摘要前，实际读取该官方提交 JSON，并对下载归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，重构出的根树为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交的 tree 完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。
+BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。Gitiles 的动态归档包含生成时刻的 tar 时间戳，两次获取的归档摘要不同，不适合作为固定下载摘要；改用官方 GitHub 镜像同一提交的 codeload 归档，SHA-256 为 `b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e`。实际读取官方提交 JSON，并对归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，Gitiles 和 GitHub 归档重构出的根树均为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。

@@ -45,9 +45,7 @@
     "name": "boringssl-with-bazel",
     "repository": "google/boringssl",
     "commit": "c63fadbde60a2224c22189d14c4001bbd2a3a629",
-    "archive": "boringssl-official-source.tar.gz",
-    "sha256": "1e86f71aad41751fbbfb9c15e9774fc23a658b977a1534f452b1f47f50eaf814",
-    "strip_root": false,
-    "url": "https://boringssl.googlesource.com/boringssl/+archive/c63fadbde60a2224c22189d14c4001bbd2a3a629.tar.gz"
+    "archive": "boringssl-github-source.tar.gz",
+    "sha256": "b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e"
   }
 ]
