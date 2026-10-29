@@ -1,6 +1,6 @@
 # 内部表 transaction
 
-本页从[总体设计第 7 节](metadata.md#7-内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。当前实现入口和验证分别见[使用说明](../guides/tables/internal.md)及[交付记录](../work-items/T01-internal-transactions.md)。
+本页从[元信息与表访问设计](metadata.md#内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。当前实现入口和验证分别见[使用说明](../guides/tables/internal.md)及[交付记录](../work-items/T01-internal-transactions.md)。
 
 ## 存储与事务模型
 
@@ -61,6 +61,19 @@ overwrite 和 create 继续严格 OCC。append 只对 Catalog 明确返回的 he
 
 任何网络、存储错误或提交结果未知都不触发换轮、自动放弃或删除；重新使用原 operation 查询/重放，先确认回执和当前 payload，再继续。仅 head CAS 冲突可刷新，Schema、身份、引用、数据校验及其他冲突不能借刷新绕过。status/abort/reclaim 只解析当前候选，不应用未完成的后继切换。已终止请求不能因后继日志复活。
 
+## 计算交接与业务可见性的边界
+
+| 交接 | 完成证据 | 失败/未知的处理 |
+|---|---|---|
+| master → 内部 transaction | 当前查询完整选中 Attempt 集合，固定目标身份、Schema、模式及 operation | 不接收目录扫描猜出的集合，不重跑 SELECT 补齐已改变的请求 |
+| transaction → 文件发布与引用封存 | 不可变日志、拥有文件的发布确认、候选快照与完整引用 | 未 seal 不发布表头；部分文件成功仍不代表业务可见，保留原身份恢复或显式放弃 |
+| transaction → Catalog 提交 | 原子版本校验、表头、历史引用、回执与终态同事务完成 | 仅明确 head CAS 冲突允许有限 append rebase；Unknown 先查回执，不换 operation |
+| Catalog → 查询确认 | 返回与原操作/目标一致的持久提交结果 | 表头后来前进不覆盖旧回执；迟到取消、客户端断线或 Query release 不撤销已提交事实 |
+
+读取持有、写操作所有权和历史引用是不同保护。计算已交接为持久文件后，事务恢复可以不依赖原 Worker；这不授权复活已失败的查询或重新执行其输入。回收只依据现有 Aborted、所有权、引用和围栏合同，不依据 Query 目录是否存在。
+
+后续 Schema 演进、跨表原子性或快照过期都需要重审身份/冲突/回收契约；本表不扩大当前单表写入范围。现有提交调用链见[模块参考](../reference/modules.md#跨模块主链路核对)，原生表格式事务不沿用该自有状态机。
+
 ## 请求、文件与恢复
 
 `InternalWrite` 绑定 operation ID、query ID、模式、完整固定基准、Schema、每个选定 Task/Attempt 的路径、行数和指纹。首期一个终端 Stage、每 Task 一个 Parquet 文件，包含零行文件；同 Task 多个 Attempt、重复路径或其他 Query 明确拒绝。创建空表没有 Task 输出。计算层对终端完整性的判断归 master；事务层验证收到的集合且禁止重放时更改集合。
@@ -69,7 +82,7 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 所有必要文件持久化后，封存候选快照及完整引用。仅封存不改变读者可见性。恢复可以复用已发布的持久数据副本，不要求原 Worker/master 输出存在；缺少持久副本及原输入时拒绝，不重跑计算。进程间对单操作使用文件锁，配合同一 Catalog 的原子状态转换串行化重放、提交、放弃和回收。目录必须是可信稳定的本地目录；单一 warehouse/Catalog 绑定由部署维持，不支持不同 Catalog 实例共享可写 warehouse。
 
-`internal-sql` 在计算完成并取得完整选定输出后 prepare。计算前/交接日志形成前崩溃属于计算任务恢复边界，不能通过事务 resume 恢复；计算完成后如持久文件未全部复制且来源丢失，必须显式放弃。
+`internal-sql` 在计算完成并取得完整选定输出后 prepare。计算前或交接日志形成前 master 崩溃会使查询失败，不能通过事务 resume 恢复或接续计算；计算完成后如持久文件未全部复制且来源丢失，必须显式放弃。
 
 ## 读取与回收
 

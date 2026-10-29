@@ -14,6 +14,25 @@
 | Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
 | Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭可返回 draining，取消可返回 terminal |
 
+### 能力准入的检查层次
+
+核对日期：2026-10-30；保留 main 的能力准入层次，RPC 使用类型化值。静态合同与运行验收分开，整合证据见[迁移记录](../../work-items/grpc-transport.md)。
+
+| 检查 | 当前源码与合同 |
+|---|---|
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Task 5、Remote 8、duckdb_hash_2_0_0 精确匹配；并非大于等于比较 |
+| 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
+| inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
+| 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
+| 准备顺序 | [task_set_manager.cpp](../../../src/master/scheduling/task_set_manager.cpp) 先取得 offer/预留，再 validate_worker，再 prepare_attempt 和 Submit；托管模式走原有界 I/O 池，静态驱动保持同一先后关系。拒绝不构成全查询派发前预检 |
+| LocalPlan 内层要求 | [local_plan.cpp](../../../src/protocol/local_plan.cpp) 校验版本范围及逐类型/函数/节点最低版本；[WorkerInventory](../../../include/cspark/protocol/remote_task.hpp) 当前没有独立 LocalPlan 最高版本或逐算子/函数清单，不宣称自动匹配任意内层版本 |
+
+结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
+
+已阅读 [consumption_test.cpp](../../../tests/master/consumption_test.cpp) 的 capability_rejection 场景：旧能力 Worker 的游标查询失败且未向该 Worker Submit，随后独立的旧交付入口仍可使用它。此场景不证明整个混合能力集群可自动避让。[registry_test.cpp](../../../tests/master/registry_test.cpp) 包含旧 inventory 能力缺省及状态能力解码断言；执行证据按迁移记录对应制品解释，未验证跨版本滚动部署。
+
+### 注册与资源围栏
+
 注册首先反向核验 endpoint 上的 incarnation、稳定身份及 inventory，并发核验最多两项，超额 RESOURCE_EXHAUSTED / WorkerBusy。相同活跃身份/实例/地址重发返回原 registration，不续租或重复反向核验；后续已确认上报才能确认当前资源更新围栏。较早的在途核验不能覆盖新注册代。
 
 Report 在成员锁内核对当前代次、能力、单调资源版本和预算后安装快照并续租，不反向访问 Worker。未知、失联或替换关系返回 reregister，非法 inventory 不续租。普通 Heartbeat 保留显式反向核对语义，不作为规模路径。内部节点与工具使用匹配构建，不降级到旧信封。
@@ -60,7 +79,7 @@ Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-querie
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 
-Worker RPC command 21 提供 incarnation 范围的结果保留：`hold <lease_ms> <output_index> "<sha256>" "<完整 ResultManifest>"` 返回确定性 artifact key，`renew <lease_ms> "<key>"` 续租，`release "<key>"` 返回 released/draining。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，计入完整 payload bytes，硬链接不额外复制内容。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
+Worker RPC command 21 提供 incarnation 范围的结果保留：`hold <lease_ms> <output_index> "<sha256>" "<完整 ResultManifest>"` 返回确定性 artifact key，`renew <lease_ms> "<key>"` 续租，`release "<key>"` 返回 released/draining。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费；合并 Shuffle 输出按每个租约固定的整个容器文件字节保守计费，同容器的多个租约不去重。硬链接不额外复制内容，下载仍只返回被保留块的区间。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 

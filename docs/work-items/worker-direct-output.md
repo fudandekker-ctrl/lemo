@@ -15,7 +15,7 @@
 
 复用 checksum 固定的 DuckDB 1.4.3 头文件与动态库，内部 CopyFunction 回调不属于稳定 ABI。Hash 与文件编码依然由 DuckDB 提供；不声明第三方 Spark Shuffle 协议兼容。
 
-按桶惰性打开 Writer，2048 行触发行组刷新；不是字节、RSS 或磁盘硬上限。桶多时存在每桶缓冲及打开文件描述符成本，超大桶数、宽行极限和长期容量尚未验证；内存及 spill 使用实例共享预算。压缩文件大小可能因行组布局而变化。
+按桶惰性打开 Writer；固定 DuckDB 2.0.0 已忽略 bind 的废弃 row_group_size 选项，原路径不保证 2048 行刷新。显式缓冲路径、批量编码及其限制以[当前 Writer 设计](../design/distributed-execution.md#shuffle-writer-evolution)为准。桶多时存在每桶缓冲及打开文件描述符成本，超大桶数、宽行极限和长期容量尚未验证；内存及 spill 使用实例共享预算。压缩文件大小可能因行组布局而变化。
 
 ## 验证
 

@@ -5,9 +5,11 @@
 #include "cspark/master/async_work.hpp"
 #include "cspark/master/control_timings.hpp"
 #include <map>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <tuple>
+#include <unordered_map>
 
 namespace cspark {
 // Prepared data has been validated but is not selected until the scheduler
@@ -19,7 +21,8 @@ struct PreparedTaskResult {
 };
 struct NetworkSchedulingCallbacks {
     std::function<void()> check_cancelled;
-    // Must serialize the action with query cancellation acceptance.
+    // Admit an exact send before cancellation closes admission. Accepted
+    // cancellation must drain all admitted actions before returning.
     std::function<void(const std::function<void()> &)> submit_fenced;
     std::function<void(RemoteTask &)> prepare_attempt;
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> prepare_result;
@@ -27,11 +30,19 @@ struct NetworkSchedulingCallbacks {
     std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
     std::function<void(const TaskIdentity &, const SchedulingWorker &)> profile;
     // Nonblocking cancellation fence for selection on the control thread.
-    // false means a concurrent submit owns the fence; retry the same candidate.
+    // false means the outcome lock is busy; retry the same candidate.
     std::function<bool(const std::function<void()> &)> select_fenced;
     // Query-specific immutable capability checks, after reservation and before
     // request preparation/submission. Managed queries run this on the I/O pool.
     std::function<void(const RemoteTask &, const SchedulingWorker &)> validate_worker;
+    // Explicit opt-in: preparation must only touch request-local or separately
+    // synchronized data. Legacy/stateful callbacks remain query-serial.
+    std::function<bool(const RemoteTask &)> concurrent_preparation;
+    // Optional split result pipeline: independent reads precede query-serial
+    // confirmation. Neither phase may select an Attempt itself.
+    std::function<std::vector<std::string>(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> read_result;
+    std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &,
+        const std::vector<std::string> &)> confirm_result;
 };
 
 class TaskSchedulerImpl;
@@ -67,11 +78,16 @@ public:
     // before the Coordinator releases outputs or callback owners.
     void detach();
     std::shared_ptr<ControlTimings> control_timings() const { return control_timings_; }
+    struct WorkStats { uint64_t task_steps = 0, maximum_turn_steps = 0; };
+    WorkStats work_stats() { auto lock = lock_state(); return work_stats_; }
 private:
     friend class TaskSchedulerImpl;
     std::vector<TaskSetEvent> advance();
     void drain_work();
-    void announce_ready(const std::vector<uint32_t> &occupied);
+    std::vector<SchedulingCandidate> resource_candidates(const std::vector<uint32_t> &occupied) const;
+    bool has_pending() const;
+    void resource_offers(std::vector<SchedulingCandidate> *shared = nullptr);
+    void announce_pending();
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
@@ -90,9 +106,15 @@ private:
     std::set<std::tuple<std::string, std::string, std::string>> reported_worker_losses_;
     std::vector<SchedulingWorker> worker_losses_;
     uint64_t next_task_set_ = 0;
+    uint64_t advance_cursor_ = 0;
+    bool admitting_ = false;
+    size_t turn_budget_ = 256;
     std::map<uint32_t, uint64_t> latest_round_;
     std::map<uint64_t, std::shared_ptr<TaskSetManager>> task_sets_;
     std::vector<RemoteAttempt> history_;
+    std::unordered_map<std::string, size_t> history_index_;
+    struct AttemptLocation { TaskSetManager *manager; size_t index; };
+    std::unordered_map<std::string, AttemptLocation> attempt_locations_;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
     std::recursive_mutex mutex_;
     std::condition_variable_any changed_;
@@ -100,11 +122,16 @@ private:
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
     std::function<void()> wake_scheduler_;
     bool preparation_busy_ = false, validation_busy_ = false;
+    static constexpr size_t preparation_limit_ = 2, result_read_limit_ = 2;
+    size_t preparations_ = 0, result_reads_ = 0;
+    static constexpr size_t submission_limit_ = 2, dispatch_pipeline_limit_ = 4;
+    size_t submissions_ = 0, dispatch_pending_ = 0;
     std::vector<std::future<void>> background_;
     std::exception_ptr failure_;
     std::vector<TaskSetEvent> delivered_;
     std::vector<SchedulingWorker> returned_losses_;
     std::shared_ptr<ControlTimings> control_timings_ = std::make_shared<ControlTimings>();
+    WorkStats work_stats_;
 };
 
 // Master-wide owner of all active query TaskSets. A single control thread applies
@@ -140,6 +167,7 @@ private:
     std::mutex mutex_;
     bool stopping_ = false;
     std::vector<std::weak_ptr<TaskSchedulerQuery>> queries_;
+    std::map<std::string, std::weak_ptr<TaskSchedulerQuery>> query_index_;
     std::thread control_;
 };
 } // namespace cspark

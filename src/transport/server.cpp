@@ -72,7 +72,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    struct Artifact { fs::path file; size_t readers = 0; bool retiring = false; };
+    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
@@ -171,19 +171,26 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                 }
                 if (initial) {
                     fs::path file;
+                    uint64_t offset = 0;
+                    std::optional<uint64_t> bytes;
                     {
                         std::lock_guard<std::mutex> lock(owner.mutex);
                         auto found = owner.objects.find(key);
                         if (!valid_key(key) || found == owner.objects.end() || found->second.retiring) {
                             Finish({grpc::StatusCode::NOT_FOUND, "unknown or retired artifact"}); return;
                         }
-                        file = found->second.file; ++found->second.readers; held = true;
+                        file = found->second.file; offset = found->second.offset; bytes = found->second.bytes;
+                        ++found->second.readers; held = true;
                     }
                     source.open(file, std::ios::binary);
                     if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable"}); return; }
-                    if (fs::file_size(file) != total) {
+                    const auto file_bytes = fs::file_size(file);
+                    if (offset > file_bytes || bytes.value_or(file_bytes) > file_bytes-offset ||
+                        bytes.value_or(file_bytes) != total) {
                         Finish({grpc::StatusCode::DATA_LOSS, "artifact size mismatch"}); return;
                     }
+                    source.seekg(static_cast<std::streamoff>(offset));
+                    if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact seek failed"}); return; }
                 }
                 if (!remaining) {
                     ++owner.files_sent; owner.bytes_sent.fetch_add(total);
@@ -273,12 +280,25 @@ grpc::ServerUnaryReactor *NetworkServer::dispatch(grpc::CallbackServerContext *c
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
     publish_batch({{key, file}});
 }
+void NetworkServer::publish_segment(const std::string &key, const fs::path &file, uint64_t offset, uint64_t bytes) {
+    publish_segments({{key, file, offset, bytes}});
+}
 void NetworkServer::publish_batch(const std::vector<std::pair<std::string, fs::path>> &files) {
+    std::vector<ArtifactPublication> publications;
+    publications.reserve(files.size());
+    for (const auto &file : files) publications.push_back({file.first, file.second, 0, {}});
+    publish_segments(publications);
+}
+void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &files) {
     require(!files.empty(), "empty publication batch");
     std::map<std::string, Impl::Artifact> staged;
     for (const auto &file : files) {
-        require(valid_key(file.first) && fs::is_regular_file(file.second), "invalid published file");
-        require(staged.emplace(file.first, Impl::Artifact{file.second}).second, "duplicate artifact key in batch");
+        require(valid_key(file.key) && fs::is_regular_file(file.file), "invalid published file");
+        const auto size = fs::file_size(file.file);
+        require(file.offset <= size && file.offset <= uint64_t(INT64_MAX) &&
+            file.bytes.value_or(size) <= size-file.offset, "invalid published segment bounds");
+        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes}).second,
+            "duplicate artifact key in batch");
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     for (const auto &file : staged)

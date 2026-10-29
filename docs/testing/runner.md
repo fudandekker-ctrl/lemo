@@ -35,7 +35,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
-| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（cspark、cspark_pg或cluster_membership_server_fixture）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
+| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（cspark、cspark_pg、cluster_membership_server_fixture 或 cluster_service_fixture）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 900 秒；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |
@@ -64,7 +64,7 @@ CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽�
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
 
-DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验，在两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
+DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 17.4、归档来源摘要和当前 Portal 补丁摘要。gRPC 1.76.0 及其固定 gitlink 依赖按 `scripts/grpc-sources.json` 的官方归档 SHA-256 和实际源码回执校验；BoringSSL当前使用官方GitHub镜像同一提交的固定归档SHA，未启用可选的`tree_sha256`替代校验；获取来源和等价树核验见[gRPC来源说明](../work-items/grpc-transport.md#固定提交的归档校验)。两种工具链内分别构建。Python 固定 DuckDB 2.0.0 / PyIceberg 0.10.0 / PyArrow 26.0.0 / Moto 5.2.4 / grpcio 1.76.0 / Protobuf 6.33.0，扩展核对固定压缩归档与解压内容，并实际加载。Hudi 与 metadata oracle 使用源码摘要命名的独立安装，记录源码和构建输出摘要，旧 oracle 缺少匹配证据时重新准备到独立目录。元信息构建也与 `.deps/metadata-build` 分离。
 
 入口本身可由 Python 3.9+ 执行；固定 DuckDB/PyArrow 测试包要求用于 venv 的解释器 ≥3.11，缺少兼容解释器时在安装前报错。`--cache-from` 可只读复制固定 gRPC 源码归档，也可复用旧 metadata 构建缓存中的 CRoaring/Nanoarrow/utf8proc/nlohmann-json 下载包，经 bootstrap 固定摘要校验后使用本地 URL，不复用原构建和对象文件。
 
@@ -90,4 +90,23 @@ CSPARK_MEMBERSHIP_REMOTE_CONFIG=/ops/membership.json \
 
 构建容器限1核/2GiB，master限1核/1GiB，发生器限0.75核/768MiB；不调整宿主文件描述符或网络参数。既有镜像、依赖、服务和数据只读保留；finally仅停止/移除本轮记录的容器，目录、日志及制品继续保留。报告同时保存源码清单、原生准备记录、分阶段成员与延迟、容器资源和清理结果。通过只证明该受限环境中的真实协议控制面场景，不代表万台物理机器、完整Worker客户端或SQL执行容量。
 
+## 显式跨机 TaskSet 验证
+
+`scheduler_remote` 必须按名称选择，不随 `all` 或 `system` 自动访问远端。它使用 runner 的固定 Python；新建远端构建前，须经本地 runner 准备固定 gRPC 归档缓存 `.deps/grpc-downloads`，入口校验摘要后传入远端独立 checkout，在断网构建容器内沿同一 bootstrap 准备源码，不复用其他 checkout 的对象文件。先由操作端建立 SSH control sockets，再用 `CSPARK_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
+
+```sh
+python3 scripts/run_tests.py --tests scheduler_remote --list
+CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
+  python3 scripts/run_tests.py --tests scheduler_remote --prepare-timeout 3600 --jobs 1 --build-jobs 1
+```
+
+配置字段由 `scripts/test_scheduler_remote.py` 校验：`master`、`build`、两个 `workers` 合计三台主机；`images` 按主机指定已有镜像；`dependencies` 在构建主机提供含 `duckdb/`、`pg/` 的只读目录；`root` 必须为新的 `/tmp/cspark-taskset-*`，`name` 为独立同前缀容器名，`output` 必须位于本 checkout 的 `runs/`。
+
+原生构建和 Linux 聚焦测试经远端同一 runner 执行，构建容器限 1 核/2 GiB、单构建与测试任务、低 CPU 和 I/O 优先级。额外运行制品通过 `--prepare-target cspark --prepare-target cluster_service_fixture` 登记，不复用其他 checkout 的 build。master 限 0.5 核/512 MiB；两个 Worker 分别限 0.25/0.5 核及各 512 MiB，每个 Worker 一个槽位、一个计算线程、64 MB DuckDB 预算。运行进程使用新目录和动态端口，不改变宿主防火墙、资源设置或现有服务。
+
+测试编译器只接受固定 fixture，不走 PG SQL 绑定；一行 Parquet 来源在独立目录生成，经真实 Worker 计算及 master 结果交接。场景包括预热、单查询 128/512/2048 Task、四查询各 128 Task、运行中取消及取消后的再次查询。成功结果按行数和值校验，派发日志检查 FIFO，注册表检查容量和预留回收；进程 CPU/RSS/HWM、容器限制及原始日志随报告保存。fixture 的准入等待保持 15 秒，不为大批次放宽；查询失败会记录原状态并继续其余场景，整项测试仍返回失败。CLI 客户端在 master 容器内执行，分享其 CPU 配额；master 进程 CPU 不包含 CLI 子进程 CPU，因此这些样本不能当作独立 master 的极限吞吐。该入口是两台真实 Worker 的物理跨机证据，不代表大规模 Worker 数、SQL 优化器性能或其他服务不受任何系统噪声影响。
+
+结束或失败时仅停止并移除本轮带专属标签的容器，保留目录、源码清单、失败构建与查询证据。已有容器、镜像、依赖安装和数据保持原状；跨机库包记录确切构建制品和依赖摘要。
+
+同一制品补齐剩余场景时可在独立配置中给出 `cases` 子集，以及 `reuse` 的原远端 `root`、本地 `source_manifest`、`release_manifest`、`native_log`。入口核对运行/fixture/构建源码和三台主机上的全部制品摘要，并确认原 Linux 检查通过后，只读挂载原 release；新运行仍使用新的 root、name 和 output。不得通过复用跳过已变化制品的验证，也不覆盖先前失败报告。
 成员 gRPC 工具：`membership_wire` 是本机双 Worker 协议检查。显式选择 `membership_remote` 前须通过 runner 准备本地 native 制品，生成 `build/.../generated/transport_pb2.py` 并保留 `.deps/grpc-downloads` 固定归档；远端 load image 需预装 grpcio 1.76.0 / protobuf 6.33.0。runner 使用固定 Python，传送生成消息及校验过的归档，远端保持原有资源与故障约束，不自动触发远端测试。

@@ -4,13 +4,13 @@
 
 ## 服务与消息
 
-固定 gRPC 1.76.0，源码提交 `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`；依赖版本沿该提交的 gitlink 固定，官方源码归档 SHA-256 记录于 `scripts/grpc-sources.json`，BoringSSL 的 Gitiles 归档含生成时间戳，额外固定文件名、类型、权限、链接及文件内容的 SHA-256，允许仅归档时间戳不同；任何内容变化仍拒绝。准备及配置核对实际源码 provenance。主 C++17 与独立元信息 C++23 各自构建，不跨工具链链接对象。
+固定 gRPC 1.76.0，源码提交 `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`；依赖版本沿该提交的 gitlink 固定，官方源码归档 SHA-256 记录于 `scripts/grpc-sources.json`；BoringSSL 同一固定提交使用官方 GitHub 镜像的固定 SHA-256 归档，保留 main 的可选完整归档树摘要校验能力。准备及配置核对实际源码 provenance。主 C++17 与独立元信息 C++23 各自构建，不跨工具链链接对象。
 
 业务接口由 `proto/transport.proto` 的 `Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 服务声明，计划、表达式、Schema、Task 和结果清单使用 `proto/values.proto` 的结构化消息。每项操作有自己的请求和响应；不存在 command/body 或 status/body 通用信封。PG 的本地 C ABI、保存计划、检查点及事务日志继续使用其各自的本地格式，不作为 RPC 正文传输。
 
 普通 gRPC 消息上限为 8 MiB 加 1 KiB；角色可有更小上限。队列/配额耗尽使用 RESOURCE_EXHAUSTED，传输不可达、deadline 和取消仍按结果未知处理。应用错误使用结构化状态：Catalog 的 ABORTED 表示确定版本冲突，ALREADY_EXISTS 表示其他冲突；元信息客户端把 INVALID_ARGUMENT、ALREADY_EXISTS、NOT_FOUND、DATA_LOSS、FAILED_PRECONDITION、UNIMPLEMENTED、PERMISSION_DENIED 分别映射到原领域错误。Worker 客户端把进程代不符及 Attempt 不存在保持为 NetworkError，供原调度核对处理。Query 执行及消费错误的 SQLSTATE 在类型化响应中表达，不从消息文本猜测。
 
-`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度，客户端核对 chunk 与总长度。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
+`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
 
 内部节点和调用工具必须使用匹配的服务定义；开发阶段不保留旧 TCP 或通用 Call 的网络回退。
 
@@ -30,7 +30,7 @@
 
 服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
 
-批量 artifact 发布先验证全部文件与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
+`publish_batch` 的整文件与 `publish_segments` 的整文件/区间混合批次先验证全部文件、区间边界与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
 
 控制队列满或服务停止时返回 RESOURCE_EXHAUSTED；已取消且尚未派发的请求不执行 handler。已经执行的 handler 不因客户端 deadline 自动回滚。关闭服务取消 RPC，等待 callback/工作作业结束，再销毁服务资源。
 

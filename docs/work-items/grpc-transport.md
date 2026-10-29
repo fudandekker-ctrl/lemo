@@ -8,7 +8,7 @@
 
 ## 固定上游与实际检查
 
-采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
+采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。BoringSSL同一固定提交的Gitiles归档存在动态tar元数据，改用官方GitHub镜像同一提交的固定SHA归档，源码树等价核验见下节。保留main的可选完整归档树摘要校验能力，但当前BoringSSL pin仅配置固定归档SHA，不启用摘要替代。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
 
 已检查固定源码：
 
@@ -31,7 +31,7 @@
 
 Shuffle 对照 Spark 4.0.1 的 `core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala` 及同路径测试 Suite：损坏块不能作为成功输入，FetchFailed 必须保留块/生产者身份并交原调度恢复。这里沿用已有不可变文件 SHA-256、输入索引和 DAGScheduler 失效路径，不引入 Spark 的 Netty、checksum 诊断 RPC 或另一个 Attempt 权威。所有 Exchange 输入的摘要从 Tracker 经 SubmitTask 到 Reader，缓存资格另行表达；在下载、流水消费及缓存之前校验。保存 Remote v8 和已有检查点读取代码也核对全部输入摘要；这不恢复已退出 master 的查询接管能力。当前运行时仍按既有 DAG/Attempt 处理 FetchFailed，进程重启恢复不在此次验收范围。
 
-BoringSSL 固定提交未升级。Gitiles 的归档生成时间戳导致归档 SHA 不同，bootstrap 增加固定内容摘要：覆盖路径、成员类型、权限、链接和文件字节，不把仅时间戳变化当作源码变化；文件/模式/链接变化及损坏下载仍拒绝。主 C++17 与独立 C++23 仍分别编译，不复用另一活动 checkout 的构建对象。
+BoringSSL 固定提交未升级，整合时保留 main 已核验的官方 GitHub 镜像归档与统一归档树校验实现，撤去本分支重复的内容摘要实现；主 C++17 与独立 C++23 仍分别编译，不复用另一活动 checkout 的构建对象。
 
 类型化迁移的聚焦验证已覆盖普通 Shuffle 同长度损坏拒绝、无摘要输入拒绝、控制队列隔离、缓存引用淘汰、结果游标、成员上报/重连、Worker 资源、PG Catalog 响应丢失、元信息事务/故障和工具适配。模块边界、文档链接与 runner 契约检查通过；迭代报告按各自制品解释。最终验收使用完整注册集合，因为这次改变公共 transport、计划/Task/结果表示及全部角色消费者，无法仅凭局部入口限定交互影响。
 
@@ -45,7 +45,7 @@ BoringSSL 固定提交未升级。Gitiles 的归档生成时间戳导致归档 S
 - 唯一失败为 cluster_service 在等待四个全局预留时错过观测窗口。保留的事件显示两组任务确有约 0.29 秒同时运行；逐次启动 CLI 查询会错过这一短窗口。仅将该小段提交/成员观测改为复用同一类型化连接，保留原 500000000 行 range 工作量、Worker SIGKILL、重试、旧 Attempt 排除及全部断言。
 - 最终专项报告：`runs/test-runner/20261029T164642Z-114bb2ba/report.json`，cluster_service 以 22.44 秒通过。所用 cspark、cluster_service_fixture、aggregate_contract_fixture 的 SHA-256 均与完整报告一致；最后没有改变生产实现，因此复用完整集合中其他 124 项证据，没有重跑全套。不能将这两个报告描述成“一次完整回归全绿”。
 
-剩余边界：没有验证物理多机或万级节点性能、Linux 发布包、TLS/认证、混合版本升级，也没有启用已退役的 master 重启查询接管测试。固定上游及采用/保留差异见上文；本次不声称迁移 Spark RPC 或整个 Shuffle 实现。交付分支为 `codex/typed-grpc`，改动尚未提交或推送。
+剩余边界：没有验证物理多机或万级节点性能、Linux 发布包、TLS/认证、混合版本升级，也没有启用已退役的 master 重启查询接管测试。固定上游及采用/保留差异见上文；本次不声称迁移 Spark RPC 或整个 Shuffle 实现。交付分支为 `codex/typed-grpc`，实现已提交，合并与后续验证见下文；未推送。
 
 ## 初始传输替换的历史验证
 
@@ -65,3 +65,7 @@ BoringSSL 固定提交未升级。Gitiles 的归档生成时间戳导致归档 S
 保留 main 的成员 lease/report 围栏、Worker 资源和暂存清理、artifact 批量原子登记。原下载连接池由 gRPC data channel 复用承接；成员压力工具切换同一 gRPC 服务。检查固定上游 `src/core/server/server.cc` 的 ConnectionQuota 和 `channel_arg_names.h`，以公开 incoming connection 参数保留服务连接额度，POSIX backlog 由框架读取系统配置。新增本地真实 master/双模拟 Worker 检查；远端万级 gRPC 尚未验证。
 
 整合制品验证：`runs/test-runner/20261029T145317Z-0c3c4237/report.json`，主入口 10/10（transport_rpc、worker_local_plan、worker_node、worker_resources、cluster_registry、cluster_membership_scale、cluster_membership_gc、membership_wire、cluster_service、pg_network_frontend），独立 metadata_runtime 1/1，deployment/documentation/resident_binding/runner 4/4 辅助入口通过。新 membership_wire 覆盖反向 inventory、lease 注册、report 心跳、重连与过期身份拒绝；不代表万级容量验证。main 未改动的规划/执行代码复用其已有验证，不额外重跑完整业务集合。
+
+## 固定提交的归档校验
+
+BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。Gitiles 的动态归档包含生成时刻的 tar 时间戳，两次获取的归档摘要不同，不适合作为固定下载摘要；改用官方 GitHub 镜像同一提交的 codeload 归档，SHA-256 为 `b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e`。实际读取官方提交 JSON，并对归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，Gitiles 和 GitHub 归档重构出的根树均为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。
