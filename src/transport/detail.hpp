@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <filesystem>
 #include "cspark/transport/endpoint.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <arpa/inet.h>

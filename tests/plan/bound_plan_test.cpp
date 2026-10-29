@@ -268,6 +268,25 @@ void relational_boundaries() {
     check(select_relational_implementation(sorted,6,{d.output},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Preserve);
     check(select_relational_implementation(sorted,6,{{}},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Gather);
 }
+void scalar_cross_distribution() {
+    using namespace cspark;
+    auto scalar=relational_scalar_cross_fixture();BoundGraphView view(scalar);
+    RelationalProperties one;one.partitioning=OutputPartitioning::Single;
+    const auto automatic=select_relational_implementation(view,3,{one,{}},JoinStrategy::Auto);
+    check(automatic.inputs[0].distribution==DataDistribution::Broadcast);
+    check(automatic.output.partitioning==OutputPartitioning::Unknown);
+    const auto forced=select_relational_implementation(view,3,{one,{}},JoinStrategy::BroadcastRight);
+    check(forced.inputs[1].distribution==DataDistribution::Broadcast && forced.output.partitioning==OutputPartitioning::Single);
+    auto ordinary=relational_nested_loop_fixture();BoundGraphView plain(ordinary);
+    check(select_relational_implementation(plain,3,{one,{}},JoinStrategy::Auto).inputs[1].distribution==DataDistribution::Broadcast);
+    RelationalProperties hash;hash.partitioning=OutputPartitioning::Hash;hash.key_field=17;
+    auto &join=scalar.graph->operators.nodes[2];
+    auto &expr=join.expressions[2];auto column=*expr;column.relation_id=1;expr=std::make_shared<const BoundExpression>(column);
+    BoundGraphView hash_view(scalar);
+    const auto preserved=select_relational_implementation(hash_view,3,{one,hash},JoinStrategy::Auto);
+    check(preserved.output.partitioning==OutputPartitioning::Hash && preserved.output.key_field==73);
+}
+
 void relational_provenance() {
     const auto relation = relational_join_fixture();
     const auto unchanged = encode_bound_plan(relation);
@@ -635,6 +654,14 @@ void rbo_rules() {
     auto shared_narrow=narrow;shared_narrow.format_version=5;shared_narrow.graph->shared_roots={3};
     const auto preserved=optimize_bound_graph(shared_narrow,prune);BoundGraphView sv(preserved.plan);
     check(sv.node(3).schema==ng.nodes[2].schema);
+    for(bool checked_expression:{false,true}) {
+        auto cross=checked_expression?checked_output:narrow;
+        cross.graph->operators.version=4;cross.graph->operators.nodes[2].kind=LocalNodeKind::NestedLoopJoin;
+        const auto result=optimize_bound_graph(cross,prune);BoundGraphView cv(result.plan);
+        check(cv.node(3).schema.size()==(checked_expression?2:1));
+        check(changed(result,"prune_join_input"));
+        check(result.plan.graph->sources[0].definition.schema.size()==3);
+    }
     auto exhausted=narrow;
     exhausted.graph->operators.nodes.back().id=UINT32_MAX;
     exhausted.graph->operators.outputs[0].node=UINT32_MAX;
@@ -1475,7 +1502,7 @@ int main() {
         finite_partition_window_distribution();
         legacy_source_binding_contract();
         source_descriptor_contract();
-        relational_boundaries();
+        relational_boundaries();scalar_cross_distribution();
         relational_provenance();
         relational_rules();
         projection_normalization_rules();
