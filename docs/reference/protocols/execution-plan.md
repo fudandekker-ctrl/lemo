@@ -113,3 +113,12 @@ PG 可选聚合入口由 lower_native_aggregate 组合完整组或分段路径�
 ## AQE 与内存权威
 
 当前执行态仅在 master 内存中维护，不提供查询重启恢复。计划 codec 仍用于通信、诊断和独立 Owned 快照校验；输出文件不能授权恢复或新的 Attempt。AQE 候选以活跃图、有效生产者 generation 和已选结果校验后安装，不等待持久修订。详见[master 设计](../../design/master.md#45-aqe-的持续迁移与验证边界)。历史持久链格式和旧反例仅为历史证据，不是当前支持承诺。
+
+
+## 原生 RowLocal 的分支窄依赖
+
+原生 RowLocal 输入新增对既有 Narrow/read_group 的受控使用。每个逻辑分支组引用一个生产
+Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端的全部输出。UNION ALL 的不同
+分支通过 read_group 区分，不能因计算片段使用同一个输入端口而混淆数据集；单个 Task 仍只执行
+它固定的父分区。共享 CTE 消费者沿相同生产端建立独立依赖，选中 Attempt 与失效恢复仍由 master 维护。
+没有新增持久化字段，使用既有分组读取格式；HashDistinct 片段另由 Task13 能力标记。

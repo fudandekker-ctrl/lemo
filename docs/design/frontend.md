@@ -70,10 +70,17 @@ master 从完整描述构造 DuckDB QueryNode，再进行原生绑定和优化�
 避免外层过滤/列裁剪前提前计算可失败表达式。显式 MATERIALIZED CTE 保留原生物化偏好，
 共享定义保持同一身份。递归 CTE、相关/lateral 查询、DISTINCT ON 仍未开放。
 
-分布式切分保留集合分支和嵌套排序/截断边界；UNION/DISTINCT 的原生合并片段在完整 Gather 域执行，
-不会将分区局部去重作为最终去重。保留的物化 CTE 区域首版完整 Gather 后在单 Task 中运行，
-由 DuckDB 处理 producer/ref，每个 Attempt 内共享生产，不代表跨 Stage 的共享物化优化已实现。
-这些组合图需要原生格式 6 / Task v12，Worker 重建核对实际图能力，旧 Worker 在派发前拒绝。
+分布式切分保留集合分支和嵌套排序/截断边界。UNION ALL 沿既有 Narrow 拼接分支分区，
+用 read_group 保留分支来源身份及完整覆盖。可证明普通 DISTINCT 按真实去重键分桶，
+每个消费桶读取所有生产者对应桶，DuckDB 继续比较完整元组；UNION DISTINCT 沿分区拼接后同一路径去重。
+该分布证明使用原生格式 7 / Task v13；不具备证明的组合保留格式 6 / Task v12 的完整 Gather。
+
+可证明求值安全的物化 CTE 生产子树单独降低一次，多引用通过固定端口绑定同一生产输出，
+各消费域独立执行过滤/投影，不能仅因引用同一 CTE 合并不同计算。选中输出丢失后沿原 Stage/Task
+依赖失效与重算，不新增共享结果或恢复权威。DuckDB 允许所有消费者提前停止后不再计算生产者，
+因此可能提前报错或需求域不具备证明的区域保留原生完整区域回退，不强行改成提前完整计算。
+范围、上游依据和验证见[分布式组合记录](../work-items/native-composition-distribution.md)。
+Worker 重建核对实际图和分区能力，旧 Worker 在派发前拒绝所需的新格式。
 普通 Join/聚合/Top-N 的旧分区证明和编码保持原合同。
 范围与验证见[查询组合记录](../work-items/native-query-composition.md)。
 

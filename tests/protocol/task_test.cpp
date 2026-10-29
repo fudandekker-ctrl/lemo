@@ -1,5 +1,6 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/protocol/task.hpp"
+#include "cspark/plan/plan.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include "cspark/executor/executor.hpp"
 
@@ -124,6 +125,39 @@ void protocol_tests(const fs::path &root) {
         auto partitioned=native; partitioned.native_fragment->format_version=2;
         partitioned.native_fragment->partitioning.scope=cspark::NativePartitionScope::RowLocal;
         partitioned.output_ports={{0,cspark::OutputLayout::Hash,5,0,1}};
+        // UNION ALL preserves each branch's partition domain through explicit
+        // native Narrow groups; the same proxy port is not a dataset identity.
+        cspark::ExecutionPlan union_plan;union_plan.partition_count=2;
+        union_plan.partition_rule=cspark::PartitionRule::DuckDBHash;union_plan.result_stage=3;
+        auto rows=*partitioned.native_fragment;
+        for(uint32_t side=1;side<=2;++side) {
+            cspark::PlanStage stage;stage.id=side;stage.native_fragment=rows;
+            for(uint32_t index=0;index<2;++index) {
+                cspark::PlanTask task;task.id=index;
+                cspark::PlanInput input;input.file=root/("branch-"+std::to_string(side)+"-"+std::to_string(index)+".parquet");
+                task.inputs.push_back(input);task.input_ports={{1,{0},cspark::PartitionReadKind::Source,0}};
+                task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};stage.tasks.push_back(std::move(task));
+            }
+            union_plan.stages.push_back(std::move(stage));
+        }
+        cspark::PlanStage stitched;stitched.id=3;stitched.native_fragment=rows;
+        for(uint32_t side=1;side<=2;++side)for(uint32_t index=0;index<2;++index) {
+            cspark::PlanTask task;task.id=static_cast<uint32_t>(stitched.tasks.size());
+            cspark::PlanInput input;input.producer=cspark::ProducerPartition{side,index,0,0};
+            task.inputs.push_back(input);task.input_ports={{1,{0},cspark::PartitionReadKind::Narrow,0,side}};
+            task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};stitched.tasks.push_back(std::move(task));
+        }
+        union_plan.stages.push_back(std::move(stitched));cspark::validate_plan(union_plan);
+        require(cspark::encode_plan(cspark::decode_plan(cspark::encode_plan(union_plan,"native-union"),"native-union"),"native-union")==
+            cspark::encode_plan(union_plan,"native-union"),"native Narrow groups roundtrip");
+        auto missing_union=union_plan;missing_union.stages.back().tasks.pop_back();
+        rejects([&]{cspark::validate_plan(missing_union);},"incomplete native Narrow branch");
+        auto duplicate_union=union_plan;duplicate_union.stages.back().tasks[1].inputs[0]=duplicate_union.stages.back().tasks[0].inputs[0];
+        rejects([&]{cspark::validate_plan(duplicate_union);},"repeated native Narrow block");
+        auto mixed_union=union_plan;for(auto &task:mixed_union.stages.back().tasks)task.input_ports[0].read_group.reset();
+        rejects([&]{cspark::validate_plan(mixed_union);},"native Narrow input mixes datasets without provenance");
+        auto invalid_group=union_plan;invalid_group.stages.back().tasks[0].input_ports[0].kind=cspark::PartitionReadKind::Source;
+        rejects([&]{cspark::validate_plan(invalid_group);},"native source uses Narrow group");
         const auto version7=cspark::encode_task_spec(partitioned);
         require(version7.rfind("CSPARK_TASK 7\n",0)==0 &&
             cspark::encode_task_spec(cspark::decode_task_spec(version7))==version7,"native Hash Task v7 roundtrip");
@@ -167,6 +201,24 @@ void protocol_tests(const fs::path &root) {
         const auto version12=cspark::encode_task_spec(composition);
         require(version12.rfind("CSPARK_TASK 12\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version12))==version12,
             "native composition Task v12 roundtrip");
+        auto distinct=composition;distinct.native_fragment->format_version=7;
+        distinct.native_fragment->state_codec=false;
+        distinct.native_fragment->partitioning={cspark::NativePartitionScope::HashDistinct,{{1,1}}};
+        const auto version13=cspark::encode_task_spec(distinct);
+        require(version13.rfind("CSPARK_TASK 13\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version13))==version13,
+            "native HashDistinct Task v13 roundtrip");
+        auto downgraded13=version13;downgraded13.replace(0,std::string("CSPARK_TASK 13").size(),"CSPARK_TASK 12");
+        rejects([&]{cspark::decode_task_spec(downgraded13);},"HashDistinct accepted Task v12 downgrade");
+        for(unsigned which=0;which<6;++which) {
+            auto bad=distinct;
+            if(which==0)bad.native_fragment->composition=false;
+            if(which==1)bad.native_fragment->partitioning.keys.clear();
+            if(which==2)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::Single;
+            if(which==3)bad.native_fragment->format_version=6;
+            if(which==4)bad.native_fragment->state_codec=true;
+            if(which==5)bad.native_fragment->partitioning.keys[0].field=999;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid distributed DISTINCT contract");
+        }
         auto downgraded12=version12;downgraded12.replace(0,std::string("CSPARK_TASK 12").size(),"CSPARK_TASK 11");
         rejects([&]{cspark::decode_task_spec(downgraded12);},"composition accepted Task v11 downgrade");
         auto missing_composition=composition;missing_composition.native_fragment->composition=false;

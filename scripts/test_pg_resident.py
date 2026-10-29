@@ -663,6 +663,49 @@ def main():
                 actual=query(body)
                 assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
                 assert 'planning_path native' in distributed_explain(body)
+            # Distributed set operations retain complete key groups without a central merge.
+            distributed_sets=[
+                ('SELECT DISTINCT user_id FROM business.native_values',True),
+                ('SELECT DISTINCT user_id,amount FROM business.native_values',True),
+                ("SELECT DISTINCT CASE WHEN user_id IS NULL THEN NULL::TEXT WHEN user_id<3 THEN 'a'::TEXT ELSE '你好'::TEXT END AS k FROM business.native_values",False),
+                ('SELECT DISTINCT CAST(amount AS NUMERIC(18,2)) AS k FROM business.native_values',True),
+                ('SELECT DISTINCT CAST(user_id AS DOUBLE PRECISION) AS k FROM business.native_values',True),
+                ('SELECT user_id,amount FROM business.native_values UNION SELECT user_id,amount FROM business.orders WHERE user_id<4',True),
+                ('SELECT DISTINCT u.user_id,u.amount FROM (SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4) u',True)]
+            for body,numeric in distributed_sets:
+                actual=query(body);expected_sets=native_expected(body)
+                assert (numeric_bag(actual)==numeric_bag(expected_sets.elements()) if numeric else Counter(map(tuple,actual))==expected_sets),(body,actual)
+                distributed=distributed_explain(body)
+                assert 'bucket-local complete tuple deduplication' in distributed and 'required_task_protocol 13' in distributed,(body,distributed)
+                assert all(line.split()[line.split().index('kind')+1]!='2' for line in distributed.splitlines() if line.startswith('exchange ')),(body,distributed)
+            distributed_union='SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4'
+            assert numeric_bag(query(distributed_union))==numeric_bag(native_expected(distributed_union).elements())
+            union_plan=distributed_explain(distributed_union)
+            assert 'narrow branch partitions / no Gather' in union_plan and 'dependency_group ' in union_plan,union_plan
+            assert all(line.split()[line.split().index('kind')+1]!='2' for line in union_plan.splitlines() if line.startswith('exchange ')),union_plan
+            distributed_shared='WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x WHERE user_id<3 UNION ALL SELECT user_id FROM x WHERE user_id>=2 OR user_id IS NULL'
+            assert numeric_bag(query(distributed_shared))==numeric_bag(native_expected(distributed_shared).elements())
+            shared_plan=distributed_explain(distributed_shared);shared_users={};consumer_stage=None
+            for line in shared_plan.splitlines():
+                if line.startswith('stage '):consumer_stage=int(line.split()[1])
+                if line.startswith('producer '):shared_users.setdefault(int(line.split()[1]),set()).add(consumer_stage)
+            assert any(len(users)>=2 for users in shared_users.values()),shared_plan
+            assert 'native materialized CTE region / complete Gather' not in shared_plan,shared_plan
+            fallible_shared='WITH x AS MATERIALIZED (SELECT CASE WHEN amount>8192 THEN abs(0::BIGINT-amount-9223372036854767615::BIGINT) ELSE amount END AS v FROM business.native_hot) (SELECT v FROM x LIMIT 1) UNION ALL (SELECT v FROM x LIMIT 1)'
+            # Direct CTE producer prefetch can race LIMIT cancellation. Retain
+            # the exact LIMIT graph as an Explain-only boundary check; require
+            # deterministic runtime failure only when all producer rows are demanded.
+            fallible_plan=distributed_explain(fallible_shared)
+            assert 'materialized CTE region / complete Gather' in fallible_plan,fallible_plan
+            demanded_shared=fallible_shared.replace(' LIMIT 1','')
+            demanded_rows,demanded_errors,_,_=client.query(demanded_shared)
+            assert demanded_errors and not demanded_rows and 'Overflow' in demanded_errors[0]['M'],(demanded_rows,demanded_errors)
+            demanded_oracle_error=None
+            try:native_expected(demanded_shared)
+            except duckdb.OutOfRangeException as error:demanded_oracle_error=str(error)
+            assert demanded_oracle_error and 'Overflow' in demanded_oracle_error,demanded_oracle_error
+            pruned_shared='WITH x AS MATERIALIZED (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'
+            assert numeric_bag(query(pruned_shared))==numeric_bag(native_expected(pruned_shared).elements())
             composition_parameter='WITH x AS MATERIALIZED (SELECT user_id FROM business.orders WHERE user_id<$1) SELECT DISTINCT u.user_id FROM (SELECT user_id FROM x UNION ALL SELECT user_id FROM x) u ORDER BY u.user_id NULLS LAST LIMIT $2 OFFSET $3'
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_composition(bigint,bigint,bigint) AS '+composition_parameter)
             for values in [(6,3,1),(0,5,0),(None,3,0),(6,None,999),(6,0,0)]:

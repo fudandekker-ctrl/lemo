@@ -772,6 +772,46 @@ void global_order_stage_contracts() {
         "unrepresentable candidate bound must retain global-only slicing");
 }
 
+void distributed_composition_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    const NativeTaskSource a{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> sources{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
+    const Schema output{{1,"k",{},true}};
+    auto compile=[&](const std::string &sql) {
+        auto graph=plan_native_query(connection,parse(connection,sql));std::vector<NativeSourceFiles> active;
+        for(const auto &definition:native_fragment_sources(*graph.root))active.push_back(sources.at(definition.port-1));
+        return lower_native_query(connection,graph,active,output,5);
+    };
+    for(const auto &sql:std::vector<std::string>{"SELECT DISTINCT k FROM cspark_fragment_input_1()",
+        "SELECT k FROM cspark_fragment_input_1() UNION SELECT k FROM cspark_fragment_input_2()"}) {
+        const auto plan=compile(sql);const auto &final=plan.stages.back();
+        require(final.native_fragment->partitioning.scope==NativePartitionScope::HashDistinct &&
+            final.native_fragment->format_version==7 && final.tasks.size()==5,"DISTINCT must own complete duplicate-key buckets");
+        require(std::all_of(final.tasks.begin(),final.tasks.end(),[](const auto &task){return task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Shuffle;}),
+            "DISTINCT must consume keyed Shuffle input");
+        require(std::none_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return std::any_of(stage.exchanges.begin(),stage.exchanges.end(),[](const auto &edge){return edge.kind==ExchangeKind::Gather;});}),
+            "eligible DISTINCT must not Gather");
+        auto missing=plan;missing.stages.back().tasks[0].inputs.pop_back();missing.stages.back().tasks[0].input_ports[0].inputs.pop_back();
+        fails([&]{validate_plan(missing);},"coverage");
+    }
+    const auto all=compile("SELECT k FROM cspark_fragment_input_1() UNION ALL SELECT k FROM cspark_fragment_input_2()");
+    require(all.stages.back().tasks.size()==4 && all.stages.back().native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
+        "UNION ALL must concatenate parent partitions");
+    require(std::all_of(all.stages.back().tasks.begin(),all.stages.back().tasks.end(),[](const auto &task){return task.input_ports[0].kind==PartitionReadKind::Narrow && task.input_ports[0].read_group.has_value();}),
+        "UNION ALL branch identity/partition mapping missing");
+    const auto shared=compile("WITH q AS MATERIALIZED (SELECT k FROM cspark_fragment_input_1()) SELECT k FROM q UNION ALL SELECT k FROM q");
+    size_t source_files=0;std::map<uint32_t,std::set<uint32_t>> consumers;
+    for(const auto &stage:shared.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs) {
+        source_files+=!input.file.empty();if(input.producer)consumers[input.producer->stage_id].insert(stage.id);
+    }
+    require(source_files==2 && std::any_of(consumers.begin(),consumers.end(),[](const auto &entry){return entry.second.size()>=2;}),
+        "shared CTE producer must execute once and fan out selected partitions");
+    const auto fallible=compile("WITH q AS MATERIALIZED (SELECT k,abs(v) AS x FROM cspark_fragment_input_1()) SELECT k FROM q LIMIT 1");
+    require(fallible.strategy_reason.find("demand-sensitive")!=std::string::npos,"fallible single-reference CTE lost native demand boundary");
+}
 void composition_stage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr);d::Connection connection(database);
@@ -791,8 +831,9 @@ void composition_stage_contracts() {
         auto lowered=lower_native_query(connection,graph,active,output,5);validate_plan(lowered);
         require(!lowered.stages.empty(),"composition produced no stages");
         if(sql.find("UNION")!=std::string::npos || sql.find("DISTINCT")!=std::string::npos) {
-            require(std::any_of(lowered.stages.begin(),lowered.stages.end(),[](const auto &stage){return stage.native_fragment->composition;}),
-                "composition graph missing new Worker capability");
+            if(sql.find("UNION ALL")==std::string::npos || sql.find("DISTINCT")!=std::string::npos)
+                require(std::any_of(lowered.stages.begin(),lowered.stages.end(),[](const auto &stage){return stage.native_fragment->composition;}),
+                    "composition graph missing new Worker capability");
             auto wire=serialize_native_fragment(connection,graph);require(wire.composition,"composition capability not inferred");
             auto downgraded=wire;downgraded.composition=false;
             auto bindings=[&](){std::vector<NativeFragmentInput> result;
@@ -922,6 +963,7 @@ int main() {
         single_source_stage_contracts();
         native_query_compile_contracts();
         composition_stage_contracts();
+        distributed_composition_contracts();
         global_order_stage_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";
         return 0;

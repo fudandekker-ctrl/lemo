@@ -3,8 +3,10 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_distinct.hpp>
 #include <algorithm>
 #include <stdexcept>
+#include <set>
 
 namespace cspark {
 namespace {
@@ -143,6 +145,25 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             requirements.children[0] = {NativeDistributionKind::Hash, buckets, lhs};
             requirements.children[1] = {NativeDistributionKind::Hash, buckets, rhs};
             break;
+        }
+    }
+    if(op.type==O::LOGICAL_DISTINCT && op.children.size()==1) {
+        const auto &distinct=op.Cast<duckdb::LogicalDistinct>();
+        std::set<uint32_t> fields;
+        bool full=distinct.distinct_type==duckdb::DistinctType::DISTINCT && !distinct.order_by &&
+            distinct.distinct_targets.size()==op.children[0]->types.size() && !distinct.distinct_targets.empty();
+        for(const auto &target:distinct.distinct_targets) {
+            const auto index=field(*op.children[0],*target);
+            full=full && index && fields.insert(index.value_or(0)).second;
+        }
+        if(full) {
+            const auto &key=*distinct.distinct_targets[0];const auto &type=key.GetReturnType();const auto id=type.id();
+            const bool supported=integral(type) || id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL ||
+                id==duckdb::LogicalTypeId::FLOAT || id==duckdb::LogicalTypeId::DOUBLE ||
+                (id==duckdb::LogicalTypeId::VARCHAR && duckdb::StringType::GetCollation(type).empty()) ||
+                id==duckdb::LogicalTypeId::DATE || id==duckdb::LogicalTypeId::TIMESTAMP || id==duckdb::LogicalTypeId::TIMESTAMP_TZ ||
+                id==duckdb::LogicalTypeId::TIME || id==duckdb::LogicalTypeId::UUID || id==duckdb::LogicalTypeId::BLOB;
+            if(supported)requirements.children[0]={NativeDistributionKind::Hash,buckets,field(*op.children[0],key)};
         }
     }
     if(op.type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size()==1) {

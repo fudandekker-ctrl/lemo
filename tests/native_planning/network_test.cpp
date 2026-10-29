@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <sstream>
 #include <set>
+#include <map>
 #include <optional>
 #include <iostream>
 #include <sys/wait.h>
@@ -1088,40 +1089,25 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
             throw std::runtime_error("composition planning case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
         }
         require(!plan.stages.empty(),"composition produced no stages");
-        // A shared CTE remains one native producer with multiple references in
-        // one complete region; it is not a distributed shared-producer DAG.
+        // A materialized CTE is one distributed producer DAG with distinct
+        // reference consumers, not a retained central DuckDB CTE region.
         if(item.shared) {
-            size_t producers=0,references=0,regions=0;
-            const PlanStage *region=nullptr;
-            for(const auto &stage:plan.stages)if(stage.native_fragment->composition) {
-                ++regions;region=&stage;
-                require(stage.tasks.size()==1 && stage.native_fragment->format_version==6 &&
-                    stage.native_fragment->partitioning.scope==NativePartitionScope::Single,
-                    "materialized CTE must retain one complete native region Task");
+            std::map<uint32_t,std::set<std::pair<uint32_t,uint32_t>>> consumers;
+            for(const auto &stage:plan.stages) {
                 duckdb::DuckDB inspected_database(nullptr);duckdb::Connection inspected(inspected_database);
                 auto graph=restore_native_task_plan(inspected,*stage.native_fragment);
-                std::function<void(duckdb::LogicalOperator &)> count=[&](auto &op) {
-                    producers+=op.type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
-                    references+=op.type==duckdb::LogicalOperatorType::LOGICAL_CTE_REF;
-                    for(auto &child:op.children)count(*child);
-                };count(*graph.root);
-            }
-            require(regions==1 && producers==1 && references>=2,"shared CTE native producer/reference identity lost");
-            if(number==21) {
-                auto request=task(root,"old-composition",region->id,*region->native_fragment,{},{});
-                request.spec.input_ports.clear();
-                for(const auto &input:region->native_fragment->sources) {
-                    request.spec.input_ports.push_back({input.port,{static_cast<uint32_t>(request.spec.inputs.size())}});
-                    request.spec.inputs.push_back({sources[0].files[0],fs::file_size(sources[0].files[0])});
+                std::function<void(duckdb::LogicalOperator &)> check=[&](auto &op) {
+                    require(op.type!=duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+                        op.type!=duckdb::LogicalOperatorType::LOGICAL_CTE_REF,"shared CTE retained a central native region");
+                    for(auto &child:op.children)check(*child);
+                };check(*graph.root);
+                for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)for(auto index:port.inputs) {
+                    const auto &parent=task.inputs.at(index).producer;
+                    if(parent)consumers[parent->stage_id].insert({stage.id,port.port});
                 }
-                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-composition-Worker");
-                old.set_rpc_handler([&](uint8_t command,const std::string &) {
-                    require(command==worker_rpc::inventory_command,"composition task dispatched to Task v11 Worker");
-                    return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 11 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
-                });old.start();
-                bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
-                require(rejected,"Task v11 Worker accepted native composition graph");
             }
+            require(std::any_of(consumers.begin(),consumers.end(),[](const auto &entry){return entry.second.size()>=2;}),
+                "materialized CTE producer has no independent reference consumers");
         }
         // Shared materialized producers retain one complete source domain even
         // when independently filtered consumers reference their rows twice.
@@ -1153,6 +1139,189 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
     }
     std::cout<<"PASS native derived scopes, shared CTE domains, DISTINCT and UNION bags/order\n";
 }
+void distributed_set_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const Schema tuple{{1,"k",{},true},{2,"s",{TypeKind::Varchar},true},
+        {3,"d",{TypeKind::Decimal,18,2},true},{4,"f",{TypeKind::Double},true}};
+    const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
+    std::vector<NativeSourceFiles> sources;std::vector<std::string> scans;
+    for(uint32_t side=0;side<2;++side) {
+        NativeSourceFiles input{{side+1,"distributed-set-"+std::to_string(side),tuple},{}};
+        std::string scan="read_parquet([";
+        for(uint32_t file=0;file<3;++file) {
+            const auto path=root/("distributed-set-"+std::to_string(side)+"-"+std::to_string(file)+".parquet");
+            oracle.query("COPY (SELECT k::BIGINT k,s::VARCHAR s,d::DECIMAL(18,2) d,f::DOUBLE f FROM (VALUES "
+                "(1,'a',1.00,'0'),(1,'a',1.00,'-0'),(2,'b',NULL,'NaN'),(2,'b',NULL,'NaN'),"
+                "(NULL,NULL,1.25,'Infinity'),(3,'A',-1.25,'-Infinity'),("+
+                std::to_string(10+10*side+file)+",'你好',2.50,'1.5')) t(k,s,d,f)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+            if(file)scan+=",";scan+=sql_string(path.string());input.files.push_back(path);
+        }
+        sources.push_back(std::move(input));scans.push_back(scan+"])");
+    }
+    const auto guarded=root/"distributed-set-guarded.parquet";
+    oracle.query("COPY (SELECT i::BIGINT k,'guarded'::VARCHAR s,i::DECIMAL(18,2) d,i::DOUBLE f FROM range(10000) t(i)) TO "+sql_string(guarded.string())+" (FORMAT PARQUET)");
+    sources.push_back({{3,"distributed-set-guarded",tuple},{guarded}});scans.push_back("read_parquet("+sql_string(guarded.string())+")");
+    const Schema key{{1,"k",{},true}},text{{1,"s",{TypeKind::Varchar},true}},
+        decimal{{1,"d",{TypeKind::Decimal,18,2},true}},floating{{1,"f",{TypeKind::Double},true}},
+        pair{{1,"k",{},true},{2,"s",{TypeKind::Varchar},true}},
+        groups{{1,"s",{TypeKind::Varchar},true},{2,"n",{},true}};
+    struct Case {std::string sql;Schema output;bool distinct=false,united=false,ordered=false,shared=false,recovery=false,complete=false,fallback=false,expected_error=false,plan_only=false;};
+    const auto shared="WITH x AS MATERIALIZED (SELECT k FROM "+a+") SELECT k FROM x WHERE k<3 UNION ALL SELECT k FROM x WHERE k>=2 OR k IS NULL";
+    const std::vector<Case> cases{
+        {"SELECT DISTINCT k FROM "+a,key,true},
+        {"SELECT DISTINCT s FROM "+a,text,true},
+        {"SELECT DISTINCT d FROM "+a,decimal,true},
+        {"SELECT DISTINCT f FROM "+a,floating,true},
+        {"SELECT DISTINCT k,s,d,f FROM "+a,tuple,true},
+        {"SELECT k,s,d,f FROM "+a+" UNION SELECT k,s,d,f FROM "+b,tuple,true},
+        {"SELECT k,s,d,f FROM "+a+" UNION ALL SELECT k,s,d,f FROM "+b,tuple,false,true},
+        {"SELECT k,s FROM "+a+" WHERE false UNION ALL SELECT k,s FROM "+b,pair,false,true},
+        {"SELECT DISTINCT k,s FROM (SELECT k,s FROM "+a+" UNION ALL SELECT k,s FROM "+b+") u",pair,true},
+        {"SELECT s,count(*) AS n FROM (SELECT DISTINCT s,k FROM "+a+") d GROUP BY s HAVING count(*)>0",groups},
+        {"SELECT DISTINCT k,s FROM "+a+" ORDER BY k NULLS LAST,s NULLS FIRST LIMIT 5 OFFSET 1",pair,false,false,true},
+        {"SELECT DISTINCT k,s FROM (SELECT k,s FROM "+a+" ORDER BY k NULLS LAST,s NULLS FIRST LIMIT 7 OFFSET 1) d",pair,true,false,false,false,false,true},
+        {shared,key,false,true,false,true},
+        {shared,key,false,true,false,true,true},
+        {"WITH x AS MATERIALIZED (SELECT k,CASE WHEN k>8192 THEN abs(0::BIGINT-k-9223372036854767615::BIGINT) ELSE k END AS v FROM cspark_fragment_input_3()) (SELECT v AS k FROM x LIMIT 1) UNION ALL (SELECT v FROM x LIMIT 1)",key,false,false,false,false,false,true,true,false,true},
+        {"WITH x AS MATERIALIZED (SELECT k,abs(k-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM "+a+") SELECT k FROM x UNION ALL SELECT k FROM x",key},
+        {"WITH x AS MATERIALIZED (SELECT k,CASE WHEN k>8192 THEN abs(0::BIGINT-k-9223372036854767615::BIGINT) ELSE k END AS v FROM cspark_fragment_input_3()) SELECT v AS k FROM x UNION ALL SELECT v FROM x",key,false,false,false,false,false,true,true,true}
+    };
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+        for(const auto &input:sources)register_native_fragment_source(connection,native_source_definition(input.source));
+        duckdb::Parser parser(*connection.context);parser.ParseQuery(item.sql);
+        auto native=plan_native_query(connection,std::move(parser.statements.at(0)));
+        const auto used=native_fragment_sources(*native.root);std::vector<NativeSourceFiles> active;
+        for(const auto &input:sources)if(std::any_of(used.begin(),used.end(),[&](const auto &source){return source.port==input.source.port;}))active.push_back(input);
+        ExecutionPlan plan;
+        try {plan=lower_native_query(connection,native,active,item.output,5);}
+        catch(const std::exception &error){throw std::runtime_error("distributed set planning case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());}
+        const auto &result_stage=plan.stages.back();
+        if(item.distinct) {
+            require(result_stage.native_fragment->partitioning.scope==NativePartitionScope::HashDistinct && result_stage.tasks.size()==5,
+                "eligible DISTINCT did not create partitioned complete tuple dedup");
+            for(const auto &task:result_stage.tasks)for(const auto &port:task.input_ports)
+                require(port.kind==PartitionReadKind::Shuffle,"distributed DISTINCT did not read complete key buckets");
+        }
+        if((item.distinct && !item.complete) || item.united) {
+            for(const auto &stage:plan.stages)for(const auto &edge:stage.exchanges)
+                require(edge.kind!=ExchangeKind::Gather,"eligible set operation retained a central Gather");
+            require(result_stage.tasks.size()>1,"set operation collapsed into one central Task");
+        }
+        if(item.fallback) {
+            size_t regions=0;
+            for(const auto &stage:plan.stages) {
+                duckdb::DuckDB inspected_database(nullptr);duckdb::Connection inspected(inspected_database);
+                auto graph=restore_native_task_plan(inspected,*stage.native_fragment);
+                bool retained=false;std::function<void(duckdb::LogicalOperator &)> find=[&](auto &op) {
+                    retained=retained || op.type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+                    for(auto &child:op.children)find(*child);
+                };find(*graph.root);
+                if(retained) {
+                    ++regions;require(stage.tasks.size()==1 && stage.native_fragment->partitioning.scope==NativePartitionScope::Single,
+                        "fallible CTE early-stop boundary was extracted from its complete region");
+                }
+            }
+            require(regions==1,"fallible CTE did not retain one complete native fallback region");
+        }
+        std::optional<uint32_t> shared_stage;std::set<uint32_t> shared_consumers;
+        if(item.shared) {
+            std::map<uint32_t,std::set<std::pair<uint32_t,uint32_t>>> users;
+            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)for(auto index:port.inputs)
+                if(const auto &parent=task.inputs.at(index).producer)users[parent->stage_id].insert({stage.id,port.port});
+            for(const auto &entry:users)if(entry.second.size()>=2) {
+                require(!shared_stage,"shared fixture has ambiguous materialized producer");shared_stage=entry.first;
+                for(const auto &consumer:entry.second)shared_consumers.insert(consumer.first);
+            }
+            require(shared_stage && shared_consumers.size()>=2,"shared CTE did not have independent consumer Stages");
+            for(const auto &file:sources[0].files) {
+                size_t reads=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
+                require(reads==1,"shared CTE duplicated its source scan domain");
+            }
+        }
+        plan=decode_plan(encode_plan(plan,"distributed-set"),"distributed-set");
+        // STOP_WHEN_UNCONSUMED permits early cancellation, but a native CTE
+        // producer can prefetch ahead before both LIMIT consumers unregister.
+        // The LIMIT shape proves the retained planning boundary only; runtime
+        // error and pruning evidence below use deterministic demand instead.
+        if(item.plan_only)continue;
+        if(number==0) {
+            const auto &fragment=*plan.stages.back().native_fragment;
+            auto request=task(root,"old-distributed-distinct",plan.result_stage,fragment,{{sources[0].files[0],fs::file_size(sources[0].files[0])}},{});
+            request.spec.input_ports={{fragment.sources[0].port,{0}}};
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-distributed-distinct-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"distributed DISTINCT dispatched to Task v12 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 12 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task v12 Worker accepted distributed DISTINCT");
+        }
+        std::atomic<bool> removed{false};SchedulingHooks hooks;
+        if(item.recovery)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+            if(shared_consumers.count(identity.stage_id) && !removed.exchange(true)) {
+                const TaskIdentity producer{identity.query_id,*shared_stage,0,0};bool erased=false;
+                for(const auto *worker:{&first,&second}) {
+                    const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                        output_file_name(TaskOperation::LocalPlan,0,0);
+                    if(fs::exists(path)){require(fs::remove(path),"failed to remove shared producer output");erased=true;break;}
+                }
+                require(erased,"selected shared producer output not found");
+            }
+            return true;
+        };
+        NetworkCoordinator coordinator(root/("distributed-set-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        fs::path result;std::optional<std::string> execution_error;
+        try{result=coordinator.execute(plan);}
+        catch(const std::exception &error) {
+            if(!item.expected_error)throw std::runtime_error("distributed set execution case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
+            execution_error=error.what();
+        }
+        auto expected=item.sql;
+        for(uint32_t side=0;side<scans.size();++side) {
+            const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
+            for(size_t at=0;(at=expected.find(name,at))!=std::string::npos;at+=scans[side].size())expected.replace(at,name.size(),scans[side]);
+        }
+        if(item.expected_error) {
+            require(execution_error && execution_error->find("Overflow")!=std::string::npos,"demanded CTE producer did not report native overflow");
+            std::optional<std::string> oracle_error;
+            try{(void)ordered_rows(oracle,expected);}catch(const std::exception &error){oracle_error=error.what();}
+            require(oracle_error && oracle_error->find("Overflow")!=std::string::npos,"bare DuckDB oracle did not report demanded overflow");
+            bool failed=false;
+            for(const auto &attempt:coordinator.attempts())if(attempt.identity.stage_id==plan.result_stage) {
+                failed=true;require(attempt.identity.attempt_id==0 && attempt.state!="selected","permanent CTE error was retried or published an accepted result");
+            }
+            require(failed,"demanded CTE overflow never reached the native region Task");
+            continue;
+        }
+        try {
+            if(item.ordered)
+                require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),"distributed set ordered mismatch");
+            else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+
+                ")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) d")==0,
+                "distributed set bag mismatch case "+std::to_string(number));
+        } catch(const std::exception &error) {
+            throw std::runtime_error("distributed set oracle case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
+        }
+        if(item.recovery) {
+            size_t repaired=0,invalidated=0;bool fetched=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==*shared_stage && attempt.identity.task_id==0) {
+                    repaired+=attempt.identity.attempt_id>0 && attempt.state=="selected";
+                    invalidated+=attempt.identity.attempt_id==0 && attempt.state=="invalidated";
+                    require(attempt.identity.attempt_id<=1,"shared producer repaired more than once per missing Task");
+                }
+                fetched=fetched || (shared_consumers.count(attempt.identity.stage_id) && attempt.state=="fetch_failed");
+                if(attempt.identity.stage_id==*shared_stage && attempt.identity.task_id!=0)
+                    require(attempt.identity.attempt_id==0,"unaffected shared producer Task was recomputed");
+            }
+            require(removed && repaired==1 && invalidated==1 && fetched,"shared output loss did not make exactly one producer repair");
+        } else {
+            size_t count=0;for(const auto &stage:plan.stages)count+=stage.tasks.size();
+            require(coordinator.attempts().size()==count,"distributed set normal execution repeated or omitted a Task");
+        }
+    }
+    std::cout<<"PASS distributed DISTINCT and UNION, shared producer reuse and selected-output repair\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -1176,8 +1345,9 @@ void run(const fs::path &executable,const fs::path &root) {
     right_full_join_stages(root,first,second,oracle);
     multi_join_stages(root,first,second,oracle);
     composition_stages(root,first,second,oracle);
+    distributed_set_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==12 && right.inventory(second.incarnation).task_protocol==12,
+    require(left.inventory(first.incarnation).task_protocol==13 && right.inventory(second.incarnation).task_protocol==13,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

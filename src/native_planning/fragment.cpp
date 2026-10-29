@@ -300,6 +300,15 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
         if(row_local(*op,ports) && ports.size()==1)return {NativePartitionScope::PartialAggregate,{}};
         while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     }
+    if(!partial && op->type==d::LogicalOperatorType::LOGICAL_DISTINCT && op->children.size()==1) {
+        ports.clear();
+        if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
+        const auto demand=native_distribution_requirements(*op,1).front().children[0];
+        if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
+        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field));
+        if(!key)return {};
+        return {NativePartitionScope::HashDistinct,{*key}};
+    }
     bool join_aggregate=false;
     if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1 &&
         native_partitioned_group_key(*op,1)) {
@@ -380,7 +389,7 @@ NativeFragment serialize_native_fragment(d::Connection &connection, NativeLogica
         result.partitioning = partition_contract(*plan.root);
         result.state_codec = native_state_fragment(*plan.root);
         result.composition = composition_graph(*plan.root);
-        if(result.composition)result.partitioning=NativePartitionContract{};
+        if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
@@ -421,14 +430,16 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
-        require(!fragment.composition || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native composition requires complete Single domain");
+        require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
+            (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1)) && !fragment.topn),"native composition requires complete Single domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
-        const auto actual_partition=fragment.composition?NativePartitionContract{}:fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
+        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root);
+        if(fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct)actual_partition=NativePartitionContract{};
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
-            fragment.partitioning->keys.empty() && actual_partition.scope==NativePartitionScope::HashAggregate;
+            fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct);
         require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group,
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),

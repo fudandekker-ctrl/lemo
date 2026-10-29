@@ -73,8 +73,10 @@ FULL 保留两侧未匹配输出；无比较键的 LogicalAnyJoin 继续拒绝�
 见[多 Join 记录](../work-items/native-multi-join.md)。
 Native Query v9 的作用域块、codec 与权限/参数适配继续归 plan/frontend；桥接库从完整块 DAG
 构造原生查询图、递归切分集合/去重和嵌套全局边界。组合图能力格式 6/Task v12 归 protocol，
-Worker 仍经固定 DuckDB 原生片段恢复；保留物化 CTE 区域按 Single 完整域执行。
-不把派生表统一改为物化、不新增执行状态权威，详见[查询组合记录](../work-items/native-query-composition.md)。
+Worker 仍经固定 DuckDB 原生片段恢复。后续分布式组合切分继续由桥接库拥有：
+UNION ALL 的 Narrow 分支、格式 7/Task13 HashDistinct 证明、共享 CTE 生产/引用绑定均沿既有图，
+plan 校验 read_group 来源和完整覆盖；不把派生表统一改为物化、不新增执行状态权威。
+求值需求未证明的 CTE 保留 Single 完整区域回退，见[分布式组合记录](../work-items/native-composition-distribution.md)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

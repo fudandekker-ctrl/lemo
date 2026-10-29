@@ -189,7 +189,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6), "native Stage requires format 2 through 6");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7), "native Stage requires format 2 through 7");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -287,7 +287,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
                 if (complete) continue;
                 require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate ||
-                    contract.scope == NativePartitionScope::PartialAggregate || contract.scope == NativePartitionScope::HashJoinAggregate,
+                    contract.scope == NativePartitionScope::PartialAggregate || contract.scope == NativePartitionScope::HashJoinAggregate || contract.scope == NativePartitionScope::HashDistinct,
                     "native Single requires complete inputs");
                 std::optional<std::pair<uint32_t, std::set<uint32_t>>> layout;
                 for (const auto &key : contract.keys) {
@@ -534,8 +534,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const auto &sources = stage.native_fragment->sources;
                 const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto &s) { return s.port == port.port; });
                 require(source != sources.end(), "unknown native Stage input"); input_schema = &source->schema;
-                require(!port.read_group && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
-                    port.kind == PartitionReadKind::Gather), "unsupported native read kind");
+                const bool row_narrow = stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal && port.kind == PartitionReadKind::Narrow;
+                require((!port.read_group || row_narrow) && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
+                    port.kind == PartitionReadKind::Gather || row_narrow), "unsupported native read kind");
             } else {
                 const auto &fragment=task.local_plan ? *task.local_plan : *stage.local_plan;
                 const auto schema = std::find_if(fragment.inputs.begin(),fragment.inputs.end(),[&](const auto &p) { return p.id == port.port; });
@@ -547,7 +548,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(unsigned(!input.file.empty()) + unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1, "input needs one source");
                 if (input.range) require(!input.producer && !input.empty && input.range->begin < input.range->end &&
                     input.range->end <= uint64_t(INT64_MAX), "invalid Parquet source range");
-                if (input.empty && port.kind == PartitionReadKind::Narrow) { require(!port.exchange, "empty narrow read has exchange"); continue; }
+                if (input.empty && port.kind == PartitionReadKind::Narrow) { require(!stage.native_fragment, "native narrow read requires producer blocks"); require(!port.exchange, "empty narrow read has exchange"); continue; }
                 require((port.kind == PartitionReadKind::Source) == !input.producer.has_value(), "source/dependency read mismatch");
                 if (!input.producer) {
                     require(!port.exchange, "source has exchange");
@@ -588,9 +589,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind != PartitionReadKind::SkewProbe), "repeated narrow/shuffle block");
             }
         }
-        for (const auto &kind : read_kinds) if (kind.second == PartitionReadKind::Shuffle || kind.second == PartitionReadKind::SkewProbe || kind.second == PartitionReadKind::SkewBuild || kind.second == PartitionReadKind::SkewPairLeft || kind.second == PartitionReadKind::SkewPairRight) {
+        for (const auto &kind : read_kinds) if ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) || kind.second == PartitionReadKind::Shuffle || kind.second == PartitionReadKind::SkewProbe || kind.second == PartitionReadKind::SkewBuild || kind.second == PartitionReadKind::SkewPairLeft || kind.second == PartitionReadKind::SkewPairRight) {
             const auto parent = parent_ports.at(kind.first);
-            require(read_blocks[kind.first] == emitted(parent.first,parent.second), "incomplete shuffle coverage");
+            require(read_blocks[kind.first] == emitted(parent.first,parent.second), kind.second == PartitionReadKind::Narrow ? "incomplete native narrow coverage" : "incomplete shuffle coverage");
         }
         if (std::any_of(read_kinds.begin(), read_kinds.end(), [](const auto &p) {
             return p.second == PartitionReadKind::SkewProbe || p.second == PartitionReadKind::SkewBuild ||

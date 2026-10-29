@@ -31,8 +31,11 @@ RIGHT/FULL 由 Native Query v7 接入，NULL 扩展与 Source Schema 分开保�
 见[多 Join 记录](../work-items/native-multi-join.md)。
 Native Query v9 接入派生表、非递归 CTE、普通 SELECT DISTINCT、UNION ALL/UNION DISTINCT，
 保留局部作用域、分支类型/列位置、嵌套排序切片及共享 CTE 身份，接续既有 Join/聚合路径。
-普通派生表沿 DuckDB 优化，不强制增加计算边界；物化 CTE 的保留区域先 Gather 到单 Task 执行，
-尚未实现跨 Stage 的共享 CTE 生产优化。集合合并/去重以完整输入域执行，要求原生格式 6 / Task v12。
+普通派生表沿 DuckDB 优化，不强制增加计算边界。UNION ALL 已沿 Narrow 拼接分支分区；
+可证明的普通 DISTINCT/UNION DISTINCT 走 HashDistinct 桶内完整比较，要求格式 7 / Task v13。
+求值安全的共享物化 CTE 单独生产一次，各消费者复用其选中分区输出，并沿既有依赖恢复。
+可能改变提前停止/错误需求的 CTE 区域及未证明的去重形状保留完整 Gather 回退；格式 6 / Task v12 合同不变。
+执行边界和验证见[分布式组合记录](../work-items/native-composition-distribution.md)。
 递归/相关 CTE、lateral、DISTINCT ON、INTERSECT/EXCEPT 不由这批自动开放。
 实际覆盖见[查询组合记录](../work-items/native-query-composition.md)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，

@@ -26,7 +26,7 @@ CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；�
 `SET cspark.native_planning=on` 只为之后新编译的受支持查询选择原生路径，默认关闭。
 支持单个映射表的扫描/过滤/投影及普通聚合，也支持最多 32 个直接映射表的 INNER/LEFT/RIGHT/FULL 等值 Join 树子集；
 单表通常分别形成一 Stage 或两 Stage，具体以 Explain 为准。
-派生表、非递归 CTE、普通 DISTINCT 与 UNION ALL/UNION DISTINCT 可组合接入；保留物化 CTE 区域目前由完整 Gather 后单 Task 执行。
+派生表、非递归 CTE、普通 DISTINCT 与 UNION ALL/UNION DISTINCT 可组合接入；UNION ALL 可直接拼接分区，受支持去重可分桶执行，安全的共享 CTE 复用独立生产 Stage；未证明形状保留完整 Gather。
 顶层 ORDER BY、LIMIT/OFFSET 在完整 Gather 后全局执行，支持多键 NULL 顺序和整数参数，
 NULL LIMIT 为无界、NULL OFFSET 为 0，暂不支持 WITH TIES。
 符合条件的多 Task Top-N 会先保留每个 Task 的 LIMIT+OFFSET 个候选，再全局合并；Explain 显示候选上限及回退原因。

@@ -11,9 +11,14 @@
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/planner.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
+#include <duckdb/planner/operator/logical_distinct.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
+#include <duckdb/planner/operator/logical_materialized_cte.hpp>
+#include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <algorithm>
@@ -134,6 +139,176 @@ ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &c
     result.strategy_reason="native materialized CTE region / complete Gather / one shared producer per Attempt";
     validate_plan(result);return result;
 }
+d::unique_ptr<d::LogicalOperator> *materialized_slot(d::unique_ptr<d::LogicalOperator> &root) {
+    if(root->type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)return &root;
+    for(auto &child:root->children)if(auto slot=materialized_slot(child))return slot;
+    return nullptr;
+}
+bool total_cte_producer(d::LogicalOperator &root) {
+    // Scalar CanThrow includes function error modes and descendant expressions.
+    // Aggregate transition errors need a separate proof, so retain their native
+    // region rather than assuming child scalar totality proves SUM/AVG totality.
+    if(root.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || root.HasSideEffects())return false;
+    bool total=true;
+    d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression) {
+        total=total && !(*expression)->CanThrow() && !(*expression)->IsVolatile();
+    });
+    for(auto &child:root.children)total=total && total_cte_producer(*child);
+    return total;
+}
+ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,d::Binder &binder) {
+    auto slot=materialized_slot(consumer.root);require(slot,"materialized CTE producer missing");
+    auto &candidate=(*slot)->Cast<d::LogicalMaterializedCTE>();
+    size_t reference_count=0;
+    std::function<void(d::LogicalOperator &)> count=[&](auto &op) {
+        if(op.type==d::LogicalOperatorType::LOGICAL_CTE_REF && op.template Cast<d::LogicalCTERef>().cte_index==candidate.table_index)++reference_count;
+        for(auto &child:op.children)count(*child);
+    };count(*candidate.children[1]);
+    if(reference_count<2 || !total_cte_producer(*candidate.children[0])) {
+        auto result=complete_cte_region(connection,consumer,sources,std::move(output),buckets);
+        result.strategy_reason+=" / retained demand-sensitive or unproved CTE producer";return result;
+    }
+    auto retained=std::move(*slot);auto &cte=retained->Cast<d::LogicalMaterializedCTE>();
+    require(cte.children.size()==2 && cte.correlated_columns.empty(),"correlated materialized CTE unsupported");
+    const auto cte_index=cte.table_index;
+    NativeLogicalPlan producer;producer.root=std::move(cte.children[0]);producer.types=producer.root->types;
+    const auto schema=native_intermediate_schema(producer.types);
+    for(const auto &field:schema)producer.names.emplace_back(field.name);
+    connection.context->RunFunctionInTransaction([&] {
+        const auto bindings=producer.root->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> fields;
+        for(size_t i=0;i<bindings.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(
+            d::Identifier(schema[i].name),producer.types[i],bindings[i]));
+        auto project=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(fields));
+        project->children.push_back(std::move(producer.root));project->ResolveOperatorTypes();producer.root=std::move(project);
+    });
+    std::map<uint32_t,NativeSourceFiles> available;std::set<uint32_t> ports;
+    for(const auto &source:sources){available.emplace(source.source.port,source);ports.insert(source.source.port);}
+    std::vector<NativeSourceFiles> producer_sources;
+    for(const auto &definition:native_fragment_sources(*producer.root))producer_sources.push_back(available.at(definition.port));
+    auto producer_plan=lower_native_query(connection,producer,producer_sources,schema,buckets);
+    *slot=std::move(cte.children[1]);
+    std::set<std::string> references;
+    std::map<uint64_t,d::unique_ptr<d::QueryNode>> queries;
+    // Connection registration and Relation construction take the context lock.
+    // Prepare all proxies before entering the transaction used by Binder.
+    std::function<void(d::LogicalOperator &)> prepare=[&](auto &op) {
+        if(op.type!=d::LogicalOperatorType::LOGICAL_CTE_REF || op.template Cast<d::LogicalCTERef>().cte_index!=cte_index) {
+            for(auto &child:op.children)prepare(*child);return;
+        }
+        const auto &ref=op.template Cast<d::LogicalCTERef>();
+        require(!ref.is_recurring && !ref.correlated_columns && op.types==producer.types,"materialized CTE reference signature");
+        uint32_t port=1;while(port<=128 && ports.count(port))++port;
+        require(port<=128,"no free shared CTE reference port");ports.insert(port);
+        NativeTaskSource input{port,"native-shared-cte-"+std::to_string(cte_index.index)+"-ref-"+std::to_string(ref.table_index.index),schema};
+        references.insert(input.identity);available.emplace(port,NativeSourceFiles{input,{}});
+        register_native_fragment_source(connection,native_source_definition(input));
+        require(queries.emplace(ref.table_index.index,connection.TableFunction(native_source_function(port))->GetQueryNode()).second,
+            "duplicate materialized CTE reference binding");
+    };prepare(*consumer.root);
+    d::ColumnBindingReplacer replacer;
+    std::function<void(d::unique_ptr<d::LogicalOperator> &)> replace=[&](auto &op) {
+        if(op->type!=d::LogicalOperatorType::LOGICAL_CTE_REF || op->template Cast<d::LogicalCTERef>().cte_index!=cte_index) {
+            for(auto &child:op->children)replace(child);return;
+        }
+        const auto bindings=op->GetColumnBindings();const auto table_index=op->template Cast<d::LogicalCTERef>().table_index.index;
+        auto child_binder=d::Binder::CreateBinder(*connection.context,&binder);
+        op=std::move(child_binder->Bind(*queries.at(table_index)).plan);op->ResolveOperatorTypes();
+        replacer.AddReplacements(bindings,op->GetColumnBindings());
+    };
+    connection.context->RunFunctionInTransaction([&] {
+        replace(consumer.root);replacer.VisitOperator(*consumer.root);consumer.root->ResolveOperatorTypes();
+        d::Planner::VerifyPlan(*connection.context,consumer.root);
+    });
+    require(!references.empty(),"materialized CTE has no retained consumer");
+    std::vector<NativeSourceFiles> body_sources;
+    for(const auto &definition:native_fragment_sources(*consumer.root))body_sources.push_back(available.at(definition.port));
+    auto body_plan=lower_native_query(connection,consumer,body_sources,std::move(output),buckets);
+    ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
+    const auto parent_id=append_stages(result,std::move(producer_plan));
+    result.result_stage=append_stages(result,std::move(body_plan));
+    auto &parent=*std::find_if(result.stages.begin(),result.stages.end(),[&](const auto &stage){return stage.id==parent_id;});
+    using TaskMapping=std::map<uint32_t,std::vector<uint32_t>>;
+    std::map<uint32_t,TaskMapping> expanded;
+    for(auto &stage:result.stages) {
+        if(stage.id==parent_id)continue;
+        std::optional<uint32_t> port;
+        for(const auto &source:stage.native_fragment->sources)if(references.count(source.identity))port=source.port;
+        if(!port)continue;
+        const bool source_stage=std::any_of(stage.tasks.begin(),stage.tasks.end(),[&](const auto &task) {
+            return std::any_of(task.input_ports.begin(),task.input_ports.end(),[&](const auto &input) {
+                return input.port==*port && input.kind==PartitionReadKind::Source;
+            });
+        });
+        if(!source_stage)continue;
+        require(stage.tasks.size()==1 && stage.tasks[0].input_ports.size()==1,"shared CTE placeholder source domain");
+        const auto original=stage.tasks[0];stage.tasks.clear();
+        if(stage.native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
+            for(const auto &producer_task:parent.tasks) {
+                auto task=original;task.id=static_cast<uint32_t>(stage.tasks.size());task.inputs.clear();
+                PlanInput block;block.producer=ProducerPartition{parent_id,producer_task.id,0,0};task.inputs.push_back(block);
+                task.input_ports={{*port,{0},PartitionReadKind::Narrow,0}};stage.tasks.push_back(std::move(task));
+            }
+            for(const auto &task:stage.tasks)expanded[stage.id][original.id].push_back(task.id);
+        } else {
+            auto edge=std::find_if(parent.exchanges.begin(),parent.exchanges.end(),[](const auto &edge){return edge.port==0 && edge.kind==ExchangeKind::Gather;});
+            uint32_t exchange_id;
+            if(edge==parent.exchanges.end()){exchange_id=next_edge(result);parent.exchanges.push_back({exchange_id,0,ExchangeKind::Gather,1,0});}
+            else exchange_id=edge->id;
+            auto task=original;task.id=0;task.inputs.clear();PlanInputPort input;input.port=*port;input.kind=PartitionReadKind::Gather;input.exchange=exchange_id;
+            for(const auto &producer_task:parent.tasks) {
+                input.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+                PlanInput block;block.producer=ProducerPartition{parent_id,producer_task.id,0,0};task.inputs.push_back(block);
+            }
+            task.input_ports={input};stage.tasks.push_back(std::move(task));
+        }
+    }
+    // Placeholder source partitions were expanded after recursive lowering.
+    // Propagate their partition identities through every downstream edge. Hash
+    // and Gather consumers need all new blocks; Narrow continuations retain
+    // one task per original parent partition, including through UNION chains.
+    for(auto &stage:result.stages) {
+        if(expanded.count(stage.id))continue;
+        bool affected=false;
+        for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            affected=affected || (input.producer && expanded.count(input.producer->stage_id));
+        if(!affected)continue;
+        std::vector<PlanTask> tasks;TaskMapping mapping;
+        for(const auto &original:stage.tasks) {
+            std::vector<PlanTask> variants{original};
+            for(const auto &port:original.input_ports)if(port.kind==PartitionReadKind::Narrow) {
+                require(port.inputs.size()==1,"shared CTE Narrow continuation requires one parent partition");
+                const auto index=port.inputs[0];const auto &block=original.inputs.at(index);
+                if(!block.producer || !expanded.count(block.producer->stage_id))continue;
+                const auto &ids=expanded.at(block.producer->stage_id).at(block.producer->task_id);
+                std::vector<PlanTask> next;
+                for(const auto &task:variants)for(const auto id:ids) {
+                    auto copy=task;copy.inputs[index].producer->task_id=id;next.push_back(std::move(copy));
+                }
+                variants=std::move(next);
+            }
+            for(auto &task:variants) {
+                const auto old_inputs=task.inputs;task.inputs.clear();
+                for(auto &port:task.input_ports) {
+                    const auto indexes=port.inputs;port.inputs.clear();
+                    for(const auto index:indexes) {
+                        const auto &block=old_inputs.at(index);
+                        if(port.kind!=PartitionReadKind::Narrow && block.producer && expanded.count(block.producer->stage_id)) {
+                            for(const auto id:expanded.at(block.producer->stage_id).at(block.producer->task_id)) {
+                                auto copy=block;copy.producer->task_id=id;port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+                                task.inputs.push_back(std::move(copy));
+                            }
+                        } else {port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(block);}
+                    }
+                }
+                task.id=static_cast<uint32_t>(tasks.size());mapping[original.id].push_back(task.id);tasks.push_back(std::move(task));
+            }
+        }
+        stage.tasks=std::move(tasks);expanded.emplace(stage.id,std::move(mapping));
+    }
+    result.strategy_reason="native shared MATERIALIZED CTE producer / reusable selected partitions / distributed consumers";
+    validate_plan(result);return result;
+}
 } // namespace
 ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets) {
@@ -169,14 +344,23 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         consumer.root = std::move(bound.plan);
         consumer.root->ResolveOperatorTypes();
     });
-    if(retained_cte(*consumer.root))return complete_cte_region(connection,consumer,sources,std::move(output_schema),buckets);
+    if(retained_cte(*consumer.root))return distributed_cte_region(connection,consumer,sources,std::move(output_schema),buckets,*binder);
     auto *global=consumer.root.get();
+    auto *global_slot=&consumer.root;
     using Global=d::LogicalOperatorType;
     bool partial_prefix=false,filter_prefix=false;
     while((global->type==Global::LOGICAL_PROJECTION || global->type==Global::LOGICAL_FILTER || native_partial_aggregate(*global)) && global->children.size()==1) {
         partial_prefix=partial_prefix || native_partial_aggregate(*global);
         filter_prefix=filter_prefix || global->type==Global::LOGICAL_FILTER;
-        global=global->children[0].get();
+        global_slot=&global->children[0];global=global_slot->get();
+    }
+    if(global->type==Global::LOGICAL_UNION && !global->Cast<d::LogicalSetOperation>().setop_all) {
+        d::vector<d::unique_ptr<d::Expression>> targets;
+        const auto bindings=global->GetColumnBindings();
+        for(size_t i=0;i<bindings.size();++i)targets.push_back(d::make_uniq<d::BoundColumnRefExpression>(global->types[i],bindings[i]));
+        global->Cast<d::LogicalSetOperation>().setop_all=true;
+        auto distinct=d::make_uniq<d::LogicalDistinct>(std::move(targets),d::DistinctType::DISTINCT);
+        distinct->children.push_back(std::move(*global_slot));distinct->ResolveOperatorTypes();*global_slot=std::move(distinct);global=global_slot->get();
     }
     if(global->type==Global::LOGICAL_AGGREGATE_AND_GROUP_BY && !native_partial_aggregate(*global) &&
         !native_partitioned_group_key(*global,buckets))
@@ -186,6 +370,52 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     {
         auto result=lower_native_order(connection,consumer,sources,std::move(output_schema),buckets);
         complete_nested_order(connection,result);return result;
+    }
+    if(global->type==Global::LOGICAL_UNION && !partial_prefix) {
+        ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
+        const auto old_bindings=global->GetColumnBindings();const auto schema=native_intermediate_schema(global->types);
+        std::vector<uint32_t> parents;
+        for(auto &child:global->children) {
+            NativeLogicalPlan producer;producer.types=child->types;producer.root=std::move(child);
+            const auto bindings=producer.root->GetColumnBindings();
+            for(const auto &field:schema)producer.names.emplace_back(field.name);
+            connection.context->RunFunctionInTransaction([&] {
+                d::vector<d::unique_ptr<d::Expression>> fields;
+                for(size_t i=0;i<bindings.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(
+                    d::Identifier(schema[i].name),producer.types[i],bindings[i]));
+                auto projection=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(fields));
+                projection->children.push_back(std::move(producer.root));projection->ResolveOperatorTypes();producer.root=std::move(projection);
+            });
+            std::vector<NativeSourceFiles> active;
+            for(const auto &definition:native_fragment_sources(*producer.root))active.push_back(*by_port.at(definition.port));
+            parents.push_back(append_stages(result,lower_native_query(connection,producer,active,schema,buckets)));
+        }
+        uint32_t port=1;while(port<=128 && by_port.count(port))++port;
+        require(port<=128,"no free UNION ALL input port");
+        NativeTaskSource input{port,"native-union-all-input",schema};
+        register_native_fragment_source(connection,native_source_definition(input));
+        auto query=connection.TableFunction(native_source_function(port))->GetQueryNode();
+        connection.context->RunFunctionInTransaction([&] {
+            auto child_binder=d::Binder::CreateBinder(*connection.context,binder.get());
+            *global_slot=std::move(child_binder->Bind(*query).plan);(*global_slot)->ResolveOperatorTypes();
+            d::ColumnBindingReplacer replacer;replacer.AddReplacements(old_bindings,(*global_slot)->GetColumnBindings());
+            replacer.VisitOperator(*consumer.root);consumer.root->ResolveOperatorTypes();d::Planner::VerifyPlan(*connection.context,consumer.root);
+        });
+        PlanStage final;final.id=result.stages.back().id+1;
+        final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{input},std::move(output_schema));
+        require(final.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,"UNION ALL requires row-local continuation");
+        for(size_t branch=0;branch<parents.size();++branch) {
+            const auto &parent=*std::find_if(result.stages.begin(),result.stages.end(),[&](const auto &stage){return stage.id==parents[branch];});
+            for(const auto &producer:parent.tasks) {
+                PlanTask task;task.id=static_cast<uint32_t>(final.tasks.size());
+                PlanInput block;block.producer=ProducerPartition{parent.id,producer.id,0,0};task.inputs.push_back(block);
+                task.input_ports={{port,{0},PartitionReadKind::Narrow,0}};task.input_ports[0].read_group=static_cast<uint32_t>(branch+1);
+                task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
+            }
+        }
+        result.result_stage=final.id;result.stages.push_back(std::move(final));
+        result.strategy_reason="native UNION ALL / narrow branch partitions / no Gather";
+        validate_plan(result);return result;
     }
     const bool global_unary=global->children.size()==1 && (global->type==Global::LOGICAL_DISTINCT ||
         global->type==Global::LOGICAL_ORDER_BY || global->type==Global::LOGICAL_TOP_N || global->type==Global::LOGICAL_LIMIT);
@@ -227,10 +457,28 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         });
         PlanStage final;final.id=result.stages.back().id+1;
         final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),std::move(inputs),std::move(output_schema));
-        require(final.native_fragment->partitioning.scope==NativePartitionScope::Single,"composition requires complete domain");
-        task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
+        const auto &contract=final.native_fragment->partitioning;
+        if(contract.scope==NativePartitionScope::HashDistinct && !partial_prefix) {
+            require(task.input_ports.size()==1 && contract.keys.size()==1,"distributed DISTINCT input contract");
+            auto &input=task.input_ports[0];const auto edge_id=input.exchange;
+            auto &parent=*std::find_if(result.stages.begin(),result.stages.end(),[&](const auto &stage){return stage.id==task.inputs[0].producer->stage_id;});
+            auto &edge=*std::find_if(parent.exchanges.begin(),parent.exchanges.end(),[&](const auto &edge){return edge.id==edge_id;});
+            edge.kind=ExchangeKind::Hash;edge.buckets=buckets;edge.key_field=contract.keys[0].field;
+            for(auto &producer:parent.tasks)producer.output_ports={{0,OutputLayout::Hash,buckets,0,edge.key_field}};
+            input.kind=PartitionReadKind::Shuffle;
+            for(uint32_t bucket=0;bucket<buckets;++bucket) {
+                auto partition=task;partition.id=bucket;
+                for(auto &block:partition.inputs)block.producer->partition=bucket;
+                partition.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(partition));
+            }
+        } else {
+            require(contract.scope==NativePartitionScope::Single,"composition requires complete domain");
+            task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
+        }
         result.result_stage=final.id;result.stages.push_back(std::move(final));
-        result.strategy_reason="native query composition / distributed children / complete Gather UNION or DISTINCT";
+        result.strategy_reason=result.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashDistinct?
+            "native DISTINCT / chosen full-tuple key Hash Exchange / bucket-local complete tuple deduplication":
+            "native query composition / distributed children / complete Gather fallback";
         validate_plan(result);return result;
     }
     if (actual_sources.empty()) {

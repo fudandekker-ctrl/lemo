@@ -243,3 +243,5 @@
 - [原生多来源 Join 树与递归 Stage](native-multi-join.md)
 
 - [原生查询组合：派生表、CTE、去重和集合](native-query-composition.md)
+
+- [原生查询组合的分布执行：去重、分支拼接与共享 CTE](native-composition-distribution.md)
