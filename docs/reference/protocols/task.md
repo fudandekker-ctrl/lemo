@@ -76,6 +76,25 @@ Task v6 只接受格式 1，v7 只接受格式 2；客户端须确认 Worker Tas
 Stage 端还需证明任务数、输入域、分区覆盖与成对 Join 布局，见
 [执行图格式](execution-plan.md#原生-stage)和[实现记录](../../work-items/duckdb-native-hash-stage.md)。
 
+### Task v8 分组聚合分区合同
+
+原生格式 2 新增 scope HashAggregate(3)：必须恰有一个来源和一个来源字段键；
+键使用完整公共类型，Worker 从实际普通 Aggregate 的分组表达式和来源绑定重新推导。
+只有普通完整分组集、可证明的直接输入键才允许该合同；全局聚合、多个 grouping sets、
+未证明的键保持 Single。多键分组可用其中一个键共同定位，组内完整比较由 DuckDB 执行。
+表达式键由规划桥接在 Exchange 输出边界物化，不传递 SQL 或 PG 指针。
+
+HashAggregate 必须使用 Task v8，v7/v8 不能更改版本号相互重解释；原 Single/RowLocal/
+HashJoin 仍编码为 v6/v7，不改变已有 wire。Worker 最大 Task 能力为 8，Remote 仍为 7；
+客户端在派发 HashAggregate 前要求能力至少 8，旧 Worker 明确拒绝，无降级重提。
+Registry 继续接受兼容的 Task 5/6/7 Worker，但混合集群不保证将此查询仅放到能力 8 Worker。
+
+Worker 保留旧完整 Gather 聚合片段声明 Single 的兼容：实际图可证明 HashAggregate 时，
+Single 是更强的完整域要求；仅允许此保守兼容。RowLocal、错误分组字段、全局聚合伪装
+HashAggregate 等其他不符声明仍拒绝。输入完整性和桶归属由 Stage 校验承担，
+HashAggregate 的多任务输入必须为匹配键的 Shuffle，沿用完整覆盖和唯一桶消费者约束。
+实际源码与验证见[分组 Hash 记录](../../work-items/pg-native-grouped-hash.md)。
+
 ## LocalPlan
 
 普通执行使用 Worker 原生逻辑计划，PG OID、SQL 文本和后端对象布局不进入片段。LocalPlan 的版本门禁同时约束节点、表达式、参数向量与输出类型。

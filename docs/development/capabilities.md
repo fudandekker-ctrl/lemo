@@ -7,10 +7,12 @@
 当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
 可选 `cspark.native_planning` 路径单独限定为两个直接来源的 INNER 等值 Join、受限表达式/参数，
-及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING；聚合使用 Gather 完整域，
-SUM/AVG 输出需显式适配类型。该路径使用固定 DuckDB 2.0.0、Task v7，默认关闭，
+及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING；普通分组使用 Hash 完整组，
+全局/未证明的聚合使用 Gather 完整域，
+SUM/AVG 输出需显式适配类型。该路径使用固定 DuckDB 2.0.0，分组 Hash 聚合需 Task v8，其他原生片段沿用 v6/v7，默认关闭，
 不自动继承下表全部默认路径能力；完整准入和限制见[原生入口](../design/frontend.md#原生-query-入口)，
-验收见[聚合记录](../work-items/pg-native-aggregate-gather.md)。
+验收见[聚合记录](../work-items/pg-native-aggregate-gather.md)及
+[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)。
 
 ## 支持范围与源码坐标
 

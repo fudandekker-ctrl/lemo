@@ -16,7 +16,8 @@
 表达式支持加减、CAST、COALESCE、CASE、abs 和 NOT；NUMERIC 输出须固定精度/标度。
 外部参数支持整数、布尔、text，PG 解码后按每个 Portal 复制当前值。
 支持单 Join 之上的 GROUP BY、COUNT/SUM/MIN/MAX/AVG 和 HAVING。Join 仍分区执行，
-完整 Join 输出经 Gather 交一个 Worker 聚合；不拆 partial/final 状态。SUM/AVG 须显式转换到
+普通分组按物化后的一个分组键 Hash 分发，各 Worker 执行完整聚合和 HAVING；
+全局或未证明的聚合经 Gather 交一个 Worker，不拆 partial/final 状态。SUM/AVG 须显式转换到
 可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
 排序/LIMIT、派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
@@ -35,7 +36,8 @@ adapter 复用窄值描述承载来源、字段、比较和投影，采用独立
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
 旧 BoundPlan lowering 显式拒绝原生标记，尚未宣布 BoundPlan 或默认入口退出。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
-[聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)。
+[聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)及
+[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)。
 
 真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写和初始优化。Spark 对应的后端关系优化、分布式物理规划和 AQE 在 cspark 的 C++ 主体内持续迁移；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 

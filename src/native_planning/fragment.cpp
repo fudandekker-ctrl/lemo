@@ -17,6 +17,7 @@
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <map>
 #include <mutex>
@@ -282,6 +283,15 @@ NativePartitionContract partition_contract(d::LogicalOperator &root) {
     auto *op = &root;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
         op->children.size() == 1) op = op->children[0].get();
+    if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1) {
+        ports.clear();
+        if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
+        const auto demand=native_distribution_requirements(*op,1).front().children[0];
+        if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
+        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field));
+        if(!key)return {};
+        return {NativePartitionScope::HashAggregate,{*key}};
+    }
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
     if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
@@ -336,7 +346,12 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
-        require(!fragment.partitioning || *fragment.partitioning == partition_contract(*root),
+        const auto actual_partition=partition_contract(*root);
+        // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
+        // Single remains the stronger complete-domain requirement; other mismatches still fail.
+        const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
+            fragment.partitioning->keys.empty() && actual_partition.scope==NativePartitionScope::HashAggregate;
+        require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group,
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");

@@ -129,6 +129,14 @@ void protocol_tests(const fs::path &root) {
             cspark::encode_task_spec(cspark::decode_task_spec(version7))==version7,"native Hash Task v7 roundtrip");
         auto downgrade=version7;downgrade.replace(0,std::string("CSPARK_TASK 7\n").size(),"CSPARK_TASK 6\n");
         rejects([&]{cspark::decode_task_spec(downgrade);},"native v2 payload accepted in Task v6");
+        auto aggregate=partitioned;aggregate.native_fragment->partitioning={cspark::NativePartitionScope::HashAggregate,{{1,1}}};
+        aggregate.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+        const auto version8=cspark::encode_task_spec(aggregate);
+        require(version8.rfind("CSPARK_TASK 8\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version8))==version8,"native grouped Task v8 roundtrip");
+        auto downgraded8=version8;downgraded8.replace(0,std::string("CSPARK_TASK 8").size(),"CSPARK_TASK 7");
+        rejects([&]{cspark::decode_task_spec(downgraded8);},"native aggregate accepted Task v7 downgrade");
+        auto missing_key=aggregate;missing_key.native_fragment->partitioning.keys.clear();
+        rejects([&]{cspark::encode_task_spec(missing_key);},"native aggregate missing key accepted");
         auto invalid=partitioned;invalid.output_ports[0].key_field=999;
         rejects([&]{cspark::encode_task_spec(invalid);},"native Hash nonexistent field");
         invalid=partitioned;invalid.output_ports[0].buckets=4097;

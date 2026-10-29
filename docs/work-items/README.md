@@ -73,6 +73,7 @@
 - [PG Query 接入 DuckDB 原生规划首片](pg-native-query.md)
 - [PG 原生表达式与参数](pg-native-expressions-parameters.md)
 - [PG 原生聚合与 Gather](pg-native-aggregate-gather.md)
+- [PG 原生分组 Hash 完整聚合](pg-native-grouped-hash.md)
 
 - [M01：master 基础执行控制闭环](M01-result.md)
 - [M02 实施进度与验证证据](M02-progress.md)

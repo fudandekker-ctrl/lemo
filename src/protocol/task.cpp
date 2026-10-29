@@ -289,7 +289,7 @@ NativeTaskFragment native_fragment(std::istream &in) {
     }
     result.output_schema = schema(in, "native_output");
     if (result.format_version == 2) {
-        field(in, "native_partition"); result.partitioning.scope = static_cast<NativePartitionScope>(number(in, 2));
+        field(in, "native_partition"); result.partitioning.scope = static_cast<NativePartitionScope>(number(in, 3));
         const auto keys = number(in, 2);
         for (uint64_t i = 0; i < keys; ++i) {
             field(in, "native_key"); const auto port = number(in, UINT32_MAX), column = number(in, UINT32_MAX);
@@ -376,11 +376,11 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     }
     const auto &partition = fragment.partitioning;
     require(partition.scope == NativePartitionScope::Single || partition.scope == NativePartitionScope::RowLocal ||
-        partition.scope == NativePartitionScope::HashJoin, "unknown native partition scope");
+        partition.scope == NativePartitionScope::HashJoin || partition.scope == NativePartitionScope::HashAggregate, "unknown native partition scope");
     require(fragment.format_version == 2 || (partition.scope == NativePartitionScope::Single && partition.keys.empty()),
         "native partition contract requires format 2");
     require(partition.scope == NativePartitionScope::HashJoin ? partition.keys.size() == 2 && fragment.sources.size() == 2 :
-        partition.keys.empty(), "native partition key count");
+        (partition.scope == NativePartitionScope::HashAggregate ? partition.keys.size() == 1 && fragment.sources.size() == 1 : partition.keys.empty()), "native partition key count");
     if (partition.scope == NativePartitionScope::RowLocal) require(fragment.sources.size() == 1, "row-local source count");
     std::set<uint32_t> key_ports;
     std::optional<DataType> key_type;
@@ -390,7 +390,7 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
         const auto field = std::find_if(source->schema.begin(), source->schema.end(), [&](const auto &f) { return f.id == key.field; });
         require(field != source->schema.end(), "native partition field");
         const auto kind = field->type.kind;
-        require(kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::SmallInt || kind == TypeKind::TinyInt ||
+        require(partition.scope == NativePartitionScope::HashAggregate || kind == TypeKind::BigInt || kind == TypeKind::Integer || kind == TypeKind::SmallInt || kind == TypeKind::TinyInt ||
             kind == TypeKind::UBigInt || kind == TypeKind::UInteger || kind == TypeKind::USmallInt || kind == TypeKind::UTinyInt,
             "native partition key type");
         require(!key_type || *key_type == field->type, "native partition key type mismatch"); key_type = field->type;
@@ -411,7 +411,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
         if (spec.operation == TaskOperation::LocalPlan) {
             const bool range_shuffle=std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &p){return p.layout==OutputLayout::Range;});
             const bool ranged = range_shuffle || spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
-            out << "CSPARK_TASK " << (spec.native_fragment?(spec.native_fragment->format_version == 2 ? 7 : 6):(range_shuffle?5:(spec.table_output ? 4 : (ranged ? 3 : 2)))) << '\n'; identity(out, spec.identity);
+            out << "CSPARK_TASK " << (spec.native_fragment?(spec.native_fragment->partitioning.scope == NativePartitionScope::HashAggregate ? 8 : (spec.native_fragment->format_version == 2 ? 7 : 6)):(range_shuffle?5:(spec.table_output ? 4 : (ranged ? 3 : 2)))) << '\n'; identity(out, spec.identity);
             out << "operation local_plan\n";
             if(range_shuffle || spec.native_fragment)out << "table_output " << bool(spec.table_output) << '\n';
             if (spec.table_output) {
@@ -469,7 +469,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 7); require(version >= 1, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 8); require(version >= 1, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
@@ -483,7 +483,8 @@ TaskSpec decode_task_spec(const std::string &text) {
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
         if (version >= 6) { spec.native_fragment = native_fragment(in);
-            require(spec.native_fragment->format_version == (version == 7 ? 2u : 1u), "native Task version mismatch"); }
+            require(spec.native_fragment->format_version == (version >= 7 ? 2u : 1u), "native Task version mismatch");
+            require((version == 8) == (spec.native_fragment->partitioning.scope == NativePartitionScope::HashAggregate), "native aggregate Task version mismatch"); }
         else { field(in, "local_plan"); spec.local_plan = decode_local_plan(quoted(in)); }
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;

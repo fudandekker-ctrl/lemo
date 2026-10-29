@@ -14,7 +14,9 @@ DuckDB 的描述、分析、关系优化和局部执行，只为分布式计算�
 PG 已增加显式开关控制的 Query 首片入口，范围见[PG 接入记录](../work-items/pg-native-query.md)。
 后续表达式与按 Portal 绑定参数见[参数记录](../work-items/pg-native-expressions-parameters.md)。
 已增加单 Join 上方完整原生聚合：Hash Join 输出 Gather 后由一个 Task 执行聚合/HAVING，
-见[聚合记录](../work-items/pg-native-aggregate-gather.md)；尚未迁移 partial/final 聚合状态。
+见[聚合记录](../work-items/pg-native-aggregate-gather.md)。后续普通分组已增加按键 Hash
+完整聚合，全局保留 Gather，见[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)；
+尚未迁移 partial/final 聚合状态。
 默认 PG 编译器仍沿旧入口，不能把受限闭环解释为整体迁移完成。
 现行入口、依赖和协议仍按[总体设计](README.md)、[frontend](frontend.md)及
 [模块参考](../reference/modules.md)执行。本提案不把尚未完成的迁移记为当前能力。

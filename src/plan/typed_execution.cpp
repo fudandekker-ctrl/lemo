@@ -250,23 +250,23 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const bool complete = stage.tasks.size() == 1 && std::all_of(task.input_ports.begin(), task.input_ports.end(),
                     [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
                 if (complete) continue;
-                require(contract.scope == NativePartitionScope::HashJoin, "native Single requires complete inputs");
+                require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate, "native Single requires complete inputs");
                 std::optional<std::pair<uint32_t, std::set<uint32_t>>> layout;
                 for (const auto &key : contract.keys) {
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });
                     require(port != task.input_ports.end() && port->kind == PartitionReadKind::Shuffle,
-                        "native Join requires paired Shuffle reads");
+                        "native keyed operator requires Shuffle reads");
                     const auto exchange = exchanges.find(port->exchange);
                     require(exchange != exchanges.end() && exchange->second.second->kind == ExchangeKind::Hash &&
-                        exchange->second.second->key_field == key.field, "native Join hash key mismatch");
+                        exchange->second.second->key_field == key.field, "native keyed operator hash key mismatch");
                     const auto buckets = exchange->second.second->buckets;
                     std::set<uint32_t> owned;
                     for (auto index : port->inputs) {
                         const auto &input = task.inputs.at(index);
-                        require(input.producer.has_value(), "native Join requires producer blocks");
+                        require(input.producer.has_value(), "native keyed operator requires producer blocks");
                         owned.insert(input.producer->partition);
                     }
-                    require(!owned.empty(), "native Join has no bucket ownership");
+                    require(!owned.empty(), "native keyed operator has no bucket ownership");
                     const auto actual = std::make_pair(buckets, owned);
                     require(!layout || *layout == actual, "native Join bucket ownership mismatch"); layout = actual;
                 }

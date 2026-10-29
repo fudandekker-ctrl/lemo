@@ -1,6 +1,7 @@
 #include "cspark/native_planning/distribution.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <algorithm>
 #include <stdexcept>
 
@@ -56,6 +57,27 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             requirements.children[0] = {NativeDistributionKind::Hash, buckets, lhs};
             requirements.children[1] = {NativeDistributionKind::Hash, buckets, rhs};
             break;
+        }
+    }
+    if(op.type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size()==1) {
+        const auto &aggregate=op.Cast<duckdb::LogicalAggregate>();
+        bool ordinary=!aggregate.groups.empty() && aggregate.grouping_functions.empty() && aggregate.grouping_sets.size()<=1;
+        if(ordinary && !aggregate.grouping_sets.empty()) {
+            const auto &set=aggregate.grouping_sets[0];ordinary=set.size()==aggregate.groups.size();
+            for(size_t i=0;i<aggregate.groups.size();++i)ordinary=ordinary && set.count(duckdb::ProjectionIndex(i));
+        }
+        if(ordinary) {
+            const auto &group=*aggregate.groups[0];
+            const auto &type=group.GetReturnType();
+            // Complex types are outside the public native source schema; collated text needs its normalized key.
+            const auto id=type.id();
+            const bool supported=integral(type) || id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL ||
+                id==duckdb::LogicalTypeId::FLOAT || id==duckdb::LogicalTypeId::DOUBLE ||
+                (id==duckdb::LogicalTypeId::VARCHAR && duckdb::StringType::GetCollation(type).empty()) ||
+                id==duckdb::LogicalTypeId::DATE || id==duckdb::LogicalTypeId::TIMESTAMP || id==duckdb::LogicalTypeId::TIMESTAMP_TZ ||
+                id==duckdb::LogicalTypeId::TIME || id==duckdb::LogicalTypeId::UUID || id==duckdb::LogicalTypeId::BLOB;
+            const auto key=field(*op.children[0],group);
+            if(supported && key)requirements.children[0]={NativeDistributionKind::Hash,buckets,key};
         }
     }
     result.push_back(std::move(requirements));

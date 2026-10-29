@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };

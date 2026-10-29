@@ -11,7 +11,7 @@ struct NativeSourceFiles {
 // The original graph is unchanged. No SQL parsing, location selection or scheduling here.
 ExecutionPlan lower_native_query(duckdb::Connection &connection, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);
-// Gather the complete distributed Join result before a native complete aggregate.
+// Hash a materialized group key before complete grouped aggregation; global aggregation uses Gather.
 ExecutionPlan lower_native_aggregate(duckdb::Connection &connection, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);
 // Lower an explicitly bounded two-input native Join into the existing Stage graph.

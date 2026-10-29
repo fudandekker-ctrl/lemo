@@ -9,6 +9,7 @@
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <algorithm>
@@ -149,10 +150,13 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
         aggregate=aggregate->children[0].get();
     require(aggregate->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size()==1,
         "requires a single complete aggregate above Join");
+    auto &grouped=aggregate->Cast<d::LogicalAggregate>();
     auto &child=aggregate->children[0];
     const auto old_bindings=child->GetColumnBindings();
     NativeLogicalPlan producer;
     producer.types=child->types;
+    const bool has_group=!grouped.groups.empty();
+    if(has_group)producer.types.push_back(grouped.groups[0]->GetReturnType());
     // COUNT(*) can prune every visible input column; retain one row marker across Exchange.
     if(producer.types.empty())producer.types.push_back(d::LogicalType::BIGINT);
     const auto schema=native_intermediate_schema(producer.types);
@@ -162,6 +166,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
         d::vector<d::unique_ptr<d::Expression>> expressions;
         for(size_t i=0;i<old_bindings.size();++i)expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(
             d::Identifier(schema[i].name),producer.types[i],old_bindings[i]));
+        if(has_group)expressions.push_back(grouped.groups[0]->Copy());
         if(expressions.empty())expressions.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
         auto projection=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
         projection->children.push_back(std::move(producer.root));projection->ResolveOperatorTypes();producer.root=std::move(projection);
@@ -179,6 +184,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
         child=std::move(child_binder->Bind(*query).plan);child->ResolveOperatorTypes();
         d::ColumnBindingReplacer replacer;
         auto bindings=child->GetColumnBindings();
+        if(has_group)grouped.groups[0]=d::make_uniq<d::BoundColumnRefExpression>(producer.types.back(),bindings.back());
         bindings.resize(old_bindings.size());
         replacer.AddReplacements(old_bindings,bindings);replacer.VisitOperator(*consumer.root);
         consumer.root->ResolveOperatorTypes();d::Planner::VerifyPlan(*connection.context,consumer.root);
@@ -186,18 +192,24 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     auto &parent=result.stages.back();
     const auto parent_id=parent.id;
     const uint32_t exchange_id=3;
-    parent.exchanges.push_back({exchange_id,0,ExchangeKind::Gather,1,0});
     PlanStage final;final.id=parent_id+1;
     final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{exchange},std::move(output_schema));
-    PlanTask task;task.id=0;
-    PlanInputPort input;input.port=port;input.kind=PartitionReadKind::Gather;input.exchange=exchange_id;
-    for(const auto &producer_task:parent.tasks){
-        input.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
-        PlanInput block;block.producer=ProducerPartition{parent_id,producer_task.id,0,0};task.inputs.push_back(block);
+    const bool hash=final.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate;
+    const uint32_t key=hash?final.native_fragment->partitioning.keys[0].field:0;
+    parent.exchanges.push_back({exchange_id,0,hash?ExchangeKind::Hash:ExchangeKind::Gather,hash?buckets:1,key});
+    if(hash)for(auto &task:parent.tasks)task.output_ports={{0,OutputLayout::Hash,buckets,0,key}};
+    for(uint32_t bucket=0;bucket<(hash?buckets:1);++bucket) {
+        PlanTask task;task.id=bucket;
+        PlanInputPort input;input.port=port;input.kind=hash?PartitionReadKind::Shuffle:PartitionReadKind::Gather;input.exchange=exchange_id;
+        for(const auto &producer_task:parent.tasks){
+            input.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+            PlanInput block;block.producer=ProducerPartition{parent_id,producer_task.id,bucket,0};task.inputs.push_back(block);
+        }
+        task.input_ports.push_back(std::move(input));task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        final.tasks.push_back(std::move(task));
     }
-    task.input_ports.push_back(std::move(input));task.output_ports={{0,OutputLayout::Single,1,0,0}};
-    final.tasks.push_back(std::move(task));result.result_stage=final.id;result.stages.push_back(std::move(final));
-    result.strategy_reason="native Hash Join followed by complete aggregate Gather";
+    result.result_stage=final.id;result.stages.push_back(std::move(final));
+    result.strategy_reason=hash?"native Hash Join followed by grouped Hash Exchange":"native Hash Join followed by complete aggregate Gather";
     validate_plan(result);return result;
 }
 } // namespace cspark

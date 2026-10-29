@@ -18,7 +18,8 @@ struct NativeOperatorRequirements {
     std::vector<NativeDistribution> children;
 };
 // Conservative first pass: direct same-type integral equi keys on ordinary joins.
-// Unsupported global operators require Single; no graph rewriting or dispatch.
+// Ordinary grouping may hash a direct input group key; unsupported/global shapes require Single.
+// No graph rewriting or dispatch.
 std::vector<NativeOperatorRequirements> native_distribution_requirements(
     duckdb::LogicalOperator &root, uint32_t buckets);
 } // namespace cspark

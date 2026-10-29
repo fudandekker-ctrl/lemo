@@ -67,7 +67,11 @@ Single 算子仅允许一个完整 Task，输入为 Source 或完整 Gather；Ro
 HashJoin 在多个任务中必须使用两个成对 Shuffle 端口，其 Hash 键、类型、桶数和
 每个 Task 拥有的桶集合一致。复用现有覆盖校验：每桶仅一个消费者，且包含每个生产者的块；
 漏桶、重复块、桶拆分、缺生产者、错误 Exchange/Schema/任务引用均拒绝。
+HashAggregate 使用一个分组键 Shuffle 端口，普通多键分组可按其中一个键共同定位。
+每个桶只由一个消费 Task 读取，且必须包含所有上游 Join Task 的该桶输出；
+全局或未证明的聚合继续 Single/Gather，Worker 需 Task v8 能力。
 Stage 输出布局与 Exchange 一致，ResultManifest 仍须覆盖全部桶，包括空桶。
+来源证据、旧 Single 聚合兼容及验证见[分组 Hash 记录](../../work-items/pg-native-grouped-hash.md)。
 
 `native_planning/stage.hpp` 将显式编译好的两侧逐行片段和普通等值 Join 降低到现有
 ExecutionPlan，来源端口身份独立于优化器 Join 子树顺序。NetworkCoordinator、

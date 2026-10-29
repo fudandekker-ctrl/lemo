@@ -389,14 +389,39 @@ void automatic_stage_contracts() {
     const auto aggregate_before=serialize_native_fragment(connection,aggregate).payload;
     auto gathered=lower_native_aggregate(connection,aggregate,{a,b},aggregate_output,7);
     require(serialize_native_fragment(connection,aggregate).payload==aggregate_before,"aggregate split changed original graph");
-    require(gathered.stages.size()==4 && gathered.stages[2].tasks.size()==7 && gathered.stages[3].tasks.size()==1,"aggregate Stage shape");
-    require(gathered.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,"aggregate scope");
+    require(gathered.stages.size()==4 && gathered.stages[2].tasks.size()==7 && gathered.stages[3].tasks.size()==7,"aggregate Stage shape");
+    require(gathered.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashAggregate,"aggregate scope");
     require(gathered.stages.back().tasks[0].inputs.size()==7,"aggregate did not Gather all Join tasks");
     require(encode_plan(decode_plan(encode_plan(gathered,"agg"),"agg"),"agg")==encode_plan(gathered,"agg"),"aggregate Stage codec");
     auto broken=gathered;broken.stages.back().tasks[0].inputs.pop_back();broken.stages.back().tasks[0].input_ports[0].inputs.pop_back();
-    fails([&]{validate_plan(broken);},"incomplete broadcast/gather");
+    fails([&]{validate_plan(broken);},"incomplete shuffle coverage");
     broken=gathered;broken.stages.back().tasks.push_back(broken.stages.back().tasks[0]);
-    fails([&]{validate_plan(broken);},"one complete Task");
+    fails([&]{validate_plan(broken);},"duplicate task");
+    broken=gathered;broken.stages[2].exchanges[0].key_field=1;
+    fails([&]{validate_plan(broken);},"mismatch");
+    broken=gathered;broken.stages.back().tasks[1].inputs[0].producer->partition=0;
+    fails([&]{validate_plan(broken);},"split across consumers");
+    auto global=plan_native_query(connection,parse(connection,
+        "SELECT count(*) AS n FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k"));
+    const auto global_stage=lower_native_aggregate(connection,global,{a,b},{{1,"n",{},true}},7);
+    require(global_stage.stages.back().tasks.size()==1 && global_stage.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,"global aggregate lost Gather");
+    // Inspect the proof directly: optimization may rewrite grouping sets to an unsupported CTE.
+    execute(connection,"PRAGMA disable_optimizer");
+    auto sets=plan_native_query(connection,parse(connection,
+        "SELECT k AS g,count(*) AS n FROM cspark_fragment_input_1() GROUP BY GROUPING SETS ((k),())"));
+    const auto sets_fragment=serialize_native_fragment(connection,sets);
+    require(sets_fragment.partitioning->scope==NativePartitionScope::Single,"grouping sets falsely proved Hash");
+    auto grouped_fragment=compile("SELECT k,count(*) FROM cspark_fragment_input_1() GROUP BY k");
+    d::DuckDB receiver_db(nullptr);d::Connection receiver(receiver_db);setup(receiver);
+    register_native_fragment_source(receiver,source_a());
+    auto expected_grouped=run(receiver,grouped_fragment,bind_inputs(receiver));
+    auto conservative=grouped_fragment;conservative.partitioning=cspark::NativePartitionContract{};
+    auto actual_grouped=run(receiver,conservative,bind_inputs(receiver));
+    std::sort(expected_grouped.begin(),expected_grouped.end());std::sort(actual_grouped.begin(),actual_grouped.end());
+    require(actual_grouped==expected_grouped,"old Single grouped fragment changed result");
+    grouped_fragment.partitioning->keys[0].field=1; // An existing column which is not a group key.
+    fails([&]{run(receiver,grouped_fragment,bind_inputs(receiver));},"partition contract mismatch");
+
     fails([&]{native_intermediate_schema({d::LogicalType::HUGEINT});},"unsupported native intermediate type");
     const d::vector<d::LogicalType> types{d::LogicalType::BIGINT,d::LogicalType::DECIMAL(18,3),d::LogicalType::BOOLEAN,
         d::LogicalType::VARCHAR,d::LogicalType::DATE,d::LogicalType::INTEGER,d::LogicalType::DOUBLE,
