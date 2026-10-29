@@ -3,6 +3,9 @@
 #include "cspark/protocol/native_fragment.hpp"
 
 namespace cspark {
+NativeFragmentSource native_source_definition(const NativeTaskSource &source);
+// Intermediate fragment fields use fresh, positional IDs and names; nullable is conservative.
+Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &types);
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema);
 struct NativeFileInput {

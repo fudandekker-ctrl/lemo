@@ -47,6 +47,14 @@ NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSo
     auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
     return native_task_fragment(serialize_native_fragment(connection,plan),sources,std::move(output));
 }
+ExecutionPlan compile_automatic(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output) {
+    // The planner connection and entire database are destroyed before dispatch.
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    for(const auto &input:sources) register_native_fragment_source(connection,native_source_definition(input.source));
+    duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
+    auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
+    return lower_native_query(connection,plan,sources,std::move(output),5);
+}
 struct Worker {
     pid_t pid=-1;
     fs::path root;
@@ -200,6 +208,52 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
     require(scalar(oracle,"SELECT count(*)::BIGINT FROM read_parquet("+sql_string(result.string())+")")==12002,
         "empty build buckets lost outer Join rows");
 }
+void automatic_stages(const fs::path &root,const Worker &first,const Worker &second,
+    const fs::path &a,const fs::path &b,DuckDBExecutor &oracle) {
+    auto left=source("automatic-left");left.port=7;
+    auto right=source("automatic-right");right.port=9;right.schema[0].id=17;
+    const auto r1=root/"dimension-a.parquet",r2=root/"dimension-b.parquet";
+    const std::string lhs="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
+    const std::string rhs="read_parquet(["+sql_string(r1.string())+","+sql_string(r2.string())+"])";
+    const Schema output{{31,"key",{},true},{32,"total",{},true},{33,"label",{TypeKind::Varchar,0,0},true}};
+    const auto query=[&](const std::string &l,const std::string &r,const std::string &kind,bool null_safe) {
+        return "SELECT x.key AS key,x.value+coalesce(y.amount,0) AS total,upper(y.label) AS label FROM "
+            "(SELECT v AS value,k AS key FROM "+l+" WHERE v IS NOT NULL AND (k%2=0 OR k IS NULL)) x "+kind+
+            " (SELECT unused AS label,v AS amount,k AS key FROM "+r+" WHERE v>=20) y ON "+
+            (null_safe?"x.key IS NOT DISTINCT FROM y.key":"x.key=y.key")+
+            " WHERE x.value IS NULL OR x.value>=0";
+    };
+    uint32_t case_id=0;
+    for(const auto &kind:{"JOIN","LEFT JOIN","RIGHT JOIN","FULL JOIN"}) for(bool null_safe:{false,true}) {
+        const auto sql=query("cspark_fragment_input_7()","cspark_fragment_input_9()",kind,null_safe);
+        auto plan=compile_automatic(sql,{{right,{r1,r2}},{left,{a,b}}},output);
+        require(plan.stages.size()==3 && plan.stages[2].tasks.size()==5,"automatic Exchange boundaries missing");
+        require(plan.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal &&
+            plan.stages[1].native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
+            "automatic producer pipeline not fused");
+        require(stage_output_schema(plan.stages[0]).size()<columns().size() ||
+            stage_output_schema(plan.stages[1]).size()<columns().size(),"automatic column pruning lost");
+        const auto wire=encode_plan(plan,"automatic");plan=decode_plan(wire,"automatic");
+        NetworkCoordinator coordinator(root/("automatic-job-"+std::to_string(case_id++)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);
+        const auto expected=query(lhs,rhs,kind,null_safe);
+        require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+            sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+            "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,
+            std::string("automatic native graph result mismatch: ")+kind+(null_safe?" NULL-safe":" equality"));
+        require(coordinator.attempts().size()==9,"automatic graph did not use existing Stage Task sets");
+    }
+    auto plan=compile_automatic(query("cspark_fragment_input_7()","cspark_fragment_input_9()","LEFT JOIN",false),
+        {{left,{a,b}},{right,{}}},output);
+    NetworkCoordinator coordinator(root/"automatic-empty",{first.endpoint,second.endpoint});
+    const auto result=coordinator.execute(plan);
+    const auto expected=query(lhs,"(SELECT * FROM "+rhs+" WHERE false)","LEFT JOIN",false);
+    require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+        sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+        "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,
+        "automatic typed empty source lost rows or expressions");
+    std::cout<<"PASS automatic full native graph split, fused pipelines, remapped fields and two-Worker results\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -214,6 +268,7 @@ void run(const fs::path &executable,const fs::path &root) {
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
     hash_stages(root,first,second,a,b,oracle);
+    automatic_stages(root,first,second,a,b,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==7 && right.inventory(second.incarnation).task_protocol==7,
         "native capability missing");

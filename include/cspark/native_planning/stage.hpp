@@ -1,7 +1,16 @@
 #pragma once
 #include "cspark/plan/plan.hpp"
+#include "cspark/native_planning/fragment.hpp"
 
 namespace cspark {
+struct NativeSourceFiles {
+    NativeTaskSource source;
+    std::vector<std::filesystem::path> files;
+};
+// Copy and split one native equi Join with row-local pipelines on either side/above.
+// The original graph is unchanged. No SQL parsing, location selection or scheduling here.
+ExecutionPlan lower_native_query(duckdb::Connection &connection, const NativeLogicalPlan &plan,
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);
 // Lower an explicitly bounded two-input native Join into the existing Stage graph.
 // Each source file is a producer Task; no location/Attempt is selected here.
 // left/right correspond to join.sources[0]/[1], independent of optimizer child order.

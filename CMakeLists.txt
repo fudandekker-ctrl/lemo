@@ -52,7 +52,7 @@ cspark_module(cspark_executor src/executor/executor.cpp src/executor/native_plan
 target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_executor PUBLIC cspark_common "${DUCKDB_LIBRARY}" Threads::Threads)
 # Isolated native planning bridge; no production frontend/master caller yet.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/stage.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/stage.cpp src/native_planning/split.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)

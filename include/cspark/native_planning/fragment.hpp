@@ -32,6 +32,8 @@ struct NativeLogicalPlan {
 };
 NativeLogicalPlan plan_native_query(duckdb::Connection &connection,
     duckdb::unique_ptr<duckdb::SQLStatement> statement);
+// Inspect registered proxy contracts in the graph, deduplicated by port.
+std::vector<NativeFragmentSource> native_fragment_sources(duckdb::LogicalOperator &root);
 
 // Internal fixed-version experiment envelope. Not a production or untrusted-input wire API.
 struct NativeFragment {

@@ -1,5 +1,7 @@
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/distribution.hpp"
+#include "cspark/native_planning/stage.hpp"
+#include "cspark/native_planning/task.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
@@ -324,12 +326,77 @@ void distribution_contracts() {
     fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
 }
 
+void automatic_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    register_native_fragment_source(connection, source_a());
+    register_native_fragment_source(connection, source_b());
+    auto occupied = source_a(); occupied.port = 3; occupied.identity = "caller-private-source";
+    register_native_fragment_source(connection, occupied);
+    NativeSourceFiles a{{1,"orders@snapshot-11",{{1,"k",{},true},{2,"v",{},true},
+        {3,"unused",{TypeKind::Varchar,0,0},true}}},{"/native/a.parquet","/native/b.parquet"}};
+    NativeSourceFiles b{{2,"dimension@snapshot-7",{{17,"k",{},true},
+        {18,"label",{TypeKind::Varchar,0,0},true}}},{"/native/dimension.parquet"}};
+    const Schema output{{31,"outkey",{},true},{32,"payload",{},true},{33,"label",{TypeKind::Varchar,0,0},true}};
+    const std::string sql="SELECT x.k AS outkey,x.v+1 AS payload,upper(y.label) AS label "
+        "FROM (SELECT v,k FROM cspark_fragment_input_1() WHERE v>0) x JOIN "
+        "(SELECT label,k FROM cspark_fragment_input_2()) y ON x.k=y.k WHERE x.v<100";
+    auto plan=plan_native_query(connection,parse(connection,sql));
+    const auto before=serialize_native_fragment(connection,plan).payload;
+    auto stages=lower_native_query(connection,plan,{b,a},output,7); // Binding is by port, not argument order.
+    require(stages.stages.size()==3 && stages.stages.back().tasks.size()==7,"automatic Stage shape");
+    require(stage_output_schema(stages.stages.back())==output,"automatic output signature");
+    size_t producers=0;
+    for(size_t side=0;side<2;++side) {
+        const auto &stage=stages.stages[side];
+        producers+=stage.tasks.size();
+        require(stage.native_fragment->sources.size()==1 && stage.native_fragment->output_schema.size()==2,
+            "column pruning/source boundary lost");
+        require(stage.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
+            "producer pipeline not kept row-local");
+    }
+    require(producers==3,"fixed source files not mapped to producer Tasks");
+    require(serialize_native_fragment(connection,plan).payload==before,"split modified original graph");
+    auto repeated=lower_native_query(connection,plan,{a,b},output,7);
+    require(encode_plan(stages,"repeat")==encode_plan(repeated,"repeat"),"repeated split changed contracts");
+    register_native_fragment_source(connection,occupied); // The caller's registered state is untouched.
+    auto wrong=a;wrong.source.schema[0].type={TypeKind::Integer,0,0};
+    fails([&]{lower_native_query(connection,plan,{wrong,b},output,7);},"source identity/schema mismatch");
+    wrong=a;wrong.source.identity="latest";
+    fails([&]{lower_native_query(connection,plan,{wrong,b},output,7);},"source identity/schema mismatch");
+    fails([&]{lower_native_query(connection,plan,{a},output,7);},"source coverage");
+    fails([&]{lower_native_query(connection,plan,{a,a},output,7);},"duplicate source");
+    fails([&]{lower_native_query(connection,plan,{a,b},output,0);},"invalid buckets");
+    auto wrong_output=output;wrong_output[1].name="wrong";
+    fails([&]{lower_native_query(connection,plan,{a,b},wrong_output,7);},"compiled signature");
+    auto ordered=plan_native_query(connection,parse(connection,sql+" ORDER BY outkey LIMIT 5"));
+    fails([&]{lower_native_query(connection,ordered,{a,b},output,7);},"row-local consumers");
+    auto range=plan_native_query(connection,parse(connection,
+        "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k<y.k"));
+    fails([&]{lower_native_query(connection,range,{a,b},{{1,"k",{},true}},7);},"Hash key");
+    auto nested=plan_native_query(connection,parse(connection,
+        "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
+        "JOIN cspark_fragment_input_2() z ON x.k=z.k"));
+    fails([&]{lower_native_query(connection,nested,{a,b},{{1,"k",{},true}},7);},"row-local producers");
+    fails([&]{native_intermediate_schema({d::LogicalType::HUGEINT});},"unsupported native intermediate type");
+    const d::vector<d::LogicalType> types{d::LogicalType::BIGINT,d::LogicalType::DECIMAL(18,3),d::LogicalType::BOOLEAN,
+        d::LogicalType::VARCHAR,d::LogicalType::DATE,d::LogicalType::INTEGER,d::LogicalType::DOUBLE,
+        d::LogicalType::SMALLINT,d::LogicalType::FLOAT,d::LogicalType::UUID,d::LogicalType::BLOB,
+        d::LogicalType::TIMESTAMP,d::LogicalType::TIME,d::LogicalType::TIMESTAMP_TZ,d::LogicalType::TINYINT,
+        d::LogicalType::UTINYINT,d::LogicalType::USMALLINT,d::LogicalType::UINTEGER,d::LogicalType::UBIGINT};
+    const auto fields=native_intermediate_schema(types);
+    const auto signature=native_source_definition({4,"type-contract",fields});
+    require(signature.types==std::vector<d::LogicalType>(types.begin(),types.end()),"intermediate type mapping changed native types");
+    for(size_t i=0;i<fields.size();++i) require(fields[i].id==i+1 && fields[i].nullable,"intermediate field identity/nullability");
+}
+
 int main() {
     try {
         roundtrip_contracts();
         intermediate_batches_contract();
         rejection_contracts();
         distribution_contracts();
+        automatic_stage_contracts();
         std::cout << "PASS native planning, cross-instance fragments, input remapping and rejection contracts\n";
         return 0;
     } catch (const std::exception &error) {

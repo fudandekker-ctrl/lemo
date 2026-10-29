@@ -57,6 +57,28 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
     return result;
 }
 } // namespace
+NativeFragmentSource native_source_definition(const NativeTaskSource &source) {
+    return native_source(source);
+}
+Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
+    Schema result;
+    for (const auto &type : types) {
+        std::optional<DataType> mapped;
+        if (type.id() == d::LogicalTypeId::DECIMAL) {
+            DataType decimal{TypeKind::Decimal, d::DecimalType::GetWidth(type), d::DecimalType::GetScale(type)};
+            if (native_type(decimal) == type) mapped = decimal;
+        } else for (unsigned kind = 0; kind <= unsigned(TypeKind::Last); ++kind) {
+            if (kind == unsigned(TypeKind::Decimal)) continue;
+            DataType candidate{static_cast<TypeKind>(kind), 0, 0};
+            if (native_type(candidate) == type) { mapped = candidate; break; }
+        }
+        if (!mapped) throw std::invalid_argument("unsupported native intermediate type: " + type.ToString());
+        const auto id = static_cast<uint32_t>(result.size() + 1);
+        result.push_back({id, "__cspark_col_" + std::to_string(id), *mapped, true});
+    }
+    validate_schema(result);
+    return result;
+}
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema) {
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,

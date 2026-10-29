@@ -33,13 +33,16 @@
 [实施记录](../work-items/duckdb-native-distribution.md)。该库
 负责 SELECT 绑定/优化、原生片段 codec、来源输入替换；另由 `native_planning/stage.hpp`
 将显式两侧 Join 降低到现有 Stage，见[实施记录](../work-items/duckdb-native-hash-stage.md)。
+`native_planning/split.cpp` 的 `lower_native_query` 自动切分单 Join 完整图，
+来源/字段核对、原生绑定替换与片段出口投影同属该桥接库，
+见[自动切分记录](../work-items/duckdb-native-auto-stage.md)。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
 不依赖角色服务、`cspark_storage` 或 `cspark_executor`。Worker 的 `native_fragment.cpp` 已接入它，
 正常 frontend/master 编译器尚不产生原生任务。基础库及 frontend 不得反向依赖它。
 这是[规划复用方案](../design/duckdb-distributed-planning.md)的分步实现；
 同进程证据见[首片记录](../work-items/duckdb-native-fragment.md)，
 Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-network.md)。
-它不代表自动分布式切分或 PG Query 入口已经完成。
+自动切分只覆盖单 Join 与 Filter/Project，尚未接入 PG Query 入口。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|

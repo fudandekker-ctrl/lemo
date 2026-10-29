@@ -22,6 +22,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <functional>
 
 namespace cspark {
 namespace {
@@ -177,6 +178,23 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
 } // namespace
 
 std::string native_source_function(uint32_t port) { return "cspark_fragment_input_" + std::to_string(port); }
+
+std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &root) {
+    validate_fragment(root);
+    std::map<uint32_t, NativeFragmentSource> sources;
+    std::function<void(d::LogicalOperator &)> visit = [&](d::LogicalOperator &op) {
+        if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+            const auto &source = op.Cast<d::LogicalGet>().bind_data->Cast<SourceData>().source;
+            const auto inserted = sources.emplace(source.port, source);
+            if (!inserted.second) check_source(inserted.first->second, source);
+        }
+        for (auto &child : op.children) visit(*child);
+    };
+    visit(root);
+    std::vector<NativeFragmentSource> result;
+    for (const auto &entry : sources) result.push_back(entry.second);
+    return result;
+}
 
 void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source) {
     check_version(); validate_source(source);
