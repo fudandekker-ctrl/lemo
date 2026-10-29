@@ -13,9 +13,18 @@
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value) {
+    if (value == "direct") return MaterializedShuffleMode::Direct;
+    if (value == "consolidated") return MaterializedShuffleMode::Consolidated;
+    throw std::invalid_argument("Shuffle storage must be direct or consolidated");
+}
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
-    const ResultManifest &manifest, const std::function<void()> &check_cancelled) {
+    const ResultManifest &manifest, const std::function<void()> &check_cancelled,
+    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics) {
+    if (metrics) *metrics = {};
     check_cancelled();
+    if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
+        throw std::invalid_argument("invalid Shuffle storage mode");
     validate_result_layout(spec, manifest);
     std::vector<MaterializedShuffleBlock> blocks;
     std::map<uint32_t, std::vector<size_t>> ports;
@@ -26,7 +35,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
             throw std::runtime_error("materialized output missing or resized");
         blocks.push_back({output.path, 0, output.bytes});
     }
-    if (spec.operation != TaskOperation::LocalPlan || is_table_output(manifest)) return blocks;
+    if (mode == MaterializedShuffleMode::Direct || spec.operation != TaskOperation::LocalPlan || is_table_output(manifest)) return blocks;
     for (const auto &port : spec.output_ports) {
         if (!partitioned_output(port.layout) || port.buckets < 2) continue;
         for (size_t i = 0; i < manifest.outputs.size(); ++i)
@@ -65,6 +74,11 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
                 if (in.gcount() != count) throw std::runtime_error("Shuffle block truncated during consolidation");
                 out.write(buffer, count);
                 if (!out) throw std::runtime_error("cannot write Shuffle container");
+                if (metrics) {
+                    if (static_cast<uint64_t>(count) > UINT64_MAX - metrics->copied_bytes)
+                        throw std::runtime_error("Shuffle copy metric overflow");
+                    metrics->copied_bytes += static_cast<uint64_t>(count);
+                }
                 remaining -= static_cast<uint64_t>(count);
             }
             if (in.peek() != EOF) throw std::runtime_error("Shuffle block grew during consolidation");

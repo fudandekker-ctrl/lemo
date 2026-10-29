@@ -6,6 +6,13 @@
 #include <map>
 
 namespace cspark {
+enum class MaterializedShuffleMode { Direct, Consolidated };
+// Explicit Worker storage policy, independent of Exchange partition semantics.
+MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
+struct ShuffleMaterializationMetrics {
+    // Payload bytes copied by consolidation, not physical filesystem IO.
+    uint64_t copied_bytes = 0;
+};
 // Worker-local location index for an accepted materialized output. One logical
 // block is a complete Parquet payload, even when backed by a container segment.
 // This is storage metadata, not a second selected-Attempt ledger.
@@ -15,11 +22,14 @@ struct MaterializedShuffleBlock {
     bool segmented = false;
 };
 // Called after local Task acceptance, before any remote artifact is published.
-// Consolidates multi-bucket LocalPlan Hash/Range ports without decoding payloads.
+// Direct preserves final bucket files without copying. Consolidated optionally
+// packs multi-bucket LocalPlan Hash/Range ports without decoding payloads.
 // The returned index follows manifest order. Single/table/legacy files stay whole.
 // A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
-    const ResultManifest &manifest, const std::function<void()> &check_cancelled);
+    const ResultManifest &manifest, const std::function<void()> &check_cancelled,
+    MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
+    ShuffleMaterializationMetrics *metrics = nullptr);
 
 class ShuffleFetchFailure : public std::runtime_error {
 public:

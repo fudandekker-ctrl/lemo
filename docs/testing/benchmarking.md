@@ -91,3 +91,19 @@ DuckDB profile 必须说明采集的是哪条原生语句、是否包含输入�
 ## 报告与结论
 
 按问题报告实际制品、环境、输入、资源、正确性、计时范围、样本与未知项；需要对外复核时再提供适当附件格式，不强制为每轮内部实验制作 HTML、归档所有日志或新增长期工作项。可复用的性能方法留在本文，实际采用的设计结论归其责任文档；失败和未测范围不能写成通过。
+
+<a id="shuffle-storage-comparison"></a>
+## 物化 Shuffle 存储对照
+
+通过统一入口运行固定对照，不直接启动测试可执行文件：
+
+```sh
+python3 scripts/run_tests.py --tests shuffle_materialization --list
+python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jobs 3
+```
+
+该入口使用固定 32768 行的 NULL/重复值数据，分别覆盖 8 桶窄行、128 桶窄行及 128 桶宽行倾斜。每个场景按 Direct→Consolidated、Consolidated→Direct 两轮运行，每个样本是全新子进程，使用 2 线程/256000000 字节 DuckDB 预算；测试在本次 CTest 中串行，不能排除其他 checkout/应用干扰。它验证结果行袋、每桶 Hash 路由和两模式的完整 payload 摘要一致，不设时间阈值或性能胜负断言。
+
+每个样本输出 `sample.json`：`write_seconds` 包含来源读取、本地计算、Parquet 写出及本地结果验收；`publication_seconds` 包含布局选择/合并、摘要和对象登记；`fetch_seconds` 是回环网络逐块下载及摘要核验；`scan_seconds` 是下载后完整扫描。来源生成、服务启动、最后的袋/分桶正确性检查不在四个阶段内，不能把它们之和称为用户 SQL 请求延迟。进程 CPU 覆盖四阶段之间的完整区间，峰值 RSS 还包含来源生成；`ru_inblock/ru_oublock` 保留平台原始计数，不换算为物理读写字节。
+
+`consolidation_copy_bytes` 是合并循环实际复制的 payload 字节；Consolidated 为一份输出大小，Direct 为零，不代表缓存、Parquet spill、文件系统或网络的总 IO。`physical_output_files` 只统计生产端最终数据文件，排除 manifest、来源和消费者暂存文件。夹具及测量保留在输出打印的私有临时目录，失败样本同样保留；它们不是默认冷缓存样本，也不验证真实多机及容量。比较结果需连同固定源码/制品、主机负载、原始样本和注册报告一起解释；两轮样本只作诊断，不产生稳定百分比收益结论。

@@ -30,6 +30,10 @@ uint64_t shuffle_staging_limit() {
     require(limit > 0, "Shuffle staging budget must be positive");
     return limit;
 }
+MaterializedShuffleMode shuffle_storage_mode() {
+    const auto value = std::getenv("CSPARK_SHUFFLE_STORAGE");
+    return parse_materialized_shuffle_mode(value ? value : "direct");
+}
 uint64_t broadcast_cache_limit() {
     const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
     return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
@@ -138,6 +142,7 @@ struct WorkerServer::Impl {
         uint64_t started_ms=0, finished_ms=0, resource_revision=1;
     };
     fs::path root;
+    const MaterializedShuffleMode output_mode = shuffle_storage_mode();
     Socket root_lock;
     NetworkServer transport;
     fs::path session_root;
@@ -930,7 +935,7 @@ struct WorkerServer::Impl {
         std::vector<MaterializedShuffleBlock> blocks;
         {
             PhaseTimer phase{measurement.value.publication_ns};
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel);
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);

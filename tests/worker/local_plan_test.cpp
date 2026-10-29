@@ -1673,19 +1673,26 @@ int main(int argc,char **argv) {
                 const auto target = packed_spec.output_directory / file.path.filename();
                 fs::copy_file(file.path, target); file.path = target;
             }
+            ShuffleMaterializationMetrics direct_metrics;
+            const auto direct = materialize_shuffle_outputs(packed_spec,candidate,[] {},MaterializedShuffleMode::Direct,&direct_metrics);
+            require(direct_metrics.copied_bytes==0 && direct.size()==candidate.outputs.size() &&
+                !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "direct storage copied bucket files");
+            for (size_t i=0;i<direct.size();++i)
+                require(!direct[i].segmented && direct[i].file==candidate.outputs[i].path &&
+                    direct[i].offset==0 && direct[i].bytes==candidate.outputs[i].bytes, "direct block identity changed");
             unsigned checks = 0;
             struct PackCancelled {};
             bool stopped = false;
-            try { materialize_shuffle_outputs(packed_spec,candidate,[&] { if (++checks == 3) throw PackCancelled{}; }); }
+            try { materialize_shuffle_outputs(packed_spec,candidate,[&] { if (++checks == 3) throw PackCancelled{}; },MaterializedShuffleMode::Consolidated); }
             catch (const PackCancelled &) { stopped = true; }
             require(stopped && !fs::exists(packed_spec.output_directory.parent_path()/"shuffle.tmp") &&
                 !fs::exists(packed_spec.output_directory.parent_path()/"shuffle"), "cancelled consolidation leaked a container");
             for (const auto &file : candidate.outputs) require(fs::exists(file.path), "cancelled packing removed an original block");
             auto invalid = candidate; ++invalid.outputs.back().bytes; stopped = false;
-            try { materialize_shuffle_outputs(packed_spec,invalid,[] {}); }
+            try { materialize_shuffle_outputs(packed_spec,invalid,[] {},MaterializedShuffleMode::Consolidated); }
             catch (const std::exception &) { stopped = true; }
             require(stopped, "packing accepted resized output metadata");
-            const auto blocks = materialize_shuffle_outputs(packed_spec,candidate,[] {});
+            const auto blocks = materialize_shuffle_outputs(packed_spec,candidate,[] {},MaterializedShuffleMode::Consolidated);
             std::map<uint32_t,uint64_t> offsets;
             std::set<fs::path> containers;
             for (size_t i = 0; i < blocks.size(); ++i) {
@@ -1708,7 +1715,7 @@ int main(int argc,char **argv) {
             stopped = false;
             try { materialize_shuffle_outputs(packed_spec,candidate,[&] {
                 if (fs::exists(packed_spec.output_directory.parent_path()/"shuffle")) throw PackCancelled{};
-            }); } catch (const PackCancelled &) { stopped = true; }
+            },MaterializedShuffleMode::Consolidated); } catch (const PackCancelled &) { stopped = true; }
             require(stopped && fs::exists(packed_spec.output_directory.parent_path()/"shuffle"),
                 "late consolidation cancellation was hidden");
             // The task owner retains and cleans installed-but-unpublished bytes.
@@ -1740,7 +1747,9 @@ int main(int argc,char **argv) {
         try { validate_result_layout(task, crossed); } catch (const std::exception &) { rejected = true; }
         require(rejected, "mixed output ports selected");
         {
+            setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
             WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
+            unsetenv("CSPARK_SHUFFLE_STORAGE"); // Worker captured its startup policy.
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
             const auto transfers_before=client.stats().files_sent;

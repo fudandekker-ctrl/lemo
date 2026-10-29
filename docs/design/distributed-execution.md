@@ -46,11 +46,11 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 <a id="shuffle-materialization"></a>
 ### 物化输出：逻辑块与物理容器
 
-Worker 远程发布多桶 LocalPlan Hash/Range 端口时，把该端口的候选 Parquet 文件按桶号合并为 `tasks/<attempt-key>/shuffle/port-<port>.data`。容器是完整 Parquet payload 的顺序串接，**容器本身不是一个可直接扫描的 Parquet 文件**。每个 payload 保留原 footer、Schema 和空桶表示；不重编码、不更换 Hash 语义。Single、表输出、历史专用 Task 及单桶输出保留普通文件。
+物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件，发布不增加 payload 复制。显式选择 Consolidated 时，Worker 才在远程发布多桶 LocalPlan Hash/Range 端口前，把该端口的候选 Parquet 文件按桶号合并为 `tasks/<attempt-key>/shuffle/port-<port>.data`。容器是完整 Parquet payload 的顺序串接，**容器本身不是一个可直接扫描的 Parquet 文件**。每个 payload 保留原 footer、Schema 和空桶表示；不重编码、不更换 Hash 语义。Single、表输出、历史专用 Task 及单桶输出保留普通文件。
 
 Worker Entry 的 `MaterializedShuffleBlock` 向量按结果 manifest 下标记录 `(file, offset, bytes)`。Exchange 和生产 Attempt 的身份仍来自计划及选中结果，布局索引只解释当前位置。索引留在 Worker 当前进程代内，不用于重启恢复，不从旧目录重新选取输出。当前无需额外持久索引格式或新的 Task/Remote wire 版本。
 
-发布顺序为：
+Consolidated 的发布顺序为：
 
 1. 既有 Task 完成所有端口并写本地候选 manifest，Worker 验收其完整布局与文件长度。
 2. 在私有 `shuffle.tmp` 中以固定 64 KiB 复制缓冲逐桶合并；校验块长度、容器长度及 offset 溢出。全部端口完成后 rename 为 `shuffle`，再删除被合并的候选桶文件。
@@ -63,6 +63,22 @@ Worker Entry 的 `MaterializedShuffleBlock` 向量按结果 manifest 下标记�
 结果保留沿同一位置索引校验块，在 `session/results` 固定容器 inode；下载只暴露对应块，查询普通输出删除不影响保留。整容器占用的预算及租约规则以[集群协议](../reference/protocols/cluster.md)为准。多个逻辑块共享存储不改变失效权威：容器丢失可导致多个块不可读，FetchFailed 仍携带原输入编号，由现有 DAG 撤销相应生产 Attempt 并重算，不在存储层选择备用 Attempt。
 
 这个布局减少发布后保留的物理桶文件数，没有减少逻辑块数、网络请求数或下游 Parquet 文件暂存量；写出阶段仍先生成各桶文件，合并额外复制一次，峰值磁盘可能同时容纳原文件和容器。不宣称减少总 IO 或加速查询。Writer 的总内存准入、直接向容器写块、块级预取/消费后回收和同机读取优化按各自证据继续演进；DuckDB 的算子 spill 不替代这些外围预算。
+
+<a id="shuffle-writer-evolution"></a>
+### Writer 演进与性能准入
+
+目标是减少正常路径重复读写和编解码，同时保持内存有界、完整输入域和原恢复边界。合并文件数不是独立优化目标。Direct 和 Consolidated 共用现有 Parquet Writer、逻辑桶与下游读取；没有数据支持时默认 Direct，不依据一个桶数阈值自动切换。Worker 启动配置见[部署指南](../guides/deployment/worker.md#shuffle-storage-policy)。
+
+后续 Writer 的机制对照固定为 Spark v4.0.1 的 [BypassMergeSortShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/BypassMergeSortShuffleWriter.java)、[UnsafeShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/UnsafeShuffleWriter.java)、[ShuffleExternalSorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleExternalSorter.java) 和 [LocalDiskSingleSpillMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskSingleSpillMapOutputWriter.java)。Bypass 自身也先写各分区再合并，适用性受 map-side combine 和分区数条件限制；它不能证明事后复制在本项目总有收益。Unsafe 路径先在受管内存中组织记录，按分区号写出运行文件，内存不足时 spill；只有一个运行文件且后端支持时直接接管，多文件才选择合并。`UnsafeShuffleWriterSuite` 的无 spill、强制 spill、压缩/加密合并及失败清理分别提供边界反例；本项目当前未迁移这套完整 Writer。
+
+下一项 Writer 的设计门槛如下，均为**未实现**：
+
+1. 先确定能独立解码和保持 Schema/类型/NULL 的编码边界。DuckDB v2.0.0 的 `ParquetWriteInitializeGlobal` 接收路径并创建自己的 `ParquetWriter/AsyncFileWriter`，当前调用没有共享输出流/容器 offset 参数。必须先验证可维护的适配，不能把已完成 Parquet 直接当作可任意串接的单一文件，也不直接导入 JVM serializer。
+2. 在既有 Worker/DuckDB 资源归属内组织分区缓冲，明确记录区、分区索引及编解码临时区的占用与释放。比较 DuckDB BufferManager 管理的列集合与 Spark 序列化页机制的适配成本，不能用无界 STL 容器替代内存准入。分区号组织不附加业务键排序语义，也不改变现有 Hash 规则。
+3. 内存足够时形成可直接发布的最终块和索引；只有一个已满足布局的运行文件时，通过现有私有文件所有权/目录发布边界接管，不复制 payload。内存不足才按确定预算 spill，已写记录保持原分区身份；多运行文件只在编码及压缩边界允许时合并。改变编码需要单独完成读取、兼容及摘要合同，不能静默更换格式。
+4. 失败或取消先停止编码/读写并释放借用，再由 Attempt 私有目录回收；索引与数据完整前不返回成功，不新增 Attempt 选择者或恢复账本。无 spill、单文件接管、强制多次 spill、空桶/倾斜/宽行、部分写入、取消及上游重算均需取得运行证据。
+
+`shuffle_materialization` 是当前 Direct/Consolidated 的正确性与分阶段计量入口；固定内容、资源、独立子进程和交替顺序，按袋及桶内容比较。它不覆盖尚未实现的 sorter/spill 或直接容器写出，不是物理多机吞吐或生产规模结论。计量方法与命令以[性能计量](../testing/benchmarking.md#shuffle-storage-comparison)为准。性能准入以整个受影响数据通路为范围；若只是把复制转移成缓冲 spill、二次扫描或额外解码，不能宣称实现“只写一次”。
 
 ### 固定上游实现依据与保留差异
 
