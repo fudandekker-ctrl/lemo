@@ -52,36 +52,17 @@ void fifo() {
     auto a = queue.scheduling(first, ledger), b = queue.scheduling(second, ledger);
     TaskIdentity one{"q1", 0, 0, 0}, two{"q2", 0, 0, 0}, retry{"q1", 0, 0, 1};
     std::vector<SchedulingCandidate> candidates{{worker, true, 0}};
-    b.ready(two, candidates);
-    check(!reserve_worker({{worker,true,1}},0,two,b) && reservations.empty(), "FIFO admitted onto a locally occupied slot");
-    check(!reserve_worker({{worker,false,0}},0,two,b) && reservations.empty(), "FIFO admitted onto an unavailable Worker");
-    check(reserve_worker(candidates, 0, two, b).has_value(), "idle earlier query blocked capacity");
-    a.ready(one,candidates);
-    check(!reserve_worker(candidates,0,one,a) && reservations.size()==1,
-          "FIFO advisory capacity probe bypassed a global reservation");
-    a.withdraw(one);
-    ledger.release(worker, two);
-    // Membership became available after the earlier query published readiness.
-    a.ready(one, {}); b.ready(two, candidates);
-    check(!reserve_worker(candidates, 0, two, b), "younger query overtook ready predecessor on node join");
-    a.ready(one, candidates);
-    check(reserve_worker(candidates, 0, one, a).has_value(), "FIFO head not admitted");
-    check(!reserve_worker(candidates, 0, two, b) && reservations.size() == 1, "capacity oversubscribed");
-    a.ready(retry, candidates); a.withdraw(one);
-    ledger.release(worker, one);
-    check(!reserve_worker(candidates, 0, two, b), "retry lost query priority or stale withdrawal removed it");
+    check(a.priority < b.priority, "query admission did not assign FIFO priorities");
+    check(!reserve_worker({{worker,true,1}},0,two,b) && reservations.empty(), "admitted onto a locally occupied slot");
+    check(!reserve_worker({{worker,false,0}},0,two,b) && reservations.empty(), "admitted onto an unavailable Worker");
+    check(reserve_worker(candidates,0,one,a).has_value(), "first offer did not reserve");
+    check(!reserve_worker(candidates,0,two,b) && reservations.size()==1, "global capacity bypassed");
+    ledger.release(worker,one);
     queue.close(first); queue.close(first);
-    check(reserve_worker(candidates, 0, two, b).has_value(), "cancelled query retained queue ownership");
-    ledger.release(worker, two);
-    check(!reserve_worker(candidates, 0, retry, a), "closed query admitted work");
-    queue.close(second);
+    check(!reserve_worker(candidates,0,retry,a), "closed query admitted work");
+    check(reserve_worker(candidates,0,two,b).has_value(), "remaining query could not reserve");
+    ledger.release(worker,two); queue.close(second);
     check(queue.describe() == "CSPARK_SCHEDULING 1 FIFO 0" && reservations.empty(), "queue did not converge");
-    // Different Worker eligibility: unusable earlier work cannot block spare capacity.
-    const auto third = queue.admit("third"), fourth = queue.admit("fourth");
-    auto c = queue.scheduling(third, ledger), d = queue.scheduling(fourth, ledger);
-    c.ready(one, {{worker, false, 0}}); d.ready(two, candidates);
-    check(reserve_worker(candidates, 0, two, d).has_value(), "ineligible predecessor blocked usable capacity");
-    ledger.release(worker, two); c.withdraw(one); queue.close(third); queue.close(fourth);
 }
 void stages(const fs::path &root) {
     const auto plan = aggregate_plan({root / "source.parquet"}, 2);
@@ -568,12 +549,107 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void taskset_offers(const fs::path &root) {
+    // Register the younger context first, submit Stage 9 before Stage 2, and
+    // hold both state locks until all TaskSets are accepted. FIFO must follow
+    // priority/Stage, not context insertion, Task submission order, or Task ID.
+    AsyncGate gate;
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    std::mutex mutex;
+    std::set<std::string> reservations;
+    std::vector<TaskIdentity> dispatched;
+    SchedulingWorker worker{{"127.0.0.1",1},"instance","generation",3};
+    SchedulingHooks ledger;
+    ledger.discover = [&] { return std::vector<SchedulingWorker>{worker}; };
+    ledger.valid = [](const auto &) { return true; };
+    ledger.accept = [](const auto &, const auto &publish) { publish(); return true; };
+    ledger.finish_query = [](const auto &, const auto &, bool) {};
+    ledger.reserve = [&](const auto &, const TaskIdentity &id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (reservations.size() >= 3) return false;
+        reservations.insert(remote_task_key(id)); dispatched.push_back(id); return true;
+    };
+    ledger.release = [&](const auto &, const TaskIdentity &id) {
+        std::lock_guard<std::mutex> lock(mutex); reservations.erase(remote_task_key(id));
+    };
+    ledger.resource_domain = &reservations;
+    ledger.offers = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return std::vector<SchedulingCandidate>{{worker,true,static_cast<uint32_t>(reservations.size())}};
+    };
+    FifoTaskQueue fifo;
+    const auto first = fifo.admit("older"), second = fifo.admit("younger");
+    TaskSchedulerImpl owner;
+    const auto create = [&](const std::string &id, uint64_t ticket) {
+        auto backend = std::make_unique<AsyncBackend>(); backend->status_gate = &gate;
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled = [] {};
+        callbacks.submit_fenced = [](const auto &action) { action(); };
+        callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
+            return PreparedTaskResult{{},{std::string(64,'a')},[] {}};
+        };
+        callbacks.event = [](const auto &) {};
+        return owner.create_query(id,root/id,{},fifo.scheduling(ticket,ledger),callbacks,std::move(backend));
+    };
+    auto younger = create("younger",second);
+    auto younger_lock = younger->lock_state(); younger->initialize({},false);
+    younger->submit_tasks({0,1},{simulated_task("younger",0,0)});
+    auto older = create("older",first);
+    auto older_lock = older->lock_state(); older->initialize({},false);
+    older->submit_tasks({9,1},{simulated_task("older",9,0)});
+    older->submit_tasks({2,1},{simulated_task("older",2,7),simulated_task("older",2,1),simulated_task("older",2,99)});
+    older_lock.unlock();
+    const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    for (;;) {
+        { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size() == 3) break; }
+        check(std::chrono::steady_clock::now()<deadline,"ordered TaskSet offers did not fill available slots");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    younger_lock.unlock();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(dispatched.size()==3 && std::all_of(dispatched.begin(),dispatched.end(),[](const auto &id) {
+            return id.query_id=="older" && id.stage_id==2;
+        }),"TaskSet FIFO lost query/Stage priority or oversubscribed capacity");
+    }
+    gate.open();
+    size_t completions=0;
+    while (completions<3) {
+        for (const auto &event : older->poll()) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
+        for (const auto &event : younger->poll()) { check(event.kind==TaskSetEventKind::Completed,"younger TaskSet failed"); ++completions; }
+        check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets did not consume released resources");
+    }
+    older->detach(); younger->detach();
+    std::lock_guard<std::mutex> lock(mutex);
+    check(dispatched.size()==5 && reservations.empty(),"TaskSet offers duplicated work or leaked capacity");
+    check(dispatched[3].query_id=="older" && dispatched[3].stage_id==9 && dispatched[4].query_id=="younger",
+        "completion mailbox let younger work overtake a ready older TaskSet");
+}
+void pending_offer_bound(const fs::path &root) {
+    // A failed resource offer is one TaskSet decision, not one decision for
+    // every pending partition on every control turn.
+    size_t decisions = 0;
+    SchedulingHooks hooks;
+    hooks.place = [&](const auto &, size_t, const auto &) -> std::optional<size_t> { ++decisions; return {}; };
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
+    callbacks.event = [](const auto &) {};
+    TaskSchedulerQuery query("pending",root,{},hooks,callbacks,std::make_unique<AsyncBackend>());
+    query.initialize({},false);
+    std::vector<RemoteTask> tasks;
+    for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
+    query.submit_tasks({4,1},std::move(tasks));
+    for (size_t i=0;i<3;++i) check(query.poll().empty(),"unadmitted TaskSet emitted completion");
+    check(decisions==3 && query.attempts().empty(),"capacity rejection scanned every pending Task or created Attempts");
+    query.detach();
+}
 void detached_readiness(const fs::path &root) {
     TaskSchedulerImpl owner;
-    std::set<std::string> ready;
+    size_t pending = 0;
     SchedulingHooks hooks;
-    hooks.ready = [&](const TaskIdentity &id, const auto &) { ready.insert(remote_task_key(id)); };
-    hooks.withdraw = [&](const TaskIdentity &id) { ready.erase(remote_task_key(id)); };
+    hooks.task_set_pending = [&](uint32_t, uint64_t, size_t count) { pending = count; };
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
@@ -585,9 +661,9 @@ void detached_readiness(const fs::path &root) {
     auto lock = query->lock_state();
     query->initialize({}, false);
     query->submit_tasks({1, 1}, {simulated_task("detach-ready", 1, 0)});
-    check(ready.size() == 1, "submission did not advertise pending readiness");
+    check(pending == 1, "submission did not advertise pending readiness");
     query->detach();
-    check(ready.empty(), "detached live context retained FIFO readiness");
+    check(pending == 0, "detached live context retained FIFO readiness");
     query->detach();
     rejects([&] { query->submit_tasks({2, 1}, {simulated_task("detach-ready", 2, 0)}); });
 }
@@ -833,7 +909,7 @@ int main(int argc,char **argv) {
             dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario,true);
         delayed_stage_validation(root / "delayed-stage-validation");
         membership_loss_classification(); selected_worker_loss(root / "batch-loss");
-        fifo(); stages(root); backend_close(root / "close"); dag_scheduling(root / "dag"); dag_scheduling(root / "restored", RecoveryScenario::Restored); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
+        pending_offer_bound(root / "pending"); taskset_offers(root / "offers"); fifo(); stages(root); backend_close(root / "close"); dag_scheduling(root / "dag"); dag_scheduling(root / "restored", RecoveryScenario::Restored); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
         dag_scheduling(root / "shared-stale", RecoveryScenario::StaleConsumer);
         dag_scheduling(root / "shared-simultaneous", RecoveryScenario::ConcurrentConsumers);
         dag_scheduling(root / "cancel-repair", RecoveryScenario::Cancel);

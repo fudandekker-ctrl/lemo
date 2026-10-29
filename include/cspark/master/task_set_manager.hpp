@@ -3,6 +3,8 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <deque>
+#include <set>
 
 namespace cspark {
 class TaskSchedulerQuery;
@@ -22,7 +24,6 @@ public:
         std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<ResultManifest> selected;
-        std::optional<TaskIdentity> queued;
         std::future<PreparedAttempt> preparing;
         std::shared_ptr<const RemoteTask> request_snapshot;
         std::future<int> submitting;
@@ -39,11 +40,16 @@ public:
 private:
     friend class TaskSchedulerQuery;
     void advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied);
+    void resource_offers(TaskSchedulerQuery &, std::vector<SchedulingCandidate> &, std::vector<uint32_t> &);
+    void add_pending(size_t index);
     void retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied);
     void fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input = {}, bool terminal = false);
     std::vector<RemoteTask> requests_;
     std::vector<Task> tasks_;
     StageExecutionIdentity execution_;
+    std::deque<size_t> pending_;
+    std::set<size_t> active_;
+    size_t selected_count_ = 0;
     bool zombie_ = false, event_emitted_ = false;
     std::optional<TaskSetEvent> failure_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();

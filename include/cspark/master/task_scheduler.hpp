@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <unordered_map>
 
 namespace cspark {
 // Prepared data has been validated but is not selected until the scheduler
@@ -70,8 +71,9 @@ public:
 private:
     friend class TaskSchedulerImpl;
     std::vector<TaskSetEvent> advance();
+    void resource_offers(std::vector<SchedulingCandidate> *shared = nullptr);
+    bool has_pending() const;
     void drain_work();
-    void announce_ready(const std::vector<uint32_t> &occupied);
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
@@ -93,6 +95,9 @@ private:
     std::map<uint32_t, uint64_t> latest_round_;
     std::map<uint64_t, std::shared_ptr<TaskSetManager>> task_sets_;
     std::vector<RemoteAttempt> history_;
+    struct AttemptLocation { TaskSetManager *manager; size_t index; };
+    std::unordered_map<std::string, AttemptLocation> attempt_locations_;
+    std::unordered_map<std::string, size_t> history_index_;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
     std::recursive_mutex mutex_;
     std::condition_variable_any changed_;
@@ -140,6 +145,7 @@ private:
     std::mutex mutex_;
     bool stopping_ = false;
     std::vector<std::weak_ptr<TaskSchedulerQuery>> queries_;
+    std::unordered_map<std::string, std::weak_ptr<TaskSchedulerQuery>> queries_by_id_;
     std::thread control_;
 };
 } // namespace cspark

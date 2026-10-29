@@ -70,9 +70,10 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         const auto missing = outputs_.missing(id);
         const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),
             [&](const auto &value) { return value.id == id; });
+        const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
         std::vector<RemoteTask> tasks;
         for (const auto &task : definition->tasks)
-            if (std::find(missing.begin(), missing.end(), task.id) != missing.end())
+            if (missing_ids.count(task.id))
                 tasks.push_back(callbacks.make_task(*definition, task));
         const auto execution = lifecycle_.begin(id, missing);
         const Submission submitted{execution, scheduler.submit_tasks(execution, std::move(tasks))};
