@@ -35,6 +35,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
+| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 900 秒；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |

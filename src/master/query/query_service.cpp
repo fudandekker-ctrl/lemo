@@ -374,8 +374,14 @@ struct ClusterQueryService::Impl {
     }
     std::string handle(const std::string &request) {
         std::string response;
-        if (handle_membership_request(registry,request,response)) return response;
         Reader in(request); const auto command=in.word();
+        if(command=="task_status_updates") {
+            const auto id=in.text(80),incarnation=in.text(80),registration=in.text(80),wire=in.text(65536);in.end();
+            const auto updates=decode_task_status_updates(wire);
+            const auto worker=registry.task_status_sender(id,incarnation,registration);
+            task_scheduler->status_updates(worker,updates);return "accepted";
+        }
+        if (handle_membership_request(registry,request,response)) return response;
         if(command=="read_context") {
             require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
             const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");

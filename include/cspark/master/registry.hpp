@@ -19,6 +19,7 @@ public:
     explicit ClusterRegistry(int lease_ms = 5000, int rpc_timeout_ms = 500);
     std::string register_worker(const std::string &id, const std::string &incarnation, const Endpoint &endpoint);
     void heartbeat(const std::string &id, const std::string &incarnation, const std::string &registration);
+    SchedulingWorker task_status_sender(const std::string &id,const std::string &incarnation,const std::string &registration);
     void drain(const std::string &id, bool enabled);
     std::vector<ClusterMember> members();
     SchedulingHooks scheduling();

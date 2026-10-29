@@ -19,6 +19,7 @@
 
 ## 前端与 SQL 接入
 
+- [TPC-DS 99 三机基线与多文件输入绑定优化](tpcds99-sf10-main-20261029.md)
 
 - [测试资源隔离与全局串行约束审计](test-resource-isolation-20261029.md)
 
@@ -101,6 +102,8 @@
 - [UUID 类型纵向接入](uuid-type.md)
 
 ## 调度、Shuffle 与恢复
+
+- [Task 主动状态同步与 Attempt 围栏专项](task-status-updates-20261029.md)
 
 - [E01：DuckDB 资源配置与 Worker 预算切片](E01-executor-resources.md)
 - [E01 实施与验证记录](E01-result.md)

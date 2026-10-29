@@ -68,8 +68,10 @@ void NetworkSchedulerBackend::refresh() {
             return node.endpoint.str() == worker.endpoint.str() && node.incarnation == worker.incarnation &&
                 node.registration == worker.registration;
         });
-        if (found == nodes_.end()) nodes_.push_back({worker.endpoint, worker.incarnation, true, worker.slots, worker.registration, true});
-        else { found->schedulable = true; found->slots = worker.slots; }
+        if (found == nodes_.end()) {
+            nodes_.push_back({worker.endpoint, worker.incarnation, true, worker.slots, worker.registration, true});
+            nodes_.back().task_status_updates=worker.task_status_updates;
+        } else { found->schedulable = true; found->slots = worker.slots;found->task_status_updates=worker.task_status_updates; }
     }
 }
 void NetworkSchedulerBackend::submit(size_t index, const RemoteTask &task) {

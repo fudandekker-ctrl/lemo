@@ -15,6 +15,39 @@ std::string remote_task_key(const TaskIdentity &id) {
     return out.str();
 }
 
+bool terminal_task_status(const std::string &state) {
+    return state=="succeeded" || state=="failed" || state=="fetch_failed" || state=="cancelled" || state=="lost";
+}
+std::string encode_task_status_updates(const std::vector<TaskStatusUpdate> &updates) {
+    require(updates.size()<=64,"too many task status updates");
+    std::ostringstream out;out<<"CSPARK_TASK_STATUS_UPDATES 1 "<<updates.size();
+    for(const auto &update:updates) {
+        require(update.sequence && (update.state=="queued" || update.state=="running" || terminal_task_status(update.state)),"invalid task status update");
+        require(update.identity.query_id.find('\0')==std::string::npos,"invalid task status query identity");
+        (void)remote_task_key(update.identity);
+        out<<' '<<update.sequence<<' '<<std::quoted(update.identity.query_id)<<' '<<update.identity.stage_id<<' '
+            <<update.identity.task_id<<' '<<update.identity.attempt_id<<' '<<update.state;
+    }
+    return out.str();
+}
+std::vector<TaskStatusUpdate> decode_task_status_updates(const std::string &wire) {
+    require(wire.size()<=65536,"task status update payload too large");
+    std::istringstream in(wire);std::string magic,version,count;
+    require(bool(in>>magic>>version>>count) && magic=="CSPARK_TASK_STATUS_UPDATES" && version=="1","invalid task status update version");
+    const auto size=integer(count,64);std::vector<TaskStatusUpdate> result;
+    for(uint64_t i=0;i<size;++i) {
+        TaskStatusUpdate update;std::string sequence,stage,task,attempt;
+        require(bool(in>>sequence),"missing task status sequence");update.sequence=integer(sequence,UINT64_MAX);
+        update.identity.query_id=quoted(in);
+        require(bool(in>>stage>>task>>attempt>>update.state),"missing task status identity/state");
+        update.identity.stage_id=static_cast<uint32_t>(integer(stage,UINT32_MAX));
+        update.identity.task_id=static_cast<uint32_t>(integer(task,UINT32_MAX));
+        update.identity.attempt_id=static_cast<uint32_t>(integer(attempt,UINT32_MAX));
+        result.push_back(std::move(update));
+    }
+    finish(in);(void)encode_task_status_updates(result);return result;
+}
+
 namespace {
 // TaskSpec is checked by its encoder/decoder. Validate only RemoteTask's own
 // envelope here; decoding must not serialize the checked LocalPlan again.

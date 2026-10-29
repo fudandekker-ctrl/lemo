@@ -13,6 +13,7 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
+    require(old.task_status_protocol==next.task_status_protocol,"Worker task status capability changed within incarnation");
     const bool same = old.slots==next.slots && old.threads==next.threads && old.memory_bytes==next.memory_bytes &&
         old.resource_config==next.resource_config;
     require(next.resource_revision>=old.resource_revision &&
@@ -68,10 +69,21 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
         record.member.worker={endpoint,incarnation,token(),inventory.slots};
     }
     record.member.worker.slots=inventory.slots;
+    record.member.worker.task_status_updates=inventory.task_status_protocol==1;
     record.member.worker_id=id; record.member.inventory=inventory;
     record.member.state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     record.seen=std::chrono::steady_clock::now();
     return record.member.worker.registration;
+}
+SchedulingWorker ClusterRegistry::task_status_sender(const std::string &id,const std::string &incarnation,const std::string &registration) {
+    identity(id);identity(incarnation);identity(registration);
+    std::lock_guard<std::mutex> lock(mutex_);expire_locked();
+    const auto found=records_.find(id);
+    require(found!=records_.end() && found->second.member.state!="lost" &&
+        found->second.member.worker.incarnation==incarnation && found->second.member.worker.registration==registration &&
+        found->second.member.worker.task_status_updates,"expired, stale or unsupported task status sender");
+    // A status notice does not renew the independent membership lease.
+    return found->second.member.worker;
 }
 void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarnation, const std::string &registration) {
     SchedulingWorker worker; std::set<std::string> closing;

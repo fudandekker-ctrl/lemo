@@ -9,6 +9,7 @@ struct SchedulingWorker {
     Endpoint endpoint;
     std::string incarnation, registration;
     uint32_t slots = 0;
+    bool task_status_updates = false;
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {

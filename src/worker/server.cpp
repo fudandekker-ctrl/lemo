@@ -137,6 +137,10 @@ struct WorkerServer::Impl {
     fs::path session_root;
     std::string session;
     std::string stable_worker_id, cluster_registration;
+    struct PendingStatus { std::string registration; TaskStatusUpdate update; };
+    std::map<std::string,PendingStatus> pending_status;
+    uint64_t next_status_sequence = 0;
+    std::function<void()> task_status_callback;
     bool cluster_managed = false;
     uint32_t execution_slots = WorkerNode::execution_slots;
     WorkerResourceStatus resource_status;
@@ -319,6 +323,15 @@ struct WorkerServer::Impl {
     }
 
     // Caller holds mutex. Active threads own their directories until unwind ends.
+    void status_changed(const Entry &entry) {
+        const auto &registration=entry.request.registration;
+        if(registration.empty() || (!cluster_registration.empty() && registration!=cluster_registration) ||
+            closed_queries.count(entry.request.spec.identity.query_id))return;
+        require(next_status_sequence<UINT64_MAX,"task status sequence exhausted");
+        pending_status[remote_task_key(entry.request.spec.identity)]={registration,
+            {++next_status_sequence,entry.request.spec.identity,entry.state}};
+        if(task_status_callback)task_status_callback();
+    }
     bool reap_query(const std::string &query) {
         bool drained = true;
         for (auto it = entries.begin(); it != entries.end();) {
@@ -329,6 +342,7 @@ struct WorkerServer::Impl {
             if (!transport.erase_artifacts(prefix) || entry.metadata_readers) { drained = false; ++it; continue; }
             // On failure preserve the entry and the query fence for an explicit retry.
             fs::remove_all(session_root / "tasks" / it->first);
+            pending_status.erase(it->first);
             it = entries.erase(it);
         }
         return drained && broadcast_cache->release_query(query);
@@ -480,7 +494,7 @@ struct WorkerServer::Impl {
             require(rest.empty(), "inventory request has trailing data");
             std::ostringstream out;
             std::lock_guard<std::mutex> lock(mutex);
-            out << "CSPARK_WORKER_INVENTORY 3 " << std::quoted(stable_worker_id) << ' '
+            out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(stable_worker_id) << ' '
                 << std::quoted(DuckDBExecutor::version()) << " 5 7 \"duckdb_hash_2_0_0\" "
                 << execution_slots << ' ' << resource_status.effective.threads << ' '
                 << resource_status.effective.memory_bytes;
@@ -490,7 +504,7 @@ struct WorkerServer::Impl {
             out << ' ' << active.size();
             for (const auto &key : active) out << ' ' << std::quoted(key);
             out << ' ' << resource_status.revision << ' ' << resources_ready() << ' '
-                << std::quoted(encode_worker_resources(resource_status.effective)) << " 1";
+                << std::quoted(encode_worker_resources(resource_status.effective)) << " 1 1";
             reply(0, out.str()); return response;
         }
         if (command == resources_command) {
@@ -640,6 +654,7 @@ struct WorkerServer::Impl {
                     entry->canonical = std::move(canonical);
                     entries[key] = entry;
                     queue.push_back(entry);
+                    status_changed(*entry);
                     task_ready.notify_one();
                 }
             }
@@ -659,6 +674,7 @@ struct WorkerServer::Impl {
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
                 entry.state = "cancelled";
+                status_changed(entry);
                 task_ready.notify_all();
             }
             reply(0, "accepted"); return response;
@@ -935,6 +951,7 @@ struct WorkerServer::Impl {
                     if (stopping) return;
                     entry = queue.front(); queue.pop_front();
                     entry->started_ms=wall_ms();entry->state = "running"; entry->active = true; ++entry->executions; ++total_executions;
+                    status_changed(*entry);
                 }
                 try { execute(entry); }
                 catch (const FetchFailure &error) {
@@ -967,6 +984,7 @@ struct WorkerServer::Impl {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     entry->active = false;
+                    status_changed(*entry);
                     task_ready.notify_all();
                     const auto &query = entry->request.spec.identity.query_id;
                     if (closed_queries.count(query)) {
@@ -1015,6 +1033,30 @@ void WorkerServer::set_cluster_registration(const std::string &registration) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->cluster_managed = true; impl_->cluster_registration = registration;
     if(registration.empty()) { impl_->resource_status.confirmed_revision=0;impl_->master_observed_request.clear(); }
+    else for(auto it=impl_->pending_status.begin();it!=impl_->pending_status.end();)
+        if(it->second.registration!=registration)it=impl_->pending_status.erase(it);else ++it;
+}
+void WorkerServer::set_task_status_callback(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);
+    if(impl_->task_status_callback && !impl_->pending_status.empty())impl_->task_status_callback();
+}
+std::vector<TaskStatusUpdate> WorkerServer::task_status_updates(const std::string &registration,size_t maximum) {
+    require(maximum>0 && maximum<=64,"invalid task status batch size");
+    std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<TaskStatusUpdate> updates;
+    if(registration!=impl_->cluster_registration)return updates;
+    for(const auto &entry:impl_->pending_status)if(entry.second.registration==registration) {
+        updates.push_back(entry.second.update);if(updates.size()==maximum)break;
+    }
+    return updates;
+}
+void WorkerServer::acknowledge_task_status(const std::string &registration,const std::vector<TaskStatusUpdate> &updates) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if(registration!=impl_->cluster_registration)return;
+    for(const auto &update:updates) {
+        auto found=impl_->pending_status.find(remote_task_key(update.identity));
+        if(found!=impl_->pending_status.end() && found->second.registration==registration &&
+            found->second.update.sequence==update.sequence)impl_->pending_status.erase(found);
+    }
 }
 uint64_t WorkerServer::resource_revision() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->resource_status.revision;

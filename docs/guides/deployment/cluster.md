@@ -2,6 +2,8 @@
 
 默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
+需要重复部署独立 Linux/Docker 集群时，使用[统一部署脚本](script.md)；版本打包、动态库检查、分发与验收在那里维护。
+
 ## 部署前准备
 
 首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
@@ -169,6 +171,8 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 `coordinator-serve --aqe on|off` 是独立的运行时总开关，默认on；AQE 子策略可通过 `--aqe-rule` 独立控制，名称、默认值及总开关关系见下文 `--aqe-rule` 参数说明。它与执行前MapJoin、投影规范化和复合Hash沿用不是同一个开关。隔离初始规划效果时在服务启动参数中使用 `--aqe off`，正常默认值保持on。
 
 `explain` 的计划说明包含 `optimizer_rules=...`；投影另有 `projection_normalization` / `normalization_rewrites`，MapJoin触发时说明包含 `auto MapJoin build=0|1`、来源规模及阈值（0是左侧，1是右侧）。先确认配置与触发原因，再核对结果、实际保存执行图中的Stage和Exchange。Exchange/Stage编号可以不连续，不能按最大编号计数；一条规则没触发时先检查统计是否缺失、规模是否超限或算子是否不在支持范围。
+
+SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整基线与聚焦优化记录](../../work-items/tpcds99-sf10-main-20261029.md)。它不改变上述全局默认值；对已验证的专用工作负载，可保留现有数据、资源及 AQE 设置，仅显式启用 `auto-mapjoin`，并保留无收益、退化及失败查询。
 
 同一数据、制品和并行度下逐项开关对照，保持AQE配置一致，分别记录结果、实际Stage/Exchange和请求耗时；不要把Stage减少直接视为提速。当前SF0.01原Q14/Q64：默认46/49个Stage，仅MapJoin为36/27，三项组合为29/27；同制品三轮测量的Q14组合耗时中位数高于默认，因此三项继续默认off。这只是本机小数据证据。完整制品、结果及性能样本见[验收记录](../../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
 

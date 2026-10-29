@@ -23,6 +23,7 @@ from test_environment import Environment, EnvironmentError, default_jobs, digest
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
 AUXILIARY = {
+    'deployment': ('ut', 'test_deploy_cluster.py'),
     'runner': ('ut', 'test_test_runner.py'),
     'documentation': ('ut', 'test_documentation.py'),
     'http_observer': ('ut', 'test_http_observer.py'),
@@ -200,6 +201,8 @@ def parser():
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
+    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg'], default=[],
+                        help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
     result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
@@ -330,7 +333,7 @@ class Runner:
             self.command(['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
                           '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
                           '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *environment.cmake_arguments(features)])
-            targets = selected_targets(self.root, commands, selection['main'])
+            targets = sorted(set(selected_targets(self.root, commands, selection['main'])) | set(self.args.prepare_target))
             if targets:
                 self.command(['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets])
             registrations = json.loads(self.command(['ctest', '--test-dir', self.build, '--show-only=json-v1'], capture=True).stdout)
@@ -352,6 +355,11 @@ class Runner:
         artifacts = {str(Path(arg).resolve()): digest(arg) for test in chosen for arg in test['command']
                      if Path(arg).is_file() and any(Path(arg).resolve().is_relative_to(directory.resolve())
                                                    for directory in (self.build, environment.metadata))}
+        for target in self.args.prepare_target:
+            path = self.build / ('cspark_pg.so' if target == 'cspark_pg' else target)
+            if not path.is_file():
+                raise EnvironmentError('Prepared runtime artifact missing: ' + str(path))
+            artifacts[str(path.resolve())] = digest(path)
         self.report['artifacts_sha256'] = artifacts
         if not prepare and any(saved.get('artifacts_sha256', {}).get(k) != v for k, v in artifacts.items()):
             raise EnvironmentError('Prepared binary changed; use --prepare-only')
@@ -422,7 +430,12 @@ class Runner:
         return all(r['status'] == 'passed' for r in self.report['results'])
 
     def run(self):
+        if self.args.prepare_target and not (self.args.prepare_only or self.args.list):
+            raise EnvironmentError('--prepare-target requires --prepare-only')
         commands, selection = self.selection()
+        if self.args.prepare_target and not selection['main']:
+            raise EnvironmentError('--prepare-target requires a main-build test selection')
+        self.report['prepare_targets'] = self.args.prepare_target
         features = features_for(selection, commands)
         self.report['features'] = sorted(features)
         if self.args.list:
