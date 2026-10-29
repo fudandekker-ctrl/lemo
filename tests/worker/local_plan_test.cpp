@@ -254,7 +254,8 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
     require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy aggregate complete input/vector batch mismatch");
 
 }
-void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
+void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
+    cspark::PartitionWriteMode mode = cspark::PartitionWriteMode::Immediate) {
     using namespace cspark;
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
@@ -270,7 +271,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         std::vector<std::filesystem::path> paths;
         for (size_t bucket=0;bucket<count;++bucket)
             paths.push_back(directory/("writer-"+std::to_string(layout)+"-"+std::to_string(bucket)+".parquet"));
-        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key));
+        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
         uint64_t total=0;
@@ -287,6 +288,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         }
         require(total==6000,"writer lost or duplicated rows across batches");
     }
+    if (mode == PartitionWriteMode::Buffered) return; // Dedicated partitioned_output_types entry.
     // The v45 merge must retain every main type through offset windows and wire.
     const auto window_source=directory/"typed-window-input.parquet";
     executor.query("COPY ("+source+") TO "+sql_string(window_source.string())+" (FORMAT PARQUET)");
@@ -866,6 +868,10 @@ int main(int argc,char **argv) {
         setenv("CSPARK_WORKER_INTERVAL_TRACE", "1", 1);
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
+        if (argc==2 && std::string(argv[1])=="--buffered-writer-only") {
+            writer_contract(executor,directory,PartitionWriteMode::Buffered);
+            fs::remove_all(directory);return 0;
+        }
         multi_file_input_contract(executor,directory);
         if(argc==2 && std::string(argv[1])=="--multi-file-input-only") {fs::remove_all(directory);return 0;}
         {
@@ -2179,8 +2185,11 @@ int main(int argc,char **argv) {
             {TypeKind::Integer}, true, 0, 0, {}, {}, 0, {big}})};
         failing.output_ports[1] = {9, OutputLayout::Single, 1, 0, 0};
         rejected = false;
-        try { execute_task(failing, &executor); } catch (const std::exception &) { rejected = true; }
-        require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
+        for (const auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+            rejected = false;
+            try { execute_task(failing, &executor, {}, mode); } catch (const std::exception &) { rejected = true; }
+            require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
+        }
         require(executor.query("SELECT 42").rows == 1, "adapter cleanup");
         std::cout << "PASS typed local Worker adapter: multiple ports, Join/SUM, NULL, empty, duplicates\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }

@@ -163,7 +163,7 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 

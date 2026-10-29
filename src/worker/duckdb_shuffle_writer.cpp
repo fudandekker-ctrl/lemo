@@ -4,7 +4,7 @@
 
 namespace cspark {
 DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids)
+    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids, PartitionWriteMode mode)
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
         port.buckets > 10000 || port.partition >= port.buckets ||
@@ -22,7 +22,7 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
         const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
         files_.push_back(temporary / output_file_name(TaskOperation::LocalPlan,port.port,partition));
     }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids,port.layout==OutputLayout::Range);
+    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids,port.layout==OutputLayout::Range,mode);
 }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
 std::vector<OutputFile> DuckDBShuffleWriter::finish() {

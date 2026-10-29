@@ -3,6 +3,7 @@
 #include <vector>
 
 namespace cspark {
+enum class PartitionWriteMode { Immediate, Buffered };
 struct PartitionRowSelection {
     // Borrowed until the next split or destruction. Consumers must not modify
     // indices; mutable pointer permits zero-copy selection API adapters.

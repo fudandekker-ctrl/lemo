@@ -91,14 +91,15 @@ Consolidated 的发布顺序为：
 
 后续 Writer 的机制对照固定为 Spark v4.0.1 的 [BypassMergeSortShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/BypassMergeSortShuffleWriter.java)、[UnsafeShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/UnsafeShuffleWriter.java)、[ShuffleExternalSorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleExternalSorter.java) 和 [LocalDiskSingleSpillMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskSingleSpillMapOutputWriter.java)。Bypass 自身也先写各分区再合并，适用性受 map-side combine 和分区数条件限制；它不能证明事后复制在本项目总有收益。Unsafe 路径先在受管内存中组织记录，按分区号写出运行文件，内存不足时 spill；只有一个运行文件且后端支持时直接接管，多文件才选择合并。`UnsafeShuffleWriterSuite` 的无 spill、强制 spill、压缩/加密合并及失败清理分别提供边界反例；本项目当前未迁移这套完整 Writer。
 
-下一项 Writer 的设计门槛如下，均为**未实现**：
+当前提供显式可选的 `partitioned` 缓冲路径，默认仍为 `immediate`。只作用于 LocalPlan 多桶 Hash/Range 的 Worker 编码适配；Single、单桶、表输出和历史专用 Task 保留原路径。分桶后将带类型数据追加到每桶的 DuckDB `ColumnDataCollection`，采用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算；每次追加结束释放 pins，预算紧张时由原 BufferManager 驱逐到实例临时目录。追加阶段不创建最终 Parquet 文件。finish 按桶顺序扫描，每批最多一个 DuckDB 向量，使用 `prepare_batch` / `flush_batch` 同步生成一个 Parquet row group；逐批释放编码状态，桶结束即释放列集合和文件状态。完整文件、Task 原子发布和调度选择合同保持。
 
-1. 先确定能独立解码和保持 Schema/类型/NULL 的编码边界。DuckDB v2.0.0 的 `ParquetWriteInitializeGlobal` 接收路径并创建自己的 `ParquetWriter/AsyncFileWriter`，当前调用没有共享输出流/容器 offset 参数。必须先验证可维护的适配，不能把已完成 Parquet 直接当作可任意串接的单一文件，也不直接导入 JVM serializer。
-2. 在既有 Worker/DuckDB 资源归属内组织分区缓冲，明确记录区、分区索引及编解码临时区的占用与释放。比较 DuckDB BufferManager 管理的列集合与 Spark 序列化页机制的适配成本，不能用无界 STL 容器替代内存准入。分区号组织不附加业务键排序语义，也不改变现有 Hash 规则。
-3. 内存足够时形成可直接发布的最终块和索引；只有一个已满足布局的运行文件时，通过现有私有文件所有权/目录发布边界接管，不复制 payload。内存不足才按确定预算 spill，已写记录保持原分区身份；多运行文件只在编码及压缩边界允许时合并。改变编码需要单独完成读取、兼容及摘要合同，不能静默更换格式。
-4. 失败或取消先停止编码/读写并释放借用，再由 Attempt 私有目录回收；索引与数据完整前不返回成功，不新增 Attempt 选择者或恢复账本。无 spill、单文件接管、强制多次 spill、空桶/倾斜/宽行、部分写入、取消及上游重算均需取得运行证据。
+对应固定 DuckDB **v2.0.0** 的源码依据为 `src/common/types/column/{column_data_collection,column_data_allocator,column_data_collection_segment}.cpp` 的追加/扫描、块 pin 和字符串重定位，以及 `src/storage/standard_buffer_manager.cpp` 的临时块读写。核对 `test/api/capi/v2/test_capi_v2_column_data_collection.cpp` 和 `test/sql/storage/temp_directory/{failed_spill_keeps_block_evictable,temp_file_truncation}.test` 的扫描生命周期、spill 失败与容量释放。排空使用 `DISALLOW_ZERO_COPY` 获得独立字符串后先解除源块 pin，再编码，避免源块和编码缓冲同时不可驱逐。
 
-`shuffle_materialization` 是当前 Direct/Consolidated 的正确性与分阶段计量入口；固定内容、资源、独立子进程和交替顺序，按袋及桶内容比较。它不覆盖尚未实现的 sorter/spill 或直接容器写出，不是物理多机吞吐或生产规模结论。计量方法与命令以[性能计量](../testing/benchmarking.md#shuffle-storage-comparison)为准。性能准入以整个受影响数据通路为范围；若只是把复制转移成缓冲 spill、二次扫描或额外解码，不能宣称实现“只写一次”。
+编码沿 `src/execution/operator/persistent/physical_batch_copy_to_file.cpp` 的 prepare→flush→释放批次顺序适配，回调由 `extension/parquet/parquet_extension.cpp` 提供；核对 `test/sql/copy/parquet/batched_write/{batch_memory_usage_small,parquet_verify_row_group_size}.test_slow`。此版本的 `ParquetWriteBind` 已忽略废弃 `row_group_size` 选项，不能把向 bind 传入 2048 当成实际刷新保证；默认 immediate 继续原 sink/combine/finalize，partitioned 以批量回调明确限定行组行数。行数限制不是硬字节/RSS 上限，单个极宽值和编码临时区仍可能 OOM。
+
+采用 Spark 受管缓冲、内存压力 spill、按分区排空和失败不提交的约束；保留差异是使用 DuckDB 类型化列集合与已有实例资源归属，不引入 JVM 序列化页、Spark 多运行文件合并或新行格式。缓冲数据可能 spill 后再读，且扫描/编码存在复制；只保证最终桶文件直接生成，不承诺总数据仅一次读写或整体更快。列集合元数据、分桶索引和部分编码内存不等于进程 RSS 的硬准入，缓冲全 Task 也不等于已完成全节点 Shuffle 内存治理。直接向共享容器写块、块预取/消费后回收和独立编码运行文件合并仍未实现；流式继续仅预留设计。
+
+测试入口 `partitioned_output` 覆盖内存内、32 MiB 预算真实 spill、禁止 spill、取消、Range 空桶与文件失败；`partitioned_output_types` 覆盖现有 19 种类型的 Hash 往返。`shuffle_materialization` 比较 immediate/partitioned 与 Direct/Consolidated 的组合，核对 Worker 启动配置、实际 row group、结果保留和清理。指标边界以[计量指南](../testing/benchmarking.md#shuffle-storage-comparison)为准；两轮本机对照不能证明生产性能收益。
 
 ### 固定上游实现依据与保留差异
 

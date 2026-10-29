@@ -13,7 +13,8 @@ public:
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
     WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
     std::shared_ptr<DuckDBExecutor> open_task();
-    void execute(const TaskSpec &spec, DuckDBExecutor &executor, const TaskInputPipeline &pipeline = {});
+    void execute(const TaskSpec &spec, DuckDBExecutor &executor, const TaskInputPipeline &pipeline = {},
+                 PartitionWriteMode mode = PartitionWriteMode::Immediate);
     ExecutorResources resources() const;
     WorkerResourceConfig configuration() const;
     void configure(const WorkerResourceConfig &resources);

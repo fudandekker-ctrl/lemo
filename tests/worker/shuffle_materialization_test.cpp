@@ -1,10 +1,14 @@
 #include "cspark/worker/shuffle_io.hpp"
+#include "cspark/master/coordinator.hpp"
+#include "cspark/master/planning.hpp"
+#include <cstdlib>
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cerrno>
 #include <fstream>
@@ -27,7 +31,7 @@ double seconds(Clock::time_point start) { return std::chrono::duration<double>(C
 double cpu(const rusage &usage) {
     return usage.ru_utime.tv_sec + usage.ru_utime.tv_usec/1e6 + usage.ru_stime.tv_sec + usage.ru_stime.tv_usec/1e6;
 }
-void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uint32_t width, bool skew) {
+void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uint32_t width, bool skew, bool buffered) {
     const auto policy = parse_materialized_shuffle_mode(mode);
     require(fs::create_directory(root), "sample requires a new private directory");
     DuckDBExecutor executor((root/"spill").string(),ExecutorResources{2,256000000,{}});
@@ -45,7 +49,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     spec.output_ports={{0,OutputLayout::Hash,buckets,0,1}}; spec.output_directory=root/"output";
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot"); depot.start();
     rusage before{},after{}; getrusage(RUSAGE_SELF,&before);
-    const auto write_start=Clock::now(); execute_task(spec,&executor);
+    const auto write_start=Clock::now(); execute_task(spec,&executor,{},buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
     const auto manifest=accept_result(spec); const auto write_seconds=seconds(write_start);
     ShuffleMaterializationMetrics metrics;
     const auto publication_start=Clock::now();
@@ -96,7 +100,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     summary<<bytes<<' '<<payload_digest<<' '<<write_seconds<<' '<<publication_seconds<<' '<<fetch_seconds<<' '<<scan_seconds<<'\n';
     require(bool(summary),"cannot write comparison summary");
     std::ostringstream json;
-    json<<"{\"mode\":\""<<mode<<"\",\"rows\":"<<rows<<",\"buckets\":"<<buckets<<",\"string_repeat\":"<<width
+    json<<"{\"buffering\":\""<<(buffered?"partitioned":"immediate")<<"\",\"mode\":\""<<mode<<"\",\"rows\":"<<rows<<",\"buckets\":"<<buckets<<",\"string_repeat\":"<<width
         <<",\"skew\":"<<(skew?"true":"false")<<",\"write_seconds\":"<<write_seconds
         <<",\"publication_seconds\":"<<publication_seconds<<",\"fetch_seconds\":"<<fetch_seconds
         <<",\"scan_seconds\":"<<scan_seconds<<",\"process_cpu_seconds\":"<<cpu(after)-cpu(before)
@@ -114,20 +118,109 @@ void child(const std::string &executable, std::vector<std::string> args) {
     do {result=waitpid(pid,&status,0);} while(result<0 && errno==EINTR);
     require(result==pid && WIFEXITED(status) && WEXITSTATUS(status)==0,"comparison child failed; preserve fixture");
 }
-void worker_policy_contract(const fs::path &root) {
+// Optional deployment acceptance: all endpoints must be exclusive test Workers.
+void external_cluster_contract(const fs::path &root) {
+    const auto configured = std::getenv("CSPARK_TEST_SHUFFLE_WORKERS");
+    if (!configured) return;
+    const auto advertise = std::getenv("CSPARK_TEST_SHUFFLE_ADVERTISE_HOST");
+    require(advertise && std::string(advertise)!="127.0.0.1", "external Workers require reachable advertise host");
+    std::vector<Endpoint> workers;
+    std::istringstream endpoints(configured); std::string endpoint;
+    while (std::getline(endpoints,endpoint,',')) workers.push_back(Endpoint::parse(endpoint));
+    require(workers.size()==3,"external acceptance requires three exclusive Workers");
+    std::set<std::string> hosts; std::vector<std::string> sessions;
+    uint64_t before_bytes=0;
+    for (const auto &worker:workers) {
+        require(hosts.insert(worker.host).second,"external Workers must be on distinct hosts");
+        NetworkClient client(worker,3000); const auto session=client.health();
+        require(client.inventory(session).active_attempts.empty(),"external Worker already has active attempts");
+        sessions.push_back(session); before_bytes+=client.timings().exchange_bytes;
+    }
+    require(fs::create_directory(root),"external fixture exists");
+    DuckDBExecutor executor((root/"spill").string());
+    std::vector<fs::path> left,right;
+    auto scan=[](const std::vector<fs::path> &files) {
+        std::string result="read_parquet([";
+        for(size_t i=0;i<files.size();++i){if(i)result+=',';result+=sql_string(files[i].string());}
+        return result+"])";
+    };
+    for(unsigned file=0;file<6;++file) {
+        const auto path=root/("source-"+std::to_string(file)+".parquet");
+        executor.query("COPY (SELECT CASE WHEN i%19=0 THEN NULL ELSE i%97 END::BIGINT user_id,"
+            "CASE WHEN i%23=0 THEN NULL ELSE i%101-50 END::BIGINT amount FROM range("+
+            std::to_string(file<3?10000:100)+") t(i)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        (file<3?left:right).push_back(path);
+    }
+    NetworkOptions options;options.advertise_host=advertise;options.rpc_timeout_ms=3000;
+    std::set<std::string> used; uint64_t selected=0;
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        const auto name=scenario==0?"aggregate":scenario==1?"join":"empty-join";
+        auto inputs=left;
+        if(scenario==2){
+            const auto empty=root/"empty.parquet";
+            executor.query("COPY (SELECT 1::BIGINT user_id,1::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            inputs={empty};
+        }
+        const auto plan=scenario==0 ? aggregate_plan(inputs,6) : inner_join_plan(inputs,right,6);
+        bool hash=false;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
+            for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;
+        require(hash,"external fixture did not exercise typed Hash Shuffle");
+        const auto started=Clock::now();
+        NetworkCoordinator query(root/name,workers,options);
+        const auto output=query.execute(plan); const auto elapsed=seconds(started);
+        const auto expected=scenario==0 ? "SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) total FROM "+scan(inputs)+" GROUP BY user_id" :
+            "SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "external Shuffle changed NULLs, values or multiplicity");
+        for(const auto &attempt:query.attempts()) {
+            require(attempt.identity.attempt_id==0,"external query required retry");
+            if(attempt.state=="selected"){used.insert(attempt.worker.host);++selected;}
+        }
+        std::cout<<"PASS external "<<name<<" seconds="<<elapsed<<" rows="<<executor.query(actual).rows<<std::endl;
+    }
+    require(used==hosts,"external queries did not use all three hosts");
+    uint64_t after_bytes=0;
+    for(size_t i=0;i<workers.size();++i) {
+        NetworkClient client(workers[i],3000);
+        require(client.health()==sessions[i],"external Worker restarted");
+        require(client.inventory(sessions[i]).active_attempts.empty(),"external query retained active attempts");
+        after_bytes+=client.timings().exchange_bytes;
+    }
+    require(after_bytes>before_bytes,"external queries transferred no Shuffle data");
+    std::ofstream summary(root/"cluster-summary.json");
+    summary<<"{\"hosts\":3,\"queries\":3,\"selected_attempts\":"<<selected
+        <<",\"exchange_bytes\":"<<after_bytes-before_bytes<<"}\n";
+    require(bool(summary),"cannot save external acceptance summary");
+    std::cout<<"PASS external three-host Shuffle exchange_bytes="<<after_bytes-before_bytes<<std::endl;
+}
+void worker_policy_contract(const fs::path &root, bool buffered) {
+    require(fs::create_directory(root), "policy fixture exists");
     setenv("CSPARK_SHUFFLE_STORAGE","invalid",1);
     bool rejected=false;
     try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-worker"); }
     catch(const std::invalid_argument &) {rejected=true;}
     require(rejected,"Worker accepted invalid storage policy");
     unsetenv("CSPARK_SHUFFLE_STORAGE");
+    for (const auto &bad : {"", "auto", "Partitioned"}) {
+        setenv("CSPARK_SHUFFLE_BUFFERING",bad,1);
+        rejected=false;
+        try { WorkerServer invalid({"127.0.0.1",0},"127.0.0.1",root/"invalid-buffering"); }
+        catch(const std::invalid_argument &) {rejected=true;}
+        require(rejected,"Worker accepted invalid buffering policy");
+    }
+    if (buffered) setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1);
+    else unsetenv("CSPARK_SHUFFLE_BUFFERING");
     WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"default-worker");
+    setenv("CSPARK_SHUFFLE_BUFFERING",buffered ? "immediate" : "partitioned",1);
     // The existing Worker must retain its default even if the process setting changes.
     setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
     server.start();
     DuckDBExecutor executor((root/"policy-spill").string());
     const auto input=root/"policy.parquet";
-    executor.query("COPY (SELECT i::BIGINT k FROM range(17) t(i)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT 0::BIGINT k FROM range(8192) t(i)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
     const Schema schema{{1,"k",{},false}};
     LocalPlan plan; plan.inputs={{0,schema}}; LocalPlanNode scan;scan.schema=schema;
     plan.nodes={scan};plan.outputs={{0,0,true}};
@@ -152,24 +245,31 @@ void worker_policy_contract(const fs::path &root) {
         require(fs::is_regular_file(folder/"output"/output_file_name(TaskOperation::LocalPlan,output.port,output.partition)),
             "default Worker removed direct output");
     const auto hashes=client.output_hashes(server.incarnation(),*status.result);
-    const auto &file=status.result->outputs.front();
-    const auto held=client.retain_result(server.incarnation(),*status.result,0,hashes[0],30000);
+    const auto found=std::find_if(status.result->outputs.begin(),status.result->outputs.end(),[](const auto &f){return f.rows>0;});
+    require(found!=status.result->outputs.end(),"policy Worker lost rows");
+    const auto position=static_cast<uint32_t>(found-status.result->outputs.begin());
+    const auto &file=*found;
+    const auto local=folder/"output"/output_file_name(TaskOperation::LocalPlan,file.port,file.partition);
+    const auto row_groups=executor.query("SELECT DISTINCT row_group_id FROM parquet_metadata("+sql_string(local.string())+")").rows;
+    require(buffered ? row_groups==4 : row_groups==1,"Worker did not retain startup buffering policy");
+    const auto held=client.retain_result(server.incarnation(),*status.result,position,hashes[position],30000);
     while(!client.close_query(server.incarnation(),task.spec.identity.query_id)) {
         require(Clock::now()<deadline,"default storage query cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const auto downloaded=root/"held-direct.parquet";
     client.download(held,file.bytes,downloaded);
-    require(fingerprint_local_file(downloaded).sha256==hashes[0],"direct result retention changed payload");
+    require(fingerprint_local_file(downloaded).sha256==hashes[position],"direct result retention changed payload");
     require(client.release_result(server.incarnation(),held),"direct result retention cleanup");
     unsetenv("CSPARK_SHUFFLE_STORAGE");
+    unsetenv("CSPARK_SHUFFLE_BUFFERING");
 }
 }
 int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-shuffle-comparison-"+std::to_string(getpid()));
     try {
-        if(argc==7 && std::string(argv[1])=="--sample") {
-            sample(argv[2],argv[3],static_cast<uint32_t>(std::stoul(argv[4])),static_cast<uint32_t>(std::stoul(argv[5])),std::string(argv[6])=="skew");
+        if(argc==8 && std::string(argv[1])=="--sample") {
+            sample(argv[2],argv[3],static_cast<uint32_t>(std::stoul(argv[4])),static_cast<uint32_t>(std::stoul(argv[5])),std::string(argv[6])=="skew",std::string(argv[7])=="partitioned");
             return 0;
         }
         require(argc==1,"invalid comparison arguments");
@@ -183,23 +283,28 @@ int main(int argc,char **argv) {
         struct Scenario {uint32_t buckets,width; bool skew;};
         const std::vector<Scenario> scenarios{{8,1,false},{128,1,false},{128,32,true}};
         for(size_t i=0;i<scenarios.size();++i) {
-            const auto &scenario=scenarios[i]; std::string expected;
-            for(unsigned round=0;round<2;++round) {
-                const std::vector<std::string> modes=round ? std::vector<std::string>{"consolidated","direct"} :
-                    std::vector<std::string>{"direct","consolidated"};
-                for(const auto &mode:modes) {
-                    const auto directory=root/(std::to_string(i)+"-"+std::to_string(round)+"-"+mode);
-                    child(fs::absolute(argv[0]).string(),{"--sample",directory.string(),mode,std::to_string(scenario.buckets),
-                        std::to_string(scenario.width),scenario.skew?"skew":"uniform"});
-                    uint64_t bytes=0; std::string digest; std::ifstream in(directory/"summary.txt");
-                    require(bool(in>>bytes>>digest) && bytes>0,"comparison summary missing");
-                    const auto identity=std::to_string(bytes)+":"+digest;
-                    if(expected.empty())expected=identity;
-                    require(expected==identity,"storage modes produced different bucket payloads");
+            const auto &scenario=scenarios[i];
+            for(const auto &buffering : {"immediate", "partitioned"}) {
+                std::string expected;
+                for(unsigned round=0;round<2;++round) {
+                    const std::vector<std::string> modes=round ? std::vector<std::string>{"consolidated","direct"} :
+                        std::vector<std::string>{"direct","consolidated"};
+                    for(const auto &mode:modes) {
+                        const auto directory=root/(std::to_string(i)+"-"+std::to_string(round)+"-"+buffering+"-"+mode);
+                        child(fs::absolute(argv[0]).string(),{"--sample",directory.string(),mode,std::to_string(scenario.buckets),
+                            std::to_string(scenario.width),scenario.skew?"skew":"uniform",buffering});
+                        uint64_t bytes=0; std::string digest; std::ifstream in(directory/"summary.txt");
+                        require(bool(in>>bytes>>digest) && bytes>0,"comparison summary missing");
+                        const auto identity=std::to_string(bytes)+":"+digest;
+                        if(expected.empty())expected=identity;
+                        require(expected==identity,"storage modes produced different bucket payloads");
+                    }
                 }
             }
         }
-        worker_policy_contract(root);
+        worker_policy_contract(root/"immediate-policy",false);
+        worker_policy_contract(root/"partitioned-policy",true);
+        external_cluster_contract(root/"external-cluster");
         // Keep measurements and fixtures for inspection; they belong to this run.
         std::cout<<"PASS direct/consolidated Shuffle equivalence and measurements; artifacts="<<root<<'\n';
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}

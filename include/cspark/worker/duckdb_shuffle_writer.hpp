@@ -10,7 +10,8 @@ namespace cspark {
 class DuckDBShuffleWriter {
 public:
     DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-        const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false);
+        const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false,
+        PartitionWriteMode mode = PartitionWriteMode::Immediate);
     void append(duckdb_data_chunk chunk);
     std::vector<OutputFile> finish();
     void request_stop();

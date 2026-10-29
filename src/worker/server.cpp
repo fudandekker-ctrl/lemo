@@ -34,6 +34,13 @@ MaterializedShuffleMode shuffle_storage_mode() {
     const auto value = std::getenv("CSPARK_SHUFFLE_STORAGE");
     return parse_materialized_shuffle_mode(value ? value : "direct");
 }
+PartitionWriteMode shuffle_write_mode() {
+    const auto value = std::getenv("CSPARK_SHUFFLE_BUFFERING");
+    const std::string mode = value ? value : "immediate";
+    if (mode == "immediate") return PartitionWriteMode::Immediate;
+    if (mode == "partitioned") return PartitionWriteMode::Buffered;
+    throw std::invalid_argument("Shuffle buffering must be immediate or partitioned");
+}
 uint64_t broadcast_cache_limit() {
     const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
     return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
@@ -143,6 +150,7 @@ struct WorkerServer::Impl {
     };
     fs::path root;
     const MaterializedShuffleMode output_mode = shuffle_storage_mode();
+    const PartitionWriteMode write_mode = shuffle_write_mode();
     Socket root_lock;
     NetworkServer transport;
     fs::path session_root;
@@ -906,7 +914,7 @@ struct WorkerServer::Impl {
                     consume(spec.inputs[i]);
                 });
             };
-            node->execute(spec, *executor, pipeline);
+            node->execute(spec, *executor, pipeline, write_mode);
         }
         auto result = accept_result(spec);
         if (!entry->request.native_write.empty()) {

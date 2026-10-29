@@ -1,0 +1,128 @@
+#include "cspark/executor/output_writer.hpp"
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <unistd.h>
+
+using namespace cspark;
+namespace fs = std::filesystem;
+namespace {
+void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+uint64_t temporary_bytes(DuckDBExecutor &observer) {
+    uint64_t bytes = 0;
+    observer.query("SELECT coalesce(sum(size),0)::UBIGINT FROM duckdb_temporary_files()",[&](duckdb_data_chunk chunk) {
+        bytes = *static_cast<uint64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;
+    });
+    return bytes;
+}
+std::string fields(const std::string &i) {
+    return i+"::BIGINT id,CASE WHEN "+i+"%11=0 THEN NULL ELSE "+i+"%997 END::BIGINT k,"
+        "CASE WHEN "+i+"%17=0 THEN NULL ELSE repeat(md5(("+i+"%65521)::VARCHAR),16) END s,"
+        "("+i+"-65536)::DECIMAL(38,2) d,18446744073709551615::UBIGINT-"+i+"::UBIGINT u,"
+        "from_hex(lpad(hex("+i+"),8,'0')) b";
+}
+const Schema schema{{1,"id",{},false},{2,"k",{},true},{3,"s",{TypeKind::Varchar},true},
+    {4,"d",{TypeKind::Decimal,38,2},false},{5,"u",{TypeKind::UBigInt},false},{6,"b",{TypeKind::Blob},false}};
+void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint64_t memory,
+              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel) {
+    const auto directory = root/name; fs::create_directory(directory);
+    auto instance = std::make_shared<DuckDBInstance>((directory/"spill").string(),ExecutorResources{1,memory,spill});
+    DuckDBExecutor executor(instance), observer(instance);
+    std::vector<fs::path> files;
+    for (unsigned i=0;i<7;++i) files.push_back(directory/("bucket-"+std::to_string(i)+".parquet"));
+    const auto source = "SELECT "+fields("i")+" FROM range("+std::to_string(rows)+") t(i)";
+    uint64_t peak_temp = 0, completed = 0; bool failed=false, cancelled=false;
+    require(temporary_bytes(observer)==0,"fresh instance already has temporary data");
+    {
+        ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered);
+        try {
+            executor.query(source,[&](duckdb_data_chunk chunk) {
+                writer.append(chunk);
+                ++completed;
+                if (completed%8==0) peak_temp=std::max(peak_temp,temporary_bytes(observer));
+                require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
+                    "buffered append created final files before drain");
+                if (cancel) writer.request_stop();
+                return true;
+            });
+            peak_temp=std::max(peak_temp,temporary_bytes(observer));
+            const auto output = writer.finish();
+            uint64_t written=0;for(const auto &file:output)written+=file.rows;
+            require(written==rows,"buffered drain lost rows");
+        } catch(const Cancelled &) {cancelled=true;}
+        catch(const std::exception &) {if(!deny_spill)throw;failed=true;}
+        if (cancel) {
+            bool stopped=false;
+            try {writer.finish();}catch(const Cancelled &){stopped=true;}
+            require(cancelled && stopped,"cancelled buffered writer finalized output");
+        }
+    }
+    require(temporary_bytes(observer)==0,"buffered writer retained spill quota after release");
+    require(observer.query("SELECT 42").rows==1,"buffered failure damaged instance");
+    if (deny_spill || cancel) {
+        require(deny_spill ? (failed && completed>=16) : cancelled,"expected buffer failure did not occur after input was consumed");
+        require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
+            "failed buffered append published payload");
+        std::cout<<"PASS buffered "<<name<<" batches="<<completed<<" peak_temp_bytes="<<peak_temp<<'\n';return;
+    }
+    require(expect_spill ? peak_temp>0 : peak_temp==0,"buffered spill scenario did not reach its intended boundary");
+    std::string paths="[";
+    for(size_t i=0;i<files.size();++i) {
+        if(i)paths+=',';paths+=sql_string(files[i].string());
+        require(executor.query("SELECT * FROM read_parquet("+sql_string(files[i].string())+") WHERE hash(k)%7<>"+
+            std::to_string(i)).rows==0,"buffered output changed Hash routing");
+    }
+    paths+=']'; const auto actual="read_parquet("+paths+")";
+    require(executor.query("WITH a AS MATERIALIZED (SELECT id FROM "+actual+"),"
+        "e AS MATERIALIZED (SELECT i::BIGINT id FROM range("+std::to_string(rows)+") t(i)) "
+        "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+        "buffered output changed row multiplicity");
+    // Values are deterministic functions of id; compare each column without
+    // retaining the wide payload in a second full-stage hash table.
+    require(executor.query("SELECT * FROM "+actual+" a WHERE k IS DISTINCT FROM (CASE WHEN id%11=0 THEN NULL ELSE id%997 END)::BIGINT "
+        "OR s IS DISTINCT FROM (CASE WHEN id%17=0 THEN NULL ELSE repeat(md5((id%65521)::VARCHAR),16) END) "
+        "OR d IS DISTINCT FROM (id-65536)::DECIMAL(38,2) OR u IS DISTINCT FROM (18446744073709551615::UBIGINT-id::UBIGINT) "
+        "OR b IS DISTINCT FROM from_hex(lpad(hex(id),8,'0'))").rows==0,"buffered spill changed NULLs or typed payload");
+    std::cout<<"PASS buffered "<<name<<" rows="<<rows<<" peak_temp_bytes="<<peak_temp<<'\n';
+}
+void range_and_failure(const fs::path &root) {
+    DuckDBExecutor executor((root/"range-spill").string());
+    const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
+    std::vector<fs::path> paths;
+    for(unsigned i=0;i<5;++i)paths.push_back(root/("range-"+std::to_string(i)+".parquet"));
+    ParquetOutputWriter writer(executor,fields,paths,0,false,true,PartitionWriteMode::Buffered);
+    executor.query("SELECT (i%3)::BIGINT p,CASE WHEN i%7=0 THEN NULL ELSE 'v-'||(i%33) END v FROM range(5000) t(i)",
+        [&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+    const auto result=writer.finish();uint64_t count=0;
+    for(unsigned i=0;i<5;++i) {
+        const auto actual="SELECT * FROM read_parquet("+sql_string(paths[i].string())+")";
+        const auto expected="SELECT (i%3)::BIGINT p,CASE WHEN i%7=0 THEN NULL ELSE 'v-'||(i%33) END v FROM range(5000) t(i) WHERE i%3="+std::to_string(i);
+        require(executor.query("WITH a AS MATERIALIZED ("+actual+"),e AS MATERIALIZED ("+expected+") "
+            "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+            "buffered Range output changed rows or empty buckets");
+        count+=result[i].rows;
+    }
+    require(count==5000,"buffered Range lost rows");
+    bool failed=false;
+    try {
+        ParquetOutputWriter bad(executor,{{1,"k",{},false}},{root/"partial.parquet",root/"missing"/"partial.parquet"},0,false,false,PartitionWriteMode::Buffered);
+        executor.query("SELECT i::BIGINT k FROM range(1000) t(i)",[&](duckdb_data_chunk chunk){bad.append(chunk);return true;});
+        bad.finish();
+    }catch(const std::exception &){failed=true;}
+    require(failed && executor.query("SELECT 42").rows==1,"buffered file failure damaged compute connection");
+}
+}
+int main() {
+    const auto root=fs::temp_directory_path()/("cspark-partitioned-output-"+std::to_string(getpid()));
+    try {
+        require(fs::create_directory(root),"buffer test root exists");
+        run_case(root,"in-memory",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,false);
+        run_case(root,"spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false);
+        run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
+        run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
+        range_and_failure(root);
+        fs::remove_all(root);
+    }catch(const std::exception &error){std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
+}

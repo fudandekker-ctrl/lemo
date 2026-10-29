@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/protocol/remote_task.hpp"
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <map>
 #include <memory>
