@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "name": "example-sf10-v1",
+  "root": "/srv/cspark/example-sf10-v1",
+  "control": "192.0.2.10",
+  "uid": 1001,
+  "pg_user": "bench",
+  "master_port": 33190,
+  "worker_port": 33191,
+  "pg_port": 55589,
+  "control_cpus": "8-11",
+  "control_memory_bytes": 17179869184,
+  "tables": {
+    "orders": [
+      {
+        "path": "/data/cspark/orders.parquet",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "host": "192.0.2.10",
+      "ssh_user": "root",
+      "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "cpus": "0-7",
+      "threads": 8,
+      "slots": 8,
+      "memory_bytes": 17179869184,
+      "container_memory_bytes": 25769803776
+    },
+    {
+      "host": "192.0.2.11",
+      "ssh_user": "root",
+      "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "cpus": "0-7",
+      "threads": 8,
+      "slots": 8,
+      "memory_bytes": 17179869184,
+      "container_memory_bytes": 25769803776
+    },
+    {
+      "host": "192.0.2.12",
+      "ssh_user": "root",
+      "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "cpus": "0-7",
+      "threads": 8,
+      "slots": 8,
+      "memory_bytes": 17179869184,
+      "container_memory_bytes": 25769803776
+    }
+  ]
+}

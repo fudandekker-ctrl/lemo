@@ -2,6 +2,8 @@
 
 默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
+需要重复部署独立 Linux/Docker 集群时，使用[统一部署脚本](script.md)；版本打包、动态库检查、分发与验收在那里维护。
+
 ## 部署前准备
 
 首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
