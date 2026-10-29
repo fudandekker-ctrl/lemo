@@ -41,6 +41,10 @@ struct SchedulingHooks {
     std::function<void(const TaskIdentity &)> withdraw = {};
     std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
     std::function<bool(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &)> reserve_prioritized = {};
+    // Versioned, atomic membership view. A missing value means unchanged; the
+    // caller owns its version. Includes draining/updating registrations as
+    // unavailable so their live output ownership is not mistaken for loss.
+    std::function<std::optional<std::vector<SchedulingCandidate>>(uint64_t &)> membership_snapshot = {};
 };
 
 } // namespace cspark

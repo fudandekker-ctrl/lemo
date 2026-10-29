@@ -56,6 +56,7 @@ public:
     std::function<void()> send_cancel(size_t worker, TaskIdentity identity) override;
 private:
     int timeout_ms_;
+    uint64_t membership_revision_ = 0;
     SchedulingHooks resources_;
     std::vector<SchedulingNode> nodes_;
     std::chrono::steady_clock::time_point next_probe_;

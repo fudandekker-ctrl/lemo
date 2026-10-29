@@ -19,6 +19,7 @@ public:
     Endpoint endpoint() const;
     std::string incarnation() const;
     std::string worker_id() const;
+    std::string inventory() const;
     uint64_t resource_revision() const;
     std::string resource_update_id() const;
     void confirm_resource_revision(uint64_t revision, const std::string &registration, const std::string &update_id = {});
