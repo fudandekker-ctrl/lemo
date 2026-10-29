@@ -43,3 +43,13 @@ PG 17.4 安装旁的 pinned `postgresql-17.4/src/backend/utils/errcodes.txt` 中
 完整轮次原始记录为 `final-tests.log` / `final-results.xml`，补验为 `final-gap-tests.log` / `final-gap-results.xml`；独立服务为 `metadata-final-tests.log` / `metadata-final-results.xml`。`final-artifact.json` 记录运行/测试脚本与 46 个可执行制品 SHA256；`final-gap-artifact.json` 确认运行制品未变并记录唯一追加脚本改动；`consolidated-results.json` 逐项指出结果来源，保留原始失败结果而不改写。全部证据在本 worktree 的 `runs/full-regression-20261028/`。
 
 未验证真实远程 S3/HDFS、Linux 或物理多机部署；本次不提供性能改进或 master HA/重启恢复承诺。该阶段源码与报告随后按用户交接要求，与统一测试入口整合为一个本地提交，未推送、未合入 main；新增入口的审查修复与组合验证单独记录于[测试入口工作项](test-runner-20261028.md)。不将此前全量结果改写为新入口的一次 all 通过。
+
+## main 合并补验（2026-10-29）
+
+`68b0b38` 合入 main `2920fe7`，无冲突，合并提交 `6706efe`。保留 main 的 TPC-DS Q9 条件 DECIMAL AVG 与非关联 IN 路由修复。相对源分支，新增运行交互仅沿这两项选择 `pg_conditional_decimal_avg`、`pg_quantified_subquery`；复用上述全量逐项补验及入口整合证据，不重复全仓或未改变的入口契约测试。
+
+按统一入口先 `--list`，使用本 checkout 独立 `build/test-runner` 构建并核对实际注册，测试 jobs=2、构建 jobs=4。首次补验中 AVG 通过（16.31秒）；另一个测试启动前，显式只读复用的来源 worktree Python 路径已消失，CTest 报 Not Run，不能算产品测试失败或通过。原报告 `runs/test-runner/20261029T000614Z-167c4372/report.json` 及 JUnit 保留。
+
+随后由统一入口在本 checkout `.deps/test-runner/` 准备独立固定版本 Python 环境，仅补跑未执行的 `pg_quantified_subquery`，通过；报告 `runs/test-runner/20261029T000723Z-33d6a27e/report.json`。两项最终有效结果均通过，非一次运行2/2通过。准备和测试未改产品实现，也未降低超时、数据或断言。此前分支全量100项、metadata 2项和辅助17项仍属于其各自制品，不宣称本合并制品完成一次完整回归。
+
+本轮仅补上述受影响交互，未重跑99条TPC-DS、上游或物理多机测试；差异检查通过。原有未跟踪文件保留，其他 worktree、分支与进程未清理，未推送。
