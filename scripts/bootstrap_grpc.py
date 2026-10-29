@@ -26,6 +26,45 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def tar_content_sha256(path):
+    """v1: sorted JSON records of name, mode, tar type, link and file SHA256.
+
+    Gitiles archives carry request-time mtimes. Pin source content/permissions,
+    ignoring only container metadata (mtime, owner and compression headers).
+    """
+    entries = []
+    names = set()
+    with tarfile.open(path) as bundle:
+        for member in bundle:
+            name = PurePosixPath(member.name)
+            if name.is_absolute() or '..' in name.parts or not name.parts or str(name) in names:
+                raise ValueError('Unsafe or duplicate source archive path')
+            names.add(str(name))
+            content = None
+            if member.isfile():
+                digest = hashlib.sha256()
+                with bundle.extractfile(member) as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                content = digest.hexdigest()
+            elif not (member.isdir() or member.issym() or member.islnk()):
+                raise ValueError('Unsupported source archive entry')
+            entries.append((str(name), member.mode, member.type.decode('ascii'), member.linkname, content))
+    digest = hashlib.sha256()
+    for entry in sorted(entries):
+        digest.update(json.dumps(entry).encode('utf-8') + b'\n')
+    return digest.hexdigest()
+
+
+def archive_matches(path, pin):
+    try:
+        if 'tar_content_sha256' in pin:
+            return tar_content_sha256(path) == pin['tar_content_sha256']
+        return sha256(path) == pin['sha256']
+    except (OSError, ValueError, EOFError, tarfile.TarError):
+        return False
+
+
 def verified(directory):
     try:
         receipt = json.loads((directory / 'grpc-source-provenance.json').read_text())
@@ -96,7 +135,7 @@ def main():
 
     def acquire(pin):
         archive = cache / pin['archive']
-        if archive.is_file() and sha256(archive) == pin['sha256']:
+        if archive.is_file() and archive_matches(archive, pin):
             return archive
         temporary = archive.with_name(archive.name + '.download-' + uuid.uuid4().hex[:8])
         url = pin.get('url') or 'https://codeload.github.com/' + pin['repository'] + '/tar.gz/' + pin['commit']
@@ -104,7 +143,7 @@ def main():
             try:
                 with urllib.request.urlopen(url, timeout=120) as source, temporary.open('wb') as out:
                     shutil.copyfileobj(source, out)
-                if sha256(temporary) != pin['sha256']:
+                if not archive_matches(temporary, pin):
                     raise RuntimeError('Source checksum mismatch: ' + pin['name'])
                 temporary.replace(archive)
                 return archive

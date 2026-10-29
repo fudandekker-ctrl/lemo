@@ -15,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 from grpc_transport import channel, call, _messages
+from bootstrap_grpc import archive_matches
 
 def run(argv, **kwargs):
     return subprocess.run(list(map(str, argv)), check=True, **kwargs)
@@ -52,7 +53,7 @@ class RemoteMembership(unittest.TestCase):
         pins = json.loads((ROOT/'scripts/grpc-sources.json').read_text())
         archive_cache = ROOT/'.deps/grpc-downloads'
         for pin in pins:
-            self.assertEqual(digest(archive_cache/pin['archive']), pin['sha256'], 'prepare pinned gRPC archives locally first')
+            self.assertTrue(archive_matches(archive_cache/pin['archive'], pin), 'prepare pinned gRPC archives locally first')
         self.assertTrue(remote.startswith('/tmp/cspark-membership-') and len(remote.split('/'))==3)
         self.assertTrue(out.resolve().is_relative_to((ROOT/'runs').resolve()))
         out.mkdir(parents=True,exist_ok=False)

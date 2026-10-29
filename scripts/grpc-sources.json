@@ -46,7 +46,7 @@
     "repository": "google/boringssl",
     "commit": "c63fadbde60a2224c22189d14c4001bbd2a3a629",
     "archive": "boringssl-official-source.tar.gz",
-    "sha256": "6a47ee6c6f8d7abfb766bca95ed1ce009026983b97f06948b161ccde59f361fa",
+    "tar_content_sha256": "32ad0294eeb6c9c3ef668e9b192c67f3efd5429e01ff53455b14d6e4783fb78c",
     "strip_root": false,
     "url": "https://boringssl.googlesource.com/boringssl/+archive/c63fadbde60a2224c22189d14c4001bbd2a3a629.tar.gz"
   }

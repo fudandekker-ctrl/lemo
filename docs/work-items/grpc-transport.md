@@ -8,7 +8,25 @@
 
 ## 固定上游与实际检查
 
-采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
+采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档固定摘要及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
+
+BoringSSL的官方Gitiles归档包含请求时刻的mtime，不能锁定整个压缩包的字节摘要。
+该项使用 `tar_content_sha256` v1：按路径排序的UTF-8 JSON记录（默认JSON分隔符，每条以换行结束），
+记录路径、mode、tar类型、链接目标和普通文件内容SHA-256，再计算整体SHA-256；
+忽略mtime、归档所有者和压缩头，拒绝重复/越界路径和不支持的类型。
+其他依赖仍按原始归档SHA-256校验，解包后的来源文件receipt继续逐文件核对。
+固定BoringSSL提交 `c63fadbde60a2224c22189d14c4001bbd2a3a629` 未变；
+从完整归档重建的Git树与[官方提交](https://boringssl.googlesource.com/boringssl/+/c63fadbde60a2224c22189d14c4001bbd2a3a629)
+公布的 `57f4b84b333d2a25f062fb271861813c64edc092` 一致，内容摘要固定为 `32ad0294…`。
+原始两份归档的路径、类型、权限、链接和内容相同，只有打包信息变化；
+测量与Git树核对在 `runs/q77-analysis-20261029/`。已检查Gitiles `ArchiveServlet.java`
+blob `39d7556b62df1b117cd8a2b98ca050050e21d2e2` 的归档树交接，但未声称审计线上服务版本。
+本批只修复来源获取验证，不修改gRPC/BoringSSL版本、运行时协议或故障恢复。
+准备入口反例覆盖元信息重打包、内容/路径/类型/mode/链接改变、缓存复用与损坏下载拒绝。
+本机runner契约34项与文档检查通过，Linux Release角色构建及`transport_rpc`通过；
+三机Q77单次完成，100行及顺序与旧结果一致，不代表全量Linux回归或性能稳态证明。
+
+
 
 已检查固定源码：
 
