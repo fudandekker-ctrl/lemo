@@ -142,7 +142,10 @@ PG 导出及完整 root/current-scope 观察装配由 frontend 拥有；桥接�
 及 Worker 重验不引入新的 Apply 或相关域执行权威，普通已去关联图保留既有资格。
 详见[SubLinks 协议](protocols/frontend-master.md#原生-sublinks-与词法作用域)。
 `plan/native_subquery.hpp` 提供无 DuckDB 依赖的直接量化形态判别，owned 校验和桥接 builder 共用；
-PG adapter 使用相同单列/单比较/RHS 参数位置门槛，防止误把复杂 test 中的 owner 表达式移到 RHS。
+PG adapter 保留相同单列/单比较/RHS 参数位置门槛，直接形态的构造路线不变。
+复杂 owner test 的分阶段 Parsed QueryNode 与隐列由桥接 `query.cpp` 拥有，
+只捕获 Column/精确 group/原生 aggregate/GROUPING 并分离 HAVING、window、最终消费；
+构造期 RAII 词法 resolver 处理 RHS 外引用，不给 plan/PG 增加另一套运行图或状态权威。
 透明分析观察器不改变业务形态，仍由分析实例记录与去除，不形成运行时算子。
 Query21/Composition13 的 cell-native VALUES 定型仍由同一桥接 builder 拥有，PG 的
 `native_binder_values` 按完整 DAG 中任意 VALUES 选择交接语义（含普通 VALUES/mini-analysis）；

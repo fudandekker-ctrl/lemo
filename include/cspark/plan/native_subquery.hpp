@@ -27,4 +27,19 @@ inline Expression native_direct_quantified_predicate(Expression test,size_t rhs_
 inline bool native_direct_quantified_test(const Expression &test,size_t rhs_width) {
     return bool(native_direct_quantified_predicate(test,rhs_width));
 }
+inline bool native_owner_aggregate(const Expression &value) {
+    if(!value || value->kind!=ExpressionKind::Scalar)return false;
+    const auto &name=value->name;
+    return name=="__cspark_native_aggregate" || name=="__cspark_native_grouping" || name=="count_star" || name=="count" || name=="sum" || name=="min" || name=="max" || name=="avg";
+}
+inline bool native_owner_window(const Expression &value) {
+    return value && value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window";
+}
+inline bool native_contains_owner_computation(const Expression &value) {
+    if(!value)return false;
+    if(native_owner_aggregate(value) || native_owner_window(value))return true;
+    for(const auto &child:value->children)if(native_contains_owner_computation(child))return true;
+    return false;
+}
+
 }

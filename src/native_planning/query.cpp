@@ -33,6 +33,9 @@
 #include <algorithm>
 #include <functional>
 #include <set>
+#include <map>
+#include <sstream>
+#include <iomanip>
 #include <stdexcept>
 
 namespace cspark {
@@ -285,6 +288,13 @@ void modifiers(d::QueryNode &node,const std::vector<NativeQueryOrder> &orders,bo
         node.modifiers.push_back(std::move(bound));
     }
 }
+// Compile-local identity only. Observer wrappers carry type observations and
+// do not change the value used as a group key or hidden owner column.
+std::string owner_value_key(const Expression &value) {
+    const auto semantic=native_transparent_analysis_expression(value);if(!semantic)return "null";
+    std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
+    for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
+}
 d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const BoundPlan &query) {
     std::set<uint32_t> reachable;
     std::function<void(uint32_t)> visit=[&](uint32_t id) {
@@ -296,19 +306,42 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
     };visit(query.native_root);
     std::function<d::unique_ptr<d::QueryNode>(uint32_t)> build;
     size_t expanded=0,depth=0;
+    using ColumnResolver=std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)>;
+    std::vector<std::pair<uint32_t,ColumnResolver>> lexical_columns;
     auto cte_name=[](uint32_t id){return "__cspark_cte_"+std::to_string(id);};
     build=[&](uint32_t id)->d::unique_ptr<d::QueryNode> {
         require(++expanded<=100000 && ++depth<=64,"native composition expansion limit");
         struct DepthGuard {size_t &value;~DepthGuard(){--value;}} guard{depth};
         const auto &block=query.native_blocks.at(id-1);
         const auto alias=[](uint32_t block,uint32_t input){return "__cspark_scope_"+std::to_string(block)+"_"+std::to_string(input);};
+        const bool staged=block.kind==NativeQueryKind::Select && std::any_of(block.subqueries.begin(),block.subqueries.end(),[&](const auto &subquery){return subquery.test && !native_direct_quantified_test(subquery.test,query.native_blocks.at(subquery.query-1).output_schema.size()) && native_contains_owner_computation(subquery.test);});
+        struct OwnerValue {Expression value;std::string name;};
+        std::vector<OwnerValue> base_values,window_values;
+        std::map<std::string,size_t> base_slots,window_slots,group_slots;
+        for(size_t group=0;group<block.groups.size();++group)group_slots.emplace(owner_value_key(block.groups[group]),group);
+        unsigned phase=0;std::string phase_alias;
+        const auto carried=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression>{
+            if(!staged || !phase || (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_analysis_expression"))return nullptr;
+            const auto key=owner_value_key(value);
+            auto base=base_slots.find(key);if(base!=base_slots.end())return d::make_uniq<d::ColumnRefExpression>(d::Identifier(base_values[base->second].name),d::Identifier(phase_alias));
+            auto window=window_slots.find(key);if(phase>=2 && window!=window_slots.end())return d::make_uniq<d::ColumnRefExpression>(d::Identifier(window_values[window->second].name),d::Identifier(phase_alias));
+            return nullptr;
+        };
+        ColumnResolver current_column=[&](const Expression &column)->d::unique_ptr<d::ParsedExpression>{
+            if(auto value=carried(column))return value;
+            return d::make_uniq<d::ColumnRefExpression>(d::Identifier(column->name),d::Identifier(alias(id,column->relation_id)));
+        };
+        lexical_columns.emplace_back(id,[&](const Expression &column){return current_column(column);});
+        struct ScopeGuard {decltype(lexical_columns) &scopes;~ScopeGuard(){scopes.pop_back();}} scope_guard{lexical_columns};
         NativeExpressionScope scope;
         scope.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
             if(query.native_query_version<20)return nullptr;
+            if(auto hidden=carried(value))return hidden;
             const auto column=[&](const Expression &column,uint32_t owner)->d::unique_ptr<d::ParsedExpression>{
+                for(auto entry=lexical_columns.rbegin();entry!=lexical_columns.rend();++entry)if(entry->first==owner)return entry->second(column);
                 return d::make_uniq<d::ColumnRefExpression>(d::Identifier(column->name),d::Identifier(alias(owner,column->relation_id)));
             };
-            if(value->kind==ExpressionKind::Column)return column(value,id);
+            if(value->kind==ExpressionKind::Column)return current_column(value);
             if(value->kind!=ExpressionKind::Scalar)return nullptr;
             if(value->name=="__cspark_native_outer_ref") {
                 auto owner=id;for(int64_t level=0;level<value->integer;++level)owner=query.native_blocks.at(owner-1).parent;
@@ -453,7 +486,76 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 for(auto index:indices)grouping_set.insert(d::ProjectionIndex(index));
                 select->groups.grouping_sets.push_back(std::move(grouping_set));
             }
-            if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+            if(staged) {
+                // Native HAVING itself establishes a global aggregate domain
+                // even without a projected aggregate. Preserve that Binder
+                // signal while its real predicate runs before the window layer.
+                if(block.having)select->having=d::ConstantExpression::FromValue(d::Value::BOOLEAN(true));
+                const auto add_base=[&](const Expression &value){const auto key=owner_value_key(value);if(base_slots.emplace(key,base_values.size()).second)base_values.push_back({value,"__cspark_owner_value_"+std::to_string(base_values.size()+1)});};
+                std::set<uint32_t> scanned_blocks;
+                std::function<void(const Expression &,uint32_t)> collect;
+                std::function<void(uint32_t)> collect_block;
+                const auto collect_window=[&](const NativeQueryWindow &window,uint32_t owner){
+                    for(const auto &argument:window.arguments)collect(argument,owner);collect(window.filter,owner);
+                    for(const auto &key:window.partitions)collect(key,owner);for(const auto &order:window.order)collect(order.expression,owner);
+                    collect(window.start_expression,owner);collect(window.end_expression,owner);
+                    std::function<void(const LocalCalendarOffset &)> calendar=[&](const auto &offset){if(offset.factor)collect(*offset.factor,owner);for(const auto &child:offset.arguments)calendar(child);};
+                    if(window.start_calendar)calendar(*window.start_calendar);if(window.end_calendar)calendar(*window.end_calendar);
+                };
+                collect=[&](const Expression &value,uint32_t owner){
+                    if(!value)return;
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_analysis_expression"){collect(value->children[0],owner);return;}
+                    const auto &definition=query.native_blocks.at(owner-1);
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref") {
+                        auto ancestor=owner;for(int64_t level=0;level<value->integer;++level)ancestor=query.native_blocks.at(ancestor-1).parent;
+                        if(ancestor==id)collect(value->children[0],id);return;
+                    }
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_subquery_column")return;
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_subquery"){
+                        const auto &subquery=definition.subqueries.at(value->integer-1);collect(subquery.test,owner);collect_block(subquery.query);return;
+                    }
+                    if(owner==id) {
+                        const auto group=group_slots.find(owner_value_key(value));if(group!=group_slots.end()){add_base(block.groups[group->second]);return;}
+                        if(value->kind==ExpressionKind::Column || native_owner_aggregate(value)){add_base(value);return;}
+                        if(native_owner_window(value)) {
+                            const auto key=owner_value_key(value);if(window_slots.emplace(key,window_values.size()).second){window_values.push_back({value,"__cspark_owner_window_"+std::to_string(window_values.size()+1)});collect_window(block.windows.at(value->integer-1),owner);}return;
+                        }
+                    }
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate"){
+                        const auto &aggregate=definition.aggregates.at(value->integer-1);for(const auto &argument:aggregate.arguments)collect(argument,owner);collect(aggregate.filter,owner);return;
+                    }
+                    if(native_owner_window(value)){collect_window(definition.windows.at(value->integer-1),owner);return;}
+                    for(const auto &child:value->children)collect(child,owner);
+                };
+                collect_block=[&](uint32_t owner){
+                    if(!scanned_blocks.insert(owner).second)return;const auto &definition=query.native_blocks.at(owner-1);
+                    if(definition.left)collect_block(definition.left);if(definition.right)collect_block(definition.right);
+                    for(const auto &input:definition.inputs){if(input.query)collect_block(input.query);for(const auto &row:input.rows)for(const auto &cell:row)collect(cell,owner);}
+                    for(const auto &join:definition.joins)collect(join.condition,owner);collect(definition.filter,owner);collect(definition.having,owner);
+                    for(const auto &group:definition.groups)collect(group,owner);for(const auto &output:definition.projections)collect(output.expression,owner);
+                    for(const auto &order:definition.order)collect(order.expression,owner);for(const auto &key:definition.distinct_on)collect(key,owner);
+                };
+                collect(block.having,id);for(const auto &output:block.projections)collect(output.expression,id);
+                for(const auto &order:block.order)collect(order.expression,id);for(const auto &key:block.distinct_on)collect(key,id);
+                // Only values that SQL already computes at these phases are
+                // materialized. CASE, CAST and other scalar consumers stay late.
+                for(const auto &value:base_values){auto bound=expression(value.value,false,&block.windows,&block.aggregates,true,&scope);bound->SetAlias(d::Identifier(value.name));select->select_list.push_back(std::move(bound));}
+                if(base_values.empty()){auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__cspark_owner_unit"));select->select_list.push_back(std::move(unit));}
+                d::unique_ptr<d::QueryNode> pipeline=std::move(select);
+                const auto layer=[&](d::unique_ptr<d::QueryNode> child,const std::string &name){auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(child);auto result=d::make_uniq<d::SelectNode>();result->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(name));return result;};
+                const auto pass_base=[&](d::SelectNode &node){
+                    if(base_values.empty()){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_owner_unit"),d::Identifier(phase_alias));value->SetAlias(d::Identifier("__cspark_owner_unit"));node.select_list.push_back(std::move(value));}
+                    for(const auto &slot:base_values){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(slot.name),d::Identifier(phase_alias));value->SetAlias(d::Identifier(slot.name));node.select_list.push_back(std::move(value));}
+                };
+                phase=1;
+                if(block.having){phase_alias="__cspark_having_"+std::to_string(id);auto having=layer(std::move(pipeline),phase_alias);pass_base(*having);having->where_clause=expression(block.having,false,&block.windows,&block.aggregates,true,&scope);pipeline=std::move(having);}
+                if(!window_values.empty()) {
+                    phase_alias="__cspark_window_input_"+std::to_string(id);auto windows=layer(std::move(pipeline),phase_alias);pass_base(*windows);
+                    for(const auto &slot:window_values){auto value=expression(slot.value,false,&block.windows,&block.aggregates,true,&scope);value->SetAlias(d::Identifier(slot.name));windows->select_list.push_back(std::move(value));}
+                    pipeline=std::move(windows);
+                }
+                phase=2;phase_alias="__cspark_owner_final_"+std::to_string(id);select=layer(std::move(pipeline),phase_alias);
+            } else if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
             for(size_t i=0;i<block.projections.size();++i) {
                 auto value=expression(block.projections[i].expression,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));

@@ -151,7 +151,10 @@ Query20/Composition12 首批接入标量、EXISTS、ANY/ALL（含 IN/NOT IN 的�
 实际 Mark/Single/Delim 与固定 scalar-cardinality guard 图使用格式15/Task22 的完整 Single 域；
 去关联后成为普通 SEMI/ANTI 等图时仍按实际图复用已有资格，不一律升级协议或全部 Gather。
 RHS 单列、右侧为 marker1 且 lhs 无 RHS 引用的直接六种比较，在原 owner 绑定聚合/窗口/GROUPING；
-复杂 BOOLEAN test 的这些 owner 表达式仍拒绝，RowCompareExpr 仍未开放。
+复杂 BOOLEAN test 的 owner 聚合/窗口/GROUPING 由同一原生 Parsed QueryNode 的隐列承载：
+聚合→真实 HAVING→window→最终消费者顺序保持，只捕获 SQL 原阶段已有值，CASE/CAST/scalar 不被提前消费。
+RHS 外引用经构造期词法 resolver 指向相应隐列，不增加 wire，不在此转换中指定新的 Stage/Task 或运行状态权威；
+普通/直接单比较路线保持，RowCompareExpr 仍未开放。
 直接形态不剥离真实 CAST 或丢弃分析观察器，完整 test 载荷不表示任意表达式均准入；
 一般 LATERAL/递归 CTE/目标 SRF 继续拒绝。
 这是 M3 核心首批，不是子查询全部迁移完成，详见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)
@@ -162,7 +165,7 @@ Query21/Composition13 统一普通 VALUES 与单元格 SubLinks 的定型交接�
 不按 nominal input Schema 再强制 CAST。全 Const NULL 的无 typmod NUMERIC 列沿既有判据导出真实 typed NULL，
 混合 NULL 参与原生共同类型，用户真实 CAST 保留。PG 从完整词法 root 的 metadata-only 列观察结果
 装配固定 coercion；probe 不增加输出列，不执行查询，生产签名仍严格核验。
-这不等于完成复杂量化 owner 表达式的阶段提取，相关 guard、RowCompareExpr 和一般 LATERAL 限制保持；
+复杂量化 owner 的阶段承载沿上述独立路径，RowCompareExpr 和一般 LATERAL 限制保持；
 不新增 Task 版本，具体边界见[VALUES/SubLinks 定型](../reference/protocols/frontend-master.md#values-单元格-sublinks-的原生定型)。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。

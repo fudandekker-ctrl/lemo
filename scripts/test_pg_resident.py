@@ -381,6 +381,11 @@ def main():
                 evidence.append({'sql':sql,'rows':len(rows)})
                 return description
             for sql in [
+                'SELECT (count(*),max(user_id))=ANY(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)),(count(*),max(user_id))<>ALL(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)) FROM business.orders WHERE user_id<4',
+                'SELECT (sum(user_id),count(*))=ANY(SELECT s,n FROM (VALUES (6::bigint,4::bigint),(NULL::bigint,4::bigint)) v(s,n)) FROM business.orders WHERE user_id<4',
+                'SELECT user_id,(row_number() OVER(ORDER BY user_id),count(*) OVER())=ANY(SELECT n,c FROM (VALUES (1::bigint,3::bigint),(3::bigint,NULL::bigint)) v(n,c)) FROM business.orders WHERE user_id<3 ORDER BY user_id',
+                'SELECT amount IS NULL AS g,count(*) FROM business.orders GROUP BY amount IS NULL HAVING (count(*),max(user_id))=ANY(SELECT count(*),max(user_id) FROM business.orders GROUP BY amount IS NULL) ORDER BY 1',
+                "SELECT CASE WHEN user_id<0 THEN abs('-9223372036854775808'::bigint+user_id) ELSE user_id END,(row_number() OVER(ORDER BY user_id),user_id)=ANY(SELECT n,k FROM (VALUES (1::bigint,0::bigint),(3::bigint,2::bigint)) v(n,k)) FROM business.orders WHERE user_id<3 ORDER BY user_id",
                 'SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id) AS value FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
                 'VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<4)),((SELECT amount FROM business.orders WHERE user_id<0)),(NULL::bigint) ORDER BY 1 NULLS LAST',
                 'SELECT n,COALESCE(n,0) FROM (VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<4)),(NULL::bigint)) v(n) ORDER BY 1 NULLS LAST',

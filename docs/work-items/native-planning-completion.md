@@ -56,7 +56,7 @@
 |---|---|---|---|
 | M1 类型与表达式 | 现有公共类型的 literal/text/binary/NULL 参数、CAST、算术/比较及函数 | 公共类型与标量首批已接通；继续按当前能力矩阵核对剩余组合及有界NUMERIC边界 | 已有类型/函数按矩阵逐项可原生绑定，Describe/cache/Portal值不混淆 |
 | M2 完整域与关系构造 | 通用闭合区域执行、已有固定来源、Join输入与键范围；聚合、集合及窗口剩余能力 | 固定files/URI、完整Join、集合、聚合/分组集合、typed RANGE和COUNT兼容已接；VALUES已接并验收；Cross/USING/DISTINCT ON本批已接并验收；series/ProjectSet待补 | 缺失分布资格可在同一原生内核完整Gather正确执行，固定来源与完整覆盖不变；不回旧路径 |
-| M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | Query20首批已接词法SubLinks和Mark/Single/Delim闭合域并完成首批验收；直接单比较owner聚合/窗口已接；复杂量化test的owner表达式、VALUES单元格SubLinks及既有剩余组合待补，RowCompareExpr保持原拒绝 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
+| M3 子查询与去关联 | scalar/EXISTS/IN/ANY/ALL、既有相关子查询、Mark/Delim图 | Query20首批已接词法SubLinks和Mark/Single/Delim闭合域并完成首批验收；直接/复杂量化owner阶段及VALUES单元格组合已接并取得所选证据；旧子查询矩阵全覆盖审计仍待完成，RowCompareExpr保持原拒绝 | 由DuckDB Binder去关联，三值/空全局聚合/scalar多行错误正确，闭合区域可跨实例恢复 |
 | M4 写入与入口齐平 | 已有INSERT SELECT源原生规划、CLI公共builder | native分支先于CMD_INSERT；`statement.cpp` 拒绝native+target；CLI普通SQL仍旧binder | 保留target映射、固定来源、权限、选中输出及既有prepare/seal/commit；EXPLAIN无写副作用 |
 | M5 分布策略与现有配置 | Hash键类型、computed key、Broadcast、分布复用、Scan Split、RangeSort、原生AQE接入 | `distribution.cpp` 仅直接同型整数；每Join重新Shuffle/每文件一Task；AQE有`sink.local_plan`门禁 | 既有明确策略/配置不被忽略，结果和Attempt/物化/激活合同不变；策略资格有explain证据 |
 | M6 默认切换 | PG、CLI新业务请求统一原生编译内核 | `resident.c` GUC默认false；普通SQL与旧BoundPlan仍分流 | 全能力矩阵明确，原生模式下跑受影响既有专项，缓存/权限/取消/写入交接验收后切默认 |
@@ -129,9 +129,10 @@ typed numeric/calendar RANGE已接Query17/Task20并通过九项所选验证，�
 Query18/Composition10 承载分析模板与 VALUES 类型元数据，具体边界见下节。
 PG prepare/analyze 已在含 VALUES 的 scope 树中消费公共分析结果，生产载荷和 Worker ExpressionGet 已接通，
 所选生产验证见[VALUES 接入](#原生-values-接入)。Cross/USING/NATURAL/alias 和 DISTINCT ON 的 Query19
-所选验证已通过，见[关系语法接入](#原生关系语法接入)。本批推进 Query20 的 M3 核心首批，
-核心首批已取得聚焦证据，见[SubLinks 接入](#原生-sublinks-首批接入)；本批 Query21 接 VALUES 单元格组合、验证中，
-复杂 owner 阶段提取仍未开始，series/ProjectSet 和入口切换门槛未完成。
+所选验证已通过，见[关系语法接入](#原生关系语法接入)。Query20 核心首批和 Query21 VALUES 单元格组合
+已取得各自聚焦证据，见[SubLinks 接入](#原生-sublinks-首批接入)与[VALUES 组合](#values-单元格-sublinks-组合)。
+复杂 owner 的 Parsed QueryNode 阶段承载已实现并取得所选证据，见[阶段承载](#复杂量化-owner-阶段承载)；
+M3 旧能力矩阵全覆盖审计、series/ProjectSet 和入口切换门槛仍未完成。
 普通无表 SELECT1 的 PG 本地分类保持，VALUES/series 本已属于 business；
 默认切换、写入入口和旧链退出门槛仍未达成，整体目标继续进行。
 
@@ -347,8 +348,9 @@ lhs 内已有 CAST 原样保留，不把正确的 owner 运算改写到 RHS。
 直接 ANY 让 SubqueryExpression.child 在 owner Binder 中绑定；ALL 沿官方比较取反加 NOT。
 root/lhs/RHS 观察器均保留；RHS 的额外单列恒等投影只记录比较转换前类型。
 BOOLEAN metadata 观察不执行数据，也不把 owner 表达式挪入 RHS。
-复杂 BOOLEAN test 中的 owner 聚合/窗口/GROUPING 仍由 PG 与 owned 共享门槛明确拒绝，
-不能把“test完整保存”说成“任意ANY/ALL表达式已支持”。RowCompareExpr 也未由本批开放。
+核心首批当时对复杂 BOOLEAN test 中的 owner 聚合/窗口/GROUPING 保留 PG/owned 拒绝门槛；
+后续阶段承载已替换该限制，见[阶段承载](#复杂量化-owner-阶段承载)，仍不能类推任意ANY/ALL表达式。
+RowCompareExpr 未由这些批次开放。
 一般 LATERAL、递归 CTE、目标 SRF/ProjectSet 等仍未接通；
 VALUES 单元格 SubLinks 的后续 Query21 接入见[组合批次](#values-单元格-sublinks-组合)。
 原生子查询组合及旧能力矩阵还须继续核对，不能用本批代表性场景代替全部迁移。
@@ -417,8 +419,8 @@ PG 为目标 VALUES 列在 analysis-only WHERE 增加恒真 NULL/not-NULL observ
 保留完整词法 root 绑定、仅观察该 input 的列类型，不往结果追加 probe 列。
 按实际观察结果装配固定 PG coercion 后再导出生产载荷，不调用旧共同类型公式，
 metadata 不执行数据，也不通过额外 SQL 扫描推导类型。
-复杂 BOOLEAN owner 聚合/窗口/GROUPING guard、RowCompareExpr 和一般 LATERAL 等限制保持；
-ROW/相关多列标量包装不能代替尚未实现的 owner 阶段承载。
+VALUES 批次保留的复杂 BOOLEAN owner 门槛由后续[阶段承载](#复杂量化-owner-阶段承载)处理；
+RowCompareExpr 和一般 LATERAL 等限制保持，不使用 ROW/相关多列标量包装替代该阶段。
 
 ### 固定源码与差异
 
@@ -450,3 +452,51 @@ InsertBinder → MaxLogicalType → Normalize → PlanSubqueries 路径决定整
   原生 CASE/COALESCE/LIMIT 对标量多行错误的 oracle 行为。
 
 本批本地提交、不推送；这不表示复杂 owner 阶段提取、M3 全能力或整体迁移完成。
+
+## 复杂量化 owner 阶段承载
+
+本批基线 `fe578f6`。只有复杂量化 test 含 owner aggregate/window/GROUPING 时，
+在原生 Parsed QueryNode 内增加分阶段隐列；普通查询和原单比较 direct route 保持。
+owned 词法/SubLinks 描述、Query 版本、Task22 特殊闭合域及恢复权威均不增加新协议。
+这是一项明确组合的实现及所选验收，**不表示 M3 旧能力矩阵已全覆盖或整体迁移完成**。
+
+### 阶段与消费边界
+
+- core 只捕获 Column、精确 group 表达式、原生 aggregate 和 GROUPING，
+  不将任意 CASE/CAST/scalar 包装提前放入 core。
+- 原 HAVING 以 core HAVING TRUE 保持无显式 aggregate 的全局组信号；
+  真实 HAVING 在 post-aggregate / pre-window 层原样过滤。
+- window 单独一层，最终 CASE/CAST/scalar、DISTINCT、ORDER 和 slice 仍在其原消费位置，
+  保留未选择分支和过滤后的窗口输入边界，不用提前运行整个消费者换取类型/值。
+- 构造期 RAII 词法 resolver 将 RHS outer-ref 指到当前消费阶段的隐列；
+  仅为 QueryNode 构造映射，不新增物化输出或运行状态权威。
+
+PG 的复杂 owner 拒绝门槛已移除，由同一原生 builder 承担阶段适配。
+RowCompareExpr、一般 LATERAL 等原拒绝保持；不通过 ROW/相关多列 scalar 包装绕过 Binder 限制。
+具体可执行合同维护在[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)。
+
+### 固定源码与差异
+
+实际核对固定 DuckDB **2.0.0**
+`src/planner/binder/query_node/plan_select_node.cpp::CreatePlan` 的 aggregate、HAVING、window、projection
+构造顺序，采用同一内核的阶段语义，在传入 Binder 的 Parsed QueryNode 中组织承载层；
+不自写阶段内计算、类型推导、去关联或三值逻辑，也不改变 Stage/Task/Attempt 权威。
+源码依据不等于运行上游测试，不能从少量组合通过推断所有求值需求域已覆盖。
+
+### 选定验收
+
+均由主线统一 runner 执行：
+
+- `20261029T200602Z-4d9ceba6` 构建/注册预检通过。
+- `20261029T200731Z-090c7017` 的真实 PG 复杂组、bound_plan、pg_adapter、module_boundaries 通过；
+  native_analysis 的 window fixture 把默认 ROWS CURRENT ROW 当作全域 COUNT，断言失败。
+  仅将 fixture end 明确设为 UNBOUNDED FOLLOWING 并保留结果断言，未因此改生产代码。
+- `20261029T200914Z-d6af606d` 的 native_analysis、pg_native_subqueries、既有 pg_native_values、
+  pg_native_relations、module_boundaries、documentation 全部通过。
+  分析测试含 owned codec→独立实例 restore 后执行的6组：COUNT/MAX 的 NULL ANY/ALL、
+  HAVING→window、window pair、GROUPING SETS、空全局 HAVING 及 CASE abs 溢出分支保护。
+  真实 PG 另覆盖复杂 COUNT/MAX ANY/ALL、SUM HUGEINT 中间值与 COUNT pair、
+  window pair/HAVING tuple/CASE 保护及既有 VALUES 组合。
+
+复用同生产制品的前轮 bound_plan/pg_adapter 通过证据，不按提交重复运行无关套件。
+最终源码摘要、交付与提交状态由主线收尾；未承诺生产容量、物理多机或 HA，M3 矩阵审计仍须继续。

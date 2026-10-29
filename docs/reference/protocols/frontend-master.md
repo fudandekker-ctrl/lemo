@@ -289,8 +289,13 @@ C ABI 的块尾新增 `parent`、`subqueries` 和 `CsparkPgNativeSubquery` 数�
 根或 RHS 的真实 CAST、布尔结构不能被剥离，lhs 内已有 CAST 则原样交给 owner。
 该形态直接使用 `SubqueryExpression.child=lhs`，在原 owner Binder 中绑定 COUNT/聚合、窗口和 GROUPING；
 ALL 沿原生比较取反加 NOT，不把 owner 表达式搬入 RHS。
-复杂 BOOLEAN test 仍走保留原结构的 wrapper；其中 owner 聚合/窗口/GROUPING 仍明确拒绝，
-RowCompareExpr 也未开放，不能把直接形态的准入扩大到任意量化谓词。
+复杂 BOOLEAN test 保留原结构；含 owner 聚合/窗口/GROUPING 时，builder 在同一原生 Parsed QueryNode
+内提取 owner 阶段的隐列，不把这些表达式挪到 RHS。只承载 Column、精确 group 表达式、原生聚合及 GROUPING；
+真实 HAVING 在聚合后、window 前，window 单独成层，最终 CASE/CAST/scalar、DISTINCT、ORDER、slice 仍在原消费阶段。
+原 HAVING 建立的无显式聚合全局组用 core HAVING TRUE 保持，真实条件随后原样过滤。
+构造期 RAII 词法 resolver 将 RHS 外引用指向消费阶段的隐列，无新 wire、强制物化边界或运行状态权威。
+普通无 owner-computation 或直接单比较仍沿原路线，不因该扩展改写所有查询；
+RowCompareExpr、一般 LATERAL 等原准入限制保持。
 root/lhs/RHS 的透明分析观察器均保留；RHS 需要观察时加单列恒等投影，记录比较转换前的真实列类型。
 根比较与量化结果同为 BOOLEAN，仅用于 metadata 定型，不执行业务表达式。
 
@@ -335,8 +340,8 @@ ExpressionList Binder 在真实 cell 类型上决定；PG 只装配结果 OID/ty
 
 Task22 的特殊子查询闭合域和既有实际图能力门槛不变，不新增 Task 版本；
 Scalar 多行错误、空 RHS 和表达式实际求值仍由固定内核负责。
-本批只补 VALUES cell SubLinks 组合，复杂 owner parsed-QueryNode 阶段提取仍未实现，
-不能用 ROW/相关多列标量子查询包装冒充该能力。
+VALUES cell SubLinks 沿上述定型交接；复杂量化 owner 的 Parsed QueryNode 阶段承载使用
+[SubLinks 合同](#原生-sublinks-与词法作用域)，不通过 ROW/相关多列标量子查询包装替代。
 实现和所选验证见[迁移记录](../../work-items/native-planning-completion.md#values-单元格-sublinks-组合)。
 
 ### 共享原生类型分析 v1

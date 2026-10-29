@@ -81,8 +81,9 @@ Native Query20/Composition12 首批接标量、EXISTS、ANY/ALL 与 IN/NOT IN �
 需要格式15/Task22 的完整 Single 域，普通已去关联 SEMI/ANTI 等图沿已有分布/协议资格。
 NULL/空域/COUNT0/标量多行错误沿固定内核；RHS 单列 marker1 的直接六种比较支持原 owner 的
 聚合/窗口/GROUPING，lhs 不得含 RHS marker，真实 CAST/布尔结构不被忽略。
-复杂 BOOLEAN test 的 owner 聚合/窗口/GROUPING、RowCompareExpr、一般 LATERAL、
-递归 CTE 与目标 SRF 尚未开放；VALUES 单元格 SubLinks 由下述 Query21 独立接入。
+复杂 BOOLEAN test 的 owner 聚合/窗口/GROUPING 已接 Parsed QueryNode 阶段隐列承载，
+保持真实 HAVING 在 window 前、最终 CASE/CAST/scalar 的消费时刻；普通/直接单比较路线保持。
+RowCompareExpr、一般 LATERAL、递归 CTE 与目标 SRF 尚未开放；VALUES 单元格 SubLinks 由下述 Query21 独立接入。
 这是 M3 核心首批实现，最终验证和剩余组合见[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)，
 值与作用域合同见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)。
 Query21/Composition13 已接 VALUES 单元格中的已准入 SubLinks 组合，并统一所有新 PG VALUES：
@@ -90,9 +91,11 @@ Query21/Composition13 已接 VALUES 单元格中的已准入 SubLinks 组合，�
 同载荷所有 VALUES 依据真实 cell 类型定型，不按 input Schema hint 强加 CAST，保留真实 CAST/typed NULL。
 全 Const NULL 的无 typmod NUMERIC 列导出真实 DECIMAL(38,0) typed NULL，混合 NULL 仍参与共同类型，判据不扩大。
 PG metadata probe 绑定完整词法 root、只观察 VALUES 列且不增输出，由 Binder 决定共同类型，生产结果仍严格验收。
-旧 Query<=20 含义不变，Task22/实际图能力合同不变；复杂 owner 阶段提取尚未实现，不能用 ROW 代替。
+旧 Query<=20 含义不变，Task22/实际图能力合同不变；复杂 owner 阶段承载不通过 ROW/多列标量包装替代。
 协议见[定型交接](../reference/protocols/frontend-master.md#values-单元格-sublinks-的原生定型)，
 本批实现与验证状态见[迁移记录](../work-items/native-planning-completion.md#values-单元格-sublinks-组合)。
+复杂量化 owner 承载的所选 codec/restore 与真实 PG 组合已验收，仍须核对 M3 旧矩阵全覆盖，
+不据代表性场景声明所有子查询已迁移，见[阶段记录](../work-items/native-planning-completion.md#复杂量化-owner-阶段承载)。
 原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
 NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
 [类型参数记录](../work-items/native-types-parameters.md)。

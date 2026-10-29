@@ -350,7 +350,6 @@ void validate_native_composition(const BoundPlan &p) {
             case E::Coalesce:require(count>=1,"native coalesce arity");break;
             case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
             case E::Scalar:
-                require(!predicate_subquery || native_direct_quantified_test(predicate_subquery->test,p.native_blocks[predicate_subquery->query-1].output_schema.size()) || (e->name!="__cspark_native_aggregate" && e->name!="__cspark_native_window" && e->name!="__cspark_native_grouping" && e->name!="count_star" && e->name!="count" && e->name!="sum" && e->name!="min" && e->name!="max" && e->name!="avg"),"native quantified predicate requires owner aggregate/window binding");
                 if(e->name=="__cspark_native_outer_ref") {
                     require(p.native_query_version>=20 && !in_values && count==1 && e->integer>0 && e->integer<=64 && e->children[0] && e->children[0]->kind==E::Column && e->type==e->children[0]->type && !e->relation_id && !e->column_id,"native outer reference signature");
                     auto owner=uint32_t(id);for(int64_t n=0;n<e->integer;++n){owner=p.native_blocks.at(owner-1).parent;require(owner,"native outer reference depth");}

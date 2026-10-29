@@ -2373,29 +2373,6 @@ static void native_block_terminal(Query *q,PlanContext *context,CsparkPgNativeBl
     if(q->limitOffset){bool null=false;int64 value=native_slice_value(q->limitOffset,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE),errmsg("OFFSET must not be negative")));b->offset=null?0:value;}
     if(q->limitCount){bool null=false;int64 value=native_slice_value(q->limitCount,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),errmsg("LIMIT must not be negative")));b->has_limit=!null;b->limit=null?0:value;}
 }
-/* A quantified Boolean projection lives in an extra Binder scope. Owner
- * aggregates/windows need a projected owner slot before crossing that scope. */
-static bool native_quantified_owner_stage(Node *node,void *unused){
-    if(!node || IsA(node,Query))return false;
-    if(IsA(node,Aggref) || IsA(node,WindowFunc) || IsA(node,GroupingFunc))return true;
-    return expression_tree_walker(node,native_quantified_owner_stage,unused);
-}
-static bool native_quantified_rhs_parameter(Node *node,void *unused){
-    if(!node || IsA(node,Query))return false;
-    if(IsA(node,Param) && ((Param *)node)->paramkind==PARAM_SUBLINK)return true;
-    return expression_tree_walker(node,native_quantified_rhs_parameter,unused);
-}
-/* Match the native Binder's direct ANY child exactly. A real cast around
- * the RHS parameter changes the test expression and must not be discarded. */
-static bool native_quantified_direct(NativeSubLinkScope *item){
-    Node *test=item->link->testexpr;if(!test || !IsA(test,OpExpr))return false;
-    OpExpr *op=(OpExpr *)test;if(list_length(op->args)!=2 || op->opresulttype!=BOOLOID)return false;
-    Node *right=lsecond(op->args);if(!IsA(right,Param) || ((Param *)right)->paramkind!=PARAM_SUBLINK || ((Param *)right)->paramid!=1)return false;
-    if(native_quantified_rhs_parameter(linitial(op->args),NULL))return false;
-    const char *name=get_opname(op->opno);if(!name || (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,">") && strcmp(name,"<=") && strcmp(name,">=")))return false;
-    uint32 outputs=0;ListCell *cell;foreach(cell,item->scope->query->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++outputs;
-    return outputs==1;
-}
 /* Bind a VALUES column in its real lexical graph without adding public
  * result columns. IS NULL / IS NOT NULL is an analysis-only tautology; the
  * observer sees the Binder's common column type, not an individual cell. */
@@ -2476,7 +2453,6 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         }
         block.subqueries=list_length(scope->native_sublinks);CsparkPgNativeSubquery *subqueries=palloc0(sizeof(*subqueries)*block.subqueries);uint32 subindex=0;
         foreach(cell,scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);CsparkPgNativeSubquery *sub=&subqueries[subindex++];sub->kind=item->link->subLinkType==EXPR_SUBLINK?0:item->link->subLinkType==EXISTS_SUBLINK?1:item->link->subLinkType==ANY_SUBLINK?2:3;sub->query=item->scope->native_id;
-            if(item->link->testexpr && native_quantified_owner_stage(item->link->testexpr,NULL) && !native_quantified_direct(item))native_unsupported("unsupported_quantified_owner_stage","complex quantified aggregate/window/grouping operands require a derived output column");
             QueryScope *saved_test=context->native_test_scope;context->native_test_scope=item->scope;sub->test=item->link->testexpr?owned_expr(item->link->testexpr,NULL,context,0):NULL;context->native_test_scope=saved_test;}
         block.subquery=subqueries;
         native_block_terminal(q,context,&block);block.windows=context->native_window_count;block.window=context->native_windows;block.aggregates=context->native_aggregate_count;block.aggregate=context->native_aggregates;scope->native_id=native_append_block(build,&block);
