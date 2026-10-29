@@ -118,6 +118,9 @@ struct BoundPlan {
     // Transitional Query-value carrier: master binds DuckDB QueryNode, never old LP lowering.
     bool native_query = false;
     uint32_t native_query_version = 1;
+    bool native_aggregation = false;
+    std::vector<Expression> native_groups;
+    Expression native_having;
 };
 const std::vector<BoundRelation> *bound_relations(const BoundPlan &plan);
 std::vector<BoundRelation> *bound_relations(BoundPlan &plan);

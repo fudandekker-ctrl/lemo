@@ -113,6 +113,7 @@ struct Adapter {
         case CSPARK_PG_CAST:value.kind=ExpressionKind::Cast;break;
         case CSPARK_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
         case CSPARK_PG_CASE:value.kind=ExpressionKind::Case;break;
+        case CSPARK_PG_AGGREGATE:
         case CSPARK_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
         case CSPARK_PG_ARITHMETIC:{const auto op=text(e->value);require(op=="+" || op=="-","native arithmetic supports + and -");
             value.kind=op=="+"?ExpressionKind::Add:ExpressionKind::Subtract;
@@ -124,8 +125,11 @@ struct Adapter {
         return std::make_shared<const BoundExpression>(std::move(value));
     }
     BoundPlan native_build(){
-        require(q.sources==2 && q.join && !q.aggregation && !q.group && !q.having && q.aliases,"native two-source SELECT shape");
-        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=2;LogicalPlan select;
+        require(q.sources==2 && q.join && !q.group && q.aliases,"native two-source SELECT shape");
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.aggregation?3:2;result.native_aggregation=q.aggregation;LogicalPlan select;
+        require(q.native_groups<=10000 && (!q.native_groups || q.native_group),"native group dimensions");
+        for(uint32_t i=0;i<q.native_groups;++i)result.native_groups.push_back(native_expression(q.native_group[i]));
+        if(q.having)result.native_having=native_expression(q.having);
         for(uint32_t i=0;i<2;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;
             select.relations.push_back({i+1,seeds[i].source_name,text(q.aliases[i]),source});}
         select.join_condition=native_expression(q.join);if(q.filter)select.filter=native_expression(q.filter);
@@ -212,7 +216,7 @@ void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::gu
 });}
 void *cspark_pg_adapt(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(q,"missing query");return cspark::handle(cspark::Adapter(*q).build());});}
 void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(q && q->sources==2 && !q->aggregation && !q->group && !q->having,"native Query requires two-source SELECT");
+    cspark::require(q && q->sources==2 && !q->group,"native Query requires two-source SELECT");
     return cspark::handle(cspark::Adapter(*q).native_build());
 });}
 int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgError *error){return cspark::guard(error,[&]()->void *{

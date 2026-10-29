@@ -237,6 +237,10 @@ void rejection_contracts() {
     auto failing = compile("SELECT CAST(unused AS BIGINT) FROM cspark_fragment_input_1()");
     fails([&] { run(receiver, failing, bind_inputs(receiver)); }, "Conversion Error");
     require(run(receiver, fragment, bind_inputs(receiver)) == Rows({{"11"}, {"11"}}), "failure poisoned receiver state");
+    auto aggregate=compile("SELECT count(*) FROM cspark_fragment_input_1()");
+    require(aggregate.partitioning && aggregate.partitioning->scope==cspark::NativePartitionScope::Single,"aggregate scope not Single");
+    aggregate.partitioning->scope=cspark::NativePartitionScope::RowLocal;
+    fails([&]{run(receiver,aggregate,bind_inputs(receiver));},"partition contract mismatch");
     execute(receiver, "SELECT 1");
     fails([&] { cspark::plan_native_query(receiver, parse(receiver, "CREATE TABLE forbidden(i INT)")); }, "SELECT only");
     fails([&] { cspark::plan_native_query(receiver, parse(receiver, "SELECT $1")); }, "unresolved parameters");
@@ -378,6 +382,21 @@ void automatic_stage_contracts() {
         "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
         "JOIN cspark_fragment_input_2() z ON x.k=z.k"));
     fails([&]{lower_native_query(connection,nested,{a,b},{{1,"k",{},true}},7);},"row-local producers");
+    const std::string aggregate_sql="SELECT x.v AS g, count(*) AS n, CAST(sum(y.k) AS BIGINT) AS total "
+        "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY x.v HAVING count(*)>1";
+    auto aggregate=plan_native_query(connection,parse(connection,aggregate_sql));
+    Schema aggregate_output{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true}};
+    const auto aggregate_before=serialize_native_fragment(connection,aggregate).payload;
+    auto gathered=lower_native_aggregate(connection,aggregate,{a,b},aggregate_output,7);
+    require(serialize_native_fragment(connection,aggregate).payload==aggregate_before,"aggregate split changed original graph");
+    require(gathered.stages.size()==4 && gathered.stages[2].tasks.size()==7 && gathered.stages[3].tasks.size()==1,"aggregate Stage shape");
+    require(gathered.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,"aggregate scope");
+    require(gathered.stages.back().tasks[0].inputs.size()==7,"aggregate did not Gather all Join tasks");
+    require(encode_plan(decode_plan(encode_plan(gathered,"agg"),"agg"),"agg")==encode_plan(gathered,"agg"),"aggregate Stage codec");
+    auto broken=gathered;broken.stages.back().tasks[0].inputs.pop_back();broken.stages.back().tasks[0].input_ports[0].inputs.pop_back();
+    fails([&]{validate_plan(broken);},"incomplete broadcast/gather");
+    broken=gathered;broken.stages.back().tasks.push_back(broken.stages.back().tasks[0]);
+    fails([&]{validate_plan(broken);},"one complete Task");
     fails([&]{native_intermediate_schema({d::LogicalType::HUGEINT});},"unsupported native intermediate type");
     const d::vector<d::LogicalType> types{d::LogicalType::BIGINT,d::LogicalType::DECIMAL(18,3),d::LogicalType::BOOLEAN,
         d::LogicalType::VARCHAR,d::LogicalType::DATE,d::LogicalType::INTEGER,d::LogicalType::DOUBLE,

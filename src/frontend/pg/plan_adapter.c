@@ -18,6 +18,7 @@
 #include <utils/syscache.h>
 #include <utils/acl.h>
 #include <catalog/pg_proc_d.h>
+#include <catalog/pg_aggregate.h>
 #include <optimizer/optimizer.h>
 #include <optimizer/clauses.h>
 #if !defined(PG_EXTERNAL_SQL_INLINE_ABI) || PG_EXTERNAL_SQL_INLINE_ABI != 1
@@ -223,7 +224,7 @@ typedef struct PlanContext {
     const CsparkPgExpr **capture_args;
     ParamListInfo params;
     bool validating,mark_true_only;
-    bool child_refs;
+    bool child_refs,native_query;
     Node *case_argument;
     const char *bindings[128],*aliases[128];
 } PlanContext;
@@ -619,6 +620,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,Aggref)){
         Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);List *args=NIL;ListCell *cell;
         const bool regression_count=name && !strcmp(name,"regr_count");
+        if(context->native_query && !owner && (a->aggdistinct || a->aggfilter || a->aggorder || a->aggkind!=AGGKIND_NORMAL || a->agglevelsup ||
+            !name || (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"))))
+            cspark_pg_unsupported("native aggregates support plain COUNT/SUM/MIN/MAX/AVG");
         /* Spark BoolAnd/BoolOr are runtime-replaceable Min/Max. Keep PG's
          * binding identity through planning; only the owned description lowers. */
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
@@ -1920,6 +1924,7 @@ static bool native_parameter(Node *node,void *opaque) {
 }
 static void *native_query_value(Query *q,PlanContext *context) {
     CsparkPgQuery query;CsparkPgOutput *outputs;ListCell *cell;unsigned count=0,index=0;JoinExpr *join=linitial_node(JoinExpr,q->jointree->fromlist);
+    context->native_query=true;
     foreach(cell,q->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++count;
     outputs=palloc0(sizeof(*outputs)*count);
     foreach(cell,q->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
@@ -1927,14 +1932,18 @@ static void *native_query_value(Query *q,PlanContext *context) {
             cspark_pg_unsupported("native NUMERIC output requires an explicit fixed typmod cast");
         outputs[index].name=psprintf("__pg_col_%u",index+1);outputs[index++].expression=owned_expr((Node *)entry->expr,NULL,context,0);}
     memset(&query,0,sizeof(query));query.sources=2;query.outputs=count;query.bindings=context->bindings;query.aliases=context->aliases;
+    query.aggregation=q->hasAggs || q->groupClause || q->havingQual;
+    query.native_groups=list_length(q->groupClause);query.native_group=palloc0(sizeof(*query.native_group)*query.native_groups);index=0;
+    foreach(cell,q->groupClause)query.native_group[index++]=owned_expr(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),q->targetList),NULL,context,0);
+    query.having=q->havingQual?owned_expr(q->havingQual,NULL,context,0):NULL;
     query.join=owned_expr(join->quals,NULL,context,0);query.filter=q->jointree->quals?owned_expr(q->jointree->quals,NULL,context,0):NULL;query.target=outputs;
     CsparkPgError error;void *owned=cspark_pg_adapt_native_query(&query,&error);if(!owned)cspark_pg_abi_error(&error);return owned;
 }
 static PlannedStmt *plan_native_query(Query *q) {
     PlanContext context;JoinExpr *join;ListCell *cell;
     void *volatile owned=NULL;char *wire=NULL;PlannedStmt *planned;Result *result;bool rls=false;
-    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasAggs || q->hasWindowFuncs || q->hasTargetSRFs || q->hasSubLinks ||
-        q->setOperations || q->cteList || q->groupClause || q->groupingSets || q->havingQual || q->distinctClause ||
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasWindowFuncs || q->hasTargetSRFs || q->hasSubLinks ||
+        q->setOperations || q->cteList || q->groupingSets || q->distinctClause ||
         q->sortClause || q->limitCount || q->limitOffset || q->hasRowSecurity || q->rowMarks || q->resultRelation ||
         !q->jointree || list_length(q->jointree->fromlist)!=1)
         cspark_pg_unsupported("native Query slice requires a two-source inner Join with Filter/Project");

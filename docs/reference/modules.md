@@ -44,7 +44,9 @@ Query 值描述转换为 DuckDB 原生查询节点，再调用自动切分；默
 这是[规划复用方案](../design/duckdb-distributed-planning.md)的分步实现；
 同进程证据见[首片记录](../work-items/duckdb-native-fragment.md)，
 Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-network.md)。
-自动切分只覆盖单 Join 与 Filter/Project，PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
+`split.cpp::lower_native_aggregate` 在单 Join 上方追加完整输入 Gather 与单 Task 原生聚合，
+不实现 partial/final 状态；职责与依赖边界不变，见[聚合记录](../work-items/pg-native-aggregate-gather.md)。
+PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|

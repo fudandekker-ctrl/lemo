@@ -48,8 +48,8 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value) {
     }
     if(value->kind==E::Scalar) {
         if(value->name=="not")return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
-        require(value->name=="abs","unsupported native function");
-        return d::make_uniq<d::FunctionExpression>(d::Identifier("abs"),std::move(args));
+        require(value->name=="abs" || value->name=="count_star" || value->name=="count" || value->name=="sum" || value->name=="min" || value->name=="max" || value->name=="avg","unsupported native function");
+        return d::make_uniq<d::FunctionExpression>(d::Identifier(value->name),std::move(args));
     }
     if(value->kind==E::Cast) {
         require(args.size()==1,"native cast arity");
@@ -101,6 +101,8 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
     join->left=std::move(inputs[0]);join->right=std::move(inputs[1]);join->condition=expression(select.join_condition);
     node->from_table=std::move(join);
     if(select.filter)node->where_clause=expression(select.filter);
+    for(const auto &group:query.native_groups)node->groups.group_expressions.push_back(expression(group));
+    if(query.native_having)node->having=expression(query.native_having);
     for(size_t i=0;i<select.projections.size();++i) {
         auto value=expression(select.projections[i].expression);value->SetAlias(d::Identifier(select.output_schema[i].name));
         node->select_list.push_back(std::move(value));
@@ -108,16 +110,14 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
     auto plan=plan_native_query(connection,std::move(statement));
     ExecutionPlan result;
-    auto *root=plan.root.get();
-    while((root->type==d::LogicalOperatorType::LOGICAL_PROJECTION || root->type==d::LogicalOperatorType::LOGICAL_FILTER) && root->children.size()==1)
-        root=root->children[0].get();
-    if(root->type==d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-        // Optimizer-proven empty query: no source task or Join is required, but the schema is.
+    if(native_fragment_sources(*plan.root).empty()) {
+        // Source-free plans include empty results and scalar aggregates over an empty input.
         require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
         PlanStage stage;stage.id=1;stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,plan),{},select.output_schema);
         PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
         result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
-    } else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
+    } else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
+    else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
     for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
     validate_plan(result);return result;
 }

@@ -39,6 +39,8 @@ typedef struct CsparkPgQuery {
     const char **aliases;
     const CsparkPgExpr *join, *filter, *group, *having;
     const CsparkPgOutput *target;
+    uint32_t native_groups;
+    const CsparkPgExpr **native_group;
 } CsparkPgQuery;
 /* Composable PG plan handoff. Scan expressions name source attributes; other
  * nodes address their direct child's planned slots. PG slots end in this

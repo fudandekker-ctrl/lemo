@@ -1475,6 +1475,13 @@ int main() {
             wrong=extended;wrong.relational->output_schema[0].type={TypeKind::Boolean};rejects([&]{encode_bound_plan(wrong);});
             auto downgraded=version2;downgraded.replace(0,std::string("CSPARK_NATIVE_QUERY 2").size(),"CSPARK_NATIVE_QUERY 1");
             rejects([&]{decode_bound_plan(downgraded);});
+            auto aggregate=extended;aggregate.native_query_version=3;aggregate.native_aggregation=true;
+            aggregate.native_groups={left};aggregate.native_having=comparison_expression(">",left,integer_expression(0));
+            aggregate.relational->projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},true,0,0,{},"count_star",0,{}});
+            const auto v3=encode_bound_plan(aggregate);check(v3.rfind("CSPARK_NATIVE_QUERY 3",0)==0 && encode_bound_plan(decode_bound_plan(v3))==v3);
+            auto unsupported=aggregate;unsupported.native_query_version=2;rejects([&]{encode_bound_plan(unsupported);});
+            unsupported=aggregate;unsupported.native_aggregation=false;rejects([&]{encode_bound_plan(unsupported);});
+            auto downgrade=v3;downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 3").size(),"CSPARK_NATIVE_QUERY 2");rejects([&]{decode_bound_plan(downgrade);});
             value.relational->projections[0].aggregate=AggregateFunction::Sum;
             rejects([&]{encode_bound_plan(value);});
         }

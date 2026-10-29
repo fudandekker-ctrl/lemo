@@ -222,6 +222,15 @@ int main(){
         check(!cspark_pg_native_signature(native_wire.c_str(),expression_plan.get(),&error),"native Describe signature changed silently");
         bool native_write_rejected=false;try{validate_statement({native_value,decode_bound_plan(seed)});}catch(const std::exception &e){native_write_rejected=std::string(e.what()).find("native Query INSERT unsupported")!=std::string::npos;}
         check(native_write_rejected,"native Query accepted INSERT statement");
+        auto grouped=q;grouped.aggregation=1;
+        const CsparkPgExpr *group_args[]={&id};grouped.native_groups=1;grouped.native_group=group_args;
+        CsparkPgExpr native_count{CSPARK_PG_AGGREGATE,0,0,0,0,"count_star",nullptr};
+        CsparkPgOutput aggregate_outputs[]={{"n",&native_count},{"id",&id}};grouped.target=aggregate_outputs;
+        Handle grouped_plan(cspark_pg_adapt_native_query(&grouped,&error),cspark_pg_plan_free);check(bool(grouped_plan),error.message);
+        const auto grouped_value=decode_bound_plan(cspark_pg_plan_wire(grouped_plan.get()));
+        check(grouped_value.native_query_version==3 && grouped_value.native_aggregation && grouped_value.native_groups.size()==1,"native aggregation metadata");
+        native_count.value="count_distinct";
+        Handle distinct_native(cspark_pg_adapt_native_query(&grouped,&error),cspark_pg_plan_free);check(!distinct_native,"native DISTINCT accepted");
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
         Handle malformed(cspark_pg_binding("malformed",&error),cspark_pg_plan_free);check(!malformed,"malformed binding accepted");
         {

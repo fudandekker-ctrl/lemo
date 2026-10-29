@@ -370,6 +370,40 @@ def main():
                 rows=db.execute(body.replace('business.orders',"read_parquet("+literal(file)+")"),values or []).fetchall()
                 return Counter(tuple(None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row) for row in rows)
             assert Counter(map(tuple,query(expression_sql)))==native_expected(expression_sql)
+            aggregate_from=' FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'
+            aggregate_cases=[
+                'SELECT count(*),count(l.amount),min(l.amount),max(r.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from,
+                'SELECT l.amount,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS NUMERIC(18,2))'+aggregate_from+' GROUP BY l.amount HAVING count(*)>0',
+                'SELECT l.amount,r.amount,count(*)'+aggregate_from+' GROUP BY l.amount,r.amount HAVING count(*)>=1',
+                'SELECT count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),min(l.amount),max(l.amount),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from+' WHERE false',
+                'SELECT l.amount,count(*)'+aggregate_from+' WHERE false GROUP BY l.amount',
+                'SELECT count(*)'+aggregate_from+' HAVING count(*)>10000',
+                'SELECT count(*),count(l.amount),min(l.amount),max(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from+' WHERE l.amount IS NULL',
+                'SELECT count(*)'+aggregate_from,
+                'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY l.amount HAVING min(l.user_id)<20',
+            ]
+            for aggregate_sql in aggregate_cases:
+                assert Counter(map(tuple,query(aggregate_sql)))==native_expected(aggregate_sql),aggregate_sql
+            aggregate_wire=query('SELECT cspark_compile('+literal(aggregate_cases[0])+')')[0][0]
+            assert aggregate_wire.startswith('CSPARK_NATIVE_QUERY 3 '),aggregate_wire[:100]
+            for rejected in ['SELECT count(DISTINCT l.amount)'+aggregate_from,
+                             'SELECT count(*) FILTER (WHERE l.amount>0)'+aggregate_from,
+                             'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY ROLLUP(l.amount)',
+                             'SELECT sum(l.amount)'+aggregate_from]:
+                failed(rejected,'0A000')
+            query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')
+            for value in [0,998,None,2]:
+                sql_value='NULL' if value is None else str(value)
+                expected_aggregate=native_expected('SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1',[value])
+                assert Counter(map(tuple,query('EXECUTE native_aggregate_parameter('+sql_value+')')))==expected_aggregate
+            overflow_sql='SELECT CAST(sum(l.amount) AS SMALLINT)'+aggregate_from
+            _,overflow_errors,_,_=client.query(overflow_sql);assert overflow_errors,overflow_sql
+            assert query('SELECT count(*)'+aggregate_from)==[['1000']]
+            for relation in ['native_values','native_empty']:
+                extra='SELECT r.amount,count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS NUMERIC(18,2)) FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id GROUP BY r.amount'
+                expected_rows=db.execute(extra.replace('business.orders',"read_parquet("+literal(file)+")").replace('business.'+relation,"read_parquet("+literal(native_files[relation])+")")).fetchall()
+                assert Counter(map(tuple,query(extra)))==Counter(tuple(None if value is None else str(value) for value in row) for row in expected_rows),extra
+            print('PASS native complete aggregate Gather: groups, HAVING, NULL, empty and parameter rebinding',flush=True)
             parameter_sql="SELECT $1::BIGINT AS p,CAST($4 AS INTEGER) AS i,COALESCE($3,'fallback') AS txt,CASE WHEN $2 THEN l.amount+$1 ELSE COALESCE(l.amount,0)-$1 END AS computed,NOT $2 AS inverted FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<3 AND ($1 IS NULL OR l.amount>$1)"
             parameter_cases=[(0,True,'one',7),(1,False,None,8),(None,True,"空'\\value",None),(-2,None,'two',-7),(100,False,'none',9)]
             for mode in ['force_generic_plan','force_custom_plan']:

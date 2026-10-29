@@ -15,7 +15,10 @@
 受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet 或 typed empty。
 表达式支持加减、CAST、COALESCE、CASE、abs 和 NOT；NUMERIC 输出须固定精度/标度。
 外部参数支持整数、布尔、text，PG 解码后按每个 Portal 复制当前值。
-聚合、排序/LIMIT、派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
+支持单 Join 之上的 GROUP BY、COUNT/SUM/MIN/MAX/AVG 和 HAVING。Join 仍分区执行，
+完整 Join 输出经 Gather 交一个 Worker 聚合；不拆 partial/final 状态。SUM/AVG 须显式转换到
+可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER 聚合、Grouping Sets、
+排序/LIMIT、派生查询、多 Join、外连接、RLS/lateral 和写入明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
 
 PG 保留原函数/运算符 EXECUTE 和表权限检查、原 Query 依赖提取及缓存失效。
@@ -24,14 +27,15 @@ PlannedStmt 只作为 externalExecution 的 Describe/Portal 元数据外壳；�
 按原始 targetList 返回标签，支持重复标签。GUC 决定新计划的编译路径，已有缓存计划
 按其载荷标记执行，不在 Execute 时因开关变化重解释。
 
-adapter 复用窄值描述承载来源、字段、比较和投影，增加独立 `CSPARK_NATIVE_QUERY 2` 信封；
+adapter 复用窄值描述承载来源、字段、比较和投影，采用独立 `CSPARK_NATIVE_QUERY` 信封（表达式 v2，聚合 v3）；
 这是迁移载体，不是旧物理 Plan 导出或另一套通用 AST/Analyzer。master 入口的
 `native_planning/query.cpp` 将其构造成 DuckDB SelectNode/JoinRef/表达式，
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
-原生 v2 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
+原生 v2/v3 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
 旧 BoundPlan lowering 显式拒绝原生标记，尚未宣布 BoundPlan 或默认入口退出。
-验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)。
+验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
+[聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)。
 
 真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写和初始优化。Spark 对应的后端关系优化、分布式物理规划和 AQE 在 cspark 的 C++ 主体内持续迁移；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 

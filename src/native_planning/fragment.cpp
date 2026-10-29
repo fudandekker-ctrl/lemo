@@ -126,6 +126,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0) {
     case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER: case K::LOGICAL_COMPARISON_JOIN:
     case K::LOGICAL_CROSS_PRODUCT: case K::LOGICAL_ORDER_BY: case K::LOGICAL_LIMIT:
     case K::LOGICAL_TOP_N: case K::LOGICAL_EMPTY_RESULT: case K::LOGICAL_DUMMY_SCAN:
+    case K::LOGICAL_AGGREGATE_AND_GROUP_BY:
         break;
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }

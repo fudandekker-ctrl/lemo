@@ -6,6 +6,12 @@
 
 当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
+可选 `cspark.native_planning` 路径单独限定为两个直接来源的 INNER 等值 Join、受限表达式/参数，
+及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING；聚合使用 Gather 完整域，
+SUM/AVG 输出需显式适配类型。该路径使用固定 DuckDB 2.0.0、Task v7，默认关闭，
+不自动继承下表全部默认路径能力；完整准入和限制见[原生入口](../design/frontend.md#原生-query-入口)，
+验收见[聚合记录](../work-items/pg-native-aggregate-gather.md)。
+
 ## 支持范围与源码坐标
 
 固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；DuckDB v1.4.3；PG 17.4。未写完整路径的 Catalyst 源码入口位于其 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/` 下。功能相似不表示 Spark 能力已完整迁移。类型与局部计算的目标默认基准为固定DuckDB，见[标准契约](../design/README.md#type-computation-contract)；PG已采用行为及其他差异在实现迁移前保持，逐项见[迁移评估](../reference/type-semantics-differences.md#semantic-baseline-migration)。本矩阵仍描述实际支持，不把目标当作已实现。

@@ -47,12 +47,13 @@ NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSo
     auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
     return native_task_fragment(serialize_native_fragment(connection,plan),sources,std::move(output));
 }
-ExecutionPlan compile_automatic(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output) {
+ExecutionPlan compile_automatic(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output,bool aggregate=false) {
     // The planner connection and entire database are destroyed before dispatch.
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
     for(const auto &input:sources) register_native_fragment_source(connection,native_source_definition(input.source));
     duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
     auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
+    if(aggregate)return lower_native_aggregate(connection,plan,sources,std::move(output),5);
     return lower_native_query(connection,plan,sources,std::move(output),5);
 }
 struct Worker {
@@ -254,6 +255,38 @@ void automatic_stages(const fs::path &root,const Worker &first,const Worker &sec
         "automatic typed empty source lost rows or expressions");
     std::cout<<"PASS automatic full native graph split, fused pipelines, remapped fields and two-Worker results\n";
 }
+void aggregate_stages(const fs::path &root,const Worker &first,const Worker &second,
+    const fs::path &a,const fs::path &b,DuckDBExecutor &oracle) {
+    auto left=source("aggregate-left"),right=source("aggregate-right");right.port=2;
+    const auto from=" FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k";
+    const auto files="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
+    const Schema global{{1,"n",{},true},{2,"present",{},true},{3,"total",{},true},{4,"lo",{},true},
+        {5,"hi",{},true},{6,"mean",{TypeKind::Decimal,18,2},true}};
+    const std::string expressions="count(*) AS n,count(x.v) AS present,CAST(sum(y.v) AS BIGINT) AS total,"
+        "min(x.v) AS lo,max(y.v) AS hi,CAST(avg(x.v) AS DECIMAL(18,2)) AS mean";
+    for(uint32_t test=0;test<4;++test) {
+        auto output=global;
+        auto sql="SELECT "+expressions+from;
+        if(test==1){output.insert(output.begin(),{7,"g",{TypeKind::Boolean},true});
+            sql="SELECT x.v IS NULL AS g,"+expressions+from+" GROUP BY x.v IS NULL HAVING count(*)>1";}
+        if(test==2)sql+=" WHERE x.v IS NULL";
+        const std::vector<NativeSourceFiles> inputs{{left,{a,b}},{right,test==3?std::vector<fs::path>{}:std::vector<fs::path>{a,b}}};
+        auto plan=compile_automatic(sql,inputs,output,true);
+        require(plan.stages.size()==4 && plan.stages.back().tasks.size()==1,"aggregate Gather missing");
+        require(plan.stages[0].tasks.size()==2 && plan.stages[1].tasks.size()==(test==3?1u:2u),"aggregate source file coverage");
+        plan=decode_plan(encode_plan(plan,"agg"),"agg");
+        NetworkCoordinator coordinator(root/("aggregate-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);
+        auto expected=sql;
+        const auto lpos=expected.find("cspark_fragment_input_1()");expected.replace(lpos,std::string("cspark_fragment_input_1()").size(),files);
+        const auto rpos=expected.find("cspark_fragment_input_2()");expected.replace(rpos,std::string("cspark_fragment_input_2()").size(),test==3?"(SELECT * FROM "+files+" WHERE false)":files);
+        require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+            sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+            "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"native aggregate multi-file bag mismatch");
+        require(coordinator.attempts().size()==(test==3?9u:10u),"aggregate did not execute complete Task set");
+    }
+    std::cout<<"PASS multi-file two-Worker aggregate Gather, repeated rows, NULL groups, AVG and typed empty input\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -269,6 +302,7 @@ void run(const fs::path &executable,const fs::path &root) {
     Worker first(executable,root/"first"),second(executable,root/"second");
     hash_stages(root,first,second,a,b,oracle);
     automatic_stages(root,first,second,a,b,oracle);
+    aggregate_stages(root,first,second,a,b,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==7 && right.inventory(second.incarnation).task_protocol==7,
         "native capability missing");
