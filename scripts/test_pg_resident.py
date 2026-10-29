@@ -570,6 +570,57 @@ def main():
                 assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
                 query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
             failed('SELECT l.user_id FROM business.orders l FULL JOIN business.native_values r ON FALSE','0A000')
+            # Each FROM leaf has its own identity, including repeated base mappings.
+            multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
+            multi_right_deep=' FROM business.native_values a JOIN (business.orders b JOIN business.native_values c ON b.user_id=c.user_id) ON a.user_id=b.user_id'
+            multi_outer=' FROM (business.native_values a FULL JOIN business.orders b ON a.user_id=b.user_id) LEFT JOIN business.native_values c ON b.user_id=c.user_id'
+            multi_right=' FROM business.native_values a RIGHT JOIN (business.orders b LEFT JOIN business.native_values c ON b.user_id=c.user_id AND c.amount>10) ON a.user_id=b.user_id'
+            multi_bushy=' FROM (business.native_values a JOIN business.orders b ON a.user_id=b.user_id) JOIN (business.native_values c JOIN business.orders d ON c.user_id=d.user_id) ON b.user_id=c.user_id'
+            multi_projection='SELECT a.user_id,a.amount,b.user_id,b.amount,c.user_id,c.amount'
+            multi_group='SELECT c.user_id,count(*) AS n,count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0)),CAST(avg(c.amount) AS DOUBLE PRECISION)'
+            multi_cases=[
+                multi_projection+multi_inner,multi_projection+multi_right_deep,
+                multi_projection+multi_inner+' AND a.amount<c.amount WHERE b.amount>0',
+                multi_projection+multi_outer,multi_projection+multi_right,
+                multi_projection+multi_outer+' WHERE c.user_id IS NULL',
+                multi_projection+multi_outer+' WHERE a.user_id IS NULL',
+                multi_group+multi_inner+' GROUP BY c.user_id HAVING count(*)>1',
+                multi_group+multi_outer+' GROUP BY c.user_id HAVING count(*)>0',
+                multi_group+multi_right+' GROUP BY c.user_id',
+                multi_projection+multi_inner.replace('business.orders b','business.native_empty b'),
+                multi_projection+multi_outer.replace('business.orders b','business.native_empty b'),
+                multi_projection+multi_right.replace('business.native_values a','business.native_empty a'),
+                'SELECT count(*),count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0))'+multi_outer.replace('business.native_values c','business.native_empty c'),
+                multi_projection+multi_bushy,
+                multi_projection+multi_outer+' AND false',
+                multi_group+multi_outer+' AND false GROUP BY c.user_id',
+                multi_projection+multi_outer+' WHERE false']
+            for body in multi_cases:
+                actual=query(body);expected_multi=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_multi.elements()),(body,actual,expected_multi)
+            for body in [multi_projection+multi_inner,multi_projection+multi_bushy,multi_projection+multi_outer]:
+                multi_wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                assert multi_wire.startswith('CSPARK_NATIVE_QUERY 8 '),multi_wire[:100]
+                multi_explain=distributed_explain(body)
+                assert multi_explain.count(' native_fragment\n')>=5 and 'Hash' in multi_explain,(body,multi_explain)
+            multi_ordered=[
+                multi_projection+multi_inner+' ORDER BY a.user_id NULLS LAST,a.amount,b.amount,c.amount LIMIT 5 OFFSET 2',
+                multi_group+multi_outer+' GROUP BY c.user_id ORDER BY n DESC,c.user_id NULLS LAST LIMIT 4 OFFSET 1',
+                multi_projection+multi_bushy+' ORDER BY a.user_id,a.amount,b.amount,c.amount LIMIT 5']
+            for body in multi_ordered:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            multi_parameter=multi_projection+multi_outer+' AND $1 ORDER BY COALESCE(a.user_id,b.user_id,c.user_id) NULLS LAST,a.user_id NULLS FIRST,b.user_id NULLS FIRST,a.amount,b.amount,c.amount LIMIT $2 OFFSET $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_multi(boolean,bigint,bigint) AS '+multi_parameter)
+            for values in [(True,5,2),(False,7,0),(None,7,1),(True,None,999),(True,0,0)]:
+                args_text=','.join('NULL' if value is None else ('TRUE' if value else 'FALSE') if isinstance(value,bool) else str(value) for value in values)
+                actual=query('EXECUTE native_multi('+args_text+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(multi_parameter,list(values)),(values,actual)
+            multi_cache=distributed_explain('EXECUTE native_multi(TRUE,5,2)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_multi(TRUE,5,2)')==multi_cache
+            assert query('EXECUTE native_multi(TRUE,5,2)')
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
             single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
             single_before=native_stats()
             _,errors,_,_=client.query(single_overflow)
@@ -681,6 +732,8 @@ def main():
             failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
             failed('EXECUTE native_right(TRUE)','42501')
             failed('EXPLAIN EXECUTE native_full(TRUE)','42501')
+            failed('EXECUTE native_multi(TRUE,5,2)','42501')
+            failed('EXPLAIN EXECUTE native_multi(TRUE,5,2)','42501')
             query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader; SET ROLE cspark_reader')
             assert query('EXECUTE native_acl')
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')

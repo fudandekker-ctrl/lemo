@@ -50,12 +50,13 @@ struct Reader {
 }
 void validate_relational_bound_plan(const BoundPlan &p) {
     require(p.format_version==3 && p.semantic_version==1 && p.relational && p.source_name.empty() && !p.snapshot && p.source_schema.empty() && p.nodes.empty(),"version/legacy field mismatch");
-    const bool terminal_native=p.native_query && (p.native_query_version==5 || p.native_query_version==6 || p.native_query_version==7);
+    const bool terminal_native=p.native_query && (p.native_query_version==5 || p.native_query_version==6 || p.native_query_version==7 || p.native_query_version==8);
     const bool left_native=p.native_query && p.native_query_version==6;
     const bool outer_native=p.native_query && p.native_query_version==7;
     require(outer_native ? (p.native_join_kind==NativeJoinKind::Right || p.native_join_kind==NativeJoinKind::Full) : left_native ? p.native_join_kind==NativeJoinKind::Left : p.native_join_kind==NativeJoinKind::Inner,"native Join kind/version mismatch");
     const bool single_native=p.native_query && p.native_query_version==4;
-    require((left_native || outer_native) ? p.relational->relations.size()==2 && p.relational->join_condition : terminal_native ? ((p.relational->relations.size()==1 && !p.relational->join_condition) ||
+    const bool tree_native=p.native_query && p.native_query_version==8;
+    require(tree_native ? p.relational->relations.size()>=3 && p.relational->relations.size()<=32 && !p.relational->join_condition : (left_native || outer_native) ? p.relational->relations.size()==2 && p.relational->join_condition : terminal_native ? ((p.relational->relations.size()==1 && !p.relational->join_condition) ||
         (p.relational->relations.size()==2 && p.relational->join_condition)) : single_native ? p.relational->relations.size()==1 && !p.relational->join_condition :
         p.relational->relations.size()==2 && p.relational->join_condition,
         "native relation count/Join shape mismatch");
@@ -83,6 +84,32 @@ void validate_relational_bound_plan(const BoundPlan &p) {
         std::set<uint32_t> ids;std::set<std::string> aliases;
         for(const auto &source:validation.relations)require(source.id && source.id<=128 && ids.insert(source.id).second &&
             !source.alias.empty() && aliases.insert(source.alias).second,"native source identity");
+        std::set<uint32_t> nullable_sources;
+        std::vector<std::set<uint32_t>> tree_sources(p.native_joins.size()+1);
+        if(tree_native) {
+            require(p.native_joins.size()==2*validation.relations.size()-1 && p.native_join_root==p.native_joins.size(),"native Join tree dimensions");
+            std::vector<unsigned> parents(p.native_joins.size()+1);std::set<uint32_t> leaves;
+            for(size_t i=0;i<p.native_joins.size();++i) {
+                const auto &node=p.native_joins[i];const auto id=i+1;
+                require(unsigned(node.kind)<=unsigned(NativeJoinKind::Full),"native Join tree kind");
+                if(node.source) {
+                    require(ids.count(node.source) && leaves.insert(node.source).second && !node.left && !node.right && !node.condition && node.kind==NativeJoinKind::Inner,"native Join leaf");
+                    tree_sources[id].insert(node.source);
+                } else {
+                    require(node.left && node.right && node.left<id && node.right<id && node.left!=node.right && node.condition,"native Join child/condition");
+                    require(++parents[node.left]==1 && ++parents[node.right]==1,"native Join tree shared child");
+                    tree_sources[id]=tree_sources[node.left];tree_sources[id].insert(tree_sources[node.right].begin(),tree_sources[node.right].end());
+                    if(node.kind==NativeJoinKind::Left || node.kind==NativeJoinKind::Full)nullable_sources.insert(tree_sources[node.right].begin(),tree_sources[node.right].end());
+                    if(node.kind==NativeJoinKind::Right || node.kind==NativeJoinKind::Full)nullable_sources.insert(tree_sources[node.left].begin(),tree_sources[node.left].end());
+                }
+            }
+            require(leaves==ids && tree_sources.back()==ids,"native Join tree source coverage");
+            for(size_t i=1;i<parents.size();++i)require(parents[i]==(i==p.native_join_root?0u:1u),"native Join tree disconnected node");
+        } else {
+            require(p.native_joins.empty() && !p.native_join_root,"Join tree requires native v8");
+            if(p.native_join_kind==NativeJoinKind::Left || p.native_join_kind==NativeJoinKind::Full)nullable_sources.insert(validation.relations[1].id);
+            if(p.native_join_kind==NativeJoinKind::Right || p.native_join_kind==NativeJoinKind::Full)nullable_sources.insert(validation.relations[0].id);
+        }
         size_t entries=0;
         std::function<void(const Expression &,unsigned)> check=[&](const Expression &e,unsigned depth) {
             require(e && depth<64 && ++entries<=100000 && e->children.size()<=10000,"native expression limits");type_sql(e->type);
@@ -94,9 +121,7 @@ void validate_relational_bound_plan(const BoundPlan &p) {
                 require(source!=validation.relations.end(),"native column source");
                 const auto &field=find_column(source->definition.schema,e->name);
                 require(field.id==e->column_id && field.type==e->type,"native column signature");
-                require(!((p.native_join_kind==NativeJoinKind::Left && e->relation_id==validation.relations[1].id) ||
-                    (p.native_join_kind==NativeJoinKind::Right && e->relation_id==validation.relations[0].id) ||
-                    p.native_join_kind==NativeJoinKind::Full) || e->nullable,"native outer column must permit NULL extension");break;
+                require(!nullable_sources.count(e->relation_id) || e->nullable,"native outer column must permit NULL extension");break;
             }
             case E::Integer:case E::Null:case E::TextLiteral:case E::BooleanLiteral:case E::DecimalLiteral:case E::DoubleLiteral:
                 require(!count,"native literal arity");break;
@@ -114,6 +139,15 @@ void validate_relational_bound_plan(const BoundPlan &p) {
             }
             for(const auto &child:e->children)check(child,depth+1);
         };
+        for(size_t i=0;i<p.native_joins.size();++i)if(p.native_joins[i].condition) {
+            const auto &condition=p.native_joins[i].condition;check(condition,0);
+            require(condition->type.kind==TypeKind::Boolean,"native Join ON type");
+            std::function<void(const Expression &)> scope=[&](const Expression &e){
+                require(e->kind!=ExpressionKind::Column || tree_sources[i+1].count(e->relation_id),"native Join ON scope");
+                require(e->kind!=ExpressionKind::Scalar || (e->name!="count_star" && e->name!="count" && e->name!="sum" && e->name!="min" && e->name!="max" && e->name!="avg"),"native Join ON aggregate");
+                for(const auto &child:e->children)scope(child);
+            };scope(condition);
+        }
         if(validation.join_condition)check(validation.join_condition,0);if(validation.filter)check(validation.filter,0);
         for(const auto &group:p.native_groups)check(group,0);if(p.native_having)check(p.native_having,0);
         for(const auto &order:p.native_order)check(order.expression,0);
@@ -125,7 +159,7 @@ void validate_relational_bound_plan(const BoundPlan &p) {
 std::string encode_relational_bound_plan(const BoundPlan &p) {
     validate_relational_bound_plan(p);const auto &query=*p.relational;std::ostringstream out;
     const bool native=p.native_query && p.native_query_version>=2;
-    out<<(native?(p.native_query_version==7?"CSPARK_NATIVE_VALUES 6":p.native_query_version==6?"CSPARK_NATIVE_VALUES 5":p.native_query_version==5?"CSPARK_NATIVE_VALUES 4":p.native_query_version==4?"CSPARK_NATIVE_VALUES 3":p.native_query_version==3?"CSPARK_NATIVE_VALUES 2":"CSPARK_NATIVE_VALUES 1"):"CSPARK_BOUND_PLAN 3")<<"\nsemantics 1\nrelations "<<query.relations.size()<<'\n';
+    out<<(native?(p.native_query_version==8?"CSPARK_NATIVE_VALUES 7":p.native_query_version==7?"CSPARK_NATIVE_VALUES 6":p.native_query_version==6?"CSPARK_NATIVE_VALUES 5":p.native_query_version==5?"CSPARK_NATIVE_VALUES 4":p.native_query_version==4?"CSPARK_NATIVE_VALUES 3":p.native_query_version==3?"CSPARK_NATIVE_VALUES 2":"CSPARK_NATIVE_VALUES 1"):"CSPARK_BOUND_PLAN 3")<<"\nsemantics 1\nrelations "<<query.relations.size()<<'\n';
     for(const auto &relation:query.relations) {
         out<<"relation "<<relation.id<<' '<<std::quoted(relation.table)<<' '<<std::quoted(relation.alias)<<"\nsnapshot "<<bool(relation.definition.snapshot);
         if(relation.definition.snapshot){const auto &s=*relation.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}
@@ -135,6 +169,10 @@ std::string encode_relational_bound_plan(const BoundPlan &p) {
     if(native && p.native_query_version>=4)out<<' '<<bool(query.join_condition);
     out<<'\n';if(native && p.native_query_version>=6)out<<"join_kind "<<unsigned(p.native_join_kind)<<'\n';
     if(query.join_condition)expression(out,query.join_condition);
+    if(native && p.native_query_version==8) {
+        out<<"join_tree "<<p.native_joins.size()<<' '<<p.native_join_root<<'\n';
+        for(const auto &node:p.native_joins){out<<"join_node "<<node.source<<' '<<node.left<<' '<<node.right<<' '<<unsigned(node.kind)<<' '<<bool(node.condition)<<'\n';if(node.condition)expression(out,node.condition);}
+    }
     out<<"filter "<<bool(query.filter)<<'\n';if(query.filter)expression(out,query.filter);
     out<<"group "<<bool(query.group_key)<<'\n';if(query.group_key)expression(out,query.group_key);
     if(native && p.native_query_version>=3){out<<"aggregation "<<p.native_aggregation<<"\ngroups "<<p.native_groups.size()<<'\n';
@@ -152,17 +190,20 @@ BoundPlan decode_relational_bound_plan(const std::string &text) {
     const bool native=text.rfind("CSPARK_NATIVE_VALUES",0)==0;
     require(!text.empty() && text.size()<=4*1024*1024 && text.find('\0')==std::string::npos,"payload size/NUL");Reader r(text,native);BoundPlan result;result.format_version=3;
     if(native){result.native_query=true;result.native_query_version=2;}
-    r.tag(native?"CSPARK_NATIVE_VALUES":"CSPARK_BOUND_PLAN");const auto version=r.number();require(native?(version==1 || version==2 || version==3 || version==4 || version==5 || version==6):version==3,"unsupported version");
-    if(native)result.native_query_version=version==6?7:version==5?6:version==4?5:version==3?4:version==2?3:2;r.tag("semantics");require(r.number()==1,"unsupported semantics");
-    LogicalPlan query;r.tag("relations");auto n=r.number(2);require(native && version==4?n>=1:native && version==3?n==1:n==2,"source count");
+    r.tag(native?"CSPARK_NATIVE_VALUES":"CSPARK_BOUND_PLAN");const auto version=r.number();require(native?(version==1 || version==2 || version==3 || version==4 || version==5 || version==6 || version==7):version==3,"unsupported version");
+    if(native)result.native_query_version=version==7?8:version==6?7:version==5?6:version==4?5:version==3?4:version==2?3:2;r.tag("semantics");require(r.number()==1,"unsupported semantics");
+    LogicalPlan query;r.tag("relations");auto n=r.number(native && version==7?32:2);require(native && version==7?n>=3:native && version==4?n>=1:native && version==3?n==1:n==2,"source count");
     for(uint32_t i=0;i<n;++i){
         r.tag("relation");auto id=r.number();auto table=r.text(),alias=r.text();TableDefinition source;
         r.tag("snapshot");if(r.number(1)){SourceSnapshot s;s.table_id=r.text();s.catalog_revision=r.signed_bound();s.metadata_uri=r.text();s.snapshot_id=r.signed_bound();source.snapshot=s;}
         source.schema=r.schema();query.relations.push_back({id,table,alias,source});
     }
     r.tag("join");const bool has_join=!native || version<3 || r.number(1);
-    if(native && version>=5){r.tag("join_kind");result.native_join_kind=static_cast<NativeJoinKind>(r.number(version==6?3:1));}
-    if(has_join)query.join_condition=r.expression();r.tag("filter");if(r.number(1))query.filter=r.expression();
+    if(native && version>=5){r.tag("join_kind");result.native_join_kind=static_cast<NativeJoinKind>(r.number(version>=6?3:1));}
+    if(has_join)query.join_condition=r.expression();
+    if(native && version==7){r.tag("join_tree");n=r.number(63);result.native_join_root=r.number(63);
+        for(uint32_t i=0;i<n;++i){r.tag("join_node");NativeJoinNode node;node.source=r.number(128);node.left=r.number(63);node.right=r.number(63);node.kind=static_cast<NativeJoinKind>(r.number(3));if(r.number(1))node.condition=r.expression();result.native_joins.push_back(std::move(node));}}
+    r.tag("filter");if(r.number(1))query.filter=r.expression();
     r.tag("group");if(r.number(1))query.group_key=r.expression();
     if(native && version>=2){r.tag("aggregation");result.native_aggregation=r.number(1);r.tag("groups");n=r.count();for(uint32_t i=0;i<n;++i)result.native_groups.push_back(r.expression());r.tag("having");if(r.number(1))result.native_having=r.expression();}
     if(native && version>=4) {

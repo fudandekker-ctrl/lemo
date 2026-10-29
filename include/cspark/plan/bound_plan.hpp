@@ -105,6 +105,11 @@ struct BoundOperatorGraph {
     std::vector<BoundAggregateCardinality> empty_aggregates = {};
 };
 enum class NativeJoinKind { Inner, Left, Right, Full };
+struct NativeJoinNode {
+    uint32_t source = 0, left = 0, right = 0; // 1-based relation/node IDs; postorder tree.
+    NativeJoinKind kind = NativeJoinKind::Inner;
+    Expression condition;
+};
 struct NativeQueryOrder {
     Expression expression;
     bool descending = false, nulls_first = false;
@@ -124,6 +129,8 @@ struct BoundPlan {
     bool native_query = false;
     uint32_t native_query_version = 1;
     NativeJoinKind native_join_kind = NativeJoinKind::Inner;
+    std::vector<NativeJoinNode> native_joins;
+    uint32_t native_join_root = 0;
     bool native_aggregation = false;
     std::vector<Expression> native_groups;
     Expression native_having;

@@ -66,6 +66,11 @@ Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-ne
 先校验所有原始固定来源。原生优化删除一侧时，在剩余来源的单 Task 完整域执行整个图，
 不放宽 `split.cpp` 的逐分区资格或 Worker 输入证明；正常 LEFT/RIGHT/FULL 与归一换边图复用已有 Hash Join 合同。
 FULL 保留两侧未匹配输出；无比较键的 LogicalAnyJoin 继续拒绝，不更改 Worker 片段白名单。
+多来源 Native Query v8 的树与版本校验仍归 plan，PG 递归导出绑定树与动态缓存归 frontend；
+`query.cpp` 构造原生 JoinRef 树，`split.cpp` 递归降低子树并统一 Stage/Exchange/生产引用身份。
+`partial.cpp` 与完整聚合追加边界时从已有图分配唯一 Exchange ID，避免多 Join 编号冲突。
+不新增 Worker、调度和恢复机制；当前中间结果按父 Join 需求重新 Hash，不宣称跨 Join 分区复用。
+见[多 Join 记录](../work-items/native-multi-join.md)。
 这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
 见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及

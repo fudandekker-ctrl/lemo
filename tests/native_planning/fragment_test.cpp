@@ -398,6 +398,72 @@ void distribution_contracts() {
     fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
 }
 
+void multi_join_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    const Schema schema{{1,"k",{},true},{2,"v",{},true}};
+    std::vector<NativeSourceFiles> sources;
+    for(uint32_t port=1;port<=4;++port) {
+        NativeTaskSource source{port,"multi-"+std::to_string(port),schema};
+        register_native_fragment_source(connection,native_source_definition(source));
+        sources.push_back({source,{"/native/"+std::to_string(port)+"a.parquet","/native/"+std::to_string(port)+"b.parquet"}});
+    }
+    const Schema output{{1,"ak",{},true},{2,"bv",{},true},{3,"cv",{},true}};
+    for(const std::string &joins : {
+        "cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k JOIN cspark_fragment_input_3() c ON b.v=c.k",
+        "(cspark_fragment_input_1() a FULL JOIN cspark_fragment_input_2() b ON a.k=b.k) LEFT JOIN cspark_fragment_input_3() c ON b.v=c.k",
+        "cspark_fragment_input_1() a RIGHT JOIN (cspark_fragment_input_2() b LEFT JOIN cspark_fragment_input_3() c ON b.v=c.k) ON a.k=b.k"}) {
+        auto plan=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.v AS bv,c.v AS cv FROM "+joins));
+        const auto before=serialize_native_fragment(connection,plan).payload;
+        auto stages=lower_native_query(connection,plan,{sources[2],sources[0],sources[1]},output,5);
+        require(stages.stages.size()==5 && stages.stages.back().tasks.size()==5,"three-source Join tree Stage shape");
+        require(serialize_native_fragment(connection,plan).payload==before,"multi Join split changed original graph");
+        require(stage_output_schema(stages.stages.back())==output,"multi Join output signature");
+        size_t scan_tasks=0,joins_count=0;
+        for(const auto &stage:stages.stages) {
+            if(stage.native_fragment->partitioning.scope==NativePartitionScope::RowLocal)scan_tasks+=stage.tasks.size();
+            else if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin)++joins_count;
+        }
+        require(scan_tasks==6 && joins_count==2,"multi Join source Task or binary Join coverage");
+        auto incomplete=stages;
+        auto &last=incomplete.stages.back().tasks[0];
+        auto &port=last.input_ports[0];
+        if(port.inputs.size()<2)throw std::runtime_error("fixture lacks intermediate producers");
+        // Removing a block from only the logical read leaves a dangling input;
+        // validation must reject before any Stage can be scheduled.
+        port.inputs.pop_back();
+        fails([&]{validate_plan(incomplete);},"input");
+        auto mismatch=stages;
+        auto &task=mismatch.stages.back().tasks[0];
+        for(auto index:task.input_ports[0].inputs)task.inputs[index].producer->partition=1;
+        fails([&]{validate_plan(mismatch);},"bucket ownership mismatch");
+    }
+    auto eliminated=plan_native_query(connection,parse(connection,
+        "SELECT a.k AS ak,b.v AS bv,c.v AS cv FROM "
+        "(cspark_fragment_input_1() a LEFT JOIN cspark_fragment_input_2() b ON a.k=b.k AND false) "
+        "JOIN cspark_fragment_input_3() c ON a.k=c.k"));
+    const auto eliminated_plan=lower_native_query(connection,eliminated,{sources[0],sources[2]},output,5);
+    require(eliminated_plan.stages.size()==3,"eliminated nested outer input coverage");
+    size_t retained_files=0;
+    for(const auto &stage:eliminated_plan.stages)for(const auto &task:stage.tasks)
+        for(const auto &input:task.inputs)if(!input.file.empty())++retained_files;
+    require(retained_files==4,"eliminated nested outer child did not retain all files");
+    auto extension=plan_native_query(connection,parse(connection,
+        "SELECT a.k AS ak,b.v AS bv,c.v AS cv FROM "
+        "(cspark_fragment_input_1() a FULL JOIN cspark_fragment_input_2() b ON a.k=b.k) "
+        "LEFT JOIN cspark_fragment_input_3() c ON b.k=c.k AND false"));
+    const auto extension_plan=lower_native_query(connection,extension,{sources[0],sources[1]},output,5);
+    require(extension_plan.stages.size()==4 && extension_plan.stages.back().tasks.size()==1,
+        "multi-source outer NULL extension needs complete wrapper Gather");
+    require(extension_plan.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin,
+        "outer NULL extension gathered original sources before Join");
+    auto bushy=plan_native_query(connection,parse(connection,
+        "SELECT a.k AS ak,b.v AS bv,c.v AS cv FROM "
+        "(cspark_fragment_input_1() a FULL JOIN cspark_fragment_input_2() b ON a.k=b.k) "
+        "FULL JOIN (cspark_fragment_input_3() c FULL JOIN cspark_fragment_input_4() e ON c.k=e.k) ON b.v=c.v"));
+    require(lower_native_query(connection,bushy,sources,output,5).stages.size()==7,"bushy four-source Stage shape");
+}
+
 void automatic_stage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr); d::Connection connection(database);
@@ -449,7 +515,8 @@ void automatic_stage_contracts() {
     auto nested=plan_native_query(connection,parse(connection,
         "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
         "JOIN cspark_fragment_input_2() z ON x.k=z.k"));
-    fails([&]{lower_native_query(connection,nested,{a,b},{{1,"k",{},true}},7);},"row-local producers");
+    const auto repeated_source=lower_native_query(connection,nested,{a,b},{{1,"k",{},true}},7);
+    require(repeated_source.stages.size()==5,"recursive self-reference Join Stage shape");
     const std::string aggregate_sql="SELECT x.v AS g, count(*) AS n, CAST(sum(y.k) AS BIGINT) AS total "
         "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k GROUP BY x.v HAVING count(*)>1";
     auto aggregate=plan_native_query(connection,parse(connection,aggregate_sql));
@@ -563,7 +630,7 @@ void single_source_stage_contracts() {
     auto grouped=plan_native_query(connection,parse(connection,
         "SELECT k AS g,count(*) AS n,CAST(sum(v) AS BIGINT) AS total FROM cspark_fragment_input_1() GROUP BY k HAVING count(*)>1"));
     const Schema grouped_output{{1,"g",{},true},{2,"n",{},true},{3,"total",{},true}};
-    fails([&]{lower_native_query(connection,grouped,{source},grouped_output,7);},"row-local or partial aggregate");
+    fails([&]{lower_native_query(connection,grouped,{source},grouped_output,7);},"row-local consumers");
     const auto aggregate=lower_native_aggregate(connection,grouped,{source},grouped_output,7);
     require(aggregate.stages.size()==2 && aggregate.stages[0].tasks.size()==2 && aggregate.stages[1].tasks.size()==7,
         "single-source grouped partial aggregation Stage shape");
@@ -731,6 +798,20 @@ void native_query_compile_contracts() {
     const auto plan=compile_native_query(query,fixed,5);
     require(plan.stages.size()==3 && describe_plan(plan).find("native two-sided Hash Exchange")!=std::string::npos,
         "native query compiler failed to describe chosen stages");
+    auto tree=query; tree.native_query_version=8; tree.relational->join_condition={};
+    tree.relational->relations={{11,"third","t",TableDefinition({},fields)},
+        {7,"left","l",TableDefinition({},fields)},{2,"right","r",TableDefinition({},fields)}};
+    const auto sparse_left=bind_column(7,"l",fields,"k"),sparse_right=bind_column(2,"r",fields,"k"),
+        sparse_third=bind_column(11,"t",fields,"k");
+    tree.relational->projections={{"k",sparse_left}};
+    tree.native_joins={{7,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,NativeJoinKind::Inner,comparison_expression("=",sparse_left,sparse_right)},
+        {11,0,0,NativeJoinKind::Inner,{}},
+        {0,3,4,NativeJoinKind::Inner,comparison_expression("=",sparse_right,sparse_third)}};
+    tree.native_join_root=5;
+    auto tree_sources=fixed;tree_sources.emplace("third",TableDefinition({"/native-third.parquet"},fields));
+    const auto sparse_plan=compile_native_query(decode_bound_plan(encode_bound_plan(tree)),tree_sources,5);
+    require(sparse_plan.stages.size()==5,"sparse reordered relation IDs must retain Join source identity");
     auto single=query;single.native_query_version=4;
     single.relational->relations.resize(1);single.relational->join_condition={};
     const auto single_plan=compile_native_query(single,fixed,5);
@@ -801,6 +882,7 @@ int main() {
         aggregate_state_contracts();
         distribution_contracts();
         automatic_stage_contracts();
+        multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
         global_order_stage_contracts();

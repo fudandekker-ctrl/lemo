@@ -3,6 +3,7 @@
 #include "pg_plan_handle.hpp"
 #include <charconv>
 #include <cstring>
+#include <set>
 
 namespace cspark {
 namespace {
@@ -16,8 +17,9 @@ struct Adapter {
     BoundPlan plan;
     BoundPlanNode aggregate;
     unsigned entries=0;
+    std::set<uint32_t> native_nullable;
     explicit Adapter(const CsparkPgQuery &query):q(query){
-        require(q.sources>=1 && q.sources<=2 && q.bindings && q.outputs && q.outputs<=10000 && q.target,"invalid PG query dimensions");
+        require(q.sources>=1 && q.sources<=32 && q.bindings && q.outputs && q.outputs<=10000 && q.target,"invalid PG query dimensions");
         for(uint32_t i=0;i<q.sources;++i){auto seed=decode_bound_plan(text_wire(q.bindings[i]));require(!seed.relational && !seed.source_name.empty(),"invalid source binding");seeds.push_back(std::move(seed));}
     }
     static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"invalid binding wire size");return wire;}
@@ -93,8 +95,8 @@ struct Adapter {
     }
     Expression native_expression(const CsparkPgExpr *e,unsigned depth=0){
         visit(e,depth);
-        if(e->kind==CSPARK_PG_COLUMN){const auto &f=column(*e);auto value=bind_column(e->relation,e->relation==1?"l":"r",seeds[e->relation-1].source_schema,f.name);
-            if((q.native_join_kind==1 && e->relation==2) || (q.native_join_kind==2 && e->relation==1) || q.native_join_kind==3){auto nullable=*value;nullable.nullable=true;return std::make_shared<const BoundExpression>(std::move(nullable));}
+        if(e->kind==CSPARK_PG_COLUMN){const auto &f=column(*e);auto value=bind_column(e->relation,q.native_joins?text(q.aliases[e->relation-1]):e->relation==1?"l":"r",seeds[e->relation-1].source_schema,f.name);
+            if(native_nullable.count(e->relation)){auto nullable=*value;nullable.nullable=true;return std::make_shared<const BoundExpression>(std::move(nullable));}
             return value;}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
@@ -127,10 +129,28 @@ struct Adapter {
         return std::make_shared<const BoundExpression>(std::move(value));
     }
     BoundPlan native_build(){
-        require((q.sources==1?!q.join:q.sources==2 && q.join) && !q.group && q.aliases,"native one-source SELECT or two-source Join shape");
+        require((q.native_joins ? q.sources>=3 && !q.join && q.native_join : (q.sources==1?!q.join:q.sources==2 && q.join)) && !q.group && q.aliases,"native one-source SELECT or two-source Join shape");
         require(q.native_join_kind<=3 && (!q.native_join_kind || q.sources==2),"native Join kind/source shape");
-        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_join_kind>=2?7:q.native_join_kind?6:q.native_orders || q.native_has_slice?5:q.sources==1?4:q.aggregation?3:2;
+        require(q.native_joins || (!q.native_join_root && !q.native_join),"native Join tree context missing");
+        BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_joins?8:q.native_join_kind>=2?7:q.native_join_kind?6:q.native_orders || q.native_has_slice?5:q.sources==1?4:q.aggregation?3:2;
         result.native_join_kind=static_cast<NativeJoinKind>(q.native_join_kind);result.native_aggregation=q.aggregation;LogicalPlan select;
+        if(q.native_joins) {
+            require(q.native_joins==2*q.sources-1 && q.native_join_root==q.native_joins,"native Join tree dimensions");
+            std::vector<std::set<uint32_t>> sources(q.native_joins+1);
+            for(uint32_t i=0;i<q.native_joins;++i){const auto &node=q.native_join[i];
+                require(node.kind<=3,"native Join tree kind");
+                if(node.source){require(node.source<=q.sources && !node.left && !node.right && !node.condition && !node.kind,"native Join leaf");sources[i+1].insert(node.source);}
+                else {require(node.left && node.right && node.left<=i && node.right<=i && node.condition,"native Join child");
+                    sources[i+1]=sources[node.left];sources[i+1].insert(sources[node.right].begin(),sources[node.right].end());
+                    if(node.kind==1 || node.kind==3)native_nullable.insert(sources[node.right].begin(),sources[node.right].end());
+                    if(node.kind==2 || node.kind==3)native_nullable.insert(sources[node.left].begin(),sources[node.left].end());}
+            }
+            for(uint32_t i=0;i<q.native_joins;++i){const auto &node=q.native_join[i];result.native_joins.push_back({node.source,node.left,node.right,static_cast<NativeJoinKind>(node.kind),node.condition?native_expression(node.condition):Expression{}});}
+            result.native_join_root=q.native_join_root;
+        } else {
+            if(q.native_join_kind==1 || q.native_join_kind==3)native_nullable.insert(2);
+            if(q.native_join_kind==2 || q.native_join_kind==3)native_nullable.insert(1);
+        }
         require(q.native_groups<=10000 && (!q.native_groups || q.native_group),"native group dimensions");
         for(uint32_t i=0;i<q.native_groups;++i)result.native_groups.push_back(native_expression(q.native_group[i]));
         if(q.having)result.native_having=native_expression(q.having);
@@ -224,9 +244,9 @@ void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::gu
     auto plan=cspark::decode_bound_plan(cspark::Adapter::text_wire(wire));cspark::require(!plan.relational,"expected source binding");
     auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(plan)));p->schema=p->plan.source_schema;return p.release();
 });}
-void *cspark_pg_adapt(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(q,"missing query");return cspark::handle(cspark::Adapter(*q).build());});}
+void *cspark_pg_adapt(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(q && q->sources<=2,"ordinary query requires at most two sources");return cspark::handle(cspark::Adapter(*q).build());});}
 void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(q && (q->sources==1 || q->sources==2) && !q->group,"native Query requires one or two sources");
+    cspark::require(q && q->sources>=1 && q->sources<=32 && !q->group,"native Query requires one to 32 sources");
     return cspark::handle(cspark::Adapter(*q).native_build());
 });}
 int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
@@ -240,6 +260,9 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
         bool(expected.relational->join_condition)==bool(actual.relational->join_condition) &&
         expected.native_order.size()==actual.native_order.size() && expected.native_has_slice==actual.native_has_slice,
         "parameter binding changed native source/Join/terminal signature");
+    cspark::require(expected.native_join_root==actual.native_join_root && expected.native_joins.size()==actual.native_joins.size(),"parameter binding changed native Join tree signature");
+    for(size_t i=0;i<expected.native_joins.size();++i){const auto &a=expected.native_joins[i],&b=actual.native_joins[i];
+        cspark::require(a.source==b.source && a.left==b.left && a.right==b.right && a.kind==b.kind && bool(a.condition)==bool(b.condition),"parameter binding changed native Join tree signature");}
     for(size_t i=0;i<expected.native_order.size();++i)
         cspark::require(expected.native_order[i].descending==actual.native_order[i].descending &&
             expected.native_order[i].nulls_first==actual.native_order[i].nulls_first,

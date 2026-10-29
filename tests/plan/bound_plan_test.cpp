@@ -1547,6 +1547,20 @@ int main() {
                 auto downgrade=v7;downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 7").size(),"CSPARK_NATIVE_QUERY 6");
                 rejects([&]{decode_bound_plan(downgrade);});
             }
+            auto multi=extended;multi.native_query_version=8;multi.relational->join_condition.reset();
+            multi.relational->relations.push_back({3,"third","t",TableDefinition({},fields)});
+            auto third=bind_column(3,"t",fields,"k");
+            multi.native_joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+                {0,1,2,NativeJoinKind::Left,comparison_expression("=",left,right)},
+                {3,0,0,NativeJoinKind::Inner,{}},{0,3,4,NativeJoinKind::Full,comparison_expression("=",right,third)}};
+            multi.native_join_root=5;const auto multi_wire=encode_bound_plan(multi);
+            check(multi_wire.rfind("CSPARK_NATIVE_QUERY 8",0)==0 && encode_bound_plan(decode_bound_plan(multi_wire))==multi_wire);
+            auto bad_multi=multi;bad_multi.native_joins[4].left=5;rejects([&]{encode_bound_plan(bad_multi);});
+            bad_multi=multi;bad_multi.native_joins[3].source=2;rejects([&]{encode_bound_plan(bad_multi);});
+            bad_multi=multi;bad_multi.native_joins[2].condition=comparison_expression("=",left,third);rejects([&]{encode_bound_plan(bad_multi);});
+            bad_multi=multi;bad_multi.native_joins[4].right=1;rejects([&]{encode_bound_plan(bad_multi);});
+            bad_multi=multi;bad_multi.native_query_version=5;rejects([&]{encode_bound_plan(bad_multi);});
+            auto multi_downgrade=multi_wire;multi_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 8").size(),"CSPARK_NATIVE_QUERY 7");rejects([&]{decode_bound_plan(multi_downgrade);});
             auto invalid_left=left_join;invalid_left.native_query_version=5;rejects([&]{encode_bound_plan(invalid_left);});
             invalid_left=left_join;invalid_left.native_join_kind=NativeJoinKind::Inner;rejects([&]{encode_bound_plan(invalid_left);});
             invalid_left=left_join;invalid_left.relational->relations.resize(1);invalid_left.relational->join_condition.reset();rejects([&]{encode_bound_plan(invalid_left);});

@@ -27,11 +27,23 @@ namespace d = duckdb;
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("native Stage split: ") + message);
 }
-bool row_local(d::LogicalOperator &op) {
+bool partition_local(d::LogicalOperator &op) {
     using O = d::LogicalOperatorType;
     if (op.type == O::LOGICAL_GET) return op.children.empty();
-    return (op.type == O::LOGICAL_FILTER || op.type == O::LOGICAL_PROJECTION) &&
-        op.children.size() == 1 && row_local(*op.children[0]);
+    return (op.type == O::LOGICAL_FILTER || op.type == O::LOGICAL_PROJECTION || native_partial_aggregate(op)) &&
+        op.children.size() == 1 && partition_local(*op.children[0]);
+}
+bool null_extension_pipeline(d::LogicalOperator &op) {
+    using O = d::LogicalOperatorType;
+    if (op.type == O::LOGICAL_GET || op.type == O::LOGICAL_DUMMY_SCAN || op.type == O::LOGICAL_EMPTY_RESULT)
+        return op.children.empty();
+    if ((op.type == O::LOGICAL_FILTER || op.type == O::LOGICAL_PROJECTION) && op.children.size() == 1)
+        return null_extension_pipeline(*op.children[0]);
+    if (op.type != O::LOGICAL_CROSS_PRODUCT || op.children.size() != 2) return false;
+    // DuckDB represents impossible outer matches as a complete retained input
+    // crossed with a source-free NULL row. This is not a partition-local proof.
+    return (native_fragment_sources(*op.children[0]).empty() || native_fragment_sources(*op.children[1]).empty()) &&
+        null_extension_pipeline(*op.children[0]) && null_extension_pipeline(*op.children[1]);
 }
 } // namespace
 ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &plan,
@@ -68,7 +80,36 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         consumer.root = std::move(bound.plan);
         consumer.root->ResolveOperatorTypes();
     });
-    if (actual_sources.size() == 1) {
+    if (actual_sources.empty()) {
+        PlanStage stage; stage.id = 1;
+        stage.native_fragment = native_task_fragment(serialize_native_fragment(connection, consumer), {}, std::move(output_schema));
+        PlanTask task; task.id = 0; task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        stage.tasks.push_back(std::move(task));
+        ExecutionPlan result; result.partition_count = buckets; result.partition_rule = PartitionRule::DuckDBHash;
+        result.result_stage = 1; result.stages.push_back(std::move(stage));
+        result.strategy_reason = "native source-free Join child / complete result";
+        validate_plan(result); return result;
+    }
+    if (actual_sources.size() == 1 && !partition_local(*consumer.root) && null_extension_pipeline(*consumer.root)) {
+        const auto &input = *by_port.at(actual_sources[0].port);
+        PlanStage stage; stage.id = 1;
+        stage.native_fragment = native_task_fragment(serialize_native_fragment(connection, consumer), {input.source}, std::move(output_schema));
+        PlanTask task; task.id = 0; PlanInputPort port;
+        port.port = input.source.port; port.kind = PartitionReadKind::Source;
+        const auto count = std::max<size_t>(1, input.files.size());
+        require(count <= 10000, "complete-source child input limit");
+        for (uint32_t i = 0; i < count; ++i) {
+            PlanInput block; if (input.files.empty()) block.empty = true; else block.file = input.files[i];
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(block));
+        }
+        task.input_ports.push_back(std::move(port)); task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        stage.tasks.push_back(std::move(task));
+        ExecutionPlan result; result.partition_count = buckets; result.partition_rule = PartitionRule::DuckDBHash;
+        result.result_stage = 1; result.stages.push_back(std::move(stage));
+        result.strategy_reason = "native optimized outer Join child / complete-source single Task";
+        validate_plan(result); return result;
+    }
+    if (actual_sources.size() == 1 && partition_local(*consumer.root)) {
         auto fragment = native_task_fragment(serialize_native_fragment(connection, consumer),
             {by_port.at(actual_sources[0].port)->source}, std::move(output_schema));
         // Only an explicitly exported partial aggregate may execute independently
@@ -94,29 +135,82 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         result.strategy_reason = "native single-source row-local pipeline";
         validate_plan(result); return result;
     }
-    auto *join = consumer.root.get();
+    // An impossible outer match can retain an arbitrary distributed subtree
+    // crossed with a source-free NULL row. Materialize that live subtree first,
+    // then run the original wrapper once over its complete gathered output.
+    auto *extension = consumer.root.get();
     using O = d::LogicalOperatorType;
+    while ((extension->type == O::LOGICAL_FILTER || extension->type == O::LOGICAL_PROJECTION || native_partial_aggregate(*extension)) && extension->children.size() == 1)
+        extension = extension->children[0].get();
+    if (extension->type == O::LOGICAL_CROSS_PRODUCT && extension->children.size() == 2 &&
+        (native_fragment_sources(*extension->children[0]).empty() || native_fragment_sources(*extension->children[1]).empty())) {
+        const size_t live = native_fragment_sources(*extension->children[0]).empty() ? 1 : 0;
+        auto &child = extension->children[live];
+        const auto old_bindings = child->GetColumnBindings();
+        NativeLogicalPlan producer; producer.types = child->types;
+        const auto schema = native_intermediate_schema(producer.types);
+        for (const auto &field : schema) producer.names.emplace_back(field.name);
+        producer.root = std::move(child);
+        connection.context->RunFunctionInTransaction([&] {
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            for (size_t i = 0; i < old_bindings.size(); ++i) fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(
+                d::Identifier(schema[i].name), producer.types[i], old_bindings[i]));
+            auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(fields));
+            projection->children.push_back(std::move(producer.root)); projection->ResolveOperatorTypes();
+            producer.root = std::move(projection);
+        });
+        auto result = lower_native_query(connection, producer, sources, schema, buckets);
+        uint32_t port = 1; while (port <= 128 && by_port.count(port)) ++port;
+        require(port <= 128, "no free outer extension input port");
+        NativeTaskSource exchange{port, "native-outer-extension-input", schema};
+        register_native_fragment_source(connection, native_source_definition(exchange));
+        auto query = connection.TableFunction(native_source_function(port))->GetQueryNode();
+        connection.context->RunFunctionInTransaction([&] {
+            auto child_binder = d::Binder::CreateBinder(*connection.context, binder.get());
+            child = std::move(child_binder->Bind(*query).plan); child->ResolveOperatorTypes();
+            d::ColumnBindingReplacer replacer; replacer.AddReplacements(old_bindings, child->GetColumnBindings());
+            replacer.VisitOperator(*consumer.root); consumer.root->ResolveOperatorTypes();
+            d::Planner::VerifyPlan(*connection.context, consumer.root);
+        });
+        uint32_t exchange_id = 1;
+        for (const auto &stage : result.stages) for (const auto &edge : stage.exchanges)
+            exchange_id = std::max(exchange_id, edge.id + 1);
+        auto &parent = result.stages.back(); const auto parent_id = parent.id;
+        parent.exchanges.push_back({exchange_id, 0, ExchangeKind::Gather, 1, 0});
+        PlanStage final; final.id = parent_id + 1;
+        final.native_fragment = native_task_fragment(serialize_native_fragment(connection, consumer), {exchange}, std::move(output_schema));
+        PlanTask task; task.id = 0; PlanInputPort input;
+        input.port = port; input.kind = PartitionReadKind::Gather; input.exchange = exchange_id;
+        for (const auto &producer_task : parent.tasks) {
+            input.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+            PlanInput block; block.producer = ProducerPartition{parent_id, producer_task.id, 0, 0};
+            task.inputs.push_back(std::move(block));
+        }
+        task.input_ports.push_back(std::move(input)); task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        final.tasks.push_back(std::move(task)); result.result_stage = final.id; result.stages.push_back(std::move(final));
+        result.strategy_reason += " / optimized outer NULL extension / complete Gather";
+        validate_plan(result); return result;
+    }
+    auto *join = consumer.root.get();
     while ((join->type == O::LOGICAL_FILTER || join->type == O::LOGICAL_PROJECTION || native_partial_aggregate(*join) ||
         (join->type == O::LOGICAL_AGGREGATE_AND_GROUP_BY && native_partitioned_group_key(*join, buckets).has_value())) && join->children.size() == 1)
         join = join->children[0].get();
     require(join->type == O::LOGICAL_COMPARISON_JOIN && join->children.size() == 2,
         "requires one comparison Join with row-local consumers");
-    require(row_local(*join->children[0]) && row_local(*join->children[1]), "requires row-local producers");
     const auto requirements = native_distribution_requirements(*join, buckets).front();
     require(requirements.children.size() == 2 && requirements.children[0].kind == NativeDistributionKind::Hash &&
         requirements.children[1].kind == NativeDistributionKind::Hash, "Join has no supported Hash key");
 
-    NativeTaskFragment producers[2];
+    ExecutionPlan producers[2];
     std::vector<NativeTaskSource> exchanges;
-    std::vector<std::filesystem::path> files[2];
     std::set<uint32_t> used;
     for (const auto &source : actual_sources) used.insert(source.port);
     d::ColumnBindingReplacer replacer;
     for (size_t side = 0; side < 2; ++side) {
         auto &child = join->children[side];
         const auto definitions = native_fragment_sources(*child);
-        require(definitions.size() == 1, "producer source count");
-        const auto &input = *by_port.at(definitions[0].port);
+        std::vector<NativeSourceFiles> inputs;
+        for (const auto &definition : definitions) inputs.push_back(*by_port.at(definition.port));
         const auto old_bindings = child->GetColumnBindings();
         auto schema = native_intermediate_schema(child->types);
         uint32_t port = 1;
@@ -142,8 +236,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             projection->ResolveOperatorTypes();
             producer.root = std::move(projection);
         });
-        producers[side] = native_task_fragment(serialize_native_fragment(connection, producer), {input.source}, schema);
-        files[side] = input.files;
+        producers[side] = lower_native_query(connection, producer, inputs, schema, buckets);
         connection.context->RunFunctionInTransaction([&] {
             auto child_binder = d::Binder::CreateBinder(*connection.context, binder.get());
             auto bound = child_binder->Bind(*query);
@@ -160,7 +253,69 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         d::Planner::VerifyPlan(*connection.context, consumer.root);
     });
     auto fragment = native_task_fragment(serialize_native_fragment(connection, consumer), std::move(exchanges), std::move(output_schema));
-    return native_hash_join_stages(producers[0], files[0], producers[1], files[1], fragment, buckets);
+    // Each binary Join is a materialization boundary. A child can itself own a
+    // Stage DAG; its terminal rows are repartitioned by this Join's actual key.
+    // All producer Tasks contribute once to every matching consumer bucket.
+    ExecutionPlan result;
+    result.partition_count = buckets; result.partition_rule = PartitionRule::DuckDBHash;
+    uint32_t next_stage = 1, next_exchange = 1;
+    uint32_t parent_ids[2], edge_ids[2];
+    for (size_t side = 0; side < 2; ++side) {
+        auto &producer = producers[side];
+        std::map<uint32_t, uint32_t> stage_ids, exchange_ids;
+        for (const auto &stage : producer.stages) {
+            stage_ids.emplace(stage.id, next_stage++);
+            for (const auto &edge : stage.exchanges) exchange_ids.emplace(edge.id, next_exchange++);
+        }
+        parent_ids[side] = stage_ids.at(producer.result_stage);
+        edge_ids[side] = next_exchange++;
+        const auto &source = fragment.sources.at(side);
+        const auto key = std::find_if(fragment.partitioning.keys.begin(), fragment.partitioning.keys.end(),
+            [&](const auto &value) { return value.port == source.port; });
+        require(key != fragment.partitioning.keys.end(), "Join Exchange key missing");
+        for (auto &stage : producer.stages) {
+            stage.id = stage_ids.at(stage.id);
+            for (auto &edge : stage.exchanges) edge.id = exchange_ids.at(edge.id);
+            for (auto &task : stage.tasks) {
+                for (auto &input : task.inputs) if (input.producer)
+                    input.producer->stage_id = stage_ids.at(input.producer->stage_id);
+                for (auto &input : task.input_ports) if (input.exchange)
+                    input.exchange = exchange_ids.at(input.exchange);
+            }
+            if (stage.id == parent_ids[side]) {
+                require(stage_output_schema(stage) == source.schema, "Join child output signature");
+                stage.exchanges.push_back({edge_ids[side], 0, ExchangeKind::Hash, buckets, key->field});
+                for (auto &task : stage.tasks)
+                    task.output_ports = {{0, OutputLayout::Hash, buckets, 0, key->field}};
+            }
+            result.stages.push_back(std::move(stage));
+        }
+    }
+    PlanStage final; final.id = next_stage; final.native_fragment = std::move(fragment);
+    for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
+        PlanTask task; task.id = bucket;
+        for (size_t side = 0; side < 2; ++side) {
+            const auto parent = std::find_if(result.stages.begin(), result.stages.end(),
+                [&](const auto &stage) { return stage.id == parent_ids[side]; });
+            PlanInputPort input; input.port = final.native_fragment->sources[side].port;
+            input.kind = PartitionReadKind::Shuffle; input.exchange = edge_ids[side];
+            for (const auto &producer : parent->tasks) {
+                input.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
+                PlanInput block; block.producer = ProducerPartition{parent->id, producer.id, bucket, 0};
+                task.inputs.push_back(std::move(block));
+            }
+            task.input_ports.push_back(std::move(input));
+        }
+        task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        final.tasks.push_back(std::move(task));
+    }
+    result.result_stage = final.id; result.stages.push_back(std::move(final));
+    result.strategy_reason = actual_sources.size() > 2 || result.stages.size() > 3 ?
+        "native recursive Join tree / per-Join two-sided Hash Exchange" :
+        (result.stages.back().native_fragment->partitioning.scope == NativePartitionScope::HashJoinAggregate ?
+            "native Join hash partition reuse / complete grouped aggregate / no second Exchange" :
+            "native two-sided Hash Exchange");
+    validate_plan(result); return result;
 }
 ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets) {
@@ -233,7 +388,8 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     });
     auto &parent=result.stages.back();
     const auto parent_id=parent.id;
-    const uint32_t exchange_id=3;
+    uint32_t exchange_id=1;
+    for(const auto &stage:result.stages)for(const auto &edge:stage.exchanges)exchange_id=std::max(exchange_id,edge.id+1);
     PlanStage final;final.id=parent_id+1;
     final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{exchange},std::move(output_schema));
     const bool hash=final.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate;

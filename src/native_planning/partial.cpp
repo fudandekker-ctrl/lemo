@@ -127,7 +127,9 @@ std::optional<ExecutionPlan> try_native_partial_aggregate(d::Connection &owner,c
     final_stage.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),{exchange},std::move(output));
     const bool hash=final_stage.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate;
     const auto key=hash?final_stage.native_fragment->partitioning.keys[0].field:0;
-    auto &parent=result.stages.back();const auto parent_id=parent.id;const uint32_t exchange_id=3;
+    uint32_t exchange_id=1;
+    for(const auto &stage:result.stages)for(const auto &edge:stage.exchanges)exchange_id=std::max(exchange_id,edge.id+1);
+    auto &parent=result.stages.back();const auto parent_id=parent.id;
     parent.exchanges.push_back({exchange_id,0,hash?ExchangeKind::Hash:ExchangeKind::Gather,hash?buckets:1,key});
     if(hash)for(auto &task:parent.tasks)task.output_ports={{0,OutputLayout::Hash,buckets,0,key}};
     for(uint32_t bucket=0;bucket<(hash?buckets:1);++bucket) {

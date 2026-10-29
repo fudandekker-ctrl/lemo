@@ -7,7 +7,7 @@ struct NativeSourceFiles {
     NativeTaskSource source;
     std::vector<std::filesystem::path> files;
 };
-// Lower one source-local pipeline or split one native equi Join with row-local pipelines.
+// Lower source-local pipelines or recursively split native equi Join trees.
 // The original graph is unchanged. No SQL parsing, location selection or scheduling here.
 ExecutionPlan lower_native_query(duckdb::Connection &connection, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets);

@@ -83,6 +83,21 @@ RIGHT 的左来源列表达式、FULL 的两侧列表达式必须 nullable=true�
 Native Query v7 与普通 `CSPARK_BOUND_PLAN 7` 的版本相互独立，不改变后者语义。
 详见[RIGHT/FULL 记录](../../work-items/native-right-full-join.md)。
 
+### 原生多 Join 树值信封
+
+`CSPARK_NATIVE_QUERY 8 "CSPARK_NATIVE_VALUES 7 ..."` 仅用于 3..32 个直接来源，
+保留旧来源、表达式、聚合与排序切片字段，顶层 `join` 为 0、`join_kind` 为 Inner(0)。
+`join_kind` 后新增 `join_tree COUNT ROOT` 及 COUNT 个 `join_node SOURCE LEFT RIGHT KIND HAS_CONDITION`，
+存在条件时紧接条件表达式，再接原 filter 等字段。
+节点按后序从 1 编号，ROOT 必须为末节点，COUNT 为 `2 * 来源数 - 1`。
+叶节点 SOURCE 引用来源 ID，LEFT/RIGHT 为 0、KIND 为 Inner、无条件；
+内部节点 SOURCE 为 0，LEFT/RIGHT 引用更早的不同节点，KIND 为 Inner/Left/Right/Full，条件必须为 BOOLEAN。
+树无共享子节点、孤立节点、重复或缺失来源；ON 仅引用当前子树来源。
+所有受 NULL 扩展影响的来源列表达式保守 nullable=true，来源 Schema 不改写。
+缓存核对来源顺序、完整树拓扑、kind、条件存在标志及结果签名；参数值变化不改变树身份。
+PG 内部缓存使用动态 `_3` 信封保存全部来源绑定和原 Query；旧 `_2` 五槽及 v1..v7 编码保持原合同。
+该版本不扩展普通 BoundPlan、Task wire 或 Worker 算子白名单，见[实施记录](../../work-items/native-multi-join.md)。
+
 ### 只规划解释 v1
 
 ```text

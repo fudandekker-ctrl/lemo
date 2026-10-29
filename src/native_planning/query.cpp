@@ -15,6 +15,7 @@
 #include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/expression/case_expression.hpp>
 #include <algorithm>
+#include <functional>
 #include <stdexcept>
 
 namespace cspark {
@@ -90,7 +91,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         d::DuckDB database(nullptr);d::Connection connection(database);
         phase="source_binding";code="invalid_source_contract";
         std::vector<NativeSourceFiles> sources;
-        d::unique_ptr<d::TableRef> inputs[2];
+        d::vector<d::unique_ptr<d::TableRef>> inputs(select.relations.size());
         for(size_t i=0;i<select.relations.size();++i) {
             const auto &relation=select.relations[i];const auto found=fixed.find(relation.table);
             if(found==fixed.end())throw NativeQueryPlanningError(phase,"unresolved_source","unresolved native source: "+relation.table);
@@ -111,7 +112,25 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         }
         phase="expression_adapter";code="unsupported_expression";
         auto node=d::make_uniq<d::SelectNode>();
-        if(select.relations.size()==1)node->from_table=std::move(inputs[0]);
+        if(query.native_query_version==8) {
+            std::function<d::unique_ptr<d::TableRef>(uint32_t)> build = [&](uint32_t id) -> d::unique_ptr<d::TableRef> {
+                const auto &entry=query.native_joins.at(id-1);
+                if(entry.source) {
+                    const auto found=std::find_if(select.relations.begin(),select.relations.end(),[&](const auto &relation) {
+                        return relation.id==entry.source;
+                    });
+                    require(found!=select.relations.end(),"native Join source relation missing");
+                    return std::move(inputs.at(static_cast<size_t>(found-select.relations.begin())));
+                }
+                auto join=d::make_uniq<d::JoinRef>();
+                join->type=entry.kind==NativeJoinKind::Left?d::JoinType::LEFT:
+                    entry.kind==NativeJoinKind::Right?d::JoinType::RIGHT:
+                    entry.kind==NativeJoinKind::Full?d::JoinType::OUTER:d::JoinType::INNER;
+                join->left=build(entry.left);join->right=build(entry.right);join->condition=expression(entry.condition);
+                return std::move(join);
+            };
+            node->from_table=build(query.native_join_root);
+        } else if(select.relations.size()==1)node->from_table=std::move(inputs[0]);
         else {
             auto join=d::make_uniq<d::JoinRef>();
             join->type=query.native_join_kind==NativeJoinKind::Left?d::JoinType::LEFT:
@@ -153,6 +172,16 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         phase="distributed_planning";code="unsupported_distributed_plan";
         ExecutionPlan result;
         const auto used_sources=native_fragment_sources(*plan.root);
+        // Binding and permission checks above cover every declared source. Only
+        // surviving proxies participate in distributed input coverage after optimization.
+        std::vector<NativeSourceFiles> active_sources;
+        for(const auto &source:sources) if(std::any_of(used_sources.begin(),used_sources.end(),[&](const auto &used) {
+            return used.port==source.source.port;
+        })) active_sources.push_back(source);
+        const bool has_outer=query.native_join_kind!=NativeJoinKind::Inner ||
+            std::any_of(query.native_joins.begin(),query.native_joins.end(),[](const auto &join) {
+                return !join.source && join.kind!=NativeJoinKind::Inner;
+            });
         if(used_sources.empty()) {
             // Source-free plans include empty results and scalar aggregates over an empty input.
             require(native_fragment_sources(*plan.root).empty(),"empty native graph retains sources");
@@ -160,7 +189,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
             PlanTask task;task.id=0;task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
             result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;result.result_stage=1;result.stages={stage};
             result.strategy_reason="native source-free plan / complete result";
-        } else if(query.native_join_kind!=NativeJoinKind::Inner && used_sources.size()==1) {
+        } else if(has_outer && used_sources.size()==1) {
             // DuckDB can eliminate an impossible RHS into NULL extension. Keep
             // the complete native graph, including global operators, in one
             // Task rather than treating that shape as a per-file pipeline.
@@ -180,12 +209,12 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
             task.input_ports.push_back(std::move(port));task.output_ports={{0,OutputLayout::Single,1,0,0}};
             stage.tasks.push_back(std::move(task));result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
             result.result_stage=1;result.stages.push_back(std::move(stage));
-            const char *kind=query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
+            const char *kind=query.native_query_version==8?"outer tree":query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
             result.strategy_reason=std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback";
         } else if(!query.native_order.empty() || query.native_has_slice)
-            result=lower_native_order(connection,plan,sources,select.output_schema,buckets,query.native_aggregation);
-        else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,sources,select.output_schema,buckets);
-        else result=lower_native_query(connection,plan,sources,select.output_schema,buckets);
+            result=lower_native_order(connection,plan,active_sources,select.output_schema,buckets,query.native_aggregation);
+        else if(query.native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,select.output_schema,buckets);
+        else result=lower_native_query(connection,plan,active_sources,select.output_schema,buckets);
         for(const auto &relation:select.relations)if(relation.definition.snapshot)result.snapshots.push_back(*relation.definition.snapshot);
         validate_plan(result);return result;
     } catch(const NativeQueryPlanningError &) {throw;}

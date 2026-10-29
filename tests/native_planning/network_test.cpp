@@ -9,6 +9,7 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include <duckdb/parser/parser.hpp>
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cerrno>
@@ -58,6 +59,18 @@ ExecutionPlan compile_automatic(const std::string &sql,const std::vector<NativeS
     auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
     if(aggregate)return lower_native_aggregate(connection,plan,sources,std::move(output),5);
     return lower_native_query(connection,plan,sources,std::move(output),5);
+}
+ExecutionPlan compile_eliminated_outer(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output) {
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    for(const auto &input:sources)register_native_fragment_source(connection,native_source_definition(input.source));
+    duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
+    auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
+    const auto live=native_fragment_sources(*plan.root);
+    require(live.size()+1==sources.size(),"outer-elimination fixture must remove exactly one source");
+    std::vector<NativeSourceFiles> inputs;
+    for(const auto &input:sources)if(std::any_of(live.begin(),live.end(),[&](const auto &source){return source.port==input.source.port;}))
+        inputs.push_back(input);
+    return lower_native_query(connection,plan,inputs,std::move(output),5);
 }
 ExecutionPlan compile_order_automatic(const std::string &sql,const std::vector<NativeSourceFiles> &sources,Schema output,bool aggregate=false) {
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
@@ -910,6 +923,103 @@ void right_full_join_stages(const fs::path &root,const Worker &first,const Worke
     }
     std::cout<<"PASS RIGHT/FULL unmatched rows, cross-file duplicates, ON/WHERE, NULL regrouping, empty sides and Top-N\n";
 }
+void multi_join_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    std::vector<NativeSourceFiles> sources;
+    std::vector<std::string> scans;
+    for(uint32_t side=0;side<4;++side) {
+        auto input=source("multi-join-source-"+std::to_string(side));input.port=side+1;
+        NativeSourceFiles fixed{input,{}};
+        std::string scan="read_parquet([";
+        for(uint32_t file=0;file<3;++file) {
+            const auto path=root/("multi-join-"+std::to_string(side)+"-"+std::to_string(file)+".parquet");
+            oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,"+std::to_string(10*side+file)+"::BIGINT,'match'),"
+                "(1,"+std::to_string(10*side+file)+",'duplicate'),(2,NULL,'null-value'),(NULL,7,'null-key'),("+
+                std::to_string(100+10*side+file)+",9,'unmatched')) t(k,v,unused)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+            if(file)scan+=",";scan+=sql_string(path.string());fixed.files.push_back(path);
+        }
+        scans.push_back(scan+"])");sources.push_back(std::move(fixed));
+    }
+    const std::string a="cspark_fragment_input_1() a",b="cspark_fragment_input_2() b",
+        c="cspark_fragment_input_3() c",d="cspark_fragment_input_4() d";
+    const std::string inner=" FROM "+a+" JOIN "+b+" ON a.k=b.k JOIN "+c+" ON b.k=c.k";
+    const std::string right_deep=" FROM "+a+" JOIN ("+b+" JOIN "+c+" ON b.k=c.k) ON a.k=b.k";
+    const std::string outer=" FROM ("+a+" FULL JOIN "+b+" ON a.k=b.k) LEFT JOIN "+c+" ON b.k=c.k";
+    const std::string right=" FROM "+a+" RIGHT JOIN ("+b+" LEFT JOIN "+c+" ON b.k=c.k AND c.v>15) ON a.k=b.k";
+    const std::string bushy=" FROM ("+a+" JOIN "+b+" ON a.k=b.k) JOIN ("+c+" JOIN "+d+" ON c.k=d.k) ON b.k=c.k";
+    const Schema rows{{1,"ak",{},true},{2,"av",{},true},{3,"bk",{},true},{4,"bv",{},true},{5,"ck",{},true},{6,"cv",{},true}};
+    const std::string projection="SELECT a.k AS ak,a.v AS av,b.k AS bk,b.v AS bv,c.k AS ck,c.v AS cv";
+    const Schema groups{{1,"g",{},true},{2,"n",{},true},{3,"matched",{},true},{4,"total",{},true}};
+    const std::string aggregate="SELECT c.k AS g,count(*) AS n,count(a.k) AS matched,CAST(sum(b.v) AS BIGINT) AS total";
+    struct Case {std::string sql;Schema output;bool aggregate=false,ordered=false;uint32_t count=3,empty=0;bool eliminated=false;};
+    const std::vector<Case> cases{
+        {projection+inner,rows}, {projection+right_deep,rows},
+        {projection+inner+" AND a.v<b.v WHERE c.v>15",rows},
+        {projection+outer,rows}, {projection+right,rows},
+        {projection+outer+" WHERE c.k IS NULL",rows},
+        {projection+outer+" WHERE a.k IS NULL",rows},
+        {aggregate+inner+" GROUP BY c.k HAVING count(*)>2",groups,true},
+        {aggregate+outer+" GROUP BY c.k HAVING count(*)>0",groups,true},
+        {aggregate+right+" GROUP BY c.k",groups,true},
+        {projection+inner+" ORDER BY a.k NULLS LAST,a.v,b.v,c.v LIMIT 9 OFFSET 3",rows,false,true},
+        {aggregate+outer+" GROUP BY c.k ORDER BY n DESC,c.k NULLS LAST LIMIT 4 OFFSET 1",groups,true,true},
+        {projection+inner,rows,false,false,3,2},
+        {projection+outer,rows,false,false,3,2},
+        {projection+right,rows,false,false,3,1},
+        {"SELECT count(*) AS n,count(a.k) AS matched,CAST(sum(b.v) AS BIGINT) AS total"+outer,
+            Schema(groups.begin()+1,groups.end()),true,false,3,3},
+        {projection+bushy,rows,false,false,4},
+        {aggregate+bushy+" GROUP BY c.k ORDER BY n DESC,c.k NULLS LAST LIMIT 3",groups,true,true,4},
+        {projection+outer+" AND false",rows,false,false,3,0,true}
+    };
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];auto inputs=std::vector<NativeSourceFiles>(sources.begin(),sources.begin()+item.count);
+        if(item.empty)inputs[item.empty-1].files.clear();
+        auto plan=item.eliminated?compile_eliminated_outer(item.sql,inputs,item.output):
+            item.ordered?compile_order_automatic(item.sql,inputs,item.output,item.aggregate):
+            compile_automatic(item.sql,inputs,item.output,item.aggregate);
+        // A genuine distributed Join tree has a leaf producer for each source and
+        // one consumer per binary Join; it must not collapse to a global Gather.
+        const auto active_count=item.count-(item.eliminated?1:0);
+        require(plan.stages.size()>=2*active_count-1,"multi Join tree was not split into distributed stages");
+        if(item.eliminated)require(plan.stages.size()==4 && plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+            "outer-elimination must retain distributed subtree and complete-domain NULL extension");
+        std::set<std::string> covered;
+        for(const auto &stage:plan.stages) {
+            const auto &fragment=*stage.native_fragment;
+            if(fragment.sources.size()!=1)continue;
+            const auto found=std::find_if(inputs.begin(),inputs.end(),[&](const auto &input){return input.source.identity==fragment.sources[0].identity;});
+            if(found==inputs.end())continue;
+            require(!item.eliminated || found->source.port!=3,"eliminated outer source was scanned");
+            require(covered.insert(found->source.identity).second,"multi Join source duplicated into several scan stages");
+            require(stage.tasks.size()==std::max<size_t>(1,found->files.size()),"multi Join source Task domain mismatch");
+            std::set<fs::path> actual;
+            for(const auto &task:stage.tasks) {
+                require(task.inputs.size()==1,"multi Join scan Task must own one source file");
+                if(found->files.empty())require(task.inputs[0].empty,"multi Join typed empty marker missing");
+                else require(actual.insert(task.inputs[0].file).second,"multi Join duplicate source file");
+            }
+            require(actual==std::set<fs::path>(found->files.begin(),found->files.end()),"multi Join incomplete source file coverage");
+        }
+        require(covered.size()==active_count,"multi Join lost active source identity");
+        if(item.eliminated)for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            require(std::find(sources[2].files.begin(),sources[2].files.end(),input.file)==sources[2].files.end(),"eliminated outer source file was read");
+        plan=decode_plan(encode_plan(plan,"multi-join"),"multi-join");
+        NetworkCoordinator coordinator(root/("multi-join-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        const auto result=coordinator.execute(plan);auto expected=item.sql;
+        for(uint32_t side=0;side<item.count;++side) {
+            const std::string name="cspark_fragment_input_"+std::to_string(side+1)+"()";
+            const auto at=expected.find(name);require(at!=std::string::npos,"multi Join expected input absent");
+            expected.replace(at,name.size(),item.empty==side+1?"(SELECT * FROM "+scans[side]+" WHERE false)":scans[side]);
+        }
+        if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),"multi Join ordered result mismatch");
+        else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
+            sql_string(result.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+            "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"multi Join bag mismatch");
+        size_t attempts=0;for(const auto &stage:plan.stages)attempts+=stage.tasks.size();
+        require(coordinator.attempts().size()==attempts,"multi Join incomplete or repeated Task domain");
+    }
+    std::cout<<"PASS multi Join trees, bushy four sources, outer NULL domains, complete files, grouping and Top-N\n";
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -931,6 +1041,7 @@ void run(const fs::path &executable,const fs::path &root) {
     local_topn_stages(root,first,second,oracle);
     left_join_stages(root,first,second,oracle);
     right_full_join_stages(root,first,second,oracle);
+    multi_join_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==11 && right.inventory(second.incarnation).task_protocol==11,
         "native capability missing");

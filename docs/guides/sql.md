@@ -24,7 +24,7 @@ CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；�
 ### 原生路径的选择与诊断
 
 `SET cspark.native_planning=on` 只为之后新编译的受支持查询选择原生路径，默认关闭。
-支持单个映射表的扫描/过滤/投影及普通聚合，也支持当前双表 INNER/LEFT/RIGHT/FULL 等值 Join 子集；
+支持单个映射表的扫描/过滤/投影及普通聚合，也支持最多 32 个直接映射表的 INNER/LEFT/RIGHT/FULL 等值 Join 树子集；
 单表通常分别形成一 Stage 或两 Stage，具体以 Explain 为准。
 顶层 ORDER BY、LIMIT/OFFSET 在完整 Gather 后全局执行，支持多键 NULL 顺序和整数参数，
 NULL LIMIT 为无界、NULL OFFSET 为 0，暂不支持 WITH TIES。

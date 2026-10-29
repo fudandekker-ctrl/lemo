@@ -239,3 +239,5 @@
 - [原生 LEFT JOIN](native-left-join.md)：ON/WHERE、补 NULL、跨桶分组与优化后完整域回退。
 
 - [原生 RIGHT/FULL JOIN](native-right-full-join.md)：两侧 NULL 扩展、跨桶分组、排序与完整域边界。
+
+- [原生多来源 Join 树与递归 Stage](native-multi-join.md)

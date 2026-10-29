@@ -215,6 +215,22 @@ int main(){
         check(native_value.native_query && native_value.native_query_version==2 && encode_bound_plan(native_value)==native_wire &&
             native_value.relational->output_schema[0].type==relational.relational->output_schema[0].type,"native Query value roundtrip");
         check(cspark_pg_native_signature(native_wire.c_str(),native.get(),&error),"native signature rejected itself");
+        const char *three_bindings[]={bindings[0],bindings[1],bindings[0]},*three_aliases[]={"a","b","c"};
+        auto third=id;third.relation=3;const CsparkPgExpr *third_args[]={&right,&third};
+        CsparkPgExpr third_join{CSPARK_PG_COMPARE,2,0,0,2,"=",third_args};
+        CsparkPgNativeJoin tree_nodes[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,1,&join},{3,0,0,0,nullptr},{0,3,4,3,&third_join}};
+        auto tree=q;tree.sources=3;tree.bindings=three_bindings;tree.aliases=three_aliases;tree.join=nullptr;
+        tree.native_joins=5;tree.native_join_root=5;tree.native_join=tree_nodes;
+        Handle tree_plan(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(bool(tree_plan),error.message);
+        const std::string tree_wire=cspark_pg_plan_wire(tree_plan.get());const auto tree_value=decode_bound_plan(tree_wire);
+        check(tree_value.native_query_version==8 && tree_value.native_join_root==5 && tree_value.native_joins[2].kind==NativeJoinKind::Left &&
+            tree_value.native_joins[4].kind==NativeJoinKind::Full && tree_value.relational->projections[0].expression->nullable && encode_bound_plan(tree_value)==tree_wire,"native multi Join tree identity/roundtrip");
+        check(cspark_pg_native_signature(tree_wire.c_str(),tree_plan.get(),&error),"multi Join signature rejected itself");
+        tree_nodes[4].kind=0;
+        Handle changed_tree(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(bool(changed_tree),error.message);
+        check(!cspark_pg_native_signature(tree_wire.c_str(),changed_tree.get(),&error),"cached multi Join kind change accepted");
+        tree_nodes[4].left=5;Handle cyclic_tree(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(!cyclic_tree,"cyclic native tree accepted");tree_nodes[4].left=3;
+        tree_nodes[3].source=2;Handle duplicate_tree(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(!duplicate_tree,"duplicate native leaf accepted");
         CsparkPgExpr add{CSPARK_PG_ARITHMETIC,0,0,0,2,"+",join_args};
         CsparkPgOutput expressions[]={{"sum",&add},{"id",&id}};auto extended=q;extended.target=expressions;
         Handle expression_plan(cspark_pg_adapt_native_query(&extended,&error),cspark_pg_plan_free);check(bool(expression_plan),error.message);
