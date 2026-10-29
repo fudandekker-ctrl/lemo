@@ -30,9 +30,20 @@ inline void visit_bound_expressions(LocalPlanNode &node, const std::function<voi
     for (auto &w : node.window_offsets) { visit(w.value); visit(w.offset); visit(w.default_value); }
     for (auto &w : node.window_values) { visit(w.value); if (w.index) visit(*w.index); }
 }
+// All semantic expression slots owned by one raw relation, including metadata
+// which has no Task representation yet. This does not assign lexical scope.
+inline void visit_bound_semantic_expressions(const BoundOperatorGraph &graph,const LocalPlanNode &node,
+    const std::function<void(const Expression &)> &visit) {
+    auto copy=node;visit_bound_expressions(copy,[&](Expression &expression){visit(expression);});
+    for(const auto &slice:graph.slices)if(slice.node==node.id){if(slice.limit)visit(*slice.limit);if(slice.offset)visit(*slice.offset);}
+    for(const auto &value:graph.aggregate_passthroughs)if(value.node==node.id)visit(value.expression);
+    for(const auto &filter:graph.aggregate_filters)if(filter.node==node.id)visit(filter.predicate);
+    for(const auto &set:graph.project_sets)if(set.node==node.id){visit(set.start);visit(set.end);visit(set.step);}
+}
 inline bool is_bound_marker(const Expression &e) {
     return e && e->kind == ExpressionKind::Scalar &&
-        (e->name == "__cspark_bound_subquery" || e->name == "__cspark_bound_parameter");
+        (e->name == "__cspark_bound_subquery" || e->name == "__cspark_bound_exists" || e->name == "__cspark_bound_parameter" ||
+         e->name == "__cspark_bound_mark" || e->name == "__cspark_bound_mark_true" || e->name == "__cspark_bound_mark_output" || e->name == "__cspark_bound_series_value");
 }
 // A global, single ordinary aggregate whose empty-input value is known.
 // This is semantic admission only, not a physical implementation choice.

@@ -7,7 +7,7 @@
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
 | Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
-| LocalPlan | v69 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
+| LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
@@ -138,8 +138,16 @@ PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函�
 
 ### LocalPlan v69 窗口输出过滤的有限消费
 
-v69不新增节点或载荷字段，标记已开放的窗口输出依赖Filter→同序有限LIMIT/OFFSET能力。frontend保留独占消费、排序、纯过滤表达式及字段依赖证明，并在需要该能力时提升版本；旧reader拒绝v69，新的Worker也拒绝用v68描述该消费形状。
+v69不新增节点或载荷字段，标记已开放的窗口输出依赖Filter→同序有限LIMIT/OFFSET能力。frontend保留原消费、排序和表达式，master核对独占消费、纯过滤及字段依赖证明，并在需要该能力时提升版本；旧reader拒绝v69，新的Worker也拒绝用v68描述该消费形状。
 
 Worker先完成原生窗口分区与原始行定位，再以任务私有的有序逐行Filter/StreamingLimit适配执行延迟窗口参数，累计TRUE匹配直到OFFSET+LIMIT；FALSE/NULL行仍属于已扫描域，其已消费窗口参数错误不能丢失，停止后的行不再计算。已有CASE/FILTER、目标行value与当前行offset/default边界保持。共享MATERIALIZED生产者保留自己的完整域，不从多个消费者取前缀交集。原生适配不进入公共wire或保存计划；恢复仍从原LocalPlan重建，不持久化本地算子状态。没有开放任意可失败过滤谓词、不同排序或一般异常捕获。
 
 实现、固定上游依据与制品验证见[公共关联域实施记录](../../work-items/sql-domain-adoption.md)。该语义不要求复制PG竞争错误的首错顺序，不能据此删除已有求值保护。
+
+### LocalPlan v70 ProjectSet 零步长错误状态
+
+v70 不改变节点载荷，新增 `__cspark_deferred_error` 状态 4（series zero step）。
+master 在 ProjectSet 原消费位置检查该状态，空 seed 或 LIMIT 0 不初始化生成器；
+非空 seed 必须报零步长错误，即使系列范围本身为空。状态不是普通常量折叠错误，
+沿现有显式守卫的原生 VOLATILE 属性执行。新计划标为 v70，旧 reader 明确拒绝；
+v1–v69 的原状态含义不变，v69 的字面状态 4 也拒绝。

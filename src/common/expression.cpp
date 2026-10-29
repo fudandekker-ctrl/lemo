@@ -153,7 +153,7 @@ std::string expression_sql(const Expression &e) {
         }
         if(e->name=="__cspark_deferred_error"){
             const auto value=expression_sql(e->children[0]),state=expression_sql(e->children[1]),type=type_sql(e->type);
-            return "CASE WHEN "+state+"=0 THEN "+value+" WHEN "+state+"=1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+state+"=2 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+state+"=3 THEN CAST(error('LIMIT must not be negative') AS "+type+") ELSE CAST(error('invalid deferred error state') AS "+type+") END";
+            return "CASE WHEN "+state+"=0 THEN "+value+" WHEN "+state+"=1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+state+"=2 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+state+"=3 THEN CAST(error('LIMIT must not be negative') AS "+type+") WHEN "+state+"=4 THEN CAST(error('interval cannot be 0!') AS "+type+") ELSE CAST(error('invalid deferred error state') AS "+type+") END";
         }
         if(e->name=="__cspark_slice_bounds"){
             const auto value=expression_sql(e->children[0]),limit=expression_sql(e->children[1]),offset=expression_sql(e->children[2]),type=type_sql(e->type);
@@ -303,7 +303,12 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
-        {"__cspark_bound_subquery","",3,34,ScalarFamily::BoundSubquery,true},
+        {"__cspark_bound_subquery","",2,34,ScalarFamily::BoundSubquery,true},
+        {"__cspark_bound_exists","",2,34,ScalarFamily::BoundSubquery,true},
+        {"__cspark_bound_mark","",3,35,ScalarFamily::BoundSubquery,true},
+        {"__cspark_bound_mark_true","",3,35,ScalarFamily::BoundSubquery,true},
+        {"__cspark_bound_mark_output","",3,3,ScalarFamily::BoundParameter,true},
+        {"__cspark_bound_series_value","",2,2,ScalarFamily::BoundParameter,true},
         {"__cspark_bound_parameter","",2,2,ScalarFamily::BoundParameter,true},
         {"__cspark_regr_pair","",2,2,ScalarFamily::RegressionPair,false,61},
         {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue,true,58},
@@ -347,7 +352,12 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     DataType result{TypeKind::Boolean};
     if(contract.family==ScalarFamily::BoundSubquery || contract.family==ScalarFamily::BoundParameter){
         require(args[0]->kind==ExpressionKind::Null && args[1]->kind==ExpressionKind::Integer && args[1]->type==DataType{} && args[1]->integer>0 && args[1]->integer<=10000,"bound semantic identity/type");
-        result=args[0]->type;nullable=true;
+        result=args[0]->type;nullable=name!="__cspark_bound_exists" && name!="__cspark_bound_mark_true" && name!="__cspark_bound_series_value";
+        require((name!="__cspark_bound_exists" && name!="__cspark_bound_mark" && name!="__cspark_bound_mark_true") || result==DataType{TypeKind::Boolean},"bound predicate subquery type");
+        if(name=="__cspark_bound_mark_output"){
+            require(args[2]->kind==ExpressionKind::BooleanLiteral && !args[2]->nullable && args[2]->type==DataType{TypeKind::Boolean},"bound output nullability");
+            nullable=args[2]->integer!=0;
+        }
     }else if(contract.family==ScalarFamily::RegressionPair){
         require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
     }else if(contract.family==ScalarFamily::DeferredError){

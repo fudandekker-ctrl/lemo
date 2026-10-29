@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=69) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=70) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -51,6 +51,9 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     }
     case ExpressionKind::Scalar: {
         require(version>=scalar_contract(e->name).min_version,"scalar function requires newer LocalPlan version");
+        if(e->name=="__cspark_deferred_error" && e->children.size()==2 &&
+            e->children[1]->kind==ExpressionKind::Integer && e->children[1]->integer==4)
+            require(version>=70,"series zero-step state requires LocalPlan v70");
         auto inferred=scalar_expression(e->name,e->children);
         require(inferred->type==e->type && inferred->nullable==e->nullable,"scalar result contract");
         for(size_t i=0;i<e->children.size();++i)require(inferred->children[i]->type==e->children[i]->type,"scalar requires explicit argument types");
@@ -264,7 +267,7 @@ std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
     return last+1;
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 69, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 70, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;

@@ -295,6 +295,37 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto expected="SELECT *,COUNT(*) OVER(PARTITION BY \"key\") count FROM read_parquet("+sql_string(input_path.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"RANGE same-bound peer/NaN/infinity/rounding/chunk mismatch");
     }
+    // Explicit compatibility checks are evaluated on OFFSET's skipped rows.
+    // A native projection/limit swap must not silently discard their errors.
+    for (const auto &name : {"__cspark_scalar_value", "__cspark_deferred_error", "__cspark_slice_bounds"}) {
+        LocalPlan plan; plan.version = 68;
+        LocalPlanNode values; values.id = 0; values.kind = LocalNodeKind::Values;
+        values.schema = {{1, "row_id", {}, false}};
+        values.expressions = {integer_expression(0), integer_expression(1)};
+        auto first = comparison_expression("=", column(0, values.schema[0]), integer_expression(0));
+        auto state = case_expression({first, integer_expression(2), integer_expression(1)});
+        Expression guard;
+        if (std::string(name) == "__cspark_scalar_value")
+            guard = scalar_expression(name, {null_expression(), state});
+        else if (std::string(name) == "__cspark_deferred_error")
+            guard = scalar_expression(name, {null_expression(), case_expression({first, integer_expression(1), integer_expression(0)})});
+        else
+            guard = scalar_expression(name, {null_expression(), integer_expression(1), case_expression({first, integer_expression(-1), integer_expression(0)})});
+        LocalPlanNode project; project.id = 1; project.kind = LocalNodeKind::Project;
+        project.children = {0}; project.schema = {{2, "value", {}, true}}; project.expressions = {guard};
+        LocalPlanNode limit; limit.id = 2; limit.kind = LocalNodeKind::Limit;
+        limit.children = {1}; limit.schema = project.schema; limit.limit = 1; limit.offset = 1;
+        plan.nodes = {values, project, limit}; plan.outputs = {{0, 2, true}};
+        bool failed = false;
+        try { executor.query(bind_local_output(plan, {}, 0)); }
+        catch (const std::exception &error) {
+            const auto message = std::string(error.what());
+            failed = message.find(std::string(name) == "__cspark_slice_bounds" ? "OFFSET must not be negative" : "scalar subquery returned more than one row") != std::string::npos;
+        }
+        require(failed, "OFFSET discarded an explicit compatibility error check");
+        plan.nodes[2].limit = 0;
+        require(executor.query(bind_local_output(plan, {}, 0)).rows == 0, "LIMIT zero evaluated compatibility check");
+    }
     for(const auto &field:schema){
         LocalPlan plan;plan.version=58;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
         LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema={{100,"value",field.type,true}};
@@ -330,8 +361,9 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT "+sql_identifier(field.name)+" FROM read_parquet("+sql_string(window_source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"deferred error changed typed value/NULL/chunk");
         if(field.name==schema.front().name){
-            for(const auto code:std::vector<int64_t>{1,2,3,-1,4,INT64_MAX}){
-                const std::string message=code==1?"scalar subquery returned more than one row":code==2?"OFFSET must not be negative":code==3?"LIMIT must not be negative":"invalid deferred error state";
+            for(const auto code:std::vector<int64_t>{1,2,3,4,-1,5,INT64_MAX}){
+                const std::string message=code==1?"scalar subquery returned more than one row":code==2?"OFFSET must not be negative":code==3?"LIMIT must not be negative":code==4?"interval cannot be 0!":"invalid deferred error state";
+                plan.version=code==4?70:68;
                 auto invalid=scalar_expression("__cspark_deferred_error",{null_expression(field.type),integer_expression(code)});
                 plan.nodes[1].schema[0].nullable=true;plan.nodes[1].expressions={invalid};bool failed=false;
                 try{executor.query(bind_local_output(plan,{{0,{window_source}}},0));}catch(const std::exception &error){failed=std::string(error.what()).find(message)!=std::string::npos;}

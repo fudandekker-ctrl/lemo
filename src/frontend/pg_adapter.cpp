@@ -3,8 +3,6 @@
 #include "pg_plan_handle.hpp"
 #include <charconv>
 #include <cstring>
-#include <map>
-#include <sstream>
 
 namespace cspark {
 namespace {
@@ -17,7 +15,6 @@ struct Adapter {
     std::vector<BoundPlan> seeds;
     BoundPlan plan;
     BoundPlanNode aggregate;
-    std::map<std::string,uint32_t> aggregates;
     unsigned entries=0;
     explicit Adapter(const CsparkPgQuery &query):q(query){
         require(q.sources>=1 && q.sources<=2 && q.bindings && q.outputs && q.outputs<=10000 && q.target,"invalid PG query dimensions");
@@ -48,12 +45,8 @@ struct Adapter {
             require((fn==BoundAggregateFunction::CountStar)==!arg,"aggregate argument count");
             auto adopted=fn==BoundAggregateFunction::Sum?DataType{TypeKind::Decimal,38,0}:
                 (fn==BoundAggregateFunction::Count || fn==BoundAggregateFunction::CountStar)?DataType{}:arg->type;
-            const std::string signature=function+":"+(arg?std::to_string(arg->field_id):"star");
-            auto found=aggregates.find(signature);uint32_t id;
-            if(found==aggregates.end()){
-                id=aggregate.aggregates.size()+(q.group?2:1);aggregates.emplace(signature,id);
-                aggregate.aggregates.push_back({fn,{id,"__agg"+std::to_string(id),adopted,fn!=BoundAggregateFunction::Count && fn!=BoundAggregateFunction::CountStar},arg});
-            }else id=found->second;
+            const auto id=uint32_t(aggregate.aggregates.size()+(q.group?2:1));
+            aggregate.aggregates.push_back({fn,{id,"__agg"+std::to_string(id),adopted,fn!=BoundAggregateFunction::Count && fn!=BoundAggregateFunction::CountStar},arg});
             out.kind=BoundExprKind::Column;out.type=adopted;out.field_id=id;return out;
         }
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"numeric cast arity");return linear(e->args[0],result,depth+1);}

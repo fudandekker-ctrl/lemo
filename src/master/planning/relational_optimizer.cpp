@@ -219,8 +219,8 @@ bool prune_project(RelationalOptimization &result) {
             for (const auto &a : parent.aggregates) {if (a.argument) references(*a.argument, side, needed);for(const auto &arg:a.arguments)references(arg,side,needed);}
         }
         if (!supported) continue;
-        // Unused fallible expressions remain, including their evaluation on
-        // rows later discarded by another operator. Preserve nonzero width.
+        // Preserve fallible expressions at this master boundary. Task-local
+        // pruning still follows native DuckDB semantics. Keep nonzero width.
         for (size_t i = 0; i < project.expressions.size(); ++i)
             if (expression_requires_acceptance(project.expressions[i])) needed.insert(project.schema[i].id);
         if (needed.empty()) needed.insert(project.schema.front().id);

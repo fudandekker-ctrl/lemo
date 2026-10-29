@@ -42,6 +42,8 @@
 
 共享类型与校验不承担服务决策。`plan/bound_subquery.cpp` 校验 v6 相关作用域；`master/planning/subquery_lowering.cpp` 拥有该语义的必须降低，frontend 不链接 master 规划实现；Worker 仅拒绝未消解描述，不增加 Apply 执行能力。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。
 
+`master/planning/semantic_demand.cpp` 在子查询降低后统一处理 VALUES/标量投影的有限消费改写及窗口需求证明检查；这些规则已退出 frontend，且不受可选优化开关控制。`master/planning_error.hpp` 区分语义能力缺口与损坏计划；查询服务将前者映射为 0A000，不改变普通执行错误分类。
+
 ## 构建依赖与组装
 
 箭头表示“依赖”，下列为主要直接依赖，具体以 `CMakeLists.txt` 为准：
@@ -208,3 +210,11 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。
 
 统一连接池 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
+
+本次 adapter 语义迁移的必须降低实现由 `cspark_master_planning` 拥有：
+`aggregate_semantics`、`window_semantics`、`series_semantics`、`slice_semantics`、
+`unique_lowering`、`subquery_consumer_lowering`、`subquery_lowering`、`mark_lowering`、
+`domain_lowering`、`scoped_errors` 与 `scoped_series`。它们依赖 owned 计划及通用表达式，不依赖 PG/DuckDB/Worker；
+frontend 只导出原绑定语义，`cspark_query_plan` 拥有编译期表示、codec 与作用域校验。
+必须降低完成后清理已消费的需求证明并验证严格可执行图，再进入可选 RBO/CBO；
+Worker 的显式兼容错误函数只负责执行已降低的类型化守卫，不负责全局域改写。

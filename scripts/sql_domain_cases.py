@@ -12,6 +12,9 @@ def run(client, oracle, root):
         ('non_equi_min', 'SELECT id,(SELECT min(v) FROM r WHERE r.k<o.k) FROM o'),
         ('non_equi_having', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k HAVING count(*)>0) FROM o'),
         ('grouped_one', 'SELECT id,(SELECT min(v) FROM r WHERE r.k<o.k GROUP BY g HAVING g=10) FROM o'),
+        ('grouped_count_pruned', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k GROUP BY g HAVING g=10) FROM o'),
+        ('case_group_having', 'SELECT id,(SELECT min(v) FROM r WHERE CASE WHEN g=10 THEN r.k ELSE 0 END=COALESCE(o.k,0) GROUP BY CASE WHEN g=10 THEN r.k ELSE 0 END HAVING count(*)>1) FROM o'),
+        ('finite_domain_prefix', 'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM (VALUES (0),(2),(1)) a(id) LIMIT 1'),
         ('empty_group', 'SELECT id,(SELECT count(*) FROM r WHERE r.k=o.k GROUP BY g) FROM o WHERE id=5'),
         ('any_null', 'SELECT id,7=ANY(SELECT v FROM r WHERE r.k<o.k),NULL::integer=ANY(SELECT v FROM r WHERE r.k<o.k) FROM o'),
         ('all_null', 'SELECT id,7<>ALL(SELECT v FROM r WHERE r.k<o.k) FROM o'),
@@ -50,6 +53,8 @@ def run(client, oracle, root):
     ]
     errors = [
         ('grouped_many', 'SELECT id,(SELECT min(v) FROM r WHERE r.k=o.k GROUP BY g) FROM o'),
+        ('finite_domain_offset', 'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM (VALUES (0),(2),(1)) a(id) LIMIT 1 OFFSET 1'),
+        ('finite_domain_skipped_error', 'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM (VALUES (2),(0),(1)) a(id) LIMIT 1 OFFSET 1'),
         ('duplicate_values', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k) FROM o'),
         ('ties_cardinality', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST FETCH FIRST 1 ROW WITH TIES) FROM o'),
     ]

@@ -733,10 +733,15 @@ private:
                         case DeferredErrorCode::ScalarCardinality:throw d::InvalidInputException("scalar subquery returned more than one row");
                         case DeferredErrorCode::NegativeOffset:throw d::InvalidInputException("OFFSET must not be negative");
                         case DeferredErrorCode::NegativeLimit:throw d::InvalidInputException("LIMIT must not be negative");
+                        case DeferredErrorCode::SeriesZeroStep:throw d::InvalidInputException("interval cannot be 0!");
                         default:throw d::InvalidInputException("invalid deferred error state");
                         }
                         result.SetValue(row,input.GetValue(0,row));
                     }});
+                // The check belongs to consumed rows, including OFFSET rows.
+                // DuckDB's LimitPushdown only preserves that projection domain
+                // for volatile expressions; CAN_THROW alone is insufficient.
+                function.GetProperties().SetStability(d::FunctionStability::VOLATILE);
                 function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);function.SetErrorMode(d::FunctionErrors::CAN_THROW_RUNTIME_ERROR);
                 return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function), std::move(args), nullptr);
             }
@@ -748,6 +753,10 @@ private:
                         if(!limit.IsNull() && limit.GetValue<int64_t>()<0)throw d::InvalidInputException("LIMIT must not be negative");
                         result.SetValue(row,input.GetValue(0,row));
                     }});
+                // The check belongs to consumed rows, including OFFSET rows.
+                // DuckDB's LimitPushdown only preserves that projection domain
+                // for volatile expressions; CAN_THROW alone is insufficient.
+                function.GetProperties().SetStability(d::FunctionStability::VOLATILE);
                 function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);function.SetErrorMode(d::FunctionErrors::CAN_THROW_RUNTIME_ERROR);
                 return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function), std::move(args), nullptr);
             }
@@ -759,6 +768,10 @@ private:
                         if(count>1)throw d::InvalidInputException("scalar subquery returned more than one row");
                         result.SetValue(row,count?input.GetValue(0,row):d::Value(result.GetType()));
                     }});
+                // The check belongs to consumed rows, including OFFSET rows.
+                // DuckDB's LimitPushdown only preserves that projection domain
+                // for volatile expressions; CAN_THROW alone is insufficient.
+                function.GetProperties().SetStability(d::FunctionStability::VOLATILE);
                 function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);function.SetErrorMode(d::FunctionErrors::CAN_THROW_RUNTIME_ERROR);
                 return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function), std::move(args), nullptr);
             }

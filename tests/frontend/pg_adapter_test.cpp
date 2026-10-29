@@ -1,11 +1,17 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/plan/statement.hpp"
 #include "cspark/protocol/write_result.hpp"
+#include "cspark/plan/bound_subquery.hpp"
 #include <cstring>
 #include <iostream>
 #include <memory>
 using namespace cspark;
 void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
+Expression semantic_marker(const BoundPlan &plan,const std::string &name){
+    Expression result;for(auto node:plan.graph->operators.nodes)visit_bound_expressions(node,[&](Expression &e){
+        std::function<void(const Expression &)> walk=[&](const Expression &v){if(v->kind==ExpressionKind::Scalar && v->name==name)result=v;for(const auto &child:v->children)walk(child);};walk(e);
+    });return result;
+}
 using Handle=std::unique_ptr<void,decltype(&cspark_pg_plan_free)>;
 int main(){
     try {
@@ -61,11 +67,53 @@ int main(){
             CsparkPgField description{};check(cspark_pg_field(owned.get(),0,&description) && description.type==2 && !description.nullable,"EXISTS result must be BOOLEAN NOT NULL");
             const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));bool limited=false,counted=false;
             for(const auto &node:decoded.graph->operators.nodes){limited|=node.kind==LocalNodeKind::Limit && node.limit==1;counted|=node.kind==LocalNodeKind::Aggregate;}
-            check(limited && counted,"EXISTS lost existing limit/count lowering");
+            check(!limited && !counted && decoded.format_version==7 && decoded.graph->subqueries.size()==1 && decoded.graph->subqueries[0].kind==BoundSubqueryKind::Exists && decoded.graph->subqueries[0].parameters.empty(),"EXISTS was lowered in the translator instead of preserving its semantics");
             ops[2].children=0;Handle rejected(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!rejected,"invalid EXISTS producer accepted");
         }
+        { // Blocking demand alone is compile metadata and requires v7.
+            CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr};const CsparkPgExpr *cells[]={&one};CsparkPgOutput field{"v",&one};
+            CsparkPgExpr column{CSPARK_PG_CHILD_COLUMN,5,0,1,0,nullptr,nullptr};CsparkPgOrder order{&column,0,0};uint32_t input[]={1};CsparkPgOperator ops[2]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_VALUES;ops[0].outputs=1;ops[0].target=&field;ops[0].value_rows=1;ops[0].values=cells;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_SORT;ops[1].children=1;ops[1].child_ids=input;ops[1].orders=1;ops[1].order=&order;ops[1].blocking_input=1;
+            CsparkPgGraph graph{0,2,2,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));check(decoded.format_version==7 && decoded.graph->blocking_demands.size()==1 && !decoded.graph->blocking_demands[0].complete,"blocking-only metadata lost v7 or streaming proof");
+        }
+        { // Series bounds and set-producing projection remain raw semantics.
+            CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},three{CSPARK_PG_INTEGER,5,0,0,0,"3",nullptr},no{CSPARK_PG_BOOLEAN,2,0,0,0,"f",nullptr};
+            const CsparkPgExpr *arms[]={&no,&three,&one};CsparkPgExpr start{CSPARK_PG_CASE,5,0,0,3,nullptr,arms};CsparkPgOutput field{"v",&one};CsparkPgOperator series{};
+            series.id=1;series.kind=CSPARK_PG_OP_INTEGER_SERIES;series.outputs=1;series.target=&field;series.series_start=&start;series.series_end=&three;series.series_step=&one;
+            CsparkPgGraph graph{0,1,1,nullptr,nullptr,&series};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto raw=decode_bound_plan(cspark_pg_plan_wire(owned.get()));check(raw.format_version==7 && raw.graph->operators.nodes[0].expressions[0]->kind==ExpressionKind::Case,"translator folded series CASE bounds");
+            const CsparkPgExpr *cells[]={&one};CsparkPgOperator ops[2]{};ops[0].id=1;ops[0].kind=CSPARK_PG_OP_VALUES;ops[0].outputs=1;ops[0].target=&field;ops[0].value_rows=1;ops[0].values=cells;
+            CsparkPgExpr generated{CSPARK_PG_SERIES_OUTPUT,5,0,0,0,nullptr,nullptr};CsparkPgOutput output{"g",&generated};uint32_t input[]={1};ops[1].id=2;ops[1].kind=CSPARK_PG_OP_PROJECT_SET;ops[1].children=1;ops[1].child_ids=input;ops[1].outputs=1;ops[1].target=&output;ops[1].series_start=&one;ops[1].series_end=&three;ops[1].series_step=&one;
+            graph.nodes=2;graph.result=2;graph.operators=ops;Handle projected(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(projected),error.message);
+            const auto raw_project=decode_bound_plan(cspark_pg_plan_wire(projected.get()));check(raw_project.format_version==7 && raw_project.graph->project_sets.size()==1 && semantic_marker(raw_project,"__cspark_bound_series_value"),"ProjectSet lost owned generator semantics");
+            for(const auto &node:raw_project.graph->operators.nodes)check(node.kind!=LocalNodeKind::IntegerSeries && node.kind!=LocalNodeKind::NestedLoopJoin,"translator lowered set projection into a generator Join");
+        }
+        { // PG prunes Append targets under COUNT(*); zero-width bags remain.
+            CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr};const CsparkPgExpr *cells[]={&one,&one};CsparkPgOutput field{"ignored",&one};CsparkPgOperator ops[3]{};
+            for(unsigned i=0;i<2;++i){ops[i].id=i+1;ops[i].kind=CSPARK_PG_OP_VALUES;ops[i].outputs=1;ops[i].target=&field;ops[i].value_rows=i?1:2;ops[i].values=cells;}
+            uint32_t inputs[]={1,2};ops[2].id=3;ops[2].children=2;ops[2].child_ids=inputs;
+            for(auto kind:{CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT_ALL}){
+                ops[2].kind=kind;CsparkPgGraph graph{0,3,3,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+                const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &set=decoded.graph->operators.nodes.back();check(set.schema.size()==1 && !set.schema[0].nullable && set.children.size()==2,"zero-width set lost presence encoding");
+                for(auto child:set.children){const LocalPlanNode *project=nullptr;for(const auto &n:decoded.graph->operators.nodes)if(n.id==child)project=&n;check(project && project->kind==LocalNodeKind::Project && project->expressions.size()==1 && project->expressions[0]->kind==ExpressionKind::Integer && project->expressions[0]->integer==1,"zero-width tuple gained branch target values");}
+            }
+        }
+        { // Capture contracts preserve NUMERIC precision and scale from C.
+            CsparkPgExpr typed{CSPARK_PG_NULL,1,0,0,0,nullptr,nullptr};typed.precision=18;typed.scale=2;
+            CsparkPgExpr amount{CSPARK_PG_DECIMAL,1,0,0,0,"1.25",nullptr},position{CSPARK_PG_INTEGER,0,0,0,0,"1",nullptr};
+            const CsparkPgExpr *parameter_args[]={&typed,&position};CsparkPgExpr parameter{CSPARK_PG_SCALAR,1,0,0,2,"__cspark_bound_parameter",parameter_args};
+            CsparkPgOutput field{"price",&typed};const CsparkPgExpr *outer_cells[]={&amount},*inner_cells[]={&parameter};CsparkPgOperator ops[4]{};
+            for(unsigned i=0;i<2;++i){ops[i].id=i+1;ops[i].kind=CSPARK_PG_OP_VALUES;ops[i].outputs=1;ops[i].target=&field;ops[i].value_rows=1;ops[i].values=i?inner_cells:outer_cells;}
+            CsparkPgExpr binding{CSPARK_PG_CHILD_COLUMN,1,0,1,0,nullptr,nullptr};binding.precision=18;binding.scale=2;const CsparkPgExpr *bindings[]={&binding};uint32_t right[]={2},left[]={1};
+            ops[2].id=3;ops[2].kind=CSPARK_PG_OP_CORRELATED_SCALAR;ops[2].children=1;ops[2].child_ids=right;ops[2].parameters=1;ops[2].parameter_args=bindings;ops[2].scope=2;ops[2].exec_param=17;
+            CsparkPgExpr result{CSPARK_PG_EXEC_PARAM,1,0,17,0,nullptr,nullptr};CsparkPgOutput output{"result",&result};ops[3].id=4;ops[3].kind=CSPARK_PG_OP_PROJECT;ops[3].children=1;ops[3].child_ids=left;ops[3].outputs=1;ops[3].target=&output;
+            CsparkPgGraph graph{0,4,4,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));check(decoded.graph->subqueries.size()==1 && decoded.graph->subqueries[0].parameters==std::vector<DataType>{{TypeKind::Decimal,18,2}},"capture NUMERIC typmod was widened or truncated");
+        }
         // PG may simplify truth-only conjuncts to one-sided BOOLEANs.
-        // Normalize them to the existing sided comparison wire contract.
+        // Preserve the predicate; master selects the sided Mark representation.
         for(unsigned mode=0;mode<6;++mode){
             CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},missing{CSPARK_PG_NULL,5,0,0,0,nullptr,nullptr};
             const CsparkPgExpr *cells[]={&missing,&one};CsparkPgOutput field{"value",&missing};
@@ -82,11 +130,14 @@ int main(){
             CsparkPgExpr parameter{CSPARK_PG_EXEC_PARAM,2,0,17,0,nullptr,nullptr};CsparkPgOutput output{"marked",&parameter};
             ops[3].id=4;ops[3].kind=CSPARK_PG_OP_PROJECT;ops[3].children=1;ops[3].child_ids=lhs;ops[3].outputs=1;ops[3].target=&output;
             CsparkPgGraph graph{0,4,4,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);
-            if(mode==3 || mode==5){check(!owned && !strcmp(error.sqlstate,"0A000"),"mixed-side or fallible truth-only predicate admitted");continue;}
-            check(bool(owned),error.message);const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const LocalPlanNode *mark=nullptr;
-            for(const auto &node:decoded.graph->operators.nodes)if(node.kind==LocalNodeKind::LeftMarkJoin)mark=&node;
-            check(mark && mark->mark_true_only && (*mark->predicate)->kind==ExpressionKind::Compare,"truth-only predicate not normalized to comparison");
-            if(mode==2)check((*mark->predicate)->name==">" && (*mark->predicate)->children[0]->relation_id==0 && (*mark->predicate)->children[1]->relation_id==1,"flipped mark comparison changed semantics");
+            check(bool(owned),error.message);const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));
+            const auto mark=semantic_marker(decoded,"__cspark_bound_mark_true");
+            check(mark && decoded.format_version==7 && decoded.graph->subqueries.size()==1 && decoded.graph->subqueries[0].kind==BoundSubqueryKind::TrueOnly,"truth-only owned predicate missing");
+            for(const auto &node:decoded.graph->operators.nodes)check(node.kind!=LocalNodeKind::LeftMarkJoin,"translator selected a Mark Join");
+            const auto predicate=mark->children[2];const auto expected=mode==2?ExpressionKind::Compare:(mode==3 || mode==4)?ExpressionKind::Or:ExpressionKind::IsNull;
+            check(predicate->kind==expected,"translator changed predicate form");
+            if(mode==2)check(predicate->name=="<" && predicate->children[0]->name=="__cspark_bound_mark_output" && predicate->children[1]->kind==ExpressionKind::Column,"translator flipped Mark comparison");
+            if(mode==5)check(expression_requires_acceptance(predicate),"translator removed fallible predicate semantics");
         }
         { // A new projection's child slots must not reuse its input-slot map.
             CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},hundred{CSPARK_PG_INTEGER,5,0,0,0,"100",nullptr};
@@ -99,7 +150,11 @@ int main(){
             ops[3].id=4;ops[3].kind=CSPARK_PG_OP_MARK_SUBQUERY;ops[3].children=1;ops[3].child_ids=right;ops[3].exec_param=17;ops[3].mark_true_only=1;ops[3].predicate=&predicate;
             CsparkPgExpr parameter{CSPARK_PG_EXEC_PARAM,2,0,17,0,nullptr,nullptr};CsparkPgOutput output{"marked",&parameter};ops[4].id=5;ops[4].kind=CSPARK_PG_OP_PROJECT;ops[4].children=1;ops[4].child_ids=left;ops[4].outputs=1;ops[4].target=&output;
             CsparkPgGraph graph{0,5,5,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
-            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));bool checked=false;for(const auto &node:decoded.graph->operators.nodes)if(node.kind==LocalNodeKind::LeftMarkJoin){check((*node.predicate)->children[0]->column_id==node.schema[0].id,"Mark reused a previous projection's input slot");checked=true;}check(checked,"reordered Mark fixture missing");
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto mark=semantic_marker(decoded,"__cspark_bound_mark_true");
+            check(mark && mark->children[2]->kind==ExpressionKind::Compare,"reordered Mark predicate missing");
+            const auto &result=decoded.graph->operators.nodes.back();const LocalPlanNode *consumer_input=nullptr;
+            for(const auto &node:decoded.graph->operators.nodes)if(node.id==result.children[0])consumer_input=&node;
+            check(consumer_input && mark->children[2]->children[0]->column_id==consumer_input->schema[0].id,"Mark reused a previous projection's input slot");
         }
         const CsparkPgExpr *sum_args[]={&amount};CsparkPgExpr sum{CSPARK_PG_AGGREGATE,1,0,0,1,"sum",sum_args};
         CsparkPgExpr count{CSPARK_PG_AGGREGATE,0,0,0,0,"count_star",nullptr};
@@ -108,7 +163,7 @@ int main(){
         CsparkPgOutput aggregates[]={{"key",&id},{"total",&sum},{"number",&count},{"duplicate_sum",&sum}};
         q.outputs=4;q.aggregation=1;q.target=aggregates;q.group=&id;q.having=&having;
         Handle aggregate(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(bool(aggregate),error.message);
-        auto aggregated=decode_bound_plan(cspark_pg_plan_wire(aggregate.get()));check(aggregated.format_version==2 && aggregated.nodes.back().aggregates.size()==2,"aggregate deduplication");
+        auto aggregated=decode_bound_plan(cspark_pg_plan_wire(aggregate.get()));check(aggregated.format_version==2 && aggregated.nodes.back().aggregates.size()==4,"translator must preserve raw aggregate calls");
         check(cspark_pg_field(aggregate.get(),1,&field) && field.type==1 && field.precision==38 && field.scale==0,"SUM adopted schema");
         {
             uint32_t child[]={1};CsparkPgExpr win{CSPARK_PG_WINDOW,1,1,0,1,"sum",sum_args};
@@ -141,10 +196,10 @@ int main(){
             ops[1].outputs=3;ops[1].target=targets;ops[1].window_ref=1;ops[1].orders=1;ops[1].order=&order;ops[1].post_predicate=&condition;
             CsparkPgGraph graph{1,2,2,bindings,aliases,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
             const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &g=decoded.graph->operators;
-            check(g.version==9 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::Filter && g.nodes[g.nodes.size()-3].kind==LocalNodeKind::WindowRank,"rank lost post-window filtering");
+            check(decoded.format_version==7 && g.version==18 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::Filter && g.nodes[g.nodes.size()-3].kind==LocalNodeKind::WindowAggregate && g.nodes[g.nodes.size()-3].window_rankings==std::vector<LocalNodeKind>{LocalNodeKind::WindowRank},"rank lost post-window filtering");
             check(g.nodes.back().schema[1].type==DataType{} && !g.nodes.back().schema[1].nullable,"rank result type/NULL");
             rank.value="dense_rank";Handle dense(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(dense),error.message);
-            const auto family=decode_bound_plan(cspark_pg_plan_wire(dense.get()));check(family.graph->operators.version==11 && family.graph->operators.nodes[family.graph->operators.nodes.size()-3].kind==LocalNodeKind::WindowDenseRank,"dense rank dispatch");
+            const auto family=decode_bound_plan(cspark_pg_plan_wire(dense.get()));check(family.format_version==7 && family.graph->operators.version==18 && family.graph->operators.nodes[family.graph->operators.nodes.size()-3].window_rankings==std::vector<LocalNodeKind>{LocalNodeKind::WindowDenseRank},"dense rank dispatch");
             rank.value="ntile";Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"rank accepted another ranking function");
         }
         // Two references to one source stay distinct relations, with no physical paths.
@@ -296,6 +351,6 @@ int main(){
             member.value="unregistered";
             check(!cspark_pg_infer_expression(&graph,&member,&inferred,&error) && !strcmp(error.sqlstate,"0A000"),"unknown scalar escaped converter boundary");
         }
-        std::cout<<"PASS PG-free owned adapter, stable slots, nullable schema, adopted SUM, aggregate reuse/HAVING, self Join and exception boundary\n";
+        std::cout<<"PASS PG-free owned adapter, stable slots, nullable schema, adopted SUM, raw aggregate calls/HAVING, self Join and exception boundary\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
 }
