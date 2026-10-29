@@ -13,12 +13,17 @@ struct ConnectionStats {
     uint64_t accepted = 0, requests = 0;
     size_t active = 0, idle = 0;
 };
+struct ServerOptions {
+    size_t connection_limit = 128, pending_limit = 32;
+    unsigned rpc_threads = 6;
+    int backlog = 128;
+};
 using RpcHandler = std::function<RpcResponse(uint8_t, const std::string &)>;
 // Bounded-thread transport and artifact hosting. Handlers must be installed before start().
 class NetworkServer {
 public:
     NetworkServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
-                  std::function<std::string(const std::string &)> service = {});
+                  std::function<std::string(const std::string &)> service = {}, ServerOptions options = {});
     ~NetworkServer();
     NetworkServer(const NetworkServer &) = delete;
     NetworkServer &operator=(const NetworkServer &) = delete;

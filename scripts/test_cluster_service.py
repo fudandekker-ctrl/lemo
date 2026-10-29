@@ -72,7 +72,7 @@ def finish(endpoint,id,expected='succeeded'):
     assert terminal==expected,cli('cluster-status',endpoint,id)
 
 def worker(coordinator,name):
-    return start([binary,'join-worker',coordinator,'127.0.0.1:0',root/name],root/name,'worker')
+    return start([binary,'join-worker',coordinator,'127.0.0.1:0',root/name,'--heartbeat-ms','250'],root/name,'worker')
 
 def stop(proc):
     if proc.poll() is None:

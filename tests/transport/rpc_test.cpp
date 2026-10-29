@@ -175,6 +175,25 @@ int main() {
             for (auto fd : clients) close(fd);
             wait_for([&] { return limited.connection_stats().active == 0; });
         }
+        {
+            // Burst-connect more peers than the legacy 128-connection ceiling.
+            NetworkServer large({"127.0.0.1",0},"127.0.0.1",root/"large",{},ServerOptions{512,64,6,512});large.start();
+            std::vector<int> clients;
+            for (unsigned i=0;i<320;++i) clients.push_back(connect_raw(large.endpoint()));
+            wait_for([&]{return large.connection_stats().idle==clients.size();});
+            for (auto fd:clients) {
+                timeval timeout{3,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+                const char frame[13]={'C','S','P','1',1,0,0,0,0,0,0,0,0};
+                check(send(fd,frame,sizeof(frame),0)==sizeof(frame),"large peer request send");
+                char response[13];receive(fd,response,sizeof(response));uint64_t bytes=0;
+                for (unsigned j=5;j<13;++j) bytes=(bytes<<8)|uint8_t(response[j]);
+                check(response[4]==0 && bytes==large.incarnation().size(),"large peer response changed");
+                std::string body(bytes,'\0');receive(fd,body.data(),body.size());check(body==large.incarnation(),"large peer session changed");
+            }
+            check(large.connection_stats().accepted==320 && large.connection_stats().requests==320,"large peer connections were rejected or duplicated");
+            for (auto fd:clients) close(fd);
+            wait_for([&]{return large.connection_stats().active==0;});
+        }
         fs::remove_all(root);
         std::cout << "PASS bounded RPC reuse: 60000 serial calls, concurrent isolation, idle fairness, fork, unknown result, streaming and restart\n";
         return 0;

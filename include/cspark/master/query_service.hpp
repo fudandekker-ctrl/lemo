@@ -38,7 +38,7 @@ struct ClusterCatalogSource {
 class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
-                        ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 5000,
+                        ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 60000,
                         ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;

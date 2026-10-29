@@ -23,6 +23,7 @@ from test_environment import Environment, EnvironmentError, default_jobs, digest
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
 AUXILIARY = {
+    'membership_remote': ('system', 'test_membership_remote.py'),
     'deployment': ('ut', 'test_deploy_cluster.py'),
     'runner': ('ut', 'test_test_runner.py'),
     'documentation': ('ut', 'test_documentation.py'),
@@ -57,6 +58,8 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
+    if 'membership_remote' not in names:
+        auxiliary.discard('membership_remote')
     if suite == 'tooling':
         main, auxiliary = set(), {'runner', 'documentation'}
     metadata = set(metadata_names) if suite == 'all' else set()
@@ -201,7 +204,7 @@ def parser():
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
-    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg'], default=[],
+    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
