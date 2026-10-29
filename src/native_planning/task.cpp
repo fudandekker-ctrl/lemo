@@ -54,11 +54,12 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10) && fragment.state_codec);
     result.topn=fragment.topn;
     result.composition=fragment.composition;
     result.window=fragment.window;
     result.window_frames=fragment.window_frames;
+    result.any_join=fragment.any_join;
     return result;
 }
 } // namespace
@@ -101,6 +102,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.topn){result.format_version=5;result.topn=fragment.topn;result.state_codec=fragment.state_codec;}
     if(fragment.composition){result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct?7:6;result.composition=true;result.state_codec=fragment.state_codec;}
     if(fragment.window){result.format_version=fragment.window_frames?9:8;result.window_frames=fragment.window_frames;result.window=true;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.any_join){result.format_version=10;result.any_join=true;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types != fragment.types)

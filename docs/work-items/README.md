@@ -251,3 +251,4 @@
 - [adapter / 原生逻辑与分布式物理规划整体迁移](native-planning-completion.md)
 - [原生公共类型字面值与 Portal 参数](native-types-parameters.md)
 - [原生基础算术与公共标量函数](native-scalars.md)
+- [原生 Join 完整输入域与非 Hash 执行](native-complete-join.md)

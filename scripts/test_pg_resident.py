@@ -389,8 +389,8 @@ def main():
                 _,errors,_,_=client.query('EXPLAIN '+body)
                 assert errors and errors[0]['C']=='0A000' and '[frontend/'+code+']' in errors[0]['M'],(body,errors)
             range_join='SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id<r.user_id'
-            _,errors,_,_=client.query('EXPLAIN '+range_join)
-            assert errors and errors[0]['C']=='0A000' and '[distributed_planning/unsupported_distributed_plan]' in errors[0]['M'],errors
+            range_join_plan=distributed_explain(range_join)
+            assert 'scope 0' in range_join_plan and 'complete Gather' in range_join_plan,range_join_plan
             query('PREPARE native_parameter(bigint) AS SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.amount>$1')
             assert query('EXECUTE native_parameter(998)')==[['999']]
             assert query('EXECUTE native_parameter(NULL)')==[]
@@ -619,7 +619,58 @@ def main():
                 assert query('EXECUTE '+prepared_name+'(TRUE)')
                 assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
                 query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
-            failed('SELECT l.user_id FROM business.orders l FULL JOIN business.native_values r ON FALSE','0A000')
+            # Non-Hash Join domains are complete native regions, never a
+            # per-file approximation or an automatic retry through the old route.
+            complete_join_from=' FROM business.native_values l {kind} JOIN business.native_values r ON '
+            complete_join_cases=[]
+            for complete_join_kind in ['INNER','LEFT','RIGHT','FULL']:
+                complete_join_base=complete_join_from.format(kind=complete_join_kind)
+                complete_join_cases.extend([
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id<r.user_id',True),
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id+1::BIGINT=r.user_id',False),
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'CAST(l.user_id AS NUMERIC(18,2))=CAST(r.user_id AS NUMERIC(18,2))',False),
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'CAST(l.user_id AS DOUBLE PRECISION)=CAST(r.user_id AS DOUBLE PRECISION)',False),
+                    ("SELECT l.user_id,l.amount,r.user_id,r.amount"+complete_join_base+
+                     "CASE WHEN l.user_id<2 THEN 'low'::TEXT ELSE 'high'::TEXT END=CASE WHEN r.user_id<2 THEN 'low'::TEXT ELSE 'high'::TEXT END",True)])
+            complete_join_cases.extend([
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON FALSE',True),
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON NULL::BOOLEAN',True),
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l LEFT JOIN business.native_values r ON l.user_id<=r.user_id AND l.amount>10',True),
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l LEFT JOIN business.native_values r ON l.user_id<=r.user_id WHERE l.amount>10',True),
+                ('SELECT l.user_id,r.amount FROM business.native_values l FULL JOIN business.native_empty r ON l.user_id<r.user_id',False),
+                ('SELECT l.user_id,r.amount FROM business.native_empty l RIGHT JOIN business.native_values r ON l.user_id<r.user_id',False),
+                ('SELECT count(*),count(l.amount),count(r.amount) FROM business.native_empty l FULL JOIN business.native_empty r ON l.user_id<r.user_id',False),
+                ('SELECT a.user_id,b.amount,c.amount FROM business.native_values a JOIN business.native_values b ON a.user_id=b.user_id LEFT JOIN business.native_values c ON b.amount<c.amount',True),
+                ('SELECT l.user_id,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)) FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id GROUP BY l.user_id',False)])
+            for complete_join_body,complete_join_needs_gather in complete_join_cases:
+                complete_join_actual=query(complete_join_body)
+                complete_join_expected=native_expected(complete_join_body)
+                assert numeric_bag(complete_join_actual)==numeric_bag(complete_join_expected.elements()),(complete_join_body,complete_join_actual,complete_join_expected)
+                complete_join_physical=distributed_explain(complete_join_body)
+                if complete_join_needs_gather:
+                    assert 'scope 0' in complete_join_physical and 'kind 4 exchange' in complete_join_physical,(complete_join_body,complete_join_physical)
+            complete_join_ordered='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST LIMIT 7 OFFSET 2'
+            complete_join_actual=query(complete_join_ordered)
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_ordered),(complete_join_ordered,complete_join_actual)
+            complete_join_parameter='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id+$1 AND $2 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST'
+            for complete_join_cache in ['force_generic_plan','force_custom_plan']:
+                complete_join_name='native_complete_'+complete_join_cache
+                query('SET plan_cache_mode='+complete_join_cache+'; PREPARE '+complete_join_name+'(bigint,boolean) AS '+complete_join_parameter)
+                for complete_join_offset,complete_join_enabled in [(0,True),(2,True),(None,True),(0,False),(0,None)]:
+                    complete_join_arguments=('NULL' if complete_join_offset is None else str(complete_join_offset))+','+('NULL' if complete_join_enabled is None else 'TRUE' if complete_join_enabled else 'FALSE')
+                    complete_join_actual=query('EXECUTE '+complete_join_name+'('+complete_join_arguments+')')
+                    complete_join_expected=native_ordered_expected(complete_join_parameter,[complete_join_offset,complete_join_enabled])
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==complete_join_expected,(complete_join_cache,complete_join_arguments,complete_join_actual,complete_join_expected)
+                # A forced custom plan is rebuilt on every Execute; only the
+                # cached generic PlannedStmt has a retained native payload.
+                if complete_join_cache=='force_generic_plan':
+                    query('SET cspark.native_planning=off')
+                    complete_join_actual=query('EXECUTE '+complete_join_name+'(0,TRUE)')
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_parameter,[0,True]),(complete_join_cache,complete_join_actual)
+                    complete_join_cached_physical=distributed_explain('EXECUTE '+complete_join_name+'(0,TRUE)')
+                    assert 'scope 0' in complete_join_cached_physical and ('Gather' in complete_join_cached_physical or 'kind 2 buckets 1' in complete_join_cached_physical),complete_join_cached_physical
+                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            print('PASS native complete Join regions: non-equi/computed/non-integer domains, outer NULL/duplicates/empty, ON/WHERE, aggregate/Top-N and generic/custom parameter rebinding',flush=True)
             # Each FROM leaf has its own identity, including repeated base mappings.
             multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
             multi_right_deep=' FROM business.native_values a JOIN (business.orders b JOIN business.native_values c ON b.user_id=c.user_id) ON a.user_id=b.user_id'

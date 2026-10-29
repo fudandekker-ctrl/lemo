@@ -513,7 +513,10 @@ void automatic_stage_contracts() {
     require(lower_native_query(connection,ordered,{a,b},output,7).stages.back().tasks.size()==1,"unified query order must retain complete domain");
     auto range=plan_native_query(connection,parse(connection,
         "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k<y.k"));
-    fails([&]{lower_native_query(connection,range,{a,b},{{1,"k",{},true}},7);},"Hash key");
+    const auto complete_range=lower_native_query(connection,range,{a,b},{{1,"k",{},true}},7);
+    require(complete_range.stages.back().tasks.size()==1 &&
+        complete_range.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+        "non-equality Join must retain one complete native domain");
     auto nested=plan_native_query(connection,parse(connection,
         "SELECT x.k FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
         "JOIN cspark_fragment_input_2() z ON x.k=z.k"));
@@ -1079,6 +1082,55 @@ void native_scalar_value_contracts() {
     }
 }
 
+void complete_join_stage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    register_native_fragment_source(connection,source_a());register_native_fragment_source(connection,source_b());
+    const NativeTaskSource a{1,source_a().identity,{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}}};
+    const NativeTaskSource b{2,source_b().identity,{{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}}};
+    const std::vector<NativeSourceFiles> sources{{a,{"/a1.parquet","/a2.parquet"}},{b,{"/b1.parquet","/b2.parquet"}}};
+    const Schema output{{1,"ak",{},true},{2,"bk",{},true}};
+    for(const auto &kind:std::vector<std::string>{"JOIN","LEFT JOIN","RIGHT JOIN","FULL JOIN"}) {
+        for(const auto &condition:std::vector<std::string>{"a.k<b.k","a.k+1=b.k","a.unused=b.label"}) {
+            auto graph=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a "+kind+" cspark_fragment_input_2() b ON "+condition));
+            const auto before=serialize_native_fragment(connection,graph).payload;
+            const auto complete=lower_native_query(connection,graph,sources,output,5);
+            require(complete.stages.back().tasks.size()==1 && complete.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+                "unproved Join key domain was partitioned");
+            require(complete.stages.back().tasks[0].input_ports.size()==2 &&
+                std::all_of(complete.stages.back().tasks[0].input_ports.begin(),complete.stages.back().tasks[0].input_ports.end(),[](const auto &input){return input.kind==PartitionReadKind::Gather;}),
+                "complete Join must read both complete gathered sources");
+            size_t files=0;for(const auto &stage:complete.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)files+=!input.file.empty();
+            require(files==4,"complete Join duplicated or omitted fixed source files");
+            require(serialize_native_fragment(connection,graph).payload==before,"complete lowering changed caller graph");
+            auto missing=complete;missing.stages.back().tasks[0].inputs.pop_back();missing.stages.back().tasks[0].input_ports.back().inputs.pop_back();
+            fails([&]{validate_plan(missing);},"incomplete broadcast/gather read");
+        }
+    }
+    for(const auto &condition:std::vector<std::string>{"FALSE","NULL::BOOLEAN","a.k=b.k OR a.v>b.k"}) {
+        auto graph=plan_native_query(connection,parse(connection,"SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a FULL JOIN cspark_fragment_input_2() b ON "+condition));
+        auto wire=serialize_native_fragment(connection,graph);
+        require(wire.any_join,"arbitrary FULL Join must advertise its actual graph capability");
+        const auto complete=lower_native_query(connection,graph,sources,output,5);
+        require(complete.stages.back().native_fragment->any_join && complete.stages.back().native_fragment->format_version==10 &&
+            native_task_protocol(*complete.stages.back().native_fragment)==16 && complete.stages.back().tasks.size()==1,
+            "arbitrary FULL Join missing complete Task16 domain");
+        const auto bindings=[&]() {
+            std::vector<NativeFragmentInput> result;
+            result.push_back({source_a(),connection.TableFunction(native_source_function(1))->GetQueryNode()});
+            result.push_back({source_b(),connection.TableFunction(native_source_function(2))->GetQueryNode()});return result;
+        };
+        auto downgraded=wire;downgraded.any_join=false;
+        fails([&]{(void)restore_native_fragment(connection,downgraded,bindings());},"arbitrary Join graph capability mismatch");
+        auto partitioned=wire;partitioned.partitioning=NativePartitionContract{NativePartitionScope::HashJoin,{{1,0},{2,0}}};
+        fails([&]{(void)restore_native_fragment(connection,partitioned,bindings());},"arbitrary Join requires complete Single");
+    }
+    auto plain=plan_native_query(connection,parse(connection,"SELECT k FROM cspark_fragment_input_1()"));
+    auto forged=serialize_native_fragment(connection,plain);forged.any_join=true;
+    fails([&]{std::vector<NativeFragmentInput> bindings;bindings.push_back({source_a(),connection.TableFunction(native_source_function(1))->GetQueryNode()});
+        (void)restore_native_fragment(connection,forged,bindings);},"arbitrary Join graph capability mismatch");
+}
+
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
@@ -1168,7 +1220,9 @@ void native_query_compile_contracts() {
     changed=fixed;changed.at("left").snapshot=snapshot;changed.at("left").snapshot->snapshot_id=2;
     diagnostic(snapshot_query,changed,5,"source_binding","stale_source_snapshot");
     auto range=query;range.relational->join_condition=comparison_expression("<",left,right);
-    diagnostic(range,fixed,5,"distributed_planning","unsupported_distributed_plan");
+    const auto complete_range=compile_native_query(range,fixed,5);
+    require(complete_range.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
+        "owned non-equality Join requires native complete domain");
     // The transaction wrapper rethrows generic DuckDB Exception while retaining
     // its ErrorData category. It must not become a cspark capability diagnostic.
     auto ungrouped=query;ungrouped.native_query_version=3;ungrouped.native_aggregation=true;
@@ -1192,6 +1246,7 @@ int main() {
         multi_join_stage_contracts();
         single_source_stage_contracts();
         native_query_compile_contracts();
+        complete_join_stage_contracts();
         native_typed_value_contracts();
         native_scalar_value_contracts();
         window_stage_contracts();

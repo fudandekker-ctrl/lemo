@@ -232,6 +232,25 @@ void protocol_tests(const fs::path &root) {
         frames.native_fragment->partitioning={};frames.native_fragment->composition=true;frames.native_fragment->state_codec=true;
         require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(frames)))==cspark::encode_task_spec(frames),
             "complete extended window composition/state codec roundtrip");
+        auto any=frames;any.native_fragment->format_version=10;any.native_fragment->any_join=true;
+        const auto version16=cspark::encode_task_spec(any);
+        require(version16.rfind("CSPARK_TASK 16\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version16))==version16,
+            "native complete ANY Join Task v16 roundtrip with window/CTE/state flags");
+        auto downgraded16=version16;downgraded16.replace(0,std::string("CSPARK_TASK 16").size(),"CSPARK_TASK 15");
+        rejects([&]{cspark::decode_task_spec(downgraded16);},"ANY Join accepted Task v15 downgrade");
+        any.native_fragment->window=false;any.native_fragment->window_frames=false;
+        any.native_fragment->composition=false;any.native_fragment->state_codec=false;
+        require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(any)))==cspark::encode_task_spec(any),
+            "plain ANY Join Task v16 roundtrip");
+        for(unsigned which=0;which<5;++which) {
+            auto bad=any;
+            if(which==0)bad.native_fragment->any_join=false;
+            if(which==1)bad.native_fragment->format_version=9;
+            if(which==2)bad.native_fragment->partitioning={cspark::NativePartitionScope::HashJoin,{{1,1},{1,1}}};
+            if(which==3)bad.native_fragment->window_frames=true;
+            if(which==4)bad.native_fragment->partitioning.keys={{1,1}};
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid complete ANY Join capability");
+        }
         auto global_window=window;global_window.native_fragment->partitioning={};
         global_window.native_fragment->composition=true;global_window.native_fragment->state_codec=true;
         require(cspark::encode_task_spec(cspark::decode_task_spec(cspark::encode_task_spec(global_window)))==cspark::encode_task_spec(global_window),

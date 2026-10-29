@@ -6,12 +6,12 @@
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v15 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v16 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 15 / Remote 7；托管集群接受 Task 5..15 / Remote 7 及固定 DuckDB。
+当前 Worker 广告 Task 16 / Remote 7；托管集群接受 Task 5..16 / Remote 7 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -339,3 +339,15 @@ Worker 从真实 LogicalWindow、窗口分区表达式及来源绑定重新核�
 格式 9 仍只允许 Single 或 HashWindow，状态/组合及 Top-N 限制沿格式 8。
 Task14 Worker 在派发前拒绝该片段，Task15 不改变 Remote7 或 Attempt/输出恢复权威。
 帧边界、排除和函数由固定 DuckDB 执行，完整分区需求保持，见[实施记录](../../work-items/native-window-frames.md)。
+
+
+### Task v16 完整域任意条件 Join
+
+原生格式10在分区字段后保存
+`native_any_join ANY WINDOW WINDOW_FRAMES COMPOSITION STATE_CODEC`，ANY必须为1，其他位反映实际图。
+仅实际LogicalAnyJoin需要新能力；普通comparison Join无Hash资格完整域执行仍沿既有格式。
+格式10强制Single无键、单Task完整输入，不带Top-N候选；可同时保留窗口/帧/CTE/状态codec标志，
+WINDOW_FRAMES不能脱离WINDOW。旧格式不得夹带ANY图，新格式不能仅声明空能力而无实际ANY图。
+Worker恢复时重验真实图标志与Single分区合同；Task15及以下在派发前拒绝格式10，不降级。
+完整域Join不新增状态权威，沿原有生产/完整Gather/Attempt输出及丢失重算；Remote仍7。
+见[Join完整域记录](../../work-items/native-complete-join.md)。

@@ -159,8 +159,8 @@ bool split_window_groups(d::Connection &connection,NativeLogicalPlan &consumer,
     });
     return true;
 }
-ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
-    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets) {
+ExecutionPlan complete_native_region(d::Connection &connection,NativeLogicalPlan &consumer,
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,const char *reason) {
     ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
     PlanTask task;task.id=0;std::vector<NativeTaskSource> inputs;
     for(const auto &source:sources) {
@@ -173,12 +173,19 @@ ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &c
     }
     PlanStage final;final.id=result.stages.empty()?1:result.stages.back().id+1;
     final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),std::move(inputs),std::move(output));
-    require(final.native_fragment->composition && final.native_fragment->partitioning.scope==NativePartitionScope::Single,
-        "retained CTE requires complete composition capability");
+    require(final.native_fragment->partitioning.scope==NativePartitionScope::Single,
+        "retained native region requires complete Single domain");
     task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
     result.result_stage=final.id;result.stages.push_back(std::move(final));
-    result.strategy_reason="native materialized CTE region / complete Gather / one shared producer per Attempt";
+    result.strategy_reason=reason;
     validate_plan(result);return result;
+}
+ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets) {
+    auto result=complete_native_region(connection,consumer,sources,std::move(output),buckets,
+        "native materialized CTE region / complete Gather / one shared producer per Attempt");
+    require(result.stages.back().native_fragment->composition,"retained CTE requires composition capability");
+    return result;
 }
 d::unique_ptr<d::LogicalOperator> *materialized_slot(d::unique_ptr<d::LogicalOperator> &root) {
     if(root->type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)return &root;
@@ -644,11 +651,18 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     while ((join->type == O::LOGICAL_FILTER || join->type == O::LOGICAL_PROJECTION || native_partial_aggregate(*join) ||
         (join->type == O::LOGICAL_AGGREGATE_AND_GROUP_BY && native_partitioned_group_key(*join, buckets).has_value())) && join->children.size() == 1)
         join = join->children[0].get();
-    require(join->type == O::LOGICAL_COMPARISON_JOIN && join->children.size() == 2,
-        "requires one comparison Join with row-local consumers");
+    const bool binary_join=join->children.size()==2 && (join->type==O::LOGICAL_COMPARISON_JOIN ||
+        join->type==O::LOGICAL_ANY_JOIN || join->type==O::LOGICAL_CROSS_PRODUCT);
+    require(binary_join,"requires one supported Join with row-local consumers");
     const auto requirements = native_distribution_requirements(*join, buckets).front();
-    require(requirements.children.size() == 2 && requirements.children[0].kind == NativeDistributionKind::Hash &&
-        requirements.children[1].kind == NativeDistributionKind::Hash, "Join has no supported Hash key");
+    if(join->type!=O::LOGICAL_COMPARISON_JOIN || requirements.children.size()!=2 ||
+        requirements.children[0].kind!=NativeDistributionKind::Hash || requirements.children[1].kind!=NativeDistributionKind::Hash) {
+        // Without a proved shared Hash domain, execute the original closed region
+        // once over every row from each fixed source. Never run unmatched outer
+        // rows independently per file or treat one producer as the complete side.
+        return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
+            "native complete Join region / complete Gather / unsupported Hash domain");
+    }
 
     ExecutionPlan producers[2];
     std::vector<NativeTaskSource> exchanges;

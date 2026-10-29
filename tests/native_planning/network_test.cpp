@@ -1026,6 +1026,145 @@ void multi_join_stages(const fs::path &root,const Worker &first,const Worker &se
     }
     std::cout<<"PASS multi Join trees, bushy four sources, outer NULL domains, complete files, grouping and Top-N\n";
 }
+void complete_join_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const Schema schema{{1,"k",{},true},{2,"v",{},true},{3,"label",{TypeKind::Varchar},true},
+        {4,"d",{TypeKind::Decimal,18,2},true},{5,"x",{TypeKind::Double},true}};
+    std::vector<NativeSourceFiles> sources;std::vector<std::string> scans;
+    for(uint32_t side=0;side<2;++side) {
+        NativeSourceFiles fixed{{side+1,"complete-join-source-"+std::to_string(side),schema},{}};
+        std::string scan="read_parquet([";
+        for(uint32_t file=0;file<3;++file) {
+            const auto path=root/("complete-join-"+std::to_string(side)+"-"+std::to_string(file)+".parquet");
+            const auto value=std::to_string(10*side+file);
+            oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,"+value+"::BIGINT,'a'::VARCHAR,1.25::DECIMAL(18,2),1.5::DOUBLE),"
+                "(1,"+value+",'a',1.25,1.5),(2,NULL,'b',2.5,2.5),(NULL,7,NULL,NULL,NULL),("+
+                std::to_string(100+10*side+file)+",9,'unmatched-"+std::to_string(side)+"',99.5,99.5)) t(k,v,label,d,x)) TO "+
+                sql_string(path.string())+" (FORMAT PARQUET)");
+            if(file)scan+=",";scan+=sql_string(path.string());fixed.files.push_back(path);
+        }
+        scans.push_back(scan+"])");sources.push_back(std::move(fixed));
+    }
+    const std::string left="cspark_fragment_input_1() a",right="cspark_fragment_input_2() b";
+    const std::string projection="SELECT a.k AS ak,a.v AS av,b.k AS bk,b.v AS bv";
+    const Schema rows{{1,"ak",{},true},{2,"av",{},true},{3,"bk",{},true},{4,"bv",{},true}},
+        groups{{1,"g",{},true},{2,"n",{},false},{3,"matched",{},false},{4,"total",{},true}};
+    struct Case {std::string sql;Schema output;bool complete=true,ordered=false;uint32_t empty=0;bool recovery=false,hash_optional=false;};
+    std::vector<Case> cases;
+    for(const auto &kind:std::vector<std::string>{"INNER","LEFT","RIGHT","FULL"}) {
+        cases.push_back({projection+" FROM "+left+" "+kind+" JOIN "+right+" ON a.k<b.k",rows});
+        cases.push_back({projection+" FROM "+left+" "+kind+" JOIN "+right+" ON a.label=b.label",rows});
+    }
+    const std::string full=" FROM "+left+" FULL JOIN "+right;
+    cases.push_back({projection+full+" ON false",rows});
+    cases.push_back({projection+full+" ON NULL",rows});
+    cases.push_back({projection+full+" ON a.d=b.d",rows});
+    cases.push_back({projection+full+" ON a.x=b.x",rows});
+    cases.push_back({projection+full+" ON a.k+1=b.k",rows,true,false,0,false,true});
+    cases.push_back({projection+full+" ON a.k+b.k=a.v+b.v",rows});
+    cases.push_back({"SELECT a.k AS g,count(*) AS n,count(b.k) AS matched,CAST(sum(b.v) AS BIGINT) AS total"+
+        full+" ON a.label=b.label GROUP BY a.k",groups});
+    cases.push_back({projection+full+" ON a.k<b.k ORDER BY ak NULLS LAST,av NULLS FIRST,bk NULLS LAST,bv NULLS FIRST LIMIT 11 OFFSET 2",rows,true,true});
+    cases.push_back({projection+" FROM "+left+" LEFT JOIN "+right+" ON a.k<b.k",rows,true,false,2});
+    cases.push_back({projection+" FROM "+left+" RIGHT JOIN "+right+" ON a.label=b.label",rows,true,false,1});
+    cases.push_back({projection+full+" ON a.d=b.d",rows,true,false,3});
+    cases.push_back({projection+full+" ON a.k<b.k",rows,true,false,0,true});
+    cases.push_back({projection+" FROM "+left+" JOIN "+right+" ON a.k=b.k",rows,false});
+    bool checked_old_worker=false;
+    for(uint32_t number=0;number<cases.size();++number) {
+        const auto &item=cases[number];auto inputs=sources;
+        for(uint32_t side=0;side<2;++side)if(item.empty&(1u<<side))inputs[side].files.clear();
+        auto plan=compile_automatic(item.sql,inputs,item.output);
+        const auto complete=std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+            return stage.native_fragment->partitioning.scope==NativePartitionScope::Single &&
+                stage.tasks.size()==1 && stage.tasks[0].input_ports.size()>=2 &&
+                std::all_of(stage.tasks[0].input_ports.begin(),stage.tasks[0].input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Gather;});
+        });
+        if(item.complete && !item.hash_optional)require(complete!=plan.stages.end(),"non-Hash Join lost complete Gather domain case "+std::to_string(number));
+        if(!item.complete || (item.hash_optional && complete==plan.stages.end()))require(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+            return stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin && stage.tasks.size()==5;
+        }),"eligible integer Join lost Hash distribution");
+        for(uint32_t side=0;side<2;++side)for(const auto &file:sources[side].files) {
+            size_t reads=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
+            require(reads==((item.empty&(1u<<side))?0u:1u),"complete Join duplicated or omitted fixed source file case "+std::to_string(number));
+        }
+        if(complete!=plan.stages.end()) {
+            for(const auto &port:complete->tasks[0].input_ports) {
+                std::set<std::pair<uint32_t,uint32_t>> producers;
+                for(const auto index:port.inputs) {
+                    const auto &input=complete->tasks[0].inputs.at(index);
+                    require(bool(input.producer),"complete Join Gather used unselected direct input");
+                    require(producers.emplace(input.producer->stage_id,input.producer->task_id).second,"complete Join duplicate producer coverage");
+                }
+                require(port.inputs.size()==3 || port.inputs.size()==1,"complete Join Gather omitted a file Task or typed empty Task");
+            }
+            auto missing=plan;auto &consumer=missing.stages[complete-plan.stages.begin()].tasks[0];
+            consumer.inputs.pop_back();consumer.input_ports.back().inputs.pop_back();
+            rejects([&]{validate_plan(missing);});
+        }
+        const auto any=std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment->any_join;});
+        if(any!=plan.stages.end() && !checked_old_worker) {
+            auto request=task(root,"old-complete-join",any->id,*any->native_fragment,{},{});request.spec.input_ports.clear();
+            for(const auto &input:any->native_fragment->sources) {
+                const auto &path=sources[0].files[0];const auto index=static_cast<uint32_t>(request.spec.inputs.size());
+                request.spec.inputs.push_back({path,fs::file_size(path)});request.spec.input_ports.push_back({input.port,{index}});
+            }
+            NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-complete-join-Worker");
+            old.set_rpc_handler([&](uint8_t command,const std::string &) {
+                require(command==worker_rpc::inventory_command,"ANY Join dispatched to Task v15 Worker");
+                return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 15 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+            });old.start();bool rejected=false;
+            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            require(rejected,"Task v15 Worker accepted native ANY Join");checked_old_worker=true;
+        }
+        const auto complete_id=complete==plan.stages.end()?0:complete->id;
+        std::optional<ProducerPartition> lost;
+        if(item.recovery)lost=complete->tasks[0].inputs.at(complete->tasks[0].input_ports[0].inputs[0]).producer;
+        plan=decode_plan(encode_plan(plan,"complete-join"),"complete-join");
+        std::atomic<bool> removed{false};SchedulingHooks hooks;
+        if(lost)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+            if(identity.stage_id==complete_id && identity.attempt_id==0 && !removed.exchange(true)) {
+                const TaskIdentity producer{identity.query_id,lost->stage_id,lost->task_id,0};bool erased=false;
+                for(const auto *worker:{&first,&second}) {
+                    const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/
+                        output_file_name(TaskOperation::LocalPlan,lost->port,lost->partition);
+                    if(fs::exists(path)){require(fs::remove(path),"failed to remove complete Join producer output");erased=true;break;}
+                }
+                require(erased,"selected complete Join input was not found");
+            }
+            return true;
+        };
+        NetworkCoordinator coordinator(root/("complete-join-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        fs::path result;try{result=coordinator.execute(plan);}catch(const std::exception &error) {
+            throw std::runtime_error("complete Join case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
+        }
+        auto expected=item.sql;
+        for(uint32_t side=0;side<2;++side) {
+            const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
+            const auto replacement=(item.empty&(1u<<side))?"(SELECT * FROM "+scans[side]+" WHERE false)":scans[side];
+            for(size_t at=0;(at=expected.find(name,at))!=std::string::npos;at+=replacement.size())expected.replace(at,name.size(),replacement);
+        }
+        if(item.ordered)require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(result.string())+")")==ordered_rows(oracle,expected),"complete Join ordered mismatch");
+        else require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) "
+            "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+            "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"complete Join bag mismatch case "+std::to_string(number));
+        if(lost) {
+            size_t invalidated=0,repaired=0;bool failed=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                if(attempt.identity.stage_id==lost->stage_id && attempt.identity.task_id==lost->task_id) {
+                    invalidated+=attempt.state=="invalidated";repaired+=attempt.state=="selected" && attempt.identity.attempt_id==1;
+                    require(attempt.identity.attempt_id<=1,"complete Join producer repaired repeatedly");
+                } else if(attempt.identity.stage_id==lost->stage_id)require(attempt.identity.attempt_id==0,"unaffected complete Join producer recomputed");
+                failed=failed || (attempt.identity.stage_id==complete_id && attempt.state=="fetch_failed");
+            }
+            require(removed && invalidated==1 && repaired==1 && failed,"complete Join loss did not use selected-output lineage repair");
+        } else {
+            size_t tasks=0;for(const auto &stage:plan.stages)tasks+=stage.tasks.size();
+            require(coordinator.attempts().size()==tasks,"complete Join Task domain repeated or omitted");
+        }
+    }
+    require(checked_old_worker,"complete Join cases did not exercise ANY Join capability");
+    std::cout<<"PASS complete non-Hash Join domains, typed keys, outer NULL/empty bags, old Worker refusal and selected-input repair\n";
+}
 void composition_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     std::vector<NativeSourceFiles> sources;
     std::vector<std::string> scans;
@@ -1492,11 +1631,12 @@ void run(const fs::path &executable,const fs::path &root) {
     left_join_stages(root,first,second,oracle);
     right_full_join_stages(root,first,second,oracle);
     multi_join_stages(root,first,second,oracle);
+    complete_join_stages(root,first,second,oracle);
     composition_stages(root,first,second,oracle);
     distributed_set_stages(root,first,second,oracle);
     window_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==15 && right.inventory(second.incarnation).task_protocol==15,
+    require(left.inventory(first.incarnation).task_protocol==16 && right.inventory(second.incarnation).task_protocol==16,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());

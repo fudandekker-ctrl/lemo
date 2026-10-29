@@ -23,8 +23,8 @@ Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。SUM/AVG 输出需显
 LEFT 使用 Native Query v6，ON/WHERE 分离、NULL 扩展、聚合和排序沿原生链路；
 右 NULL 组保持全域重分组，不扩展 INNER 分布复用规则。优化后仅剩一来源时可单 Task 完整域执行。
 RIGHT/FULL 由 Native Query v7 接入，NULL 扩展与 Source Schema 分开保存，复用已有 Hash Exchange；
-不扩大 INNER-only 组分布证明。纯 FULL ON FALSE/NULL/无整数等值键形状仍拒绝，
-见[RIGHT/FULL 记录](../work-items/native-right-full-join.md)。
+不扩大 INNER-only 组分布证明。无整数等值键的comparison/ANY Join可完整Gather；实际ANY图需要Task16，
+见[RIGHT/FULL 记录](../work-items/native-right-full-join.md)及[完整域扩展](../work-items/native-complete-join.md)。
 三个及以上来源使用 Native Query v8 的显式二叉树，支持链式和树状 Join，
 中间结果经父 Join 的 Hash Exchange 衔接；可组合聚合/HAVING、全局排序和 Top-N。
 来源身份与权限全部核对，优化删源不跳过原权限；中间分区跨 Join 复用尚未接入。
