@@ -336,7 +336,7 @@ ExpressionList Binder 在真实 cell 类型上决定；PG 只装配结果 OID/ty
 不添加结果列或改变输出宽度。该 probe 仅存在于 metadata 请求，不执行数据，也不把标量多行错误
 改成成功；缺失或无公开适配的观察结果明确拒绝。按观察的固定类型装配 PG coercion 后，
 生产 Query21 仍交同一 builder/严格结果验收。
-`CSPARK_NATIVE_ANALYSIS 1` 现接受 Query18..21（Composition10..13），返回格式不变。
+`CSPARK_NATIVE_ANALYSIS 1` 现接受 Query18..23（Composition10..15），返回格式不变。
 
 Task22 的特殊子查询闭合域和既有实际图能力门槛不变，不新增 Task 版本；
 Scalar 多行错误、空 RHS 和表达式实际求值仍由固定内核负责。
@@ -358,7 +358,7 @@ master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来�
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
 请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION ..."`，
-内存模板标记 `native_analysis_only=true`，接受 Native Query18..21（Composition10..13）。Composition10 在每个 input 后
+内存模板标记 `native_analysis_only=true`，接受 Native Query18..23（Composition10..15）。Composition10 在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
 二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
 Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及更早布局保持不变。
@@ -614,3 +614,11 @@ DISTINCT ON有显式ORDER且未引用生成列时须保留先选seed后展开；
 不引入PG计划节点或旧自有生成状态，公共builder经绑定时消除的私有TABLE工厂构造官方GET/ProjectedInput流式in-out图，最终不留lateral。
 实际图协议为[Task24](task.md#task-v24-流式整数生成器)，不能按Query版本一律升Task。
 旧单SRF范围、明确拒绝与已完成的所选验收见[工作项](../../work-items/native-generators.md)。
+
+
+### Native Query23 / Composition15：FETCH WITH TIES
+
+沿用Composition14的所有字段，每个block尾增加 `with_ties BOOL`，仅Query23允许true；Query23必须含真实TIES block。
+C ABI尾部native_with_ties记录递归feature，缓存签名核每block标记；旧22及以下不重新解释。
+OFFSET/COUNT仍在原scope绑定，公共builder用完整ORDER的原生排名组合，不新增Task版本或局部peer裁剪。
+零/NULL数量保原LIMIT路径。已实现范围与实际验收见[工作项](../../work-items/native-with-ties.md)。

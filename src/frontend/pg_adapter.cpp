@@ -245,11 +245,11 @@ struct Adapter {
         return {type(g.type),native_expression(g.start),native_expression(g.end),native_expression(g.step),bool(g.ordinality)};
     }
     BoundPlan composition_build() {
-        require(q.native_relations<=1 && q.native_binder_values<=1 && q.native_binder_types<=1,"native relation/VALUES/Binder marker");
+        require(q.native_relations<=1 && q.native_binder_values<=1 && q.native_binder_types<=1 && q.native_with_ties<=1,"native relation/VALUES/Binder marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
         BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_binder_values?21:(q.native_relations || q.native_binder_types)?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
-        for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;
+        for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;require(b.with_ties<=1,"native WITH TIES marker ABI");out.with_ties=b.with_ties;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
             require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || b.target),"native block ABI arrays");
             out.kind=static_cast<NativeQueryKind>(b.kind);if(b.kind>=3)result.native_query_version=std::max(result.native_query_version,12u);out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
@@ -313,7 +313,7 @@ struct Adapter {
             if(b.parent || b.subqueries)result.native_query_version=std::max(result.native_query_version,20u);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
-        result.relational->output_schema=result.native_blocks.back().output_schema;if(analysis_only)validate_native_analysis({result});else validate_bound_plan(result);return result;
+        result.relational->output_schema=result.native_blocks.back().output_schema;if(q.native_with_ties)result.native_query_version=23;if(analysis_only)validate_native_analysis({result});else validate_bound_plan(result);return result;
     }
     BoundPlan native_build(){
         if(q.native_blocks)return composition_build();
@@ -496,6 +496,7 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
     cspark::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        cspark::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
         cspark::require(bool(a.project_set)==bool(b.project_set) && (!a.project_set || (a.project_set->phase==b.project_set->phase && generator_signature(a.project_set->generator,b.project_set->generator))),"parameter binding changed native ProjectSet signature");
         cspark::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
         for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];cspark::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}

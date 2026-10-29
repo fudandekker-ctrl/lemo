@@ -61,7 +61,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
+    'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
@@ -78,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-lifecycle','native-with-ties','native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -364,6 +364,139 @@ def main():
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='native-lifecycle':
+            query('SET cspark.native_planning=on; SET cspark.batch_rows=4')
+            rows,errors,average_desc,_=client.query('SELECT AVG(amount) AS mean FROM business.orders')
+            assert not errors and math.isclose(float(rows[0][0]),db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0],rel_tol=1e-12),(rows,errors)
+            at=average_desc.index(b'\0',2)+1;assert struct.unpack_from('!I',average_desc,at+6)[0]==701,average_desc
+            assert query('SELECT AVG(amount) FROM business.orders WHERE user_id<0')==[[None]]
+
+            def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
+            def empty_registry(timeout=6):
+                deadline=time.monotonic()+timeout
+                while 'CSPARK_QUERIES 1 0' not in diagnostics():
+                    assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
+            def engine_stats():return {k:int(v) for k,v in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
+            query('BEGIN');failed('SELECT COUNT(*) FROM business.orders','25006');query('ROLLBACK')
+            query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
+            from test_pg_parameters import check_parameters
+            parameters=check_parameters(client,query,failed,engine_stats,empty_registry,native=True)
+            query('BEGIN READ ONLY; DECLARE native_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')
+            assert len(query('FETCH FORWARD 2 FROM native_cursor'))==2
+            assert len(query('FETCH FORWARD ALL FROM native_cursor'))==21
+            query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM native_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch; CLOSE native_cursor; COMMIT')
+            # Independent native clients use a per-connection option, never a server default.
+            options='-c cspark.native_planning=on'
+            environment=dict(os.environ,PGOPTIONS=options)
+            result=subprocess.run(list(map(str,[install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders'])),env=environment,capture_output=True,text=True,timeout=30)
+            assert result.returncode==0 and result.stdout.strip()=='1000',(result.stdout,result.stderr)
+            libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
+            pq=ctypes.CDLL(str(libraries[0]));pq.PQconnectdb.argtypes=[ctypes.c_char_p];pq.PQconnectdb.restype=ctypes.c_void_p
+            pq.PQstatus.argtypes=[ctypes.c_void_p];pq.PQstatus.restype=ctypes.c_int
+            pq.PQexec.argtypes=[ctypes.c_void_p,ctypes.c_char_p];pq.PQexec.restype=ctypes.c_void_p
+            pq.PQresultStatus.argtypes=[ctypes.c_void_p];pq.PQresultStatus.restype=ctypes.c_int
+            pq.PQgetvalue.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int];pq.PQgetvalue.restype=ctypes.c_char_p
+            pq.PQclear.argtypes=[ctypes.c_void_p];pq.PQfinish.argtypes=[ctypes.c_void_p]
+            connection=pq.PQconnectdb(('host='+str(sockets)+" port=55439 dbname=postgres user="+getpass.getuser()+" options='"+options+"'").encode())
+            assert pq.PQstatus(connection)==0
+            try:
+                result=pq.PQexec(connection,b'SELECT COUNT(*) FROM business.orders')
+                try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
+                finally:pq.PQclear(result)
+            finally:pq.PQfinish(connection)
+            empty_registry()
+            # Real native cancellation and timeout while an owned test Worker is
+            # stopped. No production fault-injection switches are installed.
+            query('PREPARE cancel_bound AS SELECT COUNT(*) FROM business.orders WHERE user_id >= $1')
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            try:
+                client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'))
+                deadline=time.monotonic()+3
+                while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+                client.cancel();time.sleep(.05)
+            finally:os.kill(worker_process.pid,signal.SIGCONT)
+            _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+            assert query('SELECT 1')==[['1']];empty_registry()
+            query("SET statement_timeout='150ms'; BEGIN READ ONLY; SAVEPOINT cancellation")
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            try:
+                client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'));time.sleep(.25)
+            finally:os.kill(worker_process.pid,signal.SIGCONT)
+            _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+            # Subtransaction abort must close remote state before ROLLBACK TO is sent.
+            empty_registry();query('ROLLBACK TO SAVEPOINT cancellation; COMMIT; SET statement_timeout=0')
+            assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            cancel_path=engine_stats();assert cancel_path['executor_entries']==0 and cancel_path['custom_scan_plans']==0,cancel_path
+            (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
+            # An actual killed Worker is replaced while the same native PG query waits.
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders\0'))
+            deadline=time.monotonic()+3
+            while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+            worker_process.kill();worker_process.wait(timeout=3)
+            start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
+            rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0]
+            assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
+            # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
+            def suspended():
+                c=Client(sockets/'.s.PGSQL.55439');clients.append(c)
+                assert not c.query('SET cspark.native_planning=on; SET cspark.batch_rows=4')[1]
+                parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
+                c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
+                rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
+            disconnected=suspended();disconnected.close();empty_registry(timeout=2)
+            killed=suspended();os.kill(killed.key[0],signal.SIGKILL);killed.socket.close();empty_registry(timeout=6)
+            deadline=time.monotonic()+10
+            while True:
+                try:replacement=Client(sockets/'.s.PGSQL.55439');break
+                except (OSError,RuntimeError):assert time.monotonic()<deadline;time.sleep(.05)
+            client=replacement;clients.append(client);query('SET cspark.native_planning=on');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            held=suspended()
+            master_process.kill();master_process.wait(timeout=5)
+            held.socket.sendall(packet(b'E',b'held_portal\0'+struct.pack('!I',0))+packet(b'H'))
+            _,errors,_,_=held.read_until(b's');assert errors and errors[0]['C']=='08006',errors
+            held.socket.sendall(packet(b'S'));held.read_until(b'Z')
+            assert query('SELECT 1')==[['1']]
+            assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
+            path=engine_stats();assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
+            (root/'native-lifecycle.json').write_text(json.dumps({'parameters':parameters,'path':path,'master_loss_sqlstate':'08006','all_connections_native':True},indent=2)+'\n')
+            print('PASS native resident Portal/parameters/cancel/lease/Worker replacement/master loss',root)
+            return
+        if args.case=='native-with-ties':
+            query('SET cspark.native_planning=on')
+            peers="(VALUES (1,10),(1,11),(1,12),(2,20),(2,21),(NULL::integer,30)) v(k,n)"
+            evidence=[]
+            def ties_check(sql,wanted):
+                rows=query(sql);assert Counter(map(tuple,rows))==Counter(map(tuple,wanted)),(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':rows})
+            ties_check('SELECT n FROM '+peers+' ORDER BY k FETCH FIRST 2 ROWS WITH TIES', [['10'],['11'],['12']])
+            ties_check('SELECT k FROM '+peers+' ORDER BY k OFFSET 1 ROW FETCH FIRST 1 ROW WITH TIES', [['1'],['1']])
+            ties_check('SELECT n FROM '+peers+' ORDER BY k DESC NULLS FIRST FETCH FIRST 1 ROW WITH TIES', [['30']])
+            ties_check('SELECT n FROM '+peers+' ORDER BY k OFFSET 9223372036854775807 ROWS FETCH FIRST 9223372036854775807 ROWS WITH TIES', [])
+            ties_check("SELECT CAST(s AS integer) FROM (VALUES ('bad')) v(s) ORDER BY s FETCH FIRST 0 ROWS WITH TIES", [])
+            ties_check("SELECT CAST(s AS integer) FROM (VALUES (1,'7'),(2,'bad')) v(k,s) ORDER BY k FETCH FIRST 1 ROW WITH TIES", [['7']])
+            rhs='(VALUES (1,7,1),(1,8,1),(1,9,2),(2,9,1)) b(k,v,s)'
+            ties_check('SELECT a.k,8 IN(SELECT b.v FROM '+rhs+' WHERE b.k=a.k ORDER BY b.s FETCH FIRST 1 ROW WITH TIES) FROM (VALUES (1),(2),(3)) a(k) ORDER BY a.k', [['1','t'],['2','f'],['3','f']])
+            ties_check('SELECT a.k,EXISTS(SELECT b.v FROM '+rhs+' WHERE b.k=a.k ORDER BY b.s FETCH FIRST 0 ROWS WITH TIES) FROM (VALUES (1),(2),(3)) a(k)', [['1','f'],['2','f'],['3','f']])
+            ties_check('SELECT a.k,(SELECT max(b.v) FROM '+rhs+' WHERE b.k=a.k ORDER BY max(b.v) FETCH FIRST 1 ROW WITH TIES) FROM (VALUES (1),(2),(3)) a(k)', [['1','9'],['2','9'],['3',None]])
+            for mode in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+mode)
+                query('PREPARE native_ties(bigint,bigint) AS SELECT k FROM '+peers+' ORDER BY k OFFSET $1 ROWS FETCH FIRST $2 ROWS WITH TIES')
+                for args,wanted in [('0,1',[['1'],['1'],['1']]),('1,1',[['1'],['1']]),('NULL,NULL',[['1'],['1'],['1'],['2'],['2'],[None]]),('0,0',[])]:
+                    ties_check('EXECUTE native_ties('+args+')',wanted)
+                for args,state in [('-1,-1','2201X'),('0,-1','2201W')]:
+                    rows,errors,_,_=client.query('EXECUTE native_ties('+args+')');assert not rows and errors and errors[0]['C']==state,(mode,args,rows,errors)
+                query('DEALLOCATE native_ties')
+            query('SET plan_cache_mode=auto')
+            statement=b'native_ties_describe'
+            client.socket.sendall(packet(b'P',statement+b'\0SELECT id FROM business.items ORDER BY amount FETCH FIRST $1 ROWS WITH TIES\0'+struct.pack('!H',1)+struct.pack('!I',20))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,description,_=client.read_until(b'Z');assert not errors and description,(errors,description)
+            query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            rows,errors,_,_=client.query('SELECT id FROM business.items ORDER BY amount FETCH FIRST 0 ROWS WITH TIES');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+            query('RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            (root/'native-with-ties.json').write_text(json.dumps({'queries':evidence,'generic_custom':True,'describe':True,'hidden_order_acl':True},indent=2)+'\n')
+            print('PASS native WITH TIES peers/offset/parameters/correlation/Describe/ACL',root)
+            return
         if args.case=='native-generators':
             query('SET cspark.native_planning=on; SET cspark.partitions=5')
             evidence=[]

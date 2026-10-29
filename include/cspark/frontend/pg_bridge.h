@@ -103,6 +103,7 @@ typedef struct CsparkPgNativeBlock {
     uint32_t parent,subqueries;
     const CsparkPgNativeSubquery *subquery;
     const CsparkPgNativeProjectSet *project_set;
+    uint32_t with_ties;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;
@@ -125,6 +126,7 @@ typedef struct CsparkPgQuery {
     uint32_t native_relations; /* v19: CROSS/USING/NATURAL/alias/DISTINCT ON Query semantics. */
     uint32_t native_binder_values; /* Query21 VALUES types come from native cells, not schema hints. */
     uint32_t native_binder_types; /* Source-only public Describe uses v19 Binder types. */
+    uint32_t native_with_ties; /* Query23: recursive FETCH WITH TIES feature. */
 } CsparkPgQuery;
 /* Composable PG plan handoff. Scan expressions name source attributes; other
  * nodes address their direct child's planned slots. PG slots end in this

@@ -552,14 +552,19 @@ M5B[工作项](native-join-strategies.md)接入口策略、显式right-build Bro
 
 ## 默认切换前的集中审计（2026-10-30）
 
-审计发现的immutable inline-only SQL scalar UDF展开现已实现并通过聚焦验收，见[工作项](native-sql-udf.md)。FETCH WITH TIES（含相关量化RHS）仍在迁移中。
+审计发现的immutable inline-only SQL scalar UDF展开现已实现并通过聚焦验收，见[工作项](native-sql-udf.md)。FETCH WITH TIES（含相关量化RHS）现已实现并通过本批聚焦验收，见[工作项](native-with-ties.md)。
 ROW有序比较仅待核旧支持证据，不能仅由native拒绝推定回归。
 其余已有原生carrier的Scalar/EXISTS/ANY/ALL、多层外引用、VALUES、owner聚合/窗口、CTE/set/series组合，
 允许符合合同的完整Single/Gather，不要求为切换穷举性能优化。
 
-Portal/Describe/参数/权限机制沿现externalExecution共享，仍需原生模式覆盖旧生命周期专项：
+Portal/Describe/参数/权限机制沿现externalExecution共享，已完成原生聚焦生命周期专项（见[工作项](native-frontend-lifecycle.md)），覆盖：
 分批FETCH、cancel/timeout/subtransaction、断连/SIGKILLlease/masterloss、UDF定义与ACL缓存失效。
 不能机械将旧fixture的全部off改on，因为部分off承担旧oracle。
 
 原生入口尚静默接受部分旧optimizer选项：必须迁移为真实固定DuckDB阶段开关，或对无精确对应的旧内部规则明确拒绝/提供迁移说明。
 master的Auto统计策略、计算键totality、RangeSort和实际分布复用各有独立范围；不能复制第二套通用关系优化器来保留旧调试规则名字。
+
+
+后续统一入口必须撤掉 `native_scope_needs_analysis` / `native_composed_query` 按函数特征分流，
+令所有准入的新native业务Query统一composition与公共Binder；SUM/AVG首批接入不作为整体完成证明。
+保留真正的公共参数/类型/权限准入，不把nominal NUMERIC占位误作放宽任意精度参数的依据。

@@ -187,6 +187,7 @@ struct NativeQueryBlock {
     uint32_t parent = 0; // Lexical query scope, zero at the root.
     std::vector<NativeQuerySubquery> subqueries;
     std::optional<NativeQueryProjectSet> project_set;
+    bool with_ties = false; // Query23: FETCH boundary peers after complete ORDER domain.
 };
 struct BoundPlan {
     uint32_t format_version = 1;

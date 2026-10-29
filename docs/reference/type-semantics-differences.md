@@ -110,3 +110,12 @@ Parquet 往返可能使 INTERVAL、纳秒或其他原生类型丢失精度/类�
 ## 实施与验证边界
 
 关系、窗口、CTE 和分布的当前共同语义见[语义参考](sql-semantics.md)，不在本页重复版本接入清单。原反例、数值样本、PG 权限差异和各版本验证引用完整保存在[历史快照](../history/type-semantics-snapshot-2026-10-27.md)与对应工作项。任何兼容行为迁移需明确影响、版本和正反例，不能从本页候选动作推断运行时已经改变。
+
+
+### 原生前端的文本整数 CAST 与有界 NUMERIC
+
+PG CoerceViaIO的TEXT→SMALLINT/INTEGER/BIGINT现映射到DuckDB原生CAST，保原IO函数权限身份；
+采用固定DuckDB字符串转换语义（包括小数字符串舍入），不宣称与PG整数输入函数逐值一致。
+有界NUMERIC参数和RANGE lexeme在绑定时拒NaN/±Infinity，FLOAT非有限值不受此变更影响。
+普通AVG整数经公共Binder定为DOUBLE并更新PG Describe；这与无约束NUMERIC参数输出仍需固定typmod是不同边界。
+源码及验证范围见[前端生命周期工作项](../work-items/native-frontend-lifecycle.md)。

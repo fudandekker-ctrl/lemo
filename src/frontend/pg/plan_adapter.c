@@ -15,6 +15,7 @@
 #include <parser/parse_relation.h>
 #include <catalog/pg_collation_d.h>
 #include <utils/array.h>
+#include <utils/numeric.h>
 #include <utils/syscache.h>
 #include <utils/acl.h>
 #include <catalog/pg_proc_d.h>
@@ -56,6 +57,11 @@ static bool function_checks(Node *node,void *opaque) {
     else if(IsA(node,WindowFunc))function=((WindowFunc *)node)->winfnoid;
     else if(IsA(node,OpExpr) || IsA(node,DistinctExpr) || IsA(node,NullIfExpr))function=get_opcode(((OpExpr *)node)->opno);
     else if(IsA(node,ScalarArrayOpExpr))function=get_opcode(((ScalarArrayOpExpr *)node)->opno);
+    if(IsA(node,CoerceViaIO)){
+        CoerceViaIO *cast=(CoerceViaIO *)node;Oid input,parameter,output;bool variable;
+        getTypeInputInfo(cast->resulttype,&input,&parameter);getTypeOutputInfo(exprType((Node *)cast->arg),&output,&variable);
+        *checks=list_append_unique_oid(*checks,input);*checks=list_append_unique_oid(*checks,output);
+    }
     if(OidIsValid(function))*checks=list_append_unique_oid(*checks,function);
     if(list_length(*checks)>10000)cspark_pg_unsupported("function permission identity limit");
     return expression_tree_walker(node,function_checks,opaque);
@@ -390,6 +396,8 @@ static CsparkPgExpr *owned_expr_impl(Node *node,Plan *owner,PlanContext *context
                 datum=value->value;null=value->isnull;
             }
         }
+        if(!null && (numeric_is_nan(DatumGetNumeric(datum)) || numeric_is_inf(DatumGetNumeric(datum))))
+            cspark_pg_unsupported("nonfinite NUMERIC RANGE value has no bounded DECIMAL representation");
         out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_range_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));
         CsparkPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=CSPARK_PG_TEXT;lexeme->type=3;lexeme->value=null?"":DatumGetCString(DirectFunctionCall1(numeric_out,datum));out->args[0]=lexeme;return out;
     }
@@ -472,6 +480,9 @@ static CsparkPgExpr *owned_expr_impl(Node *node,Plan *owner,PlanContext *context
             value=context->params->paramFetch?context->params->paramFetch(context->params,param->paramid,false,&fetched):&context->params->params[param->paramid-1];
             if(!value || value->ptype!=param->paramtype)
                 ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: parameter $%d type mismatch",param->paramid)));
+            if(param->paramtype==NUMERICOID && !value->isnull &&
+                (numeric_is_nan(DatumGetNumeric(value->value)) || numeric_is_inf(DatumGetNumeric(value->value))))
+                cspark_pg_unsupported("nonfinite NUMERIC parameter has no bounded DECIMAL representation");
             if(param->paramtype==NUMERICOID && !value->isnull && !(context->native_query && param->paramtypmod>=VARHDRSZ)){
                 char *literal=DatumGetCString(DirectFunctionCall1(numeric_out,value->value));char *dot=strchr(literal,'.');char *digit;
                 if(dot)for(digit=dot+1;*digit;++digit)if(*digit!='0')cspark_pg_unsupported("fractional unconstrained NUMERIC parameter has no fixed result scale");
@@ -482,6 +493,14 @@ static CsparkPgExpr *owned_expr_impl(Node *node,Plan *owner,PlanContext *context
             node=(Node *)makeConst(param->paramtype,param->paramtypmod,param->paramcollid,length,
                 value->isnull?(Datum)0:datumCopy(value->value,byval,length),value->isnull,byval);
         }
+    }
+    if(context->native_query && IsA(node,CoerceViaIO)){
+        CoerceViaIO *cast=(CoerceViaIO *)node;
+        if(exprType((Node *)cast->arg)!=TEXTOID ||
+            (cast->resulttype!=INT2OID && cast->resulttype!=INT4OID && cast->resulttype!=INT8OID))
+            native_unsupported("unsupported_io_cast","native textual IO CAST requires a public signed integer target");
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CAST;out->type=owned_type(cast->resulttype);
+        children(out,list_make1(cast->arg),owner,context,depth);return out;
     }
     if(IsA(node,Var)){
         Var *v=(Var *)node;
@@ -1928,6 +1947,16 @@ static bool native_integer_sum(Node *node,void *unused){
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_integer_sum,NULL,QTW_EXAMINE_SORTGROUP);
     return expression_tree_walker(node,native_integer_sum,unused);
 }
+/* AVG has a public native DOUBLE result even when PG declared NUMERIC.
+ * Route it through the existing Binder observation, not an assumed typmod. */
+static bool native_average(Node *node,void *unused){
+    if(!node)return false;check_stack_depth();Oid function=InvalidOid;
+    if(IsA(node,Aggref))function=((Aggref *)node)->aggfnoid;
+    else if(IsA(node,WindowFunc) && ((WindowFunc *)node)->winagg)function=((WindowFunc *)node)->winfnoid;
+    if(OidIsValid(function) && get_func_namespace(function)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(function),"avg"))return true;
+    if(IsA(node,Query))return query_tree_walker((Query *)node,native_average,NULL,QTW_EXAMINE_SORTGROUP);
+    return expression_tree_walker(node,native_average,unused);
+}
 static void native_prepare_query_types(ParseState *pstate,Query *query);
 void cspark_pg_prepare_native_query(ParseState *pstate,Query *query) {
     if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);
@@ -2172,7 +2201,7 @@ static bool native_extended_aggregate(Node *node,void *opaque) {
     (void)opaque;if(!node)return false;check_stack_depth();
     if(IsA(node,GroupingFunc))return true;
     if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;const char *name=get_func_name(a->aggfnoid);
-        return (name && !strcmp(name,"count") && list_length(a->args)>1) || a->aggdistinct || a->aggfilter || a->aggorder || !name ||
+        return (name && !strcmp(name,"avg")) || (name && !strcmp(name,"count") && list_length(a->args)>1) || a->aggdistinct || a->aggfilter || a->aggorder || !name ||
             (strcmp(name,"count") && strcmp(name,"sum") && strcmp(name,"min") && strcmp(name,"max") && strcmp(name,"avg"));}
     if(IsA(node,Query))return query_tree_walker((Query *)node,native_extended_aggregate,NULL,0);
     return expression_tree_walker(node,native_extended_aggregate,NULL);
@@ -2406,7 +2435,6 @@ static void native_scope_permissions(QueryScope *scope,List **seen) {
     Query *q=scope->query;
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasRecursive || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires nonrecursive read-only SELECT scopes");
     {uint32 phase;(void)native_target_series(q,&phase);}
-    if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->securityQuals || r->lateral || r->security_barrier)native_unsupported("unsupported_security","native composition security/lateral qualifiers unsupported");}
@@ -2419,7 +2447,7 @@ static void native_block_terminal(Query *q,PlanContext *context,CsparkPgNativeBl
     foreach(cell,q->sortClause){SortGroupClause *order=lfirst_node(SortGroupClause,cell);Oid function=get_opcode(order->sortop);char *name=get_opname(order->sortop);
         if(!name || get_func_namespace(function)!=PG_CATALOG_NAMESPACE || (strcmp(name,"<") && strcmp(name,">")))native_unsupported("unsupported_order_operator","native ORDER BY requires built-in direction");
         orders[i].expression=owned_expr(get_sortgroupclause_expr(order,q->targetList),NULL,context,0);orders[i].descending=!strcmp(name,">");orders[i].nulls_first=order->nulls_first;++i;}
-    b->order=orders;b->has_slice=q->limitOffset || q->limitCount;
+    b->order=orders;b->has_slice=q->limitOffset || q->limitCount;b->with_ties=q->limitOption==LIMIT_OPTION_WITH_TIES;
     if(q->limitOffset){bool null=false;int64 value=native_slice_value(q->limitOffset,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE),errmsg("OFFSET must not be negative")));b->offset=null?0:value;}
     if(q->limitCount){bool null=false;int64 value=native_slice_value(q->limitCount,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),errmsg("LIMIT must not be negative")));b->has_limit=!null;b->limit=null?0:value;}
 }
@@ -2543,7 +2571,8 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
     seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     context->native_query=true;context->native_composition=true;NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.aliases=context->aliases;out.outputs=build.blocks[root-1].outputs;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;out.native_relations=native_relation_feature((Node *)query,NULL);seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=native_integer_sum((Node *)query,NULL);
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.aliases=context->aliases;out.outputs=build.blocks[root-1].outputs;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;out.native_relations=native_relation_feature((Node *)query,NULL);seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=native_integer_sum((Node *)query,NULL) || native_average((Node *)query,NULL);
+    for(uint32 i=0;i<build.count;++i)out.native_with_ties|=build.blocks[i].with_ties;
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response.
@@ -2634,7 +2663,8 @@ static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool o
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,NIL,context);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);
     context->validating=true;context->native_query=true;context->native_composition=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.aliases=context->aliases;query.outputs=build.blocks[root-1].outputs;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;query.native_relations=native_relation_feature((Node *)scope->query,NULL);seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=native_integer_sum((Node *)scope->query,NULL);
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.aliases=context->aliases;query.outputs=build.blocks[root-1].outputs;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;query.native_relations=native_relation_feature((Node *)scope->query,NULL);seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=native_integer_sum((Node *)scope->query,NULL) || native_average((Node *)scope->query,NULL);
+    for(uint32 i=0;i<build.count;++i)query.native_with_ties|=build.blocks[i].with_ties;
     return cspark_pg_describe_native(&query);
 }
 static Node *native_apply_expression(Node *node,void *opaque){
@@ -2690,7 +2720,7 @@ static void native_prepare_set_types(ParseState *pstate,Query *query,Node *node)
 }
 static bool native_scope_needs_analysis(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);bool values=false;ListCell *cell;
-    values=scope->query->hasTargetSRFs || native_integer_sum((Node *)scope->query,NULL) || scope->query->hasSubLinks || native_relation_feature((Node *)scope->query,NULL);
+    values=native_average((Node *)scope->query,NULL) || scope->query->limitOption==LIMIT_OPTION_WITH_TIES || scope->query->hasTargetSRFs || native_integer_sum((Node *)scope->query,NULL) || scope->query->hasSubLinks || native_relation_feature((Node *)scope->query,NULL);
     foreach(cell,scope->query->rtable)if(((RangeTblEntry *)lfirst(cell))->rtekind==RTE_VALUES || ((RangeTblEntry *)lfirst(cell))->rtekind==RTE_FUNCTION)values=true;
     foreach(cell,scope->native_sublinks)values|=native_scope_needs_analysis(((NativeSubLinkScope *)lfirst(cell))->scope,seen);foreach(cell,scope->ctes)values|=native_scope_needs_analysis(lfirst(cell),seen);for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])values|=native_scope_needs_analysis(scope->children[i],seen);return values;
 }
@@ -2724,7 +2754,7 @@ static void native_prepare_query_types(ParseState *pstate,Query *query){
 }
 
 static bool native_composed_query(Query *q) {
-    if(native_relation_feature((Node *)q,NULL) || native_integer_sum((Node *)q,NULL))return true;
+    if(q->limitOption==LIMIT_OPTION_WITH_TIES || native_relation_feature((Node *)q,NULL) || native_integer_sum((Node *)q,NULL))return true;
     ListCell *cell;if(q->hasTargetSRFs || q->hasSubLinks || q->groupingSets || q->hasWindowFuncs || q->cteList || q->setOperations || q->distinctClause || native_extended_aggregate((Node *)q,NULL))return true;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE || r->rtekind==RTE_VALUES || r->rtekind==RTE_FUNCTION)return true;}return false;
 }
@@ -2738,7 +2768,6 @@ static PlannedStmt *plan_native_query(Query *q) {
     if(!native_composed_query(q) && (q->hasSubLinks || q->cteList))native_unsupported("unsupported_subquery","native subqueries and CTEs are not supported");
     if(!native_composed_query(q) && q->setOperations)native_unsupported("unsupported_set_operation","native set operations are not supported");
     if(!native_composed_query(q) && q->distinctClause)native_unsupported("unsupported_distinct","native SELECT DISTINCT is not supported");
-    if(q->limitOption==LIMIT_OPTION_WITH_TIES)native_unsupported("unsupported_with_ties","native FETCH WITH TIES is not supported");
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     bool composed=native_composed_query(q);
     if(!composed && (!q->jointree || list_length(q->jointree->fromlist)!=1))
@@ -2780,8 +2809,9 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     check_function_permissions(q->externalFunctionChecks);
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(cspark_native_planning) {
-        if(XactIsoLevel!=XACT_READ_COMMITTED || (IsTransactionBlock() && !XactReadOnly))
-            cspark_pg_unsupported("native business reads require READ COMMITTED and autocommit or BEGIN READ ONLY");
+        if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("native business reads require READ COMMITTED");
+        if(IsTransactionBlock() && !XactReadOnly)
+            ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
         ExecCheckPermissions(q->rtable,q->rteperminfos,true);
         return plan_native_query(q);
     }
