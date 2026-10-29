@@ -244,6 +244,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         grpc::ServerBuilder builder;
         builder.SetMaxReceiveMessageSize(static_cast<int>(metadata_limit + 1024));
         builder.SetMaxSendMessageSize(static_cast<int>(metadata_limit + 1024));
+        // Each advertised endpoint identifies exactly one live incarnation.
+        builder.AddChannelArgument(GRPC_ARG_ALLOW_REUSEPORT, 0);
         builder.AddChannelArgument(GRPC_ARG_MAX_CONCURRENT_STREAMS, 128);
         builder.AddChannelArgument(GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS, static_cast<int>(options.connection_limit));
         int port = 0;

@@ -43,3 +43,27 @@
 ## 固定提交的归档校验
 
 BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。Gitiles 的动态归档包含生成时刻的 tar 时间戳，两次获取的归档摘要不同，不适合作为固定下载摘要；改用官方 GitHub 镜像同一提交的 codeload 归档，SHA-256 为 `b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e`。实际读取官方提交 JSON，并对归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，Gitiles 和 GitHub 归档重构出的根树均为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。
+
+## 单端点 incarnation 唯一性修正
+
+固定gRPC1.76.0的`src/core/lib/iomgr/tcp_server_posix.cc::tcp_server_create`与
+`src/core/lib/event_engine/posix_engine/tcp_socket_utils.cc`默认按平台支持开启SO_REUSEPORT；
+本项目原ServerBuilder未覆盖。上游`test/core/surface/server_chttp2_test.cc::AddSamePortTwice`
+显式设置`GRPC_ARG_ALLOW_REUSEPORT=0`后要求重复监听失败。
+`src/cpp/server/server_cc.cc::ShutdownInternal`与`src/core/server/server.cc::StopListening`
+则停止监听、发送GOAWAY并等待关闭；不能据源码假定已析构server仍活跃。
+
+本机诊断`runs/test-runner/20261029T202701Z-4585a0f7/endpoint-probe.log`证明两个活跃
+NetworkServer可接受同一endpoint，32个新独立连接全部命中第二incarnation。
+这违反现有endpoint唯一对应活跃incarnation以及endpoint-keyed缓存Channel的前提。
+修正为ServerBuilder显式`GRPC_ARG_ALLOW_REUSEPORT=0`；保留客户端Channel缓存及其本地subchannel pool，
+不改变协议、状态权威、超时、重试或恢复策略。临时artifact路由trace已删除。
+
+永久聚焦测试`transport_endpoint_reuse`使用`--endpoint-reuse-only`：要求重复bind拒绝，
+原server控制/文件读取保持正确，stop/join后同端口replacement可通过已有控制和数据Channel读取新身份/内容。
+准备报告`20261029T202855Z-f8f3d1ad`通过；运行报告`20261029T202915Z-7407a357`
+中，端点合同、完整transport、旧typed执行、原生INSERT及raw/子查询网络交互通过。
+
+此前typed_execution两次外部源读取分别报CANCELLED和unknown-or-retired，后续带trace一轮通过；
+上述probe仅证明一个可造成错误路由的端点漏洞，尚未证明它是这两次失败的根因。
+不以单轮通过关闭该诊断，也不通过提高超时或放宽断言取得通过。

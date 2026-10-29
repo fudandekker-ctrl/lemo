@@ -9,6 +9,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -26,10 +27,37 @@ void wait_for(const std::function<bool()> &predicate) {
     }
 }
 }
-int main() {
+int main(int argc,char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-grpc-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        if(argc==2 && std::string(argv[1])=="--endpoint-reuse-only") {
+            NetworkServer first({"127.0.0.1",0},"127.0.0.1",root/"first");first.start();
+            const auto endpoint=first.endpoint();
+            check(RpcClient(endpoint,3000).health()==first.incarnation(),"first endpoint identity differs");
+            const auto original=root/"original.bin",updated=root/"replacement.bin";
+            {std::ofstream out(original);out<<"first";}
+            {std::ofstream out(updated);out<<"second";}
+            first.publish("identity",original);
+            RpcClient client(endpoint,3000);
+            client.download("identity",5,root/"before.bin");
+            bool rejected=false;
+            try{NetworkServer second(endpoint,endpoint.host,root/"second");second.start();}
+            catch(const std::exception &){rejected=true;}
+            check(rejected,"two live server incarnations accepted the same endpoint");
+            check(client.health()==first.incarnation(),"failed duplicate bind changed original control route");
+            client.download("identity",5,root/"after.bin");
+            const auto contents=[](const fs::path &path){std::ifstream in(path);return std::string(std::istreambuf_iterator<char>(in),{});};
+            check(contents(root/"before.bin")=="first" && contents(root/"after.bin")=="first",
+                "failed duplicate bind changed original artifact route");
+            first.stop();first.join();
+            NetworkServer replacement(endpoint,endpoint.host,root/"replacement");replacement.publish("identity",updated);replacement.start();
+            check(client.health()==replacement.incarnation(),"cached control channel routed to retired incarnation");
+            client.download("identity",6,root/"new.bin");
+            check(contents(root/"new.bin")=="second","cached data channel routed to retired incarnation");
+            replacement.stop();replacement.join();fs::remove_all(root);return 0;
+        }
+        check(argc==1,"unknown transport test arguments");
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
         auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server",
