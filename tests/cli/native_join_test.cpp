@@ -90,7 +90,12 @@ int main(int argc,char **argv){
                 options.insert(options.end(),extra.begin(),extra.end());
                 std::vector<std::string> explain{argv[1],"explain"};explain.insert(explain.end(),options.begin(),options.end());const auto shown=launch(explain,root/(name+"-explain.log"));check(shown.first==0,"native Join explain failed: "+shown.second);
                 if(!empty_build && (kind==NativeJoinKind::Inner || kind==NativeJoinKind::Left)){
-                    const auto counts=exchanges(shown.second);if(strategy=="broadcast-right")check(counts.second>=1 && !counts.first,"forced broadcast not reflected in Exchanges: "+shown.second);else check(counts.first>=2 && !counts.second,"forced Shuffle not reflected in Exchanges: "+shown.second);
+                    const auto counts=exchanges(shown.second);
+                    if(strategy=="broadcast-right")check(counts.second>=1 && !counts.first,"forced broadcast not reflected in Exchanges: "+shown.second);
+                    else if(strategy=="shuffle")check(counts.first>=2 && !counts.second,"forced Shuffle not reflected in Exchanges: "+shown.second);
+                    else check(counts.second>=1 && !counts.first && shown.second.find("auto MapJoin")!=std::string::npos &&
+                        shown.second.find("port=2 stored_bytes=")!=std::string::npos && shown.second.find("rows_upper=5")!=std::string::npos,
+                        "known-statistics Auto did not broadcast the smaller fixed right source: "+shown.second);
                 }
                 const auto job=root/name;std::vector<std::string> execute{argv[1],"sql",job.string()};execute.insert(execute.end(),options.begin(),options.end());execute.insert(execute.end(),{"--worker",first.endpoint().str(),"--worker",second.endpoint().str()});const auto done=launch(execute,root/(name+"-execute.log"));check(done.first==0,"native Join execution failed: "+done.second);
                 const auto operation=kind==NativeJoinKind::Inner?" JOIN ":kind==NativeJoinKind::Left?" LEFT JOIN ":kind==NativeJoinKind::Right?" RIGHT JOIN ":" FULL JOIN ";
@@ -100,7 +105,7 @@ int main(int argc,char **argv){
                 return shown.second;
             };
             for(const auto &strategy:{"shuffle","broadcast-right"})for(const auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left})run(kind,strategy,false,std::string(strategy)+(kind==NativeJoinKind::Inner?"-inner":"-left"));
-            const auto automatic=run(NativeJoinKind::Inner,"auto",false,"auto-inner");check(automatic.find("Auto")!=std::string::npos && automatic.find("conservative")!=std::string::npos,"Auto Join implied an unimplemented size threshold");
+            const auto automatic=run(NativeJoinKind::Inner,"auto",false,"auto-inner");check(automatic.find("stored_bytes=")!=std::string::npos && exchanges(automatic).second>=1,"Auto CLI did not consume fixed statistics and select Broadcast");
             const auto protected_rules=run(NativeJoinKind::Inner,"broadcast-right",false,"native-optimizer-protected",
                 {"--native-optimizer-rule","join-order=on","--native-optimizer-rule","build-side-probe-side=on","--native-optimizer-rule","filter-pushdown=off"});
             check(protected_rules.find("mandatory right-build protection")!=std::string::npos &&

@@ -13,6 +13,7 @@
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
@@ -23,6 +24,7 @@
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <algorithm>
 #include <map>
@@ -41,6 +43,81 @@ bool partition_local(d::LogicalOperator &op) {
     if (op.type == O::LOGICAL_GET) return op.children.empty();
     return (op.type == O::LOGICAL_FILTER || op.type == O::LOGICAL_PROJECTION || native_partial_aggregate(op)) &&
         op.children.size() == 1 && partition_local(*op.children[0]);
+}
+bool total_row_local(d::LogicalOperator &node) {
+    using O=d::LogicalOperatorType;
+    if(node.type==O::LOGICAL_GET){const auto &get=node.Cast<d::LogicalGet>();return node.children.empty() && !get.function.filter_pushdown && !get.dynamic_filters;}
+    if((node.type!=O::LOGICAL_FILTER && node.type!=O::LOGICAL_PROJECTION) || node.children.size()!=1)return false;
+    bool total=true;d::LogicalOperatorVisitor::EnumerateExpressions(node,[&](d::unique_ptr<d::Expression> *value){total=total && !(*value)->CanThrow() && !(*value)->IsVolatile() && (*value)->IsConsistent();});
+    return total && total_row_local(*node.children[0]);
+}
+bool total_side_key(const d::Expression &expression,d::LogicalOperator &child) {
+    if(expression.CanThrow() || expression.IsVolatile() || !expression.IsConsistent())return false;
+    const auto bindings=child.GetColumnBindings();bool found=false,valid=true;
+    d::ExpressionIterator::VisitExpression<d::BoundColumnRefExpression>(expression,[&](const auto &ref){
+        found=true;valid=valid && !ref.Depth() && std::find(bindings.begin(),bindings.end(),ref.Binding())!=bindings.end();
+    });
+    return found && valid;
+}
+bool materialize_join_key(d::Connection &connection,NativeLogicalPlan &plan,d::Binder &binder,uint32_t buckets) {
+    using O=d::LogicalOperatorType;auto *node=plan.root.get();
+    while(node->children.size()==1 && (node->type==O::LOGICAL_PROJECTION || node->type==O::LOGICAL_FILTER || node->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY))node=node->children[0].get();
+    if(node->type!=O::LOGICAL_COMPARISON_JOIN || node->children.size()!=2)return false;
+    auto &join=node->Cast<d::LogicalComparisonJoin>();using J=d::JoinType;
+    if(join.join_type!=J::INNER && join.join_type!=J::LEFT && join.join_type!=J::RIGHT && join.join_type!=J::OUTER && join.join_type!=J::SEMI && join.join_type!=J::ANTI && join.join_type!=J::RIGHT_SEMI && join.join_type!=J::RIGHT_ANTI)return false;
+    if(!total_row_local(*join.children[0]) || !total_row_local(*join.children[1]))return false;
+    const auto existing=native_distribution_requirements(join,buckets,true).front();
+    if(existing.children[0].kind==NativeDistributionKind::Hash && existing.children[1].kind==NativeDistributionKind::Hash)return false;
+    for(auto &condition:join.conditions){
+        if(!condition.IsComparison() || (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM))continue;
+        const auto &left=condition.GetLHS(),&right=condition.GetRHS();
+        if(left.GetReturnType()!=right.GetReturnType() || !native_join_hash_type(left.GetReturnType(),true) || !total_side_key(left,*join.children[0]) || !total_side_key(right,*join.children[1]))continue;
+        const auto old_types=plan.root->types;
+        // Keep every original child field at the same position. Freeze implicit
+        // Join maps before appending hidden keys (projection_placement invariant).
+        for(size_t side=0;side<2;++side){
+            auto &key=side?condition.RightReference():condition.LeftReference();
+            if(key->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF)continue;
+            auto &child=join.children[side];const auto old_bindings=child->GetColumnBindings();
+            auto &map=side?join.right_projection_map:join.left_projection_map;
+            if(map.empty())for(size_t i=0;i<old_bindings.size();++i)map.emplace_back(i);
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            for(size_t i=0;i<old_bindings.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(child->types[i],old_bindings[i]));
+            const auto key_type=key->GetReturnType();fields.push_back(key->Copy());
+            const auto index=binder.GenerateTableIndex();
+            auto projection=d::make_uniq<d::LogicalProjection>(index,std::move(fields));
+            projection->children.push_back(std::move(child));projection->ResolveOperatorTypes();child=std::move(projection);
+            d::vector<d::ColumnBinding> visible;const auto replacement=child->GetColumnBindings();
+            visible.insert(visible.end(),replacement.begin(),replacement.begin()+old_bindings.size());
+            d::ColumnBindingReplacer replacer;replacer.AddReplacements(old_bindings,visible);replacer.stop_operator=*child;replacer.VisitOperator(*plan.root);
+            key=d::make_uniq<d::BoundColumnRefExpression>(key_type,replacement.back());
+        }
+        // Scan proxies have no dynamic pushdown targets; min/max metadata can
+        // still refer to the old key expression and must not survive this rewrite.
+        join.filter_pushdown.reset();plan.root->ResolveOperatorTypes();
+        require(plan.root->types==old_types,"hidden Join key changed public output types");
+        d::Planner::VerifyPlan(*connection.context,plan.root);return true;
+    }
+    return false;
+}
+void flip_join_preserving_output(d::Connection &connection,NativeLogicalPlan &plan,d::LogicalComparisonJoin &join,d::Binder &binder) {
+    // Adapt pinned build_probe_side_optimizer.cpp::FlipChildren. The native
+    // Binder already reserved indexes above this copied graph.
+    const auto old_bindings=plan.root->GetColumnBindings();const auto old_types=plan.root->types;
+    require(plan.names.size()==old_bindings.size() && old_types.size()==old_bindings.size(),"Auto Join output signature");
+    // Planning proxies opt out of scan filter pushdown, so no dynamic target
+    // set exists. The kernel can still attach RHS min/max/perfect-hash info
+    // without probe targets; discard that direction-specific optimization.
+    join.filter_pushdown.reset();
+    std::swap(join.children[0],join.children[1]);join.join_type=d::InverseJoinType(join.join_type);
+    for(auto &condition:join.conditions){require(condition.IsComparison(),"Auto Join flip requires comparison conditions");auto left=condition.RightReference()->Copy(),right=condition.LeftReference()->Copy();condition=d::JoinCondition(std::move(left),std::move(right),d::FlipComparisonExpression(condition.GetComparisonType()));}
+    std::swap(join.left_projection_map,join.right_projection_map);
+    plan.root->ResolveOperatorTypes();
+    d::vector<d::unique_ptr<d::Expression>> output;
+    const auto available=plan.root->GetColumnBindings();
+    for(size_t i=0;i<old_bindings.size();++i){require(std::find(available.begin(),available.end(),old_bindings[i])!=available.end(),"Auto Join flip lost output binding");output.push_back(d::make_uniq<d::BoundColumnRefExpression>(plan.names[i],old_types[i],old_bindings[i]));}
+    auto restore=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(output));restore->children.push_back(std::move(plan.root));restore->ResolveOperatorTypes();plan.root=std::move(restore);
+    require(plan.root->types==old_types,"Auto Join flip changed output types");d::Planner::VerifyPlan(*connection.context,plan.root);
 }
 bool null_extension_pipeline(d::LogicalOperator &op) {
     using O = d::LogicalOperatorType;
@@ -128,6 +205,22 @@ bool exchange_types_supported(const d::vector<d::LogicalType> &types) {
         throw;
     }
 }
+std::optional<NativeJoinDecision> auto_broadcast_candidate(d::LogicalOperator &root,const std::vector<NativeSourceFiles> &sources,uint32_t buckets,const NativeJoinSelector &selector) {
+    if(!selector)return {};
+    auto *node=&root;using O=d::LogicalOperatorType;
+    while((node->type==O::LOGICAL_PROJECTION || node->type==O::LOGICAL_FILTER) && node->children.size()==1)node=node->children[0].get();
+    if(node->type!=O::LOGICAL_COMPARISON_JOIN || node->children.size()!=2)return {};
+    const auto &join=node->Cast<d::LogicalComparisonJoin>();using J=d::JoinType;
+    if((join.join_type!=J::INNER && join.join_type!=J::SEMI && join.join_type!=J::RIGHT_SEMI) || !total_row_local(*node->children[0]) || !total_row_local(*node->children[1]) || !std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}))return {};
+    const auto demands=native_distribution_requirements(*node,buckets,true).front();
+    if(demands.children.size()!=2 || demands.children[0].kind!=NativeDistributionKind::Hash || demands.children[1].kind!=NativeDistributionKind::Hash || !exchange_types_supported(node->children[0]->types) || !exchange_types_supported(node->children[1]->types))return {};
+    const auto left=native_fragment_sources(*node->children[0]),right=native_fragment_sources(*node->children[1]);
+    if(left.size()!=1 || right.size()!=1 || left[0].port==right[0].port)return {};
+    NativeJoinFacts facts;facts.buckets=buckets;
+    for(size_t side=0;side<2;++side){const auto port=side?right[0].port:left[0].port;const auto source=std::find_if(sources.begin(),sources.end(),[&](const auto &value){return value.source.port==port;});require(source!=sources.end(),"Auto source statistics missing");facts.sides[side].port=port;facts.sides[side].statistics=source->statistics;facts.sides[side].build_allowed=join.join_type==J::INNER || (side==1 && join.join_type==J::SEMI) || (side==0 && join.join_type==J::RIGHT_SEMI);}
+    auto decision=selector(facts);if(decision){const auto side=decision->build_port==facts.sides[0].port?0:decision->build_port==facts.sides[1].port?1:2;require(side<2 && facts.sides[side].build_allowed,"Auto Join selector returned illegal build source");}
+    return decision;
+}
 bool split_window_groups(d::Connection &connection,NativeLogicalPlan &consumer,
     d::unique_ptr<d::LogicalOperator> &slot,d::Binder &binder) {
     auto &window=slot->Cast<d::LogicalWindow>();
@@ -168,14 +261,14 @@ bool split_window_groups(d::Connection &connection,NativeLogicalPlan &consumer,
     return true;
 }
 ExecutionPlan complete_native_region(d::Connection &connection,NativeLogicalPlan &consumer,
-    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,const char *reason,JoinStrategy strategy) {
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,const char *reason,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
     PlanTask task;task.id=0;std::vector<NativeTaskSource> inputs;
     for(const auto &source:sources) {
         auto statement=d::make_uniq<d::SelectStatement>();
         statement->node=connection.TableFunction(native_source_function(source.source.port))->GetQueryNode();
         auto producer=plan_native_query(connection,std::move(statement));
-        auto child=lower_native_query(connection,producer,{source},source.source.schema,buckets,strategy);
+        auto child=lower_native_query(connection,producer,{source},source.source.schema,buckets,strategy,join_selector);
         const auto parent=append_stages(result,std::move(child));
         gather_input(result,task,parent,source.source.port);inputs.push_back(source.source);
     }
@@ -195,9 +288,9 @@ bool contains_set_operations(d::LogicalOperator &root) {
     return false;
 }
 ExecutionPlan complete_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
-    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,JoinStrategy strategy) {
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     auto result=complete_native_region(connection,consumer,sources,std::move(output),buckets,
-        "native materialized CTE region / complete Gather / one shared producer per Attempt",strategy);
+        "native materialized CTE region / complete Gather / one shared producer per Attempt",strategy,join_selector);
     require(result.stages.back().native_fragment->composition,"retained CTE requires composition capability");
     return result;
 }
@@ -219,7 +312,7 @@ bool total_cte_producer(d::LogicalOperator &root) {
     return total;
 }
 ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
-    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,d::Binder &binder,JoinStrategy strategy) {
+    const std::vector<NativeSourceFiles> &sources,Schema output,uint32_t buckets,d::Binder &binder,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     auto slot=materialized_slot(consumer.root);require(slot,"materialized CTE producer missing");
     auto &candidate=(*slot)->Cast<d::LogicalMaterializedCTE>();
     size_t reference_count=0;
@@ -229,7 +322,7 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
     };count(*candidate.children[1]);
     if(reference_count<2 || !total_cte_producer(*candidate.children[0]) ||
         !exchange_types_supported(candidate.children[0]->types)) {
-        auto result=complete_cte_region(connection,consumer,sources,std::move(output),buckets,strategy);
+        auto result=complete_cte_region(connection,consumer,sources,std::move(output),buckets,strategy,join_selector);
         result.strategy_reason+=" / retained demand-sensitive or unproved CTE producer";return result;
     }
     auto retained=std::move(*slot);auto &cte=retained->Cast<d::LogicalMaterializedCTE>();
@@ -249,7 +342,7 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
     for(const auto &source:sources){available.emplace(source.source.port,source);ports.insert(source.source.port);}
     std::vector<NativeSourceFiles> producer_sources;
     for(const auto &definition:native_fragment_sources(*producer.root))producer_sources.push_back(available.at(definition.port));
-    auto producer_plan=lower_native_query(connection,producer,producer_sources,schema,buckets,strategy);
+    auto producer_plan=lower_native_query(connection,producer,producer_sources,schema,buckets,strategy,join_selector);
     *slot=std::move(cte.children[1]);
     std::set<std::string> references;
     std::map<uint64_t,d::unique_ptr<d::QueryNode>> queries;
@@ -286,7 +379,7 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
     require(!references.empty(),"materialized CTE has no retained consumer");
     std::vector<NativeSourceFiles> body_sources;
     for(const auto &definition:native_fragment_sources(*consumer.root))body_sources.push_back(available.at(definition.port));
-    auto body_plan=lower_native_query(connection,consumer,body_sources,std::move(output),buckets,strategy);
+    auto body_plan=lower_native_query(connection,consumer,body_sources,std::move(output),buckets,strategy,join_selector);
     ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
     const auto parent_id=append_stages(result,std::move(producer_plan));
     result.result_stage=append_stages(result,std::move(body_plan));
@@ -374,7 +467,7 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
 }
 } // namespace
 ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets,JoinStrategy strategy) {
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     require(plan.root && buckets && buckets <= 4096, "missing graph/invalid buckets");
     require(strategy==JoinStrategy::Auto || strategy==JoinStrategy::Shuffle || strategy==JoinStrategy::BroadcastRight,"unknown native Join strategy");
     // Verify the caller's fixed source contracts against actual graph proxies before cutting.
@@ -413,14 +506,24 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     // Keep any enclosing CTE/Join/window region closed instead of treating this
     // as UNION ALL concatenation or a single-input DISTINCT bucket.
     if(native_generator_graph(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-        "native streaming generator region / complete Gather / closed input domain",strategy);
+        "native streaming generator region / complete Gather / closed input domain",strategy,join_selector);
     if(native_subquery_graph(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-        "native subquery region / complete Gather / closed Mark Single Delim domain",strategy);
+        "native subquery region / complete Gather / closed Mark Single Delim domain",strategy,join_selector);
     if(native_values_graph(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-        "native VALUES region / complete Gather / source-dependent cell domain",strategy);
+        "native VALUES region / complete Gather / source-dependent cell domain",strategy,join_selector);
     if(contains_set_operations(*consumer.root))return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-        "native INTERSECT/EXCEPT region / complete Gather / native bag and NULL equality",strategy);
-    if(retained_cte(*consumer.root))return distributed_cte_region(connection,consumer,sources,std::move(output_schema),buckets,*binder,strategy);
+        "native INTERSECT/EXCEPT region / complete Gather / native bag and NULL equality",strategy,join_selector);
+    if(retained_cte(*consumer.root))return distributed_cte_region(connection,consumer,sources,std::move(output_schema),buckets,*binder,strategy,join_selector);
+    connection.context->RunFunctionInTransaction([&]{materialize_join_key(connection,consumer,*binder,buckets);});
+    // Memoize only this immutable copied node. Recursive copies may inspect
+    // again; selectors are pure facts-to-decision functions.
+    std::map<const d::LogicalOperator *,std::optional<NativeJoinDecision>> choices;
+    const auto choose=[&](d::LogicalOperator &node)->std::optional<NativeJoinDecision>{
+        auto *key=&node;
+        while((key->type==d::LogicalOperatorType::LOGICAL_PROJECTION || key->type==d::LogicalOperatorType::LOGICAL_FILTER) && key->children.size()==1)key=key->children[0].get();
+        const auto found=choices.find(key);if(found!=choices.end())return found->second;
+        auto decision=auto_broadcast_candidate(*key,sources,buckets,join_selector);choices.emplace(key,decision);return decision;
+    };
     auto *global=consumer.root.get();
     auto *global_slot=&consumer.root;
     using Global=d::LogicalOperatorType;
@@ -431,7 +534,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         global_slot=&global->children[0];global=global_slot->get();
     }
     if(global->type==Global::LOGICAL_WINDOW && split_window_groups(connection,consumer,*global_slot,*binder))
-        return lower_native_query(connection,consumer,sources,std::move(output_schema),buckets,strategy);
+        return lower_native_query(connection,consumer,sources,std::move(output_schema),buckets,strategy,join_selector);
     if(global->type==Global::LOGICAL_UNION && !global->Cast<d::LogicalSetOperation>().setop_all) {
         d::vector<d::unique_ptr<d::Expression>> targets;
         const auto bindings=global->GetColumnBindings();
@@ -441,18 +544,18 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         distinct->children.push_back(std::move(*global_slot));distinct->ResolveOperatorTypes();*global_slot=std::move(distinct);global=global_slot->get();
     }
     if(global->type==Global::LOGICAL_AGGREGATE_AND_GROUP_BY && !native_partial_aggregate(*global) &&
-        (strategy==JoinStrategy::BroadcastRight || !native_partitioned_group_key(*global,buckets)))
-        return lower_native_aggregate(connection,consumer,sources,std::move(output_schema),buckets,strategy);
+        (strategy==JoinStrategy::BroadcastRight || (strategy==JoinStrategy::Auto && choose(*global->children[0])) || !native_partitioned_group_key(*global,buckets)))
+        return lower_native_aggregate(connection,consumer,sources,std::move(output_schema),buckets,strategy,join_selector);
     if((global->type==Global::LOGICAL_ORDER_BY || global->type==Global::LOGICAL_TOP_N || global->type==Global::LOGICAL_LIMIT) &&
         !filter_prefix && !partial_prefix)
     {
-        auto result=lower_native_order(connection,consumer,sources,std::move(output_schema),buckets,false,strategy);
+        auto result=lower_native_order(connection,consumer,sources,std::move(output_schema),buckets,false,strategy,join_selector);
         complete_nested_order(connection,result);return result;
     }
     if(global->type==Global::LOGICAL_UNION && !partial_prefix) {
         if(!exchange_types_supported(global->types))
             return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-                "native UNION region / complete Gather / internal types retained until public projection",strategy);
+                "native UNION region / complete Gather / internal types retained until public projection",strategy,join_selector);
         ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
         const auto old_bindings=global->GetColumnBindings();const auto schema=native_intermediate_schema(global->types);
         std::vector<uint32_t> parents;
@@ -469,7 +572,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             });
             std::vector<NativeSourceFiles> active;
             for(const auto &definition:native_fragment_sources(*producer.root))active.push_back(*by_port.at(definition.port));
-            parents.push_back(append_stages(result,lower_native_query(connection,producer,active,schema,buckets,strategy)));
+            parents.push_back(append_stages(result,lower_native_query(connection,producer,active,schema,buckets,strategy,join_selector)));
         }
         uint32_t port=1;while(port<=128 && by_port.count(port))++port;
         require(port<=128,"no free UNION ALL input port");
@@ -503,7 +606,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     if(global->type==Global::LOGICAL_UNION || global_unary) {
         for(const auto &child:global->children)if(!exchange_types_supported(child->types))
             return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-                "native composition region / complete Gather / internal types retained until public projection",strategy);
+                "native composition region / complete Gather / internal types retained until public projection",strategy,join_selector);
         ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
         PlanTask task;task.id=0;std::vector<NativeTaskSource> inputs;
         std::set<uint32_t> ports;for(const auto &source:sources)ports.insert(source.source.port);
@@ -522,7 +625,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             });
             std::vector<NativeSourceFiles> active;
             for(const auto &definition:native_fragment_sources(*producer.root))active.push_back(*by_port.at(definition.port));
-            auto lowered=lower_native_query(connection,producer,active,schema,buckets,strategy);
+            auto lowered=lower_native_query(connection,producer,active,schema,buckets,strategy,join_selector);
             const auto parent=append_stages(result,std::move(lowered));
             uint32_t port=1;while(port<=128 && ports.count(port))++port;
             require(port<=128,"no free composition Exchange port");ports.insert(port);
@@ -635,7 +738,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         auto &child = extension->children[live];
         if(!exchange_types_supported(child->types))
             return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-                "native outer extension region / complete Gather / internal types retained until public projection",strategy);
+                "native outer extension region / complete Gather / internal types retained until public projection",strategy,join_selector);
         const auto old_bindings = child->GetColumnBindings();
         NativeLogicalPlan producer; producer.types = child->types;
         const auto schema = native_intermediate_schema(producer.types);
@@ -649,7 +752,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             projection->children.push_back(std::move(producer.root)); projection->ResolveOperatorTypes();
             producer.root = std::move(projection);
         });
-        auto result = lower_native_query(connection, producer, sources, schema, buckets,strategy);
+        auto result = lower_native_query(connection, producer, sources, schema, buckets,strategy,join_selector);
         uint32_t port = 1; while (port <= 128 && by_port.count(port)) ++port;
         require(port <= 128, "no free outer extension input port");
         NativeTaskSource exchange{port, "native-outer-extension-input", schema};
@@ -695,21 +798,27 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
         // once over every row from each fixed source. Never run unmatched outer
         // rows independently per file or treat one producer as the complete side.
         return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-            "native complete Join region / complete Gather / unsupported Hash domain",strategy);
+            "native complete Join region / complete Gather / unsupported Hash domain",strategy,join_selector);
     }
 
-    const auto &comparison_join=join->Cast<d::LogicalComparisonJoin>();
+    auto &comparison_join=join->Cast<d::LogicalComparisonJoin>();
+    bool broadcast=false;std::string selection_reason;
     const bool legal_build=comparison_join.join_type==d::JoinType::INNER || comparison_join.join_type==d::JoinType::LEFT || comparison_join.join_type==d::JoinType::SEMI || comparison_join.join_type==d::JoinType::ANTI;
-    const bool broadcast=strategy==JoinStrategy::BroadcastRight && legal_build && !partial_prefix;
+    if(strategy==JoinStrategy::BroadcastRight)broadcast=legal_build && !partial_prefix;
+    if(strategy==JoinStrategy::Auto && !partial_prefix)if(auto decision=choose(*join)){
+        const auto left=native_fragment_sources(*join->children[0]);
+        if(decision->build_port==left[0].port)connection.context->RunFunctionInTransaction([&]{flip_join_preserving_output(connection,consumer,comparison_join,*binder);});
+        broadcast=true;selection_reason=decision->reason;
+    }
     const auto old_requirements=native_distribution_requirements(*join,buckets).front();
     if(partial_prefix && old_requirements.children[0].kind!=NativeDistributionKind::Hash)
-        return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,"native broad-key partial aggregate / complete Gather until separate Join boundary",strategy);
+        return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,"native broad-key partial aggregate / complete Gather until separate Join boundary",strategy,join_selector);
 
     // Preflight both sides before moving either child: a later failure must
     // retain a complete graph, including its final public projection.
     for(const auto &child:join->children)if(!exchange_types_supported(child->types))
         return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-            "native Join region / complete Gather / internal types retained until public projection",strategy);
+            "native Join region / complete Gather / internal types retained until public projection",strategy,join_selector);
 
     ExecutionPlan producers[2];
     std::vector<NativeTaskSource> exchanges;
@@ -746,7 +855,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             projection->ResolveOperatorTypes();
             producer.root = std::move(projection);
         });
-        producers[side] = lower_native_query(connection, producer, inputs, schema, buckets,strategy);
+        producers[side] = lower_native_query(connection, producer, inputs, schema, buckets,strategy,join_selector);
         connection.context->RunFunctionInTransaction([&] {
             auto child_binder = d::Binder::CreateBinder(*connection.context, binder.get());
             auto bound = child_binder->Bind(*query);
@@ -781,7 +890,7 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
             for(const auto &materialized:build.tasks){PlanInput block;block.producer=ProducerPartition{build_id,materialized.id,0,0};right.inputs.push_back(task.inputs.size());task.inputs.push_back(std::move(block));}
             task.input_ports.push_back(std::move(right));task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
         }
-        result.result_stage=final.id;result.stages.push_back(std::move(final));result.strategy_reason="native explicit BroadcastRight / complete build / once-only streamed coverage";
+        result.result_stage=final.id;result.stages.push_back(std::move(final));result.strategy_reason=strategy==JoinStrategy::Auto?"native Auto Broadcast / fixed-source policy / "+selection_reason:"native explicit BroadcastRight / complete build / once-only streamed coverage";
         validate_plan(result);return result;
     }
 
@@ -851,19 +960,20 @@ ExecutionPlan lower_native_query(d::Connection &owner, const NativeLogicalPlan &
     validate_plan(result); return result;
 }
 ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets,JoinStrategy strategy) {
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     require(plan.root && buckets && buckets<=4096,"aggregate graph/buckets");
     auto *complete = plan.root.get();
     while ((complete->type == d::LogicalOperatorType::LOGICAL_PROJECTION ||
         complete->type == d::LogicalOperatorType::LOGICAL_FILTER) && complete->children.size() == 1)
         complete = complete->children[0].get();
-    if (complete->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && strategy!=JoinStrategy::BroadcastRight &&
+    const bool selected_broadcast=strategy==JoinStrategy::Auto && complete->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && complete->children.size()==1 && bool(auto_broadcast_candidate(*complete->children[0],sources,buckets,join_selector));
+    if (complete->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && strategy!=JoinStrategy::BroadcastRight && !selected_broadcast &&
         native_partitioned_group_key(*complete, buckets)) {
         // Every group is already complete in one Join bucket. Keep the original
         // aggregate, HAVING and result projection in that same native Task.
-        return lower_native_query(owner, plan, sources, std::move(output_schema), buckets,strategy);
+        return lower_native_query(owner, plan, sources, std::move(output_schema), buckets,strategy,join_selector);
     }
-    if(strategy!=JoinStrategy::BroadcastRight)if(auto partial=try_native_partial_aggregate(owner,plan,sources,output_schema,buckets,strategy))return std::move(*partial);
+    if(strategy!=JoinStrategy::BroadcastRight && !selected_broadcast)if(auto partial=try_native_partial_aggregate(owner,plan,sources,output_schema,buckets,strategy,join_selector))return std::move(*partial);
     d::Connection connection(d::DatabaseInstance::GetDatabase(*owner.context));
     for(const auto &source:native_fragment_sources(*plan.root))register_native_fragment_source(connection,source);
     NativeLogicalPlan consumer;consumer.names=plan.names;consumer.types=plan.types;
@@ -891,7 +1001,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     if(producer.types.empty())producer.types.push_back(d::LogicalType::BIGINT);
     if(!exchange_types_supported(producer.types))
         return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-            "native aggregate region / complete Gather / internal types retained until public projection",strategy);
+            "native aggregate region / complete Gather / internal types retained until public projection",strategy,join_selector);
     const auto schema=native_intermediate_schema(producer.types);
     for(const auto &field:schema)producer.names.emplace_back(field.name);
     producer.root=std::move(child);
@@ -904,7 +1014,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
         auto projection=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
         projection->children.push_back(std::move(producer.root));projection->ResolveOperatorTypes();producer.root=std::move(projection);
     });
-    auto result=lower_native_query(connection,producer,sources,schema,buckets,strategy);
+    auto result=lower_native_query(connection,producer,sources,schema,buckets,strategy,join_selector);
     uint32_t port=1;
     std::set<uint32_t> occupied;for(const auto &source:sources)occupied.insert(source.source.port);
     while(port<=128 && occupied.count(port))++port;
@@ -949,7 +1059,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     validate_plan(result);return result;
 }
 ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate,JoinStrategy strategy) {
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     require(plan.root && buckets && buckets<=4096,"ordered graph/buckets");
     if(native_fragment_sources(*plan.root).empty()) {
         NativeLogicalPlan complete;complete.names=plan.names;complete.types=plan.types;
@@ -988,13 +1098,13 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
         op=op->children[0].get();
     }
     // Unbounded LIMIT NULL / OFFSET 0 can disappear during native optimization.
-    if(!cut)return aggregate?lower_native_aggregate(connection,consumer,sources,std::move(output_schema),buckets,strategy):
-        lower_native_query(connection,consumer,sources,std::move(output_schema),buckets,strategy);
+    if(!cut)return aggregate?lower_native_aggregate(connection,consumer,sources,std::move(output_schema),buckets,strategy,join_selector):
+        lower_native_query(connection,consumer,sources,std::move(output_schema),buckets,strategy,join_selector);
     // Native optimizers may lift the public CAST above Top-N. Do not export
     // the wider SUM state below it as a public Exchange field or narrow it early.
     if(!exchange_types_supported((*cut)->types))
         return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
-            "native ordered region / complete Gather / internal types retained until public projection",strategy);
+            "native ordered region / complete Gather / internal types retained until public projection",strategy,join_selector);
     NativeLogicalPlan producer;producer.root=std::move(*cut);producer.types=producer.root->types;
     const auto old_bindings=producer.root->GetColumnBindings();
     const auto schema=native_intermediate_schema(producer.types);
@@ -1032,8 +1142,8 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
         projection->children.push_back(std::move(producer.root));projection->ResolveOperatorTypes();
         producer.root=std::move(projection);
     });
-    auto result=aggregate?lower_native_aggregate(connection,producer,sources,schema,buckets,strategy):
-        lower_native_query(connection,producer,sources,schema,buckets,strategy);
+    auto result=aggregate?lower_native_aggregate(connection,producer,sources,schema,buckets,strategy,join_selector):
+        lower_native_query(connection,producer,sources,schema,buckets,strategy,join_selector);
     std::optional<NativeTaskFragment> local_candidates;
     if(requested_topn) {
         const auto &parent=result.stages.back();

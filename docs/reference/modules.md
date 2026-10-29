@@ -200,7 +200,7 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-现有 `compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend 并通过 libpq 连接常驻服务，`lower_bound_plan` 归 master。`cli/insert_execution.hpp` 封装现有执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
+`compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend，通过专用 libpq 连接选择原生 Query、检查固定来源，保留 PG 方言和权限。`native_entry_options` 集中注入 master 的 Auto Join 和 Scan 策略；`compile_native_entry` 只接原生 handoff，错误不重试旧编译器。表入口的 `compile_entry_plan` 按保存描述显式分派原生与历史 reader，`lower_bound_plan` 仍归 master，历史链退出尚待完成。`cli/insert_execution.hpp` 封装执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
 
 ## iceberg-cpp 独立构建
 

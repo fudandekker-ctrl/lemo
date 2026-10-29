@@ -220,8 +220,28 @@ bool run_open_table_cli(int argc, char **argv) {
     Schema physical;
     auto source = inputs.empty() ? hudi_source(table, receipt, physical) : discover_parquet_table(inputs);
     TableCatalog tables{{alias, source}};
-    auto plan = bound_plan.empty() ? compile_sql(sql, tables, 2) : lower_bound_plan(read_bound_plan(bound_plan), tables, 2);
-    if (!physical.empty()) bind_hudi_scan(plan, source, physical);
+    bool native_layout=false;
+    auto plan = [&] {
+        if(physical.empty() || physical==source.schema)
+            return bound_plan.empty()?compile_sql(sql,tables,2):compile_entry_plan(read_bound_plan(bound_plan),tables,2);
+        auto query=bound_plan.empty()?bind_sql(sql,tables):read_bound_plan(bound_plan);
+        if(!query.native_query)return compile_entry_plan(query,tables,2);
+        NativeSourceLayout layout;layout.physical_schema=physical;
+        for(const auto &field:source.schema) {
+            const auto found=std::find_if(layout.physical_schema.begin(),layout.physical_schema.end(),[&](const auto &value){return value.name==field.name;});
+            require(found!=layout.physical_schema.end() && found->type==field.type,"Hudi physical column differs from logical schema");
+            found->nullable=field.nullable;
+            layout.logical_to_physical.push_back(static_cast<uint32_t>(found-layout.physical_schema.begin()));
+        }
+        auto options=native_entry_options();
+        options.source_layout=[alias,source,layout](const std::string &name,const TableDefinition &fixed)->std::optional<NativeSourceLayout> {
+            require(name==alias && fixed.schema==source.schema && fixed.files==source.files,"stale Hudi source layout binding");
+            return layout;
+        };
+        native_layout=true;
+        return compile_native_entry(query,tables,2,options);
+    }();
+    if (!physical.empty() && !native_layout) bind_hudi_scan(plan, source, physical);
     NetworkCoordinator coordinator(job, workers);
     const auto result = coordinator.execute(plan);
     if (!mode.empty()) {

@@ -17,6 +17,9 @@ struct NativeOperatorRequirements {
     std::vector<uint32_t> path;
     std::vector<NativeDistribution> children;
 };
+// Exact task-local hash/equality type eligibility shared by direct keys and
+// safe hidden-key materialization; broad=false preserves old integral rules.
+bool native_join_hash_type(const duckdb::LogicalType &type, bool broad);
 // Conservative first pass: direct same-type integral equi keys on ordinary joins.
 // Ordinary grouping may hash a direct input group key; unsupported/global shapes require Single.
 // No graph rewriting or dispatch.

@@ -34,7 +34,12 @@ PG 协商的输出类型显式 CAST，再交 DuckDB Binder，不靠 DuckDB 猜�
 并与元数据逐项核对。旧格式不能借原生载荷夹带新图，反向伪造 composition 标志也拒绝。
 state_codec 单独保留，不能因包装组合图丢失聚合状态解码要求。
 嵌套排序/切片沿统一入口使用完整 Gather：移除 Local 候选包装、保留真正的全局 TopN，
-清除仅允许终端的 Local/Global 配对元数据，不放宽旧终端校验。旧入口顶层有限 TopN 优化不变。
+清除仅允许终端的 Local/Global 配对元数据，不放宽旧终端校验。
+公共编译出口按实际图识别仅 Projection 前缀的终端 Order/TopN/Limit，优先交给既有
+`lower_native_order`，不因前端组合版本升级而把顶层排序误作 derived 排序降级。
+Filter/partial 前缀仍沿组合降低路径；WITH TIES 的排名/过滤完整域不产生局部候选。
+本次是路由修正，沿用 [既有 TopN 上游证据及合同](native-local-topn.md)，
+未新增局部排序算法或放宽终端配对校验。新增 raw 公共出口终端/嵌套/TopN-off 形状回归；验证由主批次登记。
 
 ## 实际阅读的固定上游与采用差异
 

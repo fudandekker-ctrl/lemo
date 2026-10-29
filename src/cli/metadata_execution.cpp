@@ -1,3 +1,4 @@
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/cli/metadata_execution.hpp"
 #include "cspark/catalog/metadata_client.hpp"
 #include "cspark/frontend/sql.hpp"
@@ -218,7 +219,7 @@ bool run_metadata_cli(int argc, char **argv) {
     auto source = inputs.empty() ? definition(read) : discover_parquet_table(inputs);
     TableCatalog sources{{alias, source}};
     auto bound = bound_path.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_path);
-    auto plan = lower_bound_plan(bound, sources, 2);
+    auto plan = compile_entry_plan(bound, sources, 2);
     if (mode.empty()) {
         NetworkCoordinator coordinator(job, workers);
         std::cout << "result=" << coordinator.execute(plan) << '\n';

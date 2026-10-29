@@ -23,4 +23,28 @@ DuckDB2.0.0 build_probe_side_optimizer.cpp的FlipChildren及官方输出binding�
 `20261029T224624Z-43a7e407`的native_join_policy、原bound_plan及module_boundaries全部通过。
 含左右合法侧、未知统计、精确阈值、tie、空源、传输预算及溢出检查。
 
-实际图正规化、入口注入和真实网络测试尚在实现/验证；以上纯策略证据不表示原生Auto整体已完成。
+实际图正规化、入口注入和真实网络测试已验收：`20261029T232831Z-e101805e`的native_auto_join_network、native_join_cli通过；同报告包含新增计算键真实网络行袋。raw反例修正后的`20261029T232954Z-5aaaeacb`的native_raw_query通过。验证为本地loopback及独立原生图恢复，不代表生产容量或物理多机。
+
+NoChoice/未知统计保原HashJoinAggregate与partial融合；只在实际选定广播时保独立Join边界。
+selector为纯函数，同一实际Join决策按节点缓存，不能用调用次数决定另一Join策略。
+proxy不支持filter pushdown且无dynamic filter才进入本批资格；翻转时清除优化后可能存在的RHS min/max/perfecthash方向信息，
+Worker仍按实际输入局部优化。小左unit关闭DuckDB初始两项换边规则，单独证明本方正规化；两独立Join仅一个被选。
+真实网络用固定Parquet footer统计，验证源身份/不对称输出/NULL重复/空build与强制策略隔离。
+
+## 安全计算键的受限物化
+
+实际Join没有可用直接等值键时，bridge可为两侧row-local输入建立隐藏投影，再沿既有直接键Hash/Broadcast合同降低。
+只接受DuckDB绑定后同型、当前hash支持域的`=`/`IS NOT DISTINCT FROM`，且两侧表达式分别含本侧depth0列引用、
+`CanThrow()==false`、非volatile、consistent。已有直接键优先；不把任意标量提前，不推断函数安全性。
+隐式安全widening按实际bound cast判断，文本到整数、BIGINT abs/算术溢出、volatile键仍保原完整域。
+
+实际重读固定DuckDB2 `projection_placement.cpp`的`BindingsBelongToChild`、placement的CanThrow/volatile检查、
+新建投影及投影map修复顺序，`column_binding_replacer.cpp`的stop_operator与按位置替换，
+`bound_function_expression.cpp`的稳定性/错误传播，以及`lift_through_nested_joins.test`的stale-map回归。
+采用新Binder索引、冻结原Join输出选择、原列原位置与隐藏列分离、祖先binding替换且不进入新投影自身的机制。
+清除可能指向旧键的Join min/max优化信息；不修改Worker、执行状态、Attempt或wire。
+VARCHAR等宽键继续严格Task26，已支持的直接整数图不人为新增能力版本。
+
+新增raw真实Binder/降低/strict restore用例：lower字符串等值与NULLsafe、原alias/不对称输出、隐藏字段宽度，
+以及fallible cast/abs完整域反例；random在raw准入层即拒绝，未以该例宣称运行过volatile lowering。现native_auto_join_network增加lower与NULLsafe两语义组、Shuffle/Auto两策略，
+跨真实Exchange对照DuckDB重复/NULL行袋；上述选定验收已通过。volatile表达式的lowering仅有安全门禁源码依据，不将raw admission反例解释为该路径的运行证据。

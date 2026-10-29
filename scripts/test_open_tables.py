@@ -77,14 +77,14 @@ def main():
     try:
         hudi_mode = 'hudi'
 
-        def plan(name, shape='rows', mode=None):
+        def plan(name, shape='rows', mode=None, native=False):
             path = root / (name + '.bound')
-            run([args.plan_fixture.resolve(), shape, mode or hudi_mode, path])
+            run([args.plan_fixture.resolve(), shape, mode or hudi_mode, path, *(['--native'] if native else [])])
             return path
 
-        def query(kind, name, *options, ok=True):
+        def query(kind, name, *options, ok=True, native=False):
             mode = 'input' if '--input' in options else ('hudi' if '--read-receipt' in options else hudi_mode)
-            command = [binary, kind, root / name, '--bound-plan', plan(name, mode=mode)]
+            command = [binary, kind, root / name, '--bound-plan', plan(name, mode=mode, native=native)]
             for worker in workers:
                 command += ['--worker', worker.endpoint]
             return run(command + list(options), ok)
@@ -95,6 +95,8 @@ def main():
             assert bag(published) == bag(source)
             query('file-sql', 'raw-read', '--input', published)
             assert bag(root / 'raw-read/result.parquet') == bag(source)
+            query('file-sql', 'raw-native-read', '--input', published, native=True)
+            assert bag(root / 'raw-native-read/result.parquet') == bag(source)
             # New plan-input boundaries fail before creating a job or publishing data.
             raw_plan = plan('raw-validation', mode='input')
             for name, query_options, error in [
@@ -129,6 +131,9 @@ def main():
         query('hudi-sql', 'read-one', '--table', table)
         assert bag(root / 'read-one/result.parquet') == bag(source)
         receipt = root / 'read-one.source'
+        query('hudi-sql', 'read-one-native', '--table', table, '--read-receipt', receipt, native=True)
+        assert bag(root / 'read-one-native/result.parquet') == bag(source)
+        assert 'native_fragment' in (root / 'read-one-native/plan.txt').read_text()
         wire = Path(str(receipt) + '.wire').read_text().splitlines()
         assert wire[0] == 'CSPARK_HUDI_READ 2'
         native_files = list(map(Path, shlex.split(wire[3])[1:]))

@@ -129,10 +129,9 @@ ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixe
         const auto &definition=fixed.at(name);
         require((definition.files.empty() || definition.object_uris.empty()) &&
             (definition.empty_source?(definition.files.empty() && definition.object_uris.empty()):(!definition.files.empty() || !definition.object_uris.empty())),"source requires fixed files/objects or typed empty");
-        NativeTaskSource source{static_cast<uint32_t>(sources.size()+1),name,definition.schema};
-        register_native_fragment_source(connection,native_source_definition(source));
-        connection.TableFunction(native_source_function(source.port))->CreateView(d::Identifier(name),false,true);
-        sources.push_back({std::move(source),definition.files,definition.object_uris});native_query_detail::partition_source(sources.back(),definition,options);if(definition.snapshot)snapshots.push_back(*definition.snapshot);
+        auto source=native_query_detail::register_source(connection,NativeTaskSource{static_cast<uint32_t>(sources.size()+1),name,definition.schema},definition,options);
+        native_query_detail::logical_source(connection,source.port)->CreateView(d::Identifier(name),false,true);
+        sources.push_back({std::move(source),definition.files,definition.object_uris});native_query_detail::partition_source(sources.back(),definition,options);sources.back().statistics=definition.statistics;if(definition.snapshot)snapshots.push_back(*definition.snapshot);
     }
     auto plan=plan_native_query(connection,std::move(parser.statements[0]));
     Schema output;
@@ -142,7 +141,7 @@ ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixe
     require(output.size()==plan.names.size(),"native result dimensions");
     for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();validate_schema(output);
     auto result = native_query_detail::finish_query(connection,plan,sources,output,buckets,snapshots,admission.outer_join,
-        "native SQL outer Join eliminated input / complete-source single Task fallback",nullptr,options.join_strategy);
+        "native SQL outer Join eliminated input / complete-source single Task fallback",nullptr,options.join_strategy,options.join_selector);
     result.strategy_reason += "; " + describe_native_optimizer_options(options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);
     return result;
 }

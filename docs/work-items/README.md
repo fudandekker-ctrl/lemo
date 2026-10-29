@@ -4,6 +4,7 @@
 
 当前架构见[设计](../design/README.md)，支持范围见[能力矩阵](../development/capabilities.md)，后续依赖见[路线图](../development/roadmap.md)。剩余记录中的提交、试验与环境描述只属于其固定基线，不是当前制品或生产可用性的证明。`runs/` 是开发运行材料，不是本目录或产品文档必须长期维护的附件库。
 
+- [原生末端 RangeSort 迁移方案](native-range-sort.md)
 - [内部通信统一迁移到 gRPC](grpc-transport.md)
 - [Q23 标量 Cross Join 广播与裁列](q23-scalar-cross-broadcast.md)
 - [Q75 保留侧 Inner/Left Join 重关联](q75-left-join-reassociation.md)
@@ -94,6 +95,7 @@
 - [原生入口的安全 SQL UDF 展开](native-sql-udf.md)
 - [原生 FETCH WITH TIES](native-with-ties.md)
 - [原生前端生命周期与类型边界](native-frontend-lifecycle.md)
+- [原生业务查询统一公共 Analyzer](native-analyzer-unification.md)
 - [原生优化器配置](native-optimizer-options.md)
 - [原生 Auto Join 策略](native-auto-join.md)
 - [原生 Join 策略、Broadcast 与宽键](native-join-strategies.md)

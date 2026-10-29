@@ -507,7 +507,7 @@ RowCompareExpr、一般 LATERAL 等原拒绝保持；不通过 ROW/相关多列 
 
 M4 INSERT部分已实现并完成所选验收；Task23表用途不改变实际图版本和事务/Attempt权威。
 具体范围、上游依据与验收证据统一维护于[原生 INSERT SELECT](native-insert-select.md)。
-M4的CLI公共builder尚未完成，不据此标记M4整体完成。
+M4的CLI公共builder已接同一原生入口，当前待聚焦验证；Hudi物理列布局和默认切换/旧链退出仍独立收尾，不据此标记整体完成。
 
 ## 原生 raw SQL 公共 API（入口切换前）
 
@@ -521,7 +521,7 @@ CTE/派生表/VALUES/子查询及全部表达式、FILTER和结果修饰符；�
 内部宽类型不提前窄化。输出名仍须满足公共Schema唯一名合同，不能据此宣称全部DuckDB SQL均准入。
 owned Query与raw API复用同一末端lowering，保留固定快照、实际源覆盖及完整域；本批修复既有
 outer-Join消去至单来源时遗漏object URI的分支，files/URI互斥、typed empty仅对应真正空来源。
-CLI默认及cluster raw SQL编译入口尚未切换，显式策略/scan/AQE选项仍须M5贯通。
+CLI的PG SQL入口现通过专用连接显式选原生Query，再交公共entry编译；保留PG权限与方言，不把既有SQL接口悄改为raw DuckDB方言。raw API仍是显式独立前端。native_entry_options统一注入master Auto、Scan和原生optimizer；表入口按保存描述显式分派，计算失败不回退另一编译器。Hudi编译前物理代理/逻辑投影已接入，native_source_layout、file_tables、hudi_cow所选验证已通过；internal原生append/overwrite/read/resume验证已通过，metadata交互仍待补齐。此项不表示默认PG GUC或旧链已经退出。
 
 实际源码证据：固定DuckDB2 `parser.hpp`/`Parser::GetBuiltinParser`、
 `parsed_expression_iterator.cpp`、`bind_basetableref.cpp`（replacement scan/autoload）、

@@ -3,11 +3,24 @@
 #include <iostream>
 #include <stdexcept>
 
+
+namespace {
+cspark::BoundPlan native_rows(const cspark::TableDefinition &source) {
+    using namespace cspark;
+    BoundPlan plan;plan.format_version=3;plan.native_query=true;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
+    TableDefinition binding;binding.schema=source.schema;binding.snapshot=source.snapshot;
+    plan.relational->relations={{1,"t","s1",binding}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=source.schema;
+    for(const auto &field:source.schema)block.projections.push_back({field.name,bind_column(1,"s1",source.schema,field.name)});
+    plan.native_blocks={block};plan.relational->output_schema=source.schema;return plan;
+}
+}
+
 // Test data, not a SQL compiler: the four shapes are explicitly selected by the suite.
 int main(int argc, char **argv) {
     using namespace cspark;
     try {
-        if (argc != 4) throw std::invalid_argument("SHAPE input|hudi|hudi-nullable|scalars OUTPUT");
+        if ((argc != 4 && argc != 5) || (argc==5 && std::string(argv[4])!="--native")) throw std::invalid_argument("SHAPE input|hudi|hudi-nullable|scalars OUTPUT");
         const std::string shape = argv[1], mode = argv[2];
         if (shape != "rows" && shape != "filter" && shape != "join" && shape != "aggregate")
             throw std::invalid_argument("unknown fixture shape");
@@ -49,6 +62,10 @@ int main(int argc, char **argv) {
             output.aggregates = {{LocalAggregateKind::Sum, column(0, schema[1])}};
         }
         graph.nodes.push_back(output); graph.outputs = {{0, output.id, true}};
+        if(argc==5) {
+            if(shape!="rows")throw std::invalid_argument("native open fixture currently selects rows only");
+            plan=native_rows(TableDefinition({},schema));
+        }
         validate_bound_plan(plan);
         std::ofstream file(argv[3]); file << encode_bound_plan(plan);
         if (!file) throw std::runtime_error("cannot write fixture plan");

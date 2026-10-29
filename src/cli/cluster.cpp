@@ -4,6 +4,7 @@
 #include "cluster.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/frontend/sql.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
@@ -168,9 +169,9 @@ bool run_cluster_cli(int argc,char **argv) {
         };
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
-            require(native_optimizer.rules.empty(),"--native-optimizer-rule requires native planning");
+            require(explicit_legacy_optimizer.empty(),"legacy optimizer rules are not supported for native SQL; use --native-optimizer-rule");
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables,scan,optimizer,strategy](const std::string &sql,uint32_t partitions){return cspark::compile_feedback_query(cspark::bind_sql(sql,tables),tables,partitions,strategy,scan,optimizer);};
+            compiler=[tables,scan,native_optimizer,strategy](const std::string &sql,uint32_t partitions){return cspark::CompiledQuery(cspark::compile_native_entry(cspark::bind_sql(sql,tables),tables,partitions,cspark::native_entry_options(strategy,scan,native_optimizer)));};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
@@ -189,11 +190,8 @@ bool run_cluster_cli(int argc,char **argv) {
                 const auto fixed=fixed_sources(plan,principal);
                 if(plan.native_query){
                     require(explicit_legacy_optimizer.empty(),"legacy optimizer rules are not supported for native planning; use --native-optimizer-rule for fixed DuckDB rules");
-                    cspark::NativePlanningOptions native_options;
-                    native_options.join_strategy=strategy;
-                    native_options.optimizer=native_optimizer;
-                    native_options.source_partitioner=[scan](const cspark::TableDefinition &source){return cspark::plan_source_partitions(source,scan);};
-                    return cspark::CompiledQuery(cspark::compile_native_query(plan,fixed,partitions,native_options));
+                    const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                    return cspark::CompiledQuery(cspark::compile_native_entry(plan,fixed,partitions,native_options));
                 }
                 require(native_optimizer.rules.empty(),"--native-optimizer-rule requires native planning");
                 return cspark::compile_feedback_query(plan,fixed,partitions,strategy,scan,optimizer);

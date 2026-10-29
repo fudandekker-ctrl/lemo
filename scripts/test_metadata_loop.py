@@ -2,6 +2,7 @@
 """Real metadata service / owned plans / Workers; normal resident frontend at the end."""
 import argparse
 from pathlib import Path
+from collections import Counter
 import os,subprocess,tempfile,time,sqlite3,shlex,json,hashlib,signal,sys,getpass
 from test_pg_custom_scan import Client
 import pyarrow as pa
@@ -50,9 +51,9 @@ def main():
   schema=root/'schema';schema.write_text('2 1 "user_id" 0 0 0 1 2 "amount" 0 0 0 1')
   run(['metadata-create',endpoint,'local.default.orders','create-orders',schema]);empty=current();assert oracle(empty)==[]
   file=root/'input.parquet';pq.write_table(pa.table({'user_id':pa.array([1,2,None],pa.int64()),'amount':pa.array([10,None,30],pa.int64())}),file)
-  def query(job,shape='rows',mode='',source=None,operation=None):
+  def query(job,shape='rows',mode='',source=None,operation=None,native=False):
    plan=root/(job+'.bound')
-   subprocess.run([str(a.plan_fixture), 'parquet' if source else 'metadata', str(source or endpoint), shape, str(plan)],env=env,check=True,timeout=30)
+   subprocess.run([str(a.plan_fixture), 'parquet' if source else 'metadata', str(source or endpoint), shape, str(plan), *(['--native'] if native else [])],env=env,check=True,timeout=30)
    args=['metadata-sql',endpoint,root/job,'--table','local.default.orders','--bound-plan',plan]
    if mode:args+=['--write',mode,'--request-id',operation or job]
    if source:args+=['--input',source]
@@ -186,6 +187,17 @@ def main():
   env.pop('CSPARK_PRIVATE_PG_DEBUG',None);env['CSPARK_FRONTEND_DSN']='host='+str(sockets)+' port=55441 dbname=postgres user='+getpass.getuser()
   run(['metadata-sql',endpoint,root/'resident-append','--table','local.default.orders','--alias','orders','--sql','SELECT user_id,amount FROM business.orders WHERE user_id=1','--write','append','--request-id','resident-append','--worker',workers[0].endpoint])
   assert pg('SELECT COUNT(*) FROM business.orders')==[[str(before_native+native_added)]]
+  # Native saved plans share the existing target/receipt authority. Retain all
+  # historical recovery samples and exercise this dispatch as an extra slice.
+  before_native_metadata=len(oracle(current()))
+  query('native-append',mode='append',source=file,native=True)
+  native_metadata=current();assert len(oracle(native_metadata))==before_native_metadata+3
+  run(['metadata-resume',endpoint,root/'native-append']);assert current()==native_metadata
+  query('native-read',shape='key-two',native=True)
+  assert Counter(tuple(sorted(row.items())) for row in pq.read_table(root/'native-read/result.parquet').to_pylist())==Counter(tuple(sorted(row.items())) for row in oracle(native_metadata) if row['user_id']==2)
+  query('native-overwrite',mode='overwrite',source=file,native=True)
+  assert len(oracle(current()))==3
+  assert 'native_fragment' in (root/'native-overwrite/plan.txt').read_text()
   print('PASS C++ Iceberg append/overwrite/empty, fixed reads, two Workers, sealed recovery, crash boundaries, resident PG compiler/protocol, identities and safe reclaim',flush=True)
  finally:
   if pg_client:

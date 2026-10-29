@@ -140,11 +140,8 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
                 comparison != duckdb::ExpressionType::COMPARE_NOT_DISTINCT_FROM) continue;
             const auto &left = condition.GetLHS();
             const auto &right = condition.GetRHS();
-            const auto &type=left.GetReturnType();const auto id=type.id();
-            const bool broad=id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL || id==duckdb::LogicalTypeId::FLOAT || id==duckdb::LogicalTypeId::DOUBLE ||
-                (id==duckdb::LogicalTypeId::VARCHAR && duckdb::StringType::GetCollation(type).empty()) || id==duckdb::LogicalTypeId::DATE || id==duckdb::LogicalTypeId::TIME ||
-                id==duckdb::LogicalTypeId::TIMESTAMP || id==duckdb::LogicalTypeId::TIMESTAMP_TZ || id==duckdb::LogicalTypeId::UUID || id==duckdb::LogicalTypeId::BLOB;
-            if ((!integral(type) && !(broad_join_keys && broad)) || type != right.GetReturnType()) continue;
+            const auto &type=left.GetReturnType();
+            if (!native_join_hash_type(type,broad_join_keys) || type != right.GetReturnType()) continue;
             auto lhs = field(*op.children[0], left), rhs = field(*op.children[1], right);
             if (!lhs || !rhs) continue;
             // One equality key is sufficient for co-location; all predicates remain native.
@@ -223,6 +220,14 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
     }
 }
 } // namespace
+bool native_join_hash_type(const duckdb::LogicalType &type,bool broad) {
+    if(integral(type))return true;
+    if(!broad)return false;
+    using T=duckdb::LogicalTypeId;const auto id=type.id();
+    return id==T::BOOLEAN || id==T::DECIMAL || id==T::FLOAT || id==T::DOUBLE ||
+        (id==T::VARCHAR && duckdb::StringType::GetCollation(type).empty()) ||
+        id==T::DATE || id==T::TIME || id==T::TIMESTAMP || id==T::TIMESTAMP_TZ || id==T::UUID || id==T::BLOB;
+}
 std::vector<NativeOperatorRequirements> native_distribution_requirements(
     duckdb::LogicalOperator &root, uint32_t buckets, bool broad_join_keys) {
     if (!buckets || buckets > 4096) throw std::invalid_argument("native distribution: invalid bucket count");

@@ -13,6 +13,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/frontend/sql.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
@@ -408,19 +409,16 @@ void run_sql_cli(int argc, char **argv) {
             std::cout << cspark::encode_bound_plan(*public_plan);
             if(public_plan->native_query){
                 if(!explicit_legacy_optimizer.empty())throw std::invalid_argument("legacy optimizer rule is not supported for native planning: "+*explicit_legacy_optimizer.begin()+"; use --native-optimizer-rule for fixed DuckDB rules");
-                cspark::NativePlanningOptions native_options;
-                native_options.join_strategy=strategy;
-                native_options.optimizer=native_optimizer;
-                native_options.source_partitioner=[scan](const cspark::TableDefinition &source){return cspark::plan_source_partitions(source,scan);};
-                return cspark::CompiledQuery(cspark::compile_native_query(*public_plan,tables,count,native_options));
+                const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                return cspark::CompiledQuery(cspark::compile_native_entry(*public_plan,tables,count,native_options));
             }
             if(!native_optimizer.rules.empty())throw std::invalid_argument("--native-optimizer-rule requires native planning");
             return cspark::compile_feedback_query(*public_plan, tables, count, strategy, scan, optimizer);
         }
-        if(!native_optimizer.rules.empty())throw std::invalid_argument("--native-optimizer-rule requires native planning");
+        if(!explicit_legacy_optimizer.empty())throw std::invalid_argument("legacy optimizer rules are not supported for native SQL; use --native-optimizer-rule");
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        return cspark::compile_feedback_query(logical, tables, count, strategy, scan, optimizer);
+        return cspark::CompiledQuery(cspark::compile_native_entry(logical,tables,count,cspark::native_entry_options(strategy,scan,native_optimizer)));
     }();
     options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
     if (strategy == cspark::JoinStrategy::Shuffle) options.aqe_rules.broadcast = false;

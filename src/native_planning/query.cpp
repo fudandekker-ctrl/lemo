@@ -592,7 +592,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                         values->values.push_back(std::move(entries));
                     }
                     ref=std::move(values);
-                } else if(input.source)ref=connection.TableFunction(native_source_function(input.source))->GetTableRef();
+                } else if(input.source)ref=native_query_detail::logical_source(connection,input.source)->GetTableRef();
                 else if(query.native_blocks.at(input.query-1).materialized) {
                     auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.query)));ref=std::move(table);
                 } else {
@@ -783,6 +783,41 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
 }
 }
 namespace native_query_detail {
+namespace {
+std::string logical_source_name(uint32_t port) {return "__cspark_logical_source_"+std::to_string(port);}
+}
+d::shared_ptr<d::Relation> logical_source(d::Connection &connection,uint32_t port) {
+    return connection.View(d::Identifier(logical_source_name(port)));
+}
+NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logical,const TableDefinition &fixed,const NativePlanningOptions &options) {
+    auto physical=logical;
+    auto layout=options.source_layout?options.source_layout(logical.identity,fixed):std::optional<NativeSourceLayout>{};
+    if(layout) {
+        validate_schema(layout->physical_schema);
+        require(layout->logical_to_physical.size()==logical.schema.size(),"native source layout mapping width");
+        std::set<uint32_t> used;
+        for(size_t index=0;index<logical.schema.size();++index) {
+            const auto position=layout->logical_to_physical[index];
+            require(position<layout->physical_schema.size() && used.insert(position).second,"native source layout mapping position");
+            const auto &field=layout->physical_schema[position];const auto &expected=logical.schema[index];
+            require(field.name==expected.name && field.type==expected.type && (!field.nullable || expected.nullable),
+                "native source layout logical field mismatch");
+        }
+        physical.schema=layout->physical_schema;
+    }
+    register_native_fragment_source(connection,native_source_definition(physical));
+    auto relation=connection.TableFunction(native_source_function(physical.port));
+    if(layout) {
+        d::vector<d::unique_ptr<d::ParsedExpression>> expressions;d::vector<std::string> aliases;
+        for(size_t index=0;index<logical.schema.size();++index) {
+            expressions.push_back(d::make_uniq<d::ColumnRefExpression>(d::Identifier(physical.schema[layout->logical_to_physical[index]].name)));
+            aliases.emplace_back(logical.schema[index].name);
+        }
+        relation=relation->Project(std::move(expressions),std::move(aliases));
+    }
+    relation->CreateView(d::Identifier(logical_source_name(physical.port)),false,true);
+    return physical;
+}
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const BoundPlan &query) {return composition_query(connection,query);}
 void partition_source(NativeSourceFiles &source,const TableDefinition &fixed,const NativePlanningOptions &options) {
     if(!options.source_partitioner)return;
@@ -848,17 +883,26 @@ std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const Boun
         if((!actual.files.empty() && !actual.object_uris.empty()) ||
             (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):(actual.files.empty() && actual.object_uris.empty())))
             throw NativeQueryPlanningError("source_binding","unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
-        NativeTaskSource source{relation.id,relation.table,actual.schema};
-        register_native_fragment_source(connection,native_source_definition(source));
-        sources.push_back({std::move(source),actual.files,actual.object_uris});partition_source(sources.back(),actual,options);
+        auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,actual.schema},actual,options);
+        sources.push_back({std::move(source),actual.files,actual.object_uris});partition_source(sources.back(),actual,options);sources.back().statistics=actual.statistics;
     }
     return sources;
 }
 ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,const std::vector<NativeSourceFiles> &sources,
     const Schema &output_schema,uint32_t buckets,const std::vector<SourceSnapshot> &snapshots,bool has_outer,
-    const std::string &outer_reason,const BoundPlan *legacy,JoinStrategy strategy) {
+    const std::string &outer_reason,const BoundPlan *legacy,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     ExecutionPlan result;
     const auto used_sources=native_fragment_sources(*plan.root);
+    // Candidate pruning is a terminal contract. Composition versions share
+    // this actual-graph dispatch; nested consumers still enter lower_query and
+    // explicitly demote their derived ORDER/LIMIT candidate pairs.
+    auto *terminal=plan.root.get();
+    while(terminal->type==d::LogicalOperatorType::LOGICAL_PROJECTION && terminal->children.size()==1)
+        terminal=terminal->children[0].get();
+    const bool terminal_order=terminal->children.size()==1 &&
+        (terminal->type==d::LogicalOperatorType::LOGICAL_ORDER_BY ||
+         terminal->type==d::LogicalOperatorType::LOGICAL_TOP_N ||
+         terminal->type==d::LogicalOperatorType::LOGICAL_LIMIT);
     // Binding and permission checks above cover every declared source. Only
     // surviving proxies participate in distributed input coverage after optimization.
     std::vector<NativeSourceFiles> active_sources;
@@ -892,12 +936,14 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
         stage.tasks.push_back(std::move(task));result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
         result.result_stage=1;result.stages.push_back(std::move(stage));
         result.strategy_reason=outer_reason;
-    } else if(!legacy || legacy->native_query_version>=9)
-        result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy);
+    } else if(terminal_order)
+        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,false,strategy,join_selector);
+    else if(!legacy || legacy->native_query_version>=9)
+        result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy,join_selector);
     else if(!legacy->native_order.empty() || legacy->native_has_slice)
-        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,legacy->native_aggregation,strategy);
-    else if(legacy->native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,output_schema,buckets,strategy);
-    else result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy);
+        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,legacy->native_aggregation,strategy,join_selector);
+    else if(legacy->native_aggregation)result=lower_native_aggregate(connection,plan,active_sources,output_schema,buckets,strategy,join_selector);
+    else result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy,join_selector);
     for(const auto &source:active_sources)if(source.partitions && !source.partitions->reason.empty()){
         if(!result.strategy_reason.empty())result.strategy_reason+="; ";
         result.strategy_reason+="native scan source="+source.source.identity+" "+source.partitions->reason;
@@ -907,7 +953,7 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
         result.strategy_reason+=applied?"; requested BroadcastRight applied at eligible Join boundaries":"; requested BroadcastRight unsatisfied / preserve complete-domain or unsupported-build fallback";
     }
     else if(strategy==JoinStrategy::Shuffle)result.strategy_reason+="; explicit Shuffle / no Broadcast";
-    else if(strategy==JoinStrategy::Auto)result.strategy_reason+="; Auto conservative native planning / no legacy CBO threshold claim";
+    else if(strategy==JoinStrategy::Auto)result.strategy_reason+=join_selector?"; Auto fixed-source Join selector / per-Join eligibility / unknown facts retain conservative planning":"; Auto conservative native planning / no legacy CBO threshold claim";
     result.snapshots=snapshots;
     validate_plan(result);return result;
 }
@@ -936,7 +982,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         phase="source_binding";code="invalid_source_contract";
         auto sources=native_query_detail::bind_sources(connection,query,fixed,options);
         d::vector<d::unique_ptr<d::TableRef>> inputs(select.relations.size());
-        for(size_t i=0;i<select.relations.size();++i)inputs[i]=connection.TableFunction(native_source_function(select.relations[i].id))->Alias("s"+std::to_string(select.relations[i].id))->GetTableRef();
+        for(size_t i=0;i<select.relations.size();++i)inputs[i]=native_query_detail::logical_source(connection,select.relations[i].id)->Alias("s"+std::to_string(select.relations[i].id))->GetTableRef();
         phase="expression_adapter";code="unsupported_expression";
         auto node=d::make_uniq<d::SelectNode>();
         if(query.native_query_version>=9) {
@@ -1004,7 +1050,7 @@ ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fi
         const bool has_outer=query.native_join_kind!=NativeJoinKind::Inner || std::any_of(query.native_joins.begin(),query.native_joins.end(),[](const auto &join){return !join.source && join.kind!=NativeJoinKind::Inner;});
         const char *kind=query.native_query_version==8?"outer tree":query.native_join_kind==NativeJoinKind::Left?"LEFT":query.native_join_kind==NativeJoinKind::Right?"RIGHT":"FULL";
         auto result=native_query_detail::finish_query(connection,plan,sources,select.output_schema,buckets,snapshots,has_outer,
-            std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback",&query,options.join_strategy);
+            std::string("native ")+kind+" Join eliminated input / complete-source single Task fallback",&query,options.join_strategy,options.join_selector);
         result.strategy_reason+="; "+describe_native_optimizer_options(options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);return result;
     } catch(const NativeQueryPlanningError &) {throw;}
     catch(const std::invalid_argument &error) {throw NativeQueryPlanningError(phase,code,error.what());}

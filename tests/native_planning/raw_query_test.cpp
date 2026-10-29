@@ -41,6 +41,55 @@ void optimizer_options() {
         check(plan.strategy_reason.find(enabled?"top-n=on":"top-n=off")!=std::string::npos,"raw compiler lost effective optimizer diagnostics");
     }
 }
+void terminal_topn() {
+    TableDefinition source;source.schema={{1,"k",{},true}};
+    source.files={"/missing/native-topn-a.parquet","/missing/native-topn-b.parquet"};
+    const TableCatalog fixed{{"a",source},{"b",source}};
+    const std::string joined="SELECT a.k FROM a JOIN b ON a.k=b.k";
+    const auto terminal=compile_native_sql(joined+" ORDER BY 1 DESC LIMIT 5 OFFSET 2",fixed,3);
+    check(terminal.strategy_reason.find("partition-local Top-N candidates 7")!=std::string::npos && terminal.stages.back().native_fragment->topn && terminal.stages.back().native_fragment->topn->role==NativeTopNRole::Global,"terminal composition TopN lost local/global candidate contract");
+    bool local=false;for(const auto &stage:terminal.stages)if(stage.native_fragment->topn && stage.native_fragment->topn->role==NativeTopNRole::Local){local=true;check(stage.native_fragment->topn->limit==7 && native_task_protocol(*stage.native_fragment)==11,"terminal local candidates changed limit plus offset or capability");}check(local,"terminal TopN lost partition-local candidates");
+    const auto nested=compile_native_sql("SELECT k FROM ("+joined+" ORDER BY 1 DESC LIMIT 5 OFFSET 2) n WHERE k>0",fixed,3);
+    for(const auto &stage:nested.stages)check(!stage.native_fragment->topn,"derived TopN consumed by Filter retained terminal candidate metadata");
+    NativePlanningOptions disabled;set_native_optimizer_rule(disabled.optimizer,"top-n",false);
+    const auto unoptimized=compile_native_sql(joined+" ORDER BY 1 DESC LIMIT 5 OFFSET 2",fixed,3,disabled);
+    for(const auto &stage:unoptimized.stages)check(!stage.native_fragment->topn,"TopN-off introduced local candidates");
+}
+void auto_join_selection() {
+    TableDefinition small;small.files={"/missing/native-auto-small.parquet"};small.schema={{1,"k",{},true},{2,"payload",{TypeKind::Varchar},true}};TableStatistics a;a.rows=5;a.data_bytes=100;small.statistics=a;
+    TableDefinition large;large.files={"/missing/native-auto-large-a.parquet","/missing/native-auto-large-b.parquet"};large.schema={{1,"k",{},true},{2,"weight",{TypeKind::Double},true}};TableStatistics b;b.rows=500;b.data_bytes=10000;large.statistics=b;
+    const TableCatalog fixed{{"a",small},{"b",large}};const std::string sql="SELECT a.k AS ak,a.payload,b.k AS bk,b.weight FROM a JOIN b ON a.k=b.k WHERE a.k>0";
+    size_t called=0;NativePlanningOptions options;options.join_selector=[&](const NativeJoinFacts &facts)->std::optional<NativeJoinDecision>{++called;check(!facts.sides[0].statistics || facts.sides[0].statistics->rows==5,"fixed kernel flipped the small-left fixture before Auto normalizer");check(facts.buckets==3 && facts.sides[0].port && facts.sides[1].port,"Auto lost actual fixed-source facts");for(const auto &side:facts.sides)if(side.statistics)check(side.statistics->rows==5 || side.statistics->rows==500,"Auto guessed predicate selectivity");for(const auto &side:facts.sides)if(side.build_allowed && side.statistics && side.statistics->rows_known && side.statistics->rows==5)return NativeJoinDecision{side.port,"small fixture"};return {};};
+    set_native_optimizer_rule(options.optimizer,"join-order",false);set_native_optimizer_rule(options.optimizer,"build-side-probe-side",false);
+    const auto selected=compile_native_sql(sql,fixed,3,options);check(called==1 && selected.stages.back().native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin,"per-Join Auto selector was not applied");check(native_task_protocol(*selected.stages.back().native_fragment)==26,"Auto normalization bypassed Task26 capability");duckdb::DuckDB receiver_database(nullptr);duckdb::Connection receiver(receiver_database);check(bool(restore_native_task_plan(receiver,*selected.stages.back().native_fragment).root),"Auto normalized fragment failed strict actual-right restore");
+    const auto &output=selected.stages.back().native_fragment->output_schema;check(output.size()==4 && output[0].name=="ak" && output[1].name=="payload" && output[1].type.kind==TypeKind::Varchar && output[2].name=="bk" && output[3].name=="weight" && output[3].type.kind==TypeKind::Double,"Auto normalization reordered original output fields");
+    const auto &consumer=selected.stages.back().tasks[0];for(const auto &port:consumer.input_ports)if(port.kind==PartitionReadKind::Broadcast){const auto parent=consumer.inputs[port.inputs[0]].producer->stage_id;bool seen=false;for(const auto &stage:selected.stages)if(stage.id==parent)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(!input.file.empty()){check(input.file==small.files[0],"Auto broadcast wrong original fixed source after normalization");seen=true;}check(seen,"Auto lost selected source inputs");}
+    // Fixed DuckDB2 constant_comparison_join.test uses JOIN BY for explicit
+    // RIGHT_SEMI. Disable kernel flipping so our actual-right normalizer runs.
+    auto right_semi_options=options;bool right_semi_seen=false;
+    right_semi_options.join_selector=[&](const NativeJoinFacts &facts)->std::optional<NativeJoinDecision>{
+        check(facts.sides[0].build_allowed && !facts.sides[1].build_allowed && facts.sides[0].statistics && facts.sides[0].statistics->rows==5,"RIGHT_SEMI fixture did not reach the actual-left-only build branch");
+        right_semi_seen=true;return NativeJoinDecision{facts.sides[0].port,"explicit RIGHT_SEMI left build"};
+    };
+    const auto right_semi=compile_native_sql("SELECT b.k AS preserved_key,b.weight FROM a JOIN BY (TYPE RIGHT_SEMI) b ON a.k=b.k",fixed,3,right_semi_options);
+    const auto &semi_stage=right_semi.stages.back();const auto &semi_fragment=*semi_stage.native_fragment;
+    check(right_semi_seen && semi_fragment.partitioning.scope==NativePartitionScope::BroadcastJoin && native_task_protocol(semi_fragment)==26,"RIGHT_SEMI normalization lost Broadcast/Task26 proof");
+    check(semi_fragment.output_schema.size()==2 && semi_fragment.output_schema[0].name=="preserved_key" && semi_fragment.output_schema[1].name=="weight" && semi_fragment.output_schema[1].type.kind==TypeKind::Double,"RIGHT_SEMI normalization lost original preserved-right output");
+    duckdb::DuckDB semi_database(nullptr);duckdb::Connection semi_receiver(semi_database);check(bool(restore_native_task_plan(semi_receiver,semi_fragment).root),"RIGHT_SEMI normalized graph failed strict restore");
+    bool semi_build=false,semi_probe=false;
+    for(const auto &port:semi_stage.tasks[0].input_ports){const bool build=port.kind==PartitionReadKind::Broadcast;check(build || port.kind==PartitionReadKind::Narrow,"RIGHT_SEMI unexpected consumer read role");for(const auto index:port.inputs){const auto parent=semi_stage.tasks[0].inputs[index].producer->stage_id;for(const auto &stage:right_semi.stages)if(stage.id==parent)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(!input.file.empty()){if(build){check(input.file==small.files[0],"RIGHT_SEMI build is not original left");semi_build=true;}else{check(std::find(large.files.begin(),large.files.end(),input.file)!=large.files.end(),"RIGHT_SEMI probe is not original right");semi_probe=true;}}}}
+    check(semi_build && semi_probe,"RIGHT_SEMI source role evidence missing");
+    called=0;auto shuffled=options;shuffled.join_strategy=JoinStrategy::Shuffle;const auto hash=compile_native_sql(sql,fixed,3,shuffled);check(!called && hash.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoin,"explicit Shuffle called Auto policy");
+    auto unknown=fixed;unknown["a"].statistics.reset();unknown["b"].statistics.reset();called=0;const auto conservative=compile_native_sql(sql,unknown,3,options);check(called==1 && conservative.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoin,"unknown fixed statistics were guessed");
+    auto independent=options;auto branch_sources=fixed;branch_sources.emplace("c",small);branch_sources.emplace("d",large);
+    independent.join_selector=[](const NativeJoinFacts &facts)->std::optional<NativeJoinDecision>{if(facts.sides[0].port!=1 || facts.sides[1].port!=2)return {};for(const auto &side:facts.sides)if(side.build_allowed && side.statistics && side.statistics->rows==5)return NativeJoinDecision{side.port,"selected source pair"};return {};};
+    const auto branches=compile_native_sql("SELECT a.k FROM a JOIN b ON a.k=b.k UNION ALL SELECT c.k FROM c JOIN d ON c.k=d.k",branch_sources,3,independent);size_t broadcasts=0,hashes=0;for(const auto &stage:branches.stages){broadcasts+=stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin;hashes+=stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin;}check(broadcasts==1 && hashes==1,"Auto decision leaked into an independently unselected Join");
+    auto none=options;none.join_selector=[](const NativeJoinFacts &)->std::optional<NativeJoinDecision>{return {};};
+    const std::string grouped_sql="SELECT a.k,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k";
+    auto baseline=none;baseline.join_selector={};const auto original_grouped=compile_native_sql(grouped_sql,fixed,3,baseline);const auto no_choice_grouped=compile_native_sql(grouped_sql,fixed,3,none);
+    check(original_grouped.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoinAggregate && no_choice_grouped.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoinAggregate && original_grouped.stages.size()==no_choice_grouped.stages.size(),"Auto NoChoice disabled existing HashJoinAggregate fusion");
+    auto invalid=options;invalid.join_selector=[](const auto &)->std::optional<NativeJoinDecision>{return NativeJoinDecision{128,"foreign"};};bool failed=false;try{(void)compile_native_sql(sql,fixed,3,invalid);}catch(const std::invalid_argument &){failed=true;}check(failed,"foreign Auto build port was accepted");
+}
 void join_strategies() {
     TableDefinition source;source.schema={{1,"k",{},true}};source.files={"/missing/probe-a.parquet","/missing/probe-b.parquet"};
     auto build=source;build.files={"/missing/build-a.parquet","/missing/build-b.parquet"};TableCatalog fixed{{"probe",source},{"build",build}};
@@ -65,7 +114,33 @@ void join_strategies() {
         const auto plan=compile_native_sql("SELECT p.k FROM probe p JOIN build b ON p.k=b.k",typed,3,shuffle);
         const auto &fragment=*plan.stages.back().native_fragment;check(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.join_keys && fragment.format_version==17,"direct same-type broad Join key was not gated on new capability");
     }
-    auto mixed=fixed;mixed["build"].schema[0].type={TypeKind::Double};const auto complete=compile_native_sql("SELECT p.k FROM probe p JOIN build b ON p.k=b.k",mixed,3,shuffle);check(complete.stages.back().tasks.size()==1,"computed/mixed key was eagerly materialized before its native Join");
+    auto mixed=fixed;mixed["build"].schema[0].type={TypeKind::Double};const auto widened=compile_native_sql("SELECT p.k FROM probe p JOIN build b ON p.k=b.k",mixed,3,shuffle);check(widened.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashJoin && native_task_protocol(*widened.stages.back().native_fragment)==26,"safe bound widening did not retain same-type direct Hash proof");
+}
+void computed_join_keys() {
+    TableDefinition left;left.schema={{1,"text_key",{TypeKind::Varchar},true},{2,"left_value",{},true}};left.files={"/missing/computed-left.parquet"};
+    auto right=left;right.schema[1]={2,"right_value",{TypeKind::Double},true};right.files={"/missing/computed-right.parquet"};
+    const TableCatalog fixed{{"a",left},{"b",right}};
+    NativePlanningOptions options;options.join_strategy=JoinStrategy::Shuffle;
+    set_native_optimizer_rule(options.optimizer,"join-order",false);set_native_optimizer_rule(options.optimizer,"build-side-probe-side",false);
+    for(const std::string comparison:{"=","IS NOT DISTINCT FROM"}){
+        const auto plan=compile_native_sql("SELECT a.left_value AS original_left,b.right_value AS original_right FROM a JOIN b ON lower(a.text_key) "+comparison+" lower(b.text_key)",fixed,3,options);
+        const auto &fragment=*plan.stages.back().native_fragment;
+        check(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.join_keys && native_task_protocol(fragment)==26,"safe computed VARCHAR key did not become a proved direct Hash key");
+        check(fragment.output_schema.size()==2 && fragment.output_schema[0].name=="original_left" && fragment.output_schema[0].type.kind==TypeKind::BigInt && fragment.output_schema[1].name=="original_right" && fragment.output_schema[1].type.kind==TypeKind::Double,"hidden Join keys changed public aliases/types/width");
+        for(const auto &source:fragment.sources)check(source.schema.size()==3,"computed-key producer omitted original fields or hidden key");
+        duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);check(bool(restore_native_task_plan(connection,fragment).root),"computed direct-key graph failed strict restore");
+    }
+    const auto fallible_cast=compile_native_sql("SELECT a.left_value,b.right_value FROM a JOIN b ON CAST(a.text_key AS BIGINT)=CAST(b.text_key AS BIGINT)",fixed,3,options);
+    check(fallible_cast.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,"fallible text cast was materialized before its Join domain");
+    auto integers=fixed;integers["a"].schema[0].type={};integers["b"].schema[0].type={};
+    for(const std::string predicate:{"abs(a.text_key)=abs(b.text_key)"}){
+        const auto plan=compile_native_sql("SELECT a.left_value,b.right_value FROM a JOIN b ON "+predicate,integers,3,options);
+        check(plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single && plan.stages.back().tasks.size()==1,"fallible computed Join key was moved before its original domain");
+    }
+    // Raw admission already excludes random(). Preserve that earlier boundary;
+    // this fixture must not claim it reached a complete-domain Join Task.
+    rejected("SELECT a.left_value,b.right_value FROM a JOIN b ON random()+a.text_key=random()+b.text_key",integers);
+
 }
 void scan_partitions() {
     TableDefinition source;source.schema={{1,"k",{},true}};
@@ -123,4 +198,4 @@ void contracts() {
     auto ambiguous=fixed;ambiguous.emplace("EVENTS",source);rejected("SELECT * FROM events",ambiguous);
 }
 }
-int main(){try{contracts();scan_partitions();optimizer_options();join_strategies();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{contracts();scan_partitions();optimizer_options();terminal_topn();auto_join_selection();join_strategies();computed_join_keys();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

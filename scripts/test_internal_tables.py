@@ -57,18 +57,18 @@ def main():
         with sqlite3.connect(root / 'catalog.sqlite') as db:
             return db.execute("SELECT revision FROM tables WHERE name='orders'").fetchone()[0]
 
-    def plan(name, revision=None, input_file=None):
+    def plan(name, revision=None, input_file=None, native=False):
         path = root / (name + '.bound')
         command = [str(args.plan_fixture.resolve()), ep, 'orders', str(revision) if revision else 'latest',
-                   str(input_file) if input_file else '-', str(path)]
+                   str(input_file) if input_file else '-', str(path), *(['--native'] if native else [])]
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
         (root / (name + '-fixture.log')).write_text(result.stdout + result.stderr)
         assert result.returncode == 0, (command, result.stderr)
         return path
 
-    def query(name, mode='', endpoint=None, operation=None, revision=None, success=True):
+    def query(name, mode='', endpoint=None, operation=None, revision=None, success=True, native=False):
         command = ['internal-sql', endpoint or ep, warehouse, root / name,
-                   '--table', 'orders', '--bound-plan', plan(name, revision, source if mode else None)]
+                   '--table', 'orders', '--bound-plan', plan(name, revision, source if mode else None, native=native)]
         if mode:
             command += ['--write', mode, '--operation', operation or name, '--input', source]
         if revision:
@@ -154,6 +154,19 @@ def main():
         assert 'committed' in run(['internal-status', ep, warehouse, 'killed-writer'])
         run(['internal-abort', ep, warehouse, 'killed-writer'], False)
         run(['internal-reclaim', ep, warehouse, 'killed-writer'], False)
+        # Preserve historical samples above; also exercise native dispatch and
+        # public output -> persistent target IDs through the same commit chain.
+        before_native = head()
+        query('native-append', 'append', native=True)
+        assert head() == before_native + 1
+        assert bag(query('native-read', native=True)) == expected + expected + expected
+        assert 'native_fragment' in (root / 'native-append/plan.txt').read_text()
+        native_revision = head()
+        run(['internal-resume', ep, warehouse, 'native-append'])
+        assert head() == native_revision
+        query('native-overwrite', 'overwrite', native=True)
+        assert head() == native_revision + 1 and bag(query('native-after-overwrite', native=True)) == expected
+        assert 'committed' in run(['internal-status', ep, warehouse, 'native-overwrite'])
         print('PASS native internal tables: real Workers, history, lost responses, restart, SIGKILL and reclaim')
     finally:
         for worker in workers:

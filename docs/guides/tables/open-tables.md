@@ -76,7 +76,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 适配进程捕获 completed timeline，拒绝 pending actions，取得同一 instant 的用户 Schema，用原生 FileSystemView 选择可见 base files。读取记录保存 instant、Schema、配置指纹、精确原文件及内容 SHA-256。
 
-当前默认读取直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹；CLI 在编译后为来源输入加入类型化物理列→用户列投影，保留用户稳定字段身份，Worker 按现有严格列名/类型校验扫描。`_hoodie_*` 不进入 SQL 可见 Schema；未修改公共计划、任务协议或 Worker 算子。
+当前默认读取直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹。原生编译在注册固定来源时以物理 Schema 建立代理，再用结构化列投影恢复用户字段顺序、名称和类型；PG 与 SQL 始终使用用户 Schema。布局只在编译时注入，序列化片段保留物理输入及普通投影，Worker 继续逐文件严格核对完整物理列名和类型。历史非原生保存计划沿用编译后的类型化输入投影。`_hoodie_*` 不进入 SQL 可见 Schema；不改变任务协议、Worker 算子或 receipt/提交权威。
 
 默认 receipt 为 `<JOB>.source`，对应 `.wire` 为 `CSPARK_HUDI_READ 2`，不再生成 `.data/` 用户列副本。固定清单复用 `--read-receipt /absolute/previous-job.source`；任务重试不重新解析 latest。文件 SHA-256 仍会读取原文件字节，且本地来源仍沿用 master→Worker 文件传输，不表示零拷贝、无预读或性能优化已完成。
 

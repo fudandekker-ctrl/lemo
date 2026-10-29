@@ -1,3 +1,4 @@
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/cli/internal_execution.hpp"
 #include "cspark/transaction/internal.hpp"
 #include "cspark/frontend/sql.hpp"
@@ -91,7 +92,7 @@ bool run_internal_cli(int argc, char **argv) {
     const auto pinned = InternalTableFormat{}.plan(base, LocalFileIO{});
     const auto source = inputs.empty() ? pinned.table : discover_parquet_table(inputs);
     TableCatalog sources{{alias, source}};
-    auto plan = lower_bound_plan(bound_plan.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_plan), sources, 2);
+    auto plan = compile_entry_plan(bound_plan.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_plan), sources, 2);
     const auto job = fs::absolute(argv[4]).lexically_normal();
     require(!fs::exists(job), "job already exists; use internal-resume for a prepared transaction");
     NetworkCoordinator coordinator(job, workers);
