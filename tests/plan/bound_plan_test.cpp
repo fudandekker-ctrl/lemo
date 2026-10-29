@@ -1195,10 +1195,15 @@ void common_value_statistics() {
     struct Cleanup {fs::path root;~Cleanup(){std::error_code error;fs::remove_all(root,error);}} cleanup{root};
     DuckDBExecutor db((root/"spill").string());const auto file=root/"hot ' keys.parquet";
     db.query("COPY (SELECT 0::BIGINT k FROM range(90) UNION ALL SELECT 2*i FROM range(1,21) t(i) UNION ALL SELECT NULL::BIGINT FROM range(10)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-    auto source=discover_parquet_table({file},true);const auto ordinary=discover_parquet_table({file});
+    const auto ordinary=discover_parquet_table({file});auto source=ordinary;
+    // Existing source statistics remain usable; discovery never scans to fill gaps.
+    auto &provided=source.statistics->columns.at(1);provided.distinct_count=21;provided.null_count=10;
+    provided.common_values=std::vector<CommonValueFrequency>{{0,90}};
+    for(int64_t key=2;key<=30;key+=2)provided.common_values->push_back({key,1});
+    provided.ndv_evidence.origin=provided.frequency_evidence.origin=StatisticsOrigin::Provided;
     const auto &raw=source.statistics->columns.at(1);
     check(raw.common_values && raw.common_values->size()==16 && raw.common_values->front().value==0 && raw.common_values->front().count==90);
-    check(raw.common_values->at(1).value==2 && raw.frequency_evidence.origin==StatisticsOrigin::FullScan);
+    check(raw.common_values->at(1).value==2 && raw.frequency_evidence.origin==StatisticsOrigin::Provided);
     check(!ordinary.statistics->columns.at(1).common_values);
     BoundPlan p;p.format_version=4;p.graph=BoundOperatorGraph{};auto &g=p.graph->operators;g.version=52;
     p.graph->sources={{1,"hot","h",TableDefinition({},source.schema)}};g.inputs={{1,source.schema}};
@@ -1245,16 +1250,10 @@ void common_value_statistics() {
     LocalPlanNode sort;sort.id=5;sort.kind=LocalNodeKind::Sort;sort.children={3};sort.schema=source.schema;sort.sort_keys={{col,false,false}};
     g.nodes.push_back(sort);g.nodes[2].children={5};
     check(estimate_bound_graph(p,{{"hot",source}}).at(5).columns.at(1).common_values.has_value());
-    // Collection counts the fixed input bag, including duplicate file occurrences.
-    const auto doubled=discover_parquet_table({file,file},true);check(doubled.statistics->columns.at(1).common_values->front().count==180);
-    const auto empty=root/"nulls.parquet";db.query("COPY (SELECT NULL::BIGINT k FROM range(3)) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-    check(discover_parquet_table({empty},true).statistics->columns.at(1).common_values->empty());
-    std::string wide="SELECT ";for(unsigned n=0;n<17;++n){if(n)wide+=",";wide+="i::BIGINT k"+std::to_string(n);}wide+=" FROM range(2) t(i)";
-    const auto wide_file=root/"wide.parquet";db.query("COPY ("+wide+") TO "+sql_string(wide_file.string())+" (FORMAT PARQUET)");
-    const auto bounded=discover_parquet_table({wide_file},true);check(bounded.statistics->columns.at(16).common_values && !bounded.statistics->columns.at(17).common_values && bounded.statistics->columns.at(17).frequency_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
+
 }
 
-void analyzed_source_statistics() {
+void footer_source_statistics() {
     namespace fs=std::filesystem;
     const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
     fs::create_directories(root);
@@ -1279,45 +1278,38 @@ void analyzed_source_statistics() {
     auto budget=ordinary;budget.statistics->columns.clear();collect_parquet_footer_statistics(budget,1);
     check(!budget.statistics->columns.at(1).null_count && budget.statistics->columns.at(1).null_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
     check(budget.statistics->rows==9 && budget.statistics->data_bytes==ordinary.statistics->data_bytes);
-    const auto analyzed=discover_parquet_table({a,b,a},true);
-    check(analyzed.statistics->columns.at(1).minimum==1 && analyzed.statistics->columns.at(1).maximum==3);
-    const auto &statistics=*analyzed.statistics;check(statistics.rows==9 && statistics.data_bytes==ordinary.statistics->data_bytes);
-    check(statistics.columns.at(1).distinct_count==3 && statistics.columns.at(1).null_count==3);
-    check(statistics.columns.at(2).distinct_count==3 && statistics.columns.at(2).null_count==3);
-    check(statistics.columns.at(2).average_width && std::abs(*statistics.columns.at(2).average_width-2.0)<1e-9);
-    check(statistics.columns.at(3).distinct_count==1 && statistics.columns.at(3).null_count==3 && statistics.columns.at(3).average_width==2.0);
     auto invalid=ordinary;invalid.schema[0].type={TypeKind::Varchar};
-    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count &&
-        invalid.statistics->columns.at(1).minimum==ordinary.statistics->columns.at(1).minimum);
+    rejects([&]{collect_parquet_footer_statistics(invalid);});
+    check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count);
     invalid=ordinary;invalid.statistics->rows=8;
-    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count &&
-        invalid.statistics->columns.at(1).minimum==ordinary.statistics->columns.at(1).minimum);
-    invalid=analyzed;invalid.file_statistics.at(a.string()).rows+=1;
-    rejects([&]{collect_parquet_column_statistics(invalid);});
-    check(invalid.statistics->columns.at(2).average_width==statistics.columns.at(2).average_width);
-    invalid=ordinary;invalid.files.resize(10001,a);
-    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count &&
-        invalid.statistics->columns.at(1).minimum==ordinary.statistics->columns.at(1).minimum);
+    rejects([&]{collect_parquet_footer_statistics(invalid);});
+    invalid=ordinary;invalid.file_statistics.at(a.string()).rows+=1;
+    rejects([&]{collect_parquet_footer_statistics(invalid);});
     const auto nulls=root/"nulls.parquet";
     db.query("COPY (SELECT NULL::VARCHAR AS text FROM range(4)) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
-    const auto all_nulls=discover_parquet_table({nulls},true);
+    const auto all_nulls=discover_parquet_table({nulls});
     check(all_nulls.statistics->columns.at(1).distinct_count==0 && all_nulls.statistics->columns.at(1).null_count==4 &&
         !all_nulls.statistics->columns.at(1).average_width);
-    TableStatistics merged=statistics;add_statistics(merged,statistics);check(merged.rows==18 && !merged.columns.at(1).distinct_count && merged.columns.at(1).null_count==6 &&
+    TableStatistics merged=*ordinary.statistics;add_statistics(merged,*ordinary.statistics);check(merged.rows==18 && !merged.columns.at(1).distinct_count && merged.columns.at(1).null_count==6 &&
         merged.columns.at(1).minimum==1 && merged.columns.at(1).maximum==3);
     const auto constant=root/"constant.parquet";
     db.query("COPY (SELECT 7::BIGINT k FROM range(4)) TO "+sql_string(constant.string())+" (FORMAT PARQUET)");
     const auto cheap=discover_parquet_table({constant,constant});
     check(cheap.statistics->rows==8 && cheap.statistics->columns.at(1).distinct_count==1 && cheap.statistics->columns.at(1).null_count==0);
     check(cheap.statistics->columns.at(1).minimum==7 && cheap.statistics->columns.at(1).ndv_evidence.origin==StatisticsOrigin::Derived);
-    auto preserved=analyzed;collect_parquet_footer_statistics(preserved);
+    auto preserved=ordinary;auto &provided=*preserved.statistics;
+    provided.columns.at(1).distinct_count=3;
+    provided.columns.at(1).ndv_evidence.origin=StatisticsOrigin::Provided;
+    provided.columns.at(2).average_width=2.0;
+    provided.columns.at(2).width_evidence.origin=StatisticsOrigin::Provided;
+    collect_parquet_footer_statistics(preserved);
     check(preserved.statistics->columns.at(1).distinct_count==3 && preserved.statistics->columns.at(2).average_width==2.0 &&
-        preserved.statistics->columns.at(2).width_evidence.origin==StatisticsOrigin::FullScan);
+        preserved.statistics->columns.at(2).width_evidence.origin==StatisticsOrigin::Provided);
     const auto dates=root/"dates.parquet";
     db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE '2000-01-03'),(NULL)) t(d)) TO "+sql_string(dates.string())+" (FORMAT PARQUET)");
-    const auto date_stats=discover_parquet_table({dates},true).statistics->columns.at(1);
+    const auto date_stats=discover_parquet_table({dates}).statistics->columns.at(1);
     check(date_stats.minimum==10957 && date_stats.maximum==10959);
-    const auto date_source=discover_parquet_table({dates},true);
+    const auto date_source=discover_parquet_table({dates});
     BoundPlan date_plan;date_plan.format_version=4;date_plan.graph=BoundOperatorGraph{};auto &date_graph=*date_plan.graph;
     date_graph.sources={{1,"dates","s",TableDefinition({},date_source.schema)}};date_graph.operators.inputs={{1,date_source.schema}};
     LocalPlanNode date_input;date_input.id=1;date_input.input_port=1;date_input.schema=date_source.schema;
@@ -1332,10 +1324,10 @@ void analyzed_source_statistics() {
 
     const auto infinite=root/"infinite.parquet";
     db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE 'infinity')) t(d)) TO "+sql_string(infinite.string())+" (FORMAT PARQUET)");
-    check(!discover_parquet_table({infinite},true).statistics->columns.at(1).minimum);
+    check(!discover_parquet_table({infinite}).statistics->columns.at(1).minimum);
     const auto empty=root/"empty.parquet";
     db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-    const auto no_rows=discover_parquet_table({empty},true);
+    const auto no_rows=discover_parquet_table({empty});
     check(no_rows.statistics->rows==0 && no_rows.statistics->columns.at(1).distinct_count==0 &&
         no_rows.statistics->columns.at(2).null_count==0 && !no_rows.statistics->columns.at(2).average_width);
 }
@@ -1460,7 +1452,7 @@ int main() {
         rbo_rules();
         complete_narrow_matching();
         relational_statistics_contract();
-        analyzed_source_statistics();
+        footer_source_statistics();
         common_value_statistics();
         partial_statistics_contract();
         optimizer_execution_contract();

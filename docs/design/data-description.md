@@ -152,7 +152,7 @@ Probe直接输出字段保留已有Hash/Single属性，不保留顺序；Dataset
 
 ## 来源统计与中间关系估计
 
-`TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并NULL和包含范围须完整覆盖；NDV不跨文件相加。各指标可独立未知，清单及回退见[统计信息策略](../reference/optimizer-statistics.md)。固定来源约束与显式采集入口见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
+`TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并NULL和包含范围须完整覆盖；NDV不跨文件相加。各指标可独立未知，清单及回退见[统计信息策略](../reference/optimizer-statistics.md)。固定来源约束与元信息读取边界见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
 
 C++ `master/relational_statistics.hpp` / `planning/relational_statistics.cpp` 在 RBO 后、物理选择前计算旁路统计，绑定到 RelationalBinding 并进入 explain 的 strategy reason。行数、列指标分别标记 exact / upper / estimated / unknown；独立 row_upper 只保存有证明的上界。Project 保留行数，直接字段别名沿用列统计，简单常量提供相应界限；一般计算表达式的 NDV 未知。Filter 支持 NULL 测试、列与常量的等值/不等值、NULL 安全等值及 AND/OR：有显式常见值频率的同类型有符号整数等值优先使用频率及剩余人口/NDV；其余等值按非 NULL 行数 / NDV，布尔组合按独立性假设，向上取整；NULL 谓词遵守三值逻辑。缺失统计、范围或其他未支持谓词保留行数上界；普通等值 InnerJoin、Aggregate、Sort/window 和 Limit/Offset 的后续估计见下节；其他未支持算子的行数未知，不凭空猜选择率。过滤后的列统计是估计或上界，不冒充采集事实；均匀分布与独立性假设不能证明某个常量实际存在。
 
@@ -190,7 +190,7 @@ logical_bytes 是行数乘以逐字段 NULL 标记及非 NULL 有效载荷的估
 
 ### 来源键域与过滤
 
-`ColumnStatistics.minimum/maximum` 为成对、非 NULL 的有符号64位端点，支持各有符号整数、UTINYINT/USMALLINT/UINTEGER 和 DATE（距1970-01-01的天数）。显式分析复用既有全袋聚合采集；全NULL/空输入无端点，DATE 含任一无限值时整个日期域不提供端点。UBIGINT、DECIMAL、浮点、字符串及其他时间类型暂不采集键域，不借助有损浮点转换建立证明。来源端点校验类型域、顺序、空/NULL统计与可容纳NDV；快照和字段身份约束保持。
+`ColumnStatistics.minimum/maximum` 为成对、非 NULL 的有符号64位端点，支持各有符号整数、UTINYINT/USMALLINT/UINTEGER 和 DATE（距1970-01-01的天数）。端点读取文件页脚或合法已有来源统计，缺失保持未知，不另跑聚合扫描；全NULL/空输入无端点，DATE 含任一无限值时整个日期域不提供端点。UBIGINT、DECIMAL、浮点、字符串及其他时间类型暂不采集键域，不借助有损浮点转换建立证明。来源端点校验类型域、顺序、空/NULL统计与可容纳NDV；快照和字段身份约束保持。
 
 Project 的直接别名、Sort/window 及分组键可保留包含实际非 NULL 值的域；Filter 后端点标 upper，表示包含范围，不冒充实际极值。支持直接列与整数字面量或 ISO 四位年份有限 DATE 字面量的 `< <= > >=`，反向比较同样支持；同列 AND 范围先求区间交集。区间内按离散整数/日期的均匀分布估计；端点外、矛盾区间和 NULL 比较可证明空，覆盖整个域时按已知非 NULL 数处理。精确比较用于证明，浮点仅用于点估计，UINT64/INT64 边界不溢出；稀疏值域、相关条件和频率仍可能导致估计误差。跨列范围/OR/其他组合仍沿既有保守独立性或未知回退。
 

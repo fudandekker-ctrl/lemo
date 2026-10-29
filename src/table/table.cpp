@@ -2,12 +2,9 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/uri.hpp"
 #include <charconv>
-#include <cstdlib>
 #include <unistd.h>
 #include <set>
 #include <map>
-#include <limits>
-#include <cmath>
 #include <stdexcept>
 
 namespace cspark {
@@ -378,150 +375,7 @@ void collect_parquet_footer_statistics(TableDefinition &source,uint64_t max_entr
     if(!source.statistics->data_bytes_known) {source.statistics->data_bytes=combined.data_bytes;source.statistics->data_bytes_known=true;}
     source.statistics->columns=std::move(combined.columns);source.statistics->column_evidence=combined.column_evidence;
 }
-void collect_parquet_column_statistics(TableDefinition &source) {
-    validate_schema(source.schema);
-    if (!source.statistics || !source.statistics->rows_known || !source.statistics->data_bytes_known || !source.object_uris.empty() || source.schema.size() > 256 ||
-        source.files.size() > 10000 || (source.empty_source ? !source.files.empty() : source.files.empty()))
-        throw std::invalid_argument("column statistics require a fixed local Parquet bag, row statistics and at most 256 columns");
-    auto statistics = *source.statistics;
-    statistics.columns.clear();statistics.column_evidence=evidence(StatisticsOrigin::FullScan);
-    if (source.empty_source) {
-        if (statistics.rows || statistics.data_bytes) throw std::invalid_argument("nonempty statistics for empty source");
-        for(const auto &field:source.schema) {
-            ColumnStatistics column{field.type,0,0,{}};
-            column.ndv_evidence=column.null_evidence=evidence(StatisticsOrigin::Derived);
-            column.width_evidence=column.range_evidence=evidence(StatisticsOrigin::Derived,StatisticsUnavailable::NoNonNullValues);
-            statistics.columns.emplace(field.id,column);
-        }
-        source.statistics = std::move(statistics); return;
-    }
-    Temporary temporary;
-    DuckDBExecutor executor((temporary.path / "spill").string());
-    std::set<fs::path> inspected;
-    TableStatistics total;
-    std::string files = "[";
-    for (const auto &file : source.files) {
-        if (file.empty() || !file.is_absolute() || !source.file_statistics.count(file.string()))
-            throw std::invalid_argument("missing fixed file identity for column statistics");
-        if (files.size() > 1) files += ',';
-        files += sql_string(file.string());
-        add_statistics(total, source.file_statistics.at(file.string()));
-        if (inspected.insert(file).second) {
-            const auto footer = parquet_statistics(executor, file.string());
-            const auto &fixed = source.file_statistics.at(file.string());
-            if (footer.rows != fixed.rows || footer.data_bytes != fixed.data_bytes)
-                throw std::runtime_error("analysis differs from fixed file statistics");
-            size_t fields = 0;
-            executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file.string()) + ")", [&](duckdb_data_chunk chunk) {
-                for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
-                    if (fields >= source.schema.size() ||
-                        text_at(duckdb_data_chunk_get_vector(chunk, 0), row) != source.schema[fields].name ||
-                        parse_type(text_at(duckdb_data_chunk_get_vector(chunk, 1), row)) != source.schema[fields].type)
-                        throw std::runtime_error("analysis differs from fixed source Schema");
-                    ++fields;
-                }
-                return true;
-            });
-            if (fields != source.schema.size()) throw std::runtime_error("analysis differs from fixed source Schema");
-        }
-    }
-    if (total.rows != statistics.rows || total.data_bytes != statistics.data_bytes)
-        throw std::runtime_error("analysis differs from fixed source totals");
-    files += ']';
-    std::string sql = "SELECT CAST(COUNT(*) AS VARCHAR)";
-    for (const auto &field : source.schema) {
-        const auto name = sql_identifier(field.name);
-        sql += ", CAST(COUNT(DISTINCT " + name + ") AS VARCHAR), CAST(COUNT(*)-COUNT(" + name + ") AS VARCHAR), ";
-        if (field.type.kind == TypeKind::Varchar)
-            sql += "CAST(AVG(CAST(octet_length(encode(" + name + ")) AS DOUBLE)) AS VARCHAR)";
-        else if (field.type.kind == TypeKind::Blob)
-            sql += "CAST(AVG(CAST(octet_length(" + name + ") AS DOUBLE)) AS VARCHAR)";
-        else sql += "CAST(NULL AS VARCHAR)";
-        for (const auto *aggregate : {"MIN", "MAX"}) {
-            if (field.type.kind == TypeKind::Date)
-                sql += ", CAST(CASE WHEN COUNT(*) FILTER (WHERE NOT isfinite(" + name + "))=0 THEN " + aggregate +
-                    std::string("(date_diff('day', DATE '1970-01-01', ") + name + ")) END AS VARCHAR)";
-            else if (statistics_range_type(field.type)) sql += ", CAST(" + std::string(aggregate) + "(" + name + ") AS VARCHAR)";
-            else sql += ", CAST(NULL AS VARCHAR)";
-        }
-    }
-    size_t records = 0;
-    executor.query(sql + " FROM read_parquet(" + files + ")", [&](duckdb_data_chunk chunk) {
-        const auto count = [&](idx_t column, idx_t row) {
-            const auto text = text_at(duckdb_data_chunk_get_vector(chunk, column), row);
-            uint64_t value = 0;
-            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) throw std::runtime_error("invalid analyzed count");
-            return value;
-        };
-        for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
-            if (++records != 1 || count(0, row) != statistics.rows) throw std::runtime_error("analysis differs from fixed source row count");
-            for (size_t i = 0; i < source.schema.size(); ++i) {
-                ColumnStatistics column{source.schema[i].type, count(1 + i * 5, row), count(2 + i * 5, row), {}};
-                if (*column.null_count > statistics.rows || *column.distinct_count > statistics.rows - *column.null_count)
-                    throw std::runtime_error("invalid analyzed column counts");
-                auto vector = duckdb_data_chunk_get_vector(chunk, 3 + i * 5);
-                auto validity = duckdb_vector_get_validity(vector);
-                if (!validity || duckdb_validity_row_is_valid(validity, row)) {
-                    const auto text = text_at(vector, row); char *end = nullptr;
-                    const auto width = std::strtod(text.c_str(), &end);
-                    if (end != text.c_str() + text.size() || !std::isfinite(width) || width < 0)
-                        throw std::runtime_error("invalid analyzed average width");
-                    column.average_width = width;
-                }
-                for (unsigned endpoint = 0; endpoint < 2; ++endpoint) {
-                    auto values = duckdb_data_chunk_get_vector(chunk, 4 + i * 5 + endpoint);
-                    auto valid = duckdb_vector_get_validity(values);
-                    if (valid && !duckdb_validity_row_is_valid(valid,row)) continue;
-                    const auto text = text_at(values,row); int64_t value = 0;
-                    const auto parsed = std::from_chars(text.data(),text.data()+text.size(),value);
-                    if (parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size()) throw std::runtime_error("invalid analyzed range endpoint");
-                    (endpoint ? column.maximum : column.minimum) = value;
-                }
-                column.ndv_evidence=column.null_evidence=evidence(StatisticsOrigin::FullScan);
-                column.width_evidence=evidence(StatisticsOrigin::FullScan,column.average_width?StatisticsUnavailable::None:
-                    (column.type.kind==TypeKind::Varchar || column.type.kind==TypeKind::Blob?StatisticsUnavailable::NoNonNullValues:StatisticsUnavailable::NotApplicable));
-                column.range_evidence=evidence(StatisticsOrigin::FullScan,column.minimum?StatisticsUnavailable::None:
-                    (statistics_range_type(column.type)?(*column.null_count==statistics.rows?StatisticsUnavailable::NoNonNullValues:StatisticsUnavailable::UnsupportedValue):StatisticsUnavailable::UnsupportedType));
-                statistics.columns.emplace(source.schema[i].id, std::move(column));
-            }
-        }
-        return true;
-    });
-    if (records != 1) throw std::runtime_error("missing analyzed column statistics");
-    size_t frequency_columns = 0;
-    for (const auto &field : source.schema) {
-        auto &column = statistics.columns.at(field.id);
-        if (!statistics_frequency_type(field.type)) {
-            column.frequency_evidence=evidence(StatisticsOrigin::FullScan,StatisticsUnavailable::UnsupportedType);
-            continue;
-        }
-        if (frequency_columns++ >= max_frequency_columns) {
-            column.frequency_evidence=evidence(StatisticsOrigin::FullScan,StatisticsUnavailable::BudgetExceeded);
-            continue;
-        }
-        std::vector<CommonValueFrequency> frequencies;
-        const auto name=sql_identifier(field.name);
-        executor.query("SELECT CAST("+name+" AS VARCHAR), CAST(COUNT(*) AS VARCHAR) FROM read_parquet("+files+
-            ") WHERE "+name+" IS NOT NULL GROUP BY "+name+" ORDER BY COUNT(*) DESC, "+name+" ASC LIMIT "+std::to_string(max_common_values),
-            [&](duckdb_data_chunk chunk) {
-                for(idx_t row=0;row<duckdb_data_chunk_get_size(chunk);++row) {
-                    const auto key=text_at(duckdb_data_chunk_get_vector(chunk,0),row),frequency=text_at(duckdb_data_chunk_get_vector(chunk,1),row);
-                    CommonValueFrequency entry;
-                    auto k=std::from_chars(key.data(),key.data()+key.size(),entry.value);
-                    auto n=std::from_chars(frequency.data(),frequency.data()+frequency.size(),entry.count);
-                    if(k.ec!=std::errc{} || k.ptr!=key.data()+key.size() || n.ec!=std::errc{} || n.ptr!=frequency.data()+frequency.size() || !entry.count || frequencies.size()>=max_common_values)
-                        throw std::runtime_error("invalid analyzed common-value frequency");
-                    frequencies.push_back(entry);
-                }
-                return true;
-            });
-        column.common_values=std::move(frequencies);
-        column.frequency_evidence=evidence(StatisticsOrigin::FullScan);
-    }
-    source.statistics = std::move(statistics);
-}
-TableDefinition discover_parquet_table(const std::vector<fs::path> &files, bool analyze_columns) {
+TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
     if (files.empty() || files.size() > 10000) throw std::invalid_argument("invalid table file count");
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
@@ -561,11 +415,10 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files, bool 
         else if (result.schema != schema) throw std::invalid_argument("inconsistent Parquet schema: " + path.string());
     }
     collect_parquet_footer_statistics(result);
-    if (analyze_columns) collect_parquet_column_statistics(result);
     return result;
 }
-TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files, bool analyze_columns) {
-    auto result = discover_parquet_table(files, analyze_columns);
+TableDefinition discover_shared_parquet_table(const std::vector<fs::path> &files) {
+    auto result = discover_parquet_table(files);
     std::map<std::string, TableStatistics> statistics;
     std::map<std::string, std::vector<ParquetRowGroup>> groups;
     for (const auto &file : result.files) {

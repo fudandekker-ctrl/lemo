@@ -77,7 +77,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -309,7 +309,6 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
-        if args.case in ('source-statistics','optimizer','optimizer-next'):master_args.extend(['--analyze-statistics','on'])
         if args.case=='optimizer':master_args.extend(['--optimizer-rule','cost-based-join=on','--optimizer-rule','redundant-sort=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
         if args.case=='optimizer-next':master_args.extend(['--optimizer-rule','cost-based-reorder=on'])
         (root/'fixture-manifest.json').write_text(json.dumps({
@@ -401,48 +400,44 @@ def main():
                     assert 'rows=1:exact' in text and 'range=1..4' in text and 'nulls=1:exact' in text,text
                 else:
                     assert 'rows=4:upper' in text and 'nulls_source=parquet-footer(not-in-metadata)' in text,text
-                    analyzed=run(command+['--analyze-statistics','on'])
-                    (root/(name+'-analyzed.txt')).write_text(analyzed)
-                    assert 'rows=1:exact' in analyzed and 'full-scan' in analyzed,analyzed
                 assert query(sql)==[[None]]
                 sql='SELECT k FROM business.'+name+' WHERE k>CAST(100 AS BIGINT)'
                 bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 text=run(command)
                 assert ('rows=0:exact' in text) if name=='footer_complete' else ('rows=4:upper' in text),text
                 assert query(sql)==[]
-            print('PASS statistics contract: footer-only complete/missing, no scan, explicit analysis and native rows',root)
+            # Removed options are rejected even when set to off; no hidden compatibility entry remains.
+            for mode in ('on','off'):
+                for arguments in ([binary,'explain','--bound-plan',bound],
+                                  [binary,'sql',root/('removed-analysis-'+mode),'--bound-plan',bound],
+                                  [binary,'coordinator-serve','127.0.0.1:0',root/('removed-coordinator-'+mode)]):
+                    result=subprocess.run(list(map(str,arguments))+['--analyze-statistics',mode],
+                                          capture_output=True,text=True,timeout=30)
+                    assert result.returncode and 'unknown' in result.stderr,result
+            print('PASS statistics contract: footer-only complete/missing, missing stays unknown, removed flags rejected and native rows',root)
             if args.case=='statistics-contract':return
-        if args.case in (None,'source-statistics'):
-            sql="SELECT id,label FROM business.items WHERE label='你好'"
-            saved=root/'source-statistics.bound'
-            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-            command=[binary,'explain','--bound-plan',saved,'--table','items='+str(typed)]
-            ordinary=run(command)
-            analyzed=run(command+['--analyze-statistics','on'])
-            (root/'source-statistics-default.txt').write_text(ordinary)
-            (root/'source-statistics-analyzed.txt').write_text(analyzed)
-            assert 'rows=23:exact' in ordinary and 'ndv=unknown' in ordinary,ordinary
-            assert 'rows=18:estimated' in analyzed and 'ndv=1:exact,nulls=5:exact,avg_bytes=6:exact' in analyzed,analyzed
-            expected=[[str(i),'你好'] for i in range(23) if i%5]
-            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected))
-            for arguments in (command+['--analyze-statistics','invalid'],[binary,'explain','--bound-plan',saved,'--analyze-statistics','on']):
-                failed_process=subprocess.run(list(map(str,arguments)),capture_output=True,text=True,timeout=30)
-                assert failed_process.returncode and '--analyze-statistics' in failed_process.stderr,failed_process
-            print('PASS source statistics: default off, analyzed UTF8/NULL/NDV, estimates, flags and native result',root)
-            if args.case=='source-statistics':return
         if args.case in (None,'optimizer'):
             cases=[("SELECT m.id,i.amount FROM business.money m JOIN business.items i ON m.id=i.id",'build=0'),
                    ("SELECT m.id,i.amount FROM business.items i JOIN business.money m ON m.id=i.id",'build=1')]
             for index,(sql,build) in enumerate(cases):
                 saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 command=[binary,'explain','--bound-plan',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
-                normal=run(command);costed=run(command+['--analyze-statistics','on','--optimizer-rule','cost-based-join=on'])
+                normal=run(command);costed=run(command+['--optimizer-rule','cost-based-join=on'])
                 assert 'broadcast-left=' in costed and 'broadcast-right=' in costed and 'cbo_decisions=' in costed,costed
                 (root/('cbo-'+str(index)+'.txt')).write_text(costed)
                 assert 'CBO transfer model' not in normal and 'CBO transfer model' in costed and build in costed,costed
                 forced=run(command+['--optimizer-rule','cost-based-join=on','--join-strategy','shuffle'])
                 assert 'CBO transfer model' not in forced,forced
                 assert Counter(map(tuple,query(sql)))==Counter((str(i),str(i*10)) for i in (1,2,3))
+            # A demanded variable-width payload remains unknown; do not scan to cost it.
+            missing_sql='SELECT m.id,i.label FROM business.money m JOIN business.items i ON m.id=i.id'
+            missing_plan=root/'cbo-missing-width.bound'
+            missing_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(missing_sql)+')')[0][0])
+            missing_command=list(command);missing_command[missing_command.index('--bound-plan')+1]=missing_plan
+            missing=run(missing_command+['--optimizer-rule','cost-based-join=on'])
+            (root/'cbo-missing-width.txt').write_text(missing)
+            assert 'CBO missing/overflow statistics; Hash fallback' in missing and 'logical_bytes=unknown(missing-input)' in missing,missing
+            assert Counter(map(tuple,query(missing_sql)))==Counter((str(i),'你好') for i in (1,2,3))
             bad=subprocess.run(list(map(str,command+['--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
             assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
             assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
@@ -487,17 +482,17 @@ def main():
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
             finally:replay_worker.stop()
 
-            print('PASS optimizer CBO both build sides, explicit override, AQE policies and native rows',root)
+            print('PASS optimizer CBO metadata build sides, missing-width Hash fallback, explicit override, AQE policies and native rows',root)
             if args.case=='optimizer':return
         if args.case in (None,'optimizer-next'):
             query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
             sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
             bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-            command=[binary,'explain','--bound-plan',bound,'--partitions','3','--analyze-statistics','on']
+            command=[binary,'explain','--bound-plan',bound,'--partitions','3']
             for name,path in optimizer_tables:command.extend(['--table',name+'='+str(path)])
             described=run(command+['--optimizer-rule','cost-based-reorder=on'])
             (root/'join-order-explain.txt').write_text(described)
-            assert 'CBO left-deep DP' in described and 'intermediate_bytes=' in described,described
+            assert 'CBO left-deep DP' not in described and 'phase=cost-reorder{stop=converged,passes=1,calls=1,changes=0}' in described,described
             assert 'optimizer_execution=v1' in described and 'phase=relational{stop=converged' in described and 'phase=cost-reorder{stop=converged' in described,described
             assert 'statistics_omitted_nodes=' in described,described
             forced=run(command+['--optimizer-rule','cost-based-reorder=on','--join-strategy','shuffle'])

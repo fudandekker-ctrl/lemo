@@ -216,9 +216,9 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 服务重启不会自动接管所有旧查询；人工续跑、发布核对和表交接见[恢复指南](../recovery.md)。查询执行终态、消费失效和资源释放分别处理。
 
-### 显式分析本地来源统计
+### 本地来源元信息统计
 
-explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。默认另有本地页脚低成本统计；缺失指标保持未知。采集值供关系估计与显式CBO选项使用，AQE仍使用有效输出规模。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。
+来源统计只读取文件页脚/已有元信息；缺失指标保持未知，不提供额外扫描数据补齐统计的开关。已有来源统计供关系估计与显式 CBO 选项使用，AQE 仍读取有效输出的实际规模。详情见[来源元信息与固定文件约定](../../reference/scan-planning.md#来源元信息统计)。
 
 <a id="optimizer-rule-controls"></a>
 ### RBO、成本选择和 AQE 子规则
@@ -229,7 +229,7 @@ sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coale
 
 ### Join 顺序搜索开关
 
-`--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。要利用本地来源统计，可同时显式加 `--analyze-statistics on`；分析仍是完整扫描，不自动后台刷新。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
+`--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。本地来源统计来自页脚/已有元信息，信息不足时保守回退，不扫描补齐。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。
 
 ### 所有 Worker 均有本地副本
 

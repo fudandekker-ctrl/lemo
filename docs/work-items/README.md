@@ -14,6 +14,8 @@
 
 - [Gather 保留与消除的完整输入合同核对](gather-input-contract.md)
 
+- [删除主动扫描补齐来源统计](remove-scan-statistics-20261029.md)：保留元信息、已有统计及执行期实际统计。
+
 ## 前端与 SQL 接入
 
 - [resident 专项夹具与公共检查去重](resident-fixture-speedup-20261029.md)

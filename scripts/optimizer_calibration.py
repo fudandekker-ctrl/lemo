@@ -25,9 +25,9 @@ def calibrate(binary, root, cases, tables, query, db, run, literal):
         outputs = re.findall(r'output 0 (\d+) 1', bound)
         assert len(outputs) == 1, (name, outputs)
         root_id = int(outputs[0])
-        for mode in ('footer', 'analyzed'):
+        for mode in ('footer',):
             command = [binary, 'explain', '--bound-plan', root / (name + '.bound'),
-                       '--partitions', '3', '--analyze-statistics', 'on' if mode == 'analyzed' else 'off',
+                       '--partitions', '3',
                        '--optimizer-rule', 'remove-identity-project=off']
             for table, path in tables:
                 command += ['--table', table + '=' + str(path)]
@@ -54,7 +54,7 @@ def calibrate(binary, root, cases, tables, query, db, run, literal):
                     else:
                         record['zero_comparison'] = 'both-zero' if value == len(actual) else 'zero-mismatch'
             measurements.append(record)
-    assert len(measurements) == 2 * len(cases)
+    assert len(measurements) == len(cases)
     summary = {kind: sum(r['kind'] == kind for r in measurements)
                for kind in ('exact', 'estimated', 'upper', 'unknown')}
     assert summary['exact'] and summary['estimated'], summary
