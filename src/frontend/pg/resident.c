@@ -2,6 +2,7 @@
  * C++ descriptors, transports and threads are behind the exception-safe ABI. */
 #include "internal.h"
 #include <time.h>
+#include <parser/parse_expr.h>
 uint64 cspark_pg_phase_clock(void) {
     const char *sink=getenv("CSPARK_AQE_TELEMETRY_DIR");struct timespec stamp;
     if(!sink || !*sink || clock_gettime(CLOCK_MONOTONIC,&stamp)!=0)return 0;
@@ -210,6 +211,7 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
     return cspark_pg_plan_business(query,text,options,params,old_planner);
 }
 void _PG_init(void){
+    external_preserve_explicit_casts=true;
     DefineCustomBoolVariable("cspark.native_planning","Require native planning for new business queries",NULL,&cspark_native_planning,true,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);

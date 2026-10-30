@@ -394,6 +394,34 @@ int main(){
             const char *kernel=nullptr;int public_type=0;CsparkPgField field{};check(cspark_pg_native_analysis_field(output.get(),0,&field,&kernel,&public_type) && public_type && field.precision==4 && field.scale==3 && std::string(kernel)=="DECIMAL(4,3)","analysis field ABI");check(cspark_pg_native_analysis_expression(output.get(),0,&field,&kernel,&public_type) && !public_type && field.id==7 && std::string(kernel)=="HUGEINT","analysis nonpublic expression ABI");
         }
         {
+            for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}) {
+                const DataType source_type{kind},carrier=widened_integer_type(source_type);
+                const auto source_wire=encode_bound_plan(source_binding("compact",TableDefinition({},{{1,"v",source_type,true}})));
+                const char *sources[]={source_wire.c_str()};
+                CsparkPgField physical{1,unsigned(kind),0,0,1,"v"};
+                CsparkPgField output{1,unsigned(carrier.kind),carrier.precision,carrier.scale,1,"v"};
+                CsparkPgExpr column{CSPARK_PG_COLUMN,unsigned(carrier.kind),1,1,0,nullptr,nullptr};
+                column.precision=carrier.precision;column.scale=carrier.scale;
+                CsparkPgOutput projection{"v",&column};CsparkPgNativeInput input{1,0,1,"s1",&physical};
+                CsparkPgNativeJoin leaf{1,0,0,0,nullptr};CsparkPgNativeBlock block{};
+                block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
+                block.outputs=1;block.schema=&output;block.target=&projection;
+                CsparkPgQuery query{};query.sources=1;query.bindings=sources;query.aliases=aliases;
+                query.outputs=1;query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_types=1;
+                Handle value(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(value),error.message);
+                const auto decoded=decode_bound_plan(cspark_pg_plan_wire(value.get()));
+                const auto &expression=decoded.native_blocks[0].projections[0].expression;
+                check(expression->kind==ExpressionKind::Cast && expression->type==carrier &&
+                    expression->children[0]->type==source_type && decoded.source_schema.empty(),
+                    "compact source lost its lossless PG carrier cast");
+                block.schema=&physical;
+                Handle invalid(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);
+                check(!invalid,"executable projection accepted a conflicting public Schema");
+                Handle analysis(cspark_pg_adapt_native_analysis(&query,&error),cspark_pg_plan_free);
+                check(bool(analysis),error.message);
+            }
+        }
+        {
             CsparkPgExpr one{CSPARK_PG_INTEGER,0,0,0,0,"1",nullptr};
             const CsparkPgExpr *cells[]={&one,&one};CsparkPgField hint{1,0,0,0,1,"v"};
             CsparkPgNativeInput input{};input.kind=1;input.fields=1;input.alias="s1";input.schema=&hint;input.rows=1;input.values=cells;

@@ -132,9 +132,14 @@ struct Adapter {
         if(e->kind==CSPARK_PG_COLUMN && q.native_blocks) {
             require(e->relation && e->relation<=native_schemas.size() && e->slot && e->slot<=native_schemas[e->relation-1].size(),"native scoped column position");
             const auto &schema=native_schemas[e->relation-1];const auto &field=schema[e->slot-1];
-            require(unsigned(field.type.kind)==e->type,"native scoped column type");
+            const auto widened=widened_integer_type(field.type);
+            if(unsigned(field.type.kind)!=e->type && unsigned(widened.kind)!=e->type)
+                throw std::invalid_argument("native scoped column type: source="+type_sql(field.type)+" reference="+type_sql(type(e->type)));
             auto value=*bind_column(e->relation,"s"+std::to_string(e->relation),schema,field.name);value.nullable=true;
-            return std::make_shared<const BoundExpression>(std::move(value));
+            auto result=std::make_shared<const BoundExpression>(std::move(value));
+            // PG carries compact/unsigned sources in its existing lossless
+            // signed domain; keep the fixed source Schema and cast the value.
+            return unsigned(field.type.kind)==e->type?result:cast_expression(std::move(result),widened);
         }
         if(e->kind==CSPARK_PG_COLUMN){const auto &f=column(*e);auto value=bind_column(e->relation,q.native_joins?text(q.aliases[e->relation-1]):e->relation==1?"l":"r",seeds[e->relation-1].source_schema,f.name);
             if(native_nullable.count(e->relation)){auto nullable=*value;nullable.nullable=true;return std::make_shared<const BoundExpression>(std::move(nullable));}
@@ -268,6 +273,8 @@ struct Adapter {
             for(uint32_t i=0;i<b.groups;++i)out.groups.push_back(native_expression(b.group[i]));
             for(uint32_t i=0;i<b.orders;++i)out.order.push_back({native_expression(b.order[i].expression),bool(b.order[i].descending),bool(b.order[i].nulls_first)});
             if(!b.kind)for(uint32_t i=0;i<b.outputs;++i)out.projections.push_back({text(b.target[i].name),native_expression(b.target[i].expression)});
+            if(analysis_only && !b.kind)for(size_t i=0;i<out.projections.size();++i)
+                out.output_schema[i].type=out.projections[i].expression->type;
             require(b.windows<=10000 && (!b.windows || b.window),"native window ABI dimensions");
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
                 require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");

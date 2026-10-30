@@ -628,9 +628,25 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 raw_input_alias="__cspark_group_rows_"+std::to_string(id);select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(raw_input_alias));
             }
             for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope));
+            std::map<size_t,size_t> analysis_group_keys;
+            if(query.native_analysis_only)for(size_t group_index=0;group_index<block.groups.size();++group_index) {
+                const auto &group=block.groups[group_index];
+                const auto semantic=native_transparent_analysis_expression(group);
+                if(semantic==group)continue;
+                // Observation wrappers are identity functions, but DuckDB's
+                // correlated-column Binder matches parsed grouping expressions.
+                // Register the identical unwrapped key in this non-executed
+                // Describe plan so correlation can bind the original column.
+                analysis_group_keys.emplace(group_index,select->groups.group_expressions.size());
+                select->groups.group_expressions.push_back(expression(semantic,false,&block.windows,&block.aggregates,true,&scope));
+            }
             for(const auto &indices:block.grouping_sets) {
                 d::GroupingSet grouping_set;
-                for(auto index:indices)grouping_set.insert(d::ProjectionIndex(index));
+                for(auto index:indices) {
+                    grouping_set.insert(d::ProjectionIndex(index));
+                    const auto key=analysis_group_keys.find(index);
+                    if(key!=analysis_group_keys.end())grouping_set.insert(d::ProjectionIndex(key->second));
+                }
                 select->groups.grouping_sets.push_back(std::move(grouping_set));
             }
             if(staged) {

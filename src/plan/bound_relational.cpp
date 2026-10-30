@@ -426,7 +426,7 @@ void validate_native_composition(const BoundPlan &p) {
                 require(e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt || e->type.kind==TypeKind::Boolean,"native generator argument type");
                 switch(e->kind){case E::Integer:case E::Null:case E::BooleanLiteral:case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:break;
                 case E::Cast:require(e->children.size()==1 && e->children[0] && (e->type==e->children[0]->type || (e->type.kind==TypeKind::BigInt && (e->children[0]->type.kind==TypeKind::Integer || e->children[0]->type.kind==TypeKind::SmallInt)) || (e->type.kind==TypeKind::Integer && e->children[0]->type.kind==TypeKind::SmallInt)),"native generator lossless cast");break;
-                case E::Scalar:require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="nullif" || e->name=="distinct_from","native generator fixed scalar");break;
+                case E::Scalar:require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
                 default:require(false,"native generator requires fixed arguments");}
                 for(const auto &child:e->children)fixed(child,depth+1);
             };
@@ -466,7 +466,8 @@ void validate_native_composition(const BoundPlan &p) {
             require(!extended || p.native_query_version>=11,"native extended windows require v11");
             const bool range=window.frame_unit==NativeWindowFrameUnit::Range;
             const bool offsets=bool(window.start_expression) || bool(window.end_expression) || window.start_calendar || window.end_calendar;
-            require(!offsets || (p.native_query_version>=17 && range && !window.start_offset && !window.end_offset),"native typed RANGE version/context");typed_range=typed_range || offsets;
+            require(!offsets || (p.native_query_version>=17 && (range || p.native_query_version>=19) && !window.start_offset && !window.end_offset),"native typed window version/context");typed_range=typed_range || offsets;
+            require(range || (!window.start_calendar && !window.end_calendar),"native calendar offset requires RANGE");
             if(range){
                 require(!window.start_offset && !window.end_offset,"native RANGE integer offsets forbidden");
                 require(unsigned(bool(window.start_expression))+unsigned(bool(window.start_calendar))==unsigned(window.start==NativeWindowBoundary::Preceding || window.start==NativeWindowBoundary::Following),"native RANGE start metadata");
@@ -497,7 +498,7 @@ void validate_native_composition(const BoundPlan &p) {
             require(window.start_offset<=INT64_MAX && window.end_offset<=INT64_MAX,"native ROWS offset bound");
             require((window.start==NativeWindowBoundary::Preceding || window.start==NativeWindowBoundary::Following) || !window.start_offset,"native unused starting offset");
             require((window.end==NativeWindowBoundary::Preceding || window.end==NativeWindowBoundary::Following) || !window.end_offset,"native unused ending offset");
-            if(frameless)require(window.frame_unit==NativeWindowFrameUnit::Rows && window.exclusion==NativeWindowExclusion::NoOthers && window.start==NativeWindowBoundary::UnboundedPreceding && window.end==NativeWindowBoundary::CurrentRow && !window.start_offset && !window.end_offset,"native rank frame normalization");
+            if(frameless && p.native_query_version<19)require(window.frame_unit==NativeWindowFrameUnit::Rows && window.exclusion==NativeWindowExclusion::NoOthers && window.start==NativeWindowBoundary::UnboundedPreceding && window.end==NativeWindowBoundary::CurrentRow && !window.start_offset && !window.end_offset,"native rank frame normalization");
             if(rank || count)require(window.type==DataType{TypeKind::BigInt},"native ranking/count return type");
             if(fractional)require(window.type==DataType{TypeKind::Double},"native fractional ranking return type");
             if(window.function=="ntile")require(window.type==DataType{TypeKind::Integer},"native NTILE return type");
@@ -509,7 +510,7 @@ void validate_native_composition(const BoundPlan &p) {
         }
         allow_windows=true;allow_series=bool(b.project_set);
         for(const auto &subquery:b.subqueries)if(subquery.test){predicate_subquery=&subquery;check(subquery.test,0,b.aggregation,nullptr);predicate_subquery=nullptr;}
-        for(size_t i=0;i<b.projections.size();++i){const auto &o=b.projections[i];require(o.aggregate==AggregateFunction::None && o.name==b.output_schema[i].name && o.expression && o.expression->type==b.output_schema[i].type,"native projection signature");check(o.expression,0,b.aggregation,nullptr);}
+        for(size_t i=0;i<b.projections.size();++i){const auto &o=b.projections[i];require(o.aggregate==AggregateFunction::None && o.name==b.output_schema[i].name && o.expression && o.expression->type==b.output_schema[i].type,("native projection signature column="+std::to_string(i+1)+" expression="+(o.expression?type_sql(o.expression->type):"missing")+" output="+type_sql(b.output_schema[i].type)).c_str());check(o.expression,0,b.aggregation,nullptr);}
         allow_series=b.project_set && b.project_set->phase!=NativeQueryProjectSetPhase::AfterOrder;
         for(const auto &o:b.order)check(o.expression,0,b.aggregation,nullptr);
         for(const auto &e:b.distinct_on)check(e,0,b.aggregation,nullptr);

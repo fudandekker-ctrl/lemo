@@ -418,3 +418,57 @@
  extern void extract_query_dependencies(Node *query,
  									   List **relationOids,
  									   List **invalItems,
+--- a/src/include/parser/parse_expr.h
++++ b/src/include/parser/parse_expr.h
+@@ -17,6 +17,8 @@
+ 
+ /* GUC parameters */
+ extern PGDLLIMPORT bool Transform_null_equals;
++/* Retain explicit no-op casts for external engines that rebind expression types. */
++extern PGDLLIMPORT bool external_preserve_explicit_casts;
+ 
+ extern Node *transformExpr(ParseState *pstate, Node *expr, ParseExprKind exprKind);
+ 
+--- a/src/backend/parser/parse_expr.c
++++ b/src/backend/parser/parse_expr.c
+@@ -44,6 +44,7 @@
+ 
+ /* GUC parameters */
+ bool		Transform_null_equals = false;
++bool		external_preserve_explicit_casts = false;
+ 
+ 
+ static Node *transformExprRecurse(ParseState *pstate, Node *expr);
+@@ -2755,6 +2756,16 @@
+ 						format_type_be(inputType),
+ 						format_type_be(targetType)),
+ 				 parser_coercion_errposition(pstate, location, expr)));
++
++	/* The external Binder can give expr a different type after PG analysis. */
++	if (external_preserve_explicit_casts && result == expr && !(targetType == NUMERICOID && targetTypmod < 0))
++	{
++		RelabelType *cast = makeRelabelType((Expr *) expr, targetType,
++										 targetTypmod, exprCollation(expr),
++										 COERCE_EXPLICIT_CAST);
++		cast->location = location;
++		result = (Node *) cast;
++	}
+ 
+ 	return result;
+ }
+--- a/src/backend/parser/parse_agg.c
++++ b/src/backend/parser/parse_agg.c
+@@ -1389,6 +1389,13 @@
+ 			{
+ 				Var		   *gvar = (Var *) ((TargetEntry *) lfirst(gl))->expr;
+ 
++				/* Retained explicit no-op casts do not change PG grouping. */
++				while (IsA(gvar, RelabelType) &&
++					   ((RelabelType *) gvar)->relabelformat == COERCE_EXPLICIT_CAST &&
++					   exprType((Node *) gvar) == exprType((Node *) ((RelabelType *) gvar)->arg) &&
++					   exprTypmod((Node *) gvar) == exprTypmod((Node *) ((RelabelType *) gvar)->arg))
++					gvar = (Var *) ((RelabelType *) gvar)->arg;
++
+ 				if (IsA(gvar, Var) &&
+ 					gvar->varno == var->varno &&
+ 					gvar->varattno == var->varattno &&
