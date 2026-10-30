@@ -146,11 +146,45 @@ void narrow_contract() {
     plan.stages.back().native_fragment->sources[0].schema[0].nullable=true;
     rejects([&]{validate_plan(plan);},"ordinary Narrow incorrectly permitted union nullability widening");
 }
+void terminal_projection_contract() {
+    p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));
+    source(draft,1,false,2);
+    const p::RegionRef region{p::SessionId(5),p::RegionId(1)};
+    p::NodeDescription node{p::NodeId(3), {edge(draft,0,1)},
+        {{0,p::DatasetId(3),columns(4,true)}}, {region}, {{}, "terminal projection fixture"}};
+    node.inputs.front().domain = p::ConsumptionDomain::Complete;
+    p::LocalRegionSpec spec; spec.steps = {{p::LocalStepKind::Project,region}};
+    spec.terminal_order = {{{{p::NodeId(1),0},0,p::ValueId(1)},true,false,node.inputs.front().columns[0].comparison}};
+    draft.add_node(std::make_unique<p::PartitionLocalNode>(node,spec));
+    p::ResultContract contract; contract.root = {p::NodeId(3),0};
+    contract.columns = node.outputs.front().columns;
+    contract.bindings = {{0,0,p::ValueId(4)}};
+    draft.set_result(contract);
+    rejects([&]{draft.plan().validate();},"terminal projection accepted unordered result consumption");
+    contract.ordered_partition_consumption = true; draft.set_result(contract);
+    const auto prepared = p::prepare_physical_plan(std::move(draft));
+    const auto &terminal = prepared.plan().node(p::NodeId(3));
+    const auto required = terminal.required_inputs();
+    check(required.size()==1 && required[0].ordering.size()==1 &&
+        required[0].ordering[0].value.output==terminal.inputs().front().producer,
+        "terminal input order was not rebound to its prepared producer");
+    check(prepared.plan().result().ordering.empty() && prepared.plan().result().ordered_partition_consumption,
+        "hidden-key result was replaced by a visible-key sort");
+    size_t sorts = 0;
+    for (const auto &entry : prepared.plan().nodes()) sorts += entry.second->kind()==p::PhysicalNodeKind::Sort;
+    check(sorts==1,"terminal hidden key did not receive exactly one full input sort");
+    const auto partitioned = p::lower_physical_partitions(prepared,splits);
+    check(partitioned.output(contract.root).partitions==std::vector<uint32_t>{0},
+        "terminal ordered projection retained multiple partitions");
+    auto invalid = node; invalid.inputs.front().domain=p::ConsumptionDomain::PerPartition;
+    rejects([&]{p::PartitionLocalNode bad(invalid,spec);},
+        "terminal ordered projection accepted per-partition input");
+}
 } // namespace
 int main() {
     try {
-        union_contract(); repeated_branch_contract(); narrow_contract();
-        std::cout << "PASS physical UnionAll domain, occurrence, schema and Narrow isolation contracts\n";
+        union_contract(); repeated_branch_contract(); narrow_contract(); terminal_projection_contract();
+        std::cout << "PASS physical UnionAll, Narrow isolation and terminal projection order contracts\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

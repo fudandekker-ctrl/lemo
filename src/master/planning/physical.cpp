@@ -30,13 +30,16 @@ public:
     SIMPLE(Values)
     SIMPLE(Generator)
     SIMPLE(SingleRegion)
-    SIMPLE(PartitionLocal)
     SIMPLE(SingleJoin)
     SIMPLE(UnionAll)
     SIMPLE(SetOperation)
     SIMPLE(SharedBoundary)
     SIMPLE(SharedRead)
 #undef SIMPLE
+    void visit(const PartitionLocalNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.terminal_order);
+        c.result = std::make_unique<PartitionLocalNode>(c.description, std::move(spec));
+    }
     void visit(const ExchangeNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters();
         for (auto &key : spec.keys) c.rebind(key);

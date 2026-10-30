@@ -187,7 +187,13 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
 }
 void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.steps.empty(), "empty partition-local program");
-    require(node.inputs.front().domain == ConsumptionDomain::PerPartition, "local program input domain");
+    require(node.inputs.front().domain == (spec.terminal_order.empty() ?
+        ConsumptionDomain::PerPartition : ConsumptionDomain::Complete), "local program input domain");
+    if (!spec.terminal_order.empty()) {
+        require(spec.steps.size() == 1 && spec.steps.front().kind == LocalStepKind::Project,
+            "terminal ordered local program must be a projection");
+        check_order(spec.terminal_order, node);
+    }
     for (const auto &step : spec.steps) {
         require(static_cast<unsigned>(step.kind) <= static_cast<unsigned>(LocalStepKind::Project), "invalid local step");
         check_region(step.computation, node);

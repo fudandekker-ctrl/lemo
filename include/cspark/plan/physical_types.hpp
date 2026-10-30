@@ -231,7 +231,11 @@ struct GeneratorSpec {
 };
 enum class LocalStepKind { Filter, Project };
 struct LocalStep { LocalStepKind kind = LocalStepKind::Project; RegionRef computation; };
-struct LocalRegionSpec { std::vector<LocalStep> steps; };
+struct LocalRegionSpec {
+    std::vector<LocalStep> steps;
+    // Terminal projection consumes the full global order before dropping keys.
+    SortKeys terminal_order;
+};
 enum class ExchangeMode { Hash, Broadcast, Gather, Range };
 struct ExchangeSpec {
     ExchangeMode mode = ExchangeMode::Gather;

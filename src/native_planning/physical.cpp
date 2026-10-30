@@ -142,6 +142,7 @@ struct NativePlanningSession::Impl {
     bool state_aggregates = false;
     std::optional<NativeQueryBlock> closed_grouping;
     bool building_closed_grouping = false;
+    bool terminal_hidden_order = false;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
@@ -584,8 +585,22 @@ struct NativePlanningSession::Impl {
         const p::OutputRef result{description.id, 0};
         const auto step = op.type == d::LogicalOperatorType::LOGICAL_FILTER ?
             p::LocalStepKind::Filter : p::LocalStepKind::Project;
-        auto node = std::make_unique<p::PartitionLocalNode>(description, p::LocalRegionSpec{{{step, ref}}});
-        semantic_order[result] = remap_order(semantic_order[parent], result, columns);
+        p::LocalRegionSpec spec; spec.steps = {{step, ref}};
+        const auto &input_order = semantic_order[parent];
+        const bool drops_order_key = std::any_of(input_order.begin(), input_order.end(), [&](const auto &key) {
+            return std::none_of(columns.begin(), columns.end(), [&](const p::PhysicalColumn &column) {
+                return column.value == key.value.value;
+            });
+        });
+        if (drops_order_key && path.empty() && step == p::LocalStepKind::Project) {
+            spec.terminal_order = input_order;
+            description.inputs.front().domain = p::ConsumptionDomain::Complete;
+            terminal_hidden_order = true;
+            // The full order is realized before pruning, not a visible-key prefix
+            // that could reorder ties on a hidden suffix.
+            semantic_order[result] = {};
+        } else semantic_order[result] = remap_order(input_order, result, columns);
+        auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
         cut_region(op, description, path); draft.add_node(std::move(node));
         return result;
     }
@@ -1068,11 +1083,40 @@ struct NativePlanningSession::Impl {
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
         require(bool(logical.root), "missing optimized logical tree");
         normalize(logical.root);
+        // DuckDB may fold its final prune into LogicalOrder::projection_map.
+        // Expose that prune as the same explicit terminal projection used for TopN.
+        if (logical.root->type == d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+            !logical.root->Cast<d::LogicalOrder>().projection_map.empty()) {
+            connection->context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*connection->context);
+                d::LogicalPlanStatement statement(std::move(logical.root));
+                auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+                logical.root = std::move(bound.plan);
+                const auto selected = logical.root->GetColumnBindings();
+                const auto types = logical.root->types;
+                logical.root->Cast<d::LogicalOrder>().projection_map.clear();
+                logical.root->ResolveOperatorTypes();
+                d::vector<d::unique_ptr<d::Expression>> expressions;
+                for (size_t i = 0; i < selected.size(); ++i)
+                    expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i], selected[i]));
+                auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
+                projection->children.push_back(std::move(logical.root));
+                projection->ResolveOperatorTypes(); logical.root = std::move(projection);
+            });
+        }
+        if (logical.root->type == d::LogicalOperatorType::LOGICAL_PROJECTION &&
+            logical.root->children.front()->type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+            // The parent already names its selected slots by binding. Preserve
+            // the other ORDER payload slots until that terminal prune executes.
+            logical.root->children.front()->Cast<d::LogicalOrder>().projection_map.clear();
+            logical.root->ResolveOperatorTypes();
+        }
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
         p::ResultContract contract;
         contract.root = root;
         contract.ordering = semantic_order[root];
+        contract.ordered_partition_consumption = terminal_hidden_order;
         contract.columns = result.plan().output(root).columns;
         require(contract.columns.size() == logical.names.size(), "public output name width mismatch");
         if (public_schema) require(public_schema->size() == contract.columns.size(), "public output Schema width mismatch");
