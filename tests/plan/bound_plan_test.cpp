@@ -268,6 +268,19 @@ void relational_boundaries() {
     check(select_relational_implementation(sorted,6,{d.output},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Preserve);
     check(select_relational_implementation(sorted,6,{{}},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Gather);
 }
+void grouping_shared_input() {
+    using namespace cspark;
+    for(bool computed:{false,true})for(bool multiple:{false,true})for(bool distinct:{false,true}) {
+        auto bound=relational_grouping_fixture(computed,distinct);
+        if(!multiple)bound.graph->operators.nodes[1].grouping_sets={{0,1}};
+        const auto original=encode_bound_plan(bound);const auto schema=bound.graph->sources[0].definition.schema;
+        const auto planned=plan_bound_graph(bound,{{"left",TableDefinition({"a.parquet","b.parquet"},schema)}},3,JoinStrategy::Auto);
+        check(std::count_if(planned.graph.datasets.begin(),planned.graph.datasets.end(),
+            [](const auto &d){return d.shared_materialization;})==(computed && multiple?1:0));
+        check(encode_bound_plan(bound)==original);
+    }
+}
+
 void scalar_cross_distribution() {
     using namespace cspark;
     auto scalar=relational_scalar_cross_fixture();BoundGraphView view(scalar);
@@ -1502,7 +1515,7 @@ int main() {
         finite_partition_window_distribution();
         legacy_source_binding_contract();
         source_descriptor_contract();
-        relational_boundaries();scalar_cross_distribution();
+        relational_boundaries();scalar_cross_distribution();grouping_shared_input();
         relational_provenance();
         relational_rules();
         projection_normalization_rules();

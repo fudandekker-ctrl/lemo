@@ -69,3 +69,11 @@ BoringSSL 固定提交未升级，整合时保留 main 已核验的官方 GitHub
 ## 固定提交的归档校验
 
 BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。Gitiles 的动态归档包含生成时刻的 tar 时间戳，两次获取的归档摘要不同，不适合作为固定下载摘要；改用官方 GitHub 镜像同一提交的 codeload 归档，SHA-256 为 `b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e`。实际读取官方提交 JSON，并对归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，Gitiles 和 GitHub 归档重构出的根树均为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。
+
+## 类型化接口与最新 main 整合（2026-10-30）
+
+类型化实现提交为 `a487d0e`。整合 main 至 `0b34bc5`，保留其有序 TaskSet/有界事件派发、Shuffle 直接文件/分段容器及可选分区缓冲、共享 grouping-sets 输入和归档校验；不恢复通用 Call 或文本网络信封。分段输出按原 MaterializedShuffleBlock 计算摘要，类型化响应只传摘要值；主角色、输出选择和事务权威不变。新调度夹具采用既有测试专用类型化适配器，分段消费夹具补齐选中输出摘要。固定 BoringSSL 提交沿 main 的官方镜像固定归档 SHA 校验，撤去分支重复实现。
+
+整合报告：`runs/test-runner/20261029T235915Z-e7ed4d26/report.json`，21 个主入口、独立 metadata_runtime 及 deployment/documentation/runner 3 个辅助入口全部通过，共 25/25。主入口为 transport_rpc、worker_local_plan、shuffle_materialization、partitioned_output_types、master_control、scheduler_scale、scheduler_retry、cluster_registry、membership_wire、cluster_service、consumption、result_cursor、plan_service、network_cluster、network_lifecycle、typed_execution、bound_plan、pg_gateway、pg_network_frontend、console_resident、module_boundaries。transport_rpc 为 46.56 秒，保持原 60 秒期限；调度规模和 Shuffle 制品测试保留原负载与故障。构建与测试并发均为 4，主 C++17 和独立 C++23 在本 worktree 各自构建。
+
+此次只补齐新调度/Shuffle 存储与类型化 RPC 的交互、最新 grouping-sets 计划及冲突改动的证据；未受影响的 SQL/存储集合复用前述完整验收与各 main 提交的独立边界，不因合并重复完整集合。测试完成后只补充本验收记录。运行环境仍为 macOS ARM64、本机多进程；不外推到物理万级集群、Linux 发布或混合版本。整合结果仅保存在本地，未推送。
