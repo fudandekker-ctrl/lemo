@@ -165,11 +165,8 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         const auto lower = [fixed_sources,scan,strategy,native_optimizer](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
-                if(plan.native_query){
-                    const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
-                    return cspark::compile_native_entry(plan,fixed,partitions,native_options);
-                }
-                throw std::invalid_argument("normal cluster execution requires native query; historical saved plans are not executable by this service");
+                const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                return cspark::compile_native_query(plan,fixed,partitions,native_options);
             };
         execution_options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;

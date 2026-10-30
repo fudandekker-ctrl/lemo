@@ -977,7 +977,7 @@ ExecutionPlan compile_native_query(const NativeQuery &query,const TableCatalog &
     const char *phase="query_validation", *code="invalid_native_query";
     try {
         require(options.join_strategy==JoinStrategy::Auto || options.join_strategy==JoinStrategy::Shuffle || options.join_strategy==JoinStrategy::BroadcastRight,"unknown native Join strategy");
-        require(query.native_query && !query.native_analysis_only,"native analysis template cannot execute");validate_native_query(query);
+        require(!query.native_analysis_only,"native analysis template cannot execute");validate_native_query(query);
         if(!buckets || buckets>4096)throw NativeQueryPlanningError(phase,"invalid_buckets","native bucket count must be 1..4096");
         const auto &select=*query.relational;
         if(options.join_strategy==JoinStrategy::BroadcastRight){

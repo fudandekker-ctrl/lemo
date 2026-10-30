@@ -203,6 +203,10 @@ int main(){
             CsparkPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&hint;block.target=&target;
             CsparkPgQuery query{};query.outputs=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle analysis(cspark_pg_adapt_native_analysis(&query,&analysis_error),cspark_pg_plan_free);check(bool(analysis),analysis_error.message);const auto wire=std::string(cspark_pg_plan_wire(analysis.get()));check(decode_native_analysis(wire).query.native_analysis_only && cspark_pg_field_count(analysis.get())==0,"analysis handle is not isolated");
+            CsparkPgField hidden{};
+            check(!cspark_pg_field(analysis.get(),0,&hidden),"analysis handle exposed executable field");
+            check(!cspark_pg_native_signature(native_wire.c_str(),analysis.get(),&analysis_error) &&
+                !strcmp(analysis_error.sqlstate,"0A000"),"analysis handle accepted by executable signature check");
             query.native_binder_values=1;Handle binder_values(cspark_pg_adapt_native_analysis(&query,&analysis_error),cspark_pg_plan_free);
             check(bool(binder_values) && decode_native_analysis(cspark_pg_plan_wire(binder_values.get())).query.native_query_version==21,"native Binder VALUES ABI/version");query.native_binder_values=0;
             Handle executable(cspark_pg_adapt_native_query(&query,&analysis_error),cspark_pg_plan_free);check(!executable,"analysis observer accepted by executable adapter");Handle decoded(cspark_pg_decode_plan(wire.c_str(),&analysis_error),cspark_pg_plan_free);check(!decoded,"analysis request accepted by executable decoder");
@@ -313,7 +317,7 @@ int main(){
             Handle inserted_native(cspark_pg_insert_plan(native_wire.c_str(),target_wire.c_str(),&error),cspark_pg_plan_free);
             check(bool(inserted_native) && cspark_pg_field_count(inserted_native.get())==0,"native INSERT exposed result rows");
             const std::string wire=cspark_pg_plan_wire(inserted_native.get());const auto inserted_statement=decode_statement(wire);
-            check(inserted_statement.query.native_query && inserted_statement.insert_target && encode_native_query(inserted_statement.query)==native_wire && encode_statement(inserted_statement)==wire,"native INSERT statement changed source/target envelope");
+            check(inserted_statement.insert_target && encode_native_query(inserted_statement.query)==native_wire && encode_statement(inserted_statement)==wire,"native INSERT statement changed source/target envelope");
             Handle decoded(cspark_pg_decode_plan(wire.c_str(),&error),cspark_pg_plan_free);check(bool(decoded) && !cspark_pg_field_count(decoded.get()),"native INSERT decode exposed source schema");
             Handle unversioned(cspark_pg_insert_plan(native_wire.c_str(),seed.c_str(),&error),cspark_pg_plan_free);check(!unversioned,"native INSERT accepted nonfixed target");
             native_target.schema[0].type={TypeKind::BigInt};const auto incompatible=encode_source_binding(source_binding("native_orders",native_target));

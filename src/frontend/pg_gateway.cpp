@@ -154,7 +154,7 @@ struct Session {
         if(const auto *relations=bound_relations(plan)){for(const auto &r:*relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         if(names.empty()) {
-            require((plan.native_query && plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
+            require((plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
                 "source-less plan requires owned literal/empty relation");
             return; // Submission still checks the principal; there is no source to refresh.
         }

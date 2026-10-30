@@ -200,7 +200,7 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-旧 `compile_sql`、`bind_sql` 及仅承载 C++ libpq 编译包装的 cspark_frontend 构建目标已删除；生产 PG 模块与 cspark_frontend_runtime 保留。native_entry_options 注入 master 的 Auto Join/Scan 策略，compile_native_entry 只接受原生查询，不重试旧编译器。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也已删除；transaction/append.hpp 继续维护表提交自身接口。
+旧 `compile_sql`、`bind_sql` 及仅承载 C++ libpq 编译包装的 cspark_frontend 构建目标已删除；生产 PG 模块与 cspark_frontend_runtime 保留。native_entry_options 注入 master 的 Auto Join/Scan 策略，入口直接调用现有 compile_native_query；仅做历史标记检查的 compile_native_entry 包装已删除。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也已删除；transaction/append.hpp 继续维护表提交自身接口。
 
 ## iceberg-cpp 独立构建
 
@@ -390,3 +390,5 @@ ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标�
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 的旧文本编解码已删除；生产继续使用原有 Protobuf 值与 gRPC 服务，PG C ABI 的 ResultError 解码保留。消费及容量测试直接核对生成消息，测试 RPC 适配器不再维护这些文本信封。旧 S3/Iceberg append/overwrite 新提交 API 已删除，历史恢复日志描述仅在 transaction 实现内部使用。
 
 `native_hash_join_stages` 手工 Stage 拼装器已删除；Hash Join 的网络、分区完整性和空输入测试通过现有 `lower_native_query` 自动切分验证。`LogicalPlan` 只保存全局来源描述；查询结果 Schema 唯一存于根 `NativeQueryBlock`，编译、Statement 和测试构造器均读取该处，不再同步顶层副本。PG C ABI 的顶层 aliases 及 PlanContext 对应分配已删除，查询块输入的 alias 与作用域绑定保留。
+
+NativeQuery 已删除固定的 `format_version` / `semantic_version` 和路线布尔 `native_query`。查询载荷仍由 `native_query_version` 与内层 composition 版本严格校验，分析请求/结果各自的协议版本保持不变；`native_analysis_only` 继续禁止分析模板进入执行。`PlanHandle` 不再保存第二份 analysis_only，字段读取和缓存签名直接检查其查询的分析标志；Adapter 的构建上下文仍按原规则处理分析专用表达式。

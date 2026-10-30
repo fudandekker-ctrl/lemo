@@ -12,7 +12,7 @@ cspark::NativeQuery native_service(const cspark::SourceBinding &seed,const std::
     using namespace cspark;
     if(shape!="service-group" && shape!="service-global" && shape!="service-join")throw std::invalid_argument("native fixture supports service shapes only");
     TableDefinition source;source.schema=seed.source_schema;source.snapshot=seed.snapshot;
-    NativeQuery plan;plan.format_version=3;plan.native_query=true;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
+    NativeQuery plan;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
     plan.relational->relations={{1,seed.source_name,"l",source}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.aggregation=true;
     const auto key=bind_column(1,"s1",source.schema,"user_id"),amount=bind_column(1,"s1",source.schema,"amount");

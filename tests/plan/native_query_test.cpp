@@ -23,6 +23,18 @@ int main(){
             const auto wire=encode_native_query(extended);
             check(encode_native_query(decode_native_query(wire))==wire);
             rejects([&]{decode_native_query(wire+" trailing");});
+            auto unsupported=extended;unsupported.native_query_version=24;
+            rejects([&]{encode_native_query(unsupported);});
+            rejects([&]{decode_native_query("CSPARK_NATIVE_QUERY 24 \"retired\"");});
+            auto mismatched=wire;const std::string prefix="CSPARK_NATIVE_QUERY ";
+            mismatched.replace(prefix.size(),mismatched.find(' ',prefix.size())-prefix.size(),"9");
+            rejects([&]{decode_native_query(mismatched);});
+            rejects([&]{encode_native_analysis({extended});});
+            auto analysis_only=extended;analysis_only.native_analysis_only=true;
+            check(decode_native_analysis(encode_native_analysis({analysis_only})).query.native_analysis_only);
+            rejects([&]{encode_native_query(analysis_only);});
+            rejects([&]{validate_statement({analysis_only,{}});});
+
             for(unsigned version=1;version<=8;++version) {
                 auto old=extended;old.native_query_version=version;
                 rejects([&]{encode_native_query(old);});
@@ -69,7 +81,7 @@ int main(){
             invalid_outer.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(nonnull);
             rejects([&]{encode_native_query(invalid_outer);});
             {
-                NativeQuery composed;composed.format_version=3;composed.native_query=true;composed.native_query_version=9;composed.relational=LogicalPlan{};
+                NativeQuery composed;composed.native_query_version=9;composed.relational=LogicalPlan{};
                 composed.relational->relations={extended.relational->relations[0]};
                 NativeQueryBlock leaf;leaf.inputs={{1,0,"s1",fields}};leaf.joins={{1,0,0,NativeJoinKind::Inner,{}}};leaf.join_root=1;
                 leaf.output_schema={{1,"__pg_col_1",left->type,true}};leaf.projections={{"__pg_col_1",left}};leaf.materialized=true;
@@ -210,7 +222,7 @@ int main(){
                     lexeme.name="NaN";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);rejects([&]{encode_native_query(ranged);});
                 }
                 {
-                    NativeAnalysisRequest request;auto &q=request.query;q.native_query=true;q.native_query_version=18;q.native_analysis_only=true;q.format_version=3;q.relational=LogicalPlan{};q.native_root=1;
+                    NativeAnalysisRequest request;auto &q=request.query;q.native_query_version=18;q.native_analysis_only=true;q.relational=LogicalPlan{};q.native_root=1;
                     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{TypeKind::Decimal,38,0},true}};input.infer_numeric_columns={0};
                     BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
                     NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};

@@ -10,8 +10,8 @@ namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(message); }
 }
 void validate_native_query(const NativeQuery &query) {
-    require(query.native_query && !query.native_analysis_only, "executable native query required");
-    require(query.semantic_version == 1 && query.native_query_version >= 9 && query.native_query_version <= 23,
+    require(!query.native_analysis_only, "executable native query required");
+    require(query.native_query_version >= 9 && query.native_query_version <= 23,
             "native query version");
     validate_native_composition(query);
 }

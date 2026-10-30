@@ -55,7 +55,7 @@ void contracts() {
         const auto &terminal=*plan.stages.back().native_fragment;
         if(terminal.partitioning.scope==NativePartitionScope::HashJoin || terminal.partitioning.scope==NativePartitionScope::HashJoinAggregate){auto forged=terminal;forged.format_version=18;forged.join_keys=true;forged.partitioning.scope=NativePartitionScope::SkewJoin;forged.partitioning.broadcast.reset();rejects([&]{(void)inspect_native_adaptive_join(forged);});}
     }
-    NativeQuery constant;constant.native_query=true;constant.native_query_version=19;constant.native_root=1;constant.relational=LogicalPlan{};constant.native_blocks={NativeQueryBlock{}};test::query_outputs(constant,{{"value",integer_expression(1)}});
+    NativeQuery constant;constant.native_query_version=19;constant.native_root=1;constant.relational=LogicalPlan{};constant.native_blocks={NativeQueryBlock{}};test::query_outputs(constant,{{"value",integer_expression(1)}});
     const auto source_free=compile_native_query(constant,{},3);check(!inspect_native_adaptive_join(*source_free.stages[0].native_fragment),"source-free graph became Join candidate");
 }
 }

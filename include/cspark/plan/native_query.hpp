@@ -89,12 +89,9 @@ struct NativeQueryBlock {
 };
 // Owned query semantics handed to the fixed Binder; no legacy graph or source binding.
 struct NativeQuery {
-    uint32_t format_version = 3;
-    uint32_t semantic_version = 1;
     std::optional<LogicalPlan> relational;
     // Query blocks are the sole executable query representation.
     bool native_analysis_only = false; // Metadata templates never enter executable readers or submission.
-    bool native_query = false;
     uint32_t native_query_version = 9;
     std::vector<NativeQueryBlock> native_blocks;
     uint32_t native_root = 0;
