@@ -58,7 +58,7 @@ struct ComparisonSemantics {
     bool nulls_equal = false;
     bool nans_equal = false;
 };
-enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata };
+enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata, RowWitness };
 struct PhysicalColumn {
     ValueId value;
     std::string name;
@@ -267,6 +267,7 @@ struct ClosedSubquerySpec {
     PhysicalKey correlation;
     bool null_aware = false;
     bool reject_multiple_rows = false;
+    bool independent_evaluation = false; // No external row domain: evaluate the closed body once.
 };
 struct AggregateStateSignature {
     std::string engine_version;

@@ -1,5 +1,12 @@
 #include "../native_query_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
+#include "../../src/native_planning/row_domains.hpp"
+#include <duckdb/main/database.hpp>
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/executor/executor.hpp"
@@ -316,6 +323,125 @@ void verify_input_read_contracts(const NativeQuery &query, const TableCatalog &t
         },"probe read kind differs from selected Exchange accepted");
     }
 }
+void verify_zero_column_row_domains() {
+    namespace d=duckdb;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    for (size_t count : {size_t(0),size_t(1),size_t(3),size_t(2050)}) {
+        d::unique_ptr<d::LogicalOperator> root;
+        detail::RowWitnesses witnesses;
+        connection.context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection.context);
+            d::vector<d::vector<d::unique_ptr<d::Expression>>> tuples(count);
+            auto values=d::make_uniq<d::LogicalExpressionGet>(binder->GenerateTableIndex(),
+                d::vector<d::LogicalType>{},std::move(tuples));
+            values->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder->GenerateTableIndex()));
+            auto projection=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),
+                d::vector<d::unique_ptr<d::Expression>>{});
+            projection->children.push_back(std::move(values));root=std::move(projection);root->ResolveOperatorTypes();
+            check(root->types.empty(),"fixture is not zero-column");
+            detail::retain_row_domains(root,*binder,witnesses);
+            check(root->types.size()==1 && witnesses.count(root->GetColumnBindings()[0]),"zero-column witness missing");
+        });
+        auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+        if(result->HasError()) throw std::runtime_error(result->GetError());
+        check(result->RowCount()==count,"zero-column carrier changed original row cardinality");
+    }
+    for (int mode=0;mode<4;++mode) {
+        d::unique_ptr<d::LogicalOperator> root;
+        detail::RowWitnesses witnesses;
+        connection.context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection.context);
+            const auto values=[&](size_t count) -> d::unique_ptr<d::LogicalOperator> {
+                d::vector<d::vector<d::unique_ptr<d::Expression>>> tuples(count);
+                auto value=d::make_uniq<d::LogicalExpressionGet>(binder->GenerateTableIndex(),d::vector<d::LogicalType>{},std::move(tuples));
+                value->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder->GenerateTableIndex()));return std::move(value);
+            };
+            if(mode<3) {
+                const auto kind=mode==0?d::LogicalOperatorType::LOGICAL_UNION:
+                    mode==1?d::LogicalOperatorType::LOGICAL_INTERSECT:d::LogicalOperatorType::LOGICAL_EXCEPT;
+                root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),0,values(3),values(2),kind,true);
+            } else {
+                auto join=d::make_uniq<d::LogicalComparisonJoin>(d::JoinType::OUTER);
+                d::JoinCondition condition(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(2)),d::ExpressionType::COMPARE_EQUAL);
+                join->conditions.push_back(std::move(condition));join->children.push_back(values(3));join->children.push_back(values(2));
+                root=std::move(join);
+            }
+            root->ResolveOperatorTypes();detail::retain_row_domains(root,*binder,witnesses);
+            check(root->types.size()==1,"zero-tuple result was not canonicalized");
+        });
+        auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+        if(result->HasError())throw std::runtime_error(result->GetError());
+        check(result->RowCount()==(mode==0||mode==3?5u:mode==1?2u:1u),"zero-tuple set/join changed multiplicity");
+    }
+    d::unique_ptr<d::LogicalOperator> empty;
+    detail::RowWitnesses witnesses;
+    connection.context->RunFunctionInTransaction([&] {
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        empty=d::make_uniq<d::LogicalEmptyResult>(d::vector<d::LogicalType>{},d::vector<d::ColumnBinding>{});
+        detail::retain_row_domains(empty,*binder,witnesses);
+        check(empty->type==d::LogicalOperatorType::LOGICAL_EMPTY_RESULT && empty->types.size()==1,
+            "typed empty was changed to a seed");
+    });
+    auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(empty)));
+    if(result->HasError()) throw std::runtime_error(result->GetError());check(result->RowCount()==0,"typed empty produced a seed row");
+}
+void verify_seed_contracts(const TableCatalog &tables) {
+    namespace p=cspark::physical;
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    query.relational->relations.clear();auto &block=query.native_blocks[0];
+    block.inputs.clear();block.joins.clear();block.join_root=0;
+    test::query_outputs(query,{{"value",integer_expression(42)}});
+    auto build=build_native_physical_query(query,{});
+    const p::SingleRegionNode *seed=nullptr;
+    for (const auto &entry:build.plan.plan().nodes())
+        if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion) seed=&dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+    check(seed && seed->outputs()[0].columns[0].role==p::ValueRole::RowWitness,"DummyScan was treated as a business column");
+    const p::OutputRef seed_ref{seed->id(),0};
+    auto contract=build.plan.plan().result();auto forged=contract;
+    forged.root=seed_ref;forged.columns=seed->outputs()[0].columns;forged.bindings={{0,0,forged.columns[0].value}};
+    build.plan.set_result(forged);bool rejected=false;
+    try {build.plan.plan().validate();}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+    check(rejected,"row witness was exposed publicly");build.plan.set_result(contract);
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));auto partitioned=p::lower_physical_partitions(prepared);
+    check(partitioned.output(seed_ref).partitions==std::vector<uint32_t>{0},"independent seed has multiple domains");
+    for (const auto domain: {std::vector<uint32_t>{1},std::vector<uint32_t>{0,1}}) {
+        auto forged=partitioned.graph();forged.rdds.at(forged.outputs.at(seed_ref)).partitions=domain;
+        bool rejected=false;try{p::validate_physical_rdd_graph(prepared,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+        check(rejected,"independent seed domain tampering accepted");
+    }
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request){
+        return encode_native_region(*build.session,request);
+    });
+    for (const auto &stage:lowered.execution.stages)
+        if(stage.native_fragment->sources.empty())
+            check(stage.tasks.size()==1 && stage.tasks[0].input_ports.empty(),"source-free evaluation was replicated");
+    NativeQuery scalar;scalar.native_query=true;scalar.native_query_version=20;scalar.relational=LogicalPlan{};
+    Schema schema={{1,"n",{TypeKind::BigInt},true}};
+    NativeQueryBlock inner;inner.parent=2;
+    NativeQueryInput values;values.alias="v";values.schema=schema;values.kind=NativeQueryInputKind::Values;
+    values.rows={{integer_expression(1)},{integer_expression(2)}};
+    inner.inputs={values};inner.joins={{1,0,0,NativeJoinKind::Inner,{}}};inner.join_root=1;
+    inner.projections={{"n",bind_column(1,"v",schema,"n")}};inner.output_schema=schema;
+    NativeQueryBlock outer;outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};outer.output_schema=schema;
+    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
+    outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};
+    scalar.native_blocks={inner,outer};scalar.native_root=2;scalar.relational->output_schema=schema;
+    auto closed=build_native_physical_query(scalar,{});
+    auto complete=p::prepare_physical_plan(std::move(closed.plan));auto partitions=p::lower_physical_partitions(complete);
+    bool checked=false;
+    p::lower_physical_stages(complete,partitions,[&](const p::FragmentRequest &request){
+        if(request.kind==p::PhysicalNodeKind::ClosedSubquery) {
+            const auto &node=dynamic_cast<const p::ClosedSubqueryNode &>(*request.selected_node);
+            check(node.parameters().independent_evaluation && request.inputs.empty(),"source-free closed body has no owned seed");
+            auto forged=request;forged.selected_node.reset();bool rejected=false;
+            try{encode_native_region(*closed.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+            check(rejected,"source-free closed body accepted missing seed snapshot");checked=true;
+        }
+        return encode_native_region(*closed.session,request);
+    });
+    check(checked,"source-free scalar cardinality closure was not exercised");
+}
 void verify_expression_key_contracts(const TableCatalog &tables) {
     namespace p=cspark::physical;
     auto query=test::scan_query_fixture("l",tables.at("l"));
@@ -605,6 +731,8 @@ int main() {
         zero.native_blocks[0].has_slice = true;
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
+        verify_zero_column_row_domains();
+        verify_seed_contracts(tables);
         verify_expression_key_contracts(tables);
         verify_input_read_contracts(join,tables);
         verify_frozen_computation_contracts(tables);

@@ -39,6 +39,7 @@ void PhysicalPlan::validate() const {
             targets.insert(binding.target_ordinal).second, "invalid root column slot mapping");
         const auto &column = root.columns[binding.target_ordinal];
         const auto &internal = root_output.columns[binding.source_ordinal];
+        require(internal.role != ValueRole::RowWitness, "row witness cannot be a public result value");
         auto public_view = internal;
         public_view.nullable = column.nullable;
         require(binding.value == column.value && (!internal.nullable || column.nullable) && same_value(public_view, column),

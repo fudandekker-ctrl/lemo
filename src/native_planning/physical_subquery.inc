@@ -99,7 +99,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             }
         };
     collect(op, {});
-    if (leaves.empty()) unavailable("source-free closed region requires its explicit evaluation seed");
+    if (leaves.empty() && grouping) unavailable("source-free GroupingSets input is not connected");
     if (grouping && (leaves.size() != 1 || grouping->inputs.size() != 1 ||
         !grouping->inputs.front().source || grouping->inputs.front().query ||
         grouping->grouping_sets.empty()))
@@ -122,6 +122,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         {{}, grouping ? "closed GroupingSets complete source domain" : "closed native subquery complete source domain"}};
     NativeRegionInfo info{ref, description.id, op.GetName(), path, description.outputs, {}, {}};
     info.source_leaf_inputs = true;
+    info.independent_evaluation = leaves.empty();
     d::vector<d::unique_ptr<d::QueryNode>> queries;
     for (size_t side = 0; side < leaves.size(); ++side) {
         const auto &leaf = leaves[side];
@@ -218,6 +219,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     } else {
         p::ClosedSubquerySpec spec; spec.mode = mode; spec.computation = ref;
         spec.null_aware = has_mark; spec.reject_multiple_rows = true;
+        spec.independent_evaluation = leaves.empty();
         draft.add_node(std::make_unique<p::ClosedSubqueryNode>(description, std::move(spec)));
     }
     return result;

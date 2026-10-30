@@ -24,7 +24,7 @@ void check_columns(const Columns &columns) {
         if (column.type.kind == TypeKind::Decimal)
             require(column.type.precision && column.type.precision <= 38 &&
                 column.type.scale <= column.type.precision, "invalid decimal value type");
-        require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::BoundsMetadata),
+        require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::RowWitness),
             "invalid column role");
     }
 }
@@ -318,6 +318,7 @@ void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node
 }
 void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SubqueryMode::Delim), "invalid subquery mode");
+    require(spec.independent_evaluation == node.inputs.empty(), "closed evaluation seed/input arity mismatch");
     check_region(spec.computation, node); check_keys(spec.correlation, node); check_complete_domain(node);
     if (spec.mode == SubqueryMode::Scalar || spec.mode == SubqueryMode::Single)
         require(spec.reject_multiple_rows, "scalar subquery must retain cardinality error");

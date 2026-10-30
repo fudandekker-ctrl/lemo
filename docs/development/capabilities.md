@@ -14,6 +14,8 @@
 
 `pg_resident --case physical-runtime-boundaries` 已通过普通 Parquet 主干的运行中取消、事务内超时、Worker 溢出和 Scalar 多行错误；检查错误后查询/Worker 活动清空与同连接复用。资源额度、其他取消时序、HDFS 停止回调和物理多机/恢复未由这些场景覆盖；详见[物理计划运行边界](../design/physical-plan.md#架构阶段收尾与后续事项)。
 
+已准入的内部零列关系已用 RowWitness 保留行袋，typed empty 保持零行；无外部输入的闭合子查询显式求值一次，保留 scalar 多行错误和原生作用域。载体不能作为公开结果，公开零列协议、一般零列 CTE 和未登记来源仍拒绝，见[行域合同](../design/physical-plan.md#零列空输入与一次求值的行域)。
+
 公共结果描述现在与内部计算证明分开：终端可保留前端名称并安全拓宽 nullable，COUNT/常量的内部非空证明不被抹掉，中间边界和 Gateway 描述精确校验不变。`physical-result-contract` 的 7 个真实 PG 场景已通过；重复公开标签及一般 NOT NULL 证明仍未开放。
 
 显式 SlotBinding 已接通完整生产文件到消费者的列子集/重排，以及公共结果的列子集/重排；原生区域按 ValueId 重绑，删除仍被引用的值会拒绝。默认 LP 构造尚未自动计算最小列需求；闭合区域所需列、Range 恒等输入及 Union 共用源形状等限制仍保留。实际 Worker/合同证据见[列槽映射边界](../design/physical-plan.md#显式列槽映射的实现边界)。

@@ -73,7 +73,8 @@ native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定
 它依赖 `cspark_plan` 及值协议、基础辅助库，
 不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
 `native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
-供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。新原生范围合同与验证范围见
+供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。`native_planning/row_domains.hpp` 是同一桥接模块的私有行域构造，保留零列行袋的内部载体；一次闭合求值标记仍由 PP 校验和 RDD 展开，不新增 Worker 协议或模块依赖。详见[行域合同](../design/physical-plan.md#零列空输入与一次求值的行域)。
+新原生范围合同与验证范围见
 [RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
 普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不再直接决定 Stage 或调用 master。物理节点模板还包含同目录的 physical_shared/subquery/aggregate/range.inc 私有实现片段，仍编入同一个 cspark_duckdb_planning。W06/W07 已完成源码切换与旧分派删除；首次编译范围与未运行验证边界见[物理计划当前状态](../design/physical-plan.md)。此前直接 split/partial、Broadcast、范围排序及状态聚合的验证记录不代表这些能力已恢复到新链。`state.cpp`、`distribution.cpp` 和 codec 的既有检查继续为独立消费者服务，不构成新链的策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。

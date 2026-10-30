@@ -241,7 +241,9 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
             require(!rdd.source && rdd.source_partitions.empty(), "non-Source RDD owns source slices");
             if (node.inputs().empty()) {
                 require(node.kind() == PhysicalNodeKind::Empty || node.kind() == PhysicalNodeKind::SingleRegion ||
-                    node.kind() == PhysicalNodeKind::Values || node.kind() == PhysicalNodeKind::Generator,
+                    node.kind() == PhysicalNodeKind::Values || node.kind() == PhysicalNodeKind::Generator ||
+                    (node.kind() == PhysicalNodeKind::ClosedSubquery &&
+                        dynamic_cast<const ClosedSubqueryNode &>(node).parameters().independent_evaluation),
                     "unconnected source-free RDD");
                 require(rdd.partitions == std::vector<uint32_t>{0}, "source-free computation must occur once");
             }

@@ -3,6 +3,7 @@
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "query_internal.hpp"
+#include "row_domains.hpp"
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -145,6 +146,7 @@ struct NativePlanningSession::Impl {
     bool state_aggregates = false;
     std::optional<NativeQueryBlock> closed_grouping;
     bool building_closed_grouping = false;
+    detail::RowWitnesses row_witnesses;
     std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
 
@@ -331,6 +333,9 @@ struct NativePlanningSession::Impl {
                 input.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), input.columns[i].value});
             description.inputs.push_back(std::move(input));
         }
+        const auto bindings=op.GetColumnBindings();
+        for (size_t i=0;i<bindings.size();++i)
+            if (row_witnesses.count(bindings[i])) description.outputs.front().columns[i].role=p::ValueRole::RowWitness;
         return description;
     }
     p::PhysicalValueRef value_ref(const d::Expression &expression, d::LogicalOperator &child,
@@ -590,6 +595,8 @@ struct NativePlanningSession::Impl {
                     p::ValueRole::Business, comparison(op.types[i])});
             }
         }
+        for (size_t i=0;i<original_bindings.size();++i)
+            if (row_witnesses.count(original_bindings[i])) columns[i].role=p::ValueRole::RowWitness;
         auto description = describe(op, {parent}, columns, draft);
         const auto ref = description.regions.front();
         const p::OutputRef result{description.id, 0};
@@ -1049,7 +1056,9 @@ struct NativePlanningSession::Impl {
             require(op.children.empty(), "source-free leaf has children");
             p::Columns columns; const auto types = public_types(op.types);
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
-                "__seed_" + std::to_string(i), types[i], true, p::ValueRole::Business, comparison(op.types[i])});
+                "__seed_" + std::to_string(i), types[i], true, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
+                    p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
+                        p::ValueRole::RowWitness : p::ValueRole::Business), comparison(op.types[i])});
             auto description = describe(op, {}, std::move(columns), draft);
             const p::OutputRef result{description.id, 0};
             cut_region(op, description, path);
@@ -1125,6 +1134,12 @@ struct NativePlanningSession::Impl {
                     request.selected_node->kind() == request.kind &&
                     p::same_region_computation(*region.frozen_node,*request.selected_node),
                     "physical computation differs from frozen native region");
+            }
+            if (request.kind == p::PhysicalNodeKind::ClosedSubquery) {
+                const auto *selected=request.selected_node ? dynamic_cast<const p::ClosedSubqueryNode *>(request.selected_node.get()) : nullptr;
+                require(selected && selected->parameters().independent_evaluation==region.info.independent_evaluation &&
+                    region.info.independent_evaluation==request.inputs.empty(),
+                    "closed evaluation seed differs from native region");
             }
             if (region.info.aggregate_phase)
                 require(*region.info.aggregate_phase == request.kind, "aggregate phase differs from native region");
@@ -1502,7 +1517,16 @@ struct NativePlanningSession::Impl {
     }
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
         require(bool(logical.root), "missing optimized logical tree");
+        if (logical.names.empty()) unavailable("zero-column public result protocol is not connected");
         normalize(logical.root);
+        connection->context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection->context);
+            d::LogicalPlanStatement statement(std::move(logical.root));
+            auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
+            logical.root=std::move(bound.plan);
+            detail::retain_row_domains(logical.root,*binder,row_witnesses);
+            d::Planner::VerifyPlan(*connection->context,logical.root);
+        });
         if (needs_window_split(*logical.root)) {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);

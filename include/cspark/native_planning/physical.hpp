@@ -39,6 +39,7 @@ struct NativeRegionInfo {
     physical::PhysicalOutputs outputs;
     std::vector<NativeRegionInput> inputs;
     std::vector<NativeValueBinding> bindings; // Repeated values/slots are retained.
+    bool independent_evaluation = false; // Source-free closed computation, one logical evaluation.
     bool source_leaf_inputs = false; // Explicit closed region inputs, not root children.
     std::vector<physical::AggregateStateSignature> state_signatures;
     std::optional<physical::PhysicalNodeKind> aggregate_phase;

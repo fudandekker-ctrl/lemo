@@ -18,7 +18,7 @@
 
 | 节点 | 已接通实现与选定合同 | 代表验证与保留限制 |
 |---|---|---|
-| Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、零列输入、虚拟/嵌套列及未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 不作为通用后备 |
+| Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 不作为通用后备 |
 | Values / Generator | 0 输入独立 Single，或完整 Single seed 后逐行展开；受控 integer generate_series | VALUES 重复行/NULL、生成器及空生成器；不开放任意 LATERAL 或多 SRF zip |
 | Exchange / HashPartitionedJoin / BroadcastJoin / SingleJoin | Hash/Gather/Broadcast/Range 显式布局；Hash 单个直接等值键；固定 BroadcastRight；完整域 Cross/非等值 Join | Inner、Left/Right/Full、固定广播 Inner/Left、NOT NULL 侧的扩展/保留；Semi/Anti 使用相同已绑定类型和分区合同，不推导输出 Hash；没有独立覆盖所有 JoinType 的运行结论。Full Broadcast、非法 build 侧和自动广播不开放 |
 | CompleteAggregate | 普通分组按首键聚集，全局为 Single；不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；SUM BIGINT 的 HUGEINT 中间结果仍拒绝，不能靠提前 DECIMAL cast 改变语义 |
@@ -69,7 +69,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | HashPartitionedJoin | 接通所选合同，部分变体缺独立验证 | 首个可用直接等值/NOT DISTINCT 键分桶，完整连接条件保留；多条件 SQL 不因此被简化为单条件 |
 | BroadcastJoin | 有限 | 显式合法 BroadcastRight；build 完整复制，probe 按既定 RDD 域消费；支持所选 Narrow/Shuffle/Gather，已复制 probe 仅一次完整消费 |
 | SingleJoin | 接通所选完整域 | Cross/非等值及无可用 Hash 键的显式 Single 实现；完整 predicate 由 DuckDB 执行 |
-| ClosedSubquery | 有限 | Scalar/Mark/Single/Delim 闭合域；无外部叶 seed、一般 Apply 及更广相关形态未通用接入；Delim 不能由 EXISTS 示例推导全部已验证 |
+| ClosedSubquery | 有限 | Scalar/Mark/Single/Delim 闭合域；无外部叶的闭合计算已用独立一次求值合同接通；一般 Apply 及更广相关形态未通用接入；Delim 不能由 EXISTS 示例推导全部已验证 |
 | CompleteAggregate | 接通普通所选合同 | 全局 Single 或按首组键聚集，原生计算保留全部组键；依赖直接物化键和可支持中间类型 |
 | PartialAggregate | 有限、显式选项 | 固定状态 export/codec，非 DISTINCT/FILTER/ORDER 自动分解 |
 | MergeAggregate | 有限、显式选项 | 固定签名 combine，分组按已选键聚集；状态/阶段有冻结校验 |
@@ -99,7 +99,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | P1 | 全族核对 typed Spec 与冻结 Region 语义 | 状态阶段/签名、GroupingSets 已有逐项核对，TopN 的编码合同也会在 Stage 与所选合同精确比对；Sort/Limit/Window 已保存只读 typed Spec 快照，并在编码前按输入端口、ValueId、类型及比较证明归一核对。合法 producer/槽位重绑可通过；排序键/方向/NULL/范围、切片值/角色/必要顺序及窗口分组/排序/函数/帧/排除变化均拒绝。其他族仍按各自现有检查，不能外推为全部 Spec 字段已统一冻结 |
 | P2 | 统一必要的表达式键物化 | 普通 Aggregate/Sort/TopN/Distinct/Window 的剩余计算键已统一在直接输入物化，并恢复原输出绑定/宽度；`value_ref` 继续只接 depth=0 的直接列，越界/缺绑定仍拒绝。构造不跨 Filter/Limit、不恢复原生优化删除的键、不做表达式 CSE；Window/Distinct 易变计算键及未登记类型/codec 仍拒绝。GroupingSets/闭合区域专用路径不据此获得通用输入能力 |
 | P2 | 对齐 PP 输入要求与 Stage 读取适配 | 普通计算节点已统一消费经校验的 RDD reads；不再按 Join/Range 角色重选逻辑分区，Broadcast probe 不再限 Narrow。build/元数据仍读完整 replicated partition 0，probe 保留原域，Stage 保留所选 Exchange 读取种类；执行校验保留精确覆盖及桶唯一消费。专用 Union occurrence 和 Range 布局适配继续独立校验，不据此声称所有布局组合已开放 |
-| P2 | 统一零列行域、typed empty、一次 seed | `cut_region`/fragment 要求非空 Schema，ClosedSubquery 无外部叶拒绝。必须区分零列但有行、有 Schema 的零行和一次求值；不能以任意空文件/DummyScan 替代 |
+| P2 | 统一零列行域、typed empty、一次 seed | 普通已准入零列 Projection/VALUES/Empty/集合及行保持组合已用内部 RowWitness 保留行袋，并在零列外连接后归一载体，禁止作为公开值。typed empty 保持零行；无外部输入的 ClosedSubquery 显式独立求值且只展开分区 0。公开零列协议、一般零列 CTE/未登记来源仍未开放，不放宽普通 Schema 校验 |
 | P2 | GroupingSets/闭合区域消费已有物理子图 | 用明确输入边界替代单直接来源特例，保留 set occurrence、合成 NULL、基数守卫及不可跨任务内部状态；不因此引入 Expand 或自动 partial 优化 |
 
 P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需字段沿行保持链的传递已完成；重复公共标签、易变 Window/Distinct 计算键、未登记键类型/codec、最小列裁剪优化及受限布局的更广映射仍未开放。HUGEINT/UHUGEINT 的无损表示、复杂/递归类型不是这种局部接线；继续单列类型合同，不提前转 Decimal38 或借 DOUBLE 绕过。
@@ -111,6 +111,16 @@ P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需
 审计实际另读固定 DuckDB v2.0.0 的 logical_get/empty/comparison_join、CTE bindings 与 materialized CTE 列裁剪，以及 count.cpp 和 `test/sql/aggregate/aggregates/test_count.test`，用于确认字段/COUNT 的原生语义；未运行上游测试，未重新核查全部 Spark 分布实现。后续机制实现仍须按对应任务核查固定上游源码与测试。
 
 上述审计是静态结论；后续按通用合同实施并验证，不按 SQL 新增实现分支。
+
+### 零列、空输入与一次求值的行域
+
+零列是列宽属性，不是行数证明。原生桥接在 PP 构造前保留已准入零列 Projection、ExpressionGet、EmptyResult、集合及行保持组合的真实行袋：每个原行对应一个内部常量载体，空输入仍为零行。零列外连接可能把载体 NULL 扩展，故在下游集合/去重比较前重新投影为相同的零元组载体，避免载体值影响行袋。`RowWitness` 不是业务值或行 ID；PP 公开 ResultContract 禁止直接输出它，DummyScan 原有无业务含义槽同样标记此角色。来源仍按固定文件/范围读取，不用空文件或 DummyScan 替代真实来源；无业务列需求时保留 DuckDB 已选行载体，COUNT(*) 不改成 COUNT(载体)。
+
+EmptyResult 保留类型且不产行，空输入全局聚合仍执行原生聚合，不能上拉成空结果。DummyScan 是它所在原生查询作用域的一行 seed。ClosedSubquery 若无外部叶，必须显式声明 `independent_evaluation` 且不得再带外部输入；RDD 只展开逻辑分区 `{0}`，encoder 与冻结区域核对 seed 合同。这个标记只限定闭合体求值一次，不承诺闭合体只返回一行；原始 scalar 多行错误、NULL/EXISTS、内部 DummyScan/VALUES 作用域均保留，不改写成任意 SingleRegion 或通用兜底。
+
+边界：非空的现有文件/片段 Schema 合同保持；公开零列结果仍明确拒绝。一般零列 CTE 元数据、未登记零列 ChunkGet/来源及未准入形态尚未通用化，不据此声称所有零列 LP 都能转换。固定 DuckDB 优化器已为裁成空的普通全局聚合保留 COUNT(*)；本桥接不合成新的聚合优化规则。纯内置无来源 SQL 可能按既有前端策略在 PG 本地执行，不能把它当作分布式 seed 运行证明；VALUES/owned Query 的新链验证另行观察。
+
+本地合同验证：零列 VALUES/投影保留 0、1、3、2050 行，typed empty 保持零行，零列 Union/Intersect/Except ALL 与 Full Join 保留重复及未匹配两侧；seed 构造、冻结快照、单分区与公开载体拒绝均有正反例。`native_physical_contract`、`native_physical_pipeline` 通过。实际 PG/双 Worker `physical-row-domains` 14 个场景通过（含预期 scalar 多行错误）；受影响的首批算子 23 个场景通过。纯零列逻辑树的载体验证是 Native LogicalPlan 合同夹具，不将其宣称为完整 PG 零列协议已通；未运行全库或上游测试。
 
 ### 必要的表达式键物化
 
@@ -923,3 +933,11 @@ DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_oper
 实际读取本地固定 DuckDB v2.0.0 归档（摘要同本章前文）的 `plan_aggregate.cpp::ExtractAggregateExpressions`、`plan_distinct.cpp`、`plan_order.cpp`：采用输入投影、直接键引用和输出恢复；每个所需键 occurrence 独立，不添加 CSE。读取 `plan_window.cpp` 的分组/非易变 CSE、`physical_window.cpp` 的统一排序定义、`common/sort/hashed_sort.cpp` 的附加 payload 及 partition hash、`window_executor.cpp` 的 RANGE collection 注册与 `window_shared_expressions.cpp` 的非易变共享。因本项目跨物化边界使用列绑定，需显式修复 RANGE 端点 ORDER 操作数；未复制原生排序算法或扩大 Worker 协议。
 
 实际读取上游 `test_group_on_expression.test`、`test_volatile_independence.test`、`remove_redundant_order_keys_side_effects.test`、`functions_that_error_are_not_reordered.test` 和 `window_expression_comparison.test` 的相关场景。采用只处理优化后保留键、守住条件/切片边界和易变独立性的约束；Distinct ON 的 ORDER 会复制到各 FIRST 聚合，提前共享易变键可能减少求值，因此对不能证明安全的易变 Window/Distinct 键保留拒绝。未运行上游测试，未审计完整 spill、UDF/所有表达式副作用或全部 Window 优化路径。
+
+### 10.11 行域合同的固定源码依据
+
+实际读取本地固定 DuckDB v2.0.0（归档摘要同前）的 `LogicalGet::GetAnyColumn/ResolveTypes`、`remove_unused_columns.cpp` 的基数载体保留及空聚合补 COUNT(*)、`logical_dummy_scan.hpp/.cpp` 与 `physical_dummy_scan.cpp`、`logical_empty_result.cpp` 与 `physical_empty_result.cpp`。采用零宽与基数分离、typed empty 零行、DummyScan 单行的语义，不把未知来源当空表。
+
+另读 `physical_column_data_scan.cpp` 的零列 chunk cardinality、`data_chunk.cpp` 的零列 count，以及 `sql_export_values.cpp` 的每个真实零列行导出一列占位和零行 EmptyResult：采用内部载体这一兼容方式。cspark 用 RowWitness/常量投影适配现有非空文件 Schema，不复制 SQL 导出协议，不凭行袋相等推断任意 effectful/chunk-sensitive 重分块等价。读取 `empty_result_pullup.cpp` 对全局聚合及 Join 保留侧的区分；本轮不移植其优化规则。
+
+实际读取测试 `test/sql/sql_export/zero_column_relations.test` 和 `test/sql/join/full_outer/test_zero_column_materialized_join.test`，覆盖跨 chunk、切片、集合、空输入和零列 Full Join 未匹配两侧。未运行上游测试，未审计完整恢复、全部零列来源、递归/一般零列 CTE 或所有有副作用函数。无外部输入闭合体的独立一次求值是现有 cspark Region/RDD 边界适配；没有新增调度、重试或状态权威。

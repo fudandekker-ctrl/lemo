@@ -398,8 +398,23 @@ void ordered_local_contract() {
         "plain local inferred preserved order without an explicit contract");
 }
 } // namespace
+void closed_seed_contract() {
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::NodeDescription node{p::NodeId(1),{},{{0,p::DatasetId(1),columns(1,true)}},{region},{}};
+    p::ClosedSubquerySpec spec;spec.computation=region;spec.reject_multiple_rows=true;
+    rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"source-free closed computation has no explicit evaluation seed");
+    spec.independent_evaluation=true;p::ClosedSubqueryNode valid(node,spec);
+    p::InputPort input;input.port=0;input.producer={p::NodeId(2),0};input.columns=columns(2,true);
+    input.bindings={{0,0,input.columns[0].value}};input.domain=p::ConsumptionDomain::Complete;
+    node.inputs={input};
+    rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"independent seed silently consumed an external domain");
+    spec.independent_evaluation=false;p::ClosedSubqueryNode valid_external(node,spec);
+    spec.reject_multiple_rows=false;
+    rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"closed seed dropped scalar cardinality guard");
+}
 int main() {
     try {
+        closed_seed_contract();
         union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); ordered_local_contract();
         std::cout << "PASS physical UnionAll, Narrow isolation, public result, slot mapping and ordered local contracts\n";
         return 0;
