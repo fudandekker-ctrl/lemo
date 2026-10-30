@@ -195,6 +195,65 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
             if (!same_key(left[i], right[i])) return false;
         return true;
     };
+    const auto same_join = [&](const JoinSpec &a, const JoinSpec &b) {
+        if (a.type != b.type || !(a.predicate == b.predicate) || a.keys.size() != b.keys.size()) return false;
+        for (size_t i = 0; i < a.keys.size(); ++i)
+            if (a.keys[i].equality != b.keys[i].equality || !same_key(a.keys[i].left, b.keys[i].left) ||
+                !same_key(a.keys[i].right, b.keys[i].right)) return false;
+        // Hash codec and bucket counts are independently checked layout contracts.
+        return true;
+    };
+    if (frozen.kind() == PhysicalNodeKind::HashPartitionedJoin)
+        return same_join(dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters(),
+            dynamic_cast<const HashPartitionedJoinNode &>(selected).parameters());
+    if (frozen.kind() == PhysicalNodeKind::BroadcastJoin) {
+        const auto &a = dynamic_cast<const BroadcastJoinNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
+        return a.build_port == b.build_port && a.probe_port == b.probe_port && same_join(a.join,b.join);
+    }
+    if (frozen.kind() == PhysicalNodeKind::SingleJoin) {
+        const auto &a = dynamic_cast<const SingleJoinNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const SingleJoinNode &>(selected).parameters();
+        return a.type == b.type && a.predicate == b.predicate;
+    }
+    const auto aggregate_spec = [](const PhysicalNode &node) -> const AggregateSpec * {
+        switch (node.kind()) {
+        case PhysicalNodeKind::CompleteAggregate: return &dynamic_cast<const CompleteAggregateNode &>(node).parameters();
+        case PhysicalNodeKind::PartialAggregate: return &dynamic_cast<const PartialAggregateNode &>(node).parameters();
+        case PhysicalNodeKind::MergeAggregate: return &dynamic_cast<const MergeAggregateNode &>(node).parameters();
+        case PhysicalNodeKind::FinalAggregate: return &dynamic_cast<const FinalAggregateNode &>(node).parameters();
+        default: return nullptr;
+        }
+    };
+    if (const auto *a = aggregate_spec(frozen)) {
+        const auto &b = *aggregate_spec(selected);
+        if (!(a->computation == b.computation) || !same_keys(a->groups,b.groups) || a->states.size() != b.states.size()) return false;
+        for (size_t i = 0; i < a->states.size(); ++i) {
+            const auto &x = a->states[i]; const auto &y = b.states[i];
+            if (x.engine_version != y.engine_version || x.function_identity != y.function_identity ||
+                x.codec != y.codec || x.arguments != y.arguments || x.state_columns.size() != y.state_columns.size()) return false;
+            for (size_t j = 0; j < x.state_columns.size(); ++j)
+                if (x.state_columns[j].name != y.state_columns[j].name || !same_column(x.state_columns[j],y.state_columns[j])) return false;
+        }
+        return true;
+    }
+    if (frozen.kind() == PhysicalNodeKind::Values) {
+        const auto &a = dynamic_cast<const ValuesNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const ValuesNode &>(selected).parameters();
+        return a.expression == b.expression && a.seed == b.seed && a.template_rows == b.template_rows;
+    }
+    if (frozen.kind() == PhysicalNodeKind::Generator) {
+        const auto &a = dynamic_cast<const GeneratorNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const GeneratorNode &>(selected).parameters();
+        return a.function == b.function && a.parameters == b.parameters && a.seed == b.seed &&
+            a.result_type == b.result_type && a.inclusive_end == b.inclusive_end && a.ordinality == b.ordinality;
+    }
+    if (frozen.kind() == PhysicalNodeKind::SingleRegion) {
+        const auto &a = dynamic_cast<const SingleRegionNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const SingleRegionNode &>(selected).parameters();
+        return a.reason == b.reason && a.computation == b.computation && a.closure_reason == b.closure_reason &&
+            a.semantic_families == b.semantic_families;
+    }
     if (frozen.kind() == PhysicalNodeKind::PartitionLocal) {
         const auto &a = dynamic_cast<const PartitionLocalNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionLocalNode &>(selected).parameters();

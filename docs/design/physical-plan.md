@@ -96,10 +96,10 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | 节点范围 | 构造/执行责任接点 | 已有观察点 | 剩余边界 |
 |---|---|---|---|
 | Source、Empty、PartitionLocal | `source/local/build`；Source split、unary RDD、区域编码 | `native_physical_contract/pipeline`；row-domains、order-demand | 动态/虚拟来源；LocalRegionSpec 步骤/计算区域/输入顺序已冻结核对 |
-| Values、Generator、SingleRegion | `extended/build`；Single seed、独立/逐 seed 校验 | seed/zero-column 合同；first-batch、row-domains | 一般表函数/LATERAL；seed 以外描述字段的冻结保护未全审 |
-| Hash/Broadcast/Single Join | `relational/extended`；输入布局满足、逐端口 RDD reads | input-read 正反例；first-batch | 各 Join 类型与布局组合仍应分项补证；非必要多键分桶不列欠账 |
-| CompleteAggregate | `relational`；首组键聚集或全局 Single | computed-key、first-batch、closed-inputs | 中间类型准入；全部函数/FILTER/ORDER/DISTINCT 组合未全验 |
-| Partial/Merge/FinalAggregate | `physical_aggregate.inc`；显式状态阶段、codec 签名 | pipeline 的显式阶段执行与状态篡改拒绝 | 仅显式选项；不自动 partial；状态函数范围有限 |
+| Values、Generator、SingleRegion | `extended/build`；Single seed、独立/逐 seed 校验 | seed/zero-column 合同；first-batch、row-domains | seed/模板行数/生成函数/结果类型/端点/ordinality 及 SourceFree 原因已冻结；一般表函数/LATERAL 未准入；前端 generator 参数中的 unary-minus 表达式仍拒绝（显式负数字面值可用） |
+| Hash/Broadcast/Single Join | `relational/extended`；输入布局满足、逐端口 RDD reads | input-read 正反例；first-batch | 类型/谓词区域/左右键及等值模式、Broadcast 角色已冻结；各类型与布局组合仍应分项补证 |
+| CompleteAggregate | `relational`；首组键聚集或全局 Single | computed-key、first-batch、closed-inputs | 完整分组列表与计算区域已冻结；中间类型准入及全部函数组合仍有限；PG 前端聚合内 ORDER BY 明确拒绝，未恢复 |
+| Partial/Merge/FinalAggregate | `physical_aggregate.inc`；显式状态阶段、codec 签名 | pipeline 的显式阶段执行与状态篡改拒绝 | 阶段/分组/计算区域及完整状态签名已冻结；仅显式选项，不自动 partial，状态函数有限 |
 | GroupingSetsAggregate | `closed_subquery`；输入子图与原生状态闭合域 | occurrence/端口/键身份反例；closed-inputs | 任意嵌套和无绑定证明形态；不引入 Expand |
 | ClosedSubquery | `closed_input/closed_subquery`；完整域或独立 seed | scalar 多行、EXISTS/NULL、切片及独立求值 | 一般相关/LATERAL、递归域；求值需求需按组合继续补证 |
 | Distinct、OrderedDistinct | `extended`；Single 与 selection order | computed-key、first-batch；冻结键/选择顺序反例 | 易变计算键；不扩展为 Hash 去重 |
@@ -113,7 +113,11 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 
 PartitionLocal 现已保存冻结步骤列表及 input_order，编码前核对步骤类型、次数、计算区域和输入顺序；合法输入重绑继续按端口、ValueId 和列比较合同核对，不新增多步融合。
 
-后续顺序：先补余下族的描述/模板一致性保护，再按上述边界扩充关系组合、空输入/NULL/重复/求值域的合同观察点。明确拒绝的能力与缺验证分别维护，不以 SQL 数量或 28 类 visitor 数量推算完成百分比。
+Join、Complete/Partial/Merge/FinalAggregate、Values、Generator、SingleRegion 已沿同一快照机制补齐计算字段核对。Hash 算法/桶数、Exchange 与分区坐标仍由独立布局合同校验，不被冻结为原生计算语义。
+
+新增 `physical-computation-contracts` 以原生 PG→master→双 Worker 路径核对 11 条实际查询，覆盖多 Join 残余条件、NULL/空输入、复合组键、FILTER/DISTINCT、VALUES 重复与空聚合、生成器空域/显式负步长及共享 CTE 行袋；另核对 2 项前端能力拒绝。聚合内 ORDER BY 和 generator 参数中的 unary-minus 表达式由 PG adapter 明确拒绝，不作为执行通过；显式负数字面值与一般负号表达式区分。共享行袋场景不证明所有易变函数的精确求值次数，一次 seed 仍沿既有行域合同验证。
+
+后续按上述边界继续核对尚未覆盖的来源/闭合区域/Range/共享参数，以及关系组合、空输入/NULL/重复/求值域的合同观察点。明确拒绝的能力与缺验证分别维护，不以 SQL 数量或 28 类 visitor 数量推算完成百分比。
 
 #### 通用缺口与代码顺序
 
@@ -175,6 +179,10 @@ Broadcast probe 的 PP 要求保持 Any，RDD 输出域精确沿用 probe；Stag
 Sort、Limit、Window 在原生区域构造时保存 owned、只读的具体节点快照；Stage 请求另携带所选节点快照。encoder 在生成可执行片段前比较两者，输入键经各自 SlotBinding 归一到端口及 ValueId/类型/nullable/role/comparison，不比较可合法改变的 producer 身份与源列序。Sort 比较完整有序键序列、方向、NULL 与作用范围；Limit 比较可选数量、offset、角色与 required_order；Window 比较分组/排序、函数 RegionRef、帧模式、两端种类和 offset RegionRef、排除方式。函数和 offset 表达式归不可变原生区域所有，不额外复制 AST 或把表达式降成数值摘要。合成 Sort 没有原始 Region，故核对所选快照与实际构造参数；Range 的最终 Sort 采用同一冻结路径。
 
 PartitionLocal 同样保存只读快照，并核对完整 LocalStep 列表及 input_order。改 Filter/Project 类型、增减步骤、换计算区域或改变必要输入顺序均不能继续编码旧模板；缺失 selected snapshot 明确拒绝。当前生产工厂仍生成单步区域，不由此增加窄链融合。
+
+Join 快照核对类型、完整谓词 RegionRef、有序左右键及 NULL 等值模式，Broadcast 另核对 build/probe 角色；普通及显式状态聚合核对完整有序分组列表、计算区域和完整有序状态签名。阶段由具体类固定。Values 核对 expression/seed/template_rows，Generator 核对 function/parameters/seed/result_type/inclusive_end/ordinality，SingleRegion 核对原因、计算区域和闭合描述。现有 Generator 仅准入固定 BIGINT generate_series，因此 inclusive_end=true；不据此开放 range 或一般表函数。
+
+编码先保留已有阶段/状态签名诊断，再核对冻结计算；缺少 selected snapshot 不能绕过。seed 模式切换引起的输入数变化仍在结构校验拒绝，不能将此当作快照覆盖证据。计算核对允许合法 producer/槽位重绑；桶数/Hash、物理 Exchange 和 Task 布局继续由原有合同验证。
 
 该快照仅存在于编译期，不新增 Worker 协议或执行策略。已有 TopN 精确 codec 合同、聚合状态阶段/签名与 GroupingSets 校验保留。差异在编译期明确拒绝，不返回部分执行计划，不新增重试/恢复、优化规则或 AQE。
 
@@ -945,6 +953,8 @@ DuckDB 固定 v2.0.0，归档摘要同前。沿固定 `Binder::Bind(LogicalPlanS
 DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_operation、logical_window、LogicalJoin/AnyJoin/CTERef、plan_subquery、plan_get/plan_filter/plan_projection/plan_top_n、aggregate_export 的 export/combine/finalize 及现有状态封装和 Range 工厂；读取对应 projection map、union、distinct on、materialized CTE pruning、complex topn、combine/count/sum export-state 测试片段。复用绑定、原生局部语义、状态及固定路由，不增加私有状态格式或本地执行算法。未运行上游测试，也未审计完整排序/Join/window spill、Spark 调度恢复及完整优化器。失败为显式拒绝或原生错误，运行重试/选中输出权威保持既有实现。
 
 ### 10.8 Sort/Limit/Window 规格核验依据
+
+其余计算族的补充依据为固定 DuckDB v2.0.0 `logical_comparison_join.hpp` 的 Join 类型与 conditions、`logical_aggregate.hpp` 的 groups/expressions、`logical_expression_get.hpp` 及 `physical_expression_scan.cpp::Execute/EvaluateExpressionInternal` 的逐 seed/模板行求值、`range.cpp::RangeFunctionBind/RangeFunctionBindData` 的 generate_series 端点/NULL/步长，以及 `logical_dummy_scan.cpp` 的单行 seed。实际读取 `test_join_is_not_distinct.test`、`test_aggregate_state_bind_data.cpp` 相关片段、`generate_series_null.test` 和 `generate_series_overflow.test`。本项目只冻结已有 PP 计算描述，继续让不可变 Region 与原生函数持有表达式和算法；不迁移上游调度、恢复或 generator fanout，不新增聚合/生成器算法。未运行上游测试，ordinality 执行与全部 VALUES 标量组合未完整审计。
 
 固定 DuckDB v2.0.0，归档摘要同本章前文。实际读取 `bound_result_modifier.cpp` 的 BoundOrderByNode Copy/Equals、`serialize_logical_operator.cpp` 的 LogicalOrder/LogicalLimit/LogicalWindow 字段及 `bound_window_expression.cpp` 的窗口相等与序列化；另读 `test/sql/order/test_order_by.test` 的隐藏排序键和 Limit/Offset、`test/sql/window/test_rownumber_orderby.test` 的帧边界、`test_window_rows.test` 的 exclusion 场景。采用其排序表达式/方向/NULL、切片和完整窗口帧语义，统计信息不参与计算相等。
 

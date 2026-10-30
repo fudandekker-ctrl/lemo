@@ -262,7 +262,12 @@ struct NativePlanningSession::Impl {
         if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit &&
             node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
             node.kind() != p::PhysicalNodeKind::OrderedDistinct && node.kind() != p::PhysicalNodeKind::SetOperation &&
-            node.kind() != p::PhysicalNodeKind::PartitionLocal) return;
+            node.kind() != p::PhysicalNodeKind::PartitionLocal && node.kind() != p::PhysicalNodeKind::HashPartitionedJoin &&
+            node.kind() != p::PhysicalNodeKind::BroadcastJoin && node.kind() != p::PhysicalNodeKind::SingleJoin &&
+            node.kind() != p::PhysicalNodeKind::CompleteAggregate && node.kind() != p::PhysicalNodeKind::Values &&
+            node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
+            node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
+            node.kind() != p::PhysicalNodeKind::FinalAggregate) return;
         require(node.description().regions.size() == 1, "computation snapshot requires one region");
         regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
@@ -1069,7 +1074,8 @@ struct NativePlanningSession::Impl {
                 draft.add_node(std::make_unique<p::EmptyNode>(description, p::EmptySpec{}));
             else {
                 p::SingleRegionSpec spec; spec.computation = description.regions.front();
-                draft.add_node(std::make_unique<p::SingleRegionNode>(description, std::move(spec)));
+                auto seed = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
+                freeze_computation(*seed); draft.add_node(std::move(seed));
             }
             return result;
         }
@@ -1132,12 +1138,6 @@ struct NativePlanningSession::Impl {
         if (!request.node.regions.empty()) {
             require(request.node.regions.size() == 1, "only one native region per request is connected");
             const auto &region = get(request.node.regions.front());
-            if (region.frozen_node) {
-                require(request.selected_node && request.selected_node->id() == request.node.id &&
-                    request.selected_node->kind() == request.kind &&
-                    p::same_region_computation(*region.frozen_node,*request.selected_node),
-                    "physical computation differs from frozen native region");
-            }
             if (request.kind == p::PhysicalNodeKind::ClosedSubquery) {
                 const auto *selected=request.selected_node ? dynamic_cast<const p::ClosedSubqueryNode *>(request.selected_node.get()) : nullptr;
                 require(selected && selected->parameters().independent_evaluation==region.info.independent_evaluation &&
@@ -1191,6 +1191,12 @@ struct NativePlanningSession::Impl {
             for (size_t i = 0; i < request.aggregate_states.size(); ++i)
                 require(same_state(region.info.state_signatures[i], request.aggregate_states[i]),
                     "aggregate state signature differs from native region");
+            if (region.frozen_node) {
+                require(request.selected_node && request.selected_node->id() == request.node.id &&
+                    request.selected_node->kind() == request.kind &&
+                    p::same_region_computation(*region.frozen_node,*request.selected_node),
+                    "physical computation differs from frozen native region");
+            }
             require(region.info.node == request.node.id && region.info.outputs.front().dataset == request.node.outputs.front().dataset,
                 "fragment request region/output identity differs");
             for (size_t i = 0; i < region.info.outputs.front().columns.size(); ++i)

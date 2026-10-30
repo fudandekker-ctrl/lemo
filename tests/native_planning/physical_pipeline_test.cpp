@@ -302,9 +302,10 @@ void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &table
 template <class Node, class Mutate>
 void reject_changed_computation(const NativeQuery &query, const TableCatalog &tables,
                                 physical::PhysicalNodeKind kind, Mutate mutate,
-                                const std::string &label, bool structural_rejection = false) {
+                                const std::string &label, bool structural_rejection = false,
+                                const PhysicalBuildOptions &options = {}) {
     namespace p = cspark::physical;
-    auto build = build_native_physical_query(query,tables);
+    auto build = build_native_physical_query(query,tables,options);
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitioned = p::lower_physical_partitions(prepared);
     bool rejected = false;
@@ -335,6 +336,113 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
         return encode_native_region(*build.session,request);
     });
     check(rejected,label + ": fixture did not exercise selected operator");
+}
+void verify_remaining_computation_contracts(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto join = test::join_query_fixture(tables,"l","r");
+    reject_changed_computation<p::HashPartitionedJoinNode>(join,tables,p::PhysicalNodeKind::HashPartitionedJoin,
+        [](auto &spec) { spec.type = p::JoinType::Left; },"Hash Join type");
+    reject_changed_computation<p::HashPartitionedJoinNode>(join,tables,p::PhysicalNodeKind::HashPartitionedJoin,
+        [](auto &spec) { spec.keys[0].equality = p::EqualityMode::NotDistinct; },"Hash Join NULL equality");
+    reject_changed_computation<p::HashPartitionedJoinNode>(join,tables,p::PhysicalNodeKind::HashPartitionedJoin,
+        [](auto &spec, const p::NodeDescription &description) {
+            const auto &input = description.inputs[0];
+            for (const auto &slot : input.bindings) if (slot.value != spec.keys[0].left.value) {
+                spec.keys[0].left = {input.producer,slot.source_ordinal,slot.value}; return;
+            }
+            throw std::runtime_error("Join fixture lost its alternate key");
+        },"Hash Join key");
+    reject_changed_computation<p::HashPartitionedJoinNode>(join,tables,p::PhysicalNodeKind::HashPartitionedJoin,
+        [](auto &spec) { ++spec.predicate.region.value; },"Join predicate region",true);
+    PhysicalBuildOptions broadcast; broadcast.join_strategy = JoinStrategy::BroadcastRight;
+    reject_changed_computation<p::BroadcastJoinNode>(join,tables,p::PhysicalNodeKind::BroadcastJoin,
+        [](auto &spec) { spec.join.type = p::JoinType::Left; },"Broadcast Join type",false,broadcast);
+    reject_changed_computation<p::BroadcastJoinNode>(join,tables,p::PhysicalNodeKind::BroadcastJoin,
+        [](auto &spec) { spec.join.keys[0].equality = p::EqualityMode::NotDistinct; },
+        "Broadcast Join NULL equality",false,broadcast);
+    auto single = join;
+    single.native_blocks[0].joins.back().condition = comparison_expression("<",
+        test::query_column(single,1,"k"),test::query_column(single,2,"k"));
+    reject_changed_computation<p::SingleJoinNode>(single,tables,p::PhysicalNodeKind::SingleJoin,
+        [](auto &spec) { spec.type = p::JoinType::Left; },"Single Join type");
+    auto aggregate = aggregate_query(tables.at("l"),true);
+    reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
+        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"CompleteAggregate group list");
+    reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
+        [](auto &spec) { ++spec.computation.region.value; },"CompleteAggregate computation",true);
+    PhysicalBuildOptions states; states.state_aggregates = true;
+    reject_changed_computation<p::PartialAggregateNode>(aggregate,tables,p::PhysicalNodeKind::PartialAggregate,
+        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"PartialAggregate group list",false,states);
+    reject_changed_computation<p::MergeAggregateNode>(aggregate,tables,p::PhysicalNodeKind::MergeAggregate,
+        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"MergeAggregate group list",false,states);
+    reject_changed_computation<p::FinalAggregateNode>(aggregate,tables,p::PhysicalNodeKind::FinalAggregate,
+        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"FinalAggregate group list",false,states);
+    auto seed = test::scan_query_fixture("l",tables.at("l")); seed.relational->relations.clear();
+    seed.native_blocks[0] = {}; test::query_outputs(seed,{{"n",integer_expression(42)}});
+    reject_changed_computation<p::SingleRegionNode>(seed,{},p::PhysicalNodeKind::SingleRegion,
+        [](auto &spec) { spec.reason = p::SingleRegionReason::ClosedEvaluation; spec.closure_reason = "changed"; },
+        "SingleRegion reason");
+    reject_changed_computation<p::SingleRegionNode>(seed,{},p::PhysicalNodeKind::SingleRegion,
+        [](auto &spec) { spec.semantic_families.push_back("changed"); },"SingleRegion closure semantics");
+    reject_changed_computation<p::SingleRegionNode>(seed,{},p::PhysicalNodeKind::SingleRegion,
+        [](auto &spec) { ++spec.computation.region.value; },"SingleRegion computation",true);
+    NativeQueryInput input; input.alias = "v"; input.schema = {{1,"n",{TypeKind::BigInt},true}};
+    input.kind = NativeQueryInputKind::Values;
+    input.rows = {{integer_expression(1)},{integer_expression(1)},{integer_expression(2)}};
+    auto values = seed; values.native_blocks[0].inputs = {input};
+    values.native_blocks[0].joins = {{1,0,0,NativeJoinKind::Inner,{}}}; values.native_blocks[0].join_root = 1;
+    test::query_outputs(values,{{"n",bind_column(1,"v",input.schema,"n")}});
+    reject_changed_computation<p::ValuesNode>(values,{},p::PhysicalNodeKind::Values,
+        [](auto &spec) { ++spec.template_rows; },"VALUES template row count");
+    reject_changed_computation<p::ValuesNode>(values,{},p::PhysicalNodeKind::Values,
+        [](auto &spec) { ++spec.expression.region.value; },"VALUES computation region",true);
+    auto generator = values; generator.native_query_version = 22; auto &series = generator.native_blocks[0].inputs[0];
+    series.kind = NativeQueryInputKind::IntegerSeries; series.rows.clear(); series.schema[0].nullable = false;
+    test::query_outputs(generator,{{"n",bind_column(1,"v",series.schema,"n")}});
+    generator.native_blocks[0].output_schema[0].nullable = true;
+    generator.relational->output_schema = generator.native_blocks[0].output_schema;
+    series.generator = NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),integer_expression(3),integer_expression(1),false};
+    reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
+        [](auto &spec) { spec.function = "range"; },"Generator function");
+    reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
+        [](auto &spec) { ++spec.parameters.region.value; },"Generator parameters",true);
+    reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
+        [](auto &spec) { spec.inclusive_end = !spec.inclusive_end; },"Generator endpoint");
+    reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
+        [](auto &spec) { spec.result_type = {TypeKind::Double}; },"Generator result type");
+    reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
+        [](auto &spec, const p::NodeDescription &description) { spec.ordinality = description.outputs[0].columns[0].value; },
+        "Generator ordinality");
+    for (const auto &query : {join,single,aggregate,seed,values,generator}) {
+        auto build = build_native_physical_query(query,tables);
+        auto prepared = p::prepare_physical_plan(std::move(build.plan));
+        auto partitions = p::lower_physical_partitions(prepared);
+        p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+            if (request.kind == p::PhysicalNodeKind::HashPartitionedJoin || request.kind == p::PhysicalNodeKind::SingleJoin ||
+                request.kind == p::PhysicalNodeKind::CompleteAggregate || request.kind == p::PhysicalNodeKind::SingleRegion ||
+                request.kind == p::PhysicalNodeKind::Values || request.kind == p::PhysicalNodeKind::Generator) {
+                auto forged = request; forged.selected_node.reset(); bool rejected = false;
+                try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                check(rejected,"computation accepted a missing selected snapshot");
+            }
+            if (request.kind == p::PhysicalNodeKind::Values || request.kind == p::PhysicalNodeKind::Generator) {
+                bool rejected = false;
+                try {
+                    if (request.kind == p::PhysicalNodeKind::Values) {
+                        auto spec = dynamic_cast<const p::ValuesNode &>(*request.selected_node).parameters();
+                        spec.seed = spec.seed == p::SeedMode::Independent ? p::SeedMode::PerSeedRow : p::SeedMode::Independent;
+                        p::ValuesNode forged(request.node,spec);
+                    } else {
+                        auto spec = dynamic_cast<const p::GeneratorNode &>(*request.selected_node).parameters();
+                        spec.seed = spec.seed == p::SeedMode::Independent ? p::SeedMode::PerSeedRow : p::SeedMode::Independent;
+                        p::GeneratorNode forged(request.node,spec);
+                    }
+                } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                check(rejected,"seed mode changed without its input domain");
+            }
+            return encode_native_region(*build.session,request);
+        });
+    }
 }
 void verify_local_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -437,6 +545,18 @@ physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const Ta
             "Broadcast build dependency lost its complete domain");
     }
     return p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::BroadcastJoin) {
+            const auto &node = dynamic_cast<const p::BroadcastJoinNode &>(*request.selected_node);
+            auto description = node.description(); auto spec = node.parameters();
+            std::swap(spec.build_port,spec.probe_port);
+            for (auto &input : description.inputs)
+                input.domain = input.port == spec.build_port ? p::ConsumptionDomain::ReplicatedBuild : p::ConsumptionDomain::PerPartition;
+            auto forged = request;
+            forged.selected_node = std::make_shared<const p::BroadcastJoinNode>(std::move(description),std::move(spec));
+            bool rejected = false;
+            try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+            check(rejected,"Broadcast roles changed while reusing the original predicate region");
+        }
         return encode_native_region(*build.session,request);
     });
 }
@@ -932,6 +1052,7 @@ int main() {
         verify_input_read_contracts(join,tables);
         verify_frozen_computation_contracts(tables);
         verify_local_computation_contracts(tables);
+        verify_remaining_computation_contracts(tables);
         reject_public_result_tampering(tables);
         reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
         reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);

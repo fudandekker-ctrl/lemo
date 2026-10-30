@@ -194,7 +194,8 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     remember_state(partial_description,std::move(partial),std::move(partial_input),partial_bindings,path);
     regions.at(partial_description.regions.front().region).info.state_signatures = partial_spec.states;
     regions.at(partial_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::PartialAggregate;
-    draft.add_node(std::make_unique<p::PartialAggregateNode>(partial_description,partial_spec));
+    auto partial_node = std::make_unique<p::PartialAggregateNode>(partial_description,partial_spec);
+    freeze_computation(*partial_node); draft.add_node(std::move(partial_node));
     auto merge_input = state_input(partial_ref,draft);
     auto merge = state_consumer(merge_input,groups,state_types,true);
     auto merge_description = state_description(partial_ref,state_columns,
@@ -208,7 +209,8 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     remember_state(merge_description,std::move(merge),std::move(merge_input),merge_bindings,path);
     regions.at(merge_description.regions.front().region).info.state_signatures = merge_spec.states;
     regions.at(merge_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::MergeAggregate;
-    draft.add_node(std::make_unique<p::MergeAggregateNode>(merge_description,merge_spec));
+    auto merge_node = std::make_unique<p::MergeAggregateNode>(merge_description,merge_spec);
+    freeze_computation(*merge_node); draft.add_node(std::move(merge_node));
     auto final_input = state_input(merge_ref,draft);
     auto final = state_consumer(final_input,groups,state_types,false);
     require(final.root->types == op.types, "final state phase changed original aggregate types");
@@ -229,6 +231,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     regions.at(final_description.regions.front().region).info.state_signatures = final_spec.states;
     regions.at(final_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::FinalAggregate;
     const p::OutputRef result{final_description.id,0};
-    draft.add_node(std::make_unique<p::FinalAggregateNode>(final_description,std::move(final_spec)));
+    auto final_node = std::make_unique<p::FinalAggregateNode>(final_description,std::move(final_spec));
+    freeze_computation(*final_node); draft.add_node(std::move(final_node));
     return result;
 }
