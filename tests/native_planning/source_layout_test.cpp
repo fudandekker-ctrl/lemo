@@ -1,3 +1,4 @@
+#include "cspark/plan/native_query.hpp"
 #include <unistd.h>
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -25,8 +26,8 @@ std::vector<std::string> execute(const ExecutionPlan &plan,const std::vector<std
         for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';text+=chunk->GetValue(col,row).ToString();}rows.push_back(text);}
     std::sort(rows.begin(),rows.end());return rows;
 }
-BoundPlan owned(const Schema &schema){
-    TableDefinition definition;definition.schema=schema;BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
+NativeQuery owned(const Schema &schema){
+    TableDefinition definition;definition.schema=schema;NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
     query.relational->relations={{1,"orders","s1",definition}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
@@ -46,9 +47,9 @@ int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+st
     const auto compiled=compile_native_query(query,fixed,1,options);
     check(compiled.stages[0].native_fragment->output_schema==logical,"owned output logical IDs/order changed");
     check(execute(compiled,{file.string()})==expected,"owned physical-to-logical projection changed bag");
-    const auto raw=compile_native_sql("SELECT * FROM orders",fixed,1,options);
-    check(execute(raw,{file.string()})==expected,"raw physical-to-logical projection changed bag");
-    rejects([&]{(void)compile_native_sql("SELECT _hoodie_commit_time FROM orders",fixed,1,options);});
+    auto hidden=query;auto reference=*hidden.native_blocks[0].projections[0].expression;reference.column_id=1;reference.name="_hoodie_commit_time";
+    hidden.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(reference);
+    rejects([&]{(void)compile_native_query(hidden,fixed,1,options);});
     rejects([&]{(void)execute(compiled,{file.string(),bad.string()});});
     auto empty=fixed;empty["orders"].files.clear();empty["orders"].empty_source=true;
     check(execute(compile_native_query(query,empty,1,options),{},true).empty(),"empty layout source invented rows");

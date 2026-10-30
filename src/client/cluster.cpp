@@ -23,8 +23,8 @@ std::string ClusterClient::explain_plan(const std::string &principal,uint32_t pa
     auto result=response.description();
     wire_text::require(result.size()<=512*1024,"plan explanation response too large");return result;
 }
-void ClusterClient::submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const BoundPlan &plan,bool cursor) {
-    validate_bound_plan(plan);wire::SubmitPlanRequest request;request.set_request_id(id);request.set_partitions(partitions);
+void ClusterClient::submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor) {
+    validate_native_query(plan);wire::SubmitPlanRequest request;request.set_request_id(id);request.set_partitions(partitions);
     request.set_principal(principal);*request.mutable_plan()=protobuf::to_wire(plan);
     accepted(call<wire::Ack>(request,cursor?&wire::Cluster::Stub::SubmitCursorPlan:&wire::Cluster::Stub::SubmitPlan),"accepted");
 }
@@ -48,11 +48,11 @@ bool ClusterClient::cancel_query(const std::string &id) {
     wire_text::require(state=="accepted" || state=="terminal","invalid cancel acknowledgement");return state=="accepted";
 }
 void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery, transport_detail::RpcClass::Lifecycle),"released");}
-std::vector<BoundPlan> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources) {
+std::vector<SourceBinding> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources) {
     wire::ReadContextRequest request;request.set_principal(principal);for(const auto &source:sources)request.add_sources(source);
     const auto response=call<wire::ReadContextResponse>(request,&wire::Cluster::Stub::ReadContext);
     wire_text::require(static_cast<size_t>(response.bindings_size())==sources.size(),"read context count mismatch");
-    std::vector<BoundPlan> result;for(const auto &binding:response.bindings()){result.push_back(protobuf::from_wire(binding));validate_bound_plan(result.back());}
+    std::vector<SourceBinding> result;for(const auto &binding:response.bindings()){result.push_back(protobuf::from_wire(binding));validate_source_binding(result.back());}
     return result;
 }
 ResultDescriptor ClusterClient::open_result(const std::string &id,const std::string &cursor,const ResultLimits &limits) {

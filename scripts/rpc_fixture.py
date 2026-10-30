@@ -141,12 +141,12 @@ def call(connection, command, body='', timeout=5):
                     else:
                         args['principal']=t.text();text=t.text()
                         if verb=='submit_write_plan':method='SubmitWritePlan';request=convert('decode-statement',text,m.SubmitWritePlanRequest);request.request_id=args['request_id'];request.partitions=args['partitions'];request.principal=args['principal']
-                        else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.BoundPlan))
+                        else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.NativeQuery))
                     format_response=lambda r:r.state
                 elif verb=='read_context':
                     assert t.number()==1;principal=t.text();names=[t.text() for _ in range(t.number())]
                     method='ReadContext';request=m.ReadContextRequest(principal=principal,sources=names)
-                    format_response=lambda r:'CSPARK_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(plan_text(x)) for x in r.bindings)
+                    format_response=lambda r:'CSPARK_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(convert('encode-source-binding',x.SerializeToString())) for x in r.bindings)
                 elif verb in ('status','query_status','cancel','release','write_result'):
                     if verb=='write_result':assert t.number()==1
                     method={'status':'QueryArtifact','query_status':'QueryStatus','cancel':'CancelQuery','release':'ReleaseQuery','write_result':'WriteResult'}[verb];request=m.QueryId(request_id=t.text())
@@ -237,12 +237,11 @@ def call(connection, command, body='', timeout=5):
                 elif command==2:
                     # Saved task notation stays inside this test adapter.
                     suffix=body[body.index('CSPARK_REMOTE'):];method='SubmitTask';request=m.SubmitTaskRequest(**args,task=convert('decode-remote',suffix,v.RemoteTask));format_response=lambda r:r.state
-                elif command in (3,8,15,17):
-                    method={3:'TaskStatus',8:'CancelTask',15:'Profile',17:'AttemptTimings'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
+                elif command in (3,8,17):
+                    method={3:'TaskStatus',8:'CancelTask',17:'AttemptTimings'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
                     if command==3:
                         format_response=lambda r:'%s %s %s %s%s' % (r.state,r.executions,quote(r.detail),quote(manifest_text(r.result) if r.HasField('result') else ''),' '+str(r.failed_input) if r.HasField('failed_input') else '')
                     elif command==8:format_response=lambda r:r.state
-                    elif command==15:format_response=lambda r:r.json
                     else:format_response=lambda r:'CSPARK_ATTEMPT_TIMINGS 1 %s %s %s %s %s %s %s' % (int(r.ready),r.started_ms,r.finished_ms,r.total_ns,r.input_fetch_ns,r.task_execute_ns,r.publication_ns)
                 elif command==9:method='CloseQuery';request=m.QueryRequest(**args,query_id=t.text());format_response=lambda r:r.state
                 elif command==19:

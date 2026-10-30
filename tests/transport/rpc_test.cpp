@@ -36,12 +36,12 @@ void wait_for(const std::function<bool()> &predicate) {
     }
 }
 class HeldService : public wire::Worker::CallbackService {
-    struct Pending { grpc::ServerUnaryReactor *reactor; wire::ProfileResponse *response; };
+    struct Pending { grpc::ServerUnaryReactor *reactor; wire::Ack *response; };
     std::mutex mutex_;
     std::vector<Pending> pending_;
 public:
-    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *context,
-        const wire::TaskRequest *, wire::ProfileResponse *response) override {
+    grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
+        const wire::QueryRequest *, wire::Ack *response) override {
         auto *reactor = context->DefaultReactor();
         std::lock_guard<std::mutex> lock(mutex_); pending_.push_back({reactor, response}); return reactor;
     }
@@ -52,18 +52,18 @@ public:
     size_t pending() { std::lock_guard<std::mutex> lock(mutex_); return pending_.size(); }
     void release() {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto &call : pending_) { call.response->set_json("done"); call.reactor->Finish(grpc::Status::OK); }
+        for (auto &call : pending_) { call.response->set_state("done"); call.reactor->Finish(grpc::Status::OK); }
         pending_.clear();
     }
 };
-std::future<std::string> async_profile(const Endpoint &endpoint, int timeout = 10000) {
+std::future<std::string> async_held_call(const Endpoint &endpoint, int timeout = 10000) {
     auto reply = std::make_shared<std::promise<std::string>>();
     auto result = reply->get_future();
-    invoke_rpc_async<wire::ProfileResponse, wire::Worker::Stub>(endpoint, timeout, wire::TaskRequest{},
+    invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, timeout, wire::QueryRequest{},
         [](auto &stub, auto *context, auto *request, auto *response, auto done) {
-            stub.async()->Profile(context, request, response, std::move(done));
-        }, [reply](wire::ProfileResponse response, std::exception_ptr error) {
-            if (error) reply->set_exception(error); else reply->set_value(response.json());
+            stub.async()->CloseQuery(context, request, response, std::move(done));
+        }, [reply](wire::Ack response, std::exception_ptr error) {
+            if (error) reply->set_exception(error); else reply->set_value(response.state());
         });
     return result;
 }
@@ -73,10 +73,10 @@ void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
     server.add_service(&held); server.start();
     std::vector<std::future<std::string>> pending;
     try {
-        for (unsigned i = 0; i < 128; ++i) pending.push_back(async_profile(server.endpoint()));
+        for (unsigned i = 0; i < 128; ++i) pending.push_back(async_held_call(server.endpoint()));
         wait_for([&] { return held.pending() == 128; });
         bool busy = false;
-        try { (void)async_profile(server.endpoint()); } catch (const WorkerBusy &) { busy = true; }
+        try { (void)async_held_call(server.endpoint()); } catch (const WorkerBusy &) { busy = true; }
         check(busy, "per-peer admission did not reject before send");
         check(RpcClient(healthy).health().size() > 0, "slow peer exhausted unrelated peer admission");
         auto reply = std::make_shared<std::promise<std::string>>(); auto result = reply->get_future();
@@ -92,13 +92,13 @@ void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
             "synchronous lifecycle adapter used ordinary admission");
         held.release();
         for (auto &reply : pending) check(reply.get() == "done", "async responses changed");
-        auto expired = async_profile(server.endpoint(), 50);
+        auto expired = async_held_call(server.endpoint(), 50);
         wait_for([&] { return held.pending() == 1; });
         bool timeout = false;
         try { expired.get(); } catch (const NetworkError &) { timeout = true; }
         check(timeout, "async deadline did not complete");
         held.release();
-        auto next = async_profile(server.endpoint());
+        auto next = async_held_call(server.endpoint());
         wait_for([&] { return held.pending() == 1; }); held.release();
         check(next.get() == "done", "deadline leaked admission");
     } catch (...) { held.release(); server.stop(); server.join(); throw; }

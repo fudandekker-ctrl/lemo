@@ -1,6 +1,7 @@
 #pragma once
 // Test-local command notation. Only generated typed messages cross the network.
 #include "cspark/client/cluster.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "worker_commands_fixture.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/transport/server.hpp"
@@ -45,13 +46,13 @@ public:
     grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *context,const wire::TaskRequest *,wire::Ack *response) override {
         return server_.dispatch(context,[=]{response->set_state("accepted");},true);
     }
-    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *context,const wire::TaskRequest *request,wire::ProfileResponse *response) override {
-        return server_.dispatch(context,[=]{response->set_json(handler_(request->identity().query_id()));});
+    grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,const wire::QueryRequest *request,wire::Ack *response) override {
+        return server_.dispatch(context,[=]{response->set_state(handler_(request->query_id()));});
     }
 };
 inline std::string echo(const RpcClient &client,const std::string &text) {
-    wire::TaskRequest request;request.mutable_identity()->set_query_id(text);
-    return invoke_rpc<wire::ProfileResponse,wire::Worker::Stub>(client.endpoint(),client.timeout_ms(),request,&wire::Worker::Stub::Profile).json();
+    wire::QueryRequest request;request.set_query_id(text);
+    return invoke_rpc<wire::Ack,wire::Worker::Stub>(client.endpoint(),client.timeout_ms(),request,&wire::Worker::Stub::CloseQuery).state();
 }
 }
 class FixtureClient : public RpcClient {
@@ -80,7 +81,7 @@ public:
         if(command=="read_context") {
             wire_text::require(in.number(1)==1,"fixture context version");auto principal=in.text(256);auto count=in.number(129);std::vector<std::string> names;
             for(uint32_t i=0;i<count;++i)names.push_back(in.text(256));in.end();std::vector<std::string> bindings;
-            for(const auto &binding:client.read_context(principal,names))bindings.push_back(encode_bound_plan(binding));return encode_read_context(bindings);
+            for(const auto &binding:client.read_context(principal,names))bindings.push_back(encode_source_binding(binding));return encode_read_context(bindings);
         }
         if(command=="submit" || command=="submit_plan" || command=="submit_cursor_plan" || command=="submit_write_plan") {
             if(command!="submit")wire_text::require(in.number(1)==1,"fixture submit version");
@@ -88,7 +89,7 @@ public:
             if(command=="submit"){auto sql=in.text();in.end();client.submit_sql(id,partitions,sql);}
             else {auto principal=in.text(256);auto plan=in.text(512*1024);in.end();
                 if(command=="submit_write_plan")client.submit_write(id,partitions,principal,decode_statement(plan));
-                else client.submit_plan(id,partitions,principal,decode_bound_plan(plan),command=="submit_cursor_plan");}
+                else client.submit_plan(id,partitions,principal,decode_native_query(plan),command=="submit_cursor_plan");}
             return "accepted";
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
@@ -196,9 +197,6 @@ static WorkerTimings timings_value(const std::string &reply) {
 }
     grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *c,const wire::Empty *,wire::WorkerTimings *r) override {
         return dispatch(c,[=]{auto response=handler_(worker_rpc::timings_command,"");if(response.status)throw std::invalid_argument(response.body);*r=protobuf::to_wire(timings_value(response.body));});
-    }
-    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::ProfileResponse *r) override {
-        return dispatch(c,[=]{r->set_json(call(worker_rpc::profile_command,q->incarnation(),remote_task_key(protobuf::from_wire(q->identity()))));});
     }
     grpc::ServerUnaryReactor *AttemptTimings(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::AttemptTimingsResponse *r) override {
         return dispatch(c,[=]{std::istringstream in(call(worker_rpc::attempt_timings_command,q->incarnation(),remote_task_key(protobuf::from_wire(q->identity()))));

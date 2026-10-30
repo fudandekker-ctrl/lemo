@@ -71,9 +71,7 @@ private:
     friend physical::EncodedPhysicalFragment encode_native_region(
         NativePlanningSession &, const physical::FragmentRequest &);
     friend NativePhysicalBuild build_native_physical_query(
-        const BoundPlan &, const TableCatalog &, const PhysicalBuildOptions &);
-    friend NativePhysicalBuild build_native_physical_sql(
-        const std::string &, const TableCatalog &, const PhysicalBuildOptions &);
+        const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
 };
 struct NativePhysicalBuild {
     // Session outlives every RegionRef until W05 finishes encoding fragments.
@@ -94,8 +92,6 @@ const std::map<physical::PhysicalNodeKind, physical::CapabilityState> &native_ph
 // Builds the selected first-slice physical operators. Unsupported optimized
 // shapes fail explicitly; this never falls back to old Stage lowering.
 NativePhysicalBuild build_native_physical_query(
-    const BoundPlan &, const TableCatalog &, const PhysicalBuildOptions & = {});
-NativePhysicalBuild build_native_physical_sql(
-    const std::string &, const TableCatalog &, const PhysicalBuildOptions & = {});
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions & = {});
 
 } // namespace cspark

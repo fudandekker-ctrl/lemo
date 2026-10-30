@@ -21,7 +21,7 @@ auto bytes = reader.read_range("hdfs://warehouse/data/part.parquet", 4096, 8192)
 
 ## 验证与剩余工作
 
-此测试是协议契约验证，不是真实 HDFS 集群验证。真实单机服务另由 `scripts/test_real_hdfs.py` 验证；TLS、认证、HA 和多机性能仍未验证。
+此测试是协议契约验证，不是真实 HDFS 集群验证。旧真实服务脚本依赖独立 CLI，已随入口退役；常驻主链的真实服务验证需另补；TLS、认证、HA 和多机性能仍未验证。
 
 Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调用该执行入口时在本进程读取。HdfsFileIO、Catalog URI 校验与 SQL 存储选择已接入。已验证独立 Catalog/Worker/CLI 进程的空表和非空 Iceberg 查询，以及 Worker 短读失败后重跑；Worker RPC 取消已通过停顿读取测试，真实单机 HDFS 另有历史验收，HDFS 写入未实现。
 
@@ -91,15 +91,13 @@ scan_location 对每个逻辑 URI 缓存进程内桥接地址，避免重复注�
 
 ## SQL 与 Catalog 入口
 
-配置前述 HDFS 环境变量后，使用已注册的 Iceberg 表：
+配置前述 HDFS 环境变量后，在常驻 master 注册 Catalog 来源并选择 `--storage hdfs`，Worker 使用 `join-worker` 启动。按[集群部署](../deployment/cluster.md)和[frontend 部署](../deployment/frontend.md)完成受控映射，通过 PG 提交查询和计划说明：
 
 ```sh
-./build/cspark explain --catalog 127.0.0.1:19000 --catalog-table orders \
-  --storage hdfs --extensions .deps/duckdb_extensions --sql 'SELECT COUNT(*) AS n FROM orders'
-./build/cspark sql runs/hdfs-query --catalog 127.0.0.1:19000 --catalog-table orders \
-  --storage hdfs --extensions .deps/duckdb_extensions \
-  --sql 'SELECT COUNT(*) AS n FROM orders' --worker 127.0.0.1:19001
+psql "$CSPARK_FRONTEND_DSN" -c 'EXPLAIN SELECT COUNT(*) AS n FROM business.orders'
+psql "$CSPARK_FRONTEND_DSN" -c 'SELECT COUNT(*) AS n FROM business.orders'
 ```
+
 
 Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--table` 仍用于本地 Parquet 文件，HDFS 表使用 `--catalog-table`。HDFS INSERT 在任何 Catalog/存储访问前明确拒绝，尚未实现写入。
 

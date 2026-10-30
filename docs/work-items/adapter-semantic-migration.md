@@ -52,8 +52,8 @@ master `plan_bound_graph` 的顺序是
 
 ## 基线表示的具体缺口（迁移前）
 
-源码为 `include/cspark/plan/bound_plan.hpp`、`src/plan/bound_graph.cpp`、
-`src/plan/bound_subquery.cpp`、`src/frontend/pg/plan_adapter.c::register_correlated_scalar` 和
+源码为 `tests/legacy/include/cspark/plan/bound_plan.hpp`、`tests/legacy/plan/bound_graph.cpp`、
+`tests/legacy/plan/bound_subquery.cpp`、`src/frontend/pg/plan_adapter.c::register_correlated_scalar` 和
 `register_mark_subplan`。
 
 - `BoundScalarSubquery` 只有 id/root/参数类型，没有量词、词法父层或消费需求描述。

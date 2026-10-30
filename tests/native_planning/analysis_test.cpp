@@ -1,3 +1,4 @@
+#include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/analysis.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -32,11 +33,11 @@ NativeAnalysisRequest scalar(Expression value) {
     query.native_blocks={block};query.relational->output_schema=block.output_schema;return request;
 }
 void ties_contracts() {
-    BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
     const Schema schema{{1,"s",{},true},{2,"v",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema=schema;
     input.rows={{integer_expression(1),integer_expression(7)},{integer_expression(1),integer_expression(8)},{integer_expression(1),integer_expression(8)},{integer_expression(2),integer_expression(9)},{null_expression(),integer_expression(11)}};
     const auto s=bind_column(1,"s1",schema,"s"),v=bind_column(1,"s1",schema,"v");NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.projections={{"value",v}};block.output_schema={{1,"value",{},true}};block.order={{s,false,false}};block.has_slice=true;block.limit=1;block.with_ties=true;query.native_blocks={block};query.relational->output_schema=block.output_schema;
-    const auto execute=[](const BoundPlan &value){const auto decoded=decode_bound_plan(encode_bound_plan(value));const auto plan=compile_native_query(decoded,{},3);require(plan.stages.size()==1 && plan.stages[0].tasks.size()==1,"WITH TIES escaped complete Single domain");d::DuckDB database(nullptr);d::Connection connection(database);auto root=restore_native_task(connection,*plan.stages[0].native_fragment,{});auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));require(!result->HasError(),result->GetError());std::vector<std::string> rows;while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row)rows.push_back(chunk->GetValue(0,row).ToString());require(!result->HasError(),result->GetError());return rows;};
+    const auto execute=[](const NativeQuery &value){const auto decoded=decode_native_query(encode_native_query(value));const auto plan=compile_native_query(decoded,{},3);require(plan.stages.size()==1 && plan.stages[0].tasks.size()==1,"WITH TIES escaped complete Single domain");d::DuckDB database(nullptr);d::Connection connection(database);auto root=restore_native_task(connection,*plan.stages[0].native_fragment,{});auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));require(!result->HasError(),result->GetError());std::vector<std::string> rows;while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row)rows.push_back(chunk->GetValue(0,row).ToString());require(!result->HasError(),result->GetError());return rows;};
     require(execute(query)==std::vector<std::string>({"7","8","8"}),"WITH TIES lost boundary peers or hidden ORDER key");
     auto offset=query;offset.native_blocks[0].order.push_back({v,false,false});offset.native_blocks[0].offset=1;require(execute(offset)==std::vector<std::string>({"8","8"}),"WITH TIES OFFSET selected wrong peer domain");
     auto zero=query;zero.native_blocks[0].limit=0;zero.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(INT64_MIN)}};zero.native_blocks[0].projections[0].expression=scalar_expression("abs",{v});require(execute(zero).empty(),"FETCH0 evaluated its child");
@@ -47,8 +48,8 @@ void ties_contracts() {
     auto distinct_on=query;distinct_on.native_blocks[0].distinct_on={s};distinct_on.native_blocks[0].order.push_back({v,false,false});distinct_on.native_blocks[0].limit=2;require(execute(distinct_on)==std::vector<std::string>({"7","9"}),"DISTINCT ON did not select before FETCH peers");
     auto set=query;auto branch=set.native_blocks[0];branch.with_ties=false;branch.has_slice=false;branch.limit.reset();branch.order.clear();NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=branch.output_schema;combined.order={{bind_column(1,"set",combined.output_schema,"value"),false,false}};combined.with_ties=true;combined.has_slice=true;combined.limit=1;set.native_blocks={branch,branch,combined};set.native_root=3;set.relational->output_schema=combined.output_schema;require(execute(set)==std::vector<std::string>({"7","7"}),"set-scope FETCH did not retain peers");
     auto described=query;described.native_analysis_only=true;described.native_blocks[0].projections[0].expression=observe(701,v);const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({described})),{});require(result.expressions.size()==1 && result.expressions[0].id==701,"WITH TIES lost Analyzer observations");
-    auto old=query;old.native_query_version=22;fails([&]{(void)encode_bound_plan(old);},"WITH TIES");
-    auto no_order=query;no_order.native_blocks[0].order.clear();fails([&]{(void)encode_bound_plan(no_order);},"WITH TIES");
+    auto old=query;old.native_query_version=22;fails([&]{(void)encode_native_query(old);},"WITH TIES");
+    auto no_order=query;no_order.native_blocks[0].order.clear();fails([&]{(void)encode_native_query(no_order);},"WITH TIES");
 }
 void contracts() {
     // Preserve the explicit no-op CAST node: cast_expression deliberately
@@ -150,6 +151,10 @@ void contracts() {
     NativeQueryInput series;series.kind=NativeQueryInputKind::IntegerSeries;series.alias="s1";series.schema={{1,"v",{},false}};series.generator=NativeQueryGenerator{{},integer_expression(1),integer_expression(3),integer_expression(1),false};
     auto &series_block=generator.query.native_blocks[0];series_block.inputs={series};series_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};series_block.join_root=1;series_block.projections={{"value",observe(9,bind_column(1,"s1",series.schema,"v"))}};
     require(analyze_native_query(decode_native_analysis(encode_native_analysis(generator)),{}).fields[0].type.kernel_type=="BIGINT","Query22 generator analysis was not admitted");
+    auto null_step=generator;
+    BoundExpression null_if{ExpressionKind::Scalar,{},true};null_if.name="null_if";null_if.children={integer_expression(1),integer_expression(0)};
+    null_step.query.native_blocks[0].inputs[0].generator->step=std::make_shared<const BoundExpression>(null_if);
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis(null_step)),{}).fields[0].type.kernel_type=="BIGINT","generator NULLIF step rejected canonical scalar name");
     auto subquery=scalar(integer_expression(1));subquery.query.native_query_version=20;
     auto rhs=subquery.query.native_blocks[0];rhs.parent=2;
     BoundExpression subquery_reference{ExpressionKind::Scalar,{},true};subquery_reference.name="__cspark_native_subquery";subquery_reference.integer=1;
@@ -174,6 +179,19 @@ void contracts() {
     rhs.filter=std::make_shared<const BoundExpression>(predicate);owner.subqueries[0]={NativeQuerySubqueryKind::Exists,1,{}};
     subquery.query.native_blocks={rhs,owner};
     require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native lexical outer reference did not bind");
+    for(bool rollup:{false,true}) {
+        auto grouped=decode_native_analysis(encode_native_analysis(subquery));auto &root=grouped.query.native_blocks[1];
+        const auto key=observe(99,bind_column(1,"s1",outer_schema,"k"));
+        root.aggregation=true;root.groups={key};
+        if(rollup)root.grouping_sets={{0},{}};
+        root.projections.insert(root.projections.begin(),{"k",key});
+        root.output_schema.insert(root.output_schema.begin(),{1,"k",{},true});root.output_schema[1].id=2;
+        grouped.query.relational->output_schema=root.output_schema;
+        const auto analyzed=analyze_native_query(grouped,{});
+        require(analyzed.fields.size()==2 && std::any_of(analyzed.expressions.begin(),analyzed.expressions.end(),
+            [](const auto &type){return type.id==99 && type.kernel_type=="BIGINT";}),
+            "group observation hid the correlated outer grouping key");
+    }
     auto invalid_depth=subquery;outer_reference.integer=2;predicate.children[0]=std::make_shared<const BoundExpression>(outer_reference);invalid_depth.query.native_blocks[0].filter=std::make_shared<const BoundExpression>(predicate);
     fails([&]{(void)encode_native_analysis(invalid_depth);},"outer reference depth");
     struct TruthCase {const char *relation;int any,all;};
@@ -214,7 +232,7 @@ void contracts() {
     const auto private_value=[](const std::string &name,int64_t slot,DataType type=DataType{}){BoundExpression value{ExpressionKind::Scalar,type,true};value.name=name;value.integer=slot;return std::make_shared<const BoundExpression>(std::move(value));};
     const auto comparison=[](const std::string &name,Expression left,Expression right){BoundExpression value{ExpressionKind::Compare,{TypeKind::Boolean},true};value.name=name;value.children={std::move(left),std::move(right)};return std::make_shared<const BoundExpression>(std::move(value));};
     const auto boolean=[](ExpressionKind kind,std::vector<Expression> children){BoundExpression value{kind,{TypeKind::Boolean},true};value.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(value));};
-    const auto execute_owned=[&](BoundPlan request){
+    const auto execute_owned=[&](NativeQuery request){
         request.native_analysis_only=false;
         const auto compiled=compile_native_query(request,{},2);require(compiled.stages.size()==1 && compiled.stages[0].native_fragment,"owner carrier escaped complete native domain");
         duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);

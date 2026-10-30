@@ -2,19 +2,23 @@
 
 本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../include/cspark/plan/plan.hpp)，校验为 [plan.cpp](../../../src/plan/plan.cpp)，构造与 lowering 归 `src/master/planning/`。
 
-## Dataset 与 RDD：单一规划链路
+## 原生规划与类型化执行图
 
 `plan/dataset.hpp` 定义 Dataset、DatasetOperator 和 DatasetGraph，保存表式数据身份、Schema、固定来源及数据转换。Dataset 不保存执行分区、Task 或 Attempt。输入的 Preserve/Hash/Gather/Broadcast 是分布要求，不是已经展开的父分区或物理块。
 
 `plan/rdd.hpp` 定义 RDD、RDDOperator、RDDDependency 和 RDDExchange。RDD 保存执行分区、源 Split、记录描述和对应 Dataset 身份；依赖保存父 RDD 与子分区映射。算子和类型仍使用既有 LocalPlan，不增加 SQL 支持范围。
 
-正常入口依次经过 `build_bound_dataset` / `build_logical_dataset`、`plan_rdds`、`compile_rdd_graph`。源文件分组及行组范围只在 `master/planning/rdd.cpp` 中生成；修改执行并行度无需修改 Dataset 图。`build_bound_rdds` / `build_logical_rdds` 是同一链路的组合入口，不是另一种模型。
+生产查询由 NativeQuery 进入 `native_planning`，直接生成原生 Stage/Task 图。`build_bound_dataset` / `build_logical_dataset` 仅属于旧规划测试；独立 Dataset/RDD API 与类型化 Stage 构造仍保留，框架职责收敛不属于此次 SQL Task 删除。源文件分组及行组范围只在 `master/planning/rdd.cpp` 中生成；修改执行并行度无需修改 Dataset 图。`build_bound_rdds` / `build_logical_rdds` 是同一链路的组合入口，不是另一种模型。
 
-旧 `PartitionedDataset`、v1/v2 双形态图及旧图编译器已移除；既有保存的 ExecutionPlan 和显式历史 SQL Task 仍按原协议读取，不重新引入旧 Dataset 编译路径。
+旧 `PartitionedDataset`、v1/v2 双形态图及旧图编译器已移除；当前类型化 ExecutionPlan 继续按已支持格式读取；历史 SQL Task 及其执行计划不再解码，也不恢复旧 Dataset 编译路径。
 
 StagePlanner 沿 RDD 窄依赖组织计算，仅在 Exchange 与结果处形成阶段，不按 Join、Aggregate、多输出或语义验收切 Stage。多个父分区在任务内先分别执行，再按袋语义合并，不能把其原始输入拼在一起改变分区计算域。不同 Task 的分区映射可产生不同片段形状，以任务片段覆盖 Stage 默认片段，输出端口、Schema 和 required 契约必须一致。
 
-Worker 的 `execute_local_output` 在任务内部完整计算并校验受检查的中间节点，再执行下游。私有临时 Parquet 文件不进入输出 Manifest，查询结束和异常路径清理；正常路径清理失败阻止成功发布。这样保留不可被 HAVING/过滤隐藏的溢出验收，不额外产生分布式 Stage。该实现仍有节点内物化成本，不宣称性能提升。
+Worker 的 `execute_local_output` 直接通过固定 DuckDB 查询和批次回调执行任务内子树，
+表达式可失败本身不要求另起查询或插入私有 Parquet 屏障。任务输出、广播/共享缓存、
+Shuffle、spill 和最终结果的用途应分别说明，不能把所有物化视为必要的算子边界。
+已声明共同可读的固定文件来源在完整域任务中也可直接读取，不需要先成为扫描 Stage 的文件输出；
+固定输入身份、Schema、重复路径与范围合同仍保留。
 
 
 ## 分布、聚合与输出
@@ -35,9 +39,9 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 | 格式 | 兼容内容 |
 |---|---|
-| v1/v2 | 旧 SQL Task 编码，codec 保留读取兼容；不提供旧查询恢复入口 |
+| v1/v2 | 已退役的 SQL Task 编码，拒绝解码 |
 | v3 | 类型化 Stage/LocalPlan 及原生执行 |
-| v4 | 类型化图中的历史 WriteTable 终端；表交接与查询结果必须选择匹配的输出动作 |
+| v4 | 已退役的专用 WriteTable 终端，拒绝解码；表输出使用 v11 的独立 TableOutput |
 | v5 | 物理输入附 `range 0/1 [begin end]`，保存单文件半开行号范围 |
 | v6 | 单侧倾斜读取 `SkewProbe/SkewBuild` 及其索引集合，保留输入范围字段 |
 | v7 | 双侧配对 `SkewPairLeft/SkewPairRight`，保持每个匹配对的唯一覆盖 |
@@ -47,6 +51,8 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 | v11 | 独立 TableOutput 端口及目标 Schema |
 | v12 | Range 布局、桶路由与结果分区顺序 |
 | v13 | 原生 Stage 片段与分区执行合同，保留原 Stage/Task/Exchange/输入引用格式 |
+
+现行类型化格式保留原空字段的位置，以免无关任务升级外壳：Stage 的两项旧 SQL/key 字符串、三项旧 Schema、read-set/dataset 标签和 Task 两项旧整数都只接受固定空值、0 或 none。内存值已移除这些字段；它们不能承载旧执行逻辑。旧模分区规则不再准入。
 
 不同格式保持原字段含义；未知版本和不能证明的读取布局应拒绝。旧源码中的类名和旧 SQL Task 格式不会恢复为第二套正常规划链路。
 

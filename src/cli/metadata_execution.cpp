@@ -1,12 +1,5 @@
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/cli/historical_execution.hpp"
 #include "cspark/cli/metadata_execution.hpp"
 #include "cspark/catalog/metadata_client.hpp"
-#include "cspark/frontend/sql.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/storage/immutable_file.hpp"
 #include <iomanip>
 #include <fstream>
 #include <sstream>
@@ -21,23 +14,6 @@ void require(bool ok, const std::string &s) {
 }
 MetadataTable parse_table(const std::string &s) {
     return resolve_metadata_table(s);
-}
-TableDefinition definition(const MetadataRead &r) {
-    TableDefinition t;
-    t.schema = r.schema;
-    for (const auto &p : r.files)
-        t.files.emplace_back(p);
-    t.empty_source = t.files.empty();
-    t.snapshot = SourceSnapshot{r.table_id, r.revision, r.metadata, r.snapshot};
-    return t;
-}
-void save(const fs::path &p, const std::string &s) {
-    const auto staging = fs::path(p.string() + ".staging");
-    std::ofstream out(staging, std::ios::binary);
-    out.exceptions(std::ios::badbit | std::ios::failbit);
-    out << s;
-    out.close();
-    publish_local_file(staging, p);
 }
 } // namespace
 bool run_metadata_cli(int argc, char **argv) {
@@ -186,90 +162,6 @@ bool run_metadata_cli(int argc, char **argv) {
         std::cout << "committed metadata=" << result.metadata << '\n';
         return true;
     }
-    require(command == "metadata-sql", "unknown metadata command");
-    require(argc >= 8 && (argc - 4) % 2 == 0,
-            "metadata-sql ENDPOINT NEW_JOB --table CATALOG.NS.TABLE (--sql SELECT | --bound-plan FILE | --historical-bound-plan FILE) [--input FILE --alias NAME "
-            "--write append|overwrite --request-id ID --worker HOST:PORT]");
-    MetadataTable table;
-    std::string sql, alias = "t", mode, operation;
-    fs::path bound_path;
-    bool historical_plan=false;
-    std::vector<Endpoint> workers;
-    std::vector<fs::path> inputs;
-    for (int i = 4; i < argc; i += 2) {
-        std::string k = argv[i], v = argv[i + 1];
-        if (k == "--table")
-            table = parse_table(v);
-        else if (k == "--sql")
-            sql = v;
-        else if ((k == "--bound-plan" || k == "--historical-bound-plan") && bound_path.empty()) {
-            bound_path = fs::absolute(v);historical_plan=k=="--historical-bound-plan";
-        }
-        else if (k == "--alias")
-            alias = v;
-        else if (k == "--write")
-            mode = v;
-        else if (k == "--request-id")
-            operation = v;
-        else if (k == "--worker")
-            workers.push_back(Endpoint::parse(v));
-        else if (k == "--input")
-            inputs.emplace_back(fs::absolute(v));
-        else
-            throw std::invalid_argument("unknown metadata SQL option");
-    }
-    require(sql.empty() != bound_path.empty(), "exactly one of --sql, --bound-plan or --historical-bound-plan required");
-    require(!table.name.empty() && !workers.empty(),
-            "table, SQL and at least one Worker required");
-    require(mode.empty() || mode == "append" || mode == "overwrite", "invalid write mode");
-    require(mode.empty() == operation.empty(), "write requires operation ID");
-    require(!fs::exists(job), "job directory already exists; use metadata-resume");
-    const std::string read_id = "cli-" + job.filename().string() + "-" +
-                                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    auto read = client.acquire(table, read_id);
-    struct Release {
-        MetadataClient &client;
-        MetadataTable t;
-        std::string id;
-        ~Release() {
-            try {
-                client.release(t, id);
-            } catch (...) {
-            }
-        }
-    } release{client, table, read_id};
-    auto source = inputs.empty() ? definition(read) : discover_parquet_table(inputs);
-    TableCatalog sources{{alias, source}};
-    auto bound = bound_path.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_path);
-    auto plan = historical_plan?compile_historical_saved_plan(bound,sources,2).plan:compile_entry_plan(bound,sources,2);
-    if (mode.empty()) {
-        NetworkCoordinator coordinator(job, workers);
-        std::cout << "result=" << coordinator.execute(plan) << '\n';
-        return true;
-    }
-    plan_table_output(plan, read.schema);
-    NetworkCoordinator coordinator(job, workers);
-    MetadataWrite write{table,         operation,           coordinator.query_id(), read.table_id,
-                        read.metadata, mode == "overwrite", read.schema_id,         read.schema};
-    std::ostringstream saved;
-    metadata_write(saved, write);
-    save(job / "metadata-write.txt", saved.str());
-    client.begin(write);
-    auto manifests = coordinator.execute_table(plan);
-    std::vector<MetadataFile> files;
-    for (const auto &m : manifests)
-        for (const auto &f : m.outputs) {
-            auto digest = fingerprint_local_file(f.path);
-            require(digest.bytes == f.bytes, "selected output size changed");
-            files.push_back({m.identity.query_id, m.identity.stage_id, m.identity.task_id,
-                             m.identity.attempt_id, f.path.string(), f.rows, f.bytes, digest.sha256});
-        }
-    std::ostringstream selected;
-    metadata_files(selected, files);
-    save(job / "metadata-selected.txt", selected.str());
-    client.seal(write, files);
-    auto result = client.commit(write);
-    std::cout << "committed metadata=" << result.metadata << " snapshot=" << result.snapshot << '\n';
-    return true;
+    throw std::invalid_argument("unknown administrative command; submit SQL through the master");
 }
 } // namespace cspark

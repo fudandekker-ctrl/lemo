@@ -50,36 +50,12 @@ void end(std::istream &in) {
 }
 
 std::string operation_name(TaskOperation operation) {
-    switch (operation) {
-    case TaskOperation::PartialSum: return "partial_sum";
-    case TaskOperation::FinalSum: return "final_sum";
-    case TaskOperation::PartitionRows: return "partition_rows";
-    case TaskOperation::InnerJoin: return "inner_join";
-    case TaskOperation::ScanProject: return "scan_project";
-    case TaskOperation::HashProject: return "hash_project";
-    case TaskOperation::JoinProject: return "join_project";
-    case TaskOperation::WriteTable: return "write_table";
-    case TaskOperation::BroadcastRows: return "broadcast_rows";
-    case TaskOperation::LocalPlan: return "local_plan";
-    }
-    throw std::runtime_error("unsupported task operation");
+    require(operation == TaskOperation::LocalPlan, "unsupported task operation");
+    return "local_plan";
 }
-
 TaskOperation operation(std::istream &in) {
-    field(in, "operation");
-    std::string name;
-    in >> name;
-    if (name == "local_plan") return TaskOperation::LocalPlan;
-    if (name == "partial_sum") return TaskOperation::PartialSum;
-    if (name == "final_sum") return TaskOperation::FinalSum;
-    if (name == "partition_rows") return TaskOperation::PartitionRows;
-    if (name == "inner_join") return TaskOperation::InnerJoin;
-    if (name == "scan_project") return TaskOperation::ScanProject;
-    if (name == "join_project") return TaskOperation::JoinProject;
-    if (name == "write_table") return TaskOperation::WriteTable;
-    if (name == "broadcast_rows") return TaskOperation::BroadcastRows;
-    if (name == "hash_project") return TaskOperation::HashProject;
-    throw std::runtime_error("task protocol: unsupported operation " + name);
+    field(in, "operation"); field(in, "local_plan");
+    return TaskOperation::LocalPlan;
 }
 
 void check_path(const fs::path &path) {
@@ -95,7 +71,7 @@ void check_spec(const TaskSpec &spec) {
     check_identity(spec.identity);
     operation_name(spec.operation);
     if (spec.native_fragment) {
-        require(spec.operation == TaskOperation::LocalPlan && !spec.local_plan && spec.legacy.empty(),
+        require(spec.operation == TaskOperation::LocalPlan && !spec.local_plan,
             "native fragment conflicts with other computation");
         validate_native_task_fragment(*spec.native_fragment);
         check_path(spec.output_directory);
@@ -152,7 +128,7 @@ void check_spec(const TaskSpec &spec) {
         require(spec.operation == TaskOperation::LocalPlan && !input.empty && input.range->begin < input.range->end &&
             input.range->end <= uint64_t(INT64_MAX), "invalid Parquet read range");
     if (spec.operation == TaskOperation::LocalPlan) {
-        require(spec.local_plan.has_value() && spec.legacy.empty(), "typed task carries legacy computation");
+        require(spec.local_plan.has_value(), "missing local computation");
         validate_local_plan(*spec.local_plan);
         require(spec.input_ports.size() == spec.local_plan->inputs.size() &&
             !spec.output_ports.empty() && spec.output_ports.size() <= spec.local_plan->outputs.size(), "port count differs from local plan");
@@ -204,40 +180,6 @@ void check_spec(const TaskSpec &spec) {
             }
         }
         require(total <= max_entries, "too many output blocks"); return;
-    }
-    require(!spec.local_plan && spec.input_ports.empty() && spec.output_ports.empty(), "typed fields on legacy task");
-    require(!spec.legacy.local_sql.empty() && spec.legacy.local_sql.find('\0') == std::string::npos, "invalid local SQL");
-    require(spec.legacy.partition_count > 0 && spec.legacy.partition_count <= max_entries &&
-            spec.legacy.output_partition < spec.legacy.partition_count, "invalid partition rule");
-    require(joins_inputs(spec.operation) ?
-            spec.legacy.left_input_count > 0 && spec.legacy.left_input_count < spec.inputs.size() : spec.legacy.left_input_count == 0,
-            "invalid left/right input boundary");
-    require(spec.operation != TaskOperation::BroadcastRows || spec.legacy.output_partition == 0, "broadcast output must use partition zero");
-    if (explicit_schema(spec.operation)) {
-        validate_schema(spec.legacy.input_schema); validate_schema(spec.legacy.output_schema);
-    } else require(spec.legacy.input_schema.empty() && spec.legacy.output_schema.empty(), "schema fields on legacy operation");
-    if (spec.operation == TaskOperation::WriteTable)
-        for (const auto &column : spec.legacy.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
-    if (spec.operation == TaskOperation::JoinProject) validate_schema(spec.legacy.right_input_schema);
-    else require(spec.legacy.right_input_schema.empty(), "right schema on single-input operation");
-    if (spec.operation == TaskOperation::HashProject) find_column(spec.legacy.output_schema, spec.legacy.partition_key);
-    else require(spec.legacy.partition_key.empty(), "partition key on non-hash operation");
-    std::set<fs::path> paths;
-    std::set<std::string> uris;
-    for (const auto &input : spec.inputs) {
-        if (input.empty) {
-            require(spec.inputs.size() == 1 && input.path.empty() && input.uri.empty() && input.bytes == 0 &&
-                    (spec.operation == TaskOperation::ScanProject || spec.operation == TaskOperation::HashProject || spec.operation == TaskOperation::WriteTable || spec.operation == TaskOperation::BroadcastRows), "invalid empty source");
-            continue;
-        }
-        if (!input.uri.empty()) {
-            validate_object_uri(input.uri);
-            require(explicit_schema(spec.operation) && input.path.empty() && input.bytes == 0 && uris.insert(input.uri).second,
-                    "invalid or duplicate object input");
-            continue;
-        }
-        check_path(input.path);
-        require(paths.insert(input.path).second, "duplicate input file");
     }
 }
 
@@ -405,18 +347,6 @@ std::string task_name(const TaskIdentity &id) {
            "-attempt-" + std::to_string(id.attempt_id);
 }
 
-bool partitions_output(TaskOperation operation) {
-    return operation == TaskOperation::PartialSum || operation == TaskOperation::PartitionRows || operation == TaskOperation::HashProject;
-}
-
-bool explicit_schema(TaskOperation operation) {
-    return operation == TaskOperation::ScanProject || operation == TaskOperation::HashProject || operation == TaskOperation::JoinProject || operation == TaskOperation::WriteTable || operation == TaskOperation::BroadcastRows;
-}
-
-bool joins_inputs(TaskOperation operation) {
-    return operation == TaskOperation::InnerJoin || operation == TaskOperation::JoinProject;
-}
-
 void validate_task_spec(const TaskSpec &spec) { check_spec(spec); }
 void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     require((fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 18 || fragment.format_version == 19) && fragment.engine_version == "v2.0.0" &&
@@ -564,7 +494,6 @@ uint32_t required_task_protocol(const TaskSpec &spec) {
         const bool objects=std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.uri.empty();});
         return objects?std::max(17u,required):required;
     }
-    if(spec.operation!=TaskOperation::LocalPlan)return 1;
     if(std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &port){return port.layout==OutputLayout::Range;}))return 5;
     if(spec.table_output)return 4;
     return std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return input.range.has_value();})?3:2;
@@ -575,60 +504,36 @@ bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol
 std::string encode_task_spec(const TaskSpec &spec) {
     check_spec(spec);
     std::ostringstream out;
-    {
-        if (spec.operation == TaskOperation::LocalPlan) {
-            const bool range_shuffle=std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &p){return p.layout==OutputLayout::Range;});
-            const bool ranged = range_shuffle || spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
-            out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
-            out << "operation local_plan\n";
-            if(range_shuffle || spec.native_fragment)out << "table_output " << bool(spec.table_output) << '\n';
-            if (spec.table_output) {
-                out << ((range_shuffle || spec.native_fragment)?"table_port ":"table_output ") << spec.table_output->port << '\n';
-                schema(out,"table_schema",spec.table_output->schema);
-            }
-            out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
-            if (spec.native_fragment) native_fragment(out, *spec.native_fragment);
-            else out << "local_plan " << std::quoted(encode_local_plan(*spec.local_plan)) << '\n';
-            out << "input_ports " << spec.input_ports.size() << '\n';
-            for (const auto &port : spec.input_ports) {
-                out << "port " << port.port << ' ' << port.inputs.size();
-                for (auto index : port.inputs) out << ' ' << index;
-                out << '\n';
-            }
-            out << "output_ports " << spec.output_ports.size() << '\n';
-            for (const auto &port : spec.output_ports) out << "port " << port.port << ' ' << unsigned(port.layout)
-                << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field << '\n';
-            out << "inputs " << spec.inputs.size() << '\n';
-            for (const auto &input : spec.inputs) {
-                if (input.empty) out << "empty\n";
-                else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
-                else out << "object " << std::quoted(input.uri) << '\n';
-                if (ranged || spec.native_fragment) {
-                    out << "range " << input.range.has_value();
-                    if (input.range) out << ' ' << input.range->begin << ' ' << input.range->end;
-                    out << '\n';
-                }
-            }
-            return out.str();
-        }
-        out << "CSPARK_TASK 1\n";
-        identity(out, spec.identity);
-        out << "operation " << operation_name(spec.operation) << "\nsql " << std::quoted(spec.legacy.local_sql)
-            << "\noutput_directory " << std::quoted(spec.output_directory.string())
-            << "\npartition_rule " << (spec.operation == TaskOperation::HashProject ? "duckdb_hash_2_0_0" : "user_id_modulo_null_zero")
-            << "\npartition_count " << spec.legacy.partition_count
-            << "\noutput_partition " << spec.legacy.output_partition << '\n';
-        if (joins_inputs(spec.operation)) out << "left_input_count " << spec.legacy.left_input_count << '\n';
-        if (explicit_schema(spec.operation)) {
-            schema(out, "input_schema", spec.legacy.input_schema); schema(out, "output_schema", spec.legacy.output_schema);
-        }
-        if (spec.operation == TaskOperation::JoinProject) schema(out, "right_input_schema", spec.legacy.right_input_schema);
-        if (spec.operation == TaskOperation::HashProject) out << "partition_key " << std::quoted(spec.legacy.partition_key) << '\n';
-        out << "inputs " << spec.inputs.size() << '\n';
-        for (const auto &input : spec.inputs) {
-            if (input.empty) out << "empty\n";
-            else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
-            else out << "object " << std::quoted(input.uri) << '\n';
+    const bool range_shuffle=std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &p){return p.layout==OutputLayout::Range;});
+    const bool ranged = range_shuffle || spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
+    out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
+    out << "operation local_plan\n";
+    if(range_shuffle || spec.native_fragment)out << "table_output " << bool(spec.table_output) << '\n';
+    if (spec.table_output) {
+        out << ((range_shuffle || spec.native_fragment)?"table_port ":"table_output ") << spec.table_output->port << '\n';
+        schema(out,"table_schema",spec.table_output->schema);
+    }
+    out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
+    if (spec.native_fragment) native_fragment(out, *spec.native_fragment);
+    else out << "local_plan " << std::quoted(encode_local_plan(*spec.local_plan)) << '\n';
+    out << "input_ports " << spec.input_ports.size() << '\n';
+    for (const auto &port : spec.input_ports) {
+        out << "port " << port.port << ' ' << port.inputs.size();
+        for (auto index : port.inputs) out << ' ' << index;
+        out << '\n';
+    }
+    out << "output_ports " << spec.output_ports.size() << '\n';
+    for (const auto &port : spec.output_ports) out << "port " << port.port << ' ' << unsigned(port.layout)
+        << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field << '\n';
+    out << "inputs " << spec.inputs.size() << '\n';
+    for (const auto &input : spec.inputs) {
+        if (input.empty) out << "empty\n";
+        else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
+        else out << "object " << std::quoted(input.uri) << '\n';
+        if (ranged || spec.native_fragment) {
+            out << "range " << input.range.has_value();
+            if (input.range) out << ' ' << input.range->begin << ' ' << input.range->end;
+            out << '\n';
         }
     }
     return out.str();
@@ -637,7 +542,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 28); require(version >= 1, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 28); require(version >= 2, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
@@ -669,21 +574,6 @@ TaskSpec decode_task_spec(const std::string &text) {
             port.partition = number(in, UINT32_MAX); port.key_field = number(in, UINT32_MAX);
             spec.output_ports.push_back(port);
         }
-    } else {
-    field(in, "sql"); spec.legacy.local_sql = quoted(in);
-    field(in, "output_directory"); spec.output_directory = quoted(in);
-    field(in, "partition_rule");
-    field(in, spec.operation == TaskOperation::HashProject ? "duckdb_hash_2_0_0" : "user_id_modulo_null_zero");
-    field(in, "partition_count"); spec.legacy.partition_count = number(in, max_entries);
-    field(in, "output_partition"); spec.legacy.output_partition = number(in, UINT32_MAX);
-    if (joins_inputs(spec.operation)) {
-        field(in, "left_input_count"); spec.legacy.left_input_count = number(in, max_entries);
-    }
-    if (explicit_schema(spec.operation)) {
-        spec.legacy.input_schema = schema(in, "input_schema"); spec.legacy.output_schema = schema(in, "output_schema");
-    }
-    if (spec.operation == TaskOperation::JoinProject) spec.legacy.right_input_schema = schema(in, "right_input_schema");
-    if (spec.operation == TaskOperation::HashProject) { field(in, "partition_key"); spec.legacy.partition_key = quoted(in); }
     }
     field(in, "inputs"); const auto count = number(in, max_entries);
     for (uint64_t i = 0; i < count; ++i) {
@@ -715,16 +605,15 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
     require(!manifest.table_output || manifest.operation == TaskOperation::LocalPlan, "table result requires a fragment");
     std::ostringstream out;
     {
-        out << "CSPARK_RESULT " << (manifest.table_output ? 3 : (manifest.operation == TaskOperation::LocalPlan ? 2 : 1)) << "\n";
+        out << "CSPARK_RESULT " << (manifest.table_output ? 3 : 2) << "\n";
         identity(out, manifest.identity);
         out << "operation " << operation_name(manifest.operation) << '\n';
         if (manifest.table_output) out << "table_output 1\n";
         out << "status succeeded\noutputs " << manifest.outputs.size() << '\n';
         for (const auto &output : manifest.outputs) {
             check_path(output.path);
-            require(manifest.operation == TaskOperation::LocalPlan || output.port == 0, "port on legacy result");
             out << "output ";
-            if (manifest.operation == TaskOperation::LocalPlan) out << output.port << ' ';
+            out << output.port << ' ';
             out << output.partition << ' ' << std::quoted(output.path.string()) << ' '
                 << output.rows << ' ' << output.bytes << '\n';
         }
@@ -735,7 +624,7 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_RESULT"); auto version = number(in, 3); require(version >= 1, "unsupported result version");
+    field(in, "CSPARK_RESULT"); auto version = number(in, 3); require(version >= 2, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     manifest.operation = operation(in);
@@ -746,7 +635,7 @@ ResultManifest decode_result_manifest(const std::string &text) {
     require(count > 0, "empty result manifest");
     for (uint64_t i = 0; i < count; ++i) {
         field(in, "output");
-        const auto port = version >= 2 ? number(in, UINT32_MAX) : 0;
+        const auto port = number(in, UINT32_MAX);
         const auto partition = number(in, UINT32_MAX);
         auto path = quoted(in);
         const auto rows = number(in);
@@ -823,7 +712,8 @@ std::vector<ResultManifest> read_table_outputs(const fs::path &directory, const 
 }
 
 std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition) {
-    return (operation == TaskOperation::LocalPlan ? "-port-" + std::to_string(port) : "") +
+    require(operation == TaskOperation::LocalPlan, "unsupported output operation");
+    return "-port-" + std::to_string(port) +
         "-part-" + std::to_string(partition);
 }
 std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t partition) {
@@ -839,9 +729,6 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
             const auto count = partitioned_output(port.layout) ? port.buckets : 1;
             for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, partitioned_output(port.layout) ? i : port.partition});
         }
-    } else {
-        const auto count = partitions_output(spec.operation) ? spec.legacy.partition_count : 1;
-        for (uint32_t i = 0; i < count; ++i) expected.insert({0, partitions_output(spec.operation) ? i : spec.legacy.output_partition});
     }
     require(result.outputs.size() == expected.size(), "incomplete result ports/partitions");
     std::set<fs::path> paths;
@@ -862,27 +749,5 @@ ResultManifest accept_result(const TaskSpec &spec) {
     return result;
 }
 
-std::vector<TaskInput> select_partition(const std::vector<ResultManifest> &selected, uint32_t partition) {
-    require(!selected.empty(), "no selected producer results");
-    std::set<std::pair<uint32_t, uint32_t>> producers;
-    const auto &query = selected.front().identity.query_id;
-    const auto stage = selected.front().identity.stage_id;
-    std::vector<TaskInput> inputs;
-    for (const auto &result : selected) {
-        require(result.identity.query_id == query && result.identity.stage_id == stage &&
-                result.operation == TaskOperation::PartialSum,
-                "incompatible producer result");
-        require(producers.insert({result.identity.stage_id, result.identity.task_id}).second,
-                "multiple attempts selected for one producer");
-        size_t matches = 0;
-        for (const auto &file : result.outputs) {
-            if (file.partition == partition) {
-                inputs.push_back({file.path, file.bytes});
-                ++matches;
-            }
-        }
-        require(matches == 1, "missing/duplicate selected partition");
-    }
-    return inputs;
-}
+
 } // namespace cspark

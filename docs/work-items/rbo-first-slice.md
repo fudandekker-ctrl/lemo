@@ -28,7 +28,7 @@ macOS ARM64，新 worktree 独立 `build/`，Debug/C++17；`.deps` 是指向原�
 
 首次范围运行在边界复查发现节点编号/表达式及图深度耗尽条件后中止，保留 `runs/rbo-first-slice/interrupted-regression.log`。最终版补充安全回退及 bound_plan 反例；中止运行不计入最终通过数。
 
-该次运行还暴露 `pg_resident` 内的 lag-lead 子场景失败：`SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id` 被 `matching operator lacks a proven partition key` 拒绝。使用 `git show 6f51e4a:src/master/planning/relational_optimizer.cpp` 编译替代优化器对象、复制规划静态库并另行链接 `cspark-baseline-optimizer`；其他源码、依赖和调用方一致，当前构建不被替换。该对照程序执行 `test_pg_resident.py --case lag-lead` 在同一查询出现同一错误，证据为 `runs/rbo-first-slice/baseline-lag-lead.log`。这是基线优化器对照复现，不是完整基线回归；该窗口计划问题不在本切片修改范围。
+该次运行还暴露 `pg_resident` 内的 lag-lead 子场景失败：`SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id` 被 `matching operator lacks a proven partition key` 拒绝。使用 `git show 6f51e4a:tests/legacy/master/relational_optimizer.cpp` 编译替代优化器对象、复制规划静态库并另行链接 `cspark-baseline-optimizer`；其他源码、依赖和调用方一致，当前构建不被替换。该对照程序执行 `test_pg_resident.py --case lag-lead` 在同一查询出现同一错误，证据为 `runs/rbo-first-slice/baseline-lag-lead.log`。这是基线优化器对照复现，不是完整基线回归；该窗口计划问题不在本切片修改范围。
 
 最终范围运行中，`pg_resident` 在空侧 `NATURAL FULL JOIN (SELECT k AS other,x FROM business.using_third WHERE false)` 也报同一分区键校验错误。用上述基线优化器对照程序执行 `--case join-using`，同一 SQL 复现相同错误，见 `runs/rbo-first-slice/baseline-join-using.log`。不将两项空域问题计为环境/bootstrap 故障或本轮已修复。
 

@@ -77,7 +77,7 @@ PG 的私有数据库将 `catalog.namespace` 映射为一个带点的 schema 名
 4. 内部执行按原 Catalog revision 重新解析；外部执行用 `--external-iceberg SOURCE` 读取计划里的不可变 metadata。两者都核对 UUID、源字段、snapshot ID，并沿用删除文件/不支持结构的拒绝规则。
 5. 表头在编译后推进不改变本次读取；下次解析看到新表头。上游如果回收了旧 metadata 或数据，查询会失败，不会静默改读新版本。本切片不提供外部快照保留租约。
 
-外部注册只在 `explain/sql --bound-plan` 查询入口接受，不进入 INSERT、Catalog commit、回收接口。底层已有的内部写入/提交机制保持原样，HDFS 写入仍未支持。不会将“查询外部表成功”当成拥有第三方文件。
+外部注册只在 `explain/sql --native-query` 查询入口接受，不进入 INSERT、Catalog commit、回收接口。底层已有的内部写入/提交机制保持原样，HDFS 写入仍未支持。不会将“查询外部表成功”当成拥有第三方文件。
 
 ## 能力与验证边界
 

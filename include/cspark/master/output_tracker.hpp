@@ -28,8 +28,8 @@ struct TrackedOutputBlock {
     std::string sha256;
     uint64_t epoch = 0;
 };
-// Query-local, serialized by the Coordinator event pump. Scheduler selection and
-// verified checkpoint recovery are the only inputs; this class never picks an
+// Query-local, serialized by the Coordinator event pump. Accepted scheduler
+// selections are the only inputs; this class never picks an
 // Attempt, probes storage, or schedules repairs. Stage views are derived caches.
 class OutputTracker {
 public:

@@ -110,6 +110,5 @@ struct LogicalPlan {
     Schema output_schema;
 };
 void validate_logical_plan(const LogicalPlan &plan);
-std::string describe_logical_plan(const LogicalPlan &plan);
 enum class JoinStrategy { Shuffle, BroadcastRight, Auto };
 } // namespace cspark

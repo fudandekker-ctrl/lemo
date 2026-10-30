@@ -17,6 +17,10 @@
 支持受限表达式投影和比较/布尔/NULL 过滤，来源为固定本地 Parquet、精确对象 URI 列表或 typed empty；对象读取复用既有 Worker 输入配置，不重新发现来源。
 单源 Scan/Filter/Project 为单 Stage，固定文件各由一个 Task 读取，typed empty 保留一个空输入 Task。
 表达式支持既有算术、CAST、COALESCE、CASE及公开标量合同，见[标量接入](../work-items/native-scalars.md)；NUMERIC 输出须固定精度/标度。
+扩展加载后，PG parser 将原本无须转换的显式 CAST 保留为显式 RelabelType；adapter 仍导出真实 CAST，
+避免子表达式经原生 Binder 重新定型后丢失用户指定的结果边界。未加载扩展时保持 PG 原行为。
+未声明精度的同型 NUMERIC CAST 仍保留 PG 原有的无操作语义，不新增默认 scale 0；RANGE 操作数继续使用既有精确数值载荷。
+派生列重绑定后，若原 PG 整数扩宽函数的输入类型已经改变，移除这层失效的隐式转换，由原生 Binder 重新选择公共类型；显式 CAST 不适用此处理。
 外部参数接现有14个PG公共类型表示，PG解码后按每个Portal复制当前值，见[类型参数](../work-items/native-types-parameters.md)。
 支持单源或 Join 树之上的 GROUP BY、COUNT/SUM/MIN/MAX/AVG 和 HAVING。若任一普通分组键
 可追溯为该 INNER Join 的 Hash 等值键，完整聚合/HAVING/投影直接融合在 Join 消费 Stage，
@@ -114,6 +118,9 @@ Native Query v10 接入 row_number/rank/dense_rank 和普通 COUNT/SUM/MIN/MAX/A
 
 Native Query v15补lag/lead、first/last/nth、ntile、窗口FILTER和已有统计/布尔聚合窗口。
 参数向量与FILTER进入DuckDB原生窗口绑定，NTILE输出显式CAST为PG INTEGER。
+窗口 ROWS/GROUPS 偏移沿用既有表达式载荷传递给固定 DuckDB Binder 和执行器，
+不借用 LIMIT 的字面量求值器，也不在 frontend 提前判定 NULL/负值。
+排名及 LAG/LEAD 同样保留帧描述，由内核决定哪些帧属性参与绑定或执行。
 实际新窗口图需格式12/Task19；优化消去后沿实际图能力，不由前端版本强制升级。
 原完整分区证明保持，见[窗口取值与FILTER](../work-items/native-window.md#窗口取值与-filter)。
 
@@ -135,6 +142,7 @@ Query18 的 `/` 和多态标量按原生定型，必要公开 INTEGER ABI 与显
 SubLinks 的独立 Query20 范围见下文。
 内部 ExpressionGet 图采用格式14/Task21 的完整域，不能按源分区复制 VALUES。
 普通 Analyze/Describe 请求不执行数据，实际执行仍走正常 Stage/Task 和原权限/参数生命周期。
+原生常量关系片段也接受固定 DuckDB 将长常量 IN 列表优化出的 `LogicalColumnDataGet`：集合随内核计划序列化，保持无外部来源身份，沿用 VALUES 能力标记与最多 10000 个单元的预算；IN/NOT IN 的 NULL 和重复语义仍归内核。
 具体版本、类型及 purpose 边界见[VALUES 协议](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)，
 实现和所选验证分别见[迁移记录](../work-items/native-planning-completion.md#原生-values-接入)。
 
@@ -183,7 +191,7 @@ adapter 复用窄值描述承载来源、字段、比较和投影，采用独立
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
 原生 v2/v3/v4/v5/v6/v7/v8 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
-旧 BoundPlan lowering 显式拒绝原生标记；旧保存值仅在明确的历史入口读取/编译，不作为正常业务编译失败后的后备。
+生产入口只接受 NativeQuery；SourceBinding 与 INSERT 目标独立。旧 BoundPlan reader/lowering 仅在测试库保留，不提供用户历史执行或失败回退入口。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
 [聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)及
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
@@ -243,7 +251,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 - PG core 补丁：Portal 策略、分派回调、业务计划标记、Executor 围栏、清理及 EXPLAIN 分派。
 - resident.c：PG hook、业务归属、权限和能力门禁、Foreign Table 元信息映射；保留改写/常量折叠前检查。
 - plan_adapter.c：PG Query/Plan/Expr → 纯 C 描述；分析阶段调用共享定型并映射结果描述，执行准备阶段转换实际计划和参数。
-- pg_operator_graph.cpp：纯 C 算子描述 → 公共 BoundPlan（存在未降低语义时为 v7）；pg_adapter.cpp 保留旧描述兼容。无 PG 内部对象。
+- pg_adapter.cpp：owned native Query/分析描述、来源绑定、保存计划解码和 INSERT 包装；正常语义分析交固定 Binder。旧图转换及手写类型推导的测试夹具也已删除；当前适配测试直接核对 NativeQuery。
 - runtime.c：Portal 私有状态、结果描述/Slot、限行/EOF、DestReceiver 调用及幂等清理，无业务 EState/PlanState。
 - pg_gateway.cpp：后端 RPC、固定上下文、查询/游标身份、批次序号、续租、取消和释放。
 - 公共模块：类型、Schema、SourceSnapshot、查询计划/表达式和协议；Stage/Task 与运行状态仍归后端。
@@ -252,7 +260,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
 
-聚合适配保留原函数身份、参数、DISTINCT、FILTER、类型与可空性，结果签名须与缓存 Describe 和 Portal 一致。master 按完整聚合调用与参数身份建立状态、降低 FILTER 和 AVG 等关系语义，不能将普通 COUNT 与 COUNT DISTINCT 合并。分布、完整组与 partial/merge 选择归 master；具体聚合签名、去重、窗口及参数组合的支持范围由[能力矩阵](../development/capabilities.md)和[聚合契约](../reference/aggregation.md)维护。编译期语义使用 BoundPlan v7，Worker 只接受降低后的可执行 LocalPlan，版本按实际能力选择。
+聚合适配保留原函数身份、参数、DISTINCT、FILTER、类型与可空性，结果签名须与缓存 Describe 和 Portal 一致。master 按完整聚合调用与参数身份建立状态、降低 FILTER 和 AVG 等关系语义，不能将普通 COUNT 与 COUNT DISTINCT 合并。分布、完整组与 partial/merge 选择归 master；具体聚合签名、去重、窗口及参数组合的支持范围由[能力矩阵](../development/capabilities.md)和[聚合契约](../reference/aggregation.md)维护。编译期语义由 NativeQuery 交固定 Binder 处理，Worker 只接受降低后的可执行 LocalPlan，版本按实际能力选择。
 
 <a id="semantic-admission"></a>
 ### 类型语义接入与方言规范化（目标）

@@ -18,7 +18,6 @@ python3 scripts/bootstrap_pg.py
 python3 scripts/bootstrap_grpc.py --destination .deps/test-runner/grpc-1.76.0
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
-./build/cspark self-test runs/demo
 ```
 
 Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/reference/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
@@ -47,7 +46,7 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验和运行期间的失败重试保持生效；不提供 master 重启后的旧查询恢复。
 
-编译优化规则的名称、默认值、组合与回退统一见[开关手册](docs/guides/deployment/cluster.md#编译规则清单)。使用 `--optimizer-rule NAME=on|off` 配置 `coordinator-serve`、`sql` 或 `explain`；常驻 PG 业务在 Coordinator 启动时配置，影响后续新编译，已接纳查询保持原配置。AQE 的总开关和子规则与编译规则分开。
+原生编译规则与 AQE 配置见[开关手册](docs/guides/deployment/cluster.md#优化开关使用手册)。`--native-optimizer-rule NAME=on|off` 配置在 `coordinator-serve`，作用于后续新编译的查询。
 
 另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
 

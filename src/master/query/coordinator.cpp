@@ -8,7 +8,6 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
-#include "cspark/master/optimizer_feedback.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
@@ -56,7 +55,6 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
-    std::shared_ptr<const OptimizerFeedbackPlan> optimizer_feedback;
     std::unique_ptr<NetworkServer> depot;
     std::ofstream events;
     bool used = false;
@@ -65,10 +63,7 @@ struct NetworkCoordinator::Impl {
     DispatchFence dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool preserve_publication_staging = false;
-    bool table_mode = false, partitioned_result = false;
-    std::function<void(uint64_t)> admit_result_bytes;
-    // Populated only after this execution publishes its validated local files.
-    std::vector<fs::path> partitioned_files;
+    bool table_mode = false;
     bool remote_result = false;
     std::vector<RemoteResultFile> remote_result_files;
     std::mutex capability_mutex;
@@ -182,15 +177,13 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, SchedulingHooks hooks = {}, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
+    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
         : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
-        check(!scheduling.discover || (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
-        check((!workers.empty() || scheduling.discover) && options.max_attempts > 0 && options.max_attempts <= 1000 &&
+        check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
+        check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
               options.task_timeout_ms > 0 && options.task_timeout_ms <= 3600000 &&
               options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000, "invalid workers/retry/timeout settings");
-        std::set<std::string> endpoints;
-        for (const auto &worker : workers) check(endpoints.insert(worker.str()).second, "duplicate worker endpoint");
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
         events.open(job / "events.log", std::ios::out);
@@ -269,13 +262,10 @@ struct NetworkCoordinator::Impl {
         callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
             collect_attempt_timing(attempt,worker);
         };
-        callbacks.profile = [this](const TaskIdentity &identity, const SchedulingWorker &worker) {
-            collect_profile(identity, worker.endpoint, worker.incarnation);
-        };
-        task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, job / "tasks", options, scheduling, std::move(callbacks)) :
-            std::make_shared<TaskSchedulerQuery>(query, job / "tasks", options, scheduling, std::move(callbacks));
+        task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, options, scheduling, std::move(callbacks)) :
+            std::make_shared<TaskSchedulerQuery>(query, options, scheduling, std::move(callbacks));
         try {
-            task_scheduler->initialize(workers, false);
+            task_scheduler->initialize();
         } catch (...) {
             // A shared control turn may already hold this context. Fence it
             // before constructor unwinding destroys the callback owner.
@@ -334,26 +324,6 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    void collect_profile(const TaskIdentity &identity, const Endpoint &worker, const std::string &incarnation) noexcept {
-        const auto setting = std::getenv("CSPARK_PROFILE_TASKS");
-        if (!setting || std::string(setting) != "1") return;
-        try {
-            const auto target = job / "profiles" / (task_name(identity) + ".json");
-            if (fs::exists(target)) return; // Preserve an earlier diagnostic; never use it as recovery evidence.
-            const auto data = NetworkClient(worker, options.rpc_timeout_ms).profile(incarnation, identity);
-            if (data.empty()) return;
-            fs::create_directories(job / "profiles");
-            const auto temporary = target.string() + ".tmp";
-            std::ofstream out(temporary, std::ios::binary);
-            out.write(data.data(), static_cast<std::streamsize>(data.size()));
-            out.close();
-            check(bool(out), "cannot save task profile");
-            fs::rename(temporary, target);
-        } catch (const std::exception &error) {
-            std::cerr << "profile unavailable " << task_name(identity) << ": " << error.what() << '\n';
-        }
-    }
-
     void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
         check_cancelled();
         const auto &spec = request.spec;
@@ -395,7 +365,7 @@ struct NetworkCoordinator::Impl {
         check(!used, "coordinator instances run one query only");
         validate_output_action(plan, table_mode);
         stage_executions = std::make_unique<StageExecutionState>(plan, query);
-        if (partitioned_result) {
+        if (remote_result) {
             check(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity final projection");
             for (const auto &stage : plan.stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
@@ -404,7 +374,7 @@ struct NetworkCoordinator::Impl {
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
             check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
-                "table handoff requires WriteTable result stage and identity final projection");
+                "table handoff requires table-output result stage and identity final projection");
         }
         if (prepare_publication) {
             publication_stage = plan.result_stage;
@@ -475,10 +445,6 @@ struct NetworkCoordinator::Impl {
         DAGScheduler dag(plan, *outputs, *stage_executions);
         DAGScheduler::Callbacks dag_callbacks;
         std::set<uint32_t> checked_stages;
-        // Historical proof copies only. Tracker remains the sole authority for
-        // dispatch using the current query state.
-        std::map<std::string, AttemptCheckpoint> adaptive_proofs;
-        uint64_t adaptive_proof_bytes = 0;
         std::optional<AdaptivePlanState> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
             adaptive_diagnostics.context(id,0);
@@ -556,34 +522,22 @@ struct NetworkCoordinator::Impl {
             auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
             aqe_telemetry.context(id, activated_revision + 1);
             AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
-            AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
             check_cancelled();
-            AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
-            // The scheduler state lock fences selection/invalidation throughout
-            // preparation. Publish the revision before any revised task exists.
-            for (const auto *source : {materialized, secondary}) if (source) {
-                std::map<uint32_t, ResultManifest> manifests;
-                for (const auto &block : source->blocks) {
-                    auto item = manifests.emplace(block.producer.task_id, ResultManifest{block.producer,find_stage(block.producer.stage_id).operation,{}});
-                    item.first->second.outputs.push_back(block.output);
-                }
-                for (auto &item : manifests) {
-                    const auto key = remote_task_key(item.second.identity);
-                    const auto text = encode_result_manifest(item.second);
-                    auto found = adaptive_proofs.find(key);
-                    if (found != adaptive_proofs.end()) check(encode_result_manifest(*found->second.selected) == text, "adaptive historical selection changed");
-                    else {
-                        if (adaptive_proofs.size() >= 100000 || text.size() > 64ULL*1024*1024-adaptive_proof_bytes) {adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);return;}
-                        adaptive_proof_bytes += text.size();
-                        AttemptCheckpoint proof; proof.identity = item.second.identity; proof.selected = std::move(item.second); adaptive_proofs.emplace(key,std::move(proof));
-                    }
-                }
-            }
-            proof_timer.stop();proof_scope.complete();
             AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
             if (!adaptive_writer) adaptive_writer.emplace(plan, query, options.native_adaptive_inspector);
             writer_init.stop();
-            if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry,&adaptive_diagnostics)) return;
+            // DAGScheduler holds the scheduler state lock across preparation.
+            // Validate the current materialization and candidate through the
+            // live plan owner; OutputTracker owns immutable Attempt selections.
+            {
+                AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
+                AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
+                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry,&adaptive_diagnostics)) {
+                    adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);
+                    return;
+                }
+                proof_scope.complete();
+            }
             record_trace.stop();
             record_timer.stop();
             auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
@@ -606,9 +560,6 @@ struct NetworkCoordinator::Impl {
             plan = decision->plan;coordinator_scope.complete();activation_scope.complete();preparation.complete();
         };
         dag_callbacks.make_task = make_request;
-        dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
-
-        };
         dag_callbacks.worker_lost = [&](const SchedulingWorker &worker) {
             check_cancelled();
             std::set<uint32_t> affected;
@@ -618,7 +569,6 @@ struct NetworkCoordinator::Impl {
             }
             return std::vector<uint32_t>(affected.begin(), affected.end());
         };
-        dag_callbacks.restore = [](uint32_t) {};
         dag.run(*task_scheduler, dag_callbacks);
         control_end_ns = task_scheduler->control_timings()->now();
         stages_ns = elapsed(phase_start);
@@ -635,37 +585,6 @@ struct NetworkCoordinator::Impl {
                     continue;
                 }
                 break; // Retained selected payloads stay on their original Workers.
-            }
-            if (partitioned_result) {
-                // Include stale attempts and interrupted downloads still owned by
-                // this query. Recompute can change selected sizes, never erase a
-                // prior allocation from accounting while its bytes remain live.
-                std::map<fs::path, uint64_t> retained;
-                const auto directory = job / "final-input";
-                uint64_t bytes = 0, additional = 0;
-                const auto add = [](uint64_t &sum, uint64_t value) {
-                    check(value <= UINT64_MAX - sum, "result staging size overflow"); sum += value;
-                };
-                if (fs::exists(directory)) for (const auto &entry : fs::recursive_directory_iterator(directory)) {
-                    const auto status = entry.symlink_status();
-                    check(fs::is_directory(status) || fs::is_regular_file(status), "unexpected result staging entry");
-                    if (!fs::is_regular_file(status)) continue;
-                    const auto size = fs::file_size(entry.path());
-                    retained.emplace(entry.path(), size); add(bytes, size);
-                }
-                for (const auto &selected : results) for (const auto &file : selected.local.outputs) {
-                    if (file.port != plan.result_port) continue;
-                    const auto path = directory / remote_task_key(selected.local.identity) /
-                        output_file_name(selected.local.operation, file.port, file.partition);
-                    const auto found = retained.find(path);
-                    const auto existing = found == retained.end() ? 0 : found->second;
-                    if (file.bytes > existing) add(additional, file.bytes - existing);
-                }
-                add(bytes, additional);
-                check_cancelled();
-                if (admit_result_bytes) admit_result_bytes(bytes);
-                check_cancelled();
-                check(fs::space(job).available >= additional, "insufficient result staging filesystem space");
             }
             std::optional<TaskIdentity> missing;
             for (auto &selected : results) {
@@ -706,8 +625,7 @@ struct NetworkCoordinator::Impl {
         const bool ordered_result=(result_stage.native_fragment && result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort) || (result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}));
         const auto output = prepare_publication ? finish_remote_table(results, table_output_schema(result_stage)) :
             (table_mode ? finish_table(results, table_output_schema(result_stage)) :
-                (remote_result ? finish_remote_partitioned() :
-                    (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port,ordered_result))));
+                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_sql, plan.result_port,ordered_result)));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final
@@ -740,26 +658,6 @@ struct NetworkCoordinator::Impl {
             fs::remove(job / "stage-statistics.tmp", ignored);
             fs::remove(job / "stage-statistics.txt", ignored);
             std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
-        }
-        try {
-            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
-            OptimizerFeedbackReport feedback{query, digest, "missing-compilation-evidence", {}, 0};
-            if (optimizer_feedback) {
-                std::map<uint32_t, std::vector<ResultManifest>> selected;
-                for (const auto &stage : plan.stages) if (!is_table_output(stage))
-                    for (const auto &output : outputs->completed(stage.id)) selected[stage.id].push_back(output.local);
-                feedback = collect_optimizer_feedback(*optimizer_feedback, original_plan, plan, query, digest, selected);
-            }
-            const auto temporary = job / "optimizer-feedback.tmp";
-            std::ofstream out(temporary);
-            out << encode_optimizer_feedback(feedback); out.close();
-            check(bool(out), "cannot save optimizer feedback");
-            fs::rename(temporary, job / "optimizer-feedback.txt");
-        } catch (const std::exception &error) {
-            std::error_code ignored;
-            fs::remove(job / "optimizer-feedback.tmp", ignored);
-            fs::remove(job / "optimizer-feedback.txt", ignored);
-            std::cerr << "Optimizer feedback unavailable: " << error.what() << '\n';
         }
         statistics_ns = elapsed(statistics_started);
         intervals.record("statistics",statistics_started);
@@ -812,8 +710,8 @@ struct NetworkCoordinator::Impl {
             depot.reset();
             intervals.record("cleanup_depot",detail_started);detail_started=std::chrono::steady_clock::now();
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-files.tmp", "result-remote.tmp"}) {
-                if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-files.tmp" || std::string(name) == "result-remote.tmp")) {
+            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
+                if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-remote.tmp")) {
                     log << "local " << name << " retained for publication recovery\n"; continue;
                 }
                 std::error_code error;
@@ -822,10 +720,7 @@ struct NetworkCoordinator::Impl {
                     << ' ' << std::quoted(error.message()) << '\n';
             }
             intervals.record("cleanup_files",detail_started);
-            if (partitioned_result && !preserve_publication_staging && !fs::exists(job / "result-files.txt")) {
-                std::error_code error;
-                fs::remove_all(job / "result-data", error);
-            }
+
         } catch (...) {
             // Files and log may be unavailable (e.g. disk failure); no success claim.
             std::cerr << "query cleanup could not finish: " << query << std::endl;
@@ -957,38 +852,6 @@ struct NetworkCoordinator::Impl {
         terminal=true;
         return job/"result-remote.txt";
     }
-    fs::path finish_partitioned(const std::vector<Selected> &selected, uint32_t port) {
-        check_cancelled();
-        check(fs::create_directory(job / "result-data"), "partitioned result directory already exists");
-        size_t count = 0;
-        for (const auto &item : selected) for (const auto &file : item.local.outputs) if (file.port == port) ++count;
-        check(count > 0 && count <= 10000, "partitioned result file count outside limit");
-        std::vector<fs::path> files;
-        files.reserve(count);
-        std::ostringstream marker;
-        marker << "CSPARK_RESULT_FILES 1\n" << std::quoted(query) << ' ' << count << '\n';
-        size_t index = 0;
-        for (const auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {
-            const auto &file = item.local.outputs[i];
-            if (file.port != port) continue;
-            check_cancelled();
-            const auto name = "result-data/" + std::to_string(index++) + ".parquet";
-            adopt_local_file(file.path, job / name);
-            const auto hash = fingerprint_local_file(job / name, [this] { check_cancelled(); });
-            check(hash.bytes == file.bytes && hash.sha256 == item.sha256.at(i), "partitioned result payload changed");
-            marker << std::quoted(name) << ' ' << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
-            files.push_back(job / name);
-        }
-        const auto staged = job / "result-files.tmp";
-        { std::ofstream out(staged); out << marker.str(); out.close(); check(bool(out), "cannot stage partitioned result"); }
-        std::lock_guard<std::mutex> lock(terminal_mutex);
-        check_cancelled();
-        fs::rename(staged, job / "result-files.txt");
-        partitioned_files = std::move(files);
-        terminal = true;
-        return job / "result-files.txt";
-    }
-
     fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port,bool ordered) {
         check_cancelled();
         std::vector<fs::path> files;
@@ -1035,15 +898,9 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, std::shared_ptr<const OptimizerFeedbackPlan> feedback)
-    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::move(scheduling), std::move(scheduler))) { impl_->optimizer_feedback = std::move(feedback); }
+NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
+    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler))) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
-fs::path NetworkCoordinator::aggregate(const std::vector<fs::path> &inputs, const std::string &sql, uint32_t partitions) {
-    return execute(aggregate_plan(inputs, partitions, sql));
-}
-fs::path NetworkCoordinator::inner_join(const std::vector<fs::path> &left, const std::vector<fs::path> &right, uint32_t partitions) {
-    return execute(inner_join_plan(left, right, partitions));
-}
 fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     const auto started = std::chrono::steady_clock::now();
     const auto cpu_before = Impl::process_cpu();
@@ -1088,19 +945,8 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         throw;
     }
 }
-std::vector<fs::path> NetworkCoordinator::execute_partitioned(const ExecutionPlan &plan,
-    std::function<void(uint64_t)> admit_bytes) {
-    impl_->partitioned_result = true;
-    impl_->admit_result_bytes = std::move(admit_bytes);
-    execute(plan);
-    // finish_partitioned already checks every adopted payload before committing
-    // the marker. cleanup retains result-data. Rehashing here would reread the
-    // entire result after publication and outside the cancellable preparation.
-    check(!impl_->partitioned_files.empty(), "partitioned execution did not publish its files");
-    return std::move(impl_->partitioned_files);
-}
 std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const ExecutionPlan &plan) {
-    impl_->partitioned_result=true;impl_->remote_result=true;
+    impl_->remote_result=true;
     execute(plan);
     check(!impl_->remote_result_files.empty(),"remote execution did not publish its files");
     return std::move(impl_->remote_result_files);

@@ -1,3 +1,4 @@
+#include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/worker/worker.hpp"
@@ -9,9 +10,9 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/client.hpp"
-#include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
-#include "cspark/master/planning.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
@@ -1701,32 +1702,6 @@ int main(int argc,char **argv) {
         task.inputs = {{left_file, fs::file_size(left_file)}, {right_file, fs::file_size(right_file)}};
         task.input_ports = {{3, {0}}, {7, {1}}};
         task.output_ports = {{5, OutputLayout::Hash, 3, 0, 91}, {9, OutputLayout::Hash, 5, 0, 92}};
-        // A fragment must never silently drop a SQL/partition-side contract
-        // during encoding or dispatch. Reject every compatibility-only field.
-        for (unsigned field = 0; field < 8; ++field) {
-            auto mixed = task;
-            switch (field) {
-            case 0: mixed.legacy.local_sql = "SELECT * FROM input"; break;
-            case 1: mixed.legacy.partition_count = 7; break;
-            case 2: mixed.legacy.output_partition = 1; break;
-            case 3: mixed.legacy.left_input_count = 1; break;
-            case 4: mixed.legacy.input_schema = raw_schema(); break;
-            case 5: mixed.legacy.output_schema = raw_schema(); break;
-            case 6: mixed.legacy.right_input_schema = raw_schema(); break;
-            case 7: mixed.legacy.partition_key = "k"; break;
-            }
-            bool invalid = false;
-            try { encode_task_spec(mixed); } catch (const std::runtime_error &error) {
-                invalid = std::string(error.what()).find("typed task carries legacy computation") != std::string::npos;
-            }
-            require(invalid, "fragment encoding silently discarded a legacy computation field");
-            invalid = false;
-            try { execute_task(mixed, &executor); } catch (const std::runtime_error &error) {
-                invalid = std::string(error.what()).find("typed task carries legacy computation") != std::string::npos;
-            }
-            require(invalid && !fs::exists(mixed.output_directory) &&
-                !fs::exists(mixed.output_directory.string() + ".tmp"), "mixed fragment reached task publication");
-        }
         {
             TaskSpec writing;
             writing.identity = {"table-acceptance",0,0,0}; writing.operation = TaskOperation::LocalPlan;
@@ -2066,9 +2041,6 @@ int main(int argc,char **argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
             }
-            const auto checkpoint = directory / "checkpoint";
-            reserve_attempt(checkpoint, remote.spec.identity, server.endpoint(), server.incarnation());
-            save_attempt_request(checkpoint, remote);
             client.submit(server.incarnation(), remote);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             RemoteStatus status;
@@ -2185,13 +2157,11 @@ int main(int argc,char **argv) {
                 }
             }
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
-            try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
+            try { validate_result_layout(remote.spec,partial); }
             catch (const std::exception &) { rejected = true; }
-            require(rejected, "partial output attempt checkpoint selected");
-            save_attempt_selection(checkpoint, *status.result, {}, hashes);
-            auto restored = load_attempt_checkpoints(checkpoint, remote.spec.identity.query_id);
-            require(restored.size() == 1 && restored[0].selected && restored[0].selected->outputs.size() == 8 &&
-                restored[0].request->spec.local_plan.has_value(), "typed multi-port attempt recovery");
+            require(rejected, "partial multi-port output accepted");
+            validate_result_layout(remote.spec,*status.result);
+            require(status.result->outputs.size()==8 && remote.spec.local_plan.has_value(),"typed multi-port result lost");
             bool unavailable=false;
             try {client.retain_result(server.incarnation(),*status.result,2,std::string(64,'0'),30000);}
             catch(const NetworkError &){unavailable=true;}
@@ -2292,9 +2262,9 @@ int main(int argc,char **argv) {
             std::vector<RemoteResultFile> selected;
             {
                 const TableDefinition source({fs::path(left_file)},schema);
-                const auto bound=source_binding("held_source",source);
-                const auto query_plan=lower_bound_plan(bound,{{"held_source",source}});
-                NetworkCoordinator coordinator(remote_directory,{server.endpoint()});
+                const auto bound=test::scan_query_fixture("held_source",source);
+                const auto query_plan=compile_native_query(bound,{{"held_source",source}},2);
+                cspark::test::RegisteredCoordinator coordinator(remote_directory,{server.endpoint()});
                 selected=coordinator.execute_remote_partitioned(query_plan);
                 require(!selected.empty() && fs::exists(remote_directory/"result-remote.txt") &&
                     !fs::exists(remote_directory/"final-input") && !fs::exists(remote_directory/"result-data"),

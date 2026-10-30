@@ -26,7 +26,7 @@ def calibrate(binary, root, cases, tables, query, db, run, literal):
         assert len(outputs) == 1, (name, outputs)
         root_id = int(outputs[0])
         for mode in ('footer',):
-            command = [binary, 'explain', '--bound-plan', root / (name + '.bound'),
+            command = [binary, 'explain', '--native-query', root / (name + '.bound'),
                        '--partitions', '3',
                        '--optimizer-rule', 'remove-identity-project=off']
             for table, path in tables:

@@ -129,7 +129,7 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
 }
 const Schema &table_output_schema(const PlanStage &stage) {
     require(is_table_output(stage), "not a table output stage");
-    return stage.table_output ? stage.table_output->schema : stage.legacy.output_schema;
+    return stage.table_output->schema;
 }
 void validate_output_action(const ExecutionPlan &plan, bool table_files) {
     validate_plan(plan);
@@ -141,9 +141,6 @@ void validate_output_action(const ExecutionPlan &plan, bool table_files) {
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
-    if (stage.operation != TaskOperation::LocalPlan) {
-        require(port == 0, "legacy output port must be zero"); return stage.legacy.output_schema;
-    }
     require(stage.local_plan.has_value(), "missing local plan");
     const auto &plan = *stage.local_plan;
     auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == port; });
@@ -151,20 +148,14 @@ const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const auto &n) { return n.id == output->node; });
     require(node != plan.nodes.end(), "missing output node"); return node->schema;
 }
-TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const PlanTask &task,
+TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const PlanTask &task,
     const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
     if (stage.operation == TaskOperation::LocalPlan) {
-        require(stage.legacy.empty() && task.legacy.empty(), "legacy contracts on fragment task");
         spec.local_plan = task.local_plan ? task.local_plan : stage.local_plan; spec.output_ports = task.output_ports;
         spec.native_fragment = stage.native_fragment;
         spec.table_output = stage.table_output;
         for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
-    } else {
-        spec.legacy.local_sql = stage.legacy.local_sql; spec.legacy.partition_count = plan.partition_count;
-        spec.legacy.output_partition = task.legacy.output_partition; spec.legacy.left_input_count = task.legacy.left_input_count;
-        spec.legacy.partition_key = stage.legacy.partition_key; spec.legacy.right_input_schema = stage.legacy.right_input_schema;
-        if (explicit_schema(stage.operation)) { spec.legacy.input_schema = stage.legacy.input_schema; spec.legacy.output_schema = stage.legacy.output_schema; }
     }
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
@@ -180,36 +171,13 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
     if (native) require(std::all_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
         return s.native_fragment && !s.local_plan;
-    }), "native Stage graph cannot mix legacy/local computation");
-    auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
-    if(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable){
-        require(plan.result_port==0 && sink->tasks.size()==1 && !sink->table_output && !sink->local_plan && sink->exchanges.empty() &&
-            sink->legacy.dataset_input==DatasetInputKind::None && !sink->legacy.explicit_read_sets && sink->legacy.partition_key.empty() &&
-            sink->legacy.right_input_schema.empty(), "invalid typed table sink");
-        const auto &task=sink->tasks.front();require(!task.inputs.empty() && !task.legacy.left_input_count && !task.legacy.output_partition &&
-            task.input_ports.empty() && task.output_ports.empty() && !task.local_plan, "invalid table sink task");
-        require(task.inputs.front().producer.has_value(), "table sink requires selected producer blocks");
-        const auto first=*task.inputs.front().producer;
-        ExecutionPlan prefix=plan;prefix.stages.erase(prefix.stages.begin()+std::distance(plan.stages.begin(),sink));
-        require(std::all_of(prefix.stages.begin(),prefix.stages.end(),[&](const auto &s){return s.operation==TaskOperation::LocalPlan && s.id!=sink->id;}),"only a terminal table sink may follow typed stages");
-        prefix.result_stage=first.stage_id;prefix.result_port=first.port;
-        auto order=validate_typed_execution_plan(prefix);
-        auto parent=std::find_if(prefix.stages.begin(),prefix.stages.end(),[&](const auto &s){return s.id==first.stage_id;});
-        require(parent!=prefix.stages.end() && stage_output_schema(*parent,first.port)==sink->legacy.input_schema,"table sink input schema mismatch");
-        std::set<Block> reads;
-        for(const auto &input:task.inputs){require(input.file.empty() && input.uri.empty() && !input.empty && input.producer.has_value(),"table sink mixes external sources");const auto r=*input.producer;
-            require(r.stage_id==first.stage_id && r.port==first.port && reads.emplace(r.task_id,r.port,r.partition).second,"table sink duplicate or foreign producer");}
-        require(reads==blocks(*parent,first.port),"incomplete table sink gather");
-        validate_task_spec(plan_task_spec(plan,*sink,task,{"validate",sink->id,task.id,0},"/validate"));
-        order.push_back(sink->id);return order;
-    }
+    }), "native Stage graph cannot mix local computation");
     std::map<uint32_t, const PlanStage *> stages;
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
     uint64_t total_blocks = 0, total_inputs = 0;
     for (const auto &stage : plan.stages) {
-        require(stage.operation == TaskOperation::LocalPlan && (stage.local_plan.has_value() || stage.native_fragment.has_value()), "mixed typed and legacy stage graph");
-        require(stage.legacy.empty(), "legacy contracts on typed stage");
+        require(stage.operation == TaskOperation::LocalPlan && (stage.local_plan.has_value() || stage.native_fragment.has_value()), "missing or unsupported Stage computation");
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
                 "table output must be a terminal result port");
@@ -242,7 +210,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         for (const auto &task : stage.tasks) {
             require(!stage.native_fragment || !task.local_plan, "native task cannot override computation");
-            require(task.legacy.empty() && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
+            require(tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             if(stage.local_plan && std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}) && task.local_plan)
                 require(encode_local_plan(*task.local_plan)==encode_local_plan(*stage.local_plan),"Range Tasks cannot change their canonical sort fragment");

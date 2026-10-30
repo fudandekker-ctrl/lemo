@@ -25,7 +25,6 @@ message ConfigureResourcesRequest { string incarnation = 1; uint64 expected_revi
 message PublicationRequest { string incarnation = 1; string previous_incarnation = 2; TaskIdentity identity = 3; }
 message OutputMetadataRequest { string incarnation = 1; ResultManifest result = 2; }
 message OutputMetadataResponse { repeated string sha256 = 1; }
-message ProfileResponse { string json = 1; }
 message AttemptTimingsResponse { bool ready = 1; uint64 started_ms = 2; uint64 finished_ms = 3; uint64 total_ns = 4; uint64 input_fetch_ns = 5; uint64 task_execute_ns = 6; uint64 publication_ns = 7; }
 message RetainResultRequest { string incarnation = 1; ResultManifest result = 2; uint32 output = 3; string sha256 = 4; uint32 lease_ms = 5; }
 message ResultLeaseRequest { string incarnation = 1; string key = 2; string query_id = 3; uint32 lease_ms = 4; }
@@ -40,7 +39,6 @@ service Worker {
   rpc ConfigureResources(.cspark.wire.ConfigureResourcesRequest) returns (.cspark.wire.WorkerResourceStatus);
   rpc Timings(.cspark.wire.Empty) returns (.cspark.wire.WorkerTimings);
   rpc AttemptTimings(.cspark.wire.TaskRequest) returns (.cspark.wire.AttemptTimingsResponse);
-  rpc Profile(.cspark.wire.TaskRequest) returns (.cspark.wire.ProfileResponse);
   rpc OutputMetadata(.cspark.wire.OutputMetadataRequest) returns (.cspark.wire.OutputMetadataResponse);
   rpc ReleasePublication(.cspark.wire.PublicationRequest) returns (.cspark.wire.Ack);
   rpc ReconcilePublication(.cspark.wire.PublicationRequest) returns (.cspark.wire.Ack);
@@ -51,8 +49,8 @@ service Worker {
   rpc ReleaseResults(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
 }
 
-message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; BoundPlan plan = 4; }
-message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; BoundPlan query = 4; BoundPlan target = 5; }
+message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; }
+message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; }
 message SubmitSqlRequest { string request_id = 1; uint32 partitions = 2; string sql = 3; }
 message QueryId { string request_id = 1; }
 // Independent saved/analysis codecs remain bounded values, never command dispatch.
@@ -61,7 +59,7 @@ message NativeDescribeResponse { bytes result = 1; ResultError error = 2; }
 message PlanExplanationRequest { string principal = 1; uint32 partitions = 2; bytes plan = 3; }
 message PlanExplanationResponse { string description = 1; ResultError error = 2; }
 message ReadContextRequest { string principal = 1; repeated string sources = 2; }
-message ReadContextResponse { repeated BoundPlan bindings = 1; }
+message ReadContextResponse { repeated SourceBinding bindings = 1; }
 message QueryStatus { string id = 1; string state = 2; string phase = 3; string sqlstate = 4; string message = 5; }
 message QueryArtifact { string state = 1; string detail = 2; string key = 3; uint64 bytes = 4; string sha256 = 5; }
 message WriteResult { string operation = 1; string table_id = 2; string metadata = 3; uint64 rows = 4; int64 revision = 5; }

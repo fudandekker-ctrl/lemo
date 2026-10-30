@@ -8,8 +8,8 @@
 |---|---|---|
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
-| SubmitPlan / SubmitCursorPlan | request_id、partitions、principal、结构化 BoundPlan | accepted |
-| SubmitWritePlan | request_id、partitions、principal、输入 BoundPlan、目标 BoundPlan | accepted |
+| SubmitPlan / SubmitCursorPlan | request_id、partitions、principal、NativeQuery | accepted |
+| SubmitWritePlan | request_id、partitions、principal、输入 NativeQuery、目标 SourceBinding | accepted |
 | SubmitSql | request_id、partitions、SQL；仅显式 SQL compatibility 配置 | accepted |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
@@ -17,17 +17,17 @@
 | CancelQuery / ReleaseQuery | request_id | accepted/terminal 或 released |
 | WriteResult | request_id | operation、table_id、metadata、rows、revision |
 
-集群请求最多 1 MiB，单个 BoundPlan 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。BoundPlan 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
+集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
 请求身份绑定规范化计划、principal、partitions 和交付方式。同内容重发确认原请求，不重新解析来源或执行；更换 SQL/Plan/写入/游标方式、参数或身份拒绝。释放身份不能重新执行。CancelQuery 对尚未知的 ID 保存取消围栏；迟到提交只绑定该身份并进入 cancelled。
 
-公共 BoundPlan 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代内嵌 LocalPlan 及必须降低的语义要求。
+NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代内嵌 LocalPlan 及必须降低的语义要求。
 
 ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可选固定 Catalog revision/metadata URI/snapshot；不携带 PG OID、物理文件或可授权 SQL。Submit 再次校验固定版本，不追随最新 head；多表逐表固定，不声明跨表原子 Catalog 快照。零来源字面/空关系不调用空 ReadContext，提交仍校验 principal。PG 的对象/函数权限仍归 PG；principal 是受信任 frontend 上下文，不是 RPC 的密码学认证。
 
 ### 原生 Query 值信封
 
-默认PG原生路径使用类型化SubmitCursorPlan、ReadContext、状态/取消和结果接口；以下描述BoundPlan内的持久值编码，不是RPC文本正文。
+默认PG原生路径使用类型化SubmitCursorPlan、ReadContext、状态/取消和结果接口；以下描述 NativeQuery 的独立值编码，不是RPC文本正文。
 表达式计划为 `CSPARK_NATIVE_QUERY 2 "CSPARK_NATIVE_VALUES 1 ..."`；仍可读取原 v1 信封。
 聚合计划为 `CSPARK_NATIVE_QUERY 3 "CSPARK_NATIVE_VALUES 2 ..."`，在旧 group 字段之后、
 projections 之前追加 aggregation 布尔、groups 数量与表达式、having 布尔与可选表达式。
@@ -35,7 +35,7 @@ projections 之前追加 aggregation 布尔、groups 数量与表达式、having
 显式分组列表允许零或多个键。该版本使用 DuckDB 完整聚合语义，不编码 partial 状态。
 v2 复用来源/字段/表达式的值布局，独立校验结构、白名单及声明签名，不调用旧逻辑计划
 的列投影限制或算术类型推断。v1/v2/v3 内部头不能混用，不允许降级重解释。载荷不携带
-PG 对象、业务 SQL、文件或 DuckDB 对象；`BoundPlan.native_query` 保留路线标记。查询信封不允许递归包装或内嵌 INSERT；写入用途由外层 StatementPlan 承载，见[原生 INSERT SELECT](../../work-items/native-insert-select.md)；旧 v1/v2 不接受聚合，
+PG 对象、业务 SQL、文件或 DuckDB 对象；`NativeQuery.native_query` 保留路线标记。查询信封不允许递归包装或内嵌 INSERT；写入用途由外层 StatementPlan 承载，见[原生 INSERT SELECT](../../work-items/native-insert-select.md)；旧 v1/v2 不接受聚合，
 旧格式编码不变，未知版本、尾随字段与不符形状拒绝。它不是任意 DuckDB AST 的 wire ABI。
 
 单源计划使用独立 `CSPARK_NATIVE_QUERY 4 "CSPARK_NATIVE_VALUES 3 ..."`。
@@ -471,7 +471,7 @@ CSPARK_PLAN 1
 包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
 所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
 原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。
-CLI `explain --bound-plan` 同样按原生载荷标记选择编译器，不重新解析 SQL。
+CLI `explain --native-query` 同样按原生载荷标记选择编译器，不重新解析 SQL。
 
 失败沿现有 `CSPARK_RESULT_ERROR` 信封返回：显式 `ClusterQueryError` 保持 SQLSTATE，
 `std::invalid_argument` 为 0A000，分配失败为 53200，其他已捕获标准异常为 XX000；

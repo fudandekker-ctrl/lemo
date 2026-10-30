@@ -3,8 +3,8 @@
 #include <string>
 
 namespace cspark {
-// Submission policy only. Recovery replays durable revisions and never reruns
-// these rules; selected-output validation and publication fences are mandatory.
+// Submission policy only. Live candidate and selected-output validation remain
+// mandatory regardless of which optional optimization rules are enabled.
 struct AdaptiveOptimizationOptions {
     bool coalesce = true, broadcast = true, skew = true;
     bool avoid_sparse_broadcast = false;

@@ -84,9 +84,7 @@ bool NetworkClient::close_query(const std::string &incarnation, const std::strin
     auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::CloseQuery, RpcClass::Lifecycle).state();
     require(result=="closed" || result=="draining","invalid close acknowledgement"); return result=="closed";
 }
-std::string NetworkClient::profile(const std::string &incarnation, const TaskIdentity &id) {
-    return call_worker<wire::ProfileResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::Profile).json();
-}
+
 std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &manifest) {
     auto request=session_request<wire::OutputMetadataRequest>(incarnation); *request.mutable_result()=protobuf::to_wire(manifest);
     auto result=call_worker<wire::OutputMetadataResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::OutputMetadata);

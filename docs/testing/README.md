@@ -76,11 +76,11 @@
 | 改动行为 | 直接检查入口 | 条件追加 |
 |---|---|---|
 | PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
-| BoundPlan、Dataset/RDD、物理规划 | `bound_plan`、`dataset`，按契约加 `local_plan` / `typed_execution` | 对应 `bound_plan_network` / `bound_aggregation_network`、SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
+| NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment`、`dataset`，按契约加 `local_plan` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
 | Worker 原生绑定、表达式、执行与输出 | `local_plan`、`worker_local_plan`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖 `network_cluster` 中实际受影响的运行中失效/重试场景 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
-| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `insert_context` | `internal_tables`、`pg_internal`、`metadata_loop`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
+| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `internal_tables`、`pg_internal`、`metadata_loop`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
 | 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` / `iceberg_encoding` | 相关 scan/write/外部目录 system；Hudi receipt/提交必须含 `hudi_cow`、`hudi_distributed` |
 | Console/API 展示与服务组合 | `console_diagnostics`，对应 `console_resident` 场景 | 元信息/PG/查询生命周期变化追加其拥有模块的测试 |
 | 公共协议/类型、通用 transport/common、依赖或全局构建 | 相应 codec/组件及真实消费者；先配置和构建预检 | 消费者及兼容/拒绝/恢复边界无法可靠限定时完整 CTest；独立 metadata 按第 4 节另验 |
@@ -118,9 +118,9 @@ python3 scripts/run_tests.py --suite all
 
 ## 3. 当前查询生命周期与测试边界
 
-master 退出后未完成查询失败，不支持通过旧目录、持久任务回执或 AQE 修订链接管。旧 `network_resume_*`、`network_dag_recovery`、`typed_recovery` 和 `coordinator_checkpoint` 不在当前源码选择清单中，不作为必须运行的入口。
+master 退出后未完成查询失败，不支持通过旧目录、持久任务回执或 AQE 修订链接管。旧 `network_resume_*`、`network_dag_recovery`、`typed_recovery` 和 `coordinator_checkpoint` 不在当前源码选择清单中，不作为必须运行的入口。旧重启恢复夹具和依赖已撤下命令的历史网络测试分支已删除；有效 AQE 候选及完整输入域校验通过 `dataset` 的内存状态入口验证，当前网络测试按注册场景运行。
 
-运行期间的任务重试、Worker 失效、上游输出补算、取消与结果消费继续按对应行为验证；表格式原生提交恢复独立于查询生命周期。网络测试使用 owned 计划 fixture，SQL 解析/绑定由正式 resident PG 专项覆盖；`--bound-plan` 场景不代表 SQL 前端验证。
+运行期间的任务重试、Worker 失效、上游输出补算、取消与结果消费继续按对应行为验证；表格式原生提交恢复独立于查询生命周期。网络测试使用 owned 计划 fixture，SQL 解析/绑定由正式 resident PG 专项覆盖；`--native-query` 场景不代表 SQL 前端验证。
 
 ## 4. 环境预检与最终验证
 
@@ -131,6 +131,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 最终制品只补齐所选集合缺少的证据；影响无法可靠限定才完整回归。环境准备失败与真实测试失败分开，修复后按变化和未解决问题重验。纯文档修改只做内容、链接和差异检查：先用 `--suite tooling --tests documentation --list` 预览，再运行同一选择；自动提示由人工审阅，最后检查 Git diff，不追加引擎回归。
 
 ## 5. 结果比较与故障场景
+
+普通关系计算以固定 DuckDB 2.0.0 为独立基线，逐条保留 SQL、完整结果（含重复行和顺序）、公开类型及错误原因校验。PG oracle 用于协议、权限和明确保留的前端兼容语义；不能要求原生计算复现旧 PG 的惰性求值或 RANGE 边界。参考 SQL 只适配显式前端映射（如 PG NUMERIC 字面量、参数类型、COUNT 多参数/REGR_COUNT 的非 NULL 元组计数），不得从实际结果生成期望。当前明确不支持的前端输入继续校验具名错误，不据 DuckDB 单机支持推断已接通。
 
 双向 EXCEPT ALL 检查额外行、缺失行、NULL 和重复次数；有 ORDER BY 要求时另按序列比较。expected 与 actual 可通过 MATERIALIZED CTE 各计算一次，避免 oracle 在同一比较中重复执行，不缓存跨场景结果。空结果不能单独证明非空数据的语义。
 
@@ -178,3 +180,13 @@ CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_wind
 ## 9. 来源绑定的辅助检查
 
 resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DDL、连接/事务、Schema、权限与错误检查。辅助入口为统一脚本中的 `resident_binding`，先 `--list` 再按实际影响执行；它不是未注册的手动脚本，也不代表整个 SQL 专项通过。来源绑定时间与测试/查询总耗时分开，不把减少子进程数直接视作引擎性能收益。
+
+## 已退役查询入口的测试边界
+
+旧 PG 图适配、BoundPlan codec/优化/lowering 和两个兼容测试库已删除，不再保留第二套查询编译器供测试使用。当前 PG adapter、原生算子/分析和来源布局测试直接使用 NativeQuery/SourceBinding；原混合文件的原生格式往返/拒绝合同迁至 `native_query_contract`，Parquet footer 统计场景迁至扫描测试；服务消费与固定快照场景调用当前原生编译器。Dataset/RDD、物理 Stage、AQE、Shuffle 和生命周期场景构造现有合同值；只验证旧规划器、旧格式和旧规则诊断的专属注册随实现删除。迁移后的场景是否通过须以实际执行为准。
+
+测试专用 native_entry_fixture 与 raw SQL 准入器已删除。PG/native 计划说明、策略重放使用生产 master 的 ExplainPlan、cluster-sql 与注册 Worker；扫描策略合同由 native_scan_policy 覆盖。Join/扫描/AQE 组件测试直接构造 NativeQuery，不维护另一个 SQL 准入器。Worker 资源与故障 RPC 继续使用 worker_server_fixture，执行同一生产 Worker；它只提供故障宿主。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
+
+本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
+
+旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。旧 INSERT 上下文及发布组合已删除；旧关系规划测试链已删除；原生 SQL 字符串参考解析器也已删除；只检验其准入白名单的专属用例随该模型退役，当前业务 SQL 的准入由 PG 测试维护。

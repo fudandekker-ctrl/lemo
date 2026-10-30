@@ -4,7 +4,7 @@
 
 ## 实现与契约
 
-internal-sql 增加与主 CLI 相同的 --bound-plan 输入，与 SQL 二选一；现有 source 选择、Catalog revision、snapshot、sink、事务 prepare/commit/resume/abort/reclaim 完全沿用，不修改状态权威、正常 resident SQL 分支或公共计划格式。
+internal-sql 增加与主 CLI 相同的 --native-query 输入，与 SQL 二选一；现有 source 选择、Catalog revision、snapshot、sink、事务 prepare/commit/resume/abort/reclaim 完全沿用，不修改状态权威、正常 resident SQL 分支或公共计划格式。
 
 internal_plan_fixture 只用于测试：普通写入输入经现有 discover_parquet_table，读取则经真实 CatalogClient.load 指定 revision 与 InternalTableFormat.plan；调用已有 source_binding/encode_bound_plan 生成投影全部两列的 owned 计划。分别保留内部表稳定字段 ID 11/29、真实固定 snapshot 与外部 Parquet 的来源类型，不用一个无 snapshot 的静态计划替代所有读取。运行时照常严格核对来源。测试清除 private debug/socket 和 resident DSN，CMake 保留原超时、串行与标签，不再开启 private debug。
 

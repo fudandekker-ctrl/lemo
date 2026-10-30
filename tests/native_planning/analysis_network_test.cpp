@@ -105,17 +105,17 @@ void run(const fs::path &root) {
     const auto wire = encode_native_analysis(request);
     std::atomic<unsigned> compiled{0}, lowered{0}, written{0}, described{0}, contexts{0};
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master",
-        [&](const std::string &, uint32_t) -> CompiledQuery {
+        [&](const std::string &, uint32_t) -> ExecutionPlan {
             ++compiled; throw std::runtime_error("Describe reached SQL compiler");
         }, {}, 5000,
-        [&](const BoundPlan &, uint32_t, const std::string &) -> CompiledQuery {
+        [&](const NativeQuery &, uint32_t, const std::string &) -> ExecutionPlan {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
         [&](const std::vector<std::string> &names, const std::string &principal) {
             ++contexts;
             if (principal != "reader") throw ClusterQueryError("42501", "source not authorized");
             require(names == std::vector<std::string>{"orders"}, "source context identity changed");
-            return std::vector<BoundPlan>{source_binding("orders", table)};
+            return std::vector<SourceBinding>{source_binding("orders", table)};
         }, {},
         [&](const StatementPlan &, uint32_t, const std::string &, const std::string &) -> PreparedClusterWrite {
             ++written; throw std::runtime_error("Describe reached write resolver");
@@ -176,7 +176,7 @@ void run(const fs::path &root) {
     rejected_rpc([&] {client.describe_native("reader","CSPARK_NATIVE_ANALYSIS 999");});
     rejected_rpc([&] {client.describe_native("reader",std::string(512*1024+1,'x'));});
     require(described == before, "malformed Describe reached the Binder resolver");
-    rejects([&] { (void)decode_bound_plan(wire); }, "executable reader accepted analysis magic");
+    rejects([&] { (void)decode_native_query(wire); }, "executable reader accepted analysis magic");
     rejects([&] { (void)decode_statement(wire); }, "statement reader accepted analysis magic");
     rejects([&] { (void)encode_statement({request.query, {}}); }, "analysis object encoded as executable statement");
     rejects([&] { (void)compile_native_query(request.query, fixed, 5); }, "execution compiler accepted analysis object");
@@ -226,7 +226,7 @@ void run(const fs::path &root) {
     require(!execution, "ordinary execution session accepted analysis wire");
     require(contexts == 0, "Describe implicitly refreshed a source context");
     const auto context=client.read_context("reader",{"orders"});
-    require(context.size()==1 && encode_bound_plan(context[0])==encode_bound_plan(source_binding("orders",table)),
+    require(context.size()==1 && encode_source_binding(context[0])==encode_source_binding(source_binding("orders",table)),
             "Describe integration changed the explicit fixed read-context contract");
     rejected_rpc([&] {client.read_context("forbidden",{"orders"});});
     require(compiled == 0 && lowered == 0 && written == 0 && contexts == 2,

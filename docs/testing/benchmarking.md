@@ -60,7 +60,7 @@ master 设置 `CSPARK_AQE_TELEMETRY=1` 时收集有界阶段计时，尽力导�
 <a id="aqe-decision-record-timing"></a>
 ### 当前 record 阶段的含义
 
-正常 Coordinator 使用 `AdaptivePlanState`，候选经图、生产者和物化证明核验后，在内存编码/独立解码并安装。`record_plan_encode` 等阶段可能仍测量编码和校验，但没有旧持久修订链、落盘后接管或 fsync 的前提。
+正常 Coordinator 使用 `AdaptivePlanState`，候选经图、生产者和物化证明核验后，在内存编码/独立解码并安装。`record_proofs` / `ProofValidation` 计量当前候选的内存校验及编码，不再计量历史 Manifest 复制；父子计时仍不能相加。`record_plan_encode` 等阶段可能仍测量编码和校验，但没有旧持久修订链、落盘后接管或 fsync 的前提。
 
 旧 `record_write/publish/previous_digest` 等字段即使仍在 telemetry 名称表中，也不表示正常路径会写磁盘修订。分析时先看有效调用和实际调用点，不能套用旧 AdaptivePlanWriter 的磁盘阶段解释当前内存状态。诊断从来不能授权恢复；master 退出后未完成查询失败。
 

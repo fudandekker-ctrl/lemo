@@ -33,16 +33,7 @@ request 减 Gateway session 仍包括 PG/adapter、helper 构造解码及其他�
 `cspark_compile -> cspark_pg_adapt_plan -> cspark_pg_adapt_graph -> cspark_pg_decode_plan -> handle -> encode_bound_plan`。
 原 graph adapter 路径是 GraphAdapter build → encode → decode → handle 再 encode。
 
-新增 frontend 私有 `retain_pg_graph_plan`，执行同一 canonical encode、512KiB/NUL 入口限制和
-完整 independent decode，计算相同 schema，保留已编码的原 canonical bytes，删除最后一次冗余 encode。
-外部 `cspark_pg_decode_plan` 入口及其任意 wire canonicalization 行为保持不变。
-完整 schema/type/NULL/graph 校验仍保留，decoded handle 不持有调用方描述符；
-没有 codec 格式、PG ABI 或公共计划 API 变化。
-
-`pg_plan_benchmark` 是 EXCLUDE_FROM_ALL 的诊断目标，不增加/替换 CTest：
-`cmake --build build --target pg_plan_benchmark`，随后 `build/pg_plan_benchmark CAPTURED_BOUND_PLAN`。
-它在同进程中交替次序运行新旧 handoff，各 6 次，每次验证 canonical wire 完全一致。
-测量只覆盖 GraphAdapter build 之后的 handoff，不是完整 SQL 或完整 adapter。
+旧 GraphAdapter handoff 及其新旧对比诊断目标已随生产旧图转换移除。历史图构造仅在测试 fixture 中保留，并通过公开保存计划解码接口获取句柄；此处旧图 handoff 的性能结论不适用于当前 native 查询链路。
 
 ### RPC 预算与环境
 

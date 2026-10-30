@@ -6,7 +6,6 @@ namespace cspark {
 // a separately decoded, codec-validated snapshot; callers cannot mint evidence
 // from arbitrary plans or mutable expression aliases.
 class ValidatedAdaptivePlan {
-    friend class AdaptivePlanWriter;
     friend class AdaptivePlanState;
     friend class MaterializationState;
     ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query) : plan_(plan), query_(query) {}
@@ -94,8 +93,7 @@ struct Comparison {
             a.partition == b.partition && a.key_field == b.key_field;
     }
     static bool same(const PlanTask &a, const PlanTask &b) {
-        return a.id == b.id && a.legacy.output_partition == b.legacy.output_partition &&
-            a.legacy.left_input_count == b.legacy.left_input_count && sequence(a.inputs, b.inputs) &&
+        return a.id == b.id && sequence(a.inputs, b.inputs) &&
             sequence(a.input_ports, b.input_ports) && sequence(a.output_ports, b.output_ports) &&
             optional(a.local_plan, b.local_plan);
     }
@@ -105,13 +103,8 @@ struct Comparison {
     static bool same(const TableOutput &a, const TableOutput &b) {
         return a.port == b.port && a.schema == b.schema;
     }
-    static bool same(const LegacyStageComputation &a, const LegacyStageComputation &b) {
-        return a.input_schema == b.input_schema && a.output_schema == b.output_schema &&
-            a.local_sql == b.local_sql && a.partition_key == b.partition_key && a.right_input_schema == b.right_input_schema &&
-            a.explicit_read_sets == b.explicit_read_sets && a.dataset_input == b.dataset_input;
-    }
     static bool same(const PlanStage &a, const PlanStage &b) {
-        return a.id == b.id && a.operation == b.operation && same(a.legacy, b.legacy) &&
+        return a.id == b.id && a.operation == b.operation &&
             sequence(a.tasks, b.tasks) && optional(a.local_plan, b.local_plan) &&
             sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output);
     }

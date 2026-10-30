@@ -5,12 +5,14 @@
 ```text
 psql / libpq → 常驻 PG 17.4
   → src/frontend/pg/resident.c（PG hook、FDW、权限与能力门禁）
-  → src/frontend/pg/plan_adapter.c（PG 计划与表达式导出）
-  → src/frontend/pg_operator_graph.cpp（窄 C ABI、自有类型化算子图）
+  → src/frontend/pg/plan_adapter.c（PG Query 的作用域、身份、参数与方言导出）
+  → src/frontend/pg_adapter.cpp（窄 C ABI、原生 Query 值及 Analyzer 交接）
   → src/frontend/pg_gateway.cpp（异步传输、固定上下文刷新、Portal 消费）
-  → master SubmitPlan / Query / Stage / Worker
+  → master 固定 DuckDB Binder/Planner/Optimizer → Stage / Worker
   → master 有界结果批次 → pg/runtime.c → PG Datum / 原生协议
 ```
+
+正常新业务查询使用 `cspark_pg_adapt_native_query`，类型分析使用 `cspark_pg_adapt_native_analysis`；`CsparkPgQuery` 是这些入口共用的 owned 描述。旧 `cspark_pg_adapt` 转换入口已移除；旧图转换及类型推导仅保留在 `tests/frontend/pg_graph_fixture.cpp`，不再编入生产前端或暴露生产 C ABI；历史 fixture 通过保存计划解码接口取得句柄。`pg_adapter.cpp` 管理 NativeQuery 句柄、独立 SourceBinding 元数据和 INSERT 包装；生产解码不接纳历史 BoundPlan。Statement v2 将 native 输入和元数据目标分开编码。
 
 缓存描述仅含可复制自有计划；运行句柄在每次执行独立建立。PG 错误只在 C++ 调用返回后触发，PG API 不在后台助手线程调用。取消/事务及子事务回调主动清理，master 消费租约兜底 backend 死亡。源码和构建归属见[模块表](modules.md)，协议见[frontend–master](protocols/frontend-master.md)。
 

@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"
@@ -417,13 +418,10 @@ int main(int argc,char **argv) {
             check(capability_snapshot && capability_snapshot->at(0).worker.task_protocol == inventory.task_protocol,
                 "registry membership snapshot lost Task capability");
             NetworkSchedulerBackend managed_backend(500,hooks);
-            managed_backend.initialize({},false);
+            managed_backend.initialize();
             check(managed_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
                 "managed backend lost membership Task capability");
-            NetworkSchedulerBackend direct_backend(500,{});
-            direct_backend.initialize({worker.endpoint()},false);
-            check(direct_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
-                "fixed endpoint backend did not cache inventory Task capability");
+            rejects([&] { NetworkSchedulerBackend unregistered(500, {}); unregistered.initialize(); });
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             // Priority is applied by TaskSchedulerImpl. The resource ledger
             // only commits capacity atomically, without advisory FIFO probes.
@@ -477,8 +475,10 @@ int main(int argc,char **argv) {
             check(next!=lease,"same process reused expired generation");
             rejects([&] { registry.heartbeat(stable,old_incarnation,lease); });
             worker.set_cluster_registration(next);
-            RemoteTask task; task.spec.identity={"stale",0,0,0}; task.spec.operation=TaskOperation::ScanProject;
-            task.spec.legacy.input_schema=raw_schema(); task.spec.legacy.output_schema=raw_schema(); task.spec.legacy.local_sql="SELECT user_id,(SELECT SUM(i)::BIGINT FROM range(200000000) t(i)) amount FROM input";
+            RemoteTask task; task.spec.identity={"stale",0,0,0}; task.spec.operation=TaskOperation::LocalPlan;
+            task.spec.local_plan=cspark::test::identity_fragment(raw_schema());
+            cspark::test::slow_fragment(*task.spec.local_plan,200000000);
+            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
             task.spec.output_directory="/remote/output";
             // Use a real input so rejection is specifically membership admission, before execution.
             const auto data=root/"a.parquet"; DuckDBExecutor db((root/"db").string());

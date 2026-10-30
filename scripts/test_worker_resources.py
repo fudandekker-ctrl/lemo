@@ -15,7 +15,7 @@ def quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-from rpc_fixture import rpc
+from rpc_fixture import rpc, convert
 
 
 class Worker:
@@ -29,7 +29,7 @@ class Worker:
         env.update(CSPARK_WORKER_MEMORY_BYTES=memory, CSPARK_WORKER_THREADS=threads)
         if max_temp is not None:
             env['CSPARK_WORKER_MAX_TEMP_BYTES'] = max_temp
-        self.process = subprocess.Popen([str(executable), 'serve', '127.0.0.1', '0', str(root)],
+        self.process = subprocess.Popen([str(Path(executable).parent / 'worker_server_fixture'), 'serve', '127.0.0.1', '0', str(root)],
                                         stdout=self.log, stderr=self.log, env=env)
 
     def ready(self):
@@ -75,13 +75,8 @@ class Worker:
             time.sleep(.01)
         raise RuntimeError('resource update timeout: ' + repr(self.resources()))
 
-    def submit(self, query, sql):
-        spec = ('CSPARK_TASK 1\nquery ' + quote(query) + '\nstage 0\ntask 0\nattempt 0\n'
-                'operation scan_project\nsql ' + quote(sql) + '\noutput_directory "/unused"\n'
-                'partition_rule user_id_modulo_null_zero\npartition_count 1\noutput_partition 0\n'
-                'input_schema 1\ncolumn 1 "value" 0 0 0 1\n'
-                'output_schema 1\ncolumn 1 "value" 0 0 0 1\ninputs 1\nempty\n')
-        remote = 'CSPARK_REMOTE 2\n' + quote(spec) + '\n1\nempty\n'
+    def submit(self, query, mode):
+        remote = convert('resource-task', quote(query) + ' ' + mode)
         key = 'q' + query.encode().hex() + '-stage-0-task-0-attempt-0'
         self.call(2, remote)
         return key
@@ -131,7 +126,7 @@ def main():
             # Occupy both slots concurrently, inspect their actual instance settings,
             # then cancel both and prove both slots can execute again.
             keys = [worker.submit('long' + str(i),
-                    'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+                    'long')
                     for i in range(2)]
             deadline = time.monotonic() + 10
             expected = 'resource_revision 1\nthreads 5\nmemory_bytes 128000001\nmax_temp_bytes 67108864\n'
@@ -151,9 +146,9 @@ def main():
                 worker.call(8, key)
                 worker.wait(key, 'cancelled')
             for i in range(2):
-                key = worker.submit('after' + str(i), 'SELECT 42::BIGINT AS value')
+                key = worker.submit('after' + str(i), 'constant')
                 worker.wait(key, 'succeeded')
-            key = worker.submit('shutdown', 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+            key = worker.submit('shutdown', 'long')
             deadline = time.monotonic() + 5
             while not worker.call(3, key).startswith('running '):
                 assert time.monotonic() < deadline
@@ -166,7 +161,7 @@ def main():
         try:
             worker.ready()
             original_session = worker.session
-            key = worker.submit('online', 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+            key = worker.submit('online', 'long')
             deadline = time.monotonic() + 5
             while not (worker.task_root(key) / 'resources.txt').exists():
                 assert time.monotonic() < deadline
@@ -190,14 +185,14 @@ def main():
             assert worker.call(3, key).startswith('running ')
             assert worker.session == original_session
             try:
-                worker.submit('duringdrain', 'SELECT 42::BIGINT AS value')
+                worker.submit('duringdrain', 'constant')
                 raise RuntimeError('thread update admitted a new task while draining')
             except AssertionError as error:
                 assert 'capacity busy' in str(error), error
             worker.call(8, key)
             worker.wait(key, 'cancelled')
             worker.applied(3)
-            key = worker.submit('switch', 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+            key = worker.submit('switch', 'long')
             deadline = time.monotonic() + 5
             while not worker.call(3, key).startswith('running '):
                 assert time.monotonic() < deadline
@@ -209,7 +204,7 @@ def main():
             worker.call(8, key)
             worker.wait(key, 'cancelled')
             worker.applied(4)
-            key = worker.submit('fixedoutput', 'SELECT 42::BIGINT AS value')
+            key = worker.submit('fixedoutput', 'constant')
             worker.wait(key, 'succeeded')
             record = (worker.task_root(key) / 'resources.txt').read_text()
             assert 'threads 1\n' in record and 'memory_bytes 64000000\n' in record, record
@@ -223,7 +218,7 @@ def main():
             assert worker.resources()[2] == '5'
             assert worker.session == original_session and files
             assert files == {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}, 'switch deleted published output'
-            keys = [worker.submit('newslot' + str(i), 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)') for i in range(3)]
+            keys = [worker.submit('newslot' + str(i), 'long') for i in range(3)]
             for key in keys:
                 worker.call(8, key)
                 worker.wait(key, 'cancelled')
@@ -247,7 +242,7 @@ def main():
                 worker.ready()
                 previous_session = worker.session
                 key = worker.submit('pendingdrain',
-                    'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+                    'long')
                 deadline = time.monotonic() + 5
                 while not (worker.task_root(key) / 'resources.txt').exists():
                     assert time.monotonic() < deadline, 'task did not enter execution'
@@ -282,7 +277,7 @@ def main():
                     raise RuntimeError('restarted Worker accepted an old incarnation')
                 except AssertionError as error:
                     assert 'incarnation changed' in str(error), error
-                key = worker.submit('afterpending', 'SELECT 42::BIGINT AS value')
+                key = worker.submit('afterpending', 'constant')
                 worker.wait(key, 'succeeded')
                 record = (worker.task_root(key) / 'resources.txt').read_text()
                 instances = 2 if mode == 'fixed' else 1
@@ -294,12 +289,12 @@ def main():
         worker = Worker(executable, root / 'low', '2000000', '1')
         try:
             worker.ready()
-            key = worker.submit('oom', 'SELECT i::BIGINT AS value FROM range(1000000) t(i) GROUP BY i')
+            key = worker.submit('oom', 'oom')
             status = worker.wait(key, 'failed')
             assert 'Out of Memory' in status, status
             assert not (worker.task_root(key) / 'output').exists(), 'OOM published output'
             assert not (worker.task_root(key) / 'output.tmp').exists(), 'OOM retained incomplete output'
-            key = worker.submit('afteroom', 'SELECT 42::BIGINT AS value')
+            key = worker.submit('afteroom', 'constant')
             worker.wait(key, 'succeeded')
         finally:
             worker.stop()

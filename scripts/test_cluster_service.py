@@ -142,9 +142,11 @@ try:
     first_job=next((root/'fixture').glob('session-*/fifo-first'))
     second_job=next((root/'fixture').glob('session-*/fifo-second'))
     grants=[shlex.split(line) for line in (first_job.parent/'scheduling.log').read_text().splitlines()]
-    fifo_grants=[row[3] for row in grants if row[3] in ('fifo-first','fifo-second')]
+    # Ignore the dependent collection Task when checking FIFO of the initial ready work.
+    fifo_grants=[row[3] for row in grants if row[3] in ('fifo-first','fifo-second')
+                 and not (row[3]=='fifo-first' and '-stage-8-' in row[4])]
     assert fifo_grants==['fifo-first']*8+['fifo-second']*2,fifo_grants
-    for job,count in ((first_job,8),(second_job,2)):
+    for job,count in ((first_job,9),(second_job,2)):
         events=[shlex.split(line) for line in (job/'events.log').read_text().splitlines()]
         selected=[row for row in events if row[3]=='selected']
         assert len(selected)==count and len({row[1] for row in selected})==count,selected
@@ -241,20 +243,23 @@ try:
     m=_messages()
     with channel(address) as live:
         context=typed_call(live,'Cluster','ReadContext',m.ReadContextRequest(principal='fixture',sources=['orders']))
-        assert len(context.bindings)==1 and not context.bindings[0].native_plan,context
+        assert len(context.bindings)==1 and context.bindings[0].source_name=='orders',context
         malformed=typed_call(live,'Cluster','DescribeNative',m.NativeDescribeRequest(
             principal='fixture',analysis=b'invalid-analysis'))
         assert malformed.HasField('error') and malformed.error.sqlstate=='0A000',malformed
         denied=typed_call(live,'Cluster','ExplainPlan',m.PlanExplanationRequest(
             principal='fixture',partitions=3,plan=source.read_bytes()))
         assert denied.HasField('error') and denied.error.sqlstate=='0A000',denied
-        # Submit the metadata-only historical binding directly, bypassing CLI
-        # admission. The service must reject it before any Worker task.
-        rejected=typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(
-            request_id='historical-refused',partitions=3,principal='fixture',plan=context.bindings[0]))
-        assert rejected.state=='accepted',rejected
-    finish(address,'historical-refused','failed')
-    assert 'native query' in cli('cluster-status',address,'historical-refused').lower()
+        # Metadata cannot be submitted in the native query slot, even when
+        # deliberately serialized as opaque query bytes.
+        request=m.SubmitPlanRequest(request_id='historical-refused',partitions=3,principal='fixture')
+        request.plan.native_plan=context.bindings[0].SerializeToString()
+        try:
+            typed_call(live,'Cluster','SubmitPlan',request)
+        except grpc.RpcError as error:
+            assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,error
+        else:
+            raise AssertionError('metadata accepted as native query')
     sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
     assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
     failures=list((sessions[0]/'.failure-diagnostics'/'historical-refused').glob('events-tail.log'))
@@ -277,15 +282,12 @@ try:
             ('native-mixed-envelope',plans[0].read_bytes(),True),
             ('native-historical-payload',source.read_bytes(),False)):
             request=m.SubmitPlanRequest(request_id=identity,partitions=3,principal='fixture')
-            request.plan.native_plan=payload
-            if mixed:
-                request.plan.format_version=3
+            request.plan.native_plan=payload + (b' trailing' if mixed else b'')
             try:
                 typed_call(live,'Cluster','SubmitPlan',request)
             except grpc.RpcError as error:
                 assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,(identity,error)
-                expected='mixed native plan' if mixed else 'historical plan'
-                assert expected in error.details(),(identity,error.details())
+                assert error.details(),(identity,error.details())
             else:
                 raise AssertionError((identity,'invalid typed native plan accepted'))
             assert not (sessions[0]/identity).exists(),(identity,'created an execution job')
@@ -298,7 +300,7 @@ try:
     assert all(member['reserved']==0 for member in members(address))
     def query(i):
         job=root/f'pg-query-{i}'
-        cli('cluster-sql',address,job,'--bound-plan',plans[i],'--principal','fixture','--partitions','3')
+        cli('cluster-sql',address,job,'--native-query',plans[i],'--principal','fixture','--partitions','3')
         local=duckdb.connect()
         local.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet(['{a}','{b}'])")
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()
@@ -318,7 +320,7 @@ try:
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
                         'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,
-              'fifo_baseline':{'workers':1,'slots':2,'first_tasks':8,'second_tasks':2,
+              'fifo_baseline':{'workers':1,'slots':2,'first_ready_tasks':8,'first_collection_tasks':1,'second_tasks':2,
                                'ready_to_reserve_ns':[int(row[6].split('=',1)[1]) for row in grants if row[3] in ('fifo-first','fifo-second')],
                                'scope':'controlled fixture including drain wait; not a production throughput benchmark'}}
     (root/'validation.json').write_text(json.dumps(evidence,indent=2))

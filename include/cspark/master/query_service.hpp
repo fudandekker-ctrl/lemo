@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
-#include "cspark/master/optimizer_feedback.hpp"
+#include "cspark/plan/plan.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
@@ -9,11 +9,11 @@
 
 namespace cspark {
 // The caller owns SQL semantics; this module only manages queries and execution.
-using ClusterCompiler = std::function<CompiledQuery(const std::string &, uint32_t)>;
+using ClusterCompiler = std::function<ExecutionPlan(const std::string &, uint32_t)>;
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
-using ClusterPlanResolver = std::function<CompiledQuery(const BoundPlan &, uint32_t, const std::string &)>;
+using ClusterPlanResolver = std::function<ExecutionPlan(const NativeQuery &, uint32_t, const std::string &)>;
 using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
-using ClusterReadContextResolver = std::function<std::vector<BoundPlan>(const std::vector<std::string> &, const std::string &)>;
+using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &)>;
 struct ClusterQueryError : std::runtime_error {
     std::string sqlstate;
     ClusterQueryError(std::string state, const std::string &message)

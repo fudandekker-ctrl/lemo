@@ -32,7 +32,7 @@ bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery 
     const Callbacks &callbacks, const std::string &detail) {
     auto lock = scheduler.lock_state();
     if (!outputs_.invalidate(identity)) return false;
-    callbacks.invalidated(identity, detail);
+    if (callbacks.invalidated) callbacks.invalidated(identity, detail);
     scheduler.invalidate(identity, detail);
     invalidate_stage(identity.stage_id);
     return true;
@@ -57,7 +57,7 @@ bool DAGScheduler::finished() const {
 }
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
     auto lock = scheduler.lock_state();
-    if (!callbacks.restore || !callbacks.make_task || !callbacks.invalidated)
+    if (!callbacks.make_task)
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
     const auto required = required_stages();
@@ -66,7 +66,6 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         auto &stage = stages_.at(id);
         if (stage.state != State::Waiting || !parents_ready(stage)) continue;
         if (callbacks.prepare) callbacks.prepare(id);
-        if (!stage.restored) { callbacks.restore(id); stage.restored = true; }
         const auto missing = outputs_.missing(id);
         const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),
             [&](const auto &value) { return value.id == id; });
@@ -85,7 +84,6 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
 void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
     const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
     auto lock = scheduler.lock_state();
-    if (!callbacks.invalidated) throw std::invalid_argument("incomplete DAG callbacks");
     for (const auto &worker : losses) {
         if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
         for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);

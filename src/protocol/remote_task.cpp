@@ -135,7 +135,7 @@ void validate_remote_envelope(const RemoteTask &task) {
     }
     if (task.publication) {
         const auto &target = *task.publication;
-        require(is_table_output(task.spec), "publication requires WriteTable");
+        require(is_table_output(task.spec), "publication requires table output");
         require(target.catalog.port && !target.request_id.empty() && target.request_id.size() <= 16384 &&
             target.request_id.find('\0') == std::string::npos, "invalid publication target");
         Endpoint::parse(target.catalog.str()); validate_s3_uri(target.uri);

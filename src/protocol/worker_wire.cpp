@@ -1,3 +1,4 @@
+#include <google/protobuf/unknown_field_set.h>
 #include "worker_wire.hpp"
 #include <stdexcept>
 #include "cspark/common/wire_text.hpp"
@@ -92,30 +93,6 @@ TableOutput from_wire(const wire::TableOutput &value) {
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
     return decoded;
 }
-wire::LegacyTaskComputation to_wire(const LegacyTaskComputation &value) {
-    wire::LegacyTaskComputation result;
-    result.set_local_sql(value.local_sql);
-    result.set_partition_count(value.partition_count);
-    result.set_output_partition(value.output_partition);
-    result.set_left_input_count(value.left_input_count);
-    for (const auto &item : value.input_schema) *result.add_input_schema() = to_wire(item);
-    for (const auto &item : value.output_schema) *result.add_output_schema() = to_wire(item);
-    result.set_partition_key(value.partition_key);
-    for (const auto &item : value.right_input_schema) *result.add_right_input_schema() = to_wire(item);
-    return result;
-}
-LegacyTaskComputation from_wire(const wire::LegacyTaskComputation &value) {
-    LegacyTaskComputation decoded{};
-    decoded.local_sql = value.local_sql();
-    decoded.partition_count = value.partition_count();
-    decoded.output_partition = value.output_partition();
-    decoded.left_input_count = value.left_input_count();
-    for (const auto &item : value.input_schema()) decoded.input_schema.push_back(from_wire(item));
-    for (const auto &item : value.output_schema()) decoded.output_schema.push_back(from_wire(item));
-    decoded.partition_key = value.partition_key();
-    for (const auto &item : value.right_input_schema()) decoded.right_input_schema.push_back(from_wire(item));
-    return decoded;
-}
 namespace {
 void native_key_to_wire(const NativeTopNKey &key,wire::NativeTopNKey &out) {
     out.set_column_index(key.column_index);out.set_descending(key.descending);out.set_nulls_first(key.nulls_first);
@@ -158,22 +135,23 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
     if (value.local_plan) *result.mutable_local_plan() = to_wire(*value.local_plan);
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
-    *result.mutable_legacy() = to_wire(value.legacy);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
     if(value.native_fragment)*result.mutable_native_fragment()=native_to_wire(*value.native_fragment);
     return result;
 }
 TaskSpec from_wire(const wire::TaskSpec &value) {
+    const auto &unknown = value.GetReflection()->GetUnknownFields(value);
+    for (int i = 0; i < unknown.field_count(); ++i)
+        if (unknown.field(i).number() == 8) throw std::invalid_argument("retired SQL task payload");
     TaskSpec decoded{};
     decoded.identity = from_wire(value.identity());
-    if (!wire::TaskOperationValue_IsValid(value.operation())) throw std::invalid_argument("invalid TaskOperation");
+    if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
     decoded.operation = static_cast<TaskOperation>(value.operation());
     for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
     decoded.output_directory = value.output_directory();
     if (value.has_local_plan()) decoded.local_plan = from_wire(value.local_plan());
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
-    decoded.legacy = from_wire(value.legacy());
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());
     if(value.has_native_fragment())decoded.native_fragment=native_from_wire(value.native_fragment());
     validate_task_spec(decoded);
@@ -208,7 +186,7 @@ wire::ResultManifest to_wire(const ResultManifest &value) {
 ResultManifest from_wire(const wire::ResultManifest &value) {
     ResultManifest decoded{};
     decoded.identity = from_wire(value.identity());
-    if (!wire::TaskOperationValue_IsValid(value.operation())) throw std::invalid_argument("invalid TaskOperation");
+    if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
     decoded.operation = static_cast<TaskOperation>(value.operation());
     for (const auto &item : value.outputs()) decoded.outputs.push_back(from_wire(item));
     decoded.table_output = value.table_output();

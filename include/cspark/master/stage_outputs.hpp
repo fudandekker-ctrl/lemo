@@ -7,15 +7,15 @@
 
 namespace cspark {
 using SelectedStageOutput = SelectedTaskOutput;
-// Query-local output facts. Only round-fenced scheduler selections or verified
-// recovery receipts enter here. DAG owns all stage transitions and repair policy.
+// Query-local output facts from accepted scheduler selections.
+// DAG owns all stage transitions and repair policy.
 class StageOutputTracker {
 public:
     StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
                        const std::filesystem::path &directory);
     ~StageOutputTracker();
     void selected(SelectedStageOutput output);
-    void restore(SelectedStageOutput output);
+    void register_selected(SelectedStageOutput output);
     void collect(uint32_t stage, const std::vector<ResultManifest> &results);
     std::vector<uint32_t> missing(uint32_t stage) const;
     void commit(uint32_t stage);

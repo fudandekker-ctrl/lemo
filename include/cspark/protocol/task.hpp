@@ -21,11 +21,7 @@ struct TaskIdentity {
 bool operator==(const TaskIdentity &left, const TaskIdentity &right);
 std::string task_name(const TaskIdentity &identity);
 
-enum class TaskOperation { PartialSum, FinalSum, PartitionRows, InnerJoin, ScanProject, HashProject, JoinProject, WriteTable, BroadcastRows, LocalPlan };
-
-bool partitions_output(TaskOperation operation);
-bool explicit_schema(TaskOperation operation);
-bool joins_inputs(TaskOperation operation);
+enum class TaskOperation { LocalPlan = 9 };
 
 struct ParquetReadRange {
     uint64_t begin = 0, end = 0; // Half-open file row numbers; row-group aligned.
@@ -60,31 +56,14 @@ struct TableOutput {
     uint32_t port = 0;
     Schema schema;
 };
-// Compatibility payload for historical SQL tasks and the existing table sink.
-// The normal fragment contract never reads these fields; wire v1 preserves them.
-struct LegacyTaskComputation {
-    std::string local_sql;
-    uint32_t partition_count = 2;
-    uint32_t output_partition = 0;
-    uint32_t left_input_count = 0;
-    Schema input_schema;
-    Schema output_schema;
-    std::string partition_key;
-    Schema right_input_schema;
-    bool empty() const {
-        return local_sql.empty() && partition_count == 2 && !output_partition && !left_input_count &&
-            input_schema.empty() && output_schema.empty() && partition_key.empty() && right_input_schema.empty();
-    }
-};
 struct TaskSpec {
     TaskIdentity identity;
-    TaskOperation operation = TaskOperation::PartialSum;
+    TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<TaskInput> inputs;
     std::filesystem::path output_directory;
     std::optional<LocalPlan> local_plan = {};
     std::vector<TaskInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
-    LegacyTaskComputation legacy = {};
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
 };
@@ -99,15 +78,15 @@ struct OutputFile {
 
 struct ResultManifest {
     TaskIdentity identity;
-    TaskOperation operation = TaskOperation::PartialSum;
+    TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<OutputFile> outputs;
     bool table_output = false;
 };
 inline bool is_table_output(const TaskSpec &task) {
-    return task.table_output.has_value() || task.operation == TaskOperation::WriteTable;
+    return task.table_output.has_value();
 }
 inline bool is_table_output(const ResultManifest &result) {
-    return result.table_output || result.operation == TaskOperation::WriteTable;
+    return result.table_output;
 }
 // Layout validation is shared by local acceptance, network mirroring and recovery.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
@@ -117,7 +96,7 @@ std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t pa
 // Versioned, named-field text protocol. Strings use std::quoted; readers reject
 // unsupported versions, missing fields and trailing data. This is a trusted local protocol.
 uint32_t required_task_protocol(const TaskSpec &spec);
-// Legacy dispatch retains its existing contract; native Tasks require known support.
+// Native Tasks require the advertised protocol to cover their fragment features.
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol);
 std::string encode_task_spec(const TaskSpec &spec);
 TaskSpec decode_task_spec(const std::string &text);
@@ -138,7 +117,5 @@ std::vector<ResultManifest> read_table_outputs(const std::filesystem::path &dire
 
 // Match the exact dispatched attempt and require complete, uniquely partitioned files.
 ResultManifest accept_result(const TaskSpec &spec);
-// Select one partition from each accepted producer, never by scanning directories.
-std::vector<TaskInput> select_partition(const std::vector<ResultManifest> &selected, uint32_t partition);
 
 } // namespace cspark

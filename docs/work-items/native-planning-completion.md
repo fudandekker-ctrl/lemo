@@ -78,7 +78,7 @@ M5C本批范围与证据见[原生AQE](native-adaptive-planning.md)；这不是�
 删除的是旧 PG Plan→自有图生成闭包，不按函数名删除正常交接。
 
 保留本地系统/元信息查询的PG处理，不开放未支持的COPY/CTAS/RETURNING/ON CONFLICT等；
-旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。BoundPlan仍作为native信封容器，
+旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。生产 native 信封已改为独立 NativeQuery，来源和 INSERT 目标改为 SourceBinding；旧 BoundPlan codec/lowering 仅编入测试 fixture 库。
 不以删除整个类型作为完成指标。
 
 ## 基线集成
@@ -612,3 +612,21 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 用户明确要求“合并解决掉……不用跑全部的测试了”。据此停止新增异步增量的剩余检查，不以其它测试替代。79e6f04构建已通过；20261030T034222Z-10d99c9b记录interrupted，已完成并通过的9项为：module_boundaries, transport_rpc, transport_endpoint_reuse, transport_depot_churn, transport_depot_cross_process, master_control, cluster_registry, worker_resources, pg_native_insert。其中原生core/extended与PG后续交互未在该最后异步组合上全部执行，不记作通过。原59项及Console/Hudi增量证据属于同步该异步增量前候选；源码不变的部分可按调用链复用，其余运行验证按用户要求保留缺口。源码/冲突/差异静态检查通过，合并保新异步RPC及原生能力门禁、重试预算和既有状态权威。
 
 本地main在核对干净工作树与祖先关系后，从1c4fedc快进至79eff09；源码已合入，未推送。此后仅追加本交付记录，不再运行测试。最终异步增量未完成的运行验证与历史单次下载超时均按上文如实保留，不将中断报告视为全通过。
+
+## 查询入口收敛（源码改动，未编译/未运行验证）
+
+生产 Worker 入口仅保留 join-worker 注册到常驻 master，删除 Backend 静态端点探测及独立 CLI 业务执行。NativeQuery、SourceBinding、Statement v2 和对应 RPC 消息分离；旧历史执行入口和旧 Statement v1 不再作为生产合同。旧编译器仅用于现有底层测试 fixture，不与生产 master 链接。此轮按用户要求未编译、未运行测试，不能将源码隔离表述为制品验收。
+
+调度对照实际读取 Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 CoarseGrainedSchedulerBackend.scala（RegisterExecutor、makeOffers、removeExecutor）与 TaskSchedulerImplSuite.scala。保留注册成员驱动资源 offers 和失效通知的语义；本项目继续以 Registry 的租约、incarnation/registration 和预留账本为权威，不引入 JVM Backend。未重新核验其他 Spark 调度机制，也未运行上游测试。
+
+Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未完成旧分布式操作的 resume 在新建原生 instant/回滚前明确拒绝，保留原生提交确认和显式 abort。实际核对固定 Hudi 1.0.2 的 [HoodieJavaWriteClient.bulkInsert/commit](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-java-client/src/main/java/org/apache/hudi/client/HoodieJavaWriteClient.java)、[BaseHoodieWriteClient.commitStats/rollback](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/client/BaseHoodieWriteClient.java) 及 [TestHoodieJavaClientOnCopyOnWriteStorage 的 bulk-insert 提交测试](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-java-client/src/test/java/org/apache/hudi/client/functional/TestHoodieJavaClientOnCopyOnWriteStorage.java)。保留原生 timeline/commit/rollback 权威，不在本轮实现新的 master Hudi 写入协议，也不宣称原生机制迁移或运行验收；其余 Hudi 机制未重审，上游测试未执行。
+
+### 测试专用残留继续隔离
+
+旧 SQL Task 及其测试专用 Worker 已彻底删除。TaskSpec、PlanStage、PlanTask 不再有旧计算载荷；只保留操作值 9，旧 Task v1/Result v1 与 SQL 执行计划 v1/v2/v4 拒绝。当前类型化执行计划格式保留固定空的原预留位置，Protobuf 字段 8 不复用且旧载荷拒绝。取消、HDFS、S3 发布、资源配置/OOM、选中输出、DAG 修复和进程重试测试迁为现有 LocalPlan/NativeFragment/端口/TableOutput；旧 SQL 字段专属成功测试与 profiling 副作用断言删除。测试直接链接同一 cspark_worker，网络/进程宿主仅注入故障。旧 SQL profiling 的文件读取、Profile RPC、客户端和调度收集回调也已删除，通用传输测试改用现有 CloseQuery/Ack，实际任务计时保留。已无调用方的旧 S3 SQL 写入/交接 fixture 模式删除；当前 S3 发布测试改用真实类型化输入和 TableOutput。直接 DuckDB SQL 参考解析器、旧优化器反馈与关系统计仍为显式测试库，后续单独退役。生产查询服务继续直接交接 ExecutionPlan；Dataset/RDD 与原生 Stage 框架边界未在本轮调整。
+
+本轮为已退役入口及构建归属清理，未新增或迁移上游优化/调度/执行机制；未补充上游实现检查，不据此声称完成新机制迁移。按用户要求不编译、不执行测试，静态检查与注册预览不替代构建或运行证据。
+
+### main 同步后的旧 INSERT 测试边界
+
+已合入本地 main 的原生输出指纹、资源终止观察及前端修复，保持已退役入口删除。复查发现旧 InsertRecoveryContext 的保存/读取只由 insert_context 自测调用，insert_publication_callbacks 已无调用方；删除整套旧上下文及 cspark_legacy_entry_fixture，保留原生计算 Schema 与目标 Schema 分离、Stage/Task 不扩张、字段 ID/类型/宽度及端口拒绝边界，迁为直接链接生产 master/native_planning 的 native_insert_contract。该调整不修改当前内部表提交、Catalog 回执或恢复权威。仅做静态核对与注册预览，未编译或执行测试。

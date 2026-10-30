@@ -129,7 +129,7 @@ REGR_COUNT是公开结果宽度兼容映射，见[COUNT记录](../work-items/nat
 原生路径的 `on/off` 保持显式选择，不在拒绝或执行错误后自动回退；已知规划拒绝包含 phase/code/reason，
 权限和固定来源错误保留各自边界。普通原生 PG EXPLAIN 已接只规划请求，复用授权和编译，
 展示真实 Stage/Exchange 及策略原因，不创建 Query 或派发 Worker；Worker 能力仍在执行派发前检查。
-CLI 原生 `--bound-plan` 也进入相同编译器。选定验证及未验证范围见
+CLI 原生 `--native-query` 也进入相同编译器。选定验证及未验证范围见
 [原生规划诊断记录](../work-items/native-planning-diagnostics.md)。
 
 ## 支持范围与源码坐标

@@ -34,11 +34,11 @@
 
 ## 已实施切片：Hudi COW 与普通文件表
 
-`file_tables`、`hudi_cow` 已通过新增的 CLI `--bound-plan` 输入，使用测试专用原生 fixture 显式生成计划，不再开启 private debug 或启动 PG。原生 Hudi/Spark 互操作和真实进程故障检查保留。Hudi 最终通过（70.33 秒），普通文件表及新增输入错误边界通过；首次 nullability fixture 错误、修正与证据复用范围见[Hudi 切片记录](hudi-direct-plan-2026-10-28.md)。后续已对 hudi_cow 七次 Spark oracle 复用单项专用 JVM，最终 47.74 秒（同记录保留完整验证及单次测量边界）；hudi_distributed 后续也完成四次 Spark read 复用，最终 34.78 秒；内部表迁移见下文，其他私有编译消费者仍待处理。
+`file_tables`、`hudi_cow` 已通过新增的 CLI `--native-query` 输入，使用测试专用原生 fixture 显式生成计划，不再开启 private debug 或启动 PG。原生 Hudi/Spark 互操作和真实进程故障检查保留。Hudi 最终通过（70.33 秒），普通文件表及新增输入错误边界通过；首次 nullability fixture 错误、修正与证据复用范围见[Hudi 切片记录](hudi-direct-plan-2026-10-28.md)。后续已对 hudi_cow 七次 Spark oracle 复用单项专用 JVM，最终 47.74 秒（同记录保留完整验证及单次测量边界）；hudi_distributed 后续也完成四次 Spark read 复用，最终 34.78 秒；内部表迁移见下文，其他私有编译消费者仍待处理。
 
 ## 已实施切片：内部表
 
-internal_tables 已通过 internal-sql --bound-plan 及独立原生 fixture，分别固定真实 Catalog 历史/当前快照与写入 Parquet 来源。旧计划不能静默刷新为当前快照的拒绝检查和原有未知提交、重启、SIGKILL、回收场景通过，单项 4.16 秒；不启动 PG。见[内部表迁移记录](internal-direct-plan-2026-10-28.md)。
+internal_tables 已通过 internal-sql --native-query 及独立原生 fixture，分别固定真实 Catalog 历史/当前快照与写入 Parquet 来源。旧计划不能静默刷新为当前快照的拒绝检查和原有未知提交、重启、SIGKILL、回收场景通过，单项 4.16 秒；不启动 PG。见[内部表迁移记录](internal-direct-plan-2026-10-28.md)。
 
 ## 已实施切片：旧测试取舍
 
@@ -46,7 +46,7 @@ internal_tables 已通过 internal-sql --bound-plan 及独立原生 fixture，�
 
 ## 已实施切片：network_cluster
 
-网络固定执行场景全部迁为直接 owned 计划，CLI 使用 --bound-plan；移除 entry/frontend 链接和 private debug，最终 network_cluster 14.03 秒通过。SQL 注释/别名、解析/绑定错误和错误后恢复单独交给正式 resident 入口 pg_network_frontend（3.53 秒通过）。原 wrapper 已无实际消费者，连同 pg_private_session 专用测试及 socket 转发分支删除。单来源格式和 Join qualifier 两个 fixture 错误及重验边界见[网络迁移记录](network-direct-plan-2026-10-28.md)。剩余四组 Python、metadata/console 的 standalone Planner/legacy 调用仍待迁移。
+网络固定执行场景全部迁为直接 owned 计划，CLI 使用 --native-query；移除 entry/frontend 链接和 private debug，最终 network_cluster 14.03 秒通过。SQL 注释/别名、解析/绑定错误和错误后恢复单独交给正式 resident 入口 pg_network_frontend（3.53 秒通过）。原 wrapper 已无实际消费者，连同 pg_private_session 专用测试及 socket 转发分支删除。单来源格式和 Join qualifier 两个 fixture 错误及重验边界见[网络迁移记录](network-direct-plan-2026-10-28.md)。剩余四组 Python、metadata/console 的 standalone Planner/legacy 调用仍待迁移。
 
 ## 当时待实施与验证（历史清单）
 
@@ -86,9 +86,9 @@ internal_tables 已通过 internal-sql --bound-plan 及独立原生 fixture，�
 | cluster_service | 原 C++ fake compiler 的调度/故障场景保留；最后三项真实 Worker 并发执行用 owned plan，20,000 行、两文件、NULL、Join 和原查询 oracle 保留；删除旧私有编译器必须拒绝 LEFT JOIN 的限制断言 |
 | S3/HDFS 集成 | 原生 catalog-export 固定来源，HDFS 空表 COUNT 用具名计划；数据、短读、取消、引用回填等断言不变；可选真实环境脚本同步迁移，但本机未执行真实远端部署 |
 
-新增 fixture 只按具名形状调用现有公共计划 API，不包含 SQL parser、自动 SQL 改写或另一套元信息权威。`tools/catalog.py` 只保留目录解析，接受显式 `--bound-plan`；不再提供旧 `--sql/--deps` 编译入口。只属于旧 exporter 的格式版本、PG nullable introspection、私有会话关闭和不支持 SQL 限制断言随编译器删除，不用这些断言约束正式 frontend。
+新增 fixture 只按具名形状调用现有公共计划 API，不包含 SQL parser、自动 SQL 改写或另一套元信息权威。`tools/catalog.py` 只保留目录解析，接受显式 `--native-query`；不再提供旧 `--sql/--deps` 编译入口。只属于旧 exporter 的格式版本、PG nullable introspection、私有会话关闭和不支持 SQL 限制断言随编译器删除，不用这些断言约束正式 frontend。
 
-CLI `metadata-sql --bound-plan` 与 `--sql` 互斥，沿原 acquire/release 和原生 lowering 校验；cluster-submit/cluster-sql 的显式计划通过已有 SubmitPlan 协议提交，要求 `--principal`，并由 coordinator 已有 frontend-role 授权。未改变源状态权威、提交、恢复或执行语义。检查了现有 `bound_plan` 编解码/验证、source_binding、MetadataClient acquire/release、metadata execution 和 cluster submit_plan 调用链；本批没有迁入新上游机制。先前 Spark session 复用的固定版本源码证据和未检查 upstream tests 的边界仍见 [Hudi 记录](hudi-direct-plan-2026-10-28.md)。
+CLI `metadata-sql --native-query` 与 `--sql` 互斥，沿原 acquire/release 和原生 lowering 校验；cluster-submit/cluster-sql 的显式计划通过已有 SubmitPlan 协议提交，要求 `--principal`，并由 coordinator 已有 frontend-role 授权。未改变源状态权威、提交、恢复或执行语义。检查了现有 `bound_plan` 编解码/验证、source_binding、MetadataClient acquire/release、metadata execution 和 cluster submit_plan 调用链；本批没有迁入新上游机制。先前 Spark session 复用的固定版本源码证据和未检查 upstream tests 的边界仍见 [Hudi 记录](hudi-direct-plan-2026-10-28.md)。
 
 Hudi 与 file_tables 共享的普通文件读写、覆盖拒绝、参数互斥及 stale Schema 前置段由 file_tables 单独拥有；Hudi 保留全部专有 native writer/oracle、receipt、历史读取、故障和回滚检查，不减少其数据或等待上限。
 

@@ -7,61 +7,12 @@
 namespace cspark {
 NetworkSchedulerBackend::NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources)
     : timeout_ms_(timeout_ms), resources_(std::move(resources)) {}
-void NetworkSchedulerBackend::initialize(const std::vector<Endpoint> &workers, bool recovering) {
-    for (const auto &endpoint : workers) {
-        try {
-            NetworkClient client(endpoint, timeout_ms_);
-            const auto incarnation = client.health();
-            const auto capacity = client.capacity(incarnation);
-            const auto inventory = client.inventory(incarnation);
-            nodes_.push_back({endpoint, incarnation, true, capacity.slots});
-            nodes_.back().task_protocol = inventory.task_protocol;
-        } catch (const NetworkError &) { nodes_.push_back({endpoint, {}, false}); }
-    }
+void NetworkSchedulerBackend::initialize() {
+    if (!resources_.discover || !resources_.valid)
+        throw std::invalid_argument("scheduler backend requires registered membership");
     refresh();
-    if (!recovering && !resources_.discover &&
-        std::none_of(nodes_.begin(), nodes_.end(), [](const auto &node) { return node.alive; }))
-        throw std::runtime_error("network coordinator: no reachable workers");
 }
 void NetworkSchedulerBackend::refresh() {
-    if (!resources_.discover) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now < next_probe_) return;
-        next_probe_ = now + std::chrono::seconds(1);
-        probe_failures_.resize(nodes_.size(), 0);
-        const auto count = nodes_.size();
-        for (size_t i = 0; i < count; ++i) {
-            if (nodes_[i].incarnation.empty()) continue;
-            // Probe the newest session at each address; keep old sessions fenced.
-            if (std::any_of(nodes_.begin() + i + 1, nodes_.end(), [&](const auto &node) {
-                    return node.endpoint.str() == nodes_[i].endpoint.str(); })) continue;
-            try {
-                NetworkClient client(nodes_[i].endpoint, timeout_ms_);
-                const auto incarnation = client.health();
-                probe_failures_[i] = 0;
-                if (incarnation == nodes_[i].incarnation) continue;
-                nodes_[i].outputs_lost = true;
-                nodes_[i].alive = false;
-                // A new process at the same address has distinct output ownership.
-                if (std::any_of(nodes_.begin(), nodes_.end(), [&](const auto &node) {
-                        return node.endpoint.str() == nodes_[i].endpoint.str() && node.incarnation == incarnation;
-                    })) continue;
-                const auto capacity = client.capacity(incarnation);
-                const auto inventory = client.inventory(incarnation);
-                nodes_.push_back({nodes_[i].endpoint, incarnation, true, capacity.slots});
-                nodes_.back().task_protocol = inventory.task_protocol;
-            } catch (const NetworkError &) {
-                // Direct endpoints have no Registry lease. Declare loss only
-                // after three consecutive periodic health failures, never from
-                // a task/file timeout alone. Reservations are not released here.
-                if (++probe_failures_[i] >= 3) {
-                    nodes_[i].outputs_lost = true;
-                    nodes_[i].alive = false;
-                }
-            }
-        }
-        return;
-    }
     if (resources_.membership_snapshot) {
         auto snapshot=resources_.membership_snapshot(membership_revision_);
         if (!snapshot) return;

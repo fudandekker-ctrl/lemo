@@ -12,7 +12,7 @@ scan_test 不再 include frontend/sql.hpp 或 cli/sql_execution.hpp；链接由 
 
 保留初始空表、旧/新/覆盖快照、固定来源统计、历史读取、空表 1/4 分区扫描和 COUNT/SUM/分组、非空分组 SUM、schema 拒绝、远端来源身份约束、对象缺失，以及 S3 gate 下真实 Worker 故障/替换/结果检查。未缩减数据、等待、断言或故障强度。
 
-末尾 CLI 场景将 `--sql SELECT * FROM orders` 换为已存在的 `--bound-plan`，仍使用真实 Catalog、当前固定来源和 Worker，验证返回五行及快照交接。它不再验证 SQL parser/binder，原两项不作为未来 SQL 兼容性证据。正式 SQL 端到端由 resident 专项承担；本次没有逐条审计所有 resident 专项与旧 SQL 编译器的等价覆盖，不宣称整个退役已完成。
+末尾 CLI 场景将 `--sql SELECT * FROM orders` 换为已存在的 `--native-query`，仍使用真实 Catalog、当前固定来源和 Worker，验证返回五行及快照交接。它不再验证 SQL parser/binder，原两项不作为未来 SQL 兼容性证据。正式 SQL 端到端由 resident 专项承担；本次没有逐条审计所有 resident 专项与旧 SQL 编译器的等价覆盖，不宣称整个退役已完成。
 
 检查实际拥有接口：BoundOperatorGraph、LocalPlanNode/LocalAggregate、validate_bound_plan、lower_bound_plan，以及 CLI 原有 bound-plan 的 fixed_source 校验。只调整测试输入组织，没有移植或修改开源机制；未新增上游源码迁移声明，未改公共输入契约。
 

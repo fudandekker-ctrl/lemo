@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <functional>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 
 namespace cspark {
@@ -95,29 +94,5 @@ void validate_logical_plan(const LogicalPlan &plan) {
     if (aggregates) for (const auto &projection : plan.projections)
         if (projection.aggregate == AggregateFunction::None)
             require(same_column(projection.expression, plan.group_key), "ungrouped projection");
-}
-std::string describe_logical_plan(const LogicalPlan &plan) {
-    validate_logical_plan(plan);
-    std::ostringstream out;
-    out << "LOGICAL SELECT\n";
-    for (const auto &relation : plan.relations)
-        out << "scan relation=" << relation.id << " table=" << sql_identifier(relation.table) << " alias=" << sql_identifier(relation.alias)
-            << " schema=" << describe_schema(relation.definition.schema) << '\n';
-    for (const auto &relation : plan.relations) if (relation.definition.statistics)
-        out << "scan_statistics relation=" << relation.id << " rows=" << (relation.definition.statistics->rows_known?std::to_string(relation.definition.statistics->rows):"unknown")
-            << " stored_bytes=" << (relation.definition.statistics->data_bytes_known?std::to_string(relation.definition.statistics->data_bytes):"unknown") << '\n';
-    if (plan.join_condition) out << "inner_join " << expression_sql(plan.join_condition) << '\n';
-    if (plan.filter) out << "filter " << expression_sql(plan.filter) << '\n';
-    if (plan.group_key) out << "group " << expression_sql(plan.group_key) << '\n';
-    for (const auto &projection : plan.projections) {
-        out << "project " << sql_identifier(projection.name) << " = ";
-        const auto expression = projection.expression ? expression_sql(projection.expression) : "*";
-        if (projection.aggregate == AggregateFunction::None) out << expression;
-        else out << (projection.aggregate == AggregateFunction::Sum ? "SUM(" : projection.aggregate == AggregateFunction::Count ? "COUNT(" :
-            projection.aggregate == AggregateFunction::Min ? "MIN(" : "MAX(") << expression << ')';
-        out << '\n';
-    }
-    out << "output " << describe_schema(plan.output_schema) << '\n';
-    return out.str();
 }
 } // namespace cspark

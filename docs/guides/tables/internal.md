@@ -2,18 +2,20 @@
 
 内部表由 cspark 自己实现快照和事务，数据格式当前为 Parquet；与 `metadata-*` 的 Iceberg 格式入口、Hudi 原生适配及普通文件入口分开。设计见[内部事务](../../design/internal-transactions.md)，交付及验证见[T01](../../work-items/T01-internal-transactions.md)。
 
-`internal-sql` 也可使用 `--bound-plan /absolute/query.bound`，与 `--sql` 二选一。该路径直接校验并 lower owned 计划，不连接 PG；读取来源的 Schema、Catalog revision、metadata 和 snapshot 必须与实际选定版本一致，旧计划不会静默改绑到最新快照。写入外部 Parquet 的计划来源与内部表读取来源分别校验，事务 prepare/commit/resume 流程不变。
+## 通过常驻 master 使用
 
-## 命令
-
-先启动既有 C++17 Catalog 服务和 Worker，所有参与者必须能访问同一可信本地路径。不要使用 C++23 `cspark-metadata` 服务作为此入口的 Catalog。首期可用独立 Catalog 数据库，已有 Iceberg 元信息不会自动迁移。
+内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master，旧 internal-sql 与直接 Worker 派发已移除。
 
 ```sh
 ./build/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
-./build/cspark serve 127.0.0.1 9200 /absolute/worker-session
+./build/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
+./build/cspark coordinator-serve 127.0.0.1:19090 /absolute/master-session \
+  --catalog 127.0.0.1:9100 --internal-table orders=orders \
+  --internal-warehouse /absolute/warehouse --frontend-role business_user
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
 ```
 
-Schema 文件与既有元信息 Schema 编码一致，例如两列可空 BIGINT，字段 ID 分别为 11 和 29：
+Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 
 ```text
 2
@@ -21,15 +23,9 @@ Schema 文件与既有元信息 Schema 编码一致，例如两列可空 BIGINT�
 29 "amount" 0 0 0 1
 ```
 
-```sh
-./build/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
-./build/cspark internal-sql 127.0.0.1:9100 /absolute/warehouse /absolute/new-write-job --table orders --sql 'SELECT user_id,amount FROM t' --input /absolute/input.parquet --write append --operation append-001 --worker 127.0.0.1:9200
-./build/cspark internal-sql 127.0.0.1:9100 /absolute/warehouse /absolute/new-read-job --table orders --sql 'SELECT user_id,amount FROM t' --worker 127.0.0.1:9200
-```
+按[frontend 部署](../deployment/frontend.md)绑定来源 orders，再通过 PG 执行 SELECT 或受支持的 INSERT SELECT。输入 NativeQuery 与固定 SourceBinding 目标分开；Catalog/事务仍裁决实际提交，PG 本地事务不取得表头权威。读取在一次执行内固定 Schema/快照，Schema 不匹配需重新准备，不静默改绑 latest。
 
-SQL 编译使用 `CSPARK_FRONTEND_DSN` 的已部署 frontend；测试可提供显式 `--bound-plan`。`--alias` 默认 t；读取 `--revision N` 固定历史快照。写入 `--write overwrite` 表示全表覆盖，基准由最新或显式 revision 选定；提交时 head 变化返回 Conflict。无 `--input` 时写入从本次固定目标快照读取。操作 ID 和 query ID 只允许 1—128 位 ASCII 字母、数字、下划线或连字符。
-
-读结果返回 `result=/absolute/result.parquet`。写入返回稳定 table ID、revision 和 metadata。新表空快照为 revision 1。数据文件不要求 Iceberg field ID；固定 Schema 的字段 ID 由内部快照保存，Schema 演进尚不支持。内部快照不是 Iceberg metadata，不能交给 Iceberg Reader。
+旧 internal-sql 的 --write/--revision/--input 参数不属于当前 SQL 接口；不能由旧 CLI 覆盖写示例推断 PG 已提供相同语法。新表空快照为 revision 1；当前不声明 Schema 演进支持。
 
 ## 确认、恢复与放弃
 

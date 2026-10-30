@@ -1,12 +1,11 @@
 #pragma once
 #include "cspark/master/adaptive_diagnostics.hpp"
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/logical.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/plan/native_scan.hpp"
 #include "cspark/plan/native_join.hpp"
 #include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
-#include "cspark/master/relational_optimizer.hpp"
 #include <set>
 #include "cspark/master/adaptive_options.hpp"
 
@@ -51,13 +50,13 @@ struct CoalescedResultPlan {
     bool skew_consumers = false;
 };
 // Pure planning from a complete selected materialization. Does not publish a
-// new runtime plan or authorize reuse; the caller must fence/persist activation.
+// new runtime plan or authorize reuse; the caller must fence installation in the live query.
 std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // Paired Hash Join candidate; activation requires supplying both source
-// materializations to the journal for generation/Attempt validation.
+// materializations to the live plan owner for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
     const NativeAdaptiveInspector &inspector = {});
@@ -76,7 +75,7 @@ std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const Executio
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
     const NativeAdaptiveInspector &inspector = {});
 // Pure ordered policy over existing validated transforms. A null right input
-// denotes a unary consumer; the caller still fences unstarted tasks and persists.
+// denotes a unary consumer; the caller still fences unstarted tasks and installs in memory.
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
     AdaptiveDecisionDiagnostic *diagnostic = nullptr, const NativeAdaptiveInspector &inspector = {});
@@ -86,38 +85,7 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes = 128ULL * 1024 * 1024, uint64_t open_cost_bytes = 4ULL * 1024 * 1024,
     const std::map<std::string, TableStatistics> &file_statistics = {});
-// Physical planning belongs to compute-master; plan/ contains shared values and validation.
-// Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
-RDDGraph build_bound_rdds(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
-
-ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {}, RelationalOptimizerOptions optimizer = {});
-
-ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
-RDDGraph build_logical_rdds(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
-
-ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
-// A nonempty map_sql explicitly requests the legacy custom-SQL contract.
-ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs,
-                             uint32_t partitions = 2, const std::string &map_sql = {});
-ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
-                              const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
-
-// Explicit old-format constructors for saved SQL contracts and compatibility
-// fixtures. Ordinary entry points above construct typed graphs.
-namespace legacy {
-ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
-ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs,
-    uint32_t partitions = 2, const std::string &map_sql = {});
-ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
-    const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
-}
-
-
-DatasetGraph build_bound_dataset(const BoundPlan &plan, const TableCatalog &pinned_sources,
-    uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
-DatasetGraph build_logical_dataset(const LogicalPlan &plan, uint32_t partitions = 2,
-    JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
-// Explicit historical Dataset inputs only; no property satisfaction or reuse.
+// Historical Dataset inputs are expanded without property selection or reuse.
 RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
 ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark

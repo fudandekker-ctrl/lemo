@@ -42,7 +42,7 @@ W01～W07 首批源码和普通入口切换已写入，但尚未构建/测试；
    为复现 Catalyst 而重写 DuckDB 已提供的关系分析和优化。
 3. PG 从 analyze/rewrite 后、业务 `standard_planner` 前的 Query 接入；
    协议、参数解码、权限、缓存、Describe、Portal 和系统查询仍由 PG 集成层承接。
-4. BoundPlan 的旧 reader 保留原合同；新方向不继续扩大它的自有关系/表达式体系。
+4. 生产使用独立 NativeQuery / SourceBinding；旧 BoundPlan reader 和自有关系编译只留在测试 fixture 库。
    运行时目标是 DuckDB 原生逻辑计划，加 cspark 的来源、字段及分布式边界描述。
 5. 本提案明确改变“master 规划不依赖 DuckDB”和“PG Plan 为最终业务翻译入口”的
    既有目标约束；不改变 Catalog、事务、Attempt 和有效输出的状态权威。
@@ -221,6 +221,19 @@ Worker 只见合法本地 scan。只有外层图不能表达实际需求时，�
 | DelimJoin/DelimGet、CTE、多消费者 | 捕获域、共享生产者、内部引用和求值次数一致 | 首先保留依赖闭合区域为完整片段；证明后再分布式拆分 |
 | 集合、DISTINCT | 完整行等价类、NULL、重复次数 | 按完整键/行分发或 Gather，保留原生计算 |
 
+保留 CTE 的共享求值合同不等于要求单任务。对完整固定输入的分组 COUNT 和 DECIMAL SUM，
+可用实际本地 Parquet footer 行数沿 UNION/Inner Join 建立保守行数上界，再以参数类型范围证明
+计数与 SUM 累加、合并和最终精度不会溢出；仍检查参数、分组及子树的可失败/易变表达式。
+通过证明的 producer 沿已有分布式聚合状态路径执行，各引用保持独立字段身份和同一选中输出；
+不能以估计行数、仅确定性或最终结果恰好未溢出来替代该证明。未知、远端不可读取的 footer、
+宽精度未证明 SUM、窗口等继续保留既有求值边界，不能直接放开全部聚合。
+
+输入完整域与数据物化分开处理：已声明 Worker 共同可读的固定 `file://` 来源可直接绑定到
+消费任务，保留全部路径、重复次数及范围，不先读写一份原表副本。临时数据是否合理取决于用途，
+并非“非 Shuffle 一律不落盘”：真正 Exchange、广播缓存、共享计算结果缓存、内存不足时的
+落盘及 spill 均可有独立价值；不可仅为了普通来源交接而重复转存已有可直接读取的数据。
+当前切片及尚未消除的其他闭合区域见[完整输入合同](../work-items/gather-input-contract.md)。
+
 完整片段/Gather 是同一分布式规划器可选择的正确实现，不是回退 PG 或旧 SQL 执行器。
 它不代表可以随意收集无限数据：仍须遵守资源预算、spill 和明确失败。
 递归、易变/副作用函数、未开放 DML 等不因原生引擎支持而自动开放。
@@ -267,7 +280,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 
 | 当前结构 | 演进策略 |
 |---|---|
-| BoundPlan v1–v7 | 保留原 reader/validator；停止作为新能力的默认自有 LP 扩展点 |
+| BoundPlan v1–v7 | 生产退役；reader/validator 与旧 lowering 仅属于测试 fixture |
 | 新编译请求 | 新版本/新 kind 明确区分 native-query 与 legacy-bound，不能修改旧版本含义 |
 | `BoundOperatorGraph`、自有表达式/RBO | 按行为迁移并退出生产新查询路径；旧输入必要转换集中在兼容入口 |
 | DatasetGraph | 保留分布式输出/端口及属性职责，逐步将 computation 换成原生片段引用 |
@@ -275,7 +288,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 | LocalPlan | 旧任务读取/执行兼容；新原生片段不先降回 LocalPlan 再重新构建 DuckDB 图 |
 | `DuckDBPlan` | 保留 Worker-local factory 的生命周期边界，增加受控原生片段重建入口 |
 
-是否保留 BoundPlan 名称不影响机制；不能在旧版本内塞原生二进制并沿用旧 reader。
+生产已拆为 NativeQuery 与 SourceBinding；不能在旧版本内塞原生二进制并沿用旧 reader。
 不得将新原生图反向投影为只支持旧算子的 LocalPlan，造成“复用节点但仍重写 Binder”的结果。
 迁移期间用显式测试入口对照，最终只保留一个正常新查询编译链路，不建立自动旧路径后备。
 

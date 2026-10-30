@@ -41,19 +41,17 @@
 
 每次 Attempt 的 `resources.txt` 增加接纳时 `resource_revision`，线程/内存/spill 为其实际实例快照；执行期间的在线变更通过持久版本记录追溯，不把接纳配置当作全程保底配额。TASK/Remote 工作定义与重试身份不因资源更新改变。
 
-## 独立启动
+## 注册到常驻 master
 
-Worker 可以独立启动，不需要 Coordinator 或 PG 数据库：
+Worker 通过现有注册入口启动，不能作为 SQL 提交端，也不提供独立 serve 部署模式：
 
 ```sh
 CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
-  ./build/cspark serve 127.0.0.1 19091 runs/worker-local
+  ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-local
 ./build/cspark worker-stats 127.0.0.1:19091
 ```
 
-Worker 的当前最高任务能力为 Task 5 / Remote 8，并按对应 codec 保留旧格式读取；准入及版本规则见[任务协议](../../reference/protocols/task.md)。已有 `sql --worker HOST:PORT` 和保存计划入口继续使用同一 Worker 执行链路；不提供 master 重启后接续旧查询。Worker 不加载 PG 或决定分布式计划；加入常驻集群使用 `join-worker`，见[集群入口](cluster.md)。独立 `serve` 安装旧 Catalog S3 发布回调；原生表写和普通任务的入口能力分别核对，不从通用文件服务推断所有写入已接入。
-
-SIGINT/SIGTERM 触发停止接收任务、取消在途执行、等待连接退出，然后释放 DuckDB 实例。文件传输和网络读取遵循原超时，S3 发布不确定时仍保留恢复证据；不把退出当作表发布成功或孤儿数据回收。SIGKILL 的进程故障语义保留。
+master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 经 PG frontend 或 master 的集群提交接口进入。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。
 
 ## 模块与调用链
 
@@ -104,7 +102,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 `Worker.AttemptTimings` 使用 incarnation + TaskIdentity 围栏，返回类型化 AttemptTimingsResponse，包含 ready、started_ms、finished_ms、total_ns、input_fetch_ns、task_execute_ns、publication_ns。ready 为 false 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。task_execute_ns 包含原生计算和候选写出；publication_ns 还包含可选表/存储适配与 Shuffle 物理输出整理，不等于业务表提交耗时。
 
-计时覆盖实际执行的成功/失败 Attempt，不依赖 `CSPARK_PROFILE_TASKS`。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
+计时覆盖实际执行的成功/失败 Attempt。旧 SQL Task 的 `CSPARK_PROFILE_TASKS` 文件收集及 Profile RPC 已退役。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
 
 ## 就绪文件消费
 

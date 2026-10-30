@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include <duckdb/storage/buffer_manager.hpp>
@@ -40,9 +41,12 @@ int main() {
         auto task=[&](int id) {
             auto executor=node.open_task();
             TaskSpec spec; spec.identity={"local",0,static_cast<uint32_t>(id),0};
-            spec.operation=TaskOperation::ScanProject; spec.inputs={{data,fs::file_size(data)}};
-            spec.legacy.input_schema=raw_schema(); spec.legacy.output_schema=raw_schema(); spec.output_directory=root/("task-"+std::to_string(id));
-            spec.legacy.local_sql="SELECT user_id,(amount+"+std::to_string(id)+")::BIGINT amount FROM input";
+            spec.inputs={{data,fs::file_size(data)}}; spec.output_directory=root/("task-"+std::to_string(id));
+            spec.local_plan=cspark::test::identity_fragment(raw_schema());
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema=raw_schema();
+            project.expressions={cspark::test::field(raw_schema()[0]),cast_expression(add_expression(cspark::test::field(raw_schema()[1]),integer_expression(id)),DataType{})};
+            spec.local_plan->nodes.push_back(project);spec.local_plan->outputs[0].node=1;
+            spec.input_ports={{0,{0}}};spec.output_ports={{0,OutputLayout::Single,1,0,0}};
             node.execute(spec,*executor);
             return spec;
         };
@@ -53,7 +57,7 @@ int main() {
         {
             auto spec=l;
             spec.output_directory=root/"failed-task";
-            spec.legacy.local_sql="SELECT missing_column FROM input";
+            cspark::test::execution_error(*spec.local_plan);
             auto failing=node.open_task();
             bool failed=false;
             try { node.execute(spec,*failing); } catch (const DuckDBQueryError &) { failed=true; }

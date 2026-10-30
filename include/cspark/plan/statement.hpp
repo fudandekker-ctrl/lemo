@@ -1,12 +1,13 @@
 #pragma once
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
+#include "cspark/plan/source_binding.hpp"
 namespace cspark {
 // Logical statement only: no task graph, data-file bindings or transaction implementation.
 struct StatementPlan {
-    BoundPlan query;
-    std::optional<BoundPlan> insert_target;
+    NativeQuery query;
+    std::optional<SourceBinding> insert_target;
 };
-Schema statement_query_schema(const BoundPlan &);
+Schema statement_query_schema(const NativeQuery &);
 void validate_statement(const StatementPlan &);
 std::string encode_statement(const StatementPlan &);
 StatementPlan decode_statement(const std::string &);

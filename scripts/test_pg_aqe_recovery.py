@@ -88,8 +88,13 @@ def _submission(body):
         files.append({'owner': tokens[cursor+2], 'key': tokens[cursor+3], 'bytes': int(tokens[cursor+4])})
         cursor += 7
     assert int(spec[spec.index('inputs')+1]) == inputs
-    port = spec.index('input_ports'); assert int(spec[port+1]) == 1 and spec[port+2] == 'port'
-    assert int(spec[port+4]) == inputs and list(map(int, spec[port+5:port+5+inputs])) == list(range(inputs))
+    port=spec.index('input_ports');assert int(spec[port+1])==2
+    cursor=port+2;covered=[]
+    for _ in range(2):
+        assert spec[cursor]=='port'
+        count=int(spec[cursor+2]);assert count==3
+        covered.extend(map(int,spec[cursor+3:cursor+3+count]));cursor+=3+count
+    assert sorted(covered)==list(range(inputs))
     return tokens[0], identity, files
 
 
@@ -121,7 +126,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             run([binary, 'cluster-drain', endpoint, member[0]])
     directory = root / 'aqe-crash-worker'; directory.mkdir()
     log = (directory / 'worker.log').open('w')
-    worker = subprocess.Popen([str(binary), 'serve', '127.0.0.1', '0', str(directory)], stdout=log, stderr=log)
+    worker = subprocess.Popen([str(binary.parent / 'worker_server_fixture'), 'serve', '127.0.0.1', '0', str(directory)], stdout=log, stderr=log)
     try:
         deadline = time.monotonic() + 10
         while not (directory / 'endpoint').is_file():
@@ -138,7 +143,14 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             sql = 'SELECT amount,COUNT(*) AS n FROM business.orders WHERE user_id<23 GROUP BY amount'
             expected = [[None if value is None else str(value) for value in row]
                         for row in db.execute(sql.replace('business.orders', 'orders')).fetchall()]
-            assert any(row[0] is None and row[1] == '4' for row in expected)
+            assert any(row[0] is None and row[1]=='4' for row in expected)
+            aggregate_rows,issues,_,_=client.query(sql)
+            assert not issues and Counter(map(tuple,aggregate_rows))==Counter(map(tuple,expected)),(aggregate_rows,issues)
+            # Current native AQE proves terminal two-source INNER Join only.
+            # Keep the original aggregate result and gate a supported coalesced Join.
+            sql='SELECT a.amount,b.user_id FROM business.orders a JOIN business.orders b ON a.user_id=b.user_id WHERE a.user_id<23'
+            expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders','orders')).fetchall()]
+            assert any(row[0] is None and row[1]=='0' for row in expected)
 
             # Hold a completed companion's result Portal so its advisory files
             # can be copied before normal QueryService cleanup removes the job.
@@ -162,14 +174,14 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             same_scope = lambda event: event['stage'] == scope['stage'] and event['revision'] == scope['revision']
             assert any(same_scope(event) and event['phase'] == 'candidate' and event['rule'] == 'coalesce' and event['outcome'] == 'selected' for event in events[:activation]), diagnostics
             inputs = [event for event in events[:activation] if same_scope(event) and event['phase'] == 'input-snapshot' and event['outcome'] == 'observed']
-            assert len(inputs) == 1 and inputs[0]['source_stage'] is not None and inputs[0]['generation'] > 0 and inputs[0]['blocks'] == 3, diagnostics
+            assert len(inputs)==2 and len({e['source_stage'] for e in inputs})==2 and all(e['source_stage'] is not None and e['generation']>0 and e['blocks']==3 for e in inputs),diagnostics
             previous = -1
             for phase in ('proof-validation', 'output-install', 'stage-install', 'coordinator-install'):
                 completed = [i for i, event in enumerate(events[:activation]) if same_scope(event) and event['phase'] == phase and event['outcome'] == 'completed']
                 assert len(completed) == 1 and previous < completed[0], (phase, diagnostics)
                 previous = completed[0]
             assert not any(event['phase'] in ('publication', 'writer-install') for event in events), diagnostics
-            producer, consumer = inputs[0]['source_stage'], scope['stage']
+            producers,consumer=[e['source_stage'] for e in inputs],scope['stage']
             original_tasks = _task_counts(companion_plan.read_text()); assert original_tasks[consumer] == 3
             evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
             for name in ('execution.plan', 'aqe-diagnostics.json', 'optimizer-feedback.txt'):
@@ -198,9 +210,11 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             for body in submissions:
                 session, identity, files = _submission(body)
                 assert session == incarnation and identity[0] == query and identity[1] == consumer and identity[2] == 0
-                assert len(files) == inputs[0]['blocks'] == 3 and len({file['key'] for file in files}) == 3
-                prefix = 'q' + query.encode().hex() + '-stage-' + str(producer) + '-'
-                assert all(file['owner'] == gate.endpoint and file['key'].startswith(prefix) for file in files), files
+                assert len(files)==sum(e['blocks'] for e in inputs)==6 and len({file['key'] for file in files})==6
+                for producer in producers:
+                    prefix='q'+query.encode().hex()+'-stage-'+str(producer)+'-'
+                    assert sum(file['key'].startswith(prefix) for file in files)==3,files
+                assert all(file['owner']==gate.endpoint for file in files),files
                 _unknown_consumer(actual, incarnation, identity)
                 submitted.append({'identity': list(identity), 'exchange_blocks': files})
             original_digest = hashlib.sha256(plans[0].read_bytes()).hexdigest()
@@ -213,7 +227,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             rows, errors, _, _ = client.read_until(b'Z'); assert not rows and errors and errors[0]['C'] == '08006', (rows, errors)
             rejected = subprocess.run([str(binary), 'resume-query', str(job), query, gate.endpoint], text=True, capture_output=True, timeout=10)
             (root/'aqe-crash-resume-rejected.log').write_text(rejected.stdout+rejected.stderr)
-            assert rejected.returncode == 2 and 'cspark serve' in rejected.stderr, (rejected.returncode, rejected.stderr)
+            assert rejected.returncode == 2 and 'coordinator-serve' in rejected.stderr, (rejected.returncode, rejected.stderr)
             assert not (job/'result.parquet').exists() and not (job/'result-remote.txt').exists()
             assert hashlib.sha256(plans[0].read_bytes()).hexdigest() == original_digest
             for name, digest in companion_hashes.items(): assert hashlib.sha256((evidence/name).read_bytes()).hexdigest() == digest
@@ -227,7 +241,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert not list((directory / ('session-' + incarnation) / 'tasks').glob('q' + query.encode().hex() + '-*'))
             (root/'main-path-aqe-crash.json').write_text(json.dumps({
                 'sql': sql, 'query': query, 'companion_query': companion_query, 'job': str(job),
-                'consumer': consumer, 'producer': producer, 'blocked_attempt': [task, attempt],
+                'consumer': consumer, 'producers': producers, 'blocked_attempt': [task, attempt],
                 'original_tasks': original_tasks, 'gated_single_consumer_blocks': submitted,
                 'worker_confirmed_unsubmitted_before_and_after_kill': True,
                 'companion_aqe_scope': {'stage': scope['stage'], 'revision': scope['revision']},

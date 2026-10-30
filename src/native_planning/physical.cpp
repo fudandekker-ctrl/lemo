@@ -742,9 +742,9 @@ const std::map<p::PhysicalNodeKind, p::CapabilityState> &native_physical_capabil
     return capabilities;
 }
 
-NativePhysicalBuild build_native_physical_query(const BoundPlan &query, const TableCatalog &fixed,
+NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
-    validate_bound_plan(query);
+    validate_native_query(query);
     if (!query.native_query || query.native_analysis_only || query.native_query_version < 9)
         unavailable("owned scoped native Query is required; no historical adapter");
     auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
@@ -757,24 +757,4 @@ NativePhysicalBuild build_native_physical_query(const BoundPlan &query, const Ta
     auto plan = state.finish(&query.relational->output_schema);
     return {std::move(session), std::move(plan)};
 }
-NativePhysicalBuild build_native_physical_sql(const std::string &sql, const TableCatalog &fixed,
-                                             const PhysicalBuildOptions &options) {
-    auto admitted = native_query_detail::admit_physical_sql(sql, fixed);
-    auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
-    auto &state = session->state();
-    for (const auto &name : admitted.sources) {
-        const auto &definition = fixed.at(name);
-        require((definition.files.empty() || definition.object_uris.empty()) &&
-            (definition.empty_source ? definition.files.empty() && definition.object_uris.empty() :
-                !definition.files.empty() || !definition.object_uris.empty()), "source needs a fixed input domain");
-        auto proxy = native_query_detail::register_source(*state.connection,
-            NativeTaskSource{state.next_proxy, name, definition.schema}, definition, binding_options(options));
-        state.import_source(proxy, definition);
-        native_query_detail::logical_source(*state.connection, proxy.port)->CreateView(d::Identifier(name), false, true);
-    }
-    state.logical = plan_native_query(*state.connection, std::move(admitted.statement));
-    auto plan = state.finish();
-    return {std::move(session), std::move(plan)};
-}
-
 } // namespace cspark

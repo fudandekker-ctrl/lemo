@@ -26,6 +26,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
     if (hashes) hashes->clear();
     std::vector<std::string> written_hashes;
     validate_task_spec(spec);
+    if (spec.operation != TaskOperation::LocalPlan)
+        throw std::invalid_argument("unsupported task operation");
     if (pipeline && !supports_input_pipeline(spec)) throw std::invalid_argument("task does not support input pipeline");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
@@ -108,8 +110,6 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
                     spec.output_ports.front(), executor, temporary, committed, spec.table_output, mode, &written_hashes);
             else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
                 executor, temporary, committed, hdfs, pipeline, spec.table_output, mode, &written_hashes);
-        } else {
-            manifest.outputs = worker_detail::execute_legacy_task(spec, executor, locations, temporary);
         }
         if (hdfs) {
             const auto stats = hdfs->stats();

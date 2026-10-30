@@ -412,7 +412,7 @@ std::string owner_value_key(const Expression &value) {
     std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
     for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
 }
-d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const BoundPlan &query) {
+d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const NativeQuery &query) {
     std::set<uint32_t> reachable;
     std::function<void(uint32_t)> visit=[&](uint32_t id) {
         if(!reachable.insert(id).second)return;
@@ -627,9 +627,25 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Bo
                 raw_input_alias="__cspark_group_rows_"+std::to_string(id);select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(raw_input_alias));
             }
             for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope));
+            std::map<size_t,size_t> analysis_group_keys;
+            if(query.native_analysis_only)for(size_t group_index=0;group_index<block.groups.size();++group_index) {
+                const auto &group=block.groups[group_index];
+                const auto semantic=native_transparent_analysis_expression(group);
+                if(semantic==group)continue;
+                // Observation wrappers are identity functions, but DuckDB's
+                // correlated-column Binder matches parsed grouping expressions.
+                // Register the identical unwrapped key in this non-executed
+                // Describe plan so correlation can bind the original column.
+                analysis_group_keys.emplace(group_index,select->groups.group_expressions.size());
+                select->groups.group_expressions.push_back(expression(semantic,false,&block.windows,&block.aggregates,true,&scope));
+            }
             for(const auto &indices:block.grouping_sets) {
                 d::GroupingSet grouping_set;
-                for(auto index:indices)grouping_set.insert(d::ProjectionIndex(index));
+                for(auto index:indices) {
+                    grouping_set.insert(d::ProjectionIndex(index));
+                    const auto key=analysis_group_keys.find(index);
+                    if(key!=analysis_group_keys.end())grouping_set.insert(d::ProjectionIndex(key->second));
+                }
                 select->groups.grouping_sets.push_back(std::move(grouping_set));
             }
             if(staged) {
@@ -817,8 +833,8 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     relation->CreateView(d::Identifier(logical_source_name(physical.port)),false,true);
     return physical;
 }
-d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const BoundPlan &query) {return composition_query(connection,query);}
-std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const BoundPlan &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
+d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}
+std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
     std::vector<NativeTaskSource> sources;
     for(size_t i=0;i<query.relational->relations.size();++i) {
         const auto &relation=query.relational->relations[i];const auto found=fixed.find(relation.table);

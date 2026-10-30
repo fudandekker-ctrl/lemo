@@ -62,7 +62,8 @@ def main():
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
-    pending = [ROOT / "include/cspark/plan/bound_plan.hpp",
+    pending = [ROOT / "include/cspark/plan/native_query.hpp",
+               ROOT / "include/cspark/plan/source_binding.hpp",
                *[p for base in (ROOT / "src/frontend", ROOT / "include/cspark/frontend")
                  for p in base.rglob("*") if p.suffix in {".cpp", ".hpp", ".c", ".h"}]]
     seen = set()

@@ -110,3 +110,9 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 同一制品补齐剩余场景时可在独立配置中给出 `cases` 子集，以及 `reuse` 的原远端 `root`、本地 `source_manifest`、`release_manifest`、`native_log`。入口核对运行/fixture/构建源码和三台主机上的全部制品摘要，并确认原 Linux 检查通过后，只读挂载原 release；新运行仍使用新的 root、name 和 output。不得通过复用跳过已变化制品的验证，也不覆盖先前失败报告。
 成员 gRPC 工具：`membership_wire` 是本机双 Worker 协议检查。显式选择 `membership_remote` 前须通过 runner 准备本地 native 制品，生成 `build/.../generated/transport_pb2.py` 并保留 `.deps/grpc-downloads` 固定归档；远端 load image 需预装 grpcio 1.76.0 / protobuf 6.33.0。runner 使用固定 Python，传送生成消息及校验过的归档，远端保持原有资源与故障约束，不自动触发远端测试。
+
+### 显式远程 TPC-DS 观测
+
+`tpcds_remote` 只按名称运行，不随 `all/system` 自动连接环境。操作端先建立 SSH 认证，再以 `CSPARK_TPCDS_REMOTE_CONFIG` 指定不含凭据的 JSON：`output` 是本 checkout 的 `runs/` 子目录，`driver` 是该目录内的观测脚本，`main_commit` 固定被测提交，`queries`、`rounds` 是必须完整记录的查询与轮次。脚本负责独立环境的部署、原始结果、错误、HTML 和 `comparison.json` 收集；构建与环境准备仍调用统一 runner。
+
+先执行 `python3 scripts/run_tests.py --tests tpcds_remote --list`，然后通过同入口执行，按观测总时长设置 `--prepare-timeout`。此项通过仅表示观测及报告完整，不表示 SQL 全部成功、结果一致或性能通过；具体结论必须读取报告中每条查询的状态和比较结果。

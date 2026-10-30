@@ -12,14 +12,7 @@ d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6
 
 在 Linux 中运行（各依赖路径按环境替换）：
 
-```sh
-python3 scripts/test_real_hdfs.py \
-  --hadoop /path/to/hadoop-3.4.2 \
-  --java-home /usr/lib/jvm/java-11-openjdk-arm64 \
-  --binary build/cspark --helper build/hdfs_test \
-  --extensions .deps/duckdb_extensions \
-  --output runs/real-hdfs-new
-```
+旧独立 CLI 验证脚本已随入口退役；当前没有等价的常驻 master 真实服务自动化命令。应通过测试 runner 选择现有 provider/传输用例，不能将其视为真实服务端到端验收。
 
 输出目录必须不存在。脚本只格式化这个新目录中的私有 NameNode，使用随机回环端口，不连接既有 HDFS。按 [Apache 单机配置](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-common/SingleCluster.html) 的独立进程模式启动服务；使用 simple 身份与单副本。退出时只停止自己启动的进程，保留配置、服务日志、命令记录、数据和 `report.json`。脚本清除自身子进程的 HTTP 代理变量，防止本地服务流量经过外部代理。
 

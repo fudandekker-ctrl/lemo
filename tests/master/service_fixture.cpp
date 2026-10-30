@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/executor/executor.hpp"
 #include <iostream>
@@ -40,16 +41,31 @@ int main(int argc,char **argv) {
                     }
                 }
                 cspark::ExecutionPlan plan; cspark::PlanStage stage;
-                stage.operation=cspark::TaskOperation::ScanProject; stage.legacy.input_schema=cspark::raw_schema(); stage.legacy.output_schema=cspark::raw_schema();
-                stage.legacy.local_sql=(sql=="slow" || sql=="slow-many") ? "SELECT user_id,(SELECT SUM(i)::BIGINT FROM range(500000000) t(i)) amount FROM input" : "SELECT * FROM input";
-                stage.tasks={{0,{{file,{}}}, {0, 0}},{1,{{file,{}}}, {0, 0}}};
-                if (sql=="slow-many") for (uint32_t i=2;i<8;++i) stage.tasks.push_back({i,{{file,{}}}, {0, 0}});
-                if (sql=="many") {
+                stage.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
+                if(sql=="slow" || sql=="slow-many")cspark::test::slow_fragment(*stage.local_plan,500000000);
+                uint32_t count=sql=="slow-many"?8:2;
+                if(sql=="many") {
                     if (!partitions || partitions>2048) throw std::invalid_argument("remote fixture partitions outside 1..2048");
-                    stage.tasks.clear();
-                    for (uint32_t i=0;i<partitions;++i) stage.tasks.push_back({i,{{file,{}}}, {0,0}});
+                    count=partitions;
                 }
-                plan.stages={stage}; return plan;
+                for(uint32_t i=0;i<count;++i)stage.tasks.push_back(cspark::test::source_task(i,{{file,{}}}));
+                if(sql=="slow" || sql=="slow-many") {
+                    cspark::LocalPlan merged;cspark::PlanTask result;std::vector<uint32_t> children;
+                    for(uint32_t i=0;i<count;++i) {
+                        auto source=stage;source.id=i;source.tasks={stage.tasks[i]};source.tasks[0].id=0;
+                        plan.stages.push_back(std::move(source));
+                        merged.inputs.push_back({i,cspark::raw_schema()});cspark::LocalPlanNode input;
+                        input.id=i;input.input_port=i;input.schema=cspark::raw_schema();merged.nodes.push_back(input);children.push_back(i);
+                        result.inputs.push_back({{},cspark::ProducerPartition{i,0,0,0}});
+                        result.input_ports.push_back({i,{i},cspark::PartitionReadKind::Narrow,0});
+                    }
+                    cspark::LocalPlanNode combined;combined.id=count;combined.kind=cspark::LocalNodeKind::UnionAll;
+                    combined.children=children;combined.schema=cspark::raw_schema();merged.nodes.push_back(combined);merged.outputs={{0,count,true}};
+                    result.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+                    cspark::PlanStage collector;collector.id=count;collector.local_plan=merged;collector.tasks={result};
+                    plan.stages.push_back(collector);plan.result_stage=count;
+                } else plan.stages={stage};
+                return plan;
             },options,1500);
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         while (true) std::this_thread::sleep_for(std::chrono::seconds(1));

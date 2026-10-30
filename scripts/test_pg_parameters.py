@@ -60,6 +60,11 @@ def check_parameters(client,query,failed,stats,empty_registry,native=False):
     bound('p_numeric',[None],[])
     bind_error('p_numeric',[b'1.5'],'0A000');bind_error('p_numeric',[b'NaN'],'0A000');bind_error('p_numeric',[b'Infinity'],'0A000');bind_error('p_numeric',[b'-Infinity'],'0A000')
     if native:
+        sql='SELECT $1 AS value FROM business.orders WHERE user_id=1'
+        body=b'p_numeric_unconstrained\0'+sql.encode()+b'\0'+struct.pack('!HI',1,1700)
+        client.socket.sendall(packet(b'P',body)+packet(b'S'))
+        rows,issues,_,_=client.read_until(b'Z')
+        assert not rows and issues and issues[0]['C']=='0A000' and 'numeric_output_typmod' in issues[0]['M'],(sql,rows,issues)
         # Native public DECIMAL results have a fixed scale before any Bind.
         # Unconstrained NUMERIC remains tested above as an integral predicate parameter.
         parse('p_numeric_projection','SELECT CAST($1 AS numeric(18,2)) AS value FROM business.orders WHERE user_id=1',(1700,))

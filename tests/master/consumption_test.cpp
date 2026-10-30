@@ -1,6 +1,8 @@
+#include "../task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/query_service.hpp"
-#include "cspark/master/planning.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -68,7 +70,7 @@ private:
                 " 5 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
-            const auto key=remote_task_key(request.spec.identity)+"-part-0";
+            const auto key=remote_task_key(request.spec.identity)+"-port-0-part-0";
             ResultManifest result{request.spec.identity,request.spec.operation,{{0,fs::path("/objects")/key,20,fs::file_size(file_)}}};
             {std::lock_guard<std::mutex> lock(mutex_);result_=result;++submissions_;}
             server_.publish(key,file_);return {0,"accepted"};
@@ -139,10 +141,10 @@ private:
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
-        [&](const BoundPlan &,uint32_t,const std::string &) {
+        [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
-            stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
+            stage.local_plan=cspark::test::identity_fragment(raw_schema());
+            stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
     FixtureClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
@@ -176,10 +178,10 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
-        [&](const BoundPlan &,uint32_t,const std::string &) {
+        [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
-            stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
+            stage.local_plan=cspark::test::identity_fragment(raw_schema());
+            stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
@@ -208,11 +210,11 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
         const auto directory=root/std::to_string(static_cast<int>(race));
         NetworkOptions options;options.rpc_timeout_ms=5000;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",{},options,10000,
-            [&](const BoundPlan &,uint32_t,const std::string &) {
+            [&](const NativeQuery &,uint32_t,const std::string &) {
                 ExecutionPlan plan;plan.partition_count=1;
-                PlanStage stage;stage.operation=TaskOperation::ScanProject;
-                stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();stage.legacy.local_sql="SELECT * FROM input";
-                stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
+                PlanStage stage;stage.operation=TaskOperation::LocalPlan;
+                stage.local_plan=cspark::test::identity_fragment(raw_schema());
+                stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
         FixtureClient client(service.endpoint(),2000);
@@ -278,20 +280,17 @@ int main(){
     try {
         fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, i::BIGINT AS amount FROM range(20) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-        BoundPlan plan;plan.source_name="orders";plan.source_schema=raw_schema();
-        BoundPlanNode scan;scan.id=1;scan.kind=BoundNodeKind::Scan;
-        BoundPlanNode project;project.id=2;project.kind=BoundNodeKind::Project;project.input=1;
-        for(const auto &field:raw_schema()){PlanExpression expr;expr.field_id=field.id;project.outputs.push_back({field,expr});}
-        plan.nodes={scan,project};const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolved{0};
+        const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));
+        const auto wire=encode_native_query(plan);std::atomic<unsigned> resolved{0};
         capability_rejection(root/"capability",file,wire);
         retention_recovery(root/"retention-recovery",file,wire);
         retention_recovery(root/"retention-permanent",file,wire,true);
         terminal_races(root/"terminal-races",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
-            [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal){
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
                 if(principal=="gated")std::this_thread::sleep_for(std::chrono::milliseconds(1200));
-                return lower_bound_plan(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
+                return compile_native_query(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
             },{500,20});
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
         WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);

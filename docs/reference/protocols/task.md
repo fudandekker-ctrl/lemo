@@ -1,5 +1,7 @@
 # Task、LocalPlan、远端封装与结果协议
 
+Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），C++ 与 Protobuf 均保留该操作码原值 9。旧 SQL Task 操作与载荷已删除，Task v1、Result v1 和旧操作名明确拒绝；不存在测试专用 SQL Worker。Protobuf TaskSpec 字段 8 及旧操作名/编号保留为不可复用项，携带旧字段 8 的请求拒绝。
+
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
 内部 RPC 使用生成的 Protobuf TaskSpec、LocalPlan、RemoteTask、ResultManifest；方法定义见[transport](transport.md)。以下版本号描述独立保存格式及 inventory 的能力门禁，不是网络文本信封。
@@ -21,6 +23,8 @@
 
 下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote8类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
 
+旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
+
 ## 身份与发布
 
 Worker 接纳后的行为与本地成功条件见[执行功能契约](../../design/worker.md#task-execution-contract)，LocalPlan 到单机 engine 的组件链路及代码问题见[执行架构](../../design/worker.md#task-execution-architecture)。
@@ -35,7 +39,7 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 
 | 版本 | 新增内容 |
 |---|---|
-| v1 | 显式历史 SQL Task；旧操作和模分区规则按原意义读取 |
+| v1 | 已退役，拒绝解码；不保留 SQL Task 或旧模分区规则 |
 | v2 | `local_plan`、多端口类型化输出和原生计算 |
 | v3 | 输入的单文件半开行号范围 `[begin,end)`；空输入不带范围 |
 | v4 | 表输出端口与目标 Schema，使用目标字段 ID 写 Parquet |

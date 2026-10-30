@@ -6,7 +6,7 @@
 
 - `bound_plan.hpp/.cpp`：独立版本化公共结构与有界文本 codec，稳定字段 ID、精确来源身份、类型/NULL/能力校验。
 - `tools/pg_frontend/compile.py` / `adapt.py`：真实 PG analyze/rewrite/planner 和已有 Plan/Expr 导出，经显式转换产生公共计划。PG 仍为固定五字段映射、私有实例及模拟成本统计；不会将实验 JSON 原样当作公共 API。
-- `sql` / `explain --bound-plan`：显式公共入口，Catalog 按计划 revision pin 并核对完整快照；本地文件按现有内容指纹机制执行。拒绝无静默 fallback。
+- `sql` / `explain --native-query`：显式公共入口，Catalog 按计划 revision pin 并核对完整快照；本地文件按现有内容指纹机制执行。拒绝无静默 fallback。
 - 全局 SUM 为多个局部任务加一个最终消费者，结果 DECIMAL(38,0)，无有效输入返回一行 NULL，局部/最终结果均作 38 位范围检查，失败不发布结果。
 - 完整 PG→真实五类型 Iceberg→Catalog→两个 Worker 的验证发现现有扫描器缺少 INTEGER/DATE 映射；补齐 int/date 两个映射，复用已有执行类型支持。未升级依赖或改变持久协议。
 

@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "cspark/plan/plan.hpp"
 #include <stdexcept>
 #include <functional>

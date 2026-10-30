@@ -1,6 +1,6 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/protocol/task.hpp"
-#include "cspark/master/relational_planning.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
@@ -30,6 +30,15 @@ template <class F> void rejects_at(F action,int line) {
     checked(rejected,line);
 }
 #define rejects(...) rejects_at((__VA_ARGS__),__LINE__)
+void check_adaptive_revision(const ExecutionPlan &original,const Materialization &source,
+    const CoalescedResultPlan &decision,const Materialization *secondary=nullptr,
+    const NativeAdaptiveInspector &inspector={}) {
+    AdaptivePlanState state(original,decision.query_id,inspector);
+    check(state.append(original,source,decision,secondary));
+    const auto validated=state.validated_plan();
+    MaterializationState installed(original,decision.query_id,decision.original_plan_sha256);
+    installed.replace_unstarted_tasks(decision.plan,decision.revised_stages,nullptr,&validated);
+}
 SelectedTaskOutput tracked(const ResultManifest &manifest) {
     SelectedTaskOutput value{manifest,{}, {}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
     for (const auto &file:manifest.outputs) {
@@ -139,10 +148,10 @@ void tracker_ports() {
 }
 
 void tracker_table_handoff() {
-    auto plan=cspark::legacy::scan_plan({"/tmp/source"},1);
-    auto &stage=plan.stages[0];stage.operation=TaskOperation::WriteTable;
+    auto plan=cspark::test::partitioned_scan({"/tmp/source"},1);
+    auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
     OutputTracker tracker(plan,"q",std::string(64,'a'));
-    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::WriteTable,{{0,"/objects/table",1,30}}};
+    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::LocalPlan,{{0,"/objects/table",1,30}},true};
     auto value=tracked(manifest);value.sources.clear();
     value.publication=PublishedTableOutput{manifest.identity,{{"127.0.0.1",9003},"request","s3://bucket/table"},
         1,30,value.sha256[0],value.worker.endpoint,value.worker.incarnation};
@@ -171,7 +180,7 @@ void adaptive_diagnostic_contract() {
     std::ostringstream out;log.write(out);check(out.str().find("\"advisory\":true")!=std::string::npos && out.str().find("failed")!=std::string::npos);
 }
 void adaptive_coalescing() {
-    auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
+    auto plan = cspark::test::aggregate_tasks({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
     // Exercise actual rowwise successors rather than assuming the normal SUM
     // lowering manufactures redundant Project Stages after its final aggregate.
     for(unsigned step=0;step<2;++step) {
@@ -252,12 +261,7 @@ void adaptive_coalescing() {
     check(!coalesce_result_partitions(consumer_override, materialized, 25));
     const auto saved = encode_plan(decision->plan, "adaptive");
     check(encode_plan(decode_plan(saved, "adaptive"), "adaptive") == saved);
-    save_coalesced_result_plan(directory, plan, materialized, *decision);
-    std::vector<AttemptCheckpoint> receipts;
-    for (const auto &manifest : manifests) {
-        AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest;
-        receipts.push_back(std::move(receipt));
-    }
+    check_adaptive_revision(plan,materialized,*decision);
     const auto override_directory = directory / "producer-override";
     fs::create_directories(override_directory);
     save_plan(override_directory / "execution.plan", producer_override, "adaptive");
@@ -266,18 +270,7 @@ void adaptive_coalescing() {
     const auto &override_view = override_runtime.commit(parent_id, manifests);
     const auto replayable = coalesce_result_partitions(producer_override, override_view, 25);
     check(replayable.has_value());
-    save_coalesced_result_plan(override_directory, producer_override, override_view, *replayable);
-    const auto replayed = load_coalesced_result_plan(override_directory, producer_override, "adaptive", receipts);
-    check(replayed && encode_plan(*replayed, "adaptive") == encode_plan(replayable->plan, "adaptive"));
-    const auto restored = load_coalesced_result_plan(directory, plan, "adaptive", receipts);
-    check(restored && encode_plan(*restored, "adaptive") == saved);
-    auto missing_receipt = receipts; missing_receipt.pop_back();
-    rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", missing_receipt); });
-    receipts[0].invalidated = true; // Historical proof is not authorization to reuse current outputs.
-    check(load_coalesced_result_plan(directory, plan, "adaptive", receipts).has_value());
-    fs::permissions(directory/"result-coalescing.plan",fs::perms::owner_write,fs::perm_options::add);
-    { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing";check(bool(file)); }
-    rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", receipts); });
+    check_adaptive_revision(producer_override,override_view,*replayable);
     AqeTelemetry activation_observed(true);
     runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages, &activation_observed);
     check(activation_observed.metrics()[AqeTelemetry::ContractEncodeCompare].calls == 1);
@@ -326,12 +319,7 @@ void adaptive_coalescing() {
     const auto chain_directory = directory / "chain";
     fs::create_directories(chain_directory);
     save_plan(chain_directory / "execution.plan", plan, "adaptive");
-    save_coalesced_result_plan(chain_directory, plan, map_view, *chain);
-    receipts.clear();
-    for (const auto &manifest : map_outputs) {
-        AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest; receipts.push_back(std::move(receipt));
-    }
-    check(encode_plan(*load_coalesced_result_plan(chain_directory, plan, "adaptive", receipts), "adaptive") == encode_plan(chain->plan, "adaptive"));
+    check_adaptive_revision(plan,map_view,*chain);
     const auto final = std::find_if(chain->plan.stages.begin(),chain->plan.stages.end(),[&](const auto &s) {return s.id == chain->plan.result_stage;});
     const auto next_parent_id = final->tasks[0].inputs[0].producer->stage_id;
     const auto next_parent = std::find_if(chain->plan.stages.begin(),chain->plan.stages.end(),[&](const auto &s) {return s.id == next_parent_id;});
@@ -339,21 +327,22 @@ void adaptive_coalescing() {
     for (const auto &task : next_parent->tasks) {
         ResultManifest manifest{{"adaptive",next_parent_id,task.id,0},next_parent->operation,{}};
         for (const auto &port : task.output_ports) manifest.outputs.push_back({port.partition,"/tmp/next-"+std::to_string(task.id),5,10,port.port});
-        next_outputs.push_back(manifest); AttemptCheckpoint proof; proof.identity = manifest.identity; proof.selected = manifest; receipts.push_back(std::move(proof));
+        next_outputs.push_back(manifest);
     }
     MaterializationState next_state(chain->plan,"adaptive",fingerprint_local_file(chain_directory/"execution.plan").sha256);
     const auto next_view = next_state.commit(next_parent_id,next_outputs);
     const auto next = coalesce_result_partitions(chain->plan,next_view,100);
     check(next && next->task_groups.size() == 1);
-    check(save_adaptive_result_plan(chain_directory,chain->plan,next_view,*next,receipts));
-    check(fs::is_regular_file(chain_directory/"adaptive-revisions/1.plan"));
-    const auto combined = load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);
-    check(combined && encode_plan(*combined,"adaptive") == encode_plan(next->plan,"adaptive"));
     const auto incremental_directory = directory/"incremental";
     fs::create_directories(incremental_directory);
     save_plan(incremental_directory/"execution.plan",plan,"adaptive");
     const auto original_bytes = fingerprint_local_file(incremental_directory/"execution.plan").sha256;
-    AdaptivePlanWriter writer(incremental_directory,plan,"adaptive");
+    AdaptivePlanState writer(plan,"adaptive");
+    const auto check_live_plan = [&](const ExecutionPlan &expected) {
+        MaterializationState installed(expected,"adaptive",original_bytes);
+        const auto evidence=writer.validated_plan();
+        installed.replace_unstarted_tasks(expected,{},nullptr,&evidence);
+    };
     AdaptivePlanState live_state(plan,"adaptive");
     check(live_state.append(plan,map_view,*chain));
     rejects([&]{live_state.append(plan,map_view,*chain);});
@@ -405,7 +394,7 @@ void adaptive_coalescing() {
     check(alias_wire==encode_plan(aliased,"adaptive"));
     check(same_adaptive_plan(codec_snapshot,decode_plan(alias_wire,"adaptive")));
     check(same_adaptive_plan(codec_snapshot,aliased));
-    AdaptivePlanWriter alias_writer(alias_directory,aliased,"adaptive");
+    AdaptivePlanState alias_writer(aliased,"adaptive");
     MaterializationState alias_state(aliased,"adaptive",original_bytes);
     ++mutable_expression->integer;
     check(!same_adaptive_plan(codec_snapshot,aliased));
@@ -415,22 +404,16 @@ void adaptive_coalescing() {
     AqeTelemetry record_observed(true);
     record_observed.context(chain->consumer_stage,1);
     auto wrong = *chain; wrong.producer_generation++;
-    AdaptiveDiagnostics journal_diagnostics;journal_diagnostics.context(chain->consumer_stage,1);
-    rejects([&] {writer.append(plan,map_view,wrong,nullptr,&record_observed,&journal_diagnostics);});
-    check(journal_diagnostics.count(AdaptivePhase::CandidateValidation,AdaptiveOutcome::Failed)==1);
-    check(journal_diagnostics.count(AdaptivePhase::Publication,AdaptiveOutcome::Completed)==0);
-    check(record_observed.metrics()[AqeTelemetry::RecordAppend].errors == 1);
+    rejects([&] {writer.append(plan,map_view,wrong,nullptr,&record_observed);});
     check(record_observed.metrics()[AqeTelemetry::RecordCandidate].errors == 1);
     check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 0);
+    check_live_plan(plan);
     check(!fs::exists(incremental_directory/"result-coalescing.plan"));
     auto unrelated = *chain; unrelated.plan.strategy_reason += "changed";
     rejects([&] {writer.append(plan,map_view,unrelated);});
-    check(!fs::exists(incremental_directory/"result-coalescing.plan"));
-    check(writer.append(plan,map_view,*chain,nullptr,&record_observed,&journal_diagnostics));
-    check(journal_diagnostics.count(AdaptivePhase::CandidateValidation,AdaptiveOutcome::Completed)==1);
-    check(journal_diagnostics.count(AdaptivePhase::Publication,AdaptiveOutcome::Completed)==1);
-    check(journal_diagnostics.count(AdaptivePhase::WriterInstall,AdaptiveOutcome::Completed)==1);
-    check(journal_diagnostics.count(AdaptivePhase::Activation,AdaptiveOutcome::Completed)==0); // Persistence is not activation.
+    check_live_plan(plan);
+    check(writer.append(plan,map_view,*chain,nullptr,&record_observed));
+    check_live_plan(chain->plan);
     rejects([&] {writer.append(plan,map_view,*chain);});
     const auto validated = writer.validated_plan();
     MaterializationState fast(plan,"adaptive",original_bytes);
@@ -490,45 +473,9 @@ void adaptive_coalescing() {
     check(writer.append(chain->plan,next_view,*next,nullptr,&record_observed));
     check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 2);
     check(record_observed.metrics()[AqeTelemetry::RecordSnapshotDecode].calls == 0);
-    check(record_observed.metrics()[AqeTelemetry::RecordPreviousDigest].calls == 1);
-    check(record_observed.metrics()[AqeTelemetry::RecordPublish].calls == 2);
-    check(record_observed.metrics()[AqeTelemetry::RecordInstall].calls == 2);
-    // The reused canonical encoding must preserve the existing persisted chain
-    // byte for byte, including both the initial record and later revisions.
-    for (const auto &record : {"result-coalescing.plan", "adaptive-revisions/1.plan"})
-        check(fingerprint_local_file(incremental_directory/record).sha256 ==
-            fingerprint_local_file(chain_directory/record).sha256);
-    const auto incremental = load_coalesced_result_plan(incremental_directory,plan,"adaptive",receipts);
-    check(incremental && encode_plan(*incremental,"adaptive") == encode_plan(next->plan,"adaptive"));
+    check_live_plan(next->plan);
+    check(!fs::exists(incremental_directory/"result-coalescing.plan") && !fs::exists(incremental_directory/"adaptive-revisions"));
     check(fingerprint_local_file(incremental_directory/"execution.plan").sha256 == original_bytes);
-    rejects([&] {AdaptivePlanWriter reopened(incremental_directory,plan,"adaptive");});
-    auto incomplete = receipts; incomplete.pop_back();
-    rejects([&] {load_coalesced_result_plan(incremental_directory,plan,"adaptive",incomplete);});
-    auto missing_next = receipts; missing_next.pop_back();
-    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",missing_next);});
-    rejects([&] {save_adaptive_result_plan(chain_directory,chain->plan,next_view,*next,receipts);});
-    fs::rename(chain_directory/"adaptive-revisions/1.plan",chain_directory/"adaptive-revisions/2.plan");
-    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
-    fs::rename(chain_directory/"adaptive-revisions/2.plan",chain_directory/"adaptive-revisions/1.plan");
-    {std::ofstream pending(chain_directory/"adaptive-revisions/2.plan.tmp");pending << "unpublished";}
-    check(load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts).has_value());
-    fs::remove(chain_directory/"adaptive-revisions/2.plan.tmp");
-    const auto revision = chain_directory/"adaptive-revisions/1.plan";
-    fs::permissions(revision,fs::perms::owner_write,fs::perm_options::add);
-    std::ifstream revision_input(revision,std::ios::binary);
-    const std::string revision_text{std::istreambuf_iterator<char>(revision_input),std::istreambuf_iterator<char>()}; revision_input.close();
-    auto wrong_previous = revision_text;
-    const auto previous_digest = fingerprint_local_file(chain_directory/"result-coalescing.plan").sha256;
-    const auto digest_at = wrong_previous.find(previous_digest); check(digest_at != std::string::npos);
-    wrong_previous[digest_at] = wrong_previous[digest_at] == 'a' ? 'b' : 'a';
-    {std::ofstream corrupt(revision,std::ios::binary);corrupt << wrong_previous;}
-    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
-    {std::ofstream restore(revision,std::ios::binary);restore << revision_text;}
-    fs::rename(chain_directory/"result-coalescing.plan",chain_directory/"initial-removed");
-    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
-    fs::rename(chain_directory/"initial-removed",chain_directory/"result-coalescing.plan");
-    {std::ofstream corrupt(revision,std::ios::app);corrupt << "trailing";}
-    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
     StageExecutionState lifecycle(plan, "adaptive");
     for (auto id : validate_plan(plan)) {
         if (id == consumer->id) break;
@@ -615,13 +562,13 @@ void native_adaptive_contracts() {
     namespace fs=std::filesystem;const auto dir=fs::temp_directory_path()/("cspark-native-aqe-unit-"+std::to_string(getpid()));fs::create_directories(dir);
     struct Cleanup{fs::path path;~Cleanup(){std::error_code error;fs::remove_all(path,error);}} cleanup{dir};
     save_plan(dir/"execution.plan",plan,"native-aqe");const auto digest=fingerprint_local_file(dir/"execution.plan").sha256;
-    std::vector<Materialization> views;std::vector<AttemptCheckpoint> receipts;
+    std::vector<Materialization> views;
     for(uint32_t side=1;side<=2;++side) {
         std::vector<ResultManifest> manifests;
         for(const auto &task:plan.stages[side-1].tasks) {
             ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
             for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-aqe-block-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,10,0});
-            manifests.push_back(manifest);AttemptCheckpoint receipt;receipt.identity=manifest.identity;receipt.selected=manifest;receipts.push_back(receipt);
+            manifests.push_back(manifest);
         }MaterializationState state(plan,"native-aqe",digest);views.push_back(state.commit(side,manifests));
     }
     check(!coalesce_join_partitions(plan,3,views[0],views[1]));
@@ -635,18 +582,17 @@ void native_adaptive_contracts() {
     auto bad_inspector=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->broadcast_fragment.payload="changed";return proof;};
     rejects([&]{coalesce_join_partitions(plan,3,views[0],views[1],1000,bad_inspector);});
     AdaptivePlanState live(plan,"native-aqe",inspector);check(live.append(plan,views[0],*broadcast,&views[1]));
-    AdaptivePlanWriter writer(dir,plan,"native-aqe",inspector);check(writer.append(plan,views[0],*broadcast,&views[1]));
-    const auto restored=load_coalesced_result_plan(dir,plan,"native-aqe",receipts,inspector);
-    check(restored && encode_plan(*restored,"native-aqe")==encode_plan(broadcast->plan,"native-aqe"));
-    rejects([&]{load_coalesced_result_plan(dir,plan,"native-aqe",receipts);});
+    check_adaptive_revision(plan,views[0],*broadcast,&views[1],inspector);
+    AdaptivePlanState uninspected(plan,"native-aqe");
+    rejects([&]{uninspected.append(plan,views[0],*broadcast,&views[1]);});
     auto stale=views[0];stale.generation=0;rejects([&]{coalesce_join_partitions(plan,3,stale,views[1],1000,inspector);});
-    std::vector<Materialization> skew_views;std::vector<AttemptCheckpoint> skew_receipts;
+    std::vector<Materialization> skew_views;
     for(uint32_t side=1;side<=2;++side) {
         std::vector<ResultManifest> manifests;
         for(const auto &task:plan.stages[side-1].tasks) {
             ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
             for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-skew-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,bucket?10ULL:1000ULL,0});
-            manifests.push_back(manifest);AttemptCheckpoint receipt;receipt.identity=manifest.identity;receipt.selected=manifest;skew_receipts.push_back(receipt);
+            manifests.push_back(manifest);
         }
         MaterializationState state(plan,"native-aqe",digest);skew_views.push_back(state.commit(side,manifests));
     }
@@ -681,14 +627,12 @@ void native_adaptive_contracts() {
     rejects([&]{split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,bad_skew);});
     const auto skew_dir=dir/"skew";fs::create_directories(skew_dir);save_plan(skew_dir/"execution.plan",plan,"native-aqe");
     AdaptivePlanState skew_live(plan,"native-aqe",inspector);check(skew_live.append(plan,skew_views[0],*skew,&skew_views[1]));
-    AdaptivePlanWriter skew_writer(skew_dir,plan,"native-aqe",inspector);check(skew_writer.append(plan,skew_views[0],*skew,&skew_views[1]));
-    const auto skew_restored=load_coalesced_result_plan(skew_dir,plan,"native-aqe",skew_receipts,inspector);
-    check(skew_restored && encode_plan(*skew_restored,"native-aqe")==encode_plan(skew->plan,"native-aqe"));
-    rejects([&]{load_coalesced_result_plan(skew_dir,plan,"native-aqe",skew_receipts);});
+    check_adaptive_revision(plan,skew_views[0],*skew,&skew_views[1],inspector);
+    rejects([&]{uninspected.append(plan,skew_views[0],*skew,&skew_views[1]);});
 
 }
 void adaptive_join_coalescing() {
-    const auto plan = inner_join_plan({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
+    const auto plan = cspark::test::join_tasks({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
         {"/tmp/join-right-a.parquet", "/tmp/join-right-b.parquet"}, 4);
     const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
         return stage.local_plan && std::any_of(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
@@ -702,7 +646,6 @@ void adaptive_join_coalescing() {
     save_plan(directory / "execution.plan", plan, "join-adaptive");
     const auto digest = fingerprint_local_file(directory / "execution.plan").sha256;
     std::vector<Materialization> views;
-    std::vector<AttemptCheckpoint> receipts;
     size_t producers = 0;
     for (const auto &port : join->tasks[0].input_ports) {
         const auto id = join->tasks[0].inputs[port.inputs[0]].producer->stage_id;
@@ -718,9 +661,6 @@ void adaptive_join_coalescing() {
         }
         MaterializationState state(plan, "join-adaptive", digest);
         views.push_back(state.commit(id, manifests));
-        for (const auto &manifest : manifests) {
-            AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest; receipts.push_back(std::move(receipt));
-        }
     }
     const auto decision = coalesce_join_partitions(plan, join->id, views[0], views[1], producers*20+1);
     const auto broadcast = broadcast_join_partitions(plan, join->id, views[0], views[1]);
@@ -769,7 +709,7 @@ void adaptive_join_coalescing() {
     check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<join->tasks.size());
     rejects([&]{set_adaptive_rule(policy,"unknown",true);});
     {
-        const auto sparse_plan=inner_join_plan({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
+        const auto sparse_plan=cspark::test::join_tasks({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
         const auto consumer=std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[](const auto &s){
             return s.local_plan && std::any_of(s.local_plan->nodes.begin(),s.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::InnerJoin;});});
         check(consumer!=sparse_plan.stages.end());
@@ -809,11 +749,7 @@ void adaptive_join_coalescing() {
     }
     const auto broadcast_directory = directory / "broadcast"; fs::create_directory(broadcast_directory);
     save_plan(broadcast_directory / "execution.plan", plan, "join-adaptive");
-    save_coalesced_result_plan(broadcast_directory, plan, views[0], *broadcast, &views[1]);
-    const auto broadcast_restored = load_coalesced_result_plan(broadcast_directory, plan, "join-adaptive", receipts);
-    check(broadcast_restored && encode_plan(*broadcast_restored, "join-adaptive") == encode_plan(broadcast->plan, "join-adaptive"));
-    auto missing_broadcast_receipt = receipts; missing_broadcast_receipt.pop_back();
-    rejects([&] { load_coalesced_result_plan(broadcast_directory, plan, "join-adaptive", missing_broadcast_receipt); });
+    check_adaptive_revision(plan,views[0],*broadcast,&views[1]);
     auto partial_broadcast = broadcast->plan;
     auto &partial_join = *std::find_if(partial_broadcast.stages.begin(), partial_broadcast.stages.end(), [&](const auto &s) { return s.id == join->id; });
     partial_join.tasks[0].input_ports[1].inputs.pop_back();
@@ -843,16 +779,14 @@ void adaptive_join_coalescing() {
     check(fused_broadcast && !coalesce_join_partitions(fused, join->id, fused_views[0], fused_views[1]));
     const auto changed_join = std::find_if(fused_broadcast->plan.stages.begin(), fused_broadcast->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
     check(encode_local_plan(*changed_join->local_plan) == encode_local_plan(*fused_join.local_plan) && changed_join->tasks.size() == fused_join.tasks.size());
-    save_coalesced_result_plan(fused_directory, fused, fused_views[0], *fused_broadcast, &fused_views[1]);
-    const auto fused_restored = load_coalesced_result_plan(fused_directory, fused, "join-adaptive", receipts);
-    check(fused_restored && encode_plan(*fused_restored, "join-adaptive") == encode_plan(fused_broadcast->plan, "join-adaptive"));
+    check_adaptive_revision(fused,fused_views[0],*fused_broadcast,&fused_views[1]);
     auto skew_plan = plan;
     skew_plan.stages.erase(std::remove_if(skew_plan.stages.begin(), skew_plan.stages.end(), [&](const auto &s) { return !needed.count(s.id); }), skew_plan.stages.end());
     skew_plan.result_stage = join->id; skew_plan.result_port = join->local_plan->outputs[0].id;
     const auto skew_directory = directory / "skew"; fs::create_directory(skew_directory);
     save_plan(skew_directory / "execution.plan", skew_plan, "join-adaptive");
     const auto skew_digest = fingerprint_local_file(skew_directory / "execution.plan").sha256;
-    auto skew_views = views; std::vector<AttemptCheckpoint> skew_receipts;
+    auto skew_views = views;
     for (size_t side = 0; side < skew_views.size(); ++side) {
         auto &view = skew_views[side];
         std::map<uint32_t, ResultManifest> selected;
@@ -865,7 +799,6 @@ void adaptive_join_coalescing() {
         std::vector<ResultManifest> manifests;
         for (const auto &entry : selected) {
             manifests.push_back(entry.second);
-            AttemptCheckpoint receipt; receipt.identity = entry.second.identity; receipt.selected = entry.second; skew_receipts.push_back(std::move(receipt));
         }
         view.statistics = summarize_stage(skew_plan, "join-adaptive", skew_digest, parent->id, manifests);
     }
@@ -886,9 +819,7 @@ void adaptive_join_coalescing() {
     check(hot_tasks == 2 && probe_blocks.size() == skew_views[0].blocks.size());
     const auto skew_wire = encode_plan(skew->plan, "join-adaptive");
     check(skew_wire.rfind("CSPARK_EXECUTION_PLAN 6\n",0) == 0 && encode_plan(decode_plan(skew_wire,"join-adaptive"),"join-adaptive") == skew_wire);
-    save_coalesced_result_plan(skew_directory, skew_plan, skew_views[0], *skew, &skew_views[1]);
-    const auto skew_restored = load_coalesced_result_plan(skew_directory, skew_plan, "join-adaptive", skew_receipts);
-    check(skew_restored && encode_plan(*skew_restored,"join-adaptive") == skew_wire);
+    check_adaptive_revision(skew_plan,skew_views[0],*skew,&skew_views[1]);
     auto bad_skew = skew->plan;
     auto &bad_stage = *std::find_if(bad_skew.stages.begin(), bad_skew.stages.end(), [&](const auto &s) { return s.id == join->id; });
     bad_stage.tasks[1].inputs[0] = bad_stage.tasks[0].inputs[0];
@@ -897,13 +828,11 @@ void adaptive_join_coalescing() {
     auto &partial_stage = *std::find_if(bad_skew.stages.begin(), bad_skew.stages.end(), [&](const auto &s) { return s.id == join->id; });
     partial_stage.tasks[0].inputs.pop_back(); partial_stage.tasks[0].input_ports[1].inputs.pop_back();
     rejects([&] { validate_plan(bad_skew); });
-    auto missing_skew_receipt = skew_receipts; missing_skew_receipt.pop_back();
-    rejects([&] { load_coalesced_result_plan(skew_directory, skew_plan, "join-adaptive", missing_skew_receipt); });
     check(!split_skew_join_partitions(skew_plan,join->id,skew_views[0],skew_views[1],1000));
     for (const bool right_only : {false, true}) {
         const auto paired_directory = directory / (right_only ? "right-skew" : "paired-skew"); fs::create_directory(paired_directory);
         save_plan(paired_directory / "execution.plan", skew_plan, "join-adaptive");
-        auto paired_views = skew_views; std::vector<AttemptCheckpoint> paired_receipts;
+        auto paired_views = skew_views;
         for (size_t side = 0; side < paired_views.size(); ++side) {
             auto &view = paired_views[side]; std::map<uint32_t, ResultManifest> selected;
             const auto parent = std::find_if(skew_plan.stages.begin(), skew_plan.stages.end(), [&](const auto &s) { return s.id == view.statistics.stage_id; });
@@ -915,8 +844,7 @@ void adaptive_join_coalescing() {
             std::vector<ResultManifest> manifests;
             for (const auto &entry : selected) {
                 manifests.push_back(entry.second);
-                AttemptCheckpoint receipt; receipt.identity = entry.second.identity; receipt.selected = entry.second; paired_receipts.push_back(std::move(receipt));
-            }
+                }
             view.statistics = summarize_stage(skew_plan,"join-adaptive",skew_digest,parent->id,manifests);
         }
         const auto paired = split_paired_skew_join_partitions(skew_plan,join->id,paired_views[0],paired_views[1],64);
@@ -933,9 +861,7 @@ void adaptive_join_coalescing() {
         check(pairs.size() == 16); // Two left producers x two right producers x four buckets, exactly once.
         const auto wire = encode_plan(paired->plan,"join-adaptive");
         check(wire.rfind("CSPARK_EXECUTION_PLAN 7\n",0) == 0 && encode_plan(decode_plan(wire,"join-adaptive"),"join-adaptive") == wire);
-        save_coalesced_result_plan(paired_directory,skew_plan,paired_views[0],*paired,&paired_views[1]);
-        const auto restored = load_coalesced_result_plan(paired_directory,skew_plan,"join-adaptive",paired_receipts);
-        check(restored && encode_plan(*restored,"join-adaptive") == wire);
+        check_adaptive_revision(skew_plan,paired_views[0],*paired,&paired_views[1]);
         auto duplicate = paired->plan;
         auto &tasks = std::find_if(duplicate.stages.begin(),duplicate.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
         tasks[1].inputs = tasks[0].inputs; tasks[1].input_ports = tasks[0].input_ports;
@@ -1020,7 +946,7 @@ void adaptive_join_coalescing() {
                             for(uint32_t bucket=0;bucket<(port.layout==OutputLayout::Hash?port.buckets:1);++bucket)
                                 manifest.outputs.push_back({bucket,child_directory/("selected-"+std::to_string(task.id)+"-"+
                                     std::to_string(port.port)+"-"+std::to_string(bucket)),1,10,port.port});
-                        outputs.restore(tracked(manifest));
+                        outputs.register_selected(tracked(manifest));
                     }
                     outputs.commit(producer->id);
                     for(const auto &task:updated->tasks)for(const auto &input:task.inputs) {
@@ -1048,7 +974,7 @@ void adaptive_join_coalescing() {
                     check(outputs.invalidate(old) && outputs.missing(producer->id)==std::vector<uint32_t>{ref.task_id});
                     ++repair.identity.attempt_id;
                     for(auto &output:repair.outputs)output.path += ".repair";
-                    outputs.restore(tracked(repair));outputs.commit(producer->id);
+                    outputs.register_selected(tracked(repair));outputs.commit(producer->id);
                     check(outputs.materialization(producer->id)->generation==2 && !outputs.invalidate(old));
                     check(!outputs.input_lost(failed,lost_index));
                     failed.files[lost_index]=outputs.input(ref);
@@ -1063,35 +989,25 @@ void adaptive_join_coalescing() {
                 check(remapped_wire.rfind("CSPARK_EXECUTION_PLAN 8\n",0) == 0 && encode_plan(decode_plan(remapped_wire,"join-adaptive"),"join-adaptive") == remapped_wire);
                 auto old_version = remapped_wire; old_version.replace(0,std::string("CSPARK_EXECUTION_PLAN 8").size(),"CSPARK_EXECUTION_PLAN 7");
                 rejects([&] {decode_plan(old_version,"join-adaptive");});
-                save_coalesced_result_plan(child_directory,continuation,child_views[0],*remapped,&child_views[1]);
-                const auto replay = load_coalesced_result_plan(child_directory,continuation,"join-adaptive",paired_receipts);
-                check(replay && encode_plan(*replay,"join-adaptive") == remapped_wire);
+                check_adaptive_revision(continuation,child_views[0],*remapped,&child_views[1]);
                 if (kind == PartitionReadKind::Narrow) {
                     auto omitted = *remapped;
                     auto &task = std::find_if(omitted.plan.stages.begin(),omitted.plan.stages.end(),[&](const auto &s) {return s.id == consumer_id;})->tasks[0];
                     task.inputs.pop_back(); task.input_ports[0].inputs.pop_back(); validate_plan(omitted.plan);
                     const auto invalid_directory = child_directory/"omitted"; fs::create_directory(invalid_directory);
                     save_plan(invalid_directory/"execution.plan",continuation,"join-adaptive");
-                    rejects([&] {save_coalesced_result_plan(invalid_directory,continuation,child_views[0],omitted,&child_views[1]);});
+                    rejects([&] {check_adaptive_revision(continuation,child_views[0],omitted,&child_views[1]);});
                     check(!fs::exists(invalid_directory/"result-coalescing.plan"));
                 }
             }
         }
-        paired_receipts.pop_back();
-        rejects([&] {load_coalesced_result_plan(paired_directory,skew_plan,"join-adaptive",paired_receipts);});
     }
     check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
         decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
-    rejects([&] { save_coalesced_result_plan(directory, plan, views[0], *decision); });
+    rejects([&] { check_adaptive_revision(plan,views[0],*decision); });
     auto wrong_binding = *decision; ++wrong_binding.secondary_source->generation;
-    rejects([&] { save_coalesced_result_plan(directory, plan, views[0], wrong_binding, &views[1]); });
-    save_coalesced_result_plan(directory, plan, views[0], *decision, &views[1]);
-    const auto restored = load_coalesced_result_plan(directory, plan, "join-adaptive", receipts);
-    check(restored && encode_plan(*restored, "join-adaptive") == encode_plan(decision->plan, "join-adaptive"));
-    auto missing = receipts; missing.pop_back();
-    rejects([&] { load_coalesced_result_plan(directory, plan, "join-adaptive", missing); });
-    auto incomplete = receipts; incomplete.back().selected->outputs.pop_back();
-    rejects([&] { load_coalesced_result_plan(directory, plan, "join-adaptive", incomplete); });
+    rejects([&] { check_adaptive_revision(plan,views[0],wrong_binding,&views[1]); });
+    check_adaptive_revision(plan,views[0],*decision,&views[1]);
     const auto revised = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
     check(revised->tasks.size() == 2);
     for (const auto &task : revised->tasks) {
@@ -1145,25 +1061,6 @@ int main() {
             check(empty_plan.groups.size()==1 && empty_plan.groups[0].size()==1 && empty_plan.groups[0][0].empty);
         }
         {
-            BoundPlan plan;plan.format_version=5;plan.graph=BoundOperatorGraph{};auto &local=plan.graph->operators;local.version=63;
-            LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;series.schema={{1,"v",{},false}};series.expressions={integer_expression(1),integer_expression(3),integer_expression(0)};
-            LocalPlanNode limit;limit.id=2;limit.kind=LocalNodeKind::Limit;limit.schema=series.schema;limit.children={1};limit.limit=0;
-            local.nodes={series,limit};local.outputs={{0,2,true}};plan.graph->shared_roots={1};
-            const auto original=encode_bound_plan(plan);
-            for(bool enabled:{false,true}){
-                RelationalOptimizerOptions options;options.enabled=enabled;
-                const auto compiled=compile_bound_graph(plan,{},3,JoinStrategy::Auto,{},options);
-                validate_relational_compilation(compiled);bool empty=false,generated=false;
-                for(const auto &stage:compiled.plan.stages)for(const auto &task:stage.tasks){const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-                    for(const auto &node:fragment.nodes){empty|=node.kind==LocalNodeKind::Empty;generated|=node.kind==LocalNodeKind::IntegerSeries;}}
-                check(empty && !generated && encode_bound_plan(plan)==original);
-            }
-            LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;united.schema=series.schema;united.children={2,1};local.nodes.push_back(united);local.outputs[0].node=3;
-            RelationalOptimizerOptions options;options.enabled=false;const auto selected=plan_bound_graph(plan,{},3,JoinStrategy::Auto,options);
-            bool generated=false;for(const auto &op:selected.graph.operators)for(const auto &node:op.computation.nodes)generated|=node.kind==LocalNodeKind::IntegerSeries;
-            check(generated); // A live second reference still demands the shared generator.
-        }
-        {
             using adaptive_comparison_detail::Comparison;
             LocalPlanNode node;node.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(2),decimal_expression("0.005")};
             auto copy=node;check(Comparison::same(node,copy));
@@ -1188,21 +1085,16 @@ int main() {
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
-        // Saved legacy execution plans remain decodable, but no second graph
-        // compiler exists. Build the historical tracker fixture explicitly.
-        ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;
-        coalesced_plan.partition_rule=PartitionRule::DuckDBHash;coalesced_plan.result_stage=11;
-        PlanStage map;map.id=7;map.operation=TaskOperation::HashProject;map.legacy.input_schema=schema;
-        map.legacy.output_schema=schema;map.legacy.local_sql="SELECT * FROM input";map.legacy.partition_key="key";map.legacy.dataset_input=DatasetInputKind::Source;
-        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back({i,{inputs[i]}, {0, 0}});
-        PlanStage merge;merge.id=11;merge.operation=TaskOperation::ScanProject;merge.legacy.input_schema=schema;
-        merge.legacy.output_schema=schema;merge.legacy.local_sql="SELECT * FROM input";
-        merge.legacy.dataset_input=DatasetInputKind::HashExchange;merge.legacy.explicit_read_sets=true;
+        ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
+        PlanStage map;map.id=7;map.local_plan=cspark::test::identity_fragment(schema);map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
+        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back(cspark::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1}));
+        PlanStage merge;merge.id=11;merge.local_plan=cspark::test::identity_fragment(schema);
         for(uint32_t i=0;i<2;++i) {
-            PlanTask task;task.id=i;task.legacy.output_partition=i;
-            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2})
-                task.inputs.push_back({{},ProducerPartition{7,producer,bucket}});
-            merge.tasks.push_back(task);
+            PlanTask task;task.id=i;PlanInputPort port;port.port=0;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
+            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
+                port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
+            }
+            task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
         }
         coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
         check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
@@ -1213,7 +1105,7 @@ int main() {
         MaterializationState runtime(coalesced_plan, "q", std::string(64, 'a'));
         std::vector<ResultManifest> selected;
         for (uint32_t task = 0; task < 2; ++task) {
-            ResultManifest manifest{{"q", 7, task, 0}, TaskOperation::HashProject, {}};
+            ResultManifest manifest{{"q", 7, task, 0}, TaskOperation::LocalPlan, {}};
             for (uint32_t bucket = 0; bucket < 4; ++bucket)
                 manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
             selected.push_back(manifest);
@@ -1235,12 +1127,6 @@ int main() {
         selected[0].identity.attempt_id = 1;
         check(runtime.commit(7, selected).generation == 2);
         check(!runtime.invalidate({"q", 7, 0, 0}));
-        auto legacy = cspark::legacy::scan_plan({"/tmp/legacy.parquet"}, 2);
-        check(encode_plan(legacy, "legacy").find("CSPARK_EXECUTION_PLAN 1") == 0);
-        check(decode_plan(encode_plan(legacy, "legacy"), "legacy").stages[0].legacy.dataset_input == DatasetInputKind::None);
-        auto bad_contract = coalesced_plan;
-        bad_contract.stages[1].legacy.dataset_input = DatasetInputKind::Gather;
-        rejects([&] { decode_plan(encode_plan(bad_contract, "q"), "q"); });
         // Data definitions are independent of source splitting and RDD domains.
         DatasetGraph data;
         data.datasets={{1,schema,TableDefinition({"/tmp/source-a.parquet","/tmp/source-b.parquet"},schema)},

@@ -55,7 +55,7 @@ NativeInferredType inferred(uint32_t id,const d::LogicalType &type) {
     }
     return result;
 }
-std::set<uint32_t> requested_ids(const BoundPlan &query) {
+std::set<uint32_t> requested_ids(const NativeQuery &query) {
     std::set<uint32_t> ids;
     std::function<void(const Expression &)> visit=[&](const Expression &value) {
         if(!value)return;

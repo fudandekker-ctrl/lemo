@@ -2,7 +2,9 @@
 
 ## 1. 状态、目标与范围
 
-状态：**W01～W07 首批源码已写入，普通 PG/CLI/raw SQL 编译入口已在源码中接入统一物理链；尚未编译、测试或部署验证**。静态基线为 2026-10-30 的 `9d51d3a38d64fa45fbeef89522f98d987c012797`，上述改动仍在当前 worktree，未提交。本文是分布式 PhysicalPlan 的唯一设计正文；源码接通不表示原 SQL 能力已恢复。
+同步基线：本分支已合入本地 main `69d0ebc`（2026-10-30）。按 main 的清理结果，接口采用 `NativeQuery` / `validate_native_query`，不恢复 BoundPlan、raw SQL 或已删除的历史查询入口；新物理节点/属性/RDD/Stage 源码保留。同步只处理冲突及对应接口接线，未构建/测试，下述实现范围均不作为新基线运行证明。
+
+状态：**W01～W07 首批源码已写入，普通 PG/CLI NativeQuery 编译入口已在源码中接入统一物理链；尚未编译、测试或部署验证**。静态基线为 2026-10-30 的 `9d51d3a38d64fa45fbeef89522f98d987c012797`，上述改动仍在当前 worktree，未提交。本文是分布式 PhysicalPlan 的唯一设计正文；源码接通不表示原 SQL 能力已恢复。
 
 目标是在 DuckDB LogicalPlan 与已有 Stage/Task 之间建立显式、完整、可校验的分布式 PhysicalPlan，将散落的物理决策收敛到这一层。沿现有 Dataset/RDD 和原生片段能力演进，不从零重写执行引擎。总体角色见[总体设计](README.md)，关系/字段/Dataset/RDD 的数据视角见[数据分层](data-description.md)，DuckDB 接入见[规划复用](duckdb-distributed-planning.md)。
 
@@ -20,7 +22,7 @@ W01 定义强类型身份、列槽/值映射、全部 typed Spec、28 个 final 
 
 ### W02 原生会话与局部区域的当前边界
 
-桥接 API 位于 [native_planning/physical.hpp](../../include/cspark/native_planning/physical.hpp)，实现为 [physical.cpp](../../src/native_planning/physical.cpp)，归已有 `cspark_duckdb_planning`。`build_native_physical_query/sql` 独立构造 session 与 owned Draft；使用当前 owned Query 构造、固定来源绑定和 raw SQL admission，不调用 finish/lower_native_* 或生成 Stage/Task。W06 已将普通编译入口改为新链，未保留旧编译后备。
+桥接 API 位于 [native_planning/physical.hpp](../../include/cspark/native_planning/physical.hpp)，实现为 [physical.cpp](../../src/native_planning/physical.cpp)，归已有 `cspark_duckdb_planning`。`build_native_physical_query` 独立构造 session 与 owned Draft；使用当前 owned Query 构造、固定来源绑定和 raw SQL admission，不调用 finish/lower_native_* 或生成 Stage/Task。W06 已将普通编译入口改为新链，未保留旧编译后备。
 
 `NativePlanningSession` 独占数据库/连接、优化逻辑树副本和按 RegionId 保存的模板；先销毁区域/逻辑树，再释放连接/数据库。RegionInfo 只保存描述、独立代理输入、值/列槽和原生 ColumnBinding 映射；公共物理图没有原生指针。源扫描每次出现独立 SourceId，原文件/对象列表保留重复次数；源完整物理 Schema 与扫描投影通过 NativePhysicalSource 的列位置映射连接。简单 Filter/Project 的边界以原生代理替换上游，保留原始绑定和切分后绑定两个空间，双向查找均返回多项结果而非按 ValueId 去重。
 
@@ -63,7 +65,7 @@ SourceSlice 用固定 ranges 的下标标识**出现次数**，不能按路径�
 
 ### W05 首批 Stage 与片段编码的当前边界
 
-新接口在 [physical_lowering.hpp](../../include/cspark/plan/physical_lowering.hpp)，master 展开在 [physical_stages.cpp](../../src/master/planning/physical_stages.cpp)，`encode_native_region` 归 [native_planning/physical.cpp](../../src/native_planning/physical.cpp)。源码已写入，尚未构建或测试；W06 已将普通 PG/raw SQL/CLI 编译接入新链，但未运行验证。
+新接口在 [physical_lowering.hpp](../../include/cspark/plan/physical_lowering.hpp)，master 展开在 [physical_stages.cpp](../../src/master/planning/physical_stages.cpp)，`encode_native_region` 归 [native_planning/physical.cpp](../../src/native_planning/physical.cpp)。源码已写入，尚未构建或测试；W06 已将普通 PG/CLI NativeQuery 编译接入新链，但未运行验证。
 
 `lower_physical_stages(Prepared, Partitioned, factory)` 首先核对 RDD 来源/覆盖合同，依赖先行遍历物理节点。PhysicalLoweringVisitor 对 W03/W04 首批 9 个 kind（含 Exchange）实现分派，其他 kind 的 overload 继承明确拒绝；SingleRegion 只接受 SourceFree。返回 LoweringResult 拥有 ExecutionPlan、ResultContract、逐 OutputRef/RddId 的 Stage/输出/任务坐标及区域和端口 trace，既不保存 factory，也不需要 native session 继续存活。
 
@@ -79,12 +81,11 @@ FragmentRequest 保存编译/修订/session 身份、具体 kind、NodeDescripti
 
 ### W06/W07 普通入口切换与旧物理分派退出
 
-普通编译组合归 [cli/sql_execution.cpp](../../src/cli/sql_execution.cpp)，`compile_native_query/sql` 的声明移到 [cli/sql_execution.hpp](../../include/cspark/cli/sql_execution.hpp)。`native_planning/query.hpp` 仅保留桥接选项/来源布局/错误值，不再导出执行图编译器。原生桥接不反向依赖 master；CMake 中角色依赖方向没有新增。
+普通编译组合归 [cli/sql_execution.cpp](../../src/cli/sql_execution.cpp)，`compile_native_query` 的声明移到 [cli/sql_execution.hpp](../../include/cspark/cli/sql_execution.hpp)。`native_planning/query.hpp` 仅保留桥接选项/来源布局/错误值，不再导出执行图编译器。原生桥接不反向依赖 master；CMake 中角色依赖方向没有新增。
 
 ```text
-PG/CLI owned Query → build_native_physical_query ─┐
-raw SELECT admission → build_native_physical_sql ─┤
-                                                ↓
+PG/CLI owned NativeQuery → build_native_physical_query
+                              ↓
 optimize_physical_plan（原样返回，无任何规则）
   → prepare_physical_plan（必须的合同满足）
   → lower_physical_partitions（固定来源与分区）
@@ -98,7 +99,7 @@ optimize_physical_plan（原样返回，无任何规则）
 
 W07 已删除原生 `split.cpp`、`stage.cpp`、`partial.cpp/.hpp`、`stage.hpp` 及其 CMake 源项；删除 query/raw_query 内旧 `finish_query`、compile 直接 Stage 分派、历史 envelope 编译分支、source_partitioner 与 join_selector 注入。来源绑定改为 NativeTaskSource 值，不再携带 NativeSourceFiles/隐式扫描策略。`prepare_dataset_physical`、`prepare_exchange_reuse` 及其类型、ExchangeEquivalence 实现已删除，旧 RDD 不再判断 Hash/Single 已满足或选复用代表；历史复用证据明确拒绝。CLI main/cluster 不再安装 native AQE Inspector，避免只有任务图改写而没有物理图修订。
 
-**保留范围**：现有 LocalPlan/Dataset/RDD 数据模型、显式历史 saved-plan 编译、专用表操作、Worker codec、调度/恢复和旧 AQE 辅助代码仍有独立消费者，未整库删除。它们不作为普通原生 Query/SQL 失败后的后备，也没有接入新的物理优化器。其进一步退出/能力恢复需按实际消费者单独处理，不能从 W07 推断整个旧执行格式已消失。
+**保留范围**：现有 LocalPlan/Dataset/RDD 数据模型、专用表操作、Worker codec、调度/恢复和旧 AQE 辅助代码仍有独立消费者；main 已删除历史 saved-plan 编译入口，不予恢复。它们不作为普通原生 Query/SQL 失败后的后备，也没有接入新的物理优化器。其进一步退出/能力恢复需按实际消费者单独处理，不能从 W07 推断整个旧执行格式已消失。
 
 **本次交接限制**：没有构建、测试、模块检查或部署；只作源码/调用链和 diff 审阅。旧测试仍引用已删除的 stage/lower/属性准备接口、旧 NativePlanningOptions 回调及旧模块上的 compile API，尚未迁移，不能声称现有测试目标可编译或注册可用。这些接口与行为的恢复/测试迁移归后续工作，本次不提供兼容 stub、不迁移或运行测试。当前源码阶段不承诺查询可运行。
 
@@ -536,7 +537,7 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 ```cpp
 // native_planning：不调用 master，不生成 ExecutionPlan。
 NativePhysicalBuild build_native_physical_query(
-    const BoundPlan &, const TableCatalog &, const PhysicalBuildOptions &);
+    const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
 NativeTaskFragment encode_native_region(
     NativePlanningSession &, const FragmentRequest &);
 
@@ -550,7 +551,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build→prepare→partition→stage，回调借用当前 session 且不保存到运行层。raw SQL 与 PG Query 只在 DuckDB 前端构造入口上不同，后面的物理链完全相同。原 `compile_native_query/sql` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
+`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build→prepare→partition→stage，回调借用当前 session 且不保存到运行层。当前 main 已删除 raw SQL 编译入口，只有 NativeQuery 进入物理链。原 `compile_native_query` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；可调用现有 `plan_source_partitions`，不能刷新 latest 或更改行袋。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是既有 RDD 模块中新链的派生值类型，不填造旧 RDDOperator 必填的 LocalPlan；旧类型删除归入口切换后的 W07。
 
@@ -654,7 +655,7 @@ owned 计划描述和结构校验归 `plan/`，物理决策与公共 lowering �
 | W03 物理构建与准备 | W01、W02；桥接逻辑→物理构造器；`master/planning/dataset.cpp` 演进及目标 `physical.cpp` | 首批构造、纯属性合同、master prepare 和 typed 重绑定源码已写入；未构建/测试，未接执行；其余节点显式拒绝，不新增成本策略 | 3～5 人日 |
 | W04 RDD 具体化 | W01、W03；`master/planning/rdd.cpp`、`plan/rdd.hpp` 及公共读取映射 | Prepared→Partitioned、固定出现次数覆盖、桶/父读取和来源映射源码已写入，未构建/测试；新链无重复策略，旧链退出归 W06/W07 | 2～3 人日 |
 | W05 Stage 与片段编码 | W02、W04；`master/planning/compute_graph.cpp`、`native_planning/task.*`、片段工厂 | 首批独立区域 Stage/Exchange map 展开、编码/重绑定/来源 trace 源码已写入；其余 overload 明确拒绝；未构建/测试，窄链融合尚未恢复 | 3～5 人日 |
-| W06 唯一入口切换 | W03～W05；`cli/sql_execution.*`、原生 Query/raw SQL 调用点及组合层 | 普通 Query/raw SQL 入口源码已统一，末端公开 Schema 接入，优化器为空；未构建/测试 | 1～2 人日 |
+| W06 唯一入口切换 | W03～W05；`cli/sql_execution.*`、原生 Query/raw SQL 调用点及组合层 | 普通 NativeQuery 入口源码已统一，末端公开 Schema 接入，优化器为空；未构建/测试 | 1～2 人日 |
 | W07 旧链退出与协议清理 | W06；`split.cpp`、`stage.cpp`、旧自有规划/reader/codec 生产消费者及 CMake | 已删除原生直接 Stage、旧属性满足/复用选择，断开 CLI native AQE 注入；独立历史/表操作基础仍保留；未构建/测试 | 2～4 人日 |
 | W08 结构审查与交接 | W01～W07；文档/源码归属/恢复清单 | 按 I1～I12 和 O01～O28 逐项审阅参数/构建/展开/状态；检查复杂组合是否仍符合概念合同；无需测试或运行贯通 | 1～2 人日 |
 
@@ -678,7 +679,7 @@ W00/W01 的退出标准是全部概念和目录定义完整，而不是所有节
 | `stage.cpp::native_hash_join_stages` | W04/W05 | 普通生产调用退出，不能在某些 Join 形状下继续绕过物理图 |
 | `dataset.cpp::prepare_dataset_physical/prepare_exchange_reuse` | W03 唯一 prepare | 替换旧图依赖；复用未恢复可删除入口，不为其保存旧图 |
 | `rdd.cpp::plan_rdds`、`compute_graph.cpp::compile_rdd_graph` | W04/W05 | 只接受带来源映射的派生产物；不能从旧逻辑图重新做物理选择 |
-| `compile_native_query/sql` 直接产 ExecutionPlan | W02 构建接口 + W06 组合入口 | 统一委托新链或删除旧签名，raw SQL 不能成为另一条分布式路径 |
+| `compile_native_query` 直接产 ExecutionPlan | W02 构建接口 + W06 组合入口 | 统一委托新链或删除旧签名，raw SQL 不能成为另一条分布式路径 |
 | 原生 AQE Inspector/任务图改写入口 | W07 断开/后续恢复 | 不能接受新图后仍只修改任务图、绕过新物理权威；暂不接入允许，无需本次恢复 |
 
 退出依据必须包含调用方，不以“某文件已删除”代替全部生产路径已切换。保留与物理规划无关的元信息绑定、事务和来源解析职责，不按函数名批量删除整个模块。接口可以破坏兼容，但不能误把源解析或最终写入组合当作旧优化器。

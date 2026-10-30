@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
 #include <stdexcept>
 
 namespace cspark {
@@ -16,7 +16,7 @@ inline void validate_native_analysis_numeric(const std::string &value) {
 }
 // Metadata-only request. Its distinct wire magic is never an executable plan.
 struct NativeAnalysisRequest {
-    BoundPlan query;
+    NativeQuery query;
 };
 struct NativeInferredType {
     uint32_t id = 0;

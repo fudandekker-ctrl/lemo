@@ -13,7 +13,7 @@
 
 原数值/文本差异审计基线为`2b6053b`，不据此冻结当前类型数量。类型接入现已推进至`3ca934e`，19种类型的映射、兼容边界及暂缓决策见[类型详细设计](../design/types.md)；数值/文本条目未因此宣称完成迁移。`scripts/bootstrap_duckdb.py`固定2.0.0及平台制品校验值，`scripts/bootstrap_pg.py`固定17.4；Spark机制对照版本仍为4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本页原差异审计以源码/设计核对为主；后续类型切片已有各自原生往返及相关引擎验证，证据见能力矩阵，不能将原审计表述当作这些切片从未验证。以下未落实的“迁移评估”仍是候选动作，不是新的运行行为。
 
-当前源码坐标：`include/cspark/common/{schema,expression}.hpp`、`src/common/expression.cpp`、`src/frontend/pg/plan_adapter.c`、`src/frontend/pg_operator_graph.cpp`、`src/worker/local_plan.cpp`、`src/catalog/{catalog.cpp,iceberg/provider.cpp}`、`src/executor/output_writer.cpp`及`src/master/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
+当前源码坐标：`include/cspark/common/{schema,expression}.hpp`、`src/common/expression.cpp`、`src/frontend/pg/plan_adapter.c`、`src/worker/local_plan.cpp`、`src/catalog/{catalog.cpp,iceberg/provider.cpp}`、`src/executor/output_writer.cpp`及`src/master/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
 
 | 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
 |---|---|---|
@@ -78,7 +78,7 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 - 新 DOUBLE 支持 Parquet 来源、内部类型/wire、Worker、结果及 PG 映射；没有由此开放所有外部格式写入。历史 Iceberg SQL 写桥仍明确拒绝 DOUBLE，不能用 enum 存在推断该桥已支持。
 - 旧 BoundPlan/直接算术助手保留历史类型语义；新 SQL 的公共表达式规则与新类型需要匹配版本的所有角色，未验证混合版本升级。
 
-实现、原始 99 查询结果和最终测试见[交付记录](../work-items/expression-types.md)。源码位置：`common/expression.cpp`、`frontend/pg/plan_adapter.c`、`frontend/pg_operator_graph.cpp`、`frontend/pg/runtime.c`、`master/planning/bound_aggregation.cpp`、`worker/local_plan.cpp`。
+实现、原始 99 查询结果和最终测试见[交付记录](../work-items/expression-types.md)。源码位置：`common/expression.cpp`、`frontend/pg/plan_adapter.c`、`tests/frontend/pg_graph_fixture.cpp`、`frontend/pg/runtime.c`、`master/planning/bound_aggregation.cpp`、`worker/local_plan.cpp`。
 
 
 ## 文本与舍入的前端边界
