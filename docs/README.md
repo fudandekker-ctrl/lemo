@@ -26,6 +26,17 @@
 
 设计说明有效契约与目标；判断是否已经实现，再查能力矩阵及对应实现参考，不从设计图推断交付完成。
 
+计算主链路的专题入口：
+
+| 问题 | 功能行为与架构机制 |
+|---|---|
+| 万级 Worker 如何组群与维持成员关系 | [集群功能契约](design/master.md#集群资源与派发契约)、[组群架构与问题](design/master.md#large-cluster-architecture) |
+| 一个 Task 如何分配给 Worker | [Task 分配契约与架构](design/master.md#task-placement) |
+| Worker 接到 Task 后如何执行 | [执行功能契约](design/worker.md#task-execution-contract)、[单机 engine 架构与问题](design/worker.md#task-execution-architecture) |
+| 中间数据如何写出、读取和回收 | [Shuffle 功能契约](design/distributed-execution.md#shuffle-functional-contract)、[Shuffle 架构与问题](design/distributed-execution.md#shuffle-architecture) |
+
+功能契约说明行为与失败条件，架构说明组件、状态权威及实现机制；协议维护字段和参数，指南维护操作。代码核对发现的问题写入对应设计的问题节，并注明已复现缺陷、静态风险或未实现目标；测试覆盖与当前运行通过结果分别说明。
+
 ### 定位代码并实施修改
 
 1. 开发代理先读[工作约定](../AGENTS.md)；用[模块参考](reference/modules.md)定位源码、构建目标和依赖边界。
@@ -51,7 +62,7 @@
 |---|---|---|
 | [AGENTS.md](../AGENTS.md) | 代理工作规则、必读入口、边界与交付要求 | 临时授权、进度、测试数字和历史纠错 |
 | [项目 README](../README.md) | 项目概览、构建、首次使用入口 | 完整能力表或开发流水账 |
-| `design/` | 有效架构决策、职责、不变量及必要理由 | 逐版本交付、当轮进度和测试明细 |
+| `design/` | 功能契约、架构决策、职责、不变量、必要理由及有源码依据的设计问题 | 逐版本交付、当轮进度和测试明细 |
 | `reference/` | 当前源码/接口、计算语义及实现边界 | 操作流水、候选排期和运行结果堆积 |
 | `reference/protocols/` | 数据结构、编码、版本兼容、拒绝规则 | 将旧版本限制写成当前 SQL 限制 |
 | `guides/` | 部署、配置、使用、故障处理 | 全量 SQL 能力副本或历史验收报告 |

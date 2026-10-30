@@ -127,7 +127,7 @@ resume 不重跑 SQL。已有回执直接确认原结果；已封存数据不需
 
 append 允许在基准读快照之后追加，由上游处理其提交冲突。全表 overwrite 要求基准 head 未变，并显式配置上游冲突校验；不能简单换个预期 head 重放覆盖。取消/放弃和提交在服务侧串行裁决；已提交写入不能再放弃或回收。
 
-RPC 为 trusted-cluster `CSPARK_METADATA 1`，错误分类为 Validation/Conflict/NotFound/IO/Unknown。传输异常保持为传输异常，调用方按原身份核对。它不是 Iceberg REST Catalog 协议或公网鉴权入口。
+内部 RPC 使用受信任集群内的类型化 `Metadata` gRPC 服务，不使用 `CSPARK_METADATA` 文本信封。客户端将明确的服务错误映射为 Validation/Conflict/NotFound/IO/Unsupported/PermissionDenied 等领域分类，传输未知结果仍按原操作身份核对；准确映射见[传输契约](../../reference/protocols/transport.md)。它不是 Iceberg REST Catalog 协议或公网鉴权入口。
 
 ## 读取保护与回收
 

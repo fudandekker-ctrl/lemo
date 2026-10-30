@@ -2,10 +2,21 @@
 
 本文细化[总体设计](README.md)。部署参数见[Worker 指南](../guides/deployment/worker.md)，历史资源策略证据见[交付索引](../work-items/README.md)。
 
+## 阅读导航
+
+| 阅读目的 | 入口 |
+|---|---|
+| 理解 Worker 和单机 engine 的边界 | [执行模型](#5-compute-worker-与-duckdb) |
+| 查看接纳、运行、成功和取消的行为 | [功能契约](#task-execution-contract)、[本地执行与退出](#attempt-的本地执行与退出) |
+| 查看输入到 DuckDB/Writer 的实现链路 | [执行架构与问题](#task-execution-architecture) |
+| 查看预算、等待和资源退出 | [跨层资源关系](#跨层资源获取与等待关系)、[活性边界](#资源退出与活性边界) |
+| 查看共享策略、固定份额目标和在线配置 | [资源状态归属](#51-资源管理的范围与状态归属)、[固定份额目标](#52-单实例-task-固定份额目标尚未实现)、[配置更新](#配置更新与动态生效边界) |
+| 查源码、上游依据和验证范围 | [实现与证据索引](#worker-evidence)；参数使用见[部署指南](../guides/deployment/worker.md) |
+
 <a id="5-compute-worker-与-duckdb"></a>
 ## compute-worker 与 DuckDB
 
-Worker 是薄执行容器，内部模块为任务与 Attempt 管理、输入准备、DuckDB 实例与连接管理、执行适配、输出发布与清理。
+Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 Task/Attempt、队列、输入下载、发布和清理，后者将固定 LocalPlan 绑定为 DuckDB 原生计划并连接批次 Writer。DuckDB 拥有局部优化、物理算子、向量化、内部线程调度、内存和 spill；Worker 不另建 SQL engine。
 
 目标是一个 Worker 只有一个长驻 DuckDB 实例，两种策略分别为 Task 固定份额与 DuckDB 原生共享。原生共享已实现并保持默认，并发任务使用独立连接。单实例固定份额尚未实现，另行设计；现有代码名为 `fixed` 的多实例模式属于历史实现，不能作为该目标已完成的证据，实际边界见[Worker 指南](../guides/deployment/worker.md)。SQL 内部并发、线程调度、内存管理、spill 和连接临时对象直接复用 DuckDB，不再自建一套 SQL 执行调度系统。
 
@@ -27,7 +38,20 @@ Worker 管理 DuckDB 外部的分布式资源：Task/Attempt、输入下载、�
 
 Worker 只校验容量并执行 master 分配的工作，不做全局任务放置。它发布候选输出，master 验收并选择有效输出；表文件由 TM 决定提交，Shuffle 输出按下游及查询生命周期释放。
 
-### Attempt 的本地执行与退出
+<a id="task-execution-contract"></a>
+### Task 到达后的功能契约
+
+本节说明执行行为及成功/失败含义；下节架构说明组件如何实现这些行为。入口接收的是 master 已分配的固定工作，不接受 Worker 自行改写全局分区或补算上游。
+
+- SubmitTask accepted 表示规范请求已接纳或同内容重发，不代表开始计算。完整 Attempt 身份去重；同身份不同内容、旧进程代、旧注册和已关闭查询分别按既有围栏拒绝。
+- 排队后进入 running，覆盖输入等待、下载、计算和发布准备；running 不代表 DuckDB 正在使用 CPU。输入摘要/读取失败以输入索引报告，不能把缺失输入当空输入继续执行。
+- 普通 LocalPlan 按固定端口、Schema、文件集合及范围绑定原生计划。空输入、NULL、重复文件和重复行保留其语义；输出布局由 master 指定，Worker 只执行，任务内临时对象不变成跨任务共享结果。
+- 所有必需端口成功后才能交付完整候选。计算返回、Writer finish、候选目录 rename、artifact 登记、master 选中和表提交是不同完成条件；单端口成功不能使整个 Task 成功。
+- Worker 在取消围栏内登记全部 artifact 并设置 succeeded；完成线程随后仍需退出连接、输入清理并清除 active。成功状态不证明本地占用已归还，也不证明 master 已选中或业务表已提交。
+- 队列中取消移除待执行工作；运行中取消标记 Attempt、停止相关连接/I/O 并等待退出。terminal 之后的 CancelTask 不回退成功；Query 关闭和独立结果租约分别管理文件保留。
+- FetchFailure、NetworkError 和其他异常在服务执行线程分别映射为 fetch_failed、lost、failed；已标取消时报告 cancelled。该本地分类不代替 master 的重试、依赖修复和最终查询裁决。
+
+#### Attempt 的本地执行与退出
 
 WorkerServer 拥有请求去重、排队与候选发布；WorkerNode 提供实例与连接，Task 执行适配只处理本次固定工作。不能以一个 DuckDB 连接的生命周期代替整个 Attempt。
 
@@ -41,6 +65,52 @@ WorkerServer 拥有请求去重、排队与候选发布；WorkerNode 提供实�
 | 成功/失败/取消退出 | 先等待计算、Writer、下载和辅助连接退出，再清理私有输入/半成品；删除失败继续持有暂存额度，取消不删除共享实例 spill 或来源文件 |
 
 普通路径先准备完整文件输入，再开启计算连接；受限输入管线可在已物化文件之间重叠下载与消费，仍服从同一退出条件。它不是流式 Exchange，不允许读取未选中生产 Attempt 的活跃通道。读取失败的分类与依赖修复交给[Shuffle/执行契约](distributed-execution.md)。
+
+<a id="task-execution-architecture"></a>
+### 节点内执行架构与单机 engine 边界
+
+```mermaid
+flowchart TD
+    S[WorkerServer：去重 / 排队 / 取消围栏] --> I[输入缓存 / ShuffleReader / 暂存与读取许可]
+    I --> N[WorkerNode：实例选择与独立任务连接]
+    N --> T[execute_task：Attempt 私有目录与完整清单]
+    T --> F[execute_fragment：逐输出端口组织执行]
+    F --> L[LocalPlan Adapter：固定输入绑定为原生逻辑树]
+    L --> D[DuckDB：局部优化 / 物理执行 / 批次结果]
+    D --> W[DuckDBShuffleWriter / ParquetOutputWriter]
+    W --> T
+    T --> P[WorkerServer：布局验收 / 可选存储适配 / artifact 批量登记]
+    P --> M[master：候选验收与 Attempt 选择]
+```
+
+| 组件与源码 | 持有的状态与交接 |
+|---|---|
+| [WorkerServer](../../src/worker/server.cpp) | Entry 保存规范请求、状态、取消、活动占用、连接及输入/输出持有；执行调用线程从本地队列取工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
+| [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；shared 使用同一实例，历史 fixed 使用槽位实例。它不重新选择分布式目标 |
+| [execute_task](../../src/worker/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
+| [execute_fragment](../../src/worker/fragment_execution.cpp) | 每输出端口独立创建 Writer 并执行所选根；当前没有多根共享计算。受限输入管线逐完整文件执行 Input/Filter/Project，所有文件共用一个端口 Writer |
+| [LocalPlan Adapter](../../src/worker/local_plan.cpp) | 校验端口/范围及计划，把 owned 类型与节点绑定为 DuckDB 逻辑算子；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
+| [DuckDBExecutor 原生入口](../../src/executor/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
+| [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或预计算 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
+
+正常 LocalPlan 主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 兼容执行与 materialize helper 仍有各自用途，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
+
+普通输入先准备完整文件集合再创建计算连接；支持输入管线时，仍先取得整任务暂存额度，下载/校验完成的文件按就绪顺序交给计算，每文件独立绑定，保持重复文件的袋语义。URI、范围、缓存输入、有状态算子和多端口保持原整批路径；不能将逐文件聚合/Join 后拼接当成等价扩展。
+
+计算和 Writer 结束后，execute_task 验收布局、写 manifest 并 rename 候选目录；调用者提供的计算连接此时可以仍然存活。WorkerServer 再读取完整结果、调用配置的原生表/存储适配并按 Direct/Consolidated 生成物理块，最后在状态锁内批量登记 artifact 并设 succeeded。连接释放和 active 清除在执行线程收尾，文件消费持有及查询关闭仍可继续存在。
+
+#### 执行路径问题与待验证项
+
+以下是当前源码限制和待验证风险，未据此认定已发生故障；代码保持不变。
+
+| 问题或限制 | 源码事实与影响 | 后续所需证据 |
+|---|---|---|
+| 多端口重复计算 | execute_fragment 按端口独立绑定和执行，共用上游可能重复扫描/计算；当前只保证结果和完整发布，不提供共享执行 | 多根共享扫描、昂贵计算和失败端口的实际次数、耗时及峰值资源 |
+| Writer 与外围资源缺少统一额度 | 多桶 Writer 持有桶状态及编码缓冲；候选输出、合并复制和 URI I/O 不全计入私有输入或 DuckDB spill 预算 | 高桶数、宽行/大字符串及合并模式下的 RSS、FD、磁盘峰值和取消回收；不能把实例内存设置当作进程硬隔离 |
+| 临时输出清理失败缺少显式反馈 | execute_task 的 IncompleteOutput 析构用 error_code 删除并忽略错误；与输入删除失败保留 staging_lease 的机制不同，临时候选可能留存至后续查询清理 | 删除失败注入、诊断与重试所有权；当前不承诺异常后物理目录必已删除 |
+| 成功与本地退出存在时间差 | succeeded 在 execute 内登记，InputCleanup、executor reset 与 active=false 随后执行；普通接纳按 active 和 queue 计数 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
+| 原生错误类型未贯通 | native_plan.cpp 构造 DuckDBQueryError 只传诊断及阶段，没有填可选 type；Worker 一般异常再保存为 failed/detail。SQL C API 分支的结构化类型不能推广到全部 LocalPlan/RPC | 如需按类型诊断或恢复，应验证原生错误取值与端到端传递；当前不能按消息文本猜类型或重试 |
+| 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 
@@ -72,6 +142,8 @@ Registry 的未知占用规则针对当前有效成员域：成员仍有效但�
 现有完整输入预留、缓存回退和网络许可联合准入只解决各自的局部等待关系。缓存加载、暂存、实例执行、编码、文件系统和远端 reader 可跨阶段持有，尚未证明完整等待图无环、等待有界或跨查询公平。继续设计时应先列明每条等待的持有集合、可取消点和退出证据，再选择局部修正；不直接增加统一全局大锁或第二套调度器。
 
 验收需分别观察容量暂缺与单项超限、同 owner 等待与其他 owner 进展、缓存 loading 失败/取消、管线消费阻塞时网络许可归还、删除失败后额度保留及清理重试、URI 旁路预算、输出合并峰值、结果容量拒绝与旧成员退出未知。当前源码断言只覆盖其中的具名局部场景，未形成整条资源链的活性或压力验收。
+
+## 资源策略与配置
 
 <a id="51-资源管理的范围与状态归属"></a>
 ### 资源管理的范围与状态归属
@@ -187,3 +259,20 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 单实例固定份额的未来验收必须证明同一实例内 Task 不借用空闲份额，并核对计算/辅助连接共同计费。现有历史 fixed 多实例验收不能替代该证据。共享与现有生命周期验收覆盖：计算和物化辅助连接归同一租约；原生共享中先到长查询、后到短查询及相反顺序；分段调度对后台线程可得性和吞吐的影响；先到查询持有内存时后到查询的完成、spill 或 OOM；取消一个 Attempt 后其他连接继续执行；参数在线更新影响在途 Task、线程实际收敛、内存/spill 降额失败及部分成功后的核对；槽位调整和模式切换与排队、取消、未知派发/发布和输出保留的竞态；实例重建或 master 配置确认失败不误报已生效。
 
 并行度、进程 CPU 时间、DuckDB 管理内存、进程峰值 RSS、spill 与外围磁盘分别观测。固定模式的额度隔离不能只检查 current_setting，原生共享的公平性不能只检查两条查询最终都结束；需观察后来任务的进展和等待。源码路径、配置读取成功、原型测试与平台/容量实测分别记录，不从机制存在推导严格无饥饿、RSS 硬限制或生产容量结论。
+
+
+<a id="worker-evidence"></a>
+## 实现与证据索引
+
+| 主题 | 唯一详细来源 |
+|---|---|
+| 组件、调用链与状态归属 | [执行架构](#task-execution-architecture)的源码表；构建归属见[模块参考](../reference/modules.md) |
+| 原生计划、批次输出与版本适配 | [直接输出记录](../work-items/worker-direct-output.md)、[DuckDB 2.0.0 审计](../work-items/duckdb-2-upgrade-audit.md) |
+| 输入管线 | [输入计算管线](../work-items/input-compute-pipeline.md)；现行预算与活性以本页资源关系为准 |
+| 固定份额目标与已读上游路径 | [当前实现与差距](#当前实现与差距)；历史多实例 fixed 不证明单实例目标 |
+
+采用固定 DuckDB 2.0.0 的原生计划提交、批次消费、Parquet copy 回调和实例资源管理；上表记录版本适配和既有源码审计。cspark 调用链核对不代替 DuckDB 优化器、物理算子、spill 及完整故障恢复审计。
+
+### 测试源码覆盖与未验证范围
+
+已有 [worker_node 测试](../../tests/worker/worker_test.cpp) 观察共享实例、任务取消隔离、临时输出清理及有限 OOM 后复用；[worker_local_plan 测试](../../tests/worker/local_plan_test.cpp) 包含 Schema、范围、管线袋语义、晚到失败和多输出原子发布场景；[native_plan 测试](../../tests/executor/native_plan_test.cpp) 观察原生批次、空值和取消；[shuffle_materialization 测试](../../tests/worker/shuffle_materialization_test.cpp) 观察输出布局及存储交接。上述为测试源码覆盖说明，不代表当前制品已执行通过，不能据此宣称整条 engine 链路已通过回归。

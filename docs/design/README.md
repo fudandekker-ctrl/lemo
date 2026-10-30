@@ -33,7 +33,7 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、绑�
 | Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
 | 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |
 
-角色不要求一一对应进程。基本部署为多个 frontend、一个 master 和多个 worker；Catalog、transaction 和内置 Shuffle 可按职责同进程组合。物理多机、HA 和容量需独立验证。
+角色不要求一一对应进程。基本计算部署为多个 frontend、一个 master 和多个 worker；内置 Shuffle 随现有计算角色运行，没有独立 Shuffle 服务。当前目录/元信息实现还提供独立 C++23 服务，使用相应 Catalog 或表能力时另行部署；入口层组合 transaction 回调不意味着它与元信息服务必须同进程。实际支持见[元信息服务](../reference/metadata-service.md)。万级成员的组件分工、扩展机制和待验证问题见[大规模组群架构](master.md#large-cluster-architecture)。物理多机、HA 和容量需独立验证。
 
 ```mermaid
 flowchart LR
