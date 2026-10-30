@@ -788,6 +788,9 @@ bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &res
 }
 // PostgreSQL 17.4 optimizer/README, outer-join identity 1:
 // (A LEFT B ON ab) INNER C ON ac == (A INNER C ON ac) LEFT B ON ab.
+// Also commute a LeftAntiJoin with a filtered C using the same one-side
+// condition as Spark 4.0.1 PushLeftSemiLeftAntiThroughJoin. Spark pushes
+// anti down; here the inverse identity moves a selective InnerJoin earlier.
 // Only the preserved side may occur in ac. Keep a Project at the original
 // root so nullable RHS fields and the public output coordinates remain exact.
 bool reassociate_left_join(RelationalOptimization &result) {
@@ -802,9 +805,17 @@ bool reassociate_left_join(RelationalOptimization &result) {
                 projections.push_back(child); child = node(g, child).children.front();
             }
             const auto &left = node(g, child);
-            if (g.nodes.size() >= 10000 || left.kind != LocalNodeKind::LeftJoin || uses.at(left.id).size() != 1 ||
+            if (g.nodes.size() >= 10000 || (left.kind != LocalNodeKind::LeftJoin && left.kind != LocalNodeKind::LeftAntiJoin) || uses.at(left.id).size() != 1 ||
                 !std::all_of(left.expressions.begin(), left.expressions.end(), [](const auto &e) { return e->kind == ExpressionKind::Column; })) continue;
             const auto a = left.children[0], b = left.children[1], c = outer.children[1-nested];
+            const bool anti = left.kind == LocalNodeKind::LeftAntiJoin;
+            if (anti) {
+                auto filtered = c;
+                size_t depth = 0;
+                while (direct_project(node(g,filtered)) && depth++ < 64)
+                    filtered = node(g,filtered).children.front();
+                if (node(g,filtered).kind != LocalNodeKind::Filter) continue;
+            }
             if (!total_region(result.plan, a, true) || !total_region(result.plan, b, true) || !total_region(result.plan, c, true)) continue;
             size_t budget = 100000;
             if (expression_requires_acceptance(*left.predicate) || expression_requires_acceptance(*outer.predicate)) continue;
@@ -889,7 +900,7 @@ bool reassociate_left_join(RelationalOptimization &result) {
                 const auto root = outer.id, changed = left.id;
                 result.plan = std::move(candidate); retire_aliases(result,changed);
                 for (auto id : projections) retire_aliases(result,id);
-                result.changes.push_back({"reassociate_left_join",root,root,0});
+                result.changes.push_back({anti ? "reassociate_left_anti_join" : "reassociate_left_join",root,root,0});
                 return true;
             } catch (const std::length_error &) { /* Retain the original evaluation boundary. */ }
         }

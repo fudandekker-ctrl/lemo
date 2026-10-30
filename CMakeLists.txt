@@ -472,6 +472,8 @@ if(BUILD_TESTING)
   add_executable(typed_execution_test tests/master/typed_execution_test.cpp)
   target_link_libraries(typed_execution_test PRIVATE cspark_master cspark_worker)
   target_compile_options(typed_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME join_reassociation COMMAND typed_execution_test --join-reassociation-only)
+  set_tests_properties(join_reassociation PROPERTIES TIMEOUT 90)
   add_test(NAME typed_execution COMMAND typed_execution_test)
   set_tests_properties(typed_execution PROPERTIES TIMEOUT 90)
 

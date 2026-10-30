@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include "cspark/plan/bound_plan.hpp"
 
 inline cspark::BoundPlan relational_join_fixture() {
@@ -142,6 +143,18 @@ inline cspark::BoundPlan relational_left_reassociation_fixture(bool mirrored=fal
     outer.schema={{31,"sales_key",{},true},{32,"refund",{},true},{33,"category",{TypeKind::Varchar},true},{34,"amount",{},true}};
     outer.expressions={col(ab,bridge.schema[1]),col(ab,bridge.schema[0]),col(c,books[1]),col(ab,bridge.schema[2])};
     outer.predicate=equal(col(ab,bridge.schema[1]),col(c,books[0]));g.nodes.push_back(outer);g.outputs={{0,6,true}};
+    validate_bound_plan(plan);return plan;
+}
+
+inline cspark::BoundPlan relational_anti_reassociation_fixture(bool mirrored=false,bool null_safe=false) {
+    using namespace cspark;
+    auto plan=relational_left_reassociation_fixture(mirrored,null_safe);auto &g=plan.graph->operators;
+    const auto at=[&](uint32_t id)->LocalPlanNode & {return *std::find_if(g.nodes.begin(),g.nodes.end(),[&](const auto &n){return n.id==id;});};
+    auto &anti=at(4);anti.kind=LocalNodeKind::LeftAntiJoin;anti.schema.resize(2);anti.expressions.resize(2);
+    auto &bridge=at(5);bridge.schema={bridge.schema[1],bridge.schema[2]};
+    bridge.expressions={bridge.expressions[1],bridge.expressions[2]};
+    auto &outer=at(6);outer.schema={outer.schema[0],outer.schema[2],outer.schema[3]};
+    outer.expressions={outer.expressions[0],outer.expressions[2],outer.expressions[3]};
     validate_bound_plan(plan);return plan;
 }
 

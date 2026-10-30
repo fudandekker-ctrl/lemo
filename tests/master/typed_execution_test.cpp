@@ -126,6 +126,51 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
 
+void anti_join_reassociation_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server) {
+    const auto sales=root/"anti-reassoc-sales.parquet",returns=root/"anti-reassoc-returns.parquet",books=root/"anti-reassoc-books.parquet";
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS BIGINT) amount FROM (VALUES (1,10),(1,20),(2,30),(3,40),(NULL,50),(4,60)) t(k,v)) TO "+sql_string(sales.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS BIGINT) refund FROM (VALUES (1,2),(1,3),(2,4),(NULL,9),(6,9)) t(k,v)) TO "+sql_string(returns.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS VARCHAR) category FROM (VALUES (1,'Books'),(1,'Books'),(2,'Games'),(3,'Books'),(NULL,'Books'),(7,'Books')) t(k,v)) TO "+sql_string(books.string())+" (FORMAT PARQUET)");
+    const std::array<fs::path,3> files{{sales,returns,books}};std::array<fs::path,3> empty;
+    for(size_t i=0;i<3;++i){empty[i]=root/("anti-reassoc-empty-"+std::to_string(i)+".parquet");db.query("COPY (SELECT * FROM read_parquet("+sql_string(files[i].string())+") WHERE false) TO "+sql_string(empty[i].string())+" (FORMAT PARQUET)");}
+    for(bool mirrored:{false,true})for(bool null_safe:{false,true})for(unsigned scenario=0;scenario<4;++scenario)for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::Auto}) {
+        const auto relation=relational_anti_reassociation_fixture(mirrored,null_safe);const auto original=encode_bound_plan(relation);
+        auto inputs=files;if(scenario)inputs[scenario-1]=empty[scenario-1];TableCatalog tables;
+        for(size_t i=0;i<3;++i)tables.emplace(relation.graph->sources[i].table,TableDefinition({inputs[i]},relation.graph->sources[i].definition.schema));
+        tables.at("books").statistics=TableStatistics{6,1024};
+        const auto compiled=compile_bound_graph(relation,tables,3,strategy);
+        require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="reassociate_left_anti_join";}),"Anti preserved-side reassociation was not applied");
+        const std::string equal=null_safe?" IS NOT DISTINCT FROM ":"=";
+        const auto expected="SELECT a.k,c.category,a.amount FROM read_parquet("+sql_string(inputs[0].string())+") a JOIN read_parquet("+sql_string(inputs[2].string())+") c ON a.k"+equal+"c.k WHERE c.category='Books' AND NOT EXISTS (SELECT 1 FROM read_parquet("+sql_string(inputs[1].string())+") b WHERE a.k"+equal+"b.k)";
+        if(!scenario)require(db.query(expected).rows==1u,"Anti reassociation fixture lost surviving-row coverage");
+        const auto label=std::to_string(mirrored)+std::to_string(null_safe)+std::to_string(scenario)+(strategy==JoinStrategy::Auto?"auto":"hash");
+        NetworkCoordinator coordinator(root/("anti-reassoc-"+label),{server.endpoint()});
+        const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"anti-reassoc"),"anti-reassoc"));
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(db.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"LEFT reassociation changed duplicate/NULL/unmatched bag semantics");
+        require(encode_bound_plan(relation)==original,"LEFT reassociation mutated input plan");
+    }
+    const auto checked=root/"anti-reassoc-checked.parquet";
+    for(unsigned mode=0;mode<3;++mode) {
+        if(fs::exists(checked))fs::remove(checked);
+        db.query("COPY (SELECT k::BIGINT k,v::BIGINT amount FROM (VALUES (1,40000),(3,"+std::to_string(mode==1?40000:10)+")) t(k,v)) TO "+sql_string(checked.string())+" (FORMAT PARQUET)");
+        auto relation=relational_anti_reassociation_fixture();auto &output=relation.graph->operators.nodes.back();
+        output.expressions[2]=cast_expression(output.expressions[2],{TypeKind::SmallInt});output.schema[2].type={TypeKind::SmallInt};
+        TableCatalog tables{{"sales",TableDefinition({checked},relation.graph->sources[0].definition.schema)},
+            {"returns",TableDefinition({returns},relation.graph->sources[1].definition.schema)},
+            {"books",TableDefinition({mode==2?empty[2]:books},relation.graph->sources[2].definition.schema)}};
+        const auto compiled=compile_bound_graph(relation,tables,3,JoinStrategy::Shuffle);
+        require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="reassociate_left_anti_join";}),"checked Anti projection prevented reassociation");
+        bool failed=false;try {
+            NetworkCoordinator coordinator(root/("anti-reassoc-checked-"+std::to_string(mode)),{server.endpoint()});
+            const auto result=coordinator.execute(compiled.plan);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==(mode==2?0u:1u),"checked Anti projection changed filtered rows");
+        }catch(const std::exception &error){const std::string text=error.what();failed=text.find("range")!=std::string::npos || text.find("overflow")!=std::string::npos || text.find("Overflow")!=std::string::npos;if(!failed)throw;}
+        require(failed==(mode==1),"Anti reassociation changed checked output demand");
+    }
+    std::cout<<"PASS Anti reassociation: duplicates, NULL-safe keys, empty inputs, mirrored Hash/Auto plans\n";
+}
+
 void left_join_reassociation_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server) {
     const auto sales=root/"left-reassoc-sales.parquet",returns=root/"left-reassoc-returns.parquet",books=root/"left-reassoc-books.parquet";
     db.query("COPY (SELECT CAST(k AS BIGINT) k,CAST(v AS BIGINT) amount FROM (VALUES (1,10),(1,20),(2,30),(3,40),(NULL,50),(4,60)) t(k,v)) TO "+sql_string(sales.string())+" (FORMAT PARQUET)");
@@ -466,6 +511,11 @@ int main(int argc, char **argv) {
         if(argc==2 && std::string(argv[1])=="--fixed-layout-only") {
             diamond_execution(db,root,server,a,b);
             std::cout<<"PASS fixed layouts, shared Exchange and diamond recovery artifacts="<<root<<'\n';return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--join-reassociation-only") {
+            left_join_reassociation_execution(db,root,server);
+            anti_join_reassociation_execution(db,root,server);
+            std::cout<<"artifacts="<<root<<'\n';return 0;
         }
         if(argc==2 && std::string(argv[1])=="--rbo-only") {
             rbo_execution(db,root,server);
