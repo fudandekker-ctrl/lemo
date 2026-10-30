@@ -66,12 +66,6 @@ void PhysicalPlan::validate() const {
         require(bool(entry.second) && entry.first == entry.second->id(), "node table identity mismatch");
         const auto &current = *entry.second;
         (void)node_descriptor(current.kind());
-        if (current.kind() == PhysicalNodeKind::PartitionLocal &&
-            !dynamic_cast<const PartitionLocalNode &>(current).parameters().terminal_order.empty()) {
-            require(root.root == OutputRef{current.id(), current.outputs().front().port} &&
-                root.ordered_partition_consumption && root.ordering.empty(),
-                "ordered terminal projection must own the ordered result");
-        }
         current.validate(context);
         for (const auto &port : current.outputs()) {
             require(datasets.insert(port.dataset).second, "DatasetId has multiple producing outputs");

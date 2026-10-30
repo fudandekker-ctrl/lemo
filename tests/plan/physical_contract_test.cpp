@@ -313,45 +313,95 @@ void mapped_columns_contract() {
             "public mapping overwrote an internal nonnull proof");
     }
 }
-void terminal_projection_contract() {
+void ordered_local_contract() {
     p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));
     source(draft,1,false,2);
-    const p::RegionRef region{p::SessionId(5),p::RegionId(1)};
-    p::NodeDescription node{p::NodeId(3), {edge(draft,0,1)},
-        {{0,p::DatasetId(3),columns(4,true)}}, {region}, {{}, "terminal projection fixture"}};
-    node.inputs.front().domain = p::ConsumptionDomain::Complete;
-    p::LocalRegionSpec spec; spec.steps = {{p::LocalStepKind::Project,region}};
-    spec.terminal_order = {{{{p::NodeId(1),0},0,p::ValueId(1)},true,false,node.inputs.front().columns[0].comparison}};
-    draft.add_node(std::make_unique<p::PartitionLocalNode>(node,spec));
-    p::ResultContract contract; contract.root = {p::NodeId(3),0};
-    contract.columns = node.outputs.front().columns;
-    contract.bindings = {{0,0,p::ValueId(4)}};
-    draft.set_result(contract);
-    rejects([&]{draft.plan().validate();},"terminal projection accepted unordered result consumption");
-    contract.ordered_partition_consumption = true; draft.set_result(contract);
-    const auto prepared = p::prepare_physical_plan(std::move(draft));
-    const auto &terminal = prepared.plan().node(p::NodeId(3));
-    const auto required = terminal.required_inputs();
-    check(required.size()==1 && required[0].ordering.size()==1 &&
-        required[0].ordering[0].value.output==terminal.inputs().front().producer,
-        "terminal input order was not rebound to its prepared producer");
-    check(prepared.plan().result().ordering.empty() && prepared.plan().result().ordered_partition_consumption,
-        "hidden-key result was replaced by a visible-key sort");
-    size_t sorts = 0;
-    for (const auto &entry : prepared.plan().nodes()) sorts += entry.second->kind()==p::PhysicalNodeKind::Sort;
-    check(sorts==1,"terminal hidden key did not receive exactly one full input sort");
-    const auto partitioned = p::lower_physical_partitions(prepared,splits);
+    const p::Columns retained{columns(4,true)[0],columns(1,false)[0]};
+    const p::RegionRef project_region{p::SessionId(5),p::RegionId(1)};
+    p::NodeDescription project{p::NodeId(3),{edge(draft,0,1)},
+        {{0,p::DatasetId(3),retained}},{project_region},{{},"ordered project fixture"}};
+    project.inputs.front().domain=p::ConsumptionDomain::Complete;
+    p::LocalRegionSpec project_spec; project_spec.steps={{p::LocalStepKind::Project,project_region}};
+    project_spec.input_order={{{{p::NodeId(1),0},0,p::ValueId(1)},true,false,project.inputs[0].columns[0].comparison}};
+    draft.add_node(std::make_unique<p::PartitionLocalNode>(project,project_spec));
+    const auto ordered_input = [&](uint64_t parent) {
+        auto input=edge(draft,0,parent);input.domain=p::ConsumptionDomain::Complete;
+        input.bindings.clear();
+        for(size_t i=0;i<input.columns.size();++i)
+            input.bindings.push_back({static_cast<uint32_t>(i),static_cast<uint32_t>(i),input.columns[i].value});
+        return input;
+    };
+    const p::RegionRef filter_region{p::SessionId(5),p::RegionId(2)};
+    p::NodeDescription filter{p::NodeId(4),{ordered_input(3)},
+        {{0,p::DatasetId(4),retained}},{filter_region},{{},"ordered filter fixture"}};
+    p::LocalRegionSpec filter_spec;filter_spec.steps={{p::LocalStepKind::Filter,filter_region}};
+    filter_spec.input_order={{{{p::NodeId(3),0},1,p::ValueId(1)},true,false,retained[1].comparison}};
+    draft.add_node(std::make_unique<p::PartitionLocalNode>(filter,filter_spec));
+    p::NodeDescription limit{p::NodeId(5),{ordered_input(4)},
+        {{0,p::DatasetId(5),retained}},{{p::SessionId(5),p::RegionId(3)}},{{},"ordered limit fixture"}};
+    p::SliceSpec slice;slice.limit=2;
+    slice.required_order={{{{p::NodeId(4),0},1,p::ValueId(1)},true,false,retained[1].comparison}};
+    draft.add_node(std::make_unique<p::LimitNode>(limit,slice));
+    p::ResultContract contract;contract.root={p::NodeId(5),0};
+    contract.columns={retained[0]};contract.columns[0].name="public_value";
+    contract.bindings={{0,0,p::ValueId(4)}};
+    contract.ordering={{{contract.root,1,p::ValueId(1)},true,false,retained[1].comparison}};
+    draft.set_result(contract);draft.plan().validate();
+    const auto prepared=p::prepare_physical_plan(std::move(draft));
+    for(const auto id : {p::NodeId(3),p::NodeId(4)}) {
+        const auto &local=prepared.plan().node(id);
+        const auto required=local.required_inputs();
+        check(required.size()==1 && required[0].ordering.size()==1 &&
+            required[0].ordering[0].value.output==local.inputs()[0].producer,
+            "ordered local input requirement was not rebound to its prepared producer");
+        const auto &properties=prepared.properties().at({id,0});
+        check(properties.ordering.keys.size()==1 && properties.ordering.keys[0].value.ordinal==1 &&
+            properties.ordering.keys[0].value.value==p::ValueId(1),
+            "intermediate ordered local lost its hidden ordering key");
+    }
+    check(prepared.plan().result().root==contract.root && prepared.plan().result().ordered_partition_consumption &&
+        prepared.plan().result().ordering.size()==1 && prepared.plan().result().columns.size()==1,
+        "public result lost its full hidden-key order or exposed its internal key");
+    size_t sorts=0;
+    for(const auto &entry:prepared.plan().nodes())sorts+=entry.second->kind()==p::PhysicalNodeKind::Sort;
+    check(sorts==1,"ordered row-preserving chain acquired redundant or incomplete input sorts");
+    const auto partitioned=p::lower_physical_partitions(prepared,splits);
     check(partitioned.output(contract.root).partitions==std::vector<uint32_t>{0},
-        "terminal ordered projection retained multiple partitions");
-    auto invalid = node; invalid.inputs.front().domain=p::ConsumptionDomain::PerPartition;
-    rejects([&]{p::PartitionLocalNode bad(invalid,spec);},
-        "terminal ordered projection accepted per-partition input");
+        "ordered local chain retained multiple partitions");
+    size_t ordered_consumers=0;
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if(request.node.id==p::NodeId(3) || request.node.id==p::NodeId(4) || request.node.id==p::NodeId(5)) {
+            check(request.inputs.size()==1 && request.inputs[0].ordering.size()==1,
+                "materialized ordered consumer omitted its full input order");
+            ++ordered_consumers;
+        }
+        return fragment(request);
+    });
+    check(ordered_consumers==3,"ordered project/filter/limit requests were not all checked");
+    validate_plan(lowered.execution);
+    auto invalid=project;invalid.inputs[0].domain=p::ConsumptionDomain::PerPartition;
+    rejects([&]{p::PartitionLocalNode bad(invalid,project_spec);},
+        "ordered local accepted a partition-local input domain");
+    invalid=project;invalid.outputs[0].columns={retained[0]};
+    rejects([&]{p::PartitionLocalNode bad(invalid,project_spec);},
+        "ordered local silently dropped a required ordering key");
+    p::OutputProperties unordered;unordered.partitioning.kind=p::PartitioningKind::Single;
+    unordered.partitioning.partitions=1;
+    p::PartitionLocalNode ordered(project,project_spec);
+    rejects([&]{ordered.derive_output_properties({{0,unordered}});},
+        "Single input was incorrectly treated as an order proof");
+    auto plain=project;plain.inputs[0].domain=p::ConsumptionDomain::PerPartition;
+    auto plain_spec=project_spec;plain_spec.input_order.clear();
+    unordered.ordering.keys=project_spec.input_order;
+    p::PartitionLocalNode unselected(plain,plain_spec);
+    check(unselected.derive_output_properties({{0,unordered}}).at(0).ordering.keys.empty(),
+        "plain local inferred preserved order without an explicit contract");
 }
 } // namespace
 int main() {
     try {
-        union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); terminal_projection_contract();
-        std::cout << "PASS physical UnionAll, Narrow isolation, public result, slot mapping and terminal projection contracts\n";
+        union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); ordered_local_contract();
+        std::cout << "PASS physical UnionAll, Narrow isolation, public result, slot mapping and ordered local contracts\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

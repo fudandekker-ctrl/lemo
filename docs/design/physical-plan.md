@@ -26,7 +26,7 @@
 | GroupingSetsAggregate | 单个直接来源/直接分组键的完整域区域；DuckDB 优化出的内部 CTE/状态留在同一模板 | 普通/重复 grouping set、COUNT/GROUPING 掩码；保留 set occurrence、真实/合成 NULL；复杂来源/分组表达式不伪装为已支持 |
 | Distinct / OrderedDistinct | 显式完整 Single；Distinct On 携带选行排序，不宣称全局保序 | 普通去重、Distinct On、NULL/重复行；未恢复分布式 HashDistinct 选择规则 |
 | UnionAll / SetOperation | Union 按有序分支拼接新分区域，保留重复 producer；Intersect/Except 完整 Single | ALL/DISTINCT、重复消费、非连续分区 ID 和可空性扩宽；协议测试拒绝错列、收窄与假冒 Union，普通 Narrow 不放宽 |
-| Sort / TopN / Limit | 显式全局 Sort、完整 Single GlobalFinal TopN、全局 offset/Limit；没有局部候选优化 | 多键方向/NULL、TopN、无序 Limit、Limit 0；9 个真实 PG 隐藏键场景覆盖终端投影、表达式/Join/聚合排序、空域/Limit 0；动态/百分比 Limit、WITH TIES、非终端隐藏键裁剪仍拒绝 |
+| Sort / TopN / Limit | 显式全局 Sort、完整 Single GlobalFinal TopN、全局 offset/Limit；没有局部候选优化 | 多键方向/NULL、TopN、无序 Limit、Limit 0；9 个真实 PG 隐藏键场景覆盖终端投影、表达式/Join/聚合排序、空域/Limit 0；中间 Project/Filter/Limit 已有完整排序键存活与消费合同，动态/百分比 Limit、WITH TIES 仍拒绝 |
 | Window | 完整 Single 的窗口区域，显式输入分组键/排序要求，不宣称结果有序 | 分区排序 ROW_NUMBER；不同 partition/order/frame（含实际 offset/exclusion）规格拆成连续窗口节点，并恢复原始列序；其他函数仍由原生模板/codec准入，未恢复 Hash 窗口布局 |
 | RangeBounds / RangeRoute | `NativePlanningOptions.range_sort=true` 选 ExistingNativeRangeV1；同一已求值数据袋求 min/max、广播边界、路由、Range Exchange、末端桶内 Sort | 一键排序与空域；隐藏桶列不返回。只支持末端可见直接键，非末端排序/额外上层投影不声称可用；不新增采样或均衡算法 |
 | SharedBoundary / SharedRead | 非递归物化 CTE 的显式 SharedId/occurrence；producer 编译一次，读取保留实际分区域 | 共享自连接、重复 Union 消费；不自动共享相似子图，不开放递归、相关或未消费物化域 |
@@ -36,7 +36,7 @@
 
 区域编码在 Binder 分配的新索引上重绑，普通区域按 child 边界，封闭/状态/Range 区域仅递归替换已声明代理叶。复制树后解析类型；构造 TableFunction 的取锁调用在事务外。Source/Filter/Join 的内部 payload 通过显式输出投影恢复所选列槽，不截断批次。外连接 NULL 扩展创建新的 ValueId，保留侧不变。状态阶段和 GroupingSets 参数冻结到区域，prepare 只可重绑 producer，不可改变阶段、签名、set occurrence 或值槽。
 
-终端投影通过 `LocalRegionSpec.terminal_order` 要求完整 Single 输入与全部排序键。DuckDB 的终端 Order projection_map 在构造前展开，隐藏键保留到终端投影；编码复用现有输入排序后再执行投影，最终结果只声明 `ordered_partition_consumption`，不把可见键前缀冒充完整顺序或再次按该前缀重排。该规格仅允许结果根上的单个 Project，prepare 重绑其中的输入引用；非终端裁剪和 Range 上层投影仍不开放。源证据为固定 DuckDB v2.0.0 `order_binder.cpp::CreateExtraReference`、`bind_select_node.cpp` 的 `need_prune`、`plan_select_node.cpp` 的 modifier 后投影、`logical_order.cpp` 的 projection_map、`column_lifetime_analyzer.cpp` 的 ORDER 输出裁剪，以及 `test/sql/order/test_order_by.test`、`top_n_limit_zero.test` 和 `test/sql/topn/test_top_n.test`；沿用原生表达式与排序，仅适配分布式物化边界，未运行上游测试。
+有序 Project/Filter 通过 `LocalRegionSpec.input_order` 要求完整 Single 输入和全部排序键，输出必须保留这些值及原有证明；公共结果的裁剪使用 ResultContract 显式映射。顺序字段沿行保持链传递，并在关系域边界停止；完整构造与来源依据见[字段需求与顺序传递](#内部字段需求与顺序传递)。
 
 隐藏键验收由 `pg_resident --case physical-hidden-order`（9 场景）与 `native_physical_contract` 的终端投影合同提供；实际运行报告为 `runs/test-runner/20261030T104110Z-4668f5b6/report.json`，物理合同/原有主干/模块边界与文档检查报告为 `runs/test-runner/20261030T104230Z-d7048d96/report.json`。字段名和列数保持公共输出，完整行序与固定 DuckDB oracle 比较；这些证据不包含中间多层裁剪、Range 上层投影或所有方言组合。
 
@@ -50,7 +50,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 
 ### 源码完整性审计（2026-10-30）
 
-审计基线为 `85b3d542`，工作分支 `codex/physical-plan`。本节依据当前构造、校验、属性准备、RDD、Stage 和编码源码逐项核对，不以历史完成说明或 SQL 通过替代实现结论。**28 类目录均有选定合同的下游 visitor，但不等于完整 DuckDB LP 转换器。** 同一节点的输入形态、字段映射、行域及原生 codec 准入仍有限；28 类也是本项目的分布式节点集合，不是 DuckDB 全部 LogicalOperator 的一一枚举。
+首轮审计起点为 `85b3d542`；已实施的合同状态随下文回填，工作分支 `codex/physical-plan`。本节依据当前构造、校验、属性准备、RDD、Stage 和编码源码逐项核对，不以历史完成说明或 SQL 通过替代实现结论。**28 类目录均有选定合同的下游 visitor，但不等于完整 DuckDB LP 转换器。** 同一节点的输入形态、字段映射、行域及原生 codec 准入仍有限；28 类也是本项目的分布式节点集合，不是 DuckDB 全部 LogicalOperator 的一一枚举。
 
 审计读取：[构造与编码](../../src/native_planning/physical.cpp)、[共享输入](../../src/native_planning/physical_shared.inc)、[闭合区域](../../src/native_planning/physical_subquery.inc)、[状态聚合](../../src/native_planning/physical_aggregate.inc)、[Range](../../src/native_planning/physical_range.inc)、[结构校验](../../src/plan/physical_nodes.cpp)、[结果校验](../../src/plan/physical_plan.cpp)、[属性合同](../../src/plan/physical_properties.cpp)、[准备](../../src/master/planning/physical.cpp)、[RDD 展开](../../src/master/planning/physical_rdd.cpp)与[校验](../../src/plan/physical_rdd.cpp)、[Stage 展开](../../src/master/planning/physical_stages.cpp)、[生产组合入口](../../src/cli/sql_execution.cpp)、原生 task/fragment、Worker 输出和 PG 结果描述接点。未逐项重审调度恢复、所有原生函数、存储格式或平台实现，未新增运行证明。
 
@@ -64,7 +64,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | Empty | 接通所选叶子合同 | 保留 typed empty；可空性保守，公共 NOT NULL 描述仍受结果合同限制 |
 | Values | 有限 | 独立 Single 或完整 Single seed；表达式仍由原生 codec 准入，非任意 LATERAL |
 | Generator | 有限 | 固定 BIGINT generate_series 合同；非通用表函数、多 SRF 接口 |
-| PartitionLocal | 有限 | Filter/Project 构造接通；默认构造仍传完整输入，显式槽位映射可选列/重排；普通节点无通用隐藏键/顺序存活合同；只有终端裁剪例外 |
+| PartitionLocal | 有限 | Filter/Project 构造接通；默认构造仍传完整输入，显式槽位映射可选列/重排；已声明有序的行保持链保留全部键，普通无序节点仍不推断文件顺序 |
 | Exchange | 接通选定布局 | Hash/Gather/Broadcast/Range；Hash writer 单键，Range 依赖显式 Bounds/Route，末端 Exchange 结果仍需计算节点 |
 | HashPartitionedJoin | 接通所选合同，部分变体缺独立验证 | 首个可用直接等值/NOT DISTINCT 键分桶，完整连接条件保留；多条件 SQL 不因此被简化为单条件 |
 | BroadcastJoin | 有限 | 显式合法 BroadcastRight；PP probe Any 与 Stage probe Narrow 还有能力收窄，需统一读取合同 |
@@ -79,7 +79,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | OrderedDistinct | 接通完整 Single | 选行排序为输入合同；不据此宣称物化输出全局有序 |
 | UnionAll | 接通分支拼域合同 | occurrence、重复 producer 和非连续分区有专用校验；共用片段要求各分支完整文件形状与映射兼容；公共结果可显式选列/重排 |
 | SetOperation | 接通完整 Single | Intersect/Except 的 ALL/DISTINCT 保留原生语义；其他并行算法是可选实现 |
-| Sort | 有限 | 全局 Single 和选定桶内排序；终端隐藏键可裁剪，中间隐藏键/顺序尚无通用合同 |
+| Sort | 有限 | 全局 Single 和选定桶内排序；排序键在行保持链内部存活，在最终公共输出裁剪；更广 LP/codec 形态仍受准入限制 |
 | TopN | 有限 | 完整域 GlobalFinal；局部候选是优化，动态/剪枝形态未统一构造 |
 | Limit | 有限 | 常量 limit/offset、完整 Single 及 required_order；动态/百分比、WITH TIES 等尚未通用接入 |
 | Window | 接通所选完整域，多规格已拆链 | 完整 Single、partition/order 输入合同和原始列序恢复；计算键物化、函数/范围 codec 和非空证明仍有限 |
@@ -94,15 +94,15 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | 优先级 | 通用代码任务 | 源码依据与完成边界 |
 |---|---|---|
 | P0 | 统一公共结果合同与内部计算证明 | `finish`、`PhysicalPlan::validate`、Stage 公共 Schema、encoder 输出签名和 gateway exact descriptor 必须协同。COUNT 内部 nullable=false、公共 nullable=true 的冲突已有源码定位及先前失败；安全 false→true 应只作用于明确结果边界，内部证明保留，禁止无证明 true→false。不是 COUNT 特判或简单改一个 nullable |
-| P1 | 闭合 producer→输入槽→原生 binding→结果槽映射 | SlotBinding/ResultContract 能表达子集与重排；Stage request 及公共结果实际仍只接受全宽恒等映射。统一边界投影/重绑和公共标签适配，覆盖别名、重复消费、隐藏字段及终端裁列；重复公共标签来自结果 Schema，不能误归因于 Join 内部身份 |
-| P1 | 统一后续列需求和顺序消费 | `semantic_order`、`terminal_order` 与中间 Project/Filter/Limit/CTE 的需求尚未统一。保留完整所需键，明确 SQL 顺序需求与物化后保证，在 consumer 重建顺序；不得丢键后清空语义，或只保留可见前缀重排。Hash 属性传播省 Exchange 是另一项优化 |
+| P1 | 闭合 producer→输入槽→原生 binding→结果槽映射 | 显式输入/结果子集与重排基础已实现：完整文件 Schema、消费者投影和公共结果分离，按 binding/ValueId 重绑。重复公共标签及受限闭合/Range/Union 变体仍未开放，不能误归因于 Join 内部身份 |
+| P1 | 统一后续列需求和顺序消费 | 排序相关需求已统一：行保持链保留完整键，`input_order` 明确消费要求，关系域/CTE producer 恢复原输入签名并停止继承顺序，公共输出最后裁列。消费者仍重建排序；Hash 属性传播省 Exchange 属另一项优化 |
 | P1 | 全族核对 typed Spec 与冻结 Region 语义 | 状态阶段/签名、GroupingSets 已有逐项核对，TopN 的编码合同也会在 Stage 与所选合同精确比对；Sort/Limit/Window 尚缺同等级冻结校验。可变 Draft 重新挂同一 RegionRef 后改变 Limit 的 limit/offset、Sort 方向或 Window frame，不能仅靠 operator kind 证明模板一致。正常 builder 尚未复现错结果；应加统一冻结/比对和合同负例，合法 prepare 只重绑 producer/槽位，不改变计算语义 |
 | P2 | 统一必要的表达式键物化 | `value_ref` 只接 depth=0 的 BoundColumnRef；Aggregate/Sort/Distinct/Window 共用。DuckDB 常已插投影，但不能据代表 SQL 假设所有 LP 形态都已物化；必要构造应保留求值次数、错误与 NULL 语义，不成为可选优化规则 |
 | P2 | 对齐 PP 输入要求与 Stage 读取适配 | Broadcast probe 在 PP 是 Any，Stage 又限 Narrow；其他形态也需统一检查。将合法输入形态/必要边界明示于 PP，Stage 只展开，不在末层新增隐含能力限制 |
 | P2 | 统一零列行域、typed empty、一次 seed | `cut_region`/fragment 要求非空 Schema，ClosedSubquery 无外部叶拒绝。必须区分零列但有行、有 Schema 的零行和一次求值；不能以任意空文件/DummyScan 替代 |
 | P2 | GroupingSets/闭合区域消费已有物理子图 | 用明确输入边界替代单直接来源特例，保留 set occurrence、合成 NULL、基数守卫及不可跨任务内部状态；不因此引入 Expand 或自动 partial 优化 |
 
-P0 的可空性/名称对齐与 P1 的显式列子集/重排基础已完成；重复公共标签、自动列需求分析和受限布局的更广映射仍未开放。HUGEINT/UHUGEINT 的无损表示、复杂/递归类型不是这种局部接线；继续单列类型合同，不提前转 Decimal38 或借 DOUBLE 绕过。
+P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需字段沿行保持链的传递已完成；重复公共标签、任意表达式键物化、最小列裁剪优化及受限布局的更广映射仍未开放。HUGEINT/UHUGEINT 的无损表示、复杂/递归类型不是这种局部接线；继续单列类型合同，不提前转 Decimal38 或借 DOUBLE 绕过。
 
 **不列为正确性欠账：** 完整 Single 的 Join/去重/集合/窗口实现，Join 用一个必要等式分桶但保留全谓词、聚合按首组键分桶，均可满足当前语义。复合 Hash、自动广播、自动 partial、Hash Distinct/Window、局部 TopN、自动 Range、大小驱动源分区、Exchange 复用、成本选择和 AQE 是可选策略/实现，保持延后；不为“凑齐算子”强加这些算法。固定来源 provider、可变端口上限 128、未登记 LP/函数形态等限制应明示，不能外推全 SQL 支持。
 
@@ -124,11 +124,25 @@ P0 的可空性/名称对齐与 P1 的显式列子集/重排基础已完成；�
 
 `FragmentInput` 分开保存完整生产者 `source_columns/schema` 与消费者 `columns/bindings`。读取 Parquet 时仍按完整文件 Schema 精确校验，再用 SlotBinding 的 source→target 选择和排列列；不会把消费者子集当成实际文件。原生区域按冻结 ValueId/原输入槽重绑，并恢复透传算子的冻结输出槽序，避免 TopN/Limit/Window 等跟随新输入列序改变字段含义；局部 Projection 可以省略未引用的输入，仍被计算引用或隐式输出选择需要的字段不得删除；闭合区域仍要求其冻结代理所需列齐全。排序在完整来源上以限定列引用构造，避免重排后的目标别名误绑定源排序键。Hash/TopN 资格键继续使用生产者位置，不误用消费者 target ordinal。
 
-公共 `result_bindings` 在原有计算（包括 Sort/TopN）之后由显式原生投影实现列子集/重排，然后应用 P0 的公开名称与安全 nullable 视图。内部计算和完整谓词不被省略。普通 Exchange 会按已选输入映射和输出值序编码；写桶键按输出 ValueId 重新定位，不复用生产者 ordinal。Union 共用片段只接受完整源形状和映射相容的分支；规范来源视图同时纳入 Union 的保守 nullable 声明，仍只允许既有分支覆盖组内的安全拓宽。不相容的形状/映射明确拒绝。Range 的直接布局复用不能通过改 metadata 伪装列投影/重排，其输入证明仍受既有恒等限制；没有放松 Range/TopN 的资格核对。重复公共标签、自动裁列和通用中间隐藏键存活仍属后续合同。
+公共 `result_bindings` 在原有计算（包括 Sort/TopN）之后由显式原生投影实现列子集/重排，然后应用 P0 的公开名称与安全 nullable 视图。内部计算和完整谓词不被省略。普通 Exchange 会按已选输入映射和输出值序编码；写桶键按输出 ValueId 重新定位，不复用生产者 ordinal。Union 共用片段只接受完整源形状和映射相容的分支；规范来源视图同时纳入 Union 的保守 nullable 声明，仍只允许既有分支覆盖组内的安全拓宽。不相容的形状/映射明确拒绝。Range 的直接布局复用不能通过改 metadata 伪装列投影/重排，其输入证明仍受既有恒等限制；没有放松 Range/TopN 的资格核对。重复公共标签和自动最小列裁剪仍属后续合同；排序相关中间字段存活见下节。
 
 依据固定 DuckDB v2.0.0 `ColumnBindingRewrite::ApplyToChild`、严格 projection-map 重绑与 `Planner::VerifyPlan`：只重写当前父子边界；不全局改写新后代。阅读 `projection_pullup_projection_map.test`、`common_subplan_projection_map.test`，并核对本项目 `source_key`/TopN/Range 的来源位置证明。未运行上游测试，不宣称迁移了上游列裁剪优化。
 
 `native_physical_contract` 覆盖完整三列来源→两列消费者重排、公共结果子集/重排、字段/类型/映射越界负例；`native_physical_pipeline` 另以两个 Worker 实际执行五类映射（公共重排、公共子集、计算区域输入重排、完整文件→Gather 选列→Union 重复消费、TopN 输入重排后隐藏排序键），与 DuckDB oracle 行袋一致，并拒绝删掉仍被引用的值。合同报告为 `runs/test-runner/20261030T112545Z-5094dc70/report.json`，五类实际映射及原有 C++ 主干报告为 `runs/test-runner/20261030T113019Z-fc77e2bf/report.json`。已有 23 个真实 PG 首批算子场景通过（`runs/test-runner/20261030T112439Z-8a40e0e8/report.json`）；9 个真实 PG 隐藏键场景和 7 个公共结果场景也通过（报告分别为 `runs/test-runner/20261030T113100Z-590d195f/report.json`、`runs/test-runner/20261030T113352Z-47d90757/report.json`）。不从这些结果外推所有闭合/Range/Union 变体。
+
+### 内部字段需求与顺序传递
+
+构造阶段在多窗口拆分之后保存根公开 bindings，再按已有 LP 的字段需求和完整 SQL 顺序处理树；这属于必须满足的结构构造，不是自有优化规则。Project 只为尚未输出的排序键追加已计算值的直接引用；Filter/Order 按 binding 保持原 projection-map 选择，再追加仍需的键。既有公开槽序保持为前缀，原字段 ValueId/role 不因“隐藏”而改变，不复制原排序表达式或改变其求值次数。Limit 消费完整顺序，不能在中间裁键后只按可见前缀排序。
+
+Join、Aggregate、Window、Set、Distinct 等关系域停止继承输入顺序；新增边界投影按原输入 binding 序恢复列，保留内部 Sort/Limit 已确定的行集合，不把内部列变成去重/集合比较字段。物化 CTE producer 同样在边界恢复其原公开签名，SharedRead 不继承生产文件顺序；CTE continuation 可以保留自己的输出顺序。边界投影明确停止顺序需求，不能随后又把刚裁掉的键补回。父子引用和 projection map 通过固定 DuckDB 的 ColumnBindingRewrite 重绑，不能按变化前的 ordinal 猜测。
+
+`LocalRegionSpec.input_order` 适用于单个 Project 或 Filter：要求完整 Single 与全序列键，输出保留全部键和值证明，derive 显式输出顺序。没有该要求的普通 Local 不宣称有序，也不传播 Hash 来省 Exchange。每个物化消费者仍通过 FragmentInput.ordering 重建所需排序，不把 Single 或 Parquet 行序当作自动证明。根 ResultContract 的完整顺序可以引用内部列，公开列通过保存的根 bindings 映射到扩展输出，编码最后才移除内部列；替代了原先只允许终端 Project 的 opaque 顺序特例。
+
+固定源码证据：DuckDB v2.0.0 的 column_lifetime_analyzer.cpp、plan_select_node.cpp、logical_filter.cpp、logical_order.cpp、column_binding_replacer.cpp，以及 test_order_by.test、projection_pullup_projection_map.test；另核对 PhysicalProjection/PhysicalFilter 的逐批投影和选择行为。Spark v4.0.1 官方 [ProjectExec/FilterExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala)、[AliasAwareQueryOutputOrdering](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/AliasAwareOutputExpression.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 及 PlannerSuite 的顺序前缀/缺排序测试。采用其显式需求、别名重绑及必要 Sort 约束；cspark 额外保留完整隐藏键直到正确消费边界，而不是把可见前缀冒充完整语义顺序。不引入 Spark JVM、优化规则或文件行序假设，未运行上游测试。
+
+`physical-order-demand` 的 15 个真实 PG/双 Worker 场景覆盖派生表隐藏排序、嵌套 Limit/Offset、Project/Filter、Join/Aggregate/Window/Distinct/Union 停止边界、CTE 连接/重复消费、切片后的可失败投影、空域和 Limit 0；结果/顺序、类型与字段名匹配 DuckDB oracle。报告 `runs/test-runner/20261030T115046Z-631126f2/report.json`，逐场景 `runs/pg-resident-cn5ww1bu/physical-order-demand.json`。测试最初的整数→文本转换因前端未登记而拒绝，已改用既有文本→整数转换，没有新增方言能力。合同测试另覆盖有序 Project→Filter→Limit、根公开子集、缺键/错误域/缺少排序证明，以及普通 Local 不推断排序。
+
+本轮统一的是排序相关的内部字段存活及行保持链顺序消费，不实现任意表达式键物化、最小列裁剪优化、动态切片、一般相关 Apply 或更广闭合/GroupingSets/Range 形态；这些仍由各自准入合同检查。
 
 ### 架构阶段收尾与后续事项
 

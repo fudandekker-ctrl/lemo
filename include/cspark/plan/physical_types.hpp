@@ -233,8 +233,8 @@ enum class LocalStepKind { Filter, Project };
 struct LocalStep { LocalStepKind kind = LocalStepKind::Project; RegionRef computation; };
 struct LocalRegionSpec {
     std::vector<LocalStep> steps;
-    // Terminal projection consumes the full global order before dropping keys.
-    SortKeys terminal_order;
+    // Ordered row-preserving steps consume a complete Single input and retain every key.
+    SortKeys input_order;
 };
 enum class ExchangeMode { Hash, Broadcast, Gather, Range };
 struct ExchangeSpec {

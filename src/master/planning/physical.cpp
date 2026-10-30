@@ -37,7 +37,7 @@ public:
     SIMPLE(SharedRead)
 #undef SIMPLE
     void visit(const PartitionLocalNode &node, VisitContext &base) override {
-        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.terminal_order);
+        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.input_order);
         c.result = std::make_unique<PartitionLocalNode>(c.description, std::move(spec));
     }
     void visit(const ExchangeNode &node, VisitContext &base) override {

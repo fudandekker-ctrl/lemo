@@ -135,19 +135,20 @@ public:
     }
     void visit(const PartitionLocalNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
-        const auto &order = node.parameters().terminal_order;
+        const auto &order = node.parameters().input_order;
         if (!order.empty()) {
             auto requirement = one(node.inputs().front().port);
             requirement.ordering = order;
             c.requirements = {std::move(requirement)};
             if (c.children) require(single(child(node, c)) && ordering_satisfies(child(node, c).ordering, order),
-                "terminal projection lacks its complete input order");
+                "ordered local program lacks its complete input order");
             establish_single(c);
+            if (c.children) c.output.ordering.keys = output_order(node, order);
         } else {
             c.requirements = {any(node.inputs().front().port)};
             if (c.children && single(child(node, c))) establish_single(c);
         }
-        // Do not infer Hash or preserved materialized read order from a region name.
+        // Only the declared ordered computation proves order; no Hash or file-read inference.
     }
     void visit(const ExchangeNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);

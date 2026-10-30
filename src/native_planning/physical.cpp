@@ -144,7 +144,7 @@ struct NativePlanningSession::Impl {
     bool state_aggregates = false;
     std::optional<NativeQueryBlock> closed_grouping;
     bool building_closed_grouping = false;
-    bool terminal_hidden_order = false;
+    std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
@@ -589,19 +589,11 @@ struct NativePlanningSession::Impl {
             p::LocalStepKind::Filter : p::LocalStepKind::Project;
         p::LocalRegionSpec spec; spec.steps = {{step, ref}};
         const auto &input_order = semantic_order[parent];
-        const bool drops_order_key = std::any_of(input_order.begin(), input_order.end(), [&](const auto &key) {
-            return std::none_of(columns.begin(), columns.end(), [&](const p::PhysicalColumn &column) {
-                return column.value == key.value.value;
-            });
-        });
-        if (drops_order_key && path.empty() && step == p::LocalStepKind::Project) {
-            spec.terminal_order = input_order;
+        if (!order_stops.count(&op) && !input_order.empty()) {
+            spec.input_order = input_order;
             description.inputs.front().domain = p::ConsumptionDomain::Complete;
-            terminal_hidden_order = true;
-            // The full order is realized before pruning, not a visible-key prefix
-            // that could reorder ties on a hidden suffix.
-            semantic_order[result] = {};
-        } else semantic_order[result] = remap_order(input_order, result, columns);
+            semantic_order[result] = remap_order(input_order, result, columns);
+        } else semantic_order[result] = {};
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
         cut_region(op, description, path); draft.add_node(std::move(node));
         return result;
@@ -783,6 +775,107 @@ struct NativePlanningSession::Impl {
             replacements.Add(before[i], after[i]);
         }
         return replacements;
+    }
+    struct OrderDemand {
+        d::BindingReplacementGraph replacements;
+        d::vector<d::BoundOrderByNode> order;
+    };
+    static bool has_order(d::LogicalOperator &op) {
+        if (op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY || op.type == d::LogicalOperatorType::LOGICAL_TOP_N) return true;
+        for (auto &child : op.children) if (has_order(*child)) return true;
+        return false;
+    }
+    OrderDemand retain_order_fields(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
+        const auto before = op->GetColumnBindings();
+        const auto kind = op->type;
+        const bool row_local = kind == d::LogicalOperatorType::LOGICAL_PROJECTION ||
+            kind == d::LogicalOperatorType::LOGICAL_FILTER || kind == d::LogicalOperatorType::LOGICAL_LIMIT;
+        d::vector<d::BoundOrderByNode> inherited;
+        for (size_t side = 0; side < op->children.size(); ++side) {
+            const auto public_bindings = op->children[side]->GetColumnBindings();
+            auto demand = retain_order_fields(op->children[side],binder);
+            const bool continuation = kind == d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && side == 1;
+            if (!row_local && !continuation) {
+                // A new relational domain consumes a bag, not its input's SQL
+                // order. Restore its original input signature before crossing it.
+                auto &child = op->children[side];
+                const auto actual = child->GetColumnBindings();
+                d::vector<d::ColumnBinding> selected;
+                for (const auto &binding : public_bindings) selected.push_back(demand.replacements.Resolve(binding));
+                if (selected != actual) {
+                    d::vector<d::unique_ptr<d::Expression>> expressions;
+                    for (const auto &binding : selected) {
+                        const auto found = std::find(actual.begin(),actual.end(),binding);
+                        require(found != actual.end(), "order demand lost an original input column");
+                        expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(child->types[found-actual.begin()],binding));
+                    }
+                    auto prune = d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(expressions));
+                    prune->children.push_back(std::move(child)); prune->ResolveOperatorTypes();
+                    const auto restored = prune->GetColumnBindings();
+                    order_stops.insert(prune.get()); child = std::move(prune);
+                    demand.replacements = {};
+                    for (size_t i = 0; i < public_bindings.size(); ++i) {
+                        if (std::find(public_bindings.begin(),public_bindings.begin()+i,public_bindings[i]) == public_bindings.begin()+i)
+                            demand.replacements.Add(public_bindings[i],restored[i]);
+                    }
+                }
+                demand.order.clear();
+            }
+            d::ColumnBindingRewrite::ApplyToChild(op,side,public_bindings,demand.replacements);
+            if ((row_local && side == 0) || continuation) inherited = std::move(demand.order);
+        }
+        op->ResolveOperatorTypes();
+        OrderDemand result;
+        if (kind == d::LogicalOperatorType::LOGICAL_ORDER_BY || kind == d::LogicalOperatorType::LOGICAL_TOP_N) {
+            const auto &orders = kind == d::LogicalOperatorType::LOGICAL_ORDER_BY ?
+                op->Cast<d::LogicalOrder>().orders : op->Cast<d::LogicalTopN>().orders;
+            for (const auto &key : orders) result.order.push_back(key.Copy());
+        } else result.order = std::move(inherited);
+        if (!result.order.empty() && (kind == d::LogicalOperatorType::LOGICAL_FILTER || kind == d::LogicalOperatorType::LOGICAL_ORDER_BY)) {
+            auto &map = kind == d::LogicalOperatorType::LOGICAL_FILTER ?
+                op->Cast<d::LogicalFilter>().projection_map : op->Cast<d::LogicalOrder>().projection_map;
+            const auto inputs = op->children.front()->GetColumnBindings();
+            auto outputs = op->GetColumnBindings();
+            for (const auto &key : result.order) {
+                require(key.expression->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF,
+                    "order demand requires a materialized key");
+                const auto binding = key.expression->Cast<d::BoundColumnRefExpression>().Binding();
+                if (std::find(outputs.begin(),outputs.end(),binding) != outputs.end()) continue;
+                const auto found = std::find(inputs.begin(),inputs.end(),binding);
+                require(found != inputs.end() && !map.empty(), "order key absent from its input selection");
+                map.emplace_back(found-inputs.begin()); outputs.push_back(binding);
+            }
+        } else if (!result.order.empty() && kind == d::LogicalOperatorType::LOGICAL_PROJECTION) {
+            const auto inputs = op->children.front()->GetColumnBindings();
+            auto &projection = op->Cast<d::LogicalProjection>();
+            for (auto &key : result.order) {
+                require(key.expression->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF,
+                    "order demand requires a materialized key");
+                const auto binding = key.expression->Cast<d::BoundColumnRefExpression>().Binding();
+                size_t slot = 0;
+                for (; slot < projection.expressions.size(); ++slot) {
+                    const auto &expression = projection.expressions[slot];
+                    if (expression->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                        expression->Cast<d::BoundColumnRefExpression>().Binding() == binding) break;
+                }
+                if (slot == projection.expressions.size()) {
+                    const auto found = std::find(inputs.begin(),inputs.end(),binding);
+                    require(found != inputs.end(), "projection order key absent from child");
+                    projection.expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(
+                        op->children.front()->types[found-inputs.begin()],binding));
+                }
+                key.expression = d::make_uniq<d::BoundColumnRefExpression>(key.expression->GetReturnType(),
+                    d::ColumnBinding(projection.table_index,d::ProjectionIndex(slot)));
+            }
+        }
+        op->ResolveOperatorTypes();
+        const auto after = op->GetColumnBindings();
+        require(after.size() >= before.size(), "order demand changed original output width");
+        for (size_t i = 0; i < before.size(); ++i) {
+            if (before[i] == after[i] || std::find(before.begin(),before.begin()+i,before[i]) != before.begin()+i) continue;
+            result.replacements.Add(before[i],after[i]);
+        }
+        return result;
     }
     void normalize(d::unique_ptr<d::LogicalOperator> &op) {
         for (auto &child : op->children) normalize(child);
@@ -1280,41 +1373,33 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context, logical.root);
             });
         }
-        // DuckDB may fold its final prune into LogicalOrder::projection_map.
-        // Expose that prune as the same explicit terminal projection used for TopN.
-        if (logical.root->type == d::LogicalOperatorType::LOGICAL_ORDER_BY &&
-            !logical.root->Cast<d::LogicalOrder>().projection_map.empty()) {
+        auto public_bindings = logical.root->GetColumnBindings();
+        if (has_order(*logical.root)) {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
                 d::LogicalPlanStatement statement(std::move(logical.root));
                 auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
                 logical.root = std::move(bound.plan);
-                const auto selected = logical.root->GetColumnBindings();
-                const auto types = logical.root->types;
-                logical.root->Cast<d::LogicalOrder>().projection_map.clear();
+                const auto demand = retain_order_fields(logical.root,*binder);
+                for (auto &binding : public_bindings) binding = demand.replacements.Resolve(binding);
                 logical.root->ResolveOperatorTypes();
-                d::vector<d::unique_ptr<d::Expression>> expressions;
-                for (size_t i = 0; i < selected.size(); ++i)
-                    expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i], selected[i]));
-                auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
-                projection->children.push_back(std::move(logical.root));
-                projection->ResolveOperatorTypes(); logical.root = std::move(projection);
+                d::Planner::VerifyPlan(*connection->context,logical.root);
             });
-        }
-        if (logical.root->type == d::LogicalOperatorType::LOGICAL_PROJECTION &&
-            logical.root->children.front()->type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
-            // The parent already names its selected slots by binding. Preserve
-            // the other ORDER payload slots until that terminal prune executes.
-            logical.root->children.front()->Cast<d::LogicalOrder>().projection_map.clear();
-            logical.root->ResolveOperatorTypes();
         }
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
         p::ResultContract contract;
         contract.root = root;
         contract.ordering = semantic_order[root];
-        contract.ordered_partition_consumption = terminal_hidden_order;
-        contract.columns = result.plan().output(root).columns;
+        const auto root_bindings = logical.root->GetColumnBindings();
+        const auto &root_columns = result.plan().output(root).columns;
+        for (const auto &binding : public_bindings) {
+            const auto found = std::find(root_bindings.begin(),root_bindings.end(),binding);
+            require(found != root_bindings.end(), "public output binding lost during order demand construction");
+            contract.columns.push_back(root_columns.at(found-root_bindings.begin()));
+            contract.bindings.push_back({static_cast<uint32_t>(found-root_bindings.begin()),
+                static_cast<uint32_t>(contract.bindings.size()),contract.columns.back().value});
+        }
         require(contract.columns.size() == logical.names.size(), "public output name width mismatch");
         if (public_schema) require(public_schema->size() == contract.columns.size(), "public output Schema width mismatch");
         for (size_t i = 0; i < contract.columns.size(); ++i) {
@@ -1327,7 +1412,6 @@ struct NativePlanningSession::Impl {
                 column.name = public_schema->at(i).name;
                 column.nullable = public_schema->at(i).nullable;
             }
-            contract.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), column.value});
         }
         result.set_result(std::move(contract));
         result.plan().validate();
