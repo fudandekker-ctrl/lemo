@@ -27,7 +27,7 @@
 | Distinct / OrderedDistinct | 显式完整 Single；Distinct On 携带选行排序，不宣称全局保序 | 普通去重、Distinct On、NULL/重复行；未恢复分布式 HashDistinct 选择规则 |
 | UnionAll / SetOperation | Union 按有序分支拼接新分区域，保留重复 producer；Intersect/Except 完整 Single | ALL/DISTINCT、重复消费、非连续分区 ID 和可空性扩宽；协议测试拒绝错列、收窄与假冒 Union，普通 Narrow 不放宽 |
 | Sort / TopN / Limit | 显式全局 Sort、完整 Single GlobalFinal TopN、全局 offset/Limit；没有局部候选优化 | 多键方向/NULL、TopN、无序 Limit、Limit 0；9 个真实 PG 隐藏键场景覆盖终端投影、表达式/Join/聚合排序、空域/Limit 0；动态/百分比 Limit、WITH TIES、非终端隐藏键裁剪仍拒绝 |
-| Window | 完整 Single 的窗口区域，显式输入分组键/排序要求，不宣称结果有序 | 分区排序 ROW_NUMBER；其他函数由原生模板/codec准入。多种 spec/frame 要拆节点的组合仍拒绝；未恢复 Hash 窗口布局 |
+| Window | 完整 Single 的窗口区域，显式输入分组键/排序要求，不宣称结果有序 | 分区排序 ROW_NUMBER；不同 partition/order/frame（含实际 offset/exclusion）规格拆成连续窗口节点，并恢复原始列序；其他函数仍由原生模板/codec准入，未恢复 Hash 窗口布局 |
 | RangeBounds / RangeRoute | `NativePlanningOptions.range_sort=true` 选 ExistingNativeRangeV1；同一已求值数据袋求 min/max、广播边界、路由、Range Exchange、末端桶内 Sort | 一键排序与空域；隐藏桶列不返回。只支持末端可见直接键，非末端排序/额外上层投影不声称可用；不新增采样或均衡算法 |
 | SharedBoundary / SharedRead | 非递归物化 CTE 的显式 SharedId/occurrence；producer 编译一次，读取保留实际分区域 | 共享自连接、重复 Union 消费；不自动共享相似子图，不开放递归、相关或未消费物化域 |
 | ClosedSubquery | 经原生去关联的 Scalar/Mark/Single/Delim 封闭区域；逐个外部来源叶绑定完整 Single 域 | 标量、相关 EXISTS、NOT IN/NULL、多行错误；保留原生三值与基数错误，不新增跨 Task Apply；无外部来源的封闭域及部分公开 NOT NULL 证明仍有限制 |
@@ -39,6 +39,10 @@
 终端投影通过 `LocalRegionSpec.terminal_order` 要求完整 Single 输入与全部排序键。DuckDB 的终端 Order projection_map 在构造前展开，隐藏键保留到终端投影；编码复用现有输入排序后再执行投影，最终结果只声明 `ordered_partition_consumption`，不把可见键前缀冒充完整顺序或再次按该前缀重排。该规格仅允许结果根上的单个 Project，prepare 重绑其中的输入引用；非终端裁剪和 Range 上层投影仍不开放。源证据为固定 DuckDB v2.0.0 `order_binder.cpp::CreateExtraReference`、`bind_select_node.cpp` 的 `need_prune`、`plan_select_node.cpp` 的 modifier 后投影、`logical_order.cpp` 的 projection_map、`column_lifetime_analyzer.cpp` 的 ORDER 输出裁剪，以及 `test/sql/order/test_order_by.test`、`top_n_limit_zero.test` 和 `test/sql/topn/test_top_n.test`；沿用原生表达式与排序，仅适配分布式物化边界，未运行上游测试。
 
 隐藏键验收由 `pg_resident --case physical-hidden-order`（9 场景）与 `native_physical_contract` 的终端投影合同提供；实际运行报告为 `runs/test-runner/20261030T104110Z-4668f5b6/report.json`，物理合同/原有主干/模块边界与文档检查报告为 `runs/test-runner/20261030T104230Z-d7048d96/report.json`。字段名和列数保持公共输出，完整行序与固定 DuckDB oracle 比较；这些证据不包含中间多层裁剪、Range 上层投影或所有方言组合。
+
+多窗口构造沿固定 DuckDB v2.0.0 `src/execution/physical_plan/plan_window.cpp::CreatePlan` 的分组、窗口链和最终输出投影恢复机制；在已有逻辑模板层完成必要拆分，然后逐个构造现有 WindowNode，每个节点继续要求完整 Single 输入与其 partition/order。cspark 按完整 partition/order/frame、实际 StartExpr/EndExpr 与 exclusion 保守分组，不采用上游共享排序前缀或跨 frame 合并优化。`LogicalWindow::GetColumnBindings` 的“输入列＋窗口列”完整输出逐槽恢复；`ColumnBindingRewrite::ApplyToChild` 只改当前父子边界，并向祖先传递完整绑定映射，避免改写新窗口链内部引用。核对的上游测试包括 `test_duplicate_partition.test`、`test_rownumber_orderby.test`、`test_window_rows.test`，未运行上游测试。无新增窗口函数、类型或自有优化规则。
+
+多窗口实际验证由 `pg_resident --case physical-multi-window` 提供：10 个场景覆盖不同 partition/order/frame offset/mode/exclusion、交错结果列序、后续 Filter/Join、分组后窗口与空输入。真实 PG → 常驻 master → 两个注册 Worker 的行序、结果类型及列名与固定 DuckDB oracle 一致；报告为 `runs/test-runner/20261030T105142Z-8184d430/report.json`，逐场景记录在 `runs/pg-resident-wg4a_u2x/physical-multi-window.json`。不外推未登记窗口函数、动态范围、任意相关子查询或物理多机。
 
 RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支和复制输入；验证器按物理 kind/角色核对，不由分区数量猜测。Union 仅允许 nullable false→true，且字段身份、名称、类型和逐组覆盖必须匹配；普通 Narrow 仍精确保留分区和 Schema。Range 的 Gather/Broadcast/Range Exchange 落实到已选生产输出布局，以保存 Bounds/Route 对同一数据袋的证明，不合并计算区域。
 

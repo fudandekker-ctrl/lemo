@@ -701,10 +701,7 @@ struct NativePlanningSession::Impl {
             spec.exclusion = static_cast<p::FrameExclusion>(window.WindowExclude());
             for (const auto &expression : op.expressions) {
                 const auto &other = expression->Cast<d::BoundWindowExpression>();
-                if (!window.PartitionsAreEquivalent(other) || window.GetSharedOrders(other) != window.OrderBy().size() ||
-                    window.OrderBy().size() != other.OrderBy().size() || window.WindowStart() != other.WindowStart() ||
-                    window.WindowEnd() != other.WindowEnd() || window.WindowExclude() != other.WindowExclude())
-                    unavailable("multiple Window specifications require separate physical nodes");
+                require(same_window_spec(window, other), "Window region contains unsplit specifications");
             }
             node = std::make_unique<p::WindowNode>(description, std::move(spec));
         } else {
@@ -714,6 +711,76 @@ struct NativePlanningSession::Impl {
             node = std::make_unique<p::SingleJoinNode>(description, std::move(spec));
         }
         cut_region(op, description, path); draft.add_node(std::move(node)); return result;
+    }
+    static bool same_window_spec(const d::BoundWindowExpression &left, const d::BoundWindowExpression &right) {
+        return left.PartitionsAreEquivalent(right) && left.OrderBy().size() == right.OrderBy().size() &&
+            left.GetSharedOrders(right) == left.OrderBy().size() &&
+            left.WindowStart() == right.WindowStart() && left.WindowEnd() == right.WindowEnd() &&
+            left.WindowExclude() == right.WindowExclude() &&
+            d::Expression::Equals(left.StartExpr(), right.StartExpr()) &&
+            d::Expression::Equals(left.EndExpr(), right.EndExpr());
+    }
+    static bool needs_window_split(d::LogicalOperator &op) {
+        if (op.type == d::LogicalOperatorType::LOGICAL_WINDOW && op.expressions.size() > 1) {
+            const auto &first = op.expressions.front()->Cast<d::BoundWindowExpression>();
+            for (const auto &expression : op.expressions)
+                if (!same_window_spec(first, expression->Cast<d::BoundWindowExpression>())) return true;
+        }
+        for (auto &child : op.children) if (needs_window_split(*child)) return true;
+        return false;
+    }
+    d::BindingReplacementGraph split_windows(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
+        const auto before = op->GetColumnBindings();
+        for (size_t side = 0; side < op->children.size(); ++side) {
+            const auto child_before = op->children[side]->GetColumnBindings();
+            const auto replacements = split_windows(op->children[side], binder);
+            if (!replacements.Empty()) d::ColumnBindingRewrite::ApplyToChild(op, side, child_before, replacements);
+        }
+        if (op->type == d::LogicalOperatorType::LOGICAL_WINDOW && op->expressions.size() > 1) {
+            std::vector<std::vector<size_t>> groups;
+            for (size_t i = 0; i < op->expressions.size(); ++i) {
+                const auto &window = op->expressions[i]->Cast<d::BoundWindowExpression>();
+                auto group = std::find_if(groups.begin(), groups.end(), [&](const auto &indices) {
+                    return same_window_spec(window, op->expressions[indices.front()]->template Cast<d::BoundWindowExpression>());
+                });
+                if (group == groups.end()) groups.push_back({i}); else group->push_back(i);
+            }
+            if (groups.size() > 1) {
+                require(op->children.size() == 1, "Window split requires one input");
+                const auto inputs = op->children.front()->GetColumnBindings();
+                const auto input_types = op->children.front()->types;
+                auto expressions = std::move(op->expressions);
+                std::vector<d::ColumnBinding> results(expressions.size());
+                d::vector<d::LogicalType> result_types;
+                for (const auto &expression : expressions) result_types.push_back(expression->GetReturnType());
+                auto chain = std::move(op->children.front());
+                for (const auto &indices : groups) {
+                    auto window = d::make_uniq<d::LogicalWindow>(binder.GenerateTableIndex());
+                    for (auto index : indices) {
+                        results[index] = {window->window_index, d::ProjectionIndex(window->expressions.size())};
+                        window->expressions.push_back(std::move(expressions[index]));
+                    }
+                    window->children.push_back(std::move(chain));
+                    window->ResolveOperatorTypes(); chain = std::move(window);
+                }
+                d::vector<d::unique_ptr<d::Expression>> projection;
+                for (size_t i = 0; i < inputs.size(); ++i)
+                    projection.push_back(d::make_uniq<d::BoundColumnRefExpression>(input_types[i], inputs[i]));
+                for (size_t i = 0; i < results.size(); ++i)
+                    projection.push_back(d::make_uniq<d::BoundColumnRefExpression>(result_types[i], results[i]));
+                auto restore = d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(), std::move(projection));
+                restore->children.push_back(std::move(chain)); restore->ResolveOperatorTypes();
+                op = std::move(restore);
+            }
+        }
+        const auto after = op->GetColumnBindings();
+        require(before.size() == after.size(), "Window split changes output width");
+        d::BindingReplacementGraph replacements;
+        for (size_t i = 0; i < before.size(); ++i) {
+            if (before[i] == after[i] || std::find(before.begin(), before.begin() + i, before[i]) != before.begin() + i) continue;
+            replacements.Add(before[i], after[i]);
+        }
+        return replacements;
     }
     void normalize(d::unique_ptr<d::LogicalOperator> &op) {
         for (auto &child : op->children) normalize(child);
@@ -1083,6 +1150,17 @@ struct NativePlanningSession::Impl {
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
         require(bool(logical.root), "missing optimized logical tree");
         normalize(logical.root);
+        if (needs_window_split(*logical.root)) {
+            connection->context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*connection->context);
+                d::LogicalPlanStatement statement(std::move(logical.root));
+                auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+                logical.root = std::move(bound.plan);
+                split_windows(logical.root, *binder);
+                logical.root->ResolveOperatorTypes();
+                d::Planner::VerifyPlan(*connection->context, logical.root);
+            });
+        }
         // DuckDB may fold its final prune into LogicalOrder::projection_map.
         // Expose that prune as the same explicit terminal projection used for TopN.
         if (logical.root->type == d::LogicalOperatorType::LOGICAL_ORDER_BY &&
