@@ -234,7 +234,7 @@ typedef struct PlanContext {
     QueryScope *scope;
     ParamListInfo params;
     bool validating;
-    bool native_query,native_composition,native_range_numeric,native_analysis,native_values_cells,native_lexical_analysis,native_generator_args;
+    bool native_range_numeric,native_analysis,native_values_cells,native_lexical_analysis,native_generator_args;
     FuncExpr *native_series_node;
     QueryScope *native_test_scope;
     QueryScope *native_values_probe_scope;
@@ -318,7 +318,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
             out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));CsparkPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=CSPARK_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
         }
     }
-    if(context->native_query && context->scope && IsA(node,Var)){
+    if(context->scope && IsA(node,Var)){
         Var *var=(Var *)node;
         if(!var->varlevelsup && var->varno>0 && var->varno<=list_length(context->scope->query->rtable) && rt_fetch(var->varno,context->scope->query->rtable)->rtekind==RTE_JOIN)
             return owned_expr(flatten_join_alias_vars(NULL,context->scope->query,node),context,depth+1);
@@ -343,26 +343,23 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
     if(cspark_pg_integer_series(node)){
         RangeTblFunction descriptor={0};descriptor.funcexpr=node;descriptor.funccolcount=1;(void)integer_series_call(&descriptor);
         out=palloc0(sizeof(*out));out->type=owned_type(exprType(node));
-        if(context->native_composition){if(!context->native_series_node || !equal(node,context->native_series_node))cspark_pg_unsupported("native target generator identity");out->kind=CSPARK_PG_SCALAR;out->slot=1;out->value="__cspark_native_series_value";return out;}
-        out->kind=CSPARK_PG_NULL; /* Type/coercion validation, no relational lowering. */
-        return out;
+        if(!context->native_series_node || !equal(node,context->native_series_node))cspark_pg_unsupported("native target generator identity");
+        out->kind=CSPARK_PG_SCALAR;out->slot=1;out->value="__cspark_native_series_value";return out;
     }
     if(IsA(node,SubPlan))native_unsupported("retired_planned_expression","native Query expressions cannot contain PG SubPlans");
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;
-        if(context->native_composition){
-            uint32 position=0;ListCell *cell;foreach(cell,context->scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);++position;if(item->link==link || item->link->subselect==link->subselect)break;}
-            /* Equal text can occur in different lexical slots. Only use the
-             * structural fallback after checking every exact scope identity. */
-            if(!cell){position=0;foreach(cell,context->scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);++position;if(equal(item->link,link))break;}}
-            if(!cell)cspark_pg_unsupported("native subquery scope identity");
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->value="__cspark_native_subquery";out->slot=position;out->type=owned_type(exprType(node));slot_numeric_typmod(out,exprType(node),exprTypmod(node));return out;
-        }
-        native_unsupported("unsupported_subquery_scope","native subquery requires its lexical composition scope");
+        if(!context->scope)native_unsupported("unsupported_subquery_scope","native subquery requires its lexical scope");
+        uint32 position=0;ListCell *cell;foreach(cell,context->scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);++position;if(item->link==link || item->link->subselect==link->subselect)break;}
+        /* Equal text can occur in different lexical slots. Only use the
+         * structural fallback after checking every exact scope identity. */
+        if(!cell){position=0;foreach(cell,context->scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);++position;if(equal(item->link,link))break;}}
+        if(!cell)cspark_pg_unsupported("native subquery scope identity");
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->value="__cspark_native_subquery";out->slot=position;out->type=owned_type(exprType(node));slot_numeric_typmod(out,exprType(node),exprTypmod(node));return out;
     }
     if(IsA(node,Param)){
         Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
-        if(context->native_composition && context->native_test_scope && param->paramkind==PARAM_SUBLINK){
+        if(context->native_test_scope && param->paramkind==PARAM_SUBLINK){
             uint32 position=0;ListCell *cell;foreach(cell,context->native_test_scope->query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;++position;if(target->resno==param->paramid)break;}
             if(!cell)cspark_pg_unsupported("native subquery output identity");
             out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->value="__cspark_native_subquery_column";out->slot=position;TargetEntry *target=lfirst(cell);out->type=owned_type(exprType((Node *)target->expr));slot_numeric_typmod(out,exprType((Node *)target->expr),exprTypmod((Node *)target->expr));return out;
@@ -382,7 +379,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
             if(param->paramtype==NUMERICOID && !value->isnull &&
                 (numeric_is_nan(DatumGetNumeric(value->value)) || numeric_is_inf(DatumGetNumeric(value->value))))
                 cspark_pg_unsupported("nonfinite NUMERIC parameter has no bounded DECIMAL representation");
-            if(param->paramtype==NUMERICOID && !value->isnull && !(context->native_query && param->paramtypmod>=VARHDRSZ)){
+            if(param->paramtype==NUMERICOID && !value->isnull && param->paramtypmod<VARHDRSZ){
                 char *literal=DatumGetCString(DirectFunctionCall1(numeric_out,value->value));char *dot=strchr(literal,'.');char *digit;
                 if(dot)for(digit=dot+1;*digit;++digit)if(*digit!='0')cspark_pg_unsupported("fractional unconstrained NUMERIC parameter has no fixed result scale");
                 integral_numeric_parameter=true;
@@ -393,7 +390,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
                 value->isnull?(Datum)0:datumCopy(value->value,byval,length),value->isnull,byval);
         }
     }
-    if(context->native_query && IsA(node,CoerceViaIO)){
+    if(IsA(node,CoerceViaIO)){
         CoerceViaIO *cast=(CoerceViaIO *)node;
         if(exprType((Node *)cast->arg)!=TEXTOID ||
             (cast->resulttype!=INT2OID && cast->resulttype!=INT4OID && cast->resulttype!=INT8OID))
@@ -404,7 +401,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
     if(IsA(node,Var)){
         Var *v=(Var *)node;
 
-        if(v->varlevelsup && context->native_composition){
+        if(v->varlevelsup){
             QueryScope *ancestor=context->scope;for(unsigned i=0;i<v->varlevelsup;++i){ancestor=ancestor->parent;if(!ancestor)cspark_pg_unsupported("native outer scope depth");}
             if(v->varno<=0 || v->varno>list_length(ancestor->query->rtable) || v->varattno<=0)cspark_pg_unsupported("native outer column identity");
             uint32 relation=0;ListCell *cell;int index=0;foreach(cell,ancestor->query->rtable){RangeTblEntry *r=lfirst(cell);++index;if(r->rtekind!=RTE_JOIN)++relation;if(index==v->varno)break;}
@@ -414,12 +411,9 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
             CsparkPgExpr *column=palloc0(sizeof(*column));column->kind=CSPARK_PG_COLUMN;column->relation=relation;column->slot=v->varattno;column->type=owned_type(v->vartype);slot_numeric_typmod(column,v->vartype,v->vartypmod);
             out=palloc0(sizeof(*out));*out=*column;out->kind=CSPARK_PG_SCALAR;out->value="__cspark_native_outer_ref";out->slot=v->varlevelsup;out->relation=0;out->children=1;out->args=palloc0(sizeof(*out->args));out->args[0]=column;return out;
         }
-        if(v->varlevelsup && context->validating)return owned_expr((Node *)makeNullConst(v->vartype,v->vartypmod,v->varcollid),context,depth+1);
-        if(v->varlevelsup || v->varattno<=0)cspark_pg_unsupported("outer/system column reference");
-        if(context->native_composition) {
-            if(v->varno<=0 || v->varno>=257 || !context->relation_ids[v->varno])native_unsupported("unsupported_column_scope","native composition column scope");
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_COLUMN;out->type=owned_type(v->vartype);out->relation=context->relation_ids[v->varno];out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod);return out;
-        }
+        if(v->varattno<=0)cspark_pg_unsupported("outer/system column reference");
+        if(v->varno<=0 || v->varno>=257 || !context->relation_ids[v->varno])native_unsupported("unsupported_column_scope","native composition column scope");
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_COLUMN;out->type=owned_type(v->vartype);out->relation=context->relation_ids[v->varno];out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod);return out;
     }
     if(IsA(node,CaseTestExpr)){if(!context->case_argument)cspark_pg_unsupported("CASE test without argument");return owned_expr(context->case_argument,context,depth+1);}
     /* PG strips an unused result collation in a binary-compatible relabel
@@ -431,13 +425,9 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
     /* CASE/COALESCE can expose a fixed typmod after Binder-directed PG
      * boundary assembly even without an outer cast node. Preserve that
      * declaration just as for Vars and casts; do not infer a new type. */
-    if(context->native_query)slot_numeric_typmod(out,exprType(node),exprTypmod(node));
+    slot_numeric_typmod(out,exprType(node),exprTypmod(node));
     if(exprType(node)==TEXTOID && !lc_collate_is_c(exprCollation(node)))cspark_pg_unsupported("text requires C collation");
-    if(IsA(node,Var)){
-        Var *v=(Var *)node;int *ids=context->scope?context->scope->relation_ids:context->relation_ids;
-        if(v->varno<=0 || v->varno>=257 || !ids[v->varno])cspark_pg_unsupported("unmapped relation reference");
-        out->kind=CSPARK_PG_COLUMN;out->relation=ids[v->varno];out->slot=v->varattno;slot_numeric_typmod(out,v->vartype,v->vartypmod);
-    }else if(IsA(node,Const)){
+    if(IsA(node,Const)){
         Const *c=(Const *)node;
         if(c->constisnull){out->kind=CSPARK_PG_NULL;
             if(c->consttype==NUMERICOID && c->consttypmod>=VARHDRSZ){out->precision=((c->consttypmod-VARHDRSZ)>>16)&65535;out->scale=(c->consttypmod-VARHDRSZ)&2047;}
@@ -565,7 +555,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
 
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL ||
              (f->funcformat==COERCE_SQL_SYNTAX && (!strcmp(name,"extract") ||
-              (context->native_query && !strcmp(name,"substring") &&
+              (!strcmp(name,"substring") &&
                ((f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
                 (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3)))))) &&
             (!strcmp(name,"repeat") || !strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
@@ -606,7 +596,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
             (list_length(f->args)!=1 && !(f->funcresulttype==NUMERICOID && list_length(f->args)==2)))cspark_pg_unsupported(psprintf("function or explicit cast unsupported: %s source=%u target=%u args=%d form=%d",get_func_name(f->funcid),source,f->funcresulttype,list_length(f->args),f->funcformat));
         out->kind=(f->funcformat==COERCE_IMPLICIT_CAST && f->funcresulttype==NUMERICOID && typmod<0)?CSPARK_PG_NUMERIC_WIDEN:CSPARK_PG_CAST;
         if(f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ){out->precision=((typmod-VARHDRSZ)>>16)&65535;out->scale=(typmod-VARHDRSZ)&2047;}
-        if(context->native_query && f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ &&
+        if(f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ &&
             IsA(linitial(f->args),Param) && ((Param *)linitial(f->args))->paramkind==PARAM_EXTERN && source==NUMERICOID){
             /* An explicit fixed numeric cast supplies this direct parameter's
              * public scale. Copy only the owned export node, never the cached Query. */
@@ -614,7 +604,7 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
             children(out,list_make1(parameter),context,depth);
         }else children(out,list_make1(linitial(f->args)),context,depth);
     }else if(IsA(node,Aggref)){
-        if(!context->native_composition || !context->native_aggregates)native_unsupported("unsupported_aggregate_scope","native aggregate requires its owning query scope");
+        if(!context->native_aggregates)native_unsupported("unsupported_aggregate_scope","native aggregate requires its owning query scope");
         return native_aggregate_value((Aggref *)node,context);
     }else if(IsA(node,CaseExpr)){
         CaseExpr *c=(CaseExpr *)node;List *args=NIL;ListCell *cell;Node *saved=context->case_argument;
@@ -632,12 +622,11 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
         /* PG can already emit a no-op relabel when dropping a NUMERIC
          * typmod. No declared scale means no new rounding boundary. */
         bool unbounded_numeric=cast->resulttype==NUMERICOID && cast->resulttypmod<VARHDRSZ;
-        if(context->native_query && cast->relabelformat==COERCE_EXPLICIT_CAST && !unbounded_numeric){
+        if(cast->relabelformat==COERCE_EXPLICIT_CAST && !unbounded_numeric){
             out->kind=CSPARK_PG_CAST;children(out,list_make1(cast->arg),context,depth);return out;
         }
         return owned_expr((Node *)cast->arg,context,depth+1);
     }else if(IsA(node,WindowFunc)){
-        if(!context->native_composition)native_unsupported("unsupported_window_scope","native window requires its owning query scope");
         return native_window_value((WindowFunc *)node,context);
     }
     else if(IsA(node,GroupingFunc)){
@@ -921,7 +910,7 @@ static const CsparkPgCalendarOffset *calendar_offset_tree(Node *node,PlanContext
     if(INTERVAL_IS_NOEND(value))result->infinity=1;
     else if(INTERVAL_IS_NOBEGIN(value))result->infinity=-1;
     else {result->months=value->month;result->days=value->day;result->micros=value->time;}
-    if(context->native_query && result->infinity)native_unsupported("unsupported_range_interval_infinity","DuckDB native RANGE does not represent infinite INTERVAL offsets");
+    if(result->infinity)native_unsupported("unsupported_range_interval_infinity","DuckDB native RANGE does not represent infinite INTERVAL offsets");
     return result;
 }
 static const CsparkPgCalendarOffset *calendar_offset(Node *node,PlanContext *context) {
@@ -1362,7 +1351,7 @@ static void native_scope_parents(QueryScope *scope,NativeComposeBuild *build,Lis
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds) {
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
-    context->native_query=true;context->native_composition=true;NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
+    NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
     uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.outputs=build.blocks[root-1].outputs;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;out.native_relations=native_relation_feature((Node *)query,NULL);seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
     for(uint32 i=0;i<build.count;++i)out.native_with_ties|=build.blocks[i].with_ties;
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
@@ -1454,7 +1443,7 @@ static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,Range
         ListCell *rowcell;foreach(rowcell,r->values_lists){List *row=lfirst(rowcell);for(uint32 i=0;i<width;++i)list_nth_cell(row,i)->ptr_value=native_declared_boundary(pstate,list_nth(row,i),&fields[i]);}
         return;
     }
-    PlanContext context;memset(&context,0,sizeof(context));context.validating=true;context.native_query=true;context.native_composition=true;context.native_analysis=true;context.scope=scope;
+    PlanContext context;memset(&context,0,sizeof(context));context.validating=true;context.native_analysis=true;context.scope=scope;
     CsparkPgNativeInput input;memset(&input,0,sizeof(input));input.alias="s1";native_values_input(r,&context,&input);
     CsparkPgExpr *columns=palloc0(sizeof(*columns)*input.fields);CsparkPgOutput *targets=palloc0(sizeof(*targets)*input.fields);
     for(uint32 i=0;i<input.fields;++i){columns[i].kind=CSPARK_PG_COLUMN;columns[i].relation=1;columns[i].slot=i+1;columns[i].type=input.schema[i].type;columns[i].precision=input.schema[i].precision;columns[i].scale=input.schema[i].scale;targets[i].name=input.schema[i].name;targets[i].expression=&columns[i];}
@@ -1473,7 +1462,7 @@ static void native_reset_scope_ids(QueryScope *scope,List **seen){
 static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe){
     QueryScope *observed_scope=scope,*lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;List *lexical_seen=NIL;context->native_lexical_analysis=native_has_sublinks(lexical_root,&lexical_seen);if(context->native_lexical_analysis)scope=lexical_root;
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,NIL,context);
-    context->validating=true;context->native_query=true;context->native_composition=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
+    context->validating=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
     uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.outputs=build.blocks[root-1].outputs;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;query.native_relations=native_relation_feature((Node *)scope->query,NULL);seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
     for(uint32 i=0;i<build.count;++i)query.native_with_ties|=build.blocks[i].with_ties;
