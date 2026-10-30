@@ -40,7 +40,7 @@ void check_adaptive_revision(const ExecutionPlan &original,const Materialization
     installed.replace_unstarted_tasks(decision.plan,decision.revised_stages,nullptr,&validated);
 }
 SelectedTaskOutput tracked(const ResultManifest &manifest) {
-    SelectedTaskOutput value{manifest,{}, {}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
+    SelectedTaskOutput value{manifest,{}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
     for (const auto &file:manifest.outputs) {
         const auto key=remote_task_key(manifest.identity)+output_suffix(manifest.operation,file.port,file.partition);
         value.sources.push_back({value.worker.endpoint,key,file.bytes,{"127.0.0.1",9002},"mirror-"+key,InputOrigin::ExchangeOutput});
@@ -152,14 +152,12 @@ void tracker_table_handoff() {
     auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
     OutputTracker tracker(plan,"q",std::string(64,'a'));
     ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::LocalPlan,{{0,"/objects/table",1,30}},true};
-    auto value=tracked(manifest);value.sources.clear();
-    value.publication=PublishedTableOutput{manifest.identity,{{"127.0.0.1",9003},"request","s3://bucket/table"},
-        1,30,value.sha256[0],value.worker.endpoint,value.worker.incarnation};
-    auto bad=value;bad.publication->identity.attempt_id++;
+    auto value=tracked(manifest);
+    auto bad=value;bad.sources[0].bytes++;
     rejects([&]{tracker.register_selected(bad);});
     tracker.register_selected(value);
     check(!tracker.complete(stage.id) && tracker.ready(stage.id) && !tracker.materialization(stage.id));
-    check(tracker.stage_outputs(stage.id)[0].publication.has_value());
+    check(tracker.stage_outputs(stage.id)[0].sources.size()==1);
     rejects([&]{tracker.block({stage.id,manifest.identity.task_id,0,0});});
 }
 

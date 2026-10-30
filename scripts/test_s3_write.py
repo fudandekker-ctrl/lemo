@@ -98,12 +98,6 @@ try:
         before_worker = len(observed)
         run('worker-unreserved', source, 'worker-unreserved')
         assert len(observed) == before_worker
-        run('worker-coordinator', source, 'worker-coordinator')
-        selected_puts = [path for path in observed if path.startswith('/cspark-test/worker-coordinator/')]
-        assert len(selected_puts) == 2 and len(set(selected_puts)) == 2
-        for path in selected_puts:
-            assert s3.get_object(Bucket='cspark-test', Key=path.removeprefix('/cspark-test/'))['Body'].read()[:4] == b'PAR1'
-        run('worker-coordinator-reject', source, 'worker-coordinator-reject')
         run('worker-publish', source, 'worker-publish')
         run('worker-restart', source, 'worker-restart')
         run('worker-reconcile', source, 'worker-reconcile')
@@ -116,14 +110,6 @@ try:
         data = s3.get_object(Bucket='cspark-test', Key='worker-publish')['Body'].read()
         assert data[:4] == b'PAR1' and data[-4:] == b'PAR1'
         assert observed.count('/cspark-test/worker-publish') == 1
-        try:
-            run('worker-cancel', source, 'worker-cancel-ack')
-            assert pathlib.Path(str(source) + '.started').exists()
-            assert s3.get_object(Bucket='cspark-test', Key='worker-cancel-ack')['Body'].read()[:4] == b'PAR1'
-        finally:
-            cancelled_release.set()
-        pathlib.Path(str(source) + '.started').unlink()
-        cancelled_release = threading.Event()
         before_reserved = len(observed)
         for operation in ('reserved-missing', 'reserved-aborted', 'reserved-changed'):
             run(operation, source, operation, 1)

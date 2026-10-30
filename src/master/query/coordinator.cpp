@@ -69,11 +69,7 @@ struct NetworkCoordinator::Impl {
     std::mutex capability_mutex;
     std::map<std::pair<std::string,std::string>,uint32_t> result_capabilities;
     std::vector<ResultManifest> table_outputs;
-    PrepareTablePublication prepare_publication;
-    ConfirmTablePublication confirm_publication;
-    uint32_t publication_stage = 0;
-    std::set<std::string> publication_uris;
-    std::vector<PublishedTableOutput> published_outputs;
+
     std::shared_ptr<DuckDBExecutor> final_executor;
     WallIntervals intervals;
     uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0, statistics_ns = 0;
@@ -204,16 +200,6 @@ struct NetworkCoordinator::Impl {
             select();
             return true;
         };
-        callbacks.prepare_attempt = [this](RemoteTask &request) {
-            if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
-                request.publication = prepare_publication(request.spec.identity);
-                check(publication_uris.insert(request.publication->uri).second,
-                    "publication target reused across attempts");
-            }
-        };
-        callbacks.concurrent_preparation = [this](const RemoteTask &request) {
-            return !(prepare_publication && request.spec.identity.stage_id == publication_stage);
-        };
         callbacks.validate_worker = [this](const RemoteTask &,const SchedulingWorker &worker) {
             if(!remote_result)return;
             check_cancelled();
@@ -234,17 +220,13 @@ struct NetworkCoordinator::Impl {
         };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
-            // Publication confirmation precedes digest selection.
-            if (request.publication) return std::vector<std::string>{};
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
         };
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
             const std::vector<std::string> &hashes) {
             auto selected = std::make_shared<Selected>(select_output(request, worker, result));
             PreparedTaskResult prepared;
-            if (selected->publication) prepared.publication_sha256 = selected->publication->sha256;
-            if (selected->publication) prepared.output_sha256.push_back(selected->publication->sha256);
-            else prepared.output_sha256 = hashes;
+            prepared.output_sha256 = hashes;
             selected->sha256 = prepared.output_sha256;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
@@ -330,16 +312,7 @@ struct NetworkCoordinator::Impl {
     Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         validate_output_candidate(request, result);
         const auto &spec = request.spec;
-        if (request.publication) {
-            check(result.outputs.size() == 1 && bool(confirm_publication), "invalid publication result");
-            const auto &file = result.outputs.front();
-            const auto digest = confirm_publication(*request.publication, file);
-            check(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
-                "invalid confirmed publication digest");
-            Selected selected{result, {}, PublishedTableOutput{spec.identity, *request.publication, file.rows, file.bytes, digest, worker.endpoint, worker.incarnation}, worker, {}};
-            return selected;
-        }
-        Selected selected{result, {}, {}, worker, {}};
+        Selected selected{result, {}, worker, {}};
         for (const auto &file : result.outputs) {
             selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
                 {}, "", InputOrigin::ExchangeOutput});
@@ -364,13 +337,6 @@ struct NetworkCoordinator::Impl {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
             check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
                 "table handoff requires table-output result stage and identity final projection");
-        }
-        if (prepare_publication) {
-            publication_stage = plan.result_stage;
-            for (const auto &stage : plan.stages) for (const auto &task : stage.tasks)
-                for (const auto &input : task.inputs)
-                    check(!input.producer || input.producer->stage_id != publication_stage,
-                        "published result stage cannot feed another stage");
         }
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
@@ -577,11 +543,10 @@ struct NetworkCoordinator::Impl {
             }
             std::optional<TaskIdentity> missing;
             for (auto &selected : results) {
-                if (selected.publication) continue;
                 check_cancelled();
                 for (size_t i = 0; i < selected.local.outputs.size(); ++i) {
                     auto &file = selected.local.outputs[i];
-                    if (!table_mode && !prepare_publication && file.port != plan.result_port) continue;
+                    if (!table_mode && file.port != plan.result_port) continue;
                     file.path = job / "final-input" / remote_task_key(selected.local.identity) /
                         output_file_name(selected.local.operation, file.port, file.partition);
                     if (fs::is_regular_file(file.path)) {
@@ -612,9 +577,8 @@ struct NetworkCoordinator::Impl {
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
         const bool ordered_result=(result_stage.native_fragment && result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort) || (result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}));
-        const auto output = prepare_publication ? finish_remote_table(results, table_output_schema(result_stage)) :
-            (table_mode ? finish_table(results, table_output_schema(result_stage)) :
-                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_sql, plan.result_port,ordered_result)));
+        const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
+                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_sql, plan.result_port,ordered_result));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final
@@ -714,35 +678,6 @@ struct NetworkCoordinator::Impl {
             // Files and log may be unavailable (e.g. disk failure); no success claim.
             std::cerr << "query cleanup could not finish: " << query << std::endl;
         }
-    }
-
-    fs::path finish_remote_table(const std::vector<Selected> &selected, const Schema &schema) {
-        const auto directory = job / "table-output";
-        check(fs::create_directory(directory), "table output directory exists");
-        std::ostringstream index;
-        index << "CSPARK_REMOTE_TABLE_OUTPUTS 1\nquery " << std::quoted(query) << "\nschema "
-            << std::quoted(describe_schema(schema)) << "\ntasks " << selected.size() << '\n';
-        std::vector<PublishedTableOutput> outputs;
-        for (const auto &task : selected) {
-            check_cancelled(); check(task.publication.has_value(), "missing selected publication");
-            const auto &file = *task.publication;
-            index << "task " << file.identity.stage_id << ' ' << file.identity.task_id << ' ' << file.identity.attempt_id
-                << ' ' << std::quoted(file.target.catalog.str()) << ' ' << std::quoted(file.target.request_id)
-                << ' ' << std::quoted(file.target.uri) << ' ' << file.rows << ' ' << file.bytes << ' '
-                << std::quoted(file.sha256) << ' ' << std::quoted(file.worker.str()) << ' ' << std::quoted(file.incarnation) << '\n';
-            outputs.push_back(file);
-        }
-        const auto staged = job / "remote-table-selected.tmp";
-        { std::ofstream out(staged); out << index.str(); out.close(); check(bool(out), "cannot stage remote selection"); }
-        const auto marker = directory / "selected-remote.txt";
-        std::lock_guard<std::mutex> lock(terminal_mutex);
-        check_cancelled();
-        write_query_fence(job, query, QueryFence::Publishing);
-        save_query_publication(job, query, "table-output/selected-remote.txt", staged);
-        publish_local_file(staged, marker);
-        published_outputs = std::move(outputs);
-        terminal = true;
-        return marker;
     }
 
     fs::path finish_table(const std::vector<Selected> &selected, const Schema &schema) {
@@ -942,84 +877,6 @@ std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPla
     impl_->table_mode = true;
     execute(plan);
     return impl_->table_outputs;
-}
-std::vector<PublishedTableOutput> NetworkCoordinator::execute_table_remote(const ExecutionPlan &plan,
-    PrepareTablePublication prepare, ConfirmTablePublication confirm) {
-    check(bool(prepare) && bool(confirm), "remote publication callbacks required");
-    impl_->table_mode = true;
-    impl_->prepare_publication = std::move(prepare);
-    impl_->confirm_publication = std::move(confirm);
-    execute(plan);
-    return impl_->published_outputs;
-}
-std::vector<PublishedTableOutput> read_remote_table_outputs(
-    const fs::path &directory, const Schema &expected_schema,
-    const std::string &expected_query, const Endpoint &expected_catalog,
-    const std::string &expected_request, ConfirmTablePublication confirm) {
-    validate_schema(expected_schema);
-    check(!expected_query.empty() && !expected_request.empty() && bool(confirm), "restore context required");
-    const auto path = directory / "selected-remote.txt";
-    const auto before = fingerprint_local_file(path);
-    check(before.bytes > 0 && before.bytes <= 8388608, "remote selection metadata limit exceeded");
-    std::ifstream file(path, std::ios::binary);
-    std::string text(before.bytes, '\0');
-    file.read(text.data(), static_cast<std::streamsize>(text.size()));
-    check(file.gcount() == static_cast<std::streamsize>(text.size()) && file.peek() == EOF,
-        "remote selection metadata changed");
-    const auto after = fingerprint_local_file(path);
-    check(after.bytes == before.bytes && after.sha256 == before.sha256, "remote selection metadata changed");
-    std::istringstream input(text);
-    const auto field = [&](const char *expected) {
-        std::string actual; check(bool(input >> actual) && actual == expected, "invalid remote selection field");
-    };
-    const auto number = [&](uint64_t maximum) {
-        std::string token; check(bool(input >> token), "missing remote selection integer");
-        uint64_t value = 0;
-        const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
-        check(parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() && value <= maximum,
-            "invalid remote selection integer");
-        return value;
-    };
-    const auto quoted = [&]() {
-        input >> std::ws; check(input.peek() == '"', "expected quoted remote selection value");
-        std::string value;
-        check(bool(input >> std::quoted(value)) && value.find('\0') == std::string::npos,
-            "invalid remote selection string");
-        return value;
-    };
-    field("CSPARK_REMOTE_TABLE_OUTPUTS"); check(number(1) == 1, "unsupported remote selection version");
-    field("query"); check(quoted() == expected_query, "remote selection query mismatch");
-    field("schema"); check(quoted() == describe_schema(expected_schema), "remote selection schema mismatch");
-    field("tasks"); const auto count = number(10000); check(count > 0, "empty remote selection");
-    std::set<uint32_t> tasks;
-    std::set<std::string> uris;
-    std::vector<PublishedTableOutput> outputs;
-    for (uint64_t i = 0; i < count; ++i) {
-        field("task"); PublishedTableOutput output;
-        output.identity = {expected_query, static_cast<uint32_t>(number(UINT32_MAX)),
-            static_cast<uint32_t>(number(UINT32_MAX)), static_cast<uint32_t>(number(UINT32_MAX))};
-        output.target.catalog = Endpoint::parse(quoted());
-        output.target.request_id = quoted(); output.target.uri = quoted();
-        validate_s3_uri(output.target.uri);
-        check(output.target.catalog.str() == expected_catalog.str() && output.target.request_id == expected_request,
-            "remote selection write context mismatch");
-        output.rows = number(INT64_MAX); output.bytes = number(INT64_MAX); output.sha256 = quoted();
-        check(output.bytes > 0 && output.sha256.size() == 64 &&
-            output.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid remote selection fingerprint");
-        output.worker = Endpoint::parse(quoted()); output.incarnation = quoted();
-        check(!output.incarnation.empty(), "missing remote selection Worker incarnation");
-        check(tasks.insert(output.identity.task_id).second && uris.insert(output.target.uri).second &&
-            (outputs.empty() || outputs.front().identity.stage_id == output.identity.stage_id),
-            "duplicate or inconsistent remote selection task");
-        outputs.push_back(std::move(output));
-    }
-    input >> std::ws; check(input.eof(), "trailing remote selection data");
-    // Parse the entire document before invoking trusted Catalog callbacks.
-    for (const auto &output : outputs) {
-        OutputFile receipt; receipt.rows = output.rows; receipt.bytes = output.bytes;
-        check(confirm(output.target, receipt) == output.sha256, "remote selection Catalog receipt mismatch");
-    }
-    return outputs;
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }

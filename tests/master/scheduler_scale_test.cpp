@@ -123,7 +123,7 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
         callbacks.event = [](const auto &) {};
         callbacks.prepare_result = [q](const auto &task, const auto &, const auto &result) {
             require(remote_task_key(task.spec.identity) == remote_task_key(result.identity), "scale result identity mismatch");
-            return PreparedTaskResult{{}, {std::string(64, 'a')}, [q] {
+            return PreparedTaskResult{{std::string(64, 'a')}, [q] {
                 q->selected_ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - q->admitted).count());
             }};
         };

@@ -440,6 +440,8 @@ SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是
 
 每个查询一个消费游标；相同 ID/限制 Open 重放同一 descriptor，不同 ID/限制或关闭后重开拒绝。Fetch 从 0 起，只接受下一序号或最近一次序号；最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
 
+QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有类型化消息，旧独立文本编解码接口已删除。C++ 测试适配器直接序列化生成消息，Python 调试响应使用 Protobuf JSON 表示；这些是测试内部适配，不是新增生产协议。PG 网关仍保留本地有界 ResultError 解码。
+
 ResultBatch 包含 sequence、columns、end 和行。每个单元格的 optional bytes 区分 NULL 与空值；非 NULL 仍按 Schema 使用规范标量表示，文本不再做十六进制消息封装。BLOB、时间及非有限值的计算/PG 映射规则见下文和类型参考。最多 1024 行/1 MiB，最小 byte limit 为 256；按 Protobuf 大小及响应围栏预留空间构造有界批次，超大单行明确失败，不跳过坏行。PG 仍自行检查本地类型是否可表示 NUL 等值。
 
 master 使用 4 工作线程、最多 64 排队作业的独立取数池。下载/摘要/读批未完成或队列满时，FetchBatch 返回 pending，PG 保持序号约 25ms 后继续请求；每查询仅一个在途序号，同序号复用 future，不能在 pending 期间启动另一序号。游标与 future 共享不可变类型化批次；Close 中断/等待取数，关闭后不交付迟到结果。取批和关闭不持有 Query 全局锁。

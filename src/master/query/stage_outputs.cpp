@@ -107,7 +107,7 @@ RemoteFile StageOutputTracker::input(const ProducerPartition &ref, std::string *
 std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &worker) const {
     std::vector<TaskIdentity> result;
     const auto matches = [&](const auto &selected) {
-        return !selected.publication && selected.worker.endpoint.str() == worker.endpoint.str() &&
+        return selected.worker.endpoint.str() == worker.endpoint.str() &&
             selected.worker.incarnation == worker.incarnation && selected.worker.registration == worker.registration;
     };
     for (const auto &identity : tracker_.outputs_on_worker(worker.endpoint, worker.incarnation))

@@ -5,19 +5,10 @@
 #include "cspark/master/resources.hpp"
 
 namespace cspark {
-struct PublishedTableOutput {
-    TaskIdentity identity;
-    RemoteTableWrite target;
-    uint64_t rows = 0, bytes = 0;
-    std::string sha256;
-    Endpoint worker;
-    std::string incarnation;
-};
 struct SelectedTaskOutput {
     // Selected metadata; normal output paths name Worker objects, not Master files.
     ResultManifest local;
     std::vector<RemoteFile> sources;
-    std::optional<PublishedTableOutput> publication;
     SchedulingWorker worker;
     std::vector<std::string> sha256;
 };

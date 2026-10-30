@@ -105,10 +105,8 @@ void cleanup_isolation(const fs::path &root) {
     check(next!=registration && !registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"old heartbeat revived replacement");
 }
 void worker_status_outbox(const fs::path &root) {
-    std::promise<void> release;auto gate=release.get_future().share();std::atomic<bool> entered{false};std::atomic<unsigned> notifications{0};
-    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root,[&](const auto &,const auto &,const auto *) {
-        entered=true;check(gate.wait_for(std::chrono::seconds(3))==std::future_status::ready,"status fixture publication gate");
-    });
+    std::atomic<unsigned> notifications{0};
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);
     worker.set_cluster_registration("status-generation");worker.confirm_resource_revision(worker.resource_revision(),"status-generation");
     worker.set_task_status_callback([&]{++notifications;});worker.start();
     const auto wait=[&](const auto &predicate) {
@@ -120,13 +118,14 @@ void worker_status_outbox(const fs::path &root) {
     LocalPlanNode values;values.kind=LocalNodeKind::Values;values.schema=schema;values.expressions={integer_expression(42)};
     plan.nodes={values};plan.outputs={{0,0,true}};task.spec.local_plan=plan;
     task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};task.spec.table_output=TableOutput{0,schema};task.spec.output_directory="/ignored";
-    task.publication=RemoteTableWrite{{"127.0.0.1",1},"fixture-publication","s3://fixture/status.parquet"};
-    NetworkClient client(worker.endpoint(),1000);client.submit(worker.incarnation(),task);wait([&]{return entered.load();});
+    cspark::test::slow_fragment(*task.spec.local_plan,1000000000);
+    NetworkClient client(worker.endpoint(),1000);client.submit(worker.incarnation(),task);
+    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="running";});
     const auto running=worker.task_status_updates(task.registration);
     check(running.size()==1 && running[0].state=="running" && notifications>=2,"Worker did not actively notify running state");
     check(encode_task_status_updates(worker.task_status_updates(task.registration))==encode_task_status_updates(running),"unacknowledged update was not retained");
-    release.set_value();
-    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="succeeded";});
+    client.cancel(worker.incarnation(),task.spec.identity);
+    wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="cancelled";});
     const auto terminal=worker.task_status_updates(task.registration);
     check(terminal.size()==1 && terminal[0].sequence>running[0].sequence,"terminal state did not supersede queued/running update");
     worker.acknowledge_task_status(task.registration,running);
@@ -134,8 +133,9 @@ void worker_status_outbox(const fs::path &root) {
     check(worker.task_status_updates(task.registration).size()==1,"old acknowledgement erased a newer terminal notice");
     worker.acknowledge_task_status(task.registration,terminal);worker.acknowledge_task_status(task.registration,terminal);
     check(worker.task_status_updates(task.registration).empty(),"terminal acknowledgement was not idempotent");
-    task.spec.identity.task_id=1;client.submit(worker.incarnation(),task);
+    task.spec.local_plan=plan;task.spec.identity.task_id=1;client.submit(worker.incarnation(),task);
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && terminal_task_status(pending[0].state);});
+    check(worker.task_status_updates(task.registration)[0].state=="succeeded","ordinary task did not publish success status");
     worker.set_cluster_registration("");worker.set_cluster_registration("replacement-generation");
     check(worker.task_status_updates("replacement-generation").empty(),"new registration inherited old status notices");
     ClusterRegistry registry(500,1000);const auto registration=registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint());

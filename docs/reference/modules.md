@@ -322,7 +322,7 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 
 ### Worker 失联与输出失效
 
-NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。已确认远端表发布不参与 Worker 输出撤销。该切片仅编译/静态检查，未运行测试，见[实现记录](../work-items/worker-output-loss.md)。
+NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。新选中输出统一保留 Worker 位置及摘要；历史远端表副本仅按原回执执行协调或释放。该切片仅编译/静态检查，未运行测试，见[实现记录](../work-items/worker-output-loss.md)。
 
 当前组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 内存轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，`register_selected` 只登记当前内存选中输出；不提供 checkpoint 恢复入口，也不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要、进程信息及资源管理分别使用类型化 Worker.OutputMetadata、Transport.ProcessInfo 和 Worker.Resources/ConfigureResources，不再分配通用命令号。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
 
@@ -371,7 +371,7 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 旧 BoundPlan codec、关系优化/lowering、线性演示规划及两个 BUILD_TESTING 兼容库均已删除。PG adapter 和原生规划测试直接使用查询块 NativeQuery/SourceBinding；NativeQuery v1–v8 平面查询字段、编解码和 master 构造分支已删除，PG ABI 只接受查询块。调度、Shuffle、Dataset/RDD 与 AQE 测试直接构造现有 LocalPlan/Stage 值。现有 LocalPlan、ExecutionPlan 与 Task 契约继续保留，不能将测试构造器的保留理解为生产有第二套查询规划器。
 
-生产 Worker 仅由 join-worker 启动并向常驻 master 注册。Worker 的 S3 发布回调统一在 cli/worker_host.cpp 组合；已移除独立 serve 及直接指定 Worker 的 SQL/演示执行命令。测试中的 registered_cluster_fixture.hpp 为故障 Worker 提供 Registry 注册和续租，不是生产部署入口。
+生产 Worker 仅由 join-worker 启动并向常驻 master 注册。Worker 的历史 S3 发布协调/释放回调在 cli/worker_host.cpp 组合，新任务上传回调及远端写入 Coordinator 已删除；已移除独立 serve 及直接指定 Worker 的 SQL/演示执行命令。测试中的 registered_cluster_fixture.hpp 为故障 Worker 提供 Registry 注册和续租，不是生产部署入口。
 
 Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 SQL 测试入口的变体。旧 Task/Stage SQL payload、专用操作枚举、旧模分区规则及 v1 Task/Result、v1/v2/v4 执行计划读取已移除。`tests/task_plan_fixture.hpp` 仅构造现有 LocalPlan、端口和 TableOutput 值，不解析 SQL，也不拥有执行器；资源、取消、重试、失联、Shuffle 修复与发布测试均使用当前合同。进程故障宿主仍可注入退出/信号，执行时调用同一生产代码。`cli/worker_host.cpp` 由 cspark_entry 单独编译并链接生产 Worker，CLI 与测试进程宿主共用同一启动组合，不重复编译该源文件。
 
@@ -386,3 +386,5 @@ ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标�
 调度服务 fixture 通过测试身份选择慢任务、门闩与任务数场景，提交有效 NativeQuery，不解析场景 SQL；FIFO、资源重叠、Worker 丢失与取消断言保留。已失效的 test_typed_recovery.py 及两个控制台转发脚本已删除；当前查询不支持重启恢复，活查询的依赖修复测试继续保留。
 
 旧规划器的 compile-only LocalPlan 与独立表达式传输入口已删除；现有 LocalPlan 编解码始终执行完整校验。表写入的六个无调用方便利接口已删除，transaction 不再通过这些入口执行 SELECT；已确认历史日志的恢复、提交和回收沿原路径核对，不重新执行历史 SQL。
+
+QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 的旧文本编解码已删除；生产继续使用原有 Protobuf 值与 gRPC 服务，PG C ABI 的 ResultError 解码保留。消费及容量测试直接核对生成消息，测试 RPC 适配器不再维护这些文本信封。旧 S3/Iceberg append/overwrite 新提交 API 已删除，历史恢复日志描述仅在 transaction 实现内部使用。

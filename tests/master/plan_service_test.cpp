@@ -95,7 +95,7 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         } while(true);
         check(resolutions==1,"duplicate submit re-resolved the plan");
-        const auto structured=decode_query_status(call("query_status \"query\""));
+        const auto structured=test_rpc::query_status(call("query_status \"query\""));
         check(structured.id=="query" && structured.state=="succeeded" && structured.phase=="result" && structured.sqlstate.empty(),"structured success");
         const auto result=root/"result.parquet";client.download(key,bytes,result);bool correct=false;
         db.query("SELECT total=22 FROM read_parquet("+sql_string(result.string())+")",[&](duckdb_data_chunk chunk) {
@@ -103,22 +103,22 @@ int main() {
         });
         check(correct,"submitted plan did not execute through Worker");
         const auto opened=call("open_result 1 \"query\" \"cursor\" 1 256");
-        const auto descriptor=decode_result_descriptor(opened);
+        const auto descriptor=test_rpc::result_descriptor(opened);
         check(descriptor.schema.size()==1 && descriptor.schema[0].type==DataType{TypeKind::Decimal,38,0},"descriptor schema");
         check(opened==call("open_result 1 \"query\" \"cursor\" 1 256"),"open retry");
         rejects([&]{call("open_result 1 \"query\" \"other\" 1 256");});
         rejects([&]{call("release \"query\"");});
-        rejects([&]{decode_result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
+        rejects([&]{test_rpc::result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
         const auto batch=call("fetch_batch 1 \"query\" \"cursor\" 0");
         check(batch==call("fetch_batch 1 \"query\" \"cursor\" 0"),"fetch response replay");
-        const auto decoded=decode_result_batch(batch,descriptor.limits);
+        const auto decoded=test_rpc::result_batch(batch,descriptor.limits);
         check(decoded.rows.size()==1 && decoded.rows[0][0]=="22","typed row value");
-        const auto end=decode_result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);
+        const auto end=test_rpc::result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);
         check(end.end && end.rows.empty(),"end of result");
         rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 0");});
         rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 2");});
         check(call("close_result 1 \"query\" \"cursor\"")=="closed" && call("close_result 1 \"query\" \"cursor\"")=="closed","idempotent close");
-        rejects([&]{decode_result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
+        rejects([&]{test_rpc::result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
         check(call(request)=="accepted" && resolutions==1,"terminal replay created another query");
         check(call("release \"query\"")=="released" && call("release \"query\"")=="released","query release not idempotent");
         rejects([&]{call(request);});
@@ -130,7 +130,7 @@ int main() {
         rejects([&]{call("submit_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_native_query(scan_plan)));});
         const auto partitioned_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         for(;;) {
-            const auto status=decode_query_status(call("query_status \"partitioned\""));
+            const auto status=test_rpc::query_status(call("query_status \"partitioned\""));
             check(status.state!="failed" && status.state!="cancelled","partitioned query failed");
             if(status.state=="succeeded")break;
             check(std::chrono::steady_clock::now()<partitioned_deadline,"partitioned query deadline");
@@ -150,12 +150,12 @@ int main() {
             !fs::exists(session/"partitioned/result-fetch") && !fs::exists(session/"partitioned/final-input") &&
             !fs::exists(session/"partitioned/result.parquet") && !fs::exists(session/"partitioned/spill"),"partitioned query merged output");
         check(!fs::exists(session/"partitioned/result-data"),"remote result created local payloads before consumption");
-        const auto partitioned_descriptor=decode_result_descriptor(call("open_result 1 \"partitioned\" \"rows\" 3 512"));
+        const auto partitioned_descriptor=test_rpc::result_descriptor(call("open_result 1 \"partitioned\" \"rows\" 3 512"));
         uint64_t rows=0,nulls=0;int64_t sum=0;
         for(uint64_t sequence=0;;++sequence) {
             const auto response=call("fetch_batch 1 \"partitioned\" \"rows\" "+std::to_string(sequence));
             check(response==call("fetch_batch 1 \"partitioned\" \"rows\" "+std::to_string(sequence)),"partitioned batch replay");
-            const auto batch=decode_result_batch(response,partitioned_descriptor.limits);
+            const auto batch=test_rpc::result_batch(response,partitioned_descriptor.limits);
             for(const auto &row:batch.rows){++rows;if(row[1])sum+=std::stoll(*row[1]);else ++nulls;}
             if(batch.end)break;
         }
@@ -167,7 +167,7 @@ int main() {
         auto await_terminal=[&](const std::string &id) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             for(;;) {
-                const auto status=decode_query_status(call("query_status "+quote(id)));
+                const auto status=test_rpc::query_status(call("query_status "+quote(id)));
                 if(status.state=="succeeded" || status.state=="failed" || status.state=="cancelled")return status;
                 check(std::chrono::steady_clock::now()<deadline,"budget query deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -180,11 +180,11 @@ int main() {
             const auto status=await_terminal(id);
             check(status.state=="succeeded","budget query execution failed unexpectedly");
             call("open_result 1 "+quote(id)+" \"held\" 1 256");
-            try {decode_result_batch(call("fetch_batch 1 "+quote(id)+" \"held\" 0"),{1,256});}
+            try {test_rpc::result_batch(call("fetch_batch 1 "+quote(id)+" \"held\" 0"),{1,256});}
             catch(const ResultFetchError &e) {
                 check(e.sqlstate=="54000" && std::string(e.what()).find("capacity exhausted")!=std::string::npos &&
                     !fs::exists(session/id/"result-fetch"),"capacity rejection started a partition download");
-                check(decode_query_status(call("query_status "+quote(id))).state=="succeeded","consumer failure changed execution success");
+                check(test_rpc::query_status(call("query_status "+quote(id))).state=="succeeded","consumer failure changed execution success");
                 call("close_result 1 "+quote(id)+" \"held\"");
                 check(call("release "+quote(id))=="released","denied result release failed");denied=true;break;
             }
@@ -199,7 +199,7 @@ int main() {
         check(call("submit_cursor_plan 1 \"after-release\" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","reuse submit failed");
         check(await_terminal("after-release").state=="succeeded","reused query execution failed");
         call("open_result 1 \"after-release\" \"held\" 1 256");
-        check(call("fetch_batch 1 \"after-release\" \"held\" 0").find("CSPARK_RESULT_BATCH")==0,"deleted partition did not return capacity");
+        check(test_rpc::result_batch(call("fetch_batch 1 \"after-release\" \"held\" 0"),{1,256}).columns>0,"deleted partition did not return capacity");
         call("close_result 1 \"after-release\" \"held\"");
         check(call("release \"after-release\"")=="released","reused result release failed");
         for(const auto &id:retained) {
@@ -218,16 +218,16 @@ int main() {
         for(uint64_t sequence=1;sequence<100;++sequence) {
             try {
                 const auto response=call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(sequence));
-                check(!decode_result_batch(response,{3,512}).end,"missing remote partition silently skipped");
+                check(!test_rpc::result_batch(response,{3,512}).end,"missing remote partition silently skipped");
                 last=response;last_sequence=sequence;
             } catch(const ResultFetchError &e) {
                 check(e.sqlstate=="08006" && std::string(e.what()).find("lease")!=std::string::npos,"wrong remote loss failure");failed=true;break;
             }
         }
-        check(failed && remote.stats().executions==executions && decode_query_status(call("query_status \"lost-result\"")).state=="succeeded",
+        check(failed && remote.stats().executions==executions && test_rpc::query_status(call("query_status \"lost-result\"")).state=="succeeded",
             "remote consumer loss recomputed or changed execution outcome");
         check(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence))==last,"remote loss broke last batch replay");
-        rejects([&]{decode_result_batch(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence+1)),{3,512});});
+        rejects([&]{test_rpc::result_batch(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence+1)),{3,512});});
         call("close_result 1 \"lost-result\" \"lost\"");call("release \"lost-result\"");
         call("submit_cursor_plan 1 \"async-result\" 3 \"reader\" "+quote(encode_native_query(scan_plan)));
         check(await_terminal("async-result").state=="succeeded","async result execution failed");
@@ -236,7 +236,7 @@ int main() {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             for(;;) {
                 auto response=call("fetch_batch 2 \"async-result\" \"async\" "+std::to_string(sequence));
-                if(!decode_result_pending(response,sequence))return response;
+                if(!test_rpc::result_pending(response,sequence))return response;
                 check(std::chrono::steady_clock::now()<deadline,"async fetch pending deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
@@ -244,13 +244,13 @@ int main() {
         rejects([&]{poll_batch(1);}); // A bad async sequence must not poison the next valid request.
         const auto first=poll_batch(0);check(poll_batch(0)==first,"async response replay changed");
         rejects([&]{call("fetch_batch 2 \"async-result\" \"other-cursor\" 0");});
-        uint64_t async_rows=decode_result_batch(first,{3,512}).rows.size();
+        uint64_t async_rows=test_rpc::result_batch(first,{3,512}).rows.size();
         for(uint64_t sequence=1;;++sequence) {
-            const auto batch=decode_result_batch(poll_batch(sequence),{3,512});async_rows+=batch.rows.size();if(batch.end)break;
+            const auto batch=test_rpc::result_batch(poll_batch(sequence),{3,512});async_rows+=batch.rows.size();if(batch.end)break;
         }
         check(async_rows==132,"async polling duplicated or skipped rows");
         call("close_result 1 \"async-result\" \"async\"");
-        rejects([&]{decode_result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
+        rejects([&]{test_rpc::result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
         call("release \"async-result\"");
         // Fail a real Worker read, then release the QueryService payload. The
         // separate archive must retain its original error and advisory snapshot.

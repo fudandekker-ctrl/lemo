@@ -153,7 +153,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     QueryStatus status;
     for(;;) {
-        status=decode_query_status(call("query_status \"recover\""));
+        status=test_rpc::query_status(call("query_status \"recover\""));
         if(status.state=="succeeded" || status.state=="failed")break;
         check(std::chrono::steady_clock::now()<deadline,"retention resubmission deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
@@ -171,7 +171,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     const auto files=read_remote_result(session/"recover",query);
     check(files.size()==1 && files[0].identity.attempt_id==1,"retention recovery published the old attempt");
     call("open_result 1 \"recover\" \"rows\" 20 4096");
-    const auto batch=decode_result_batch(call("fetch_batch 1 \"recover\" \"rows\" 0"),{20,4096});
+    const auto batch=test_rpc::result_batch(call("fetch_batch 1 \"recover\" \"rows\" 0"),{20,4096});
     check(batch.rows.size()==20,"retention recovery changed row count");
     for(size_t i=0;i<batch.rows.size();++i)check(batch.rows[i][0]==std::to_string(i),"retention recovery duplicated rows");
     call("close_result 1 \"recover\" \"rows\"");call("release \"recover\"");
@@ -191,7 +191,7 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
     const auto await_terminal=[&](const std::string &id) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         for(;;) {
-            const auto status=decode_query_status(call("query_status "+quote(id)));
+            const auto status=test_rpc::query_status(call("query_status "+quote(id)));
             if(status.state=="succeeded" || status.state=="failed")return status;
             check(std::chrono::steady_clock::now()<deadline,"capability query deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
@@ -226,7 +226,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         if(race!=TerminalRace::WorkerCancelled) {
             worker.wait_for_gate();
-            check(decode_query_status(call("query_status \"race\"")).state=="running","gate did not hold service handoff");
+            check(test_rpc::query_status(call("query_status \"race\"")).state=="running","gate did not hold service handoff");
             if(race==TerminalRace::ExpireAfterPublish) {
                 check(fs::is_regular_file(session/"race/result.parquet"),"consumer expiry preceded publication");
                 // Let the real consumption deadline pass while cleanup is held.
@@ -256,7 +256,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             check(!fs::exists(session/"race"),"expired published result directory retained");
         } else {
             for(;;) {
-                const auto status=decode_query_status(call("query_status \"race\""));
+                const auto status=test_rpc::query_status(call("query_status \"race\""));
                 if(status.state!="running" && status.state!="queued") {
                     check(status.state==expected,"wrong terminal handoff outcome");break;
                 }
@@ -265,9 +265,9 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             }
             if(race==TerminalRace::PublishFirst) {
                 call("open_result 1 \"race\" \"cursor\" 20 4096");
-                check(call("fetch_batch 1 \"race\" \"cursor\" 0").find("CSPARK_RESULT_BATCH")==0,"rejected cancel lost published result");
+                check(test_rpc::result_batch(call("fetch_batch 1 \"race\" \"cursor\" 0"),{20,4096}).columns>0,"rejected cancel lost published result");
                 call("close_result 1 \"race\" \"cursor\"");
-                check(decode_query_status(call("query_status \"race\"")).state=="succeeded","cursor close changed execution result");
+                check(test_rpc::query_status(call("query_status \"race\"")).state=="succeeded","cursor close changed execution result");
             }
             if(race==TerminalRace::CancelFirst)check(!fs::exists(session/"race/result.parquet"),"accepted cancel published result");
             call("release \"race\"");
@@ -306,7 +306,7 @@ int main(){
         check(call("cancel \"unknown\"")=="accepted","cancel before submit");
         check(submit("unknown")=="accepted","late submit");
         check(call("status \"unknown\"").find(" cancelled ")!=std::string::npos && resolved==0,"cancel tombstone did not fence submit");
-        check(decode_query_status(call("query_status \"unknown\"")).sqlstate=="57014","cancel SQLSTATE");
+        check(test_rpc::query_status(call("query_status \"unknown\"")).sqlstate=="57014","cancel SQLSTATE");
         check(call("release \"unknown\"")=="released","release pre-cancelled");
         submit("release-retry");terminal("release-retry");
         fs::path session;
@@ -345,7 +345,7 @@ int main(){
         submit("alive");terminal("alive");
         call("open_result 1 \"alive\" \"cursor\" 2 512");call("fetch_batch 1 \"alive\" \"cursor\" 0");
         for(int i=0;i<15;++i){call("status \"alive\"");std::this_thread::sleep_for(std::chrono::milliseconds(50));}
-        check(call("fetch_batch 1 \"alive\" \"cursor\" 1").find("CSPARK_RESULT_BATCH")==0,"renewed consumer lost cursor");
+        check(test_rpc::result_batch(call("fetch_batch 1 \"alive\" \"cursor\" 1"),{2,512}).columns>0,"renewed consumer lost cursor");
         // Drop every frontend operation as a killed backend would. Reaper must
         // close its stream, erase the result and fence the request ID.
         auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -365,7 +365,7 @@ int main(){
         check(resolved==before_gated+64,"expired queued query was planned/executed");
         submit("failure","fail");
         deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-        for(;;){const auto s=decode_query_status(call("query_status \"failure\""));if(s.state=="failed"){
+        for(;;){const auto s=test_rpc::query_status(call("query_status \"failure\""));if(s.state=="failed"){
                 check(s.phase=="planning" && s.sqlstate=="XX000" && s.message=="fixture planning failure","structured failure");break;}
             check(std::chrono::steady_clock::now()<deadline,"failure deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
         call("release \"failure\"");
@@ -373,7 +373,7 @@ int main(){
         for(int i=0;i<20;++i) {
             const auto id="bounded-"+std::to_string(i);submit(id,"fail");
             auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-            while(decode_query_status(call("query_status "+std::string("\"")+id+"\"")).state!="failed") {
+            while(test_rpc::query_status(call("query_status "+std::string("\"")+id+"\"")).state!="failed") {
                 check(std::chrono::steady_clock::now()<until,"bounded history failure deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
