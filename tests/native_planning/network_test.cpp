@@ -210,11 +210,7 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
     oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,50::BIGINT,'d'),(NULL,60,'null'),"
         "(-3,70,'negative'),(99999,80,'unmatched')) t(k,v,unused)) TO " + sql_string(r2.string()) + " (FORMAT PARQUET)");
     auto l = source("left-input"), r = source("right-input");
-    auto left = compile("SELECT k,v,unused FROM cspark_fragment_input_1()", {l}, columns());
-    auto right_schema=columns();right_schema[0].id=17;
-    auto right = compile("SELECT k,v,unused FROM cspark_fragment_input_1()", {r}, right_schema);
-    l.identity = "left-exchange"; r.port = 2; r.identity = "right-exchange";
-    r.schema=right_schema;
+    r.port=2;r.schema[0].id=17;
     const std::string lhs = "read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
     const std::string rhs = "read_parquet(["+sql_string(r1.string())+","+sql_string(r2.string())+"])";
     uint32_t case_id = 0;
@@ -223,12 +219,13 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
             const auto condition = null_safe ? "x.k IS NOT DISTINCT FROM y.k" : "x.k=y.k";
             Schema output{{11,"k",{},true},{12,"v",{},true}};
             const auto select = std::string("SELECT x.k,x.v");
-            auto join = compile(select+" FROM cspark_fragment_input_1() x "+kind+
-                " cspark_fragment_input_2() y ON "+condition, {l,r}, output);
-            require(join.partitioning.scope == NativePartitionScope::HashJoin, "Join not proven partitionable");
-            auto plan = native_hash_join_stages(left,{a,b},right,{r1,r2},join,5);
-            require(plan.stages[0].tasks.size()==2 && plan.stages[2].tasks.size()==5,
-                "missing multi-producer/partition Stage graph");
+            const auto sql=select+" FROM cspark_fragment_input_1() x "+kind+
+                " cspark_fragment_input_2() y ON "+condition;
+            auto plan=compile_automatic(sql,{{l,{a,b}},{r,{r1,r2}}},output);
+            require(plan.stages.size()==3 && plan.stages[0].tasks.size()==2 && plan.stages[1].tasks.size()==2 &&
+                plan.stages[2].tasks.size()==5 && plan.stages[2].native_fragment &&
+                plan.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin,
+                "automatic Hash Join lost complete multi-producer/partition Stage graph");
             const auto wire = encode_plan(plan,"native-plan");
             require(wire.rfind("CSPARK_EXECUTION_PLAN 13\n",0)==0, "native Stage persistence version missing");
             auto restored = decode_plan(wire,"native-plan");
@@ -242,8 +239,18 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
                 for (auto index : broken.stages[2].tasks[0].input_ports[1].inputs)
                     broken.stages[2].tasks[0].inputs[index].producer->partition=1;
                 rejects([&]{validate_plan(broken);}); // Different left/right owned buckets.
-                broken=plan; broken.stages[0].exchanges[0].key_field=2;
-                for (auto &task : broken.stages[0].tasks) task.output_ports[0].key_field=2;
+                broken=plan;
+                const auto producer=std::find_if(broken.stages.begin(),broken.stages.end(),[](const auto &stage) {
+                    return !stage.exchanges.empty() && stage_output_schema(stage).size()>1;
+                });
+                require(producer!=broken.stages.end(),"wrong-key fixture needs a non-key producer column");
+                const auto producer_schema=stage_output_schema(*producer);
+                const auto other=std::find_if(producer_schema.begin(),producer_schema.end(),[&](const auto &field) {
+                    return field.id!=producer->exchanges[0].key_field;
+                });
+                require(other!=producer_schema.end(),"wrong-key fixture lost its non-key field");
+                producer->exchanges[0].key_field=other->id;
+                for (auto &task : producer->tasks) task.output_ports[0].key_field=other->id;
                 rejects([&]{validate_plan(broken);}); // Valid field, wrong Join key.
                 broken=plan; broken.stages[0].exchanges[0].buckets=6;
                 for (auto &task : broken.stages[0].tasks) task.output_ports[0].buckets=6;
@@ -275,9 +282,8 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
         }
     }
     // No file is a typed empty producer; all five buckets still have complete outputs.
-    auto join=compile("SELECT x.k,x.v FROM cspark_fragment_input_1() x LEFT JOIN cspark_fragment_input_2() y ON x.k=y.k",
-        {l,r},{{11,"k",{},true},{12,"v",{},true}});
-    auto empty=native_hash_join_stages(left,{a,b},right,{},join,5);
+    auto empty=compile_automatic("SELECT x.k,x.v FROM cspark_fragment_input_1() x LEFT JOIN cspark_fragment_input_2() y ON x.k=y.k",
+        {{l,{a,b}},{r,{}}},{{11,"k",{},true},{12,"v",{},true}});
     cspark::test::RegisteredCoordinator coordinator(root/"hash-empty",{first.endpoint,second.endpoint});
     auto result=coordinator.execute(empty);
     require(scalar(oracle,"SELECT count(*)::BIGINT FROM read_parquet("+sql_string(result.string())+")")==12002,
@@ -2219,7 +2225,7 @@ void values_stages(const fs::path &root,const Worker &first,const Worker &second
         NativeQueryBlock block;block.inputs={literal};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=output;
         block.projections={{"k",bind_column(1,"s1",output,"k")},{"n",bind_column(1,"s1",output,"n")}};
         if(number==1)block.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
-        owned.native_blocks={block};owned.relational->output_schema=output;
+        owned.native_blocks={block};
         if(number==2){auto outer=block;outer.inputs={{0,1,"s1",output}};owned.native_blocks.push_back(outer);owned.native_root=2;}
         auto plan=compile_native_query(owned,{},5);
         for(const auto &stage:plan.stages)if(stage.native_fragment->values && !feature) {
@@ -2769,7 +2775,7 @@ void generator_stages(const fs::path &root,const Worker &first,const Worker &sec
             block.projections={{"k",integer_expression(7)},{"n",bind_column(1,"g",series_schema,"n")}};
         }
         if(number==4 || number==5){block.has_slice=true;block.limit=number==5?0:1;}
-        block.output_schema=result_schema;owned.native_blocks={block};owned.relational->output_schema=result_schema;
+        block.output_schema=result_schema;owned.native_blocks={block};
         std::cout<<"native generator scenario="<<number<<" name="<<scenarios[number]<<" fixed_seed="<<seed<<std::endl;
         auto plan=compile_native_query(owned,catalog,5);
         if(number==0) {

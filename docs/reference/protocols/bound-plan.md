@@ -16,6 +16,8 @@
 
 NativeQuery 使用 `CSPARK_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v23。旧 v1–v8 平面查询值、构造器及编译分支已经删除，解码明确拒绝；当前查询块统一交原生 Binder，不进入旧关系优化/lowering。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
+结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
+
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `CSPARK_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。

@@ -1004,7 +1004,7 @@ ExecutionPlan compile_native_query(const NativeQuery &query,const TableCatalog &
                 return !join.source && join.kind!=NativeJoinKind::Inner;
             });
         });
-        auto result=native_query_detail::finish_query(connection,plan,sources,select.output_schema,buckets,snapshots,has_outer,
+        auto result=native_query_detail::finish_query(connection,plan,sources,query.native_blocks.at(query.native_root-1).output_schema,buckets,snapshots,has_outer,
             "native outer Join eliminated input / complete-source single Task fallback",options.join_strategy,options.join_selector);
         result.strategy_reason+="; "+describe_native_optimizer_options(options.optimizer,options.join_strategy==JoinStrategy::BroadcastRight);return result;
     } catch(const NativeQueryPlanningError &) {throw;}

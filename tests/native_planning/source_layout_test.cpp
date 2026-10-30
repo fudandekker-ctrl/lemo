@@ -31,7 +31,7 @@ NativeQuery owned(const Schema &schema){
     query.relational->relations={{1,"orders","s1",definition}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
-    query.native_blocks={block};query.relational->output_schema=schema;return query;
+    query.native_blocks={block};return query;
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+std::to_string(getpid()));try{

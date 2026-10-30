@@ -108,7 +108,6 @@ typedef struct CsparkPgNativeBlock {
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;
     const char **bindings; /* source_binding wire; repeated entries allow self Join */
-    const char **aliases;
     uint32_t native_blocks,native_root;
     const CsparkPgNativeBlock *native_block;
     uint32_t native_relations; /* v19: CROSS/USING/NATURAL/alias/DISTINCT ON Query semantics. */

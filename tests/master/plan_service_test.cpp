@@ -45,7 +45,7 @@ int main() {
         const auto boundary=std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Cast,{TypeKind::Decimal,38,0},true,0,0,{},{},0,{sum}});
         block.projections={{"total",boundary}};block.output_schema={{1,"total",{TypeKind::Decimal,38,0},true}};
-        plan.relational->output_schema=block.output_schema;
+
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolutions{0};
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal) {

@@ -12,7 +12,7 @@ int main(){
     try {
         Schema schema{{9,"id",{TypeKind::Integer},false},{42,"amount",{},true}};
         const auto seed=encode_source_binding(source_binding("orders",TableDefinition({},schema)));
-        const char *bindings[]={seed.c_str(),seed.c_str()};const char *aliases[]={"left","right"};CsparkPgError error{};
+        const char *bindings[]={seed.c_str(),seed.c_str()};CsparkPgError error{};
         Handle binding(cspark_pg_binding(seed.c_str(),&error),cspark_pg_plan_free);CsparkPgField field;
         check(binding && cspark_pg_field(binding.get(),0,&field) && field.id==9,"stable source ID");
         CsparkPgExpr id{CSPARK_PG_COLUMN,5,1,1,0,nullptr,nullptr},amount{CSPARK_PG_COLUMN,0,1,2,0,nullptr,nullptr};
@@ -27,7 +27,7 @@ int main(){
         CsparkPgNativeJoin joined_nodes[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,0,&join}};
         CsparkPgNativeBlock joined{};joined.inputs=2;joined.input=joined_inputs;joined.joins=joined.join_root=3;joined.join=joined_nodes;
         joined.outputs=2;joined.schema=joined_schema;joined.target=joined_outputs;
-        CsparkPgQuery q{};q.sources=2;q.outputs=2;q.bindings=bindings;q.aliases=aliases;
+        CsparkPgQuery q{};q.sources=2;q.outputs=2;q.bindings=bindings;
         q.native_blocks=q.native_root=1;q.native_block=&joined;q.native_binder_types=1;
         Handle native(cspark_pg_adapt_native_query(&q,&error),cspark_pg_plan_free);check(bool(native),error.message);
         const std::string native_wire=cspark_pg_plan_wire(native.get());const auto native_value=decode_native_query(native_wire);
@@ -72,13 +72,13 @@ int main(){
             const std::string cached=cspark_pg_plan_wire(adapted.get());decimal.kind=CSPARK_PG_NULL;decimal.value=nullptr;
             auto null_value=adapt_expression(decimal,"decimal");check(bool(null_value) && cspark_pg_native_signature(cached.c_str(),null_value.get(),&error),"DECIMAL NULL changed cached signature");
         }
-        const char *three_bindings[]={bindings[0],bindings[1],bindings[0]},*three_aliases[]={"a","b","c"};
+        const char *three_bindings[]={bindings[0],bindings[1],bindings[0]};
         auto third=id;third.relation=3;const CsparkPgExpr *third_args[]={&right,&third};
         CsparkPgExpr third_join{CSPARK_PG_COMPARE,2,0,0,2,"=",third_args};
         CsparkPgNativeJoin tree_nodes[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,1,&join},{3,0,0,0,nullptr},{0,3,4,3,&third_join}};
         CsparkPgNativeInput tree_inputs[]={{1,0,2,"s1",source_fields.data()},{2,0,2,"s2",source_fields.data()},{3,0,2,"s3",source_fields.data()}};
         auto tree_block=joined;tree_block.inputs=3;tree_block.input=tree_inputs;tree_block.joins=tree_block.join_root=5;tree_block.join=tree_nodes;
-        auto tree=q;tree.sources=3;tree.bindings=three_bindings;tree.aliases=three_aliases;tree.native_block=&tree_block;
+        auto tree=q;tree.sources=3;tree.bindings=three_bindings;tree.native_block=&tree_block;
         Handle tree_plan(cspark_pg_adapt_native_query(&tree,&error),cspark_pg_plan_free);check(bool(tree_plan),error.message);
         const std::string tree_wire=cspark_pg_plan_wire(tree_plan.get());const auto tree_value=decode_native_query(tree_wire);
         check(tree_value.native_query_version==19 && tree_value.native_blocks[0].join_root==5 && tree_value.native_blocks[0].joins[2].kind==NativeJoinKind::Left &&
@@ -97,7 +97,7 @@ int main(){
             CsparkPgNativeInput input{1,0,width,"s1",fields.data()};CsparkPgNativeJoin leaf{1,0,0,0,nullptr};
             CsparkPgNativeBlock blocks[2]{};blocks[0].inputs=1;blocks[0].input=&input;blocks[0].joins=1;blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].outputs=1;blocks[0].schema=&output;blocks[0].target=&target;blocks[0].materialized=1;
             CsparkPgNativeInput derived{0,1,1,"s1",&output};blocks[1]=blocks[0];blocks[1].input=&derived;blocks[1].distinct=1;blocks[1].materialized=0;
-            CsparkPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.aliases=aliases;compose.outputs=1;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
+            CsparkPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.outputs=1;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
             Handle value(cspark_pg_adapt_native_query(&compose,&error),cspark_pg_plan_free);check(bool(value),error.message);const std::string wire=cspark_pg_plan_wire(value.get());
             check(decode_native_query(wire).native_blocks.size()==2 && cspark_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
             auto binder_compose=compose;binder_compose.native_binder_types=1;
@@ -222,7 +222,7 @@ int main(){
                 CsparkPgNativeJoin leaf{1,0,0,0,nullptr};CsparkPgNativeBlock block{};
                 block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
                 block.outputs=1;block.schema=&output;block.target=&projection;
-                CsparkPgQuery query{};query.sources=1;query.bindings=sources;query.aliases=aliases;
+                CsparkPgQuery query{};query.sources=1;query.bindings=sources;
                 query.outputs=1;query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_types=1;
                 Handle value(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(value),error.message);
                 const auto decoded=decode_native_query(cspark_pg_plan_wire(value.get()));
