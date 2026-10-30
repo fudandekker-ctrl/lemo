@@ -30,6 +30,7 @@
 
 | 问题 | 功能行为与架构机制 |
 |---|---|
+| 逻辑计划怎样变成分布式物理计划和任务 | [分布式物理计划设计](design/physical-plan.md)，目标分层与迁移验收 |
 | 万级 Worker 如何组群与维持成员关系 | [集群功能契约](design/master.md#集群资源与派发契约)、[组群架构与问题](design/master.md#large-cluster-architecture) |
 | 一个 Task 如何分配给 Worker | [Task 分配契约与架构](design/master.md#task-placement) |
 | Worker 接到 Task 后如何执行 | [执行功能契约](design/worker.md#task-execution-contract)、[单机 engine 架构与问题](design/worker.md#task-execution-architecture) |

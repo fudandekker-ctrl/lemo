@@ -65,66 +65,19 @@
 ## 公共基础
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
-纯值 `plan/native_adaptive.hpp` 及入口注入的 Inspector 交接实际原生 Join 图事实；master继续拥有物化、AQE策略和激活，bridge不依赖master。范围见[原生AQE](../work-items/native-adaptive-planning.md)。
-纯值 `plan/native_scan.hpp` 保存扫描分区结果；扫描算法唯一归master的 `plan_source_partitions`，
-入口以编译期callback注入native编译，bridge只核固定来源覆盖，不反向依赖master。metadata Analyzer默认无callback，
-范围和验收见[原生扫描配置](../work-items/native-source-scans.md)。
-公共入口为 `native_planning/fragment.hpp`。它直接依赖固定 DuckDB 的原生规划接口，
-其 `native_planning/distribution.hpp` 提供输入分布需求分析，范围见
-[实施记录](../work-items/duckdb-native-distribution.md)。该库
-负责 SELECT 绑定/优化、原生片段 codec、来源输入替换；另由 `native_planning/stage.hpp`
-将显式两侧 Join 降低到现有 Stage，见[实施记录](../work-items/duckdb-native-hash-stage.md)。
-`native_planning/split.cpp` 的 `lower_native_query` 自动切分单 Join 完整图，
-来源/字段核对、原生绑定替换与片段出口投影同属该桥接库，
-见[自动切分记录](../work-items/duckdb-native-auto-stage.md)。
+普通原生编译组合由 `cli/sql_execution.hpp/.cpp` 的 compile_native_query/sql 提供，属于 cspark_entry；调用桥接 build、master 的空 optimizer/prepare/RDD/Stage，再以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。旧 `native_planning/stage.hpp`、split/stage/partial 直接 Stage 实现已删除，来源绑定只返回 NativeTaskSource。
+
+native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立历史/专用消费者仍有 LocalPlan/RDD/codec，不作为普通 Query/SQL 的后备。详见[物理计划当前边界](../design/physical-plan.md)。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
 不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
 `native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
 供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。新原生范围合同与验证范围见
 [RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
-PG 的显式 native_planning 开关已由入口组合层接通 `native_planning/query.cpp`，
-Query 值描述转换为 DuckDB 原生查询节点，再调用自动切分；默认编译器仍走旧链路。
-基础库及 frontend 不得反向依赖桥接库；`cspark_entry` 负责组合调用。
-这是[规划复用方案](../design/duckdb-distributed-planning.md)的分步实现；
-同进程证据见[首片记录](../work-items/duckdb-native-fragment.md)，
-Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-network.md)。
-`split.cpp::lower_native_aggregate` 在单 Join 上方按可证明的分组键追加 Hash Exchange
-与完整组聚合；全局/未证明的形状使用 Gather 与单 Task 原生聚合，
-`native_planning/partial.cpp` 对具备状态合同的聚合融合局部状态生成并增加最终合并，
-`state.cpp` 负责固定 DuckDB 类型化状态值的 BLOB 编解码和实际图状态标记检查。
-`distribution.cpp::native_partitioned_group_key` 沿真实 ColumnBinding 证明普通分组
-继承 INNER Join Hash 键；`split.cpp` 优先把完整聚合融合进 Join 消费 Stage，
-`stage.cpp` 沿用成对 Shuffle 覆盖校验。此路径不新增输出分布事实或调度状态权威，
-见[Exchange 复用记录](../work-items/native-exchange-reuse.md)。
-`split.cpp::lower_native_query` 同时接受已证明 RowLocal 或显式 PartialAggregate 的单源图，
-每个固定文件独占一个源 Task（typed empty 保留一个），单源聚合沿原有末端 Hash/Gather 合并。
-`query.cpp` 按 owned 关系数量构造直接 FROM 或 Join；单源 Native Query v4 的值校验/codec
-仍归 plan，PG 直接 RangeTblRef 的绑定与缓存适配仍归 frontend，不新增 Worker 协议或状态权威。
-`split.cpp::lower_native_order` 保留顶部 Order/TopN/Limit 原生链，先降低下方来源/Join/聚合，
-再经现有完整 Gather 接回单 Task 全局执行；`query.cpp` 构造已绑定值语义对应的修饰节点。
-局部候选通过显式 Local/Global 元数据保留原 RowLocal/Join/分组域证明，
-`fragment.cpp` 在 Worker 重建时核对真实 TopN，`typed_execution.cpp` 校验唯一完整 Gather 配对。
+普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不再直接决定 Stage 或调用 master。W06/W07 已完成源码切换与旧分派删除，未构建/测试。此前直接 split/partial、Broadcast、范围排序及状态聚合的验证记录不代表这些能力已恢复到新链。`state.cpp`、`distribution.cpp` 和 codec 的既有检查继续为独立消费者服务，不构成新链的策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
-`query.cpp` 将 Native Query v6 的 Left 与 v7 的 Right/Full kind 显式映射为 DuckDB JoinRef 类型，
-先校验所有原始固定来源。原生优化删除一侧时，在剩余来源的单 Task 完整域执行整个图，
-不放宽 `split.cpp` 的逐分区资格或 Worker 输入证明；正常 LEFT/RIGHT/FULL 与归一换边图复用已有 Hash Join 合同。
-FULL 保留两侧未匹配输出；无Hash资格Join使用原生完整域，LogicalAnyJoin用格式10/Task16独立能力，见[完整域记录](../work-items/native-complete-join.md)。
-多来源 Native Query v8 的树与版本校验仍归 plan，PG 递归导出绑定树与动态缓存归 frontend；
-`query.cpp` 构造原生 JoinRef 树，`split.cpp` 递归降低子树并统一 Stage/Exchange/生产引用身份。
-`partial.cpp` 与完整聚合追加边界时从已有图分配唯一 Exchange ID，避免多 Join 编号冲突。
-不新增 Worker、调度和恢复机制；当前中间结果按父 Join 需求重新 Hash，不宣称跨 Join 分区复用。
-见[多 Join 记录](../work-items/native-multi-join.md)。
-Native Query v9 的作用域块、codec 与权限/参数适配继续归 plan/frontend；桥接库从完整块 DAG
-构造原生查询图、递归切分集合/去重和嵌套全局边界。组合图能力格式 6/Task v12 归 protocol，
-Worker 仍经固定 DuckDB 原生片段恢复。后续分布式组合切分继续由桥接库拥有：
-UNION ALL 的 Narrow 分支、格式 7/Task13 HashDistinct 证明、共享 CTE 生产/引用绑定均沿既有图，
-plan 校验 read_group 来源和完整覆盖；不把派生表统一改为物化、不新增执行状态权威。
-求值需求未证明的 CTE 保留 Single 完整区域回退，见[分布式组合记录](../work-items/native-composition-distribution.md)。
-v10 窗口函数值、frame 边界及调用引用继续归 plan/frontend；桥接库从该描述构造原生 WindowExpression，
-拥有窗口分布需求、规格切分和字段恢复。protocol 的格式8/Task14/HashWindow 保存所需能力，
-Worker 根据实际窗口图复核分区证明，固定 DuckDB 执行局部窗口；没有新增角色依赖或运行状态权威。
-详见[窗口实施记录](../work-items/native-window.md)。
+新普通构建只接受当前 owned scoped Query；v9 以前的旧模板编译分支已退出。query.cpp 保留 scoped Query→DuckDB 查询节点、来源布局和来源签名核对，unsupported 形状在新物理工厂明确拒绝。
+
 `plan/native_analysis.hpp` 与 `src/plan/native_analysis.cpp` 归 `cspark_query_plan`，
 拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
 opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
@@ -170,12 +123,18 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | BoundPlan、LogicalPlan、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
-| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
+| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；新增 `physical_*` 为尚未接入执行的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；不持有 DuckDB 对象、物理工作生成策略或物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
 | `executor/` | `cspark_executor` | 通过 storage_base 复用有序字节流 SHA256（无 DuckDB 反向依赖）；DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
+
+`native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义 W02 独占会话、原生区域与多项字段绑定，以及 Source/Filter/Project 和 W03 首批 Join/complete 聚合/Sort/Limit 的 Draft 构建入口；尚未接入生产编译或 Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared，不链接 DuckDB。会话中的 DuckDB 类型不进入公共 plan 头。源码边界和未编译/测试状态见[物理计划设计](../design/physical-plan.md)。
+
+W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧 RDD/Stage 类型保留给独立历史/专用消费者；实现和未验证范围仍归[物理计划设计](../design/physical-plan.md)。
+
+W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，不链接 DuckDB。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。未切换生产入口，未构建/测试，细节和源码对照归[物理计划设计](../design/physical-plan.md)。
 
 共享类型与校验不承担服务决策。`plan/bound_subquery.cpp` 校验 v6/v7 编译期作用域；`master/planning/subquery_lowering.cpp` 拥有该语义的必须降低，frontend 不链接 master 规划实现；Worker 仅拒绝未消解描述，不增加 Apply 执行能力。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。
 
@@ -337,7 +296,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；`master/relational_optimizer.hpp` / `master/planning/relational_optimizer.cpp` 在该边界前拥有有界关系改写与校验，不含 frontend/Worker 依赖；不改变 plan/Task wire，职责与当前阶段边界见[规划设计](../design/data-description.md)。
 
-`plan/rdd.hpp::rdd_field_origins` 是从既有 RDD 校验提取的纯字段来源推导；公共校验与 master Hash 满足规划共用，不包含分发策略或角色实现。`master/planning/rdd.cpp` 根据实际 HashExchange、完整类型和一对一分区域维护编译期保证，满足现有 Dataset Hash 要求时选 Narrow，最终仍由原 RDD 布局校验检查。见[交付记录](../work-items/hash-distribution-satisfaction.md)。
+`plan/rdd.hpp::rdd_field_origins` 是从既有 RDD 校验提取的纯字段来源推导；公共校验与 master Hash 满足规划共用，不包含分发策略或角色实现。旧属性满足及 Exchange 复用选择已在 W07 删除；新 `physical_rdd.cpp` 只具体化 Prepared 的显式布局，旧 rdd.cpp 仅落实历史 Dataset 已声明的输入。见[交付记录](../work-items/hash-distribution-satisfaction.md)。
 
 `master/relational_statistics.hpp` / `master/planning/relational_statistics.cpp` 属于 master/planning，读取固定 TableCatalog 与 owned graph，提供中间关系统计及有界说明，不扫描或选择执行策略。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
 

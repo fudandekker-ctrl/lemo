@@ -1,0 +1,193 @@
+#include "cspark/plan/physical_plan.hpp"
+#include <set>
+
+namespace cspark::physical {
+namespace {
+void require(bool condition, const std::string &message) {
+    if (!condition) throw InvalidPhysicalPlan(message);
+}
+bool same_value(const PhysicalColumn &a, const PhysicalColumn &b) {
+    return a.value == b.value && a.type == b.type && a.nullable == b.nullable && a.role == b.role &&
+        a.comparison.domain == b.comparison.domain && a.comparison.collation == b.comparison.collation &&
+        a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal;
+}
+} // namespace
+
+PhysicalPlan::PhysicalPlan(PlanIdentity identity, SessionId session) : identity_(identity), session_(session) {
+    require(bool(identity.plan) && bool(session), "plan/session identity must be nonzero");
+}
+const ResultContract &PhysicalPlan::result() const {
+    require(bool(result_), "missing root result contract");
+    return *result_;
+}
+const PhysicalNode &PhysicalPlan::node(NodeId id) const {
+    const auto found = nodes_.find(id);
+    require(found != nodes_.end() && bool(found->second), "missing physical node");
+    return *found->second;
+}
+const PhysicalOutput &PhysicalPlan::output(OutputRef ref) const {
+    for (const auto &port : node(ref.node).outputs()) if (port.port == ref.port) return port;
+    throw InvalidPhysicalPlan("missing producer output port");
+}
+void PhysicalPlan::validate() const {
+    const auto &root = result();
+    const auto &root_output = output(root.root);
+    require(root.bindings.size() == root.columns.size(), "incomplete root output mapping");
+    std::set<uint32_t> targets;
+    for (const auto &binding : root.bindings) {
+        require(binding.source_ordinal < root_output.columns.size() && binding.target_ordinal < root.columns.size() &&
+            targets.insert(binding.target_ordinal).second, "invalid root column slot mapping");
+        const auto &column = root.columns[binding.target_ordinal];
+        require(binding.value == column.value && same_value(root_output.columns[binding.source_ordinal], column),
+            "root output changes value/type/nullability/comparison");
+    }
+    for (const auto &key : root.ordering) {
+        require(key.value.output == root.root && key.value.ordinal < root_output.columns.size() &&
+            key.value.value == root_output.columns[key.value.ordinal].value,
+            "result ordering refers to another output or value");
+    }
+
+    NodeValidationContext context;
+    context.session = session_;
+    context.resolve_output = [this](OutputRef ref) -> const PhysicalOutput & { return output(ref); };
+    std::set<DatasetId> datasets;
+    std::map<ValueId, PhysicalColumn> values;
+    std::map<SharedId, NodeId> shared_producers;
+    std::map<BoundsId, NodeId> bounds_producers;
+    std::set<std::pair<SharedId, uint64_t>> shared_occurrences;
+    auto register_value = [&](const PhysicalColumn &column) {
+        const auto inserted = values.emplace(column.value, column);
+        require(inserted.second || same_value(inserted.first->second, column), "ValueId changes its type or role");
+    };
+    for (const auto &entry : nodes_) {
+        require(bool(entry.second) && entry.first == entry.second->id(), "node table identity mismatch");
+        const auto &current = *entry.second;
+        (void)node_descriptor(current.kind());
+        current.validate(context);
+        for (const auto &port : current.outputs()) {
+            require(datasets.insert(port.dataset).second, "DatasetId has multiple producing outputs");
+            for (const auto &column : port.columns) register_value(column);
+        }
+        for (const auto &input : current.inputs())
+            for (const auto &column : input.columns) register_value(column);
+        if (current.kind() == PhysicalNodeKind::Source) {
+            const auto *source_node = dynamic_cast<const SourceNode *>(&current);
+            require(source_node != nullptr, "Source kind is not a SourceNode");
+            const auto source_id = source_node->parameters().source;
+            const auto source = sources_.find(source_id);
+            require(source != sources_.end(), "SourceNode has no fixed source binding");
+            const auto &columns = current.outputs().front().columns;
+            require(columns.size() == source->second.columns.size(), "source output width mismatch");
+            for (size_t i = 0; i < columns.size(); ++i)
+                require(same_value(columns[i], source->second.columns[i]), "source output binding mismatch");
+        }
+        if (current.kind() == PhysicalNodeKind::RangeBounds) {
+            const auto *bounds = dynamic_cast<const RangeBoundsNode *>(&current);
+            require(bounds != nullptr, "RangeBounds kind is not a RangeBoundsNode");
+            require(bounds_producers.emplace(bounds->parameters().bounds, entry.first).second,
+                "duplicate range bounds identity");
+        }
+        if (current.kind() == PhysicalNodeKind::SharedBoundary) {
+            const auto *boundary = dynamic_cast<const SharedBoundaryNode *>(&current);
+            require(boundary != nullptr, "SharedBoundary kind is not a SharedBoundaryNode");
+            auto shared = boundary->parameters().shared;
+            require(shared_producers.emplace(shared, entry.first).second, "duplicate shared production identity");
+        }
+        if (current.kind() == PhysicalNodeKind::SharedRead) {
+            const auto *read = dynamic_cast<const SharedReadNode *>(&current);
+            require(read != nullptr, "SharedRead kind is not a SharedReadNode");
+            const auto &spec = read->parameters();
+            require(shared_occurrences.emplace(spec.shared, spec.occurrence).second, "duplicate shared read occurrence");
+        }
+    }
+    for (const auto &entry : nodes_) {
+        const auto &current = *entry.second;
+        if (current.kind() == PhysicalNodeKind::RangeRoute) {
+            const auto *route = dynamic_cast<const RangeRouteNode *>(&current);
+            require(route != nullptr, "RangeRoute kind is not a RangeRouteNode");
+            const auto bounds = bounds_producers.find(route->parameters().bounds);
+            require(bounds != bounds_producers.end(), "RangeRoute has no bounds producer");
+            auto metadata = current.inputs()[1].producer;
+            std::set<NodeId> seen;
+            while (metadata.node != bounds->second) {
+                require(seen.insert(metadata.node).second, "cycle in bounds metadata path");
+                const auto *exchange = dynamic_cast<const ExchangeNode *>(&node(metadata.node));
+                require(exchange != nullptr && exchange->parameters().mode == ExchangeMode::Broadcast,
+                    "RangeRoute metadata does not originate from its bounds producer");
+                metadata = exchange->inputs().front().producer;
+            }
+        }
+        if (current.kind() == PhysicalNodeKind::Exchange) {
+            const auto *exchange = dynamic_cast<const ExchangeNode *>(&current);
+            require(exchange != nullptr, "Exchange kind is not an ExchangeNode");
+            if (exchange->parameters().mode == ExchangeMode::Range) {
+                const auto *route = dynamic_cast<const RangeRouteNode *>(
+                    &node(current.inputs().front().producer.node));
+                require(route != nullptr && route->parameters().bounds == *exchange->parameters().bounds,
+                    "Range Exchange does not reference its declared routed input");
+            }
+        }
+        if (current.kind() != PhysicalNodeKind::SharedRead) continue;
+        const auto *read = dynamic_cast<const SharedReadNode *>(&current);
+        require(read != nullptr, "SharedRead kind is not a SharedReadNode");
+        const auto shared = read->parameters().shared;
+        const auto producer = shared_producers.find(shared);
+        require(producer != shared_producers.end() && current.inputs().front().producer.node == producer->second,
+            "SharedRead does not reference its declared SharedBoundary");
+    }
+    // Iterative traversal avoids native stack growth and preserves shared nodes.
+    std::map<NodeId, unsigned> state;
+    std::vector<std::pair<NodeId, bool>> pending{{root.root.node, false}};
+    while (!pending.empty()) {
+        const auto item = pending.back(); pending.pop_back();
+        if (item.second) { state[item.first] = 2; continue; }
+        require(state[item.first] != 1, "cyclic physical graph");
+        if (state[item.first] == 2) continue;
+        state[item.first] = 1;
+        pending.emplace_back(item.first, true);
+        const auto &inputs = node(item.first).inputs();
+        for (auto input = inputs.rbegin(); input != inputs.rend(); ++input)
+            pending.emplace_back(input->producer.node, false);
+    }
+    require(state.size() == nodes_.size(), "physical graph contains unreachable nodes");
+}
+DraftPhysicalPlan::DraftPhysicalPlan(PlanIdentity identity, SessionId session) : plan_(identity, session) {}
+void DraftPhysicalPlan::add_source(FixedSource source) {
+    require(bool(source.id) && !source.identity.empty(), "invalid fixed source identity");
+    require(source.empty ? source.ranges.empty() : !source.ranges.empty(), "incomplete fixed source domain");
+    for (const auto &range : source.ranges) {
+        require(!range.location.empty(), "empty fixed source location");
+        if (range.rows) require(range.rows->begin < range.rows->end, "invalid fixed source row range");
+    }
+    const auto id = source.id;
+    require(plan_.sources_.emplace(id, std::move(source)).second, "duplicate SourceId");
+}
+void DraftPhysicalPlan::add_node(PhysicalNodePtr node) {
+    require(bool(node), "null physical node");
+    const auto id = node->id();
+    require(plan_.nodes_.emplace(id, std::move(node)).second, "duplicate NodeId");
+}
+void DraftPhysicalPlan::set_result(ResultContract result) { plan_.result_ = std::move(result); }
+DraftPhysicalPlan DraftPhysicalPlan::clone() const {
+    DraftPhysicalPlan result(plan_.identity_, plan_.session_);
+    result.plan_.sources_ = plan_.sources_;
+    result.plan_.result_ = plan_.result_;
+    for (const auto &entry : plan_.nodes_)
+        result.add_node(entry.second->with_inputs(entry.second->inputs()));
+    return result;
+}
+void DraftPhysicalPlan::replace_nodes(std::vector<PhysicalNodePtr> replacements) {
+    auto candidate = clone();
+    std::set<NodeId> replaced;
+    for (auto &replacement : replacements) {
+        require(bool(replacement), "null replacement node");
+        const auto id = replacement->id();
+        require(candidate.plan_.nodes_.count(id) && replaced.insert(id).second,
+            "missing or repeated replacement NodeId");
+        candidate.plan_.nodes_.at(id) = std::move(replacement);
+    }
+    candidate.plan_.validate();
+    plan_ = std::move(candidate.plan_);
+}
+
+} // namespace cspark::physical

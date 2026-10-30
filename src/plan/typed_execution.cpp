@@ -344,7 +344,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 }
                 if (contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = stage.tasks.size() == 1 && std::all_of(task.input_ports.begin(), task.input_ports.end(),
-                    [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather; });
+                    [](const auto &p) { return p.kind == PartitionReadKind::Source || p.kind == PartitionReadKind::Gather || p.kind == PartitionReadKind::Narrow; });
                 if (complete) continue;
                 require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate ||
                     contract.scope == NativePartitionScope::PartialAggregate || contract.scope == NativePartitionScope::HashJoinAggregate || contract.scope == NativePartitionScope::HashDistinct || contract.scope == NativePartitionScope::HashWindow,
@@ -654,7 +654,10 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const bool range_route=stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Route;
                 const bool probe=contract.scope==NativePartitionScope::BroadcastJoin && contract.broadcast && port.port==contract.broadcast->probe_port;
                 const bool build=contract.scope==NativePartitionScope::BroadcastJoin && contract.broadcast && port.port==contract.broadcast->build_port;
-                const bool row_narrow = (contract.scope == NativePartitionScope::RowLocal || probe || (range_route && port.port==stage.native_fragment->range->data_port)) && port.kind == PartitionReadKind::Narrow;
+                // A single global consumer is complete only after the native
+                // narrow coverage check below proves it reads every parent block.
+                const bool complete_narrow = contract.scope == NativePartitionScope::Single && stage.tasks.size() == 1 && !port.read_group;
+                const bool row_narrow = (contract.scope == NativePartitionScope::RowLocal || complete_narrow || probe || (range_route && port.port==stage.native_fragment->range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (range_route && port.port==stage.native_fragment->range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 const bool skew=contract.scope==NativePartitionScope::SkewJoin &&
                     (port.kind==PartitionReadKind::SkewProbe || port.kind==PartitionReadKind::SkewBuild ||

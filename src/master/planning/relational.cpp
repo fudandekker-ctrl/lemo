@@ -11,7 +11,6 @@
 #include "bound_aggregation.hpp"
 #include "graph_builder.hpp"
 #include "fragment_boundaries.hpp"
-#include "exchange_reuse.hpp"
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
@@ -834,11 +833,7 @@ RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCata
 
 void validate_relational_compilation(const RelationalCompilation &compilation) {
     validate_plan(compilation.plan);
-    std::unique_ptr<planning_detail::ExchangeEquivalence> exchange_equivalence;
-    if (compilation.exchange_evidence) {
-        validate_rdd_graph(*compilation.exchange_evidence);
-        exchange_equivalence = std::make_unique<planning_detail::ExchangeEquivalence>(*compilation.exchange_evidence);
-    }
+    require(!compilation.exchange_evidence, "historical Exchange reuse evidence is no longer supported");
     const FragmentLookup fragments(compilation.plan);
     std::map<uint32_t, const RelationalBinding *> bindings, by_dataset;
     for (const auto &binding : compilation.bindings) {
@@ -954,41 +949,7 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
         for (const auto &output : fragment.outputs) if (output.node == link.node) ports.push_back(output.id);
         require(ports == link.output_ports, "link output ports differ from fragment");
         for (auto port : ports) outputs.emplace(link.stage,link.task,port);
-        if (link.reused_exchange) {
-            require(bool(compilation.exchange_evidence), "Exchange alias lacks equivalence evidence");
-            const auto &graph = *compilation.exchange_evidence;
-            const auto requested = std::find_if(graph.exchanges.begin(), graph.exchanges.end(), [&](const auto &e) { return e.id == link.reused_exchange->first; });
-            const auto canonical = std::find_if(graph.exchanges.begin(), graph.exchanges.end(), [&](const auto &e) { return e.id == link.reused_exchange->second; });
-            require(requested != graph.exchanges.end() && canonical != graph.exchanges.end() && requested->rdd_id == link.rdd,
-                "Exchange alias changes requested producer");
-            const auto key = exchange_equivalence->key(*requested, true);
-            require(canonical->buckets >= requested->buckets && canonical->buckets % requested->buckets == 0, "Exchange alias incompatible bucket counts");
-            require(key && key == exchange_equivalence->key(*canonical, true), "Exchange alias production/distribution differs");
-            const auto original = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == requested->rdd_id; });
-            require(original != graph.rdds.end() && original->schema == node.schema, "Exchange alias requested Schema differs");
-            const auto source = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == canonical->rdd_id; });
-            const bool project = node.kind == LocalNodeKind::Project;
-            require(source != graph.rdds.end() && (node.kind == LocalNodeKind::Input ||
-                (project && node.children.size() == 1 && node.expressions.size() == source->schema.size())) &&
-                node.schema.size() == source->schema.size(), "Exchange alias shape differs");
-            const auto raw_id = project ? node.children[0] : node.id;
-            const auto raw = std::find_if(fragment.nodes.begin(), fragment.nodes.end(), [&](const auto &n) { return n.id == raw_id; });
-            require(raw != fragment.nodes.end() && raw->kind == LocalNodeKind::Input && raw->schema == source->schema,
-                "Exchange alias input Schema differs");
-            const auto stage = std::find_if(compilation.plan.stages.begin(), compilation.plan.stages.end(), [&](const auto &s) { return s.id == link.stage; });
-            const auto task = std::find_if(stage->tasks.begin(), stage->tasks.end(), [&](const auto &t) { return t.id == link.task; });
-            const auto read = std::find_if(task->input_ports.begin(), task->input_ports.end(), [&](const auto &p) { return p.port == raw->input_port; });
-            require(read != task->input_ports.end() && read->exchange == canonical->id &&
-                ((canonical->kind == ExchangeKind::Hash && read->kind == PartitionReadKind::Shuffle) ||
-                 (canonical->kind == ExchangeKind::Broadcast && read->kind == PartitionReadKind::Broadcast) ||
-                 (canonical->kind == ExchangeKind::Gather && read->kind == PartitionReadKind::Gather)), "Exchange alias read contract differs");
-            if (project) for (size_t i = 0; i < source->schema.size(); ++i) {
-                const auto &e = node.expressions[i]; const auto &f = source->schema[i];
-                require(e->kind == ExpressionKind::Column && e->relation_id == 0 && e->column_id == f.id &&
-                    e->type == f.type && e->nullable == f.nullable && node.schema[i].type == f.type && node.schema[i].nullable == f.nullable,
-                    "Exchange alias changes positional field identity");
-            }
-        }
+        require(!link.reused_exchange, "historical Exchange aliases are no longer supported");
         if (!link.logical_node) {
             require(link.fields.empty() && !by_dataset.count(link.dataset), "intermediate output claims or loses logical fields");
             continue;
@@ -998,7 +959,6 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
         const auto &binding = *found->second;
         require(binding.dataset == link.dataset && binding.fields == link.fields, "link changes output field identity");
         require(binding.schema == node.schema, "link changes output Schema");
-        if (link.reused_exchange) continue;
         // Reads retain boundary identity; their computation is in the producer.
         if (node.kind == LocalNodeKind::Input) continue;
         if (node.kind == LocalNodeKind::UnionAll && !binding.input_fields.empty()) {

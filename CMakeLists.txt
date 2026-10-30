@@ -42,7 +42,8 @@ if(NOT APPLE)
 endif()
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_storage_base cspark_transport)
-cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp)
+cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp
+  src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_query_plan cspark_protocol)
 
 # DuckDB and its storage adapters. Foundations above do not link this layer.
@@ -54,7 +55,7 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_common "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Isolated native planning bridge; no production frontend/master caller yet.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/stage.cpp src/native_planning/split.cpp src/native_planning/query.cpp src/native_planning/raw_query.cpp src/native_planning/state.cpp src/native_planning/partial.cpp src/native_planning/analysis.cpp src/native_planning/adaptive.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/raw_query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/adaptive.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp src/native_planning/physical.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
@@ -74,7 +75,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp src/worker/native_fragment.cpp
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
-cspark_module(cspark_master_planning src/master/planning/native_join.cpp src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
+cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp src/master/planning/native_join.cpp src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
   src/master/planning/bound_plan.cpp src/master/planning/subquery_lowering.cpp src/master/planning/semantic_demand.cpp src/master/planning/unique_lowering.cpp
   src/master/planning/aggregate_semantics.cpp src/master/planning/window_semantics.cpp src/master/planning/series_semantics.cpp
   src/master/planning/mark_lowering.cpp src/master/planning/subquery_consumer_lowering.cpp

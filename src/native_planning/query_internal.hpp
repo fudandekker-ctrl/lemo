@@ -1,13 +1,16 @@
 #pragma once
-#include "cspark/native_planning/stage.hpp"
+#include "cspark/native_planning/fragment.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/native_planning/query.hpp"
 namespace cspark::native_query_detail {
+// Shared admission only. No old physical decisions or Stage construction.
+struct AdmittedNativeSql {
+    duckdb::unique_ptr<duckdb::SQLStatement> statement;
+    std::vector<std::string> sources;
+};
+AdmittedNativeSql admit_physical_sql(const std::string &, const TableCatalog &);
 duckdb::unique_ptr<duckdb::QueryNode> build_query(duckdb::Connection &,const BoundPlan &);
-std::vector<NativeSourceFiles> bind_sources(duckdb::Connection &,const BoundPlan &,const TableCatalog &,const NativePlanningOptions & = {});
+std::vector<NativeTaskSource> bind_sources(duckdb::Connection &,const BoundPlan &,const TableCatalog &,const NativePlanningOptions & = {});
 NativeTaskSource register_source(duckdb::Connection &,NativeTaskSource,const TableDefinition &,const NativePlanningOptions &);
 duckdb::shared_ptr<duckdb::Relation> logical_source(duckdb::Connection &,uint32_t);
-void partition_source(NativeSourceFiles &,const TableDefinition &,const NativePlanningOptions &);
-ExecutionPlan finish_query(duckdb::Connection &,NativeLogicalPlan &,const std::vector<NativeSourceFiles> &,
-    const Schema &,uint32_t,const std::vector<SourceSnapshot> &,bool,const std::string &,const BoundPlan *,JoinStrategy,const NativeJoinSelector &);
 }

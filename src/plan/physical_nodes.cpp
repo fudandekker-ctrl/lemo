@@ -1,0 +1,385 @@
+#include "cspark/plan/physical_nodes.hpp"
+#include <algorithm>
+#include <limits>
+#include <set>
+
+namespace cspark::physical {
+namespace {
+void require(bool condition, const std::string &message) {
+    if (!condition) throw InvalidPhysicalPlan(message);
+}
+bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b) {
+    return a.domain == b.domain && a.collation == b.collation &&
+        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
+}
+bool same_column(const PhysicalColumn &a, const PhysicalColumn &b) {
+    return a.value == b.value && a.type == b.type && a.nullable == b.nullable &&
+        a.role == b.role && same_comparison(a.comparison, b.comparison);
+}
+void check_columns(const Columns &columns) {
+    for (const auto &column : columns) {
+        require(bool(column.value), "zero ValueId");
+        require(static_cast<unsigned>(column.type.kind) <= static_cast<unsigned>(TypeKind::Last),
+            "invalid value type");
+        if (column.type.kind == TypeKind::Decimal)
+            require(column.type.precision && column.type.precision <= 38 &&
+                column.type.scale <= column.type.precision, "invalid decimal value type");
+        require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::BoundsMetadata),
+            "invalid column role");
+    }
+}
+const InputPort &input_port(const NodeDescription &node, uint32_t port) {
+    for (const auto &input : node.inputs) if (input.port == port) return input;
+    throw InvalidPhysicalPlan("parameter references missing input port");
+}
+const PhysicalColumn &check_ref(const PhysicalValueRef &ref, const NodeDescription &node) {
+    require(bool(ref.value) && bool(ref.output.node), "invalid key reference");
+    for (const auto &input : node.inputs) {
+        if (!(input.producer == ref.output)) continue;
+        for (const auto &binding : input.bindings) {
+            if (binding.source_ordinal != ref.ordinal) continue;
+            const auto &column = input.columns[binding.target_ordinal];
+            if (column.value == ref.value) return column;
+        }
+    }
+    throw InvalidPhysicalPlan("key references a value outside the node inputs");
+}
+void check_keys(const PhysicalKey &keys, const NodeDescription &node) {
+    for (const auto &key : keys) (void)check_ref(key, node);
+}
+void check_order(const SortKeys &keys, const NodeDescription &node) {
+    for (const auto &key : keys) {
+        const auto &column = check_ref(key.value, node);
+        require(same_comparison(key.comparison, column.comparison), "sort comparison domain mismatch");
+    }
+}
+void check_region(RegionRef ref, const NodeDescription &node) {
+    require(bool(ref.session) && bool(ref.region), "zero native region identity");
+    require(std::find(node.regions.begin(), node.regions.end(), ref) != node.regions.end(),
+        "typed parameter region is not declared by node");
+}
+void check_buckets(uint32_t buckets) {
+    require(buckets && buckets <= 4096, "bucket count outside physical contract");
+}
+void check_hash(const HashContract &hash, const std::vector<PhysicalValueRef> &keys,
+                const NodeDescription &node) {
+    require(!hash.engine_version.empty() && !hash.algorithm.empty() && !hash.bucket_mapping.empty(),
+        "incomplete fixed hash contract");
+    require(!keys.empty() && hash.key_types.size() == keys.size() &&
+        hash.comparisons.size() == keys.size(), "hash signature width mismatch");
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto &column = check_ref(keys[i], node);
+        require(hash.key_types[i] == column.type && same_comparison(hash.comparisons[i], column.comparison),
+            "hash type/comparison differs from key");
+    }
+}
+void check_output_value(ValueId value, const NodeDescription &node, ValueRole role) {
+    for (const auto &column : node.outputs.front().columns)
+        if (column.value == value && column.role == role) return;
+    throw InvalidPhysicalPlan("missing output value or incorrect output role");
+}
+void check_complete_domain(const NodeDescription &node) {
+    for (const auto &input : node.inputs)
+        require(input.domain == ConsumptionDomain::Complete, "complete native region requires complete input");
+}
+void check_join_type(JoinType type) {
+    require(static_cast<unsigned>(type) <= static_cast<unsigned>(JoinType::Cross), "invalid JoinType");
+}
+void check_states(const std::vector<AggregateStateSignature> &states) {
+    require(!states.empty(), "aggregate stage has no state signature");
+    for (const auto &state : states) {
+        require(!state.engine_version.empty() && !state.function_identity.empty() && !state.codec.empty(),
+            "incomplete aggregate state signature");
+        require(!state.state_columns.empty(), "aggregate state has no columns");
+        check_columns(state.state_columns);
+        for (const auto &column : state.state_columns)
+            require(column.role == ValueRole::AggregateState, "state column has scalar role");
+    }
+}
+} // namespace
+
+const std::vector<NodeDescriptor> &physical_node_catalog() {
+    static const std::vector<NodeDescriptor> catalog = {
+#define CSPARK_PHYSICAL_NODE(id, name, spec, shape, low, high) \
+        {PhysicalNodeKind::name, #name, low, high, CapabilityState{}},
+#include "cspark/plan/physical_node_list.inc"
+#undef CSPARK_PHYSICAL_NODE
+    };
+    return catalog;
+}
+const NodeDescriptor &node_descriptor(PhysicalNodeKind kind) {
+    for (const auto &descriptor : physical_node_catalog()) if (descriptor.kind == kind) return descriptor;
+    throw InvalidPhysicalPlan("unknown physical node kind");
+}
+PhysicalNode::PhysicalNode(NodeDescription description, size_t minimum_inputs, size_t maximum_inputs)
+    : description_(std::move(description)), minimum_inputs_(minimum_inputs), maximum_inputs_(maximum_inputs) {
+    validate_common({});
+}
+void PhysicalNode::validate_common(const NodeValidationContext &context) const {
+    const auto &node = description_;
+    require(bool(node.id), "zero NodeId");
+    require(node.inputs.size() >= minimum_inputs_ && node.inputs.size() <= maximum_inputs_,
+        "wrong input arity");
+    require(node.outputs.size() == 1, "physical catalogue nodes require one output");
+    require(bool(node.outputs.front().dataset), "zero output DatasetId");
+    check_columns(node.outputs.front().columns);
+    std::set<uint32_t> ports;
+    for (const auto &input : node.inputs) {
+        require(ports.insert(input.port).second, "duplicate input port");
+        require(bool(input.producer.node), "zero input producer");
+        require(static_cast<unsigned>(input.kind) <= static_cast<unsigned>(InputKind::Shared) &&
+            static_cast<unsigned>(input.domain) <= static_cast<unsigned>(ConsumptionDomain::ReplicatedBuild),
+            "invalid input kind/domain");
+        check_columns(input.columns);
+        require(input.bindings.size() == input.columns.size(), "incomplete input slot mapping");
+        std::set<uint32_t> targets;
+        const PhysicalOutput *producer = context.resolve_output ? &context.resolve_output(input.producer) : nullptr;
+        for (const auto &binding : input.bindings) {
+            require(binding.target_ordinal < input.columns.size() &&
+                targets.insert(binding.target_ordinal).second, "invalid/duplicate target column slot");
+            const auto &target = input.columns[binding.target_ordinal];
+            require(binding.value == target.value, "input slot ValueId mismatch");
+            if (producer) {
+                require(binding.source_ordinal < producer->columns.size(), "source column slot out of range");
+                require(same_column(producer->columns[binding.source_ordinal], target),
+                    "input binding changes value/type/nullability/comparison");
+            }
+        }
+    }
+    for (const auto &region : node.regions) {
+        require(bool(region.session) && bool(region.region), "invalid region identity");
+        if (context.session) require(region.session == *context.session, "region belongs to another session");
+    }
+}
+void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) const {
+    require(replacement.size() == inputs().size(), "with_inputs cannot change node arity");
+    for (size_t i = 0; i < replacement.size(); ++i) {
+        const auto &old = inputs()[i];
+        const auto &next = replacement[i];
+        require(old.port == next.port && old.kind == next.kind && old.domain == next.domain &&
+            old.columns.size() == next.columns.size(), "with_inputs changes the input contract");
+        for (size_t j = 0; j < old.columns.size(); ++j)
+            require(same_column(old.columns[j], next.columns[j]), "with_inputs changes bound values");
+    }
+}
+
+namespace detail {
+[[noreturn]] void unavailable_contract(PhysicalNodeKind kind, const char *operation) {
+    throw PhysicalCapabilityUnavailable(std::string(node_descriptor(kind).name) + ": " + operation);
+}
+void validate_parameters(const SourceSpec &spec, const NodeDescription &, PhysicalNodeKind) {
+    require(bool(spec.source), "zero source identity");
+}
+void validate_parameters(const EmptySpec &, const NodeDescription &, PhysicalNodeKind) {}
+void validate_parameters(const ValuesSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_region(spec.expression, node);
+    require(static_cast<unsigned>(spec.seed) <= static_cast<unsigned>(SeedMode::PerSeedRow), "invalid seed mode");
+    require(node.inputs.size() == (spec.seed == SeedMode::Independent ? 0u : 1u), "VALUES seed arity");
+    check_complete_domain(node);
+}
+void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(!spec.function.empty(), "missing generator function");
+    check_region(spec.parameters, node);
+    require(static_cast<unsigned>(spec.seed) <= static_cast<unsigned>(SeedMode::PerSeedRow), "invalid seed mode");
+    require(node.inputs.size() == (spec.seed == SeedMode::Independent ? 0u : 1u), "generator seed arity");
+    check_complete_domain(node);
+    if (spec.ordinality) check_output_value(*spec.ordinality, node, ValueRole::Business);
+}
+void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(!spec.steps.empty(), "empty partition-local program");
+    require(node.inputs.front().domain == ConsumptionDomain::PerPartition, "local program input domain");
+    for (const auto &step : spec.steps) {
+        require(static_cast<unsigned>(step.kind) <= static_cast<unsigned>(LocalStepKind::Project), "invalid local step");
+        check_region(step.computation, node);
+    }
+}
+void validate_parameters(const ExchangeSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_buckets(spec.buckets);
+    switch (spec.mode) {
+    case ExchangeMode::Hash:
+        require(bool(spec.hash) && !spec.bounds && spec.range_order.empty(), "invalid Hash Exchange parameters");
+        check_hash(*spec.hash, spec.keys, node); break;
+    case ExchangeMode::Range:
+        require(spec.bounds && bool(*spec.bounds) && !spec.hash && !spec.range_order.empty(),
+            "Range Exchange has no bounds/order");
+        check_keys(spec.keys, node); check_order(spec.range_order, node); break;
+    case ExchangeMode::Gather:
+        require(spec.buckets == 1 && spec.keys.empty() && !spec.hash && !spec.bounds && spec.range_order.empty(),
+            "Gather must have a single complete output"); break;
+    case ExchangeMode::Broadcast:
+        require(spec.buckets == 1 && spec.keys.empty() && !spec.hash && !spec.bounds && spec.range_order.empty(),
+            "Broadcast is not a hash bucket layout"); break;
+    default: throw InvalidPhysicalPlan("unknown Exchange mode");
+    }
+}
+void validate_parameters(const JoinSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
+    check_join_type(spec.type);
+    require(spec.type != JoinType::Cross && !spec.keys.empty(), "Hash Join requires equality keys");
+    check_region(spec.predicate, node); check_buckets(spec.buckets);
+    PhysicalKey left_keys, right_keys;
+    for (const auto &key : spec.keys) {
+        const auto &left = check_ref(key.left, node);
+        const auto &right = check_ref(key.right, node);
+        require(key.left.output == node.inputs[0].producer && key.right.output == node.inputs[1].producer,
+            "Join key side mismatch");
+        require(left.type == right.type && same_comparison(left.comparison, right.comparison),
+            "Join equality key domains differ");
+        require(static_cast<unsigned>(key.equality) <= static_cast<unsigned>(EqualityMode::NotDistinct),
+            "invalid Join equality mode");
+        left_keys.push_back(key.left); right_keys.push_back(key.right);
+    }
+    if (kind == PhysicalNodeKind::HashPartitionedJoin) {
+        check_hash(spec.hash, left_keys, node); check_hash(spec.hash, right_keys, node);
+        for (const auto &input : node.inputs)
+            require(input.domain == ConsumptionDomain::CoPartitioned, "Hash Join requires a common partition domain");
+    }
+}
+void validate_parameters(const BroadcastJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
+    validate_parameters(spec.join, node, kind);
+    require(spec.build_port != spec.probe_port, "identical broadcast build/probe ports");
+    const auto &build = input_port(node, spec.build_port);
+    const auto &probe = input_port(node, spec.probe_port);
+    require(build.domain == ConsumptionDomain::ReplicatedBuild &&
+        probe.domain == ConsumptionDomain::PerPartition, "broadcast input domains");
+    const auto type = spec.join.type;
+    const bool build_left = spec.build_port == node.inputs[0].port;
+    require(type != JoinType::Full &&
+        (!build_left || (type != JoinType::Left && type != JoinType::LeftSemi && type != JoinType::LeftAnti)) &&
+        (build_left || (type != JoinType::Right && type != JoinType::RightSemi && type != JoinType::RightAnti)),
+        "broadcast side cannot preserve unmatched rows");
+}
+void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_join_type(spec.type); check_complete_domain(node);
+    if (spec.predicate) check_region(*spec.predicate, node);
+    else require(spec.type == JoinType::Cross, "only Cross Join may omit predicate");
+}
+void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SubqueryMode::Delim), "invalid subquery mode");
+    check_region(spec.computation, node); check_keys(spec.correlation, node); check_complete_domain(node);
+    if (spec.mode == SubqueryMode::Scalar || spec.mode == SubqueryMode::Single)
+        require(spec.reject_multiple_rows, "scalar subquery must retain cardinality error");
+}
+void validate_parameters(const AggregateSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
+    check_region(spec.computation, node); check_keys(spec.groups, node);
+    if (kind != PhysicalNodeKind::CompleteAggregate) check_states(spec.states);
+    if (spec.groups.empty() && kind != PhysicalNodeKind::PartialAggregate) check_complete_domain(node);
+    if (kind == PhysicalNodeKind::CompleteAggregate && !spec.groups.empty()) {
+        check_buckets(spec.buckets);
+        require(bool(spec.hash), "complete grouped aggregate has no selected hash layout");
+        check_hash(*spec.hash, {spec.groups.front()}, node);
+    }
+    if (kind == PhysicalNodeKind::PartialAggregate || kind == PhysicalNodeKind::MergeAggregate) {
+        for (const auto &state : spec.states)
+            for (const auto &column : state.state_columns)
+                check_output_value(column.value, node, ValueRole::AggregateState);
+    }
+    if (kind == PhysicalNodeKind::MergeAggregate || kind == PhysicalNodeKind::FinalAggregate) {
+        bool has_state = false;
+        for (const auto &column : node.inputs.front().columns) has_state |= column.role == ValueRole::AggregateState;
+        require(has_state, "merge/final input has no aggregate state");
+    }
+    if (kind == PhysicalNodeKind::CompleteAggregate || kind == PhysicalNodeKind::FinalAggregate)
+        for (const auto &column : node.outputs.front().columns)
+            require(column.role != ValueRole::AggregateState, "scalar aggregate exposes a state column");
+}
+void validate_parameters(const GroupingSetsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_region(spec.aggregate.computation, node); check_keys(spec.aggregate.groups, node); check_complete_domain(node);
+    require(!spec.sets.empty(), "no grouping set occurrences");
+    for (const auto &set : spec.sets) {
+        std::set<uint32_t> keys;
+        for (auto key : set)
+            require(key < spec.aggregate.groups.size() && keys.insert(key).second, "invalid grouping set key");
+    }
+    for (const auto &grouping : spec.grouping_functions)
+        for (auto key : grouping) require(key < spec.aggregate.groups.size(), "invalid GROUPING argument");
+    for (auto value : spec.synthetic_null_outputs) check_output_value(value, node, ValueRole::Business);
+}
+void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_keys(spec.keys, node); check_region(spec.comparison, node);
+}
+void validate_parameters(const OrderedDistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(!spec.keys.empty(), "DISTINCT ON has no keys");
+    check_keys(spec.keys, node); check_order(spec.selection_order, node);
+    check_region(spec.computation, node); check_complete_domain(node);
+}
+void validate_parameters(const UnionAllSpec &, const NodeDescription &node, PhysicalNodeKind) {
+    const auto &output = node.outputs.front().columns;
+    for (const auto &input : node.inputs) {
+        require(input.columns.size() == output.size(), "Union output width mismatch");
+        for (size_t i = 0; i < output.size(); ++i)
+            require(input.columns[i].type == output[i].type &&
+                (!input.columns[i].nullable || output[i].nullable), "Union output type/nullability mismatch");
+    }
+}
+void validate_parameters(const SetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SetMode::Except), "invalid set mode");
+    check_region(spec.comparison, node); check_complete_domain(node);
+    validate_parameters(UnionAllSpec{}, node, PhysicalNodeKind::UnionAll);
+}
+void validate_parameters(const OrderSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(!spec.keys.empty(), "Sort has no ordering"); check_order(spec.keys, node);
+    require(static_cast<unsigned>(spec.scope) <= static_cast<unsigned>(OrderScope::Global), "invalid order scope");
+}
+void validate_parameters(const SliceSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_order(spec.required_order, node);
+    require(static_cast<unsigned>(spec.role) <= static_cast<unsigned>(SliceRole::GlobalFinal), "invalid slice role");
+    if (spec.limit) require(spec.offset <= std::numeric_limits<uint64_t>::max() - *spec.limit,
+        "candidate limit+offset overflow");
+}
+void validate_parameters(const TopNSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
+    validate_parameters(spec.order, node, kind); validate_parameters(spec.slice, node, kind);
+    require(bool(spec.slice.limit), "TopN has no limit");
+    require((spec.slice.role == SliceRole::GlobalFinal) == (spec.order.scope == OrderScope::Global),
+        "TopN ordering/role mismatch");
+}
+void validate_parameters(const WindowSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_keys(spec.partition_keys, node); check_order(spec.order, node); check_region(spec.functions, node);
+    require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(WindowFrameMode::Groups) &&
+        static_cast<unsigned>(spec.exclusion) <= static_cast<unsigned>(FrameExclusion::Ties), "invalid window mode");
+    for (const auto &bound : {spec.start, spec.end}) {
+        require(static_cast<unsigned>(bound.kind) <= static_cast<unsigned>(FrameBoundary::UnboundedFollowing),
+            "invalid frame boundary");
+        const bool needs_offset = bound.kind == FrameBoundary::Preceding || bound.kind == FrameBoundary::Following;
+        require(needs_offset == bool(bound.offset), "window frame offset mismatch");
+        if (bound.offset) check_region(*bound.offset, node);
+    }
+    require(spec.start.kind != FrameBoundary::UnboundedFollowing &&
+        spec.end.kind != FrameBoundary::UnboundedPreceding, "invalid frame endpoints");
+}
+void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");
+    require(spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
+    check_buckets(spec.buckets); check_order(spec.order, node); check_complete_domain(node);
+    require(node.outputs.front().columns.size() == 2, "min/max bounds require two output columns");
+    for (const auto &column : node.outputs.front().columns)
+        require(column.role == ValueRole::BoundsMetadata, "bounds output is not metadata");
+}
+void validate_parameters(const RouteSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(bool(spec.bounds) && spec.order.size() == 1, "Range route requires bounds and one key");
+    check_buckets(spec.buckets); check_order(spec.order, node);
+    require(node.inputs[0].kind == InputKind::Data && node.inputs[1].kind == InputKind::Metadata,
+        "Range route requires data and metadata ports");
+    check_output_value(spec.bucket_output, node, ValueRole::Bucket);
+    for (const auto &column : node.outputs.front().columns)
+        if (column.value == spec.bucket_output)
+            require(column.type == DataType{TypeKind::BigInt} && !column.nullable,
+                "Range bucket must be a non-null BIGINT");
+}
+void validate_parameters(const SharedSpec &spec, const NodeDescription &, PhysicalNodeKind) {
+    require(bool(spec.shared) && spec.complete_production, "shared producer must retain complete production");
+}
+void validate_parameters(const SharedReadSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(bool(spec.shared) && bool(spec.occurrence), "shared read has no occurrence identity");
+    require(node.inputs.front().kind == InputKind::Shared, "shared read requires explicit shared dependency");
+}
+void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(static_cast<unsigned>(spec.reason) <= static_cast<unsigned>(SingleRegionReason::ClosedNativeRegion),
+        "unknown SingleRegion reason");
+    check_region(spec.computation, node); check_complete_domain(node);
+    if (spec.reason == SingleRegionReason::SourceFree) require(node.inputs.empty(), "source-free region has inputs");
+    else require(!spec.closure_reason.empty(), "closed region has no closure reason");
+    if (spec.reason == SingleRegionReason::ClosedNativeRegion)
+        require(!spec.semantic_families.empty(), "closed native region has no semantic families");
+}
+} // namespace detail
+} // namespace cspark::physical

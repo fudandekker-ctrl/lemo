@@ -190,7 +190,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 }
                 throw std::invalid_argument("normal cluster execution requires native query; historical saved plans are not executable by this service");
             };
-        execution_options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
+        // Physical-plan AQE is reserved; no native adaptive rewrite is injected.
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {

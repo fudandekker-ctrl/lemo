@@ -88,8 +88,6 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
     std::map<uint32_t,const Dataset *> datasets;
     std::map<uint32_t,const DatasetOperator *> producers;
     std::map<uint32_t,size_t> rdds;
-    const auto prepared = prepare_dataset_physical(data, partitions);
-    graph.strategy_reason += "; " + prepared.strategy_reason;
     std::set<uint32_t> built;
     for(const auto &dataset:data.datasets)datasets.emplace(dataset.id,&dataset);
     for(const auto &op:data.operators)for(const auto &output:op.outputs)producers.emplace(output.dataset_id,&op);
@@ -131,10 +129,7 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
         for(const auto &input:op.inputs) {
             const auto &parent=graph.rdds.at(rdds.at(input.dataset_id));
             RDDDependency dependency;dependency.rdd_id=parent.id;dependency.port=input.port;
-            const auto &choice = prepared.inputs.at({op.id, input.port});
-            const bool satisfied = choice.satisfied &&
-                parent.partitions == domain(choice.buckets) && parent.partitions == children;
-            if(input.distribution==DataDistribution::Preserve || satisfied) {
+            if(input.distribution==DataDistribution::Preserve) {
                 dependency.kind=DependencyKind::Narrow;
                 if(union_all || parent.partitions!=children) {
                     for(auto child:children)dependency.partition_map.push_back({child,{}});
@@ -147,15 +142,7 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
                 exchange.buckets=partitioned_exchange(exchange.kind)?(input.buckets ? input.buckets : partitions):1;exchange.key_field=input.key_field;
                 dependency.kind=input.distribution==DataDistribution::Range?DependencyKind::RangeExchange:input.distribution==DataDistribution::Hash?DependencyKind::HashExchange:
                     input.distribution==DataDistribution::Broadcast?DependencyKind::Broadcast:DependencyKind::Gather;
-                // A fixed RDD and identical layout describe the same exchange
-                // work even when independent branches request it. Keep the
-                // consumer dependencies separate, but share producer identity.
-                const auto shared=std::find_if(graph.exchanges.begin(),graph.exchanges.end(),[&](const auto &prior) {
-                    return prior.rdd_id==exchange.rdd_id && prior.kind==exchange.kind &&
-                        prior.buckets==exchange.buckets && prior.key_field==exchange.key_field;
-                });
-                if(data.optimizations.exchange_reuse && shared!=graph.exchanges.end())dependency.exchange=shared->id;
-                else {dependency.exchange=exchange.id;graph.exchanges.push_back(exchange);}
+                dependency.exchange=exchange.id;graph.exchanges.push_back(exchange);
             }
             physical.inputs.push_back(std::move(dependency));
         }

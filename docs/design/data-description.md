@@ -113,19 +113,20 @@ Submit 前在某节点拒绝，仅证明未向该节点提交本次任务，不�
 
 ## 当前实现与剩余差距
 
-- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
-- [relational.cpp](../../src/master/planning/relational.cpp) 在关系改写后选择 Join、聚合、全局/范围排序等实现并构造 DatasetGraph。RelationalDecision 保留语义节点的实现选择及初步属性；不能用其单个 key_field 代替已降低物理输出的确切保证。
-- [dataset.cpp](../../src/master/planning/dataset.cpp) 的 `prepare_dataset_physical` 按 Dataset 依赖顺序为每个实际物理输出推导分区域宽度和替代单字段 Hash 保证，在 DatasetInput 原始要求之上决定 Narrow 或必要 Exchange。来源布局未知；单文件不证明 Single。Hash/Range 要求落实为固定桶数，Gather 为 Single；Union 跨父域重映射后清除 Hash 保证。Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键可传递 Hash；计算键、丢失键及其他未知节点保守失效。多个 Hash 字段是各自可用的单键保证，不表示复合键。
-- [rdd.cpp](../../src/master/planning/rdd.cpp) 消费该准备结果，落实来源 Split、实际分区域和依赖。只有父域和子域与准备结果精确一致才使用已满足的 Narrow，否则仍建立原要求的 Exchange；不再维护关系级 Hash 推导或按算子名决定满足。公共 RDD 校验仍独立检查键类型、桶所有权和分区映射；Single 窄依赖须真实覆盖完整唯一父分区。
-- PG adapter 的私有排序说明区分根 SQL 排序及“存在显式嵌套排序”。无嵌套 SQL 排序时 SubqueryScan 不把 PG 算法附带顺序提升为全局 Sort；有显式嵌套排序时保守保留原边界，LIMIT 独立恢复所需顺序。旧缓存说明保持保守行为。该说明不是公共 BoundPlan/Task 协议或 PG core ABI 的变化。
+普通 PG/CLI/raw SQL 编译入口源码已按 W06 接入 `DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task`。实现与未验证边界由[物理计划设计](physical-plan.md)统一维护；本次没有构建或运行，不能沿用此前旧路径验收作为新路径能力证据。
 
-已有 Hash/Broadcast/Gather Exchange 的代表输出选择由 `dataset.cpp::prepare_exchange_reuse` 负责，在取得 RDD 的确切来源范围和分区域后细化物理准备；StagePlanner 消费该选择并生成已有发布边界及读取依赖。Hash 的 M 桶可供 N 桶要求复用，仅当 M 为 N 的整数倍；消费者读取所有 `bucket % N` 相同的原桶，不拆桶、不新建交换。直接来源及纯身份投影的固定范围行袋可跨扫描任务打包共享；重复文件保留重复次数，非直接来源的上游分区域仍保守进入等价证明。继续仅复用已有 Hash/Broadcast/Gather 独立输出边界，不新建任意子图物化。完整排序满足、一般复合表达式重建、一般集合输出分布、通用成本选择和 Expand 仍未实现；有界复合 Hash 沿用与初始自动 MapJoin 见下文，不代表完整 Spark 物理属性体系。逐项处理及原始 Q14/Q64 验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。
+- `native_planning/physical.cpp` 持有原生会话、来源/区域/值槽和首批节点工厂。
+- `master/planning/physical.cpp` 满足已选合同；自有优化器接口为空，不实现可选规则。
+- `physical_rdd.cpp` 具体化源出现次数、分区域和读取映射；`physical_stages.cpp` 展开任务并调用编码回调。
+- 旧 Dataset/RDD 结构仍服务显式历史与专用消费者；`prepare_dataset_physical`、`prepare_exchange_reuse` 和 ExchangeEquivalence 已删除，历史路径不再消除/复用 Exchange。它们不作为普通原生入口后备。
 
 ## 完整生产计算的等价描述
 
+本节描述后续恢复 Exchange 复用时必须满足的等价条件；对应旧选择实现已在 W07 删除，当前新链没有实现复用优化，不代表下面的机制仍已接入。
+
 单个 `Dataset` 的 Schema、来源和 ID 不足以证明两份结果相同。关系语义来自 `DatasetGraph` 中的 `DatasetOperator.computation` 及其完整输入祖先；Dataset 物理准备在 RDD 具体化之后继续核对固定来源范围、分区域和 Exchange 布局。两份输出的字段相同、估计行数相同，甚至来自同表，都不是生产等价证明。
 
-当前采用保守的结构规范化作为充分条件：固定来源身份及快照上下文、文件/对象/范围和重复次数一致；完整输入计算、端口对应及分区映射一致；算子、谓词、参数值、表达式树、聚合函数/参数/DISTINCT、类型/精度/NULL 和输出位置一致。允许无语义影响的节点/字段编号、显示名重命名及已有纯身份投影消除；没有把任意不同形状的 SQL 做代数等价判定，也不忽略分区内计算的输入布局。
+恢复时可采用保守的结构规范化作为充分条件：固定来源身份及快照上下文、文件/对象/范围和重复次数一致；完整输入计算、端口对应及分区映射一致；算子、谓词、参数值、表达式树、聚合函数/参数/DISTINCT、类型/精度/NULL 和输出位置一致。允许无语义影响的节点/字段编号、显示名重命名及已有纯身份投影消除；没有把任意不同形状的 SQL 做代数等价判定，也不忽略分区内计算的输入布局。
 
 AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直接排除。比较的是完整生产计算，既不合并 AVG 中间状态，也不改变过滤、CASE 或错误检查的求值范围；成功发布的同一 Exchange 输出由所有等价消费者读取。溢出和多行标量错误仍发生在原有计算/验收边界，失败不会发布可复用结果。
 
@@ -139,14 +140,10 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 
 具体投影准入见[安全投影规范化](../reference/optimizer-framework.md#可关闭的安全投影规范化)，Filter/Join/裁列规则见[基础 RBO 边界](../reference/optimizer-framework.md#基础-rbo-规则的适用边界)，预算及编译期诊断由[优化器参考](../reference/optimizer-framework.md)维护；开关和默认值见[编译规则清单](../guides/deployment/cluster.md#编译规则清单)。
 
-## 物理属性演进与验证约束
+<a id="unified-distributed-physical-planning"></a>
+## 分布式物理计划设计入口
 
-1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。
-2. 当前支持的 Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键已在 Dataset 推导；后续复合键和集合输出仍需各自证明，来源无布局证明时保持未知。
-3. RDD 保留 Split、实际分区域、依赖映射及桶兼容校验，执行层继续沿用现有 Stage/Task、Attempt 和输出权威。统计反馈通过 Master AQE 修订剩余物理计划，不由 Worker 或 Table 层另行决策。
-4. 用单边与双边满足、字段改名、不同键、计算键、NULL 和不兼容布局检查行为；原 SQL 结果与字段契约保持，符合条件时少生成 Exchange。验证范围按[测试选择规则](../testing/README.md#1-选择规则)及受影响行为确定；Q14/Q64 的历史验收不替代当前制品验证。
-
-本文规定职责与契约，具体类型字段、迁移切片和测试选择由实施时核对当前源码确定。它不将所有聚合、复合键、来源 Bucket 或自适应能力宣称为当前支持。
+LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物理算子描述、属性合同、规则顺序及迁移验收，统一维护于[分布式物理计划](physical-plan.md)。首批模型到普通入口切换的源码已写入，尚未构建或验证；现有 Dataset 路径和历史验收不能作为新链运行证据。
 
 ## 开源设计对应
 

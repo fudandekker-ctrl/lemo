@@ -4,7 +4,12 @@
 #include "cspark/native_planning/query.hpp"
 
 namespace cspark {
-// Entry-owned injection of master policy; no role state or runtime authority.
+// Cross-role composition; no native bridge -> master dependency.
+// Both public compilation entries use the same explicit physical chain.
+ExecutionPlan compile_native_query(const BoundPlan &, const TableCatalog &, uint32_t buckets,
+    const NativePlanningOptions & = {});
+ExecutionPlan compile_native_sql(const std::string &, const TableCatalog &, uint32_t buckets,
+    const NativePlanningOptions & = {});
 NativePlanningOptions native_entry_options(JoinStrategy strategy = JoinStrategy::Auto,
                                           ScanPlanningOptions scan = {}, NativeOptimizerOptions optimizer = {});
 ExecutionPlan compile_native_entry(const BoundPlan &query, const TableCatalog &tables,

@@ -1,0 +1,333 @@
+#pragma once
+
+#include "cspark/common/schema.hpp"
+#include "cspark/common/source_snapshot.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+// Owned planning descriptions only. No DuckDB, Task, Worker or runtime handles.
+namespace cspark::physical {
+
+template <class Tag> struct Id {
+    uint64_t value = 0;
+    constexpr explicit Id(uint64_t id = 0) noexcept : value(id) {}
+    constexpr explicit operator bool() const noexcept { return value != 0; }
+    friend constexpr bool operator==(Id a, Id b) noexcept { return a.value == b.value; }
+    friend constexpr bool operator!=(Id a, Id b) noexcept { return !(a == b); }
+    friend constexpr bool operator<(Id a, Id b) noexcept { return a.value < b.value; }
+};
+struct PlanTag; struct NodeTag; struct DatasetTag; struct ValueTag;
+struct RegionTag; struct SessionTag; struct SourceTag; struct SharedTag; struct BoundsTag;
+using PlanId = Id<PlanTag>;
+using NodeId = Id<NodeTag>;
+using DatasetId = Id<DatasetTag>;
+using ValueId = Id<ValueTag>;
+using RegionId = Id<RegionTag>;
+using SessionId = Id<SessionTag>;
+using SourceId = Id<SourceTag>;
+using SharedId = Id<SharedTag>;
+using BoundsId = Id<BoundsTag>;
+
+struct PlanIdentity {
+    PlanId plan;
+    uint64_t revision = 0;
+    friend bool operator==(const PlanIdentity &a, const PlanIdentity &b) {
+        return a.plan == b.plan && a.revision == b.revision;
+    }
+};
+struct OutputRef {
+    NodeId node;
+    uint32_t port = 0;
+    friend bool operator==(const OutputRef &a, const OutputRef &b) {
+        return a.node == b.node && a.port == b.port;
+    }
+    friend bool operator<(const OutputRef &a, const OutputRef &b) {
+        return std::tie(a.node, a.port) < std::tie(b.node, b.port);
+    }
+};
+struct ComparisonSemantics {
+    std::string domain;
+    std::string collation;
+    bool nulls_equal = false;
+    bool nans_equal = false;
+};
+enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata };
+struct PhysicalColumn {
+    ValueId value;
+    std::string name;
+    DataType type;
+    bool nullable = true;
+    ValueRole role = ValueRole::Business;
+    ComparisonSemantics comparison;
+};
+using Columns = std::vector<PhysicalColumn>; // Column slots; repeated ValueId is legal.
+struct PhysicalValueRef {
+    OutputRef output;
+    uint32_t ordinal = 0;
+    ValueId value;
+};
+using PhysicalKey = std::vector<PhysicalValueRef>;
+struct SortKey {
+    PhysicalValueRef value;
+    bool descending = false;
+    bool nulls_first = false;
+    ComparisonSemantics comparison;
+};
+using SortKeys = std::vector<SortKey>;
+struct HashContract {
+    std::string engine_version;
+    std::string algorithm;
+    std::string bucket_mapping;
+    std::vector<DataType> key_types;
+    std::vector<ComparisonSemantics> comparisons;
+};
+struct BucketGroup {
+    uint32_t partition = 0;
+    std::vector<uint32_t> buckets;
+};
+enum class DistributionKind { Any, Single, Clustered, Broadcast, Ordered };
+enum class KeyMatch { Exact, ProvenSingleKeyAlternative };
+enum class ConsumptionDomain { PerPartition, CoPartitioned, Complete, ReplicatedBuild };
+enum class InputKind { Data, Metadata, Shared };
+struct DistributionRequirement {
+    DistributionKind kind = DistributionKind::Any;
+    PhysicalKey keys;
+    KeyMatch key_match = KeyMatch::Exact;
+    std::optional<uint32_t> partitions;
+    std::optional<HashContract> hash;
+    std::optional<BoundsId> bounds;
+};
+struct InputRequirement {
+    uint32_t port = 0;
+    DistributionRequirement distribution;
+    SortKeys ordering;
+    std::optional<uint32_t> co_partition_group;
+};
+using InputRequirements = std::vector<InputRequirement>;
+struct SlotBinding {
+    uint32_t source_ordinal = 0;
+    uint32_t target_ordinal = 0;
+    ValueId value;
+};
+struct InputPort {
+    uint32_t port = 0;
+    OutputRef producer;
+    InputKind kind = InputKind::Data;
+    ConsumptionDomain domain = ConsumptionDomain::PerPartition;
+    Columns columns;
+    std::vector<SlotBinding> bindings;
+};
+using InputPorts = std::vector<InputPort>;
+struct PhysicalOutput {
+    uint32_t port = 0;
+    DatasetId dataset;
+    Columns columns;
+};
+using PhysicalOutputs = std::vector<PhysicalOutput>;
+enum class PartitioningKind { Unknown, Single, Hash, Range, Replicated };
+struct PartitioningGuarantee {
+    PartitioningKind kind = PartitioningKind::Unknown;
+    std::optional<uint32_t> partitions;
+    PhysicalKey keys;
+    std::optional<HashContract> hash;
+    std::optional<BoundsId> bounds;
+    std::vector<BucketGroup> bucket_groups;
+};
+struct OrderingGuarantee { SortKeys keys; };
+struct OutputProperties {
+    PartitioningGuarantee partitioning;
+    std::vector<PartitioningGuarantee> proven_alternatives;
+    OrderingGuarantee ordering;
+};
+using PhysicalOutputProperties = std::map<uint32_t, OutputProperties>;
+using ChildProperties = std::map<uint32_t, OutputProperties>;
+struct PropertyEvidence {
+    PlanIdentity identity;
+    OutputRef output;
+    std::string rule;
+    std::vector<OutputRef> parents;
+};
+struct PhysicalEstimate {
+    std::optional<uint64_t> rows;
+    std::optional<uint64_t> bytes;
+    std::string origin;
+};
+struct ReadRange { uint64_t begin = 0, end = 0; };
+struct SourceRange {
+    std::string location;
+    std::optional<ReadRange> rows;
+};
+struct FixedSource {
+    SourceId id;
+    std::string identity;
+    std::optional<SourceSnapshot> snapshot;
+    Columns columns;
+    std::vector<SourceRange> ranges; // Keep repeated entries and their multiplicity.
+    bool empty = false;
+};
+struct RegionRef {
+    SessionId session;
+    RegionId region;
+    friend bool operator==(const RegionRef &a, const RegionRef &b) {
+        return a.session == b.session && a.region == b.region;
+    }
+};
+struct LogicalProvenance { std::vector<uint64_t> nodes; std::string reason; };
+struct NodeDescription {
+    NodeId id;
+    InputPorts inputs;
+    PhysicalOutputs outputs;
+    std::vector<RegionRef> regions;
+    LogicalProvenance logical;
+};
+struct ResultContract {
+    OutputRef root;
+    Columns columns;
+    std::vector<SlotBinding> bindings;
+    SortKeys ordering;
+    bool ordered_partition_consumption = false;
+    std::optional<uint64_t> limit;
+    uint64_t offset = 0;
+};
+struct CapabilityState {
+    bool contract_defined = true;
+    bool builder_connected = false;
+    bool lowering_connected = false;
+    std::string runtime_evidence; // Empty is unverified, never an implicit pass.
+};
+class InvalidPhysicalPlan : public std::invalid_argument {
+public:
+    explicit InvalidPhysicalPlan(const std::string &message)
+        : std::invalid_argument("invalid_physical_plan: " + message) {}
+};
+class PhysicalCapabilityUnavailable : public std::logic_error {
+public:
+    explicit PhysicalCapabilityUnavailable(const std::string &message)
+        : std::logic_error("physical_capability_unavailable: " + message) {}
+};
+
+struct SourceSpec { SourceId source; };
+struct EmptySpec {};
+enum class SeedMode { Independent, PerSeedRow };
+struct ValuesSpec {
+    RegionRef expression;
+    SeedMode seed = SeedMode::Independent;
+    uint64_t template_rows = 0;
+};
+struct GeneratorSpec {
+    std::string function;
+    RegionRef parameters;
+    SeedMode seed = SeedMode::Independent;
+    DataType result_type;
+    bool inclusive_end = true;
+    std::optional<ValueId> ordinality;
+};
+enum class LocalStepKind { Filter, Project };
+struct LocalStep { LocalStepKind kind = LocalStepKind::Project; RegionRef computation; };
+struct LocalRegionSpec { std::vector<LocalStep> steps; };
+enum class ExchangeMode { Hash, Broadcast, Gather, Range };
+struct ExchangeSpec {
+    ExchangeMode mode = ExchangeMode::Gather;
+    PhysicalKey keys;
+    uint32_t buckets = 1;
+    std::optional<HashContract> hash;
+    std::optional<BoundsId> bounds;
+    SortKeys range_order;
+};
+enum class JoinType { Inner, Left, Right, Full, LeftSemi, RightSemi, LeftAnti, RightAnti, Cross };
+enum class EqualityMode { Ordinary, NotDistinct };
+struct JoinKey {
+    PhysicalValueRef left, right;
+    EqualityMode equality = EqualityMode::Ordinary;
+};
+struct JoinSpec {
+    JoinType type = JoinType::Inner;
+    RegionRef predicate; // Includes residual conditions, not only partition keys.
+    std::vector<JoinKey> keys;
+    HashContract hash;
+    uint32_t buckets = 1;
+};
+struct BroadcastJoinSpec { JoinSpec join; uint32_t build_port = 0, probe_port = 1; };
+struct SingleJoinSpec { JoinType type = JoinType::Inner; std::optional<RegionRef> predicate; };
+enum class SubqueryMode { Scalar, Mark, Single, Delim };
+struct ClosedSubquerySpec {
+    SubqueryMode mode = SubqueryMode::Scalar;
+    RegionRef computation;
+    PhysicalKey correlation;
+    bool null_aware = false;
+    bool reject_multiple_rows = false;
+};
+struct AggregateStateSignature {
+    std::string engine_version;
+    std::string function_identity;
+    std::string codec;
+    std::vector<DataType> arguments;
+    Columns state_columns;
+};
+// The concrete class fixes the stage; no independently mutable stage tag.
+struct AggregateSpec {
+    PhysicalKey groups;
+    RegionRef computation;
+    std::vector<AggregateStateSignature> states;
+    uint32_t buckets = 2;
+    std::optional<HashContract> hash; // Selected layout for complete grouped aggregation.
+};
+struct GroupingSetsSpec {
+    AggregateSpec aggregate;
+    std::vector<std::vector<uint32_t>> sets; // Ordered occurrences, including duplicates.
+    std::vector<std::vector<uint32_t>> grouping_functions;
+    std::vector<ValueId> synthetic_null_outputs;
+};
+struct DistinctSpec { PhysicalKey keys; RegionRef comparison; };
+struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; };
+struct UnionAllSpec {};
+enum class SetMode { Intersect, Except };
+struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison; };
+enum class OrderScope { PartitionLocal, Global };
+struct OrderSpec { SortKeys keys; OrderScope scope = OrderScope::PartitionLocal; };
+enum class SliceRole { LocalCandidate, GlobalFinal };
+struct SliceSpec {
+    std::optional<uint64_t> limit;
+    uint64_t offset = 0;
+    SliceRole role = SliceRole::GlobalFinal;
+    SortKeys required_order; // Must be re-established after a Gather if necessary.
+};
+struct TopNSpec { OrderSpec order; SliceSpec slice; };
+enum class WindowFrameMode { Rows, Range, Groups };
+enum class FrameBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
+enum class FrameExclusion { NoOthers, CurrentRow, Group, Ties };
+struct FrameBound { FrameBoundary kind = FrameBoundary::CurrentRow; std::optional<RegionRef> offset; };
+struct WindowSpec {
+    PhysicalKey partition_keys;
+    SortKeys order;
+    RegionRef functions;
+    WindowFrameMode mode = WindowFrameMode::Rows;
+    FrameBound start, end;
+    FrameExclusion exclusion = FrameExclusion::NoOthers;
+};
+enum class BoundsAlgorithm { ExistingNativeRangeV1 };
+struct BoundsSpec {
+    BoundsId bounds;
+    SortKeys order;
+    uint32_t buckets = 1;
+    BoundsAlgorithm algorithm = BoundsAlgorithm::ExistingNativeRangeV1;
+};
+struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; };
+struct SharedSpec { SharedId shared; bool complete_production = true; };
+struct SharedReadSpec { SharedId shared; uint64_t occurrence = 0; };
+enum class SingleRegionReason { SourceFree, ClosedEvaluation, ClosedNativeRegion };
+struct SingleRegionSpec {
+    SingleRegionReason reason = SingleRegionReason::SourceFree;
+    RegionRef computation;
+    std::string closure_reason;
+    std::vector<std::string> semantic_families;
+};
+
+} // namespace cspark::physical

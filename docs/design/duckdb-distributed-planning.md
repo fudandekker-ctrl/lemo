@@ -28,6 +28,9 @@ PG 新业务编译默认使用原生 Query；不能把默认入口切换解释�
 
 整体迁移已作为持续目标推进，当前剩余阶段、能力缺口与完成门槛见
 [整体迁移跟踪](../work-items/native-planning-completion.md)。
+LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的独立分层、物理节点与代码收敛，
+统一维护于[分布式物理计划设计](physical-plan.md)。首期采用确定性规则，不建设复杂优化器；
+W01～W07 首批源码和普通入口切换已写入，但尚未构建/测试；不能将既有 Dataset 路径能力或旧验证计入新链。
 
 ## 1. 决策与范围
 
@@ -165,9 +168,10 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 
 ### 4.3 优化分阶段
 
-先尽量运行 DuckDB 原生关系优化，再增加分布式成本和实现选择。若网络成本证明需要
-调整 Join 顺序，沿原生图和已有搜索扩展，不转换回自有关系图另跑一套长期 RBO。
-单机计划可作为首个候选，不承诺其网络成本最优。
+先运行 DuckDB 原生关系优化，再按[分布式物理计划设计](physical-plan.md)生成具体物理节点、
+Exchange 和输入输出合同，首期采用确定性规则，不增加复杂分布式成本搜索或 Join 重排。
+已有已启用策略保留；后续若有网络成本证据需要扩展搜索，应沿原生图演进，
+不转换回自有关系图另跑一套长期 RBO。不承诺单机关系优化结果的网络成本最优。
 
 逐项审核优化器对输入域和执行环境的假设，重点包括 JoinOrder、partial aggregate、
 TopN、row-group pruning、late materialization、partitioned execution 和运行时 Join filter。

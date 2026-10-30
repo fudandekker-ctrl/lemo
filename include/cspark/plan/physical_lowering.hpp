@@ -1,0 +1,66 @@
+#pragma once
+#include "cspark/plan/rdd.hpp"
+
+namespace cspark::physical {
+// Stable wire slots are positional; ValueId stays in the owning physical plan.
+inline Schema physical_wire_schema(const Columns &columns) {
+    Schema result;
+    for (size_t i = 0; i < columns.size(); ++i)
+        result.push_back({static_cast<uint32_t>(i + 1), "__physical_slot_" + std::to_string(i + 1),
+            columns[i].type, columns[i].nullable});
+    validate_schema(result); return result;
+}
+struct FragmentInput {
+    uint32_t port = 0;
+    OutputRef producer;
+    Columns columns;
+    Schema schema;
+    SortKeys ordering; // Required at this materialized input, in producer slots.
+};
+// One selected region per request in the first lowering implementation. This
+// is an encoding request, never an invitation to choose a new physical plan.
+struct FragmentRequest {
+    PlanIdentity identity;
+    SessionId session;
+    PhysicalNodeKind kind;
+    NodeDescription node;
+    std::vector<FragmentInput> inputs;
+    std::optional<SourceId> source;
+    std::optional<OrderSpec> synthetic_order;
+    Schema output_schema;
+    std::vector<NativeHashKey> partition_keys; // physical input port / zero-based slot.
+};
+struct FragmentPortBinding { uint32_t physical_port = 0, native_port = 0; };
+struct EncodedPhysicalFragment {
+    NativeTaskFragment fragment;
+    std::vector<FragmentPortBinding> ports;
+};
+using NativeFragmentFactory = std::function<EncodedPhysicalFragment(const FragmentRequest &)>;
+struct PhysicalStageOutput {
+    RddId rdd;
+    uint32_t stage = 0, port = 0;
+    PartitionReadKind read_kind = PartitionReadKind::Narrow;
+    uint32_t exchange = 0;
+    // Logical RDD partition -> immutable producer coordinates. Exchange output
+    // partitions may each refer to a bucket from several map tasks.
+    std::map<uint32_t, std::vector<ProducerPartition>> partitions;
+};
+struct PhysicalStageTrace {
+    NodeId node;
+    uint32_t stage = 0;
+    std::vector<RegionRef> regions;
+    std::vector<FragmentPortBinding> ports;
+};
+struct LoweringResult {
+    PlanIdentity identity;
+    SessionId session;
+    ExecutionPlan execution;
+    ResultContract result;
+    std::map<OutputRef, PhysicalStageOutput> outputs;
+    std::vector<PhysicalStageTrace> traces;
+};
+// Implemented in master/planning. Factory borrows the native session only for
+// this call; returned plans/fragments own their bytes and contain no callbacks.
+LoweringResult lower_physical_stages(const PreparedPhysicalPlan &,
+    const PartitionedPhysicalPlan &, const NativeFragmentFactory &);
+} // namespace cspark::physical

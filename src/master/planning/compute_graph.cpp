@@ -1,6 +1,5 @@
 #include "cspark/master/planning.hpp"
 #include "fragment_boundaries.hpp"
-#include "exchange_reuse.hpp"
 #include <algorithm>
 #include <functional>
 #include <regex>
@@ -30,10 +29,12 @@ struct Fragment {
 };
 class StagePlanner {
 public:
-    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries),exchange_representatives_(prepare_exchange_reuse(graph)) {
+    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries) {
         for(const auto &dataset:graph.rdds)datasets_.emplace(dataset.id,&dataset);
         for(const auto &op:graph.operators)for(const auto &output:op.outputs)producers_.emplace(output.rdd_id,&op);
-        for(const auto &exchange:graph.exchanges)exchanges_.emplace(exchange.id,&exchange);
+        for(const auto &exchange:graph.exchanges) {
+            exchanges_.emplace(exchange.id,&exchange);exchange_representatives_.emplace(exchange.id,exchange.id);
+        }
     }
     ExecutionPlan compile() {
         const auto result=materialize(graph_.result_rdd);

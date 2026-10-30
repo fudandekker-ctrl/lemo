@@ -79,6 +79,11 @@ SQL 的排序、LIMIT、NULL、重复行、字段身份及已登记兼容边界�
 Attempt 恢复继续承担原有分布式职责，不因关系表示迁移重设状态权威。
 当前结构和协议见[数据分层](data-description.md)及[执行计划](../reference/protocols/execution-plan.md)。
 
+目标分层为 `DuckDB LogicalPlan → cspark 分布式 PhysicalPlan → RDD/Stage/Task → Worker 执行`。
+物理策略、Exchange 和输入输出合同集中到显式 PhysicalPlan，Stage/Task 只具体化和展开已选方案；
+Worker 继续由 DuckDB 生成本地 PhysicalPlan。W01～W07 首批源码和普通编译入口切换已写入，旧直接 Stage 分派已删除；尚未构建/测试，不能称可运行。自有优化器仅预留空接口，结构、职责与迁移验收统一见
+[分布式物理计划设计](physical-plan.md)。
+
 ## 跨模块交接契约
 
 交接同时传递工作定义、身份与生效条件。接收方完成能力及契约校验后才推进自己的状态；传输成功、请求接纳、计算完成、结果选中及业务提交不能互相代替。下表规定交接边界，字段和版本仍由对应协议维护；当前调用链见[源码核对入口](../reference/modules.md#跨模块主链路核对)。
@@ -149,6 +154,7 @@ master HA、重启后查询接续、流式 Exchange、单实例 Task 固定份�
 |---|---|
 | PG 与 adapter、Portal、权限和取消 | [frontend](frontend.md) |
 | 字段、Dataset/RDD 与物理属性 | [数据描述与规划分层](data-description.md) |
+| LogicalPlan 到分布式 PhysicalPlan、Stage/Task 的分层与收敛目标 | [分布式物理计划](physical-plan.md) |
 | 调度、状态归属、恢复与 AQE | [master](master.md) |
 | 节点内执行、资源和生命周期 | [Worker](worker.md) |
 | Exchange、Stage、Shuffle 与物化绑定 | [分布式执行](distributed-execution.md) |

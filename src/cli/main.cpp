@@ -426,7 +426,7 @@ void run_sql_cli(int argc, char **argv) {
         std::cout << cspark::encode_bound_plan(logical);
         return cspark::CompiledQuery(cspark::compile_native_entry(logical,tables,count,cspark::native_entry_options(strategy,scan,native_optimizer)));
     }();
-    options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
+    // Physical-plan AQE is reserved; no native adaptive rewrite is injected.
     if (strategy == cspark::JoinStrategy::Shuffle) options.aqe_rules.broadcast = false;
     const auto &plan = compiled.plan;
     std::cout << cspark::describe_plan(plan);
