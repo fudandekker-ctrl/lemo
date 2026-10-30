@@ -32,7 +32,7 @@ cspark_label_tests(integration
   pg_resident_catalog pg_resident pg_resident_uuid pg_resident_blob pg_resident_timestamp pg_resident_temporal pg_resident_integer_types cluster_service
     s3_write
   pg_custom_scan planning_contracts scheduler_retry bound_aggregation_network bound_plan_network
-  aggregation network_lifecycle network_dag_recovery cluster_membership_gc)
+   network_lifecycle network_dag_recovery cluster_membership_gc)
 cspark_label_tests(system
   external_catalog hdfs_bridge    s3_scan iceberg_scan
   network_cluster
@@ -47,7 +47,7 @@ cspark_label_tests(master
   scheduler_scale cluster_service consumption result_cursor plan_service scheduler_retry
   bound_aggregation_network bound_plan_network network_cluster network_lifecycle
   network_dag_recovery
-  aggregation)
+  )
 cspark_label_tests(worker
   pg_native_insert native_table_output_network native_raw_query_network
   native_fragment_network native_raw_query_network

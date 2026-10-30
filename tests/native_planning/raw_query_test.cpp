@@ -1,3 +1,4 @@
+#include "raw_query_fixture.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/optimizer.hpp"

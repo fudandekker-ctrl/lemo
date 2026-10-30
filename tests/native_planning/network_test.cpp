@@ -1,3 +1,4 @@
+#include "raw_query_fixture.hpp"
 // Read the platform declaration before DuckDB's internal __restrict macro.
 #include <spawn.h>
 #include "../registered_cluster_fixture.hpp"

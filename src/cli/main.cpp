@@ -2,7 +2,6 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/planning.hpp"
-#include "cspark/master/optimizer_feedback.hpp"
 #include "cluster.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/task.hpp"

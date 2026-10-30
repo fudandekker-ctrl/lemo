@@ -105,10 +105,10 @@ void run(const fs::path &root) {
     const auto wire = encode_native_analysis(request);
     std::atomic<unsigned> compiled{0}, lowered{0}, written{0}, described{0}, contexts{0};
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master",
-        [&](const std::string &, uint32_t) -> CompiledQuery {
+        [&](const std::string &, uint32_t) -> ExecutionPlan {
             ++compiled; throw std::runtime_error("Describe reached SQL compiler");
         }, {}, 5000,
-        [&](const NativeQuery &, uint32_t, const std::string &) -> CompiledQuery {
+        [&](const NativeQuery &, uint32_t, const std::string &) -> ExecutionPlan {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
         [&](const std::vector<std::string> &names, const std::string &principal) {

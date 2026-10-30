@@ -12,6 +12,13 @@
 #include <memory>
 #include <stdexcept>
 
+#ifdef CSPARK_TEST_LEGACY_TASKS
+namespace cspark::worker_detail {
+std::vector<OutputFile> execute_legacy_task(const TaskSpec &, DuckDBExecutor &,
+    const std::vector<std::string> &, const std::filesystem::path &);
+}
+#endif
+
 namespace cspark {
 namespace fs = std::filesystem;
 bool supports_input_pipeline(const TaskSpec &spec) {
@@ -24,6 +31,10 @@ bool supports_input_pipeline(const TaskSpec &spec) {
 }
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode) {
     validate_task_spec(spec);
+#ifndef CSPARK_TEST_LEGACY_TASKS
+    if (spec.operation != TaskOperation::LocalPlan)
+        throw std::invalid_argument("legacy SQL tasks are not supported by production Workers");
+#endif
     if (pipeline && !supports_input_pipeline(spec)) throw std::invalid_argument("task does not support input pipeline");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
@@ -106,9 +117,12 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
                     spec.output_ports.front(), executor, temporary, committed, spec.table_output, mode);
             else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
                 executor, temporary, committed, hdfs, pipeline, spec.table_output, mode);
-        } else {
+        }
+#ifdef CSPARK_TEST_LEGACY_TASKS
+        else {
             manifest.outputs = worker_detail::execute_legacy_task(spec, executor, locations, temporary);
         }
+#endif
         if (hdfs) {
             const auto stats = hdfs->stats();
             std::cout << task_name(spec.identity) << " hdfs status_requests=" << stats.status_requests

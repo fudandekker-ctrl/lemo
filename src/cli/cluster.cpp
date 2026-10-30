@@ -157,7 +157,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables,scan,native_optimizer,strategy](const std::string &sql,uint32_t partitions){return cspark::CompiledQuery(cspark::compile_native_entry(cspark::bind_sql(sql,tables),tables,partitions,cspark::native_entry_options(strategy,scan,native_optimizer)));};
+            compiler=[tables,scan,native_optimizer,strategy](const std::string &sql,uint32_t partitions){return cspark::compile_native_entry(cspark::bind_sql(sql,tables),tables,partitions,cspark::native_entry_options(strategy,scan,native_optimizer));};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
@@ -175,7 +175,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 const auto fixed=fixed_sources(plan,principal);
                 if(plan.native_query){
                     const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
-                    return cspark::CompiledQuery(cspark::compile_native_entry(plan,fixed,partitions,native_options));
+                    return cspark::compile_native_entry(plan,fixed,partitions,native_options);
                 }
                 throw std::invalid_argument("normal cluster execution requires native query; historical saved plans are not executable by this service");
             };

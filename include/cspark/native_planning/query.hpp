@@ -30,7 +30,4 @@ struct NativePlanningOptions {
 };
 // PG Query values -> DuckDB parsed nodes -> native Binder/Planner -> automatic Stages.
 ExecutionPlan compile_native_query(const NativeQuery &query, const TableCatalog &fixed, uint32_t buckets, const NativePlanningOptions &options = {});
-// Standalone DuckDB SELECT over explicitly fixed, metadata-only source proxies.
-// Admission precedes native binding; opaque final output types require an explicit CAST.
-ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options = {});
 } // namespace cspark

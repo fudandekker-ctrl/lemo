@@ -67,16 +67,28 @@ protected:
         cluster_ = clusters[key].lock();
         if (!cluster_) { cluster_ = std::make_shared<RegisteredWorkers>(std::move(endpoints)); clusters[key] = cluster_; }
     }
-    SchedulingHooks scheduling() { return cluster_->scheduling(); }
+    SchedulingHooks scheduling(SchedulingHooks injected) {
+        // A complete caller-owned Registry/FIFO authority takes precedence.
+        if (injected.discover) return injected;
+        auto hooks = cluster_->scheduling();
+        if (injected.reserve) {
+            auto reserve = hooks.reserve;
+            hooks.reserve = [reserve, before = std::move(injected.reserve)](
+                const SchedulingWorker &worker, const TaskIdentity &task) {
+                return before(worker, task) && reserve(worker, task);
+            };
+        }
+        return hooks;
+    }
 private:
     std::shared_ptr<RegisteredWorkers> cluster_;
 };
 class RegisteredCoordinator : private RegisteredClusterLease, public NetworkCoordinator {
 public:
     RegisteredCoordinator(std::filesystem::path job, std::vector<Endpoint> workers,
-                          NetworkOptions options = {})
+                          NetworkOptions options = {}, SchedulingHooks injected = {})
         : RegisteredClusterLease(std::move(workers)),
-          NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling()) {}
+          NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling(std::move(injected))) {}
     std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
         const std::string &map_sql = {}, uint32_t partitions = 2) {
         return execute(aggregate_plan(inputs, partitions, map_sql));

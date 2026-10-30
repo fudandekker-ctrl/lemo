@@ -1,3 +1,4 @@
+#include "../native_planning/raw_query_fixture.hpp"
 #include "../legacy_planning_api.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/executor/executor.hpp"

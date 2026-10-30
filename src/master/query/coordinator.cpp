@@ -8,7 +8,6 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
-#include "cspark/master/optimizer_feedback.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
@@ -56,7 +55,6 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
-    std::shared_ptr<const OptimizerFeedbackPlan> optimizer_feedback;
     std::unique_ptr<NetworkServer> depot;
     std::ofstream events;
     bool used = false;
@@ -684,26 +682,6 @@ struct NetworkCoordinator::Impl {
             fs::remove(job / "stage-statistics.txt", ignored);
             std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
         }
-        try {
-            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
-            OptimizerFeedbackReport feedback{query, digest, "missing-compilation-evidence", {}, 0};
-            if (optimizer_feedback) {
-                std::map<uint32_t, std::vector<ResultManifest>> selected;
-                for (const auto &stage : plan.stages) if (!is_table_output(stage))
-                    for (const auto &output : outputs->completed(stage.id)) selected[stage.id].push_back(output.local);
-                feedback = collect_optimizer_feedback(*optimizer_feedback, original_plan, plan, query, digest, selected);
-            }
-            const auto temporary = job / "optimizer-feedback.tmp";
-            std::ofstream out(temporary);
-            out << encode_optimizer_feedback(feedback); out.close();
-            check(bool(out), "cannot save optimizer feedback");
-            fs::rename(temporary, job / "optimizer-feedback.txt");
-        } catch (const std::exception &error) {
-            std::error_code ignored;
-            fs::remove(job / "optimizer-feedback.tmp", ignored);
-            fs::remove(job / "optimizer-feedback.txt", ignored);
-            std::cerr << "Optimizer feedback unavailable: " << error.what() << '\n';
-        }
         statistics_ns = elapsed(statistics_started);
         intervals.record("statistics",statistics_started);
         return output;
@@ -943,8 +921,8 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, std::shared_ptr<const OptimizerFeedbackPlan> feedback)
-    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler))) { impl_->optimizer_feedback = std::move(feedback); }
+NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
+    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler))) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     const auto started = std::chrono::steady_clock::now();

@@ -620,3 +620,9 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 调度对照实际读取 Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 CoarseGrainedSchedulerBackend.scala（RegisterExecutor、makeOffers、removeExecutor）与 TaskSchedulerImplSuite.scala。保留注册成员驱动资源 offers 和失效通知的语义；本项目继续以 Registry 的租约、incarnation/registration 和预留账本为权威，不引入 JVM Backend。未重新核验其他 Spark 调度机制，也未运行上游测试。
 
 Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未完成旧分布式操作的 resume 在新建原生 instant/回滚前明确拒绝，保留原生提交确认和显式 abort。实际核对固定 Hudi 1.0.2 的 [HoodieJavaWriteClient.bulkInsert/commit](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-java-client/src/main/java/org/apache/hudi/client/HoodieJavaWriteClient.java)、[BaseHoodieWriteClient.commitStats/rollback](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/client/BaseHoodieWriteClient.java) 及 [TestHoodieJavaClientOnCopyOnWriteStorage 的 bulk-insert 提交测试](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-java-client/src/test/java/org/apache/hudi/client/functional/TestHoodieJavaClientOnCopyOnWriteStorage.java)。保留原生 timeline/commit/rollback 权威，不在本轮实现新的 master Hudi 写入协议，也不宣称原生机制迁移或运行验收；其余 Hudi 机制未重审，上游测试未执行。
+
+### 测试专用残留继续隔离
+
+旧 SQL Task 执行移入 tests/legacy/worker；生产 Worker 拒绝非 LocalPlan 操作，旧操作枚举/codec 暂留共享值层供测试构造。公用 Worker 实现由一个对象库拥有，测试入口复用任务生命周期代码，未复制调度、输出选择或发布权威。直接 DuckDB SQL 解析器和旧优化器预计/实际反馈采集器只在测试库中构建；旧关系统计和成本诊断头文件也退出生产公共 include；生产查询服务直接交接 ExecutionPlan，不再输出缺乏编译证据的空反馈。测试依赖改为显式目标清单，失效 self-test 注册和 README 命令已移除。Dataset/RDD 与原生 Stage 框架边界未在这轮改动。
+
+本轮为已退役入口及构建归属清理，未新增或迁移上游优化/调度/执行机制；未补充上游实现检查，不据此声称完成新机制迁移。按用户要求不编译、不执行测试，静态检查与注册预览不替代构建或运行证据。

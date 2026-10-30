@@ -645,8 +645,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 const auto plan=decode_native_query(request->plan());
                 {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
                 const auto compiled=plan_resolver(plan,request->partitions(),request->principal());
-                const auto description=std::string("planning_path ")+(plan.native_query?"native":"legacy")+
-                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(compiled.plan);
+                const auto description=std::string("planning_path native")+
+                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(compiled);
                 require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
                 response->set_description(description);
             });
@@ -832,12 +832,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 std::chrono::steady_clock::now()-start).count();};
             std::optional<PreparedClusterWrite> writing;
             if(q->insert_target){writing=write_resolver({*q->bound_plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
-            const auto compiled=writing?CompiledQuery(writing->plan):q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
-            const auto &plan=compiled.plan;
+            const auto compiled=writing?writing->plan:q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
+            const auto &plan=compiled;
             const auto planning_ns=elapsed_ns(planning_started);
             intervals.record("planning",planning_started);
             const auto initialization_started=std::chrono::steady_clock::now();
-            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler,compiled.feedback);
+            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
             const auto initialization_ns=elapsed_ns(initialization_started);
             intervals.record("initialization",initialization_started);
             {

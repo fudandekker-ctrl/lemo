@@ -2,6 +2,8 @@
 
 本文细化[总体设计](README.md)。部署参数见[Worker 指南](../guides/deployment/worker.md)，历史资源策略证据见[交付索引](../work-items/README.md)。
 
+生产 Worker 只执行 master 下发的 LocalPlan/NativeFragment 任务；旧操作枚举携带的 `local_sql` 不进入生产计算。旧 SQL Task 的执行实现只属于测试 Worker，见[模块归属](../reference/modules.md#查询载体与历史测试隔离)。
+
 ## 阅读导航
 
 | 阅读目的 | 入口 |

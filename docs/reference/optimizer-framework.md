@@ -109,13 +109,13 @@ Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter
 
 ## 预计与实际反馈关联
 
-`master/optimizer_feedback.hpp`提供只读 `OptimizerFeedbackPlan` 和结构化报告。普通 PG 的 cluster plan resolver 及 CLI `sql` 使用 `CompiledQuery` 交接 ExecutionPlan 与可选反馈证据；旧编译回调仍可返回 ExecutionPlan，明确得到 `missing-compilation-evidence`。该值仅在 master 内传递，不增加 BoundPlan/Task/ExecutionPlan 编码、持久恢复状态或策略配置。原编译/调度/输出选择职责不变。
+预计/实际反馈仅保留为旧规划器的测试模型：头文件位于 `tests/legacy/include/cspark/master/optimizer_feedback.hpp`，构造器和报告采集器位于 `tests/legacy/master`。生产查询服务直接交接 ExecutionPlan，已移除 CompiledQuery、反馈参数传递及 `optimizer-feedback.txt` 自动写出。生产实际输出统计仍由 master 的选中输出统计提供；以下描述是独立测试模型合同。
 
 快照由已校验的 `RelationalCompilation` 创建，独立 codec 快照固定原执行计划；保留优化后绑定的 rows/logical_bytes 及 kind/origin/unavailable、rows 上界、原逻辑节点 ID、identity_aliases 和可观测边界。alias 继承的是最终 canonical binding 的估计，不冒充改写前的估计。被融合的完整 Sort、被删除且没有身份别名的节点也列出，分别标 `fused-logical-output` / `retired-logical-output`；未知不写零。
 
 fragment link 只证明分区内关系。反馈仅接纳同一逻辑节点在同一 Stage/port 上覆盖全部原 Task 的物化输出，且来源为生产计算或直接固定来源读取。指向其他 Stage 的 Input、重用 Exchange 的读取链接不作为新生产；多个完整边界无法唯一选择时标 `ambiguous-materialized-boundary`，不累加重复消费。融合中间值/不完整覆盖标 `no-complete-materialized-boundary`。原编译字段身份/Schema/Exchange 证明仍由既有校验器负责，不根据节点名或 Schema 相同推断关系相同。
 
-成功发布计算输出后，Coordinator 从最终选中完整 ResultManifest 集合生成 `optimizer-feedback.txt`，绑定 query ID 和原 `execution.plan` SHA-256，校验实际身份、输出布局、重复 Task/Attempt 和溢出。只统计选中 Attempt，不把失败、被替换或失效输出累加。报告是计算诊断，不证明 Catalog 事务已提交、PG 已消费全部结果或数据可用于恢复。
+测试采集器接收最终选中完整 ResultManifest 集合生成有界反馈文本，绑定 query ID 和原 `execution.plan` SHA-256，校验实际身份、输出布局、重复 Task/Attempt 和溢出。只统计选中 Attempt，不把失败、被替换或失效输出累加。报告是计算诊断，不证明 Catalog 事务已提交、PG 已消费全部结果或数据可用于恢复。
 
 反馈关联对发生 AQE 定义变化的 Stage 保守标 `effective-stage-changed`；Stage 本身未变但上游生产谱系变化时标 `effective-input-lineage-changed`，固定来源上下文变化时标 `effective-source-context-changed`。只有本身及传递输入谱系保持不变的 Stage 才继续关联。即使实际变换保持全关系语义，也不凭 Stage ID 相同沿用旧 Task 覆盖证明。缺选中 Stage/port 分别标未知。反馈文件不授权恢复或结果复用；master 退出后旧查询失败。缺编译关联证据时标 `missing-compilation-evidence`。更广的 AQE 修订映射仍需沿有效修订补充证明。
 

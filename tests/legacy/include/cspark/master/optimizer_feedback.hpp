@@ -49,13 +49,4 @@ OptimizerFeedbackReport collect_optimizer_feedback(const OptimizerFeedbackPlan &
     const std::map<uint32_t, std::vector<ResultManifest>> &selected);
 std::string encode_optimizer_feedback(const OptimizerFeedbackReport &);
 
-// Compatible legacy compilers may return only an ExecutionPlan; their feedback
-// is explicitly unavailable. Ordinary graph compilation carries both values.
-struct CompiledQuery {
-    ExecutionPlan plan;
-    std::shared_ptr<const OptimizerFeedbackPlan> feedback;
-    CompiledQuery(ExecutionPlan value) : plan(std::move(value)) {}
-    CompiledQuery(ExecutionPlan value, std::shared_ptr<const OptimizerFeedbackPlan> evidence)
-        : plan(std::move(value)), feedback(std::move(evidence)) {}
-};
 } // namespace cspark

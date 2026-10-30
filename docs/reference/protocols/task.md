@@ -1,5 +1,7 @@
 # Task、LocalPlan、远端封装与结果协议
 
+生产 Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment）。旧 v1 SQL Task 的枚举与 codec 暂留共享值层供协议/故障测试使用，生产执行入口明确拒绝；解码兼容不构成执行兼容。旧执行实现仅链接测试 Worker。
+
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
 内部 RPC 使用生成的 Protobuf TaskSpec、LocalPlan、RemoteTask、ResultManifest；方法定义见[transport](transport.md)。以下版本号描述独立保存格式及 inventory 的能力门禁，不是网络文本信封。

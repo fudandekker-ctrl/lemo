@@ -21,7 +21,4 @@ ExecutionPlan compile_native_entry(const NativeQuery &query, const TableCatalog 
         throw std::invalid_argument("native query handoff required; recompile with the native frontend");
     return compile_native_query(query, tables, partitions, options);
 }
-ExecutionPlan compile_sql(const std::string &sql, const TableCatalog &tables, uint32_t partitions, JoinStrategy strategy, ScanPlanningOptions scan) {
-    return compile_native_entry(bind_sql(sql, tables), tables, partitions, native_entry_options(strategy, scan));
-}
 } // namespace cspark

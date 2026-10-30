@@ -1,6 +1,7 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
-#include "query_internal.hpp"
+#include "../../src/native_planning/query_internal.hpp"
+#include "raw_query_fixture.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/plan/native_aggregate.hpp"
 #include "cspark/plan/native_scalar.hpp"

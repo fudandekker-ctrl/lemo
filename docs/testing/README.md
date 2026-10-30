@@ -186,3 +186,5 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 现有 PG/native 与生命周期用例保留；组件级的固定来源规划/执行比较使用 native_entry_fixture，Worker 资源与故障 RPC 使用 worker_server_fixture。这些是测试组件，不是应用部署或 SQL 提交入口。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
 
 本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
+
+旧 SQL Task 场景显式链接 `cspark_legacy_worker_fixture`；原生/LocalPlan 场景继续使用生产 Worker。测试 Worker 与生产共享公用对象和任务生命周期代码，只有测试入口启用旧 SQL 适配。原生 SQL 字符串参考解析器单独链接 `cspark_raw_query_fixture`；旧规划、旧查询图与旧 INSERT 组合也按目标显式选择，禁止按名称给全部测试附加旧库。已删除调用退役 `cspark self-test` 的 aggregation 注册；旧聚合测试场景由已有独立测试维护，不能将注册变化理解为本轮已运行验证。

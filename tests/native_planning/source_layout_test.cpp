@@ -1,3 +1,4 @@
+#include "raw_query_fixture.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include <unistd.h>
 #include "cspark/native_planning/query.hpp"

@@ -7,7 +7,6 @@
 
 namespace cspark {
 class TaskSchedulerImpl;
-class OptimizerFeedbackPlan;
 struct RemoteResultFile {
     TaskIdentity identity;
     uint32_t output = 0;
@@ -36,8 +35,7 @@ struct NativeWriteCallbacks {
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
-        std::shared_ptr<TaskSchedulerImpl> scheduler = {},
-        std::shared_ptr<const OptimizerFeedbackPlan> feedback = {});
+        std::shared_ptr<TaskSchedulerImpl> scheduler = {});
     ~NetworkCoordinator();
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Publishes only a selected-file manifest; Worker leases retain payloads.
