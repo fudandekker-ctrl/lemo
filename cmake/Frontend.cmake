@@ -6,13 +6,26 @@ target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads csp
 cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/local_plan_wire.cpp
   src/protocol/result_wire.cpp src/protocol/result_batch.cpp src/protocol/query_status.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
 target_link_libraries(cspark_query_protocol PUBLIC cspark_common cspark_transport)
-cspark_module(cspark_query_plan src/plan/logical.cpp src/plan/bound_plan.cpp src/plan/bound_graph.cpp src/plan/bound_subquery.cpp src/plan/bound_graph_view.cpp src/plan/statement.cpp
-  src/plan/bound_aggregation.cpp src/plan/bound_relational.cpp src/plan/native_analysis.cpp)
+cspark_module(cspark_query_plan src/plan/logical.cpp src/plan/source_binding.cpp src/plan/native_query.cpp src/plan/statement.cpp
+  src/plan/native_values.cpp src/plan/native_analysis.cpp)
 target_sources(cspark_query_plan PRIVATE ${CSPARK_ROOT}/src/plan/query_wire.cpp)
 target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol cspark_grpc_wire cspark_transport)
+if(BUILD_TESTING)
+  add_custom_command(
+    OUTPUT "${transport_generated}/legacy_values.pb.cc" "${transport_generated}/legacy_values.pb.h"
+    COMMAND $<TARGET_FILE:protobuf::protoc> --proto_path=${CSPARK_ROOT}/tests --proto_path=${CSPARK_ROOT}/proto
+      --cpp_out=${transport_generated} "${CSPARK_ROOT}/tests/legacy_values.proto"
+    DEPENDS "${CSPARK_ROOT}/tests/legacy_values.proto" "${CSPARK_ROOT}/proto/values.proto" protobuf::protoc VERBATIM)
+  add_library(cspark_legacy_values_wire STATIC "${transport_generated}/legacy_values.pb.cc")
+  target_include_directories(cspark_legacy_values_wire SYSTEM PUBLIC "${transport_generated}")
+  target_link_libraries(cspark_legacy_values_wire PUBLIC cspark_grpc_wire)
+  cspark_module(cspark_legacy_query_fixture tests/legacy/plan/bound_plan.cpp tests/legacy/plan/bound_graph.cpp tests/legacy/plan/bound_subquery.cpp tests/legacy/plan/bound_graph_view.cpp tests/legacy/plan/bound_aggregation.cpp tests/legacy_query_wire.cpp tests/legacy_relational_values.cpp)
+  target_link_libraries(cspark_legacy_query_fixture PUBLIC cspark_query_plan cspark_legacy_values_wire)
+  target_include_directories(cspark_legacy_query_fixture PUBLIC tests/legacy/include)
+endif()
 cspark_module(cspark_cluster_client src/client/cluster.cpp)
 target_link_libraries(cspark_cluster_client PUBLIC cspark_query_plan cspark_transport)
-cspark_module(cspark_frontend_runtime src/frontend/pg_adapter.cpp src/frontend/pg_operator_graph.cpp src/frontend/pg_gateway.cpp)
+cspark_module(cspark_frontend_runtime src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)
 target_link_libraries(cspark_frontend_runtime PUBLIC cspark_cluster_client)
 
 set(CSPARK_PG_FRONTEND_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/pg-portal" CACHE PATH "Pinned PG 17.4 runtime")

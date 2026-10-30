@@ -1,4 +1,4 @@
-#include "../../src/master/planning/subquery_consumer_lowering.hpp"
+#include "../../tests/legacy/master/subquery_consumer_lowering.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/master/planning_error.hpp"
 #include <iostream>

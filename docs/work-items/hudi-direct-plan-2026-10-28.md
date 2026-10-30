@@ -4,7 +4,7 @@
 
 基线 `01bf88de1baf6dd17c5edb6f7ef8ffe27734d8d9`，承接本 worktree 的[扫描测试迁移](scan-direct-plan-2026-10-28.md)与[私有编译路径退役](private-planner-retirement.md)。本片迁移 file_tables/hudi_cow，不扩展 Planner wrapper，不修改 Hudi/Java 或 Spark oracle。
 
-原 open-table CLI 只接受 SQL，故为 file-sql/hudi-sql 增加与主 CLI 一致的 `--bound-plan` 输入：与 SQL 二选一，经现有 read_bound_plan + lower_bound_plan，继续使用本次发现的文件来源或 Hudi receipt、bind_hudi_scan 和原 NetworkCoordinator。保留正常 resident SQL 分支，不新增 SQL parser 或计划适配器，不放宽来源/Schema/快照约束，不修改提交/恢复状态权威。公开用法由[表指南](../guides/tables/open-tables.md)维护。
+原 open-table CLI 只接受 SQL，故为 file-sql/hudi-sql 增加与主 CLI 一致的 `--native-query` 输入：与 SQL 二选一，经现有 read_bound_plan + lower_bound_plan，继续使用本次发现的文件来源或 Hudi receipt、bind_hudi_scan 和原 NetworkCoordinator。保留正常 resident SQL 分支，不新增 SQL parser 或计划适配器，不放宽来源/Schema/快照约束，不修改提交/恢复状态权威。公开用法由[表指南](../guides/tables/open-tables.md)维护。
 
 新增测试专用 open_table_plan_fixture，只链接 query_plan，用明确选择的四种 shape（rows/filter/join/aggregate）和已知 fixture Schema 生成 owned graph。输入文件、初始 Hudi、Spark 更新后的 Hudi、scalar 表分别声明 Schema；不读取或缓存任何 PG 结果。测试脚本不再调用 SQL 编译，清除 private debug/socket 和 resident DSN 环境；CTest 取消两个入口的 private debug 属性。正式 resident PG、独立 PG oracle 及 Hudi 独立 Spark oracle 均未删除。
 
@@ -16,7 +16,7 @@
 
 ## 构建与实施依据
 
-检查了现有 CLI `--bound-plan` 分支、open_table_execution.cpp 来源解析/物理列映射、read_bound_plan/lower_bound_plan 的现有校验，以及原 Hudi schemaWire/读取逻辑。没有修改新的算子、优化器、调度、存储提交或恢复机制，未作上游机制迁移声明。Hudi 1.0.2 Java 实现和独立 Spark 侧的依赖保持，未修改或重新构建它们。
+检查了现有 CLI `--native-query` 分支、open_table_execution.cpp 来源解析/物理列映射、read_bound_plan/lower_bound_plan 的现有校验，以及原 Hudi schemaWire/读取逻辑。没有修改新的算子、优化器、调度、存储提交或恢复机制，未作上游机制迁移声明。Hudi 1.0.2 Java 实现和独立 Spark 侧的依赖保持，未修改或重新构建它们。
 
 先移除本 worktree 自己的 build/cspark 符号链接，再在 worktree 实际构建 cspark/open_table_plan_fixture，避免覆盖主目录现有二进制。复用已有依赖安装，不改主目录构建。模块边界检查、Python 语法和注册预览完成。注册逐项确认新的 fixture 参数和无 private debug；TIMEOUT/RUN_SERIAL/标签保持。
 

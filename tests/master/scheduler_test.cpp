@@ -1,8 +1,9 @@
 #include "cspark/master/aqe_telemetry.hpp"
 #include <sstream>
 #include "cspark/worker/task_execution.hpp"
-#include "cspark/master/local_scheduler.hpp"
-#include "cspark/master/network_scheduler.hpp"
+#include "process_scheduler_fixture.hpp"
+#include "cspark/master/task_scheduler.hpp"
+#include "cspark/master/registry.hpp"
 #include "cspark/master/control_timings.hpp"
 #include "cspark/executor/executor.hpp"
 
@@ -102,11 +103,67 @@ cspark::TaskSpec map_task(const fs::path &root, const std::string &query, uint32
     return spec;
 }
 
+constexpr int partitions=2;
+cspark::TaskSpec make_task(const fs::path &job, cspark::TaskOperation operation, uint32_t task,
+                          const std::vector<cspark::TaskInput> &inputs, uint32_t attempt = 0) {
+    cspark::TaskSpec spec;
+    const bool partial = operation == cspark::TaskOperation::PartialSum;
+    spec.identity = {job.filename().string(), partial ? 0U : 1U, task, attempt};
+    spec.operation = operation;
+    spec.inputs = inputs;
+    spec.legacy.partition_count = partitions;
+    spec.legacy.output_partition = partial ? 0 : task;
+    spec.legacy.local_sql = partial ?
+        "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id" :
+        "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+    spec.output_directory = job / cspark::task_name(spec.identity);
+    return spec;
+}
+
+std::vector<cspark::ResultManifest> run_stage(const fs::path &executable,
+                                             const std::vector<cspark::TaskSpec> &specs) {
+    cspark::test::ProcessSchedulerFixture scheduler(executable);
+    return scheduler.run(specs);
+}
+
+void test_selected_outputs(const fs::path &executable,const fs::path &root,cspark::DuckDBExecutor &fixture) {
+    const auto job = root / "attempt-selection";
+    fs::create_directory(job);
+    const auto first = root / "selection-a.parquet";
+    const auto second = root / "selection-b.parquet";
+    fixture.query("COPY (SELECT (i%3)::BIGINT user_id,1::BIGINT amount FROM range(100000) t(i)) TO " + cspark::sql_string(first.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT (i%3)::BIGINT user_id,2::BIGINT amount FROM range(100000) t(i)) TO " + cspark::sql_string(second.string()) + " (FORMAT PARQUET)");
+    const auto stale = make_task(job, cspark::TaskOperation::PartialSum, 0, {{second, fs::file_size(second)}});
+    run_stage(executable, {stale});
+    const auto current = make_task(job, cspark::TaskOperation::PartialSum, 0, {{first, fs::file_size(first)}}, 1);
+    const auto other = make_task(job, cspark::TaskOperation::PartialSum, 1, {{second, fs::file_size(second)}});
+    const auto selected = run_stage(executable, {current, other});
+    fixture.query("COPY (SELECT 0::BIGINT AS user_id,999999::DECIMAL(38,0) AS partial_sum) TO " +
+        cspark::sql_string((current.output_directory / "unlisted.parquet").string()) + " (FORMAT PARQUET)");
+    std::vector<cspark::TaskSpec> reducers;
+    for (int partition = 0; partition < partitions; ++partition) {
+        reducers.push_back(make_task(job, cspark::TaskOperation::FinalSum, partition,
+                                    cspark::select_partition(selected, partition)));
+    }
+    const auto reduced = run_stage(executable, reducers);
+    std::vector<fs::path> files;
+    for (const auto &manifest : reduced) {
+        for (const auto &file : manifest.outputs) files.push_back(file.path);
+    }
+    const auto combined = job / "selected-result.parquet";
+    fixture.query("COPY (SELECT * FROM " + scan(files) + ") TO " + cspark::sql_string(combined.string()) + " (FORMAT PARQUET)");
+    const auto expected="SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM "+scan({first,second})+" GROUP BY user_id";
+    const auto actual="SELECT * FROM "+scan({combined});
+    require(scalar(fixture,"SELECT COUNT(*)::BIGINT FROM (("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")) differences")==0,
+        "selected attempt result differs from single DuckDB baseline");
+    std::cout << "PASS multiprocess selected attempt excludes stale and unlisted files\n";
+}
+
 void test_recovery(const fs::path &self, const fs::path &production, const fs::path &root,
                    cspark::DuckDBExecutor &fixture, const fs::path &a, const fs::path &b) {
     auto first = map_task(root, "kill-once", 0, a, true);
     auto second = map_task(root, "kill-once", 1, b, true);
-    cspark::LocalScheduler scheduler(self);
+    cspark::test::ProcessSchedulerFixture scheduler(self);
     const auto maps = scheduler.run({first, second});
     const auto &reports = scheduler.reports();
     require(reports[0].state == TaskState::Succeeded && reports[0].attempts.size() == 2 &&
@@ -130,7 +187,7 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
         spec.legacy.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
         reducers.push_back(spec);
     }
-    cspark::LocalScheduler reduce(production);
+    cspark::test::ProcessSchedulerFixture reduce(production);
     const auto reduced = reduce.run(reducers);
     std::vector<fs::path> outputs;
     for (const auto &manifest : reduced) for (const auto &file : manifest.outputs) outputs.push_back(file.path);
@@ -146,7 +203,7 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
 
 void test_failures(const fs::path &self, const fs::path &production, const fs::path &root,
                    cspark::DuckDBExecutor &fixture, const fs::path &input) {
-    cspark::LocalScheduler scheduler(self, 3);
+    cspark::test::ProcessSchedulerFixture scheduler(self, 3);
     auto killed = map_task(root, "always-kill", 0, input, true);
     rejects([&] { scheduler.run({killed}); }, "permanently killed worker");
     require(scheduler.reports()[0].state == TaskState::Failed && scheduler.reports()[0].attempts.size() == 3 &&
@@ -165,14 +222,14 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     require(scheduler.reports()[0].attempts.size() == 1 && scheduler.reports()[0].state == TaskState::Failed &&
             scheduler.reports()[1].attempts.size() == 1 && scheduler.reports()[1].state == TaskState::Failed,
             "stage continued retrying after a terminal peer error");
-    cspark::LocalScheduler no_retry(self, 1);
+    cspark::test::ProcessSchedulerFixture no_retry(self, 1);
     auto once = map_task(root, "always-kill-single", 0, input);
     // Use the abnormal-exit harness while explicitly disabling retries.
     once.identity.query_id = "exit-once";
     rejects([&] { no_retry.run({once}); }, "abnormal exit with retry disabled");
     require(no_retry.reports()[0].attempts.size() == 1, "max_attempts=1 was ignored");
 
-    cspark::LocalScheduler actual(production);
+    cspark::test::ProcessSchedulerFixture actual(production);
     auto bad_sql = map_task(root, "bad-sql", 0, input);
     bad_sql.legacy.local_sql = "SELECT missing_column FROM input";
     rejects([&] { actual.run({bad_sql}); }, "invalid SQL");
@@ -198,12 +255,12 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     require(fs::exists(post_commit.output_directory / "manifest.txt") && selected[0].identity.attempt_id == 1,
             "dead worker's committed attempt was selected");
     auto missing = map_task(root, "missing-executable", 0, input);
-    cspark::LocalScheduler unavailable(root / "no-such-worker");
+    cspark::test::ProcessSchedulerFixture unavailable(root / "no-such-worker");
     rejects([&] { unavailable.run({missing}); }, "missing executable");
     require(unavailable.reports()[0].attempts.size() == 1 &&
             unavailable.reports()[0].attempts[0].failure == FailureKind::LaunchError,
             "nontransient launch error was retried");
-    rejects([&] { cspark::LocalScheduler invalid(self, 0); }, "zero attempt limit");
+    rejects([&] { cspark::test::ProcessSchedulerFixture invalid(self, 0); }, "zero attempt limit");
     auto overflow = map_task(root, "overflow", 0, input);
     overflow.identity.attempt_id = UINT32_MAX;
     rejects([&] { scheduler.run({overflow}); }, "attempt overflow");
@@ -241,7 +298,7 @@ void test_scheduling_boundary() {
     require(!reserve_worker({}, 0, identity, {}), "admitted without workers");
 }
 
-void test_network_scheduler_boundary() {
+void test_task_scheduler_query_boundary() {
     using namespace cspark;
     std::vector<RemoteAttempt> events;
     bool cancelled = false;
@@ -253,32 +310,27 @@ void test_network_scheduler_boundary() {
         return PreparedTaskResult{};
     };
     callbacks.event = [&](const RemoteAttempt &attempt) { events.push_back(attempt); };
-    rejects([] { NetworkTaskScheduler scheduler("q", {}, {}, {}, {}); }, "missing scheduler callbacks");
+    rejects([] { TaskSchedulerQuery scheduler("q", {}, {}, {}); }, "missing scheduler callbacks");
     SchedulingHooks incomplete;
     incomplete.discover = [] { return std::vector<SchedulingWorker>{}; };
-    rejects([&] { NetworkTaskScheduler scheduler("q", {}, {}, incomplete, callbacks); }, "partial resource hooks");
-    NetworkTaskScheduler scheduler("q", {}, {}, {}, callbacks);
+    rejects([&] { TaskSchedulerQuery scheduler("q", {}, incomplete, callbacks); }, "partial resource hooks");
+    ClusterRegistry registry;
+    TaskSchedulerQuery scheduler("q", {}, registry.scheduling(), callbacks);
     rejects([&] { scheduler.run({}, {}); }, "dispatch before initialization");
-    rejects([&] { scheduler.restore({}, {{{"other", 1, 0, 0}, {}, "running", {}}}); }, "foreign restored query");
-    scheduler.restore({{{1, 0}, 1}}, {
-        {{"q", 1, 0, 0}, {}, "running", {}},
-        {{"q", 1, 1, 0}, {}, "selected", {}}});
-    scheduler.initialize({}, true);
-    rejects([&] { scheduler.initialize({}, true); }, "repeated initialization");
-    rejects([&] { scheduler.restore({}, {}); }, "restore after initialization");
+    scheduler.initialize();
+    rejects([&] { scheduler.initialize(); }, "repeated initialization");
+    require(scheduler.attempts().empty(), "new query inherited attempt history");
     require(scheduler.run({}, {}).empty(), "empty task set changed");
     RemoteTask foreign;
     foreign.spec.identity = {"other", 1, 0, 0};
     rejects([&] { scheduler.run({foreign}, {}); }, "dispatch foreign query");
     scheduler.abandon(true);
-    require(events.size() == 1 && events[0].state == "cancelled" && scheduler.attempts()[1].state == "selected",
-        "query abort changed selected output or missed running attempt");
+    require(events.empty() && scheduler.attempts().empty(), "empty query abort invented attempts");
     scheduler.abandon(true);
-    require(events.size() == 1, "duplicate abort emitted another terminal transition");
+    require(events.empty(), "duplicate abort emitted another terminal transition");
     rejects([&] { scheduler.run({}, {}); }, "dispatch after abandonment without a cancellation callback");
     scheduler.invalidate({"q", 1, 1, 0}, "lost output");
-    require(scheduler.attempts()[1].state == "invalidated" && events.back().detail == "lost output",
-        "output invalidation not owned by scheduler");
+    require(events.empty() && scheduler.attempts().empty(), "unknown output invalidation invented attempts");
     cancelled = true;
     rejects([&] { scheduler.run({}, {}); }, "dispatch after cancellation");
 }
@@ -326,7 +378,7 @@ int main(int argc, char **argv) {
         require(Timing::summarize({}, 2, 20).coverage_ns[0] == 18,
             "empty control timing window lost unmeasured time");
         test_scheduling_boundary();
-        test_network_scheduler_boundary();
+        test_task_scheduler_query_boundary();
         require(argc == 2, "expected production executable path");
         require(fs::create_directory(root), "test root already exists");
         cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
@@ -339,6 +391,7 @@ int main(int argc, char **argv) {
         const auto self = fs::canonical(argv[0]);
         const auto production = fs::canonical(argv[1]);
         test_recovery(self, production, root, fixture, a, b);
+        test_selected_outputs(production,root,fixture);
         test_failures(self, production, root, fixture, a);
     } catch (const std::exception &error) {
         std::cerr << error.what() << "\nArtifacts: " << root << '\n';

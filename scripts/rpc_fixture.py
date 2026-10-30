@@ -141,12 +141,12 @@ def call(connection, command, body='', timeout=5):
                     else:
                         args['principal']=t.text();text=t.text()
                         if verb=='submit_write_plan':method='SubmitWritePlan';request=convert('decode-statement',text,m.SubmitWritePlanRequest);request.request_id=args['request_id'];request.partitions=args['partitions'];request.principal=args['principal']
-                        else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.BoundPlan))
+                        else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.NativeQuery))
                     format_response=lambda r:r.state
                 elif verb=='read_context':
                     assert t.number()==1;principal=t.text();names=[t.text() for _ in range(t.number())]
                     method='ReadContext';request=m.ReadContextRequest(principal=principal,sources=names)
-                    format_response=lambda r:'CSPARK_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(plan_text(x)) for x in r.bindings)
+                    format_response=lambda r:'CSPARK_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(convert('encode-source-binding',x.SerializeToString())) for x in r.bindings)
                 elif verb in ('status','query_status','cancel','release','write_result'):
                     if verb=='write_result':assert t.number()==1
                     method={'status':'QueryArtifact','query_status':'QueryStatus','cancel':'CancelQuery','release':'ReleaseQuery','write_result':'WriteResult'}[verb];request=m.QueryId(request_id=t.text())

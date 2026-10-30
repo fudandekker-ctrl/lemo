@@ -1,4 +1,4 @@
-#include "../../src/master/planning/window_semantics.hpp"
+#include "../../tests/legacy/master/window_semantics.hpp"
 #include "cspark/plan/statement.hpp"
 #include <iostream>
 #include <stdexcept>

@@ -118,9 +118,9 @@ python3 scripts/run_tests.py --suite all
 
 ## 3. 当前查询生命周期与测试边界
 
-master 退出后未完成查询失败，不支持通过旧目录、持久任务回执或 AQE 修订链接管。旧 `network_resume_*`、`network_dag_recovery`、`typed_recovery` 和 `coordinator_checkpoint` 不在当前源码选择清单中，不作为必须运行的入口。
+master 退出后未完成查询失败，不支持通过旧目录、持久任务回执或 AQE 修订链接管。旧 `network_resume_*`、`network_dag_recovery`、`typed_recovery` 和 `coordinator_checkpoint` 不在当前源码选择清单中，不作为必须运行的入口。旧重启恢复夹具和依赖已撤下命令的历史网络测试分支已删除；有效 AQE 候选及完整输入域校验通过 `dataset` 的内存状态入口验证，当前网络测试按注册场景运行。
 
-运行期间的任务重试、Worker 失效、上游输出补算、取消与结果消费继续按对应行为验证；表格式原生提交恢复独立于查询生命周期。网络测试使用 owned 计划 fixture，SQL 解析/绑定由正式 resident PG 专项覆盖；`--bound-plan` 场景不代表 SQL 前端验证。
+运行期间的任务重试、Worker 失效、上游输出补算、取消与结果消费继续按对应行为验证；表格式原生提交恢复独立于查询生命周期。网络测试使用 owned 计划 fixture，SQL 解析/绑定由正式 resident PG 专项覆盖；`--native-query` 场景不代表 SQL 前端验证。
 
 ## 4. 环境预检与最终验证
 
@@ -178,3 +178,11 @@ CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_wind
 ## 9. 来源绑定的辅助检查
 
 resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DDL、连接/事务、Schema、权限与错误检查。辅助入口为统一脚本中的 `resident_binding`，先 `--list` 再按实际影响执行；它不是未注册的手动脚本，也不代表整个 SQL 专项通过。来源绑定时间与测试/查询总耗时分开，不把减少子进程数直接视作引擎性能收益。
+
+## 已退役查询入口的测试边界
+
+旧 BoundPlan codec/优化/lowering 已移到 tests/legacy，仅通过 BUILD_TESTING 的 fixture 库为 LocalPlan/Stage 单元场景构造参考数据。旧独立 CLI、历史保存查询及旧 PG 图格式的专属集成注册随入口退役；不能把这些旧用例当作 native 主链验收。
+
+现有 PG/native 与生命周期用例保留；组件级的固定来源规划/执行比较使用 native_entry_fixture，Worker 资源与故障 RPC 使用 worker_server_fixture。这些是测试组件，不是应用部署或 SQL 提交入口。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
+
+本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。

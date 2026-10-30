@@ -1,5 +1,6 @@
+#include "../registered_cluster_fixture.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/master/relational_planning.hpp"
 #include "../plan/relational_fixture.hpp"
 #include "cspark/plan/bound_plan.hpp"
@@ -144,7 +145,7 @@ void left_join_reassociation_execution(DuckDBExecutor &db,const fs::path &root,W
         const auto expected="SELECT a.k,b.refund,c.category,a.amount FROM (read_parquet("+sql_string(inputs[0].string())+") a LEFT JOIN read_parquet("+sql_string(inputs[1].string())+") b ON a.k"+equal+"b.k) JOIN read_parquet("+sql_string(inputs[2].string())+") c ON a.k"+equal+"c.k WHERE c.category='Books'";
         if(!scenario)require(db.query(expected).rows==(null_safe?10u:9u),"LEFT reassociation fixture lost duplicate/NULL coverage");
         const auto label=std::to_string(mirrored)+std::to_string(null_safe)+std::to_string(scenario)+(strategy==JoinStrategy::Auto?"auto":"hash");
-        NetworkCoordinator coordinator(root/("left-reassoc-"+label),{server.endpoint()});
+        cspark::test::RegisteredCoordinator coordinator(root/("left-reassoc-"+label),{server.endpoint()});
         const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"left-reassoc"),"left-reassoc"));
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         require(db.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"LEFT reassociation changed duplicate/NULL/unmatched bag semantics");
@@ -164,7 +165,7 @@ void left_join_reassociation_execution(DuckDBExecutor &db,const fs::path &root,W
         const auto compiled=compile_bound_graph(relation,tables,3,JoinStrategy::Shuffle);
         require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="reassociate_left_join";}),"checked final projection prevented safe LEFT reassociation");
         bool failed=false;try {
-            NetworkCoordinator coordinator(root/("left-reassoc-checked-"+std::to_string(mode)),{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/("left-reassoc-checked-"+std::to_string(mode)),{server.endpoint()});
             const auto result=coordinator.execute(compiled.plan);
             require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==(mode==0?4u:0u),"checked final projection changed filtered/empty rows");
         } catch(const std::exception &error) {
@@ -220,7 +221,7 @@ void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server)
             validate_relational_compilation(compiled);
             const auto saved=decode_plan(encode_plan(compiled.plan,"rbo-roundtrip"),"rbo-roundtrip");
             const auto job=root/("rbo-"+std::to_string(scenario)+(enabled?"-on":"-off")+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast"));
-            NetworkCoordinator query(job,{server.endpoint()},{},{},{},make_optimizer_feedback_plan(compiled));
+            cspark::test::RegisteredCoordinator query(job,{server.endpoint()},{},{},{},make_optimizer_feedback_plan(compiled));
             const bool diagnostic_failure=scenario==0 && !enabled && strategy==JoinStrategy::Shuffle;
             if(diagnostic_failure)fs::create_directory(job/"optimizer-feedback.tmp");
             const auto result=query.execute(saved);
@@ -260,7 +261,7 @@ void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server)
         RelationalOptimizerOptions options;options.enabled=enabled;
         const auto compiled=compile_bound_graph(guarded,tables,3,JoinStrategy::Shuffle,{},options);
         const auto job=root/(std::string(enabled?"rbo-error-on":"rbo-error-off")+(consumed?"-consumed":"-rejected"));
-        NetworkCoordinator query(job,{server.endpoint()});
+        cspark::test::RegisteredCoordinator query(job,{server.endpoint()});
         bool failed=false;
         try {
             const auto output=query.execute(compiled.plan);
@@ -311,7 +312,7 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
     const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
     require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
     {
-        NetworkCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
+        cspark::test::RegisteredCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
         const auto result=coordinator.execute(fused_plan);
         require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
             "two reads of one Exchange in a fused Stage lost multiplicity");
@@ -338,7 +339,7 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
         const auto job=root/(loss?"diamond-loss":"diamond");
         std::string query;
         {
-            NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+            cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
             const auto result=coordinator.execute(diamond);
             const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
             const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
@@ -499,7 +500,7 @@ int main(int argc, char **argv) {
             }
             require(zero_input,"VALUES lacks zero-input task");
             const auto saved=encode_plan(compiled.plan,"values");auto persisted=decode_plan(saved,"values");
-            NetworkCoordinator coordinator(root/("values-"+std::to_string(mode)),{server.endpoint()});auto output=coordinator.execute(persisted);
+            cspark::test::RegisteredCoordinator coordinator(root/("values-"+std::to_string(mode)),{server.endpoint()});auto output=coordinator.execute(persisted);
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES master composition/NULL/duplicate mismatch");
         }
@@ -528,7 +529,7 @@ int main(int argc, char **argv) {
             task.inputs[index]={};task.inputs[index].empty=true;
             bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}
             require(rejected,"global window accepted incomplete input with Gather retained/elided");
-            NetworkCoordinator coordinator(root/(std::string("single-window-")+mode),{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/(std::string("single-window-")+mode),{server.endpoint()});
             const auto output=coordinator.execute(physical);
             const std::string expected="SELECT * FROM (VALUES (1::BIGINT,1::BIGINT),(1::BIGINT,2::BIGINT),(2::BIGINT,3::BIGINT),(NULL::BIGINT,4::BIGINT)) t(k,n)";
             const auto compare=[&](const fs::path &file,const std::string &query){
@@ -546,7 +547,7 @@ int main(int argc, char **argv) {
                 }
             }
             require(matching,"UNION dropped its window");
-            NetworkCoordinator union_coordinator(root/(std::string("single-window-union-")+mode),{server.endpoint()});
+            cspark::test::RegisteredCoordinator union_coordinator(root/(std::string("single-window-union-")+mode),{server.endpoint()});
             const auto union_output=union_coordinator.execute(repeated);
             compare(union_output,expected+" UNION ALL "+expected);
         }
@@ -564,7 +565,7 @@ int main(int argc, char **argv) {
             bool found=false;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::Values && !node.children.empty()){
                 found=true;require(stage.tasks.size()==1 && stage.local_plan->version>=57,"input VALUES missing complete input/version");}
             require(found,"input VALUES absent from physical plan");auto persisted=decode_plan(encode_plan(compiled.plan,"input-values"),"input-values");
-            NetworkCoordinator coordinator(root/(std::string("input-values-")+(empty_input?"empty-":"")+(constants?"constant-job":"column-job")),{server.endpoint()});const auto result=coordinator.execute(persisted);
+            cspark::test::RegisteredCoordinator coordinator(root/(std::string("input-values-")+(empty_input?"empty-":"")+(constants?"constant-job":"column-job")),{server.endpoint()});const auto result=coordinator.execute(persisted);
             std::string source="SELECT v FROM read_parquet("+sql_string(files[0].string())+")";for(size_t i=1;i<files.size();++i)source+=" UNION ALL SELECT v FROM read_parquet("+sql_string(files[i].string())+")";
             const auto expected="WITH source AS MATERIALIZED ("+source+") "+(constants?"SELECT 7::BIGINT FROM source UNION ALL SELECT 8::BIGINT FROM source":"SELECT v FROM source UNION ALL SELECT 7::BIGINT FROM source");
             const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
@@ -646,7 +647,7 @@ int main(int argc, char **argv) {
                 }
                 const auto wire=encode_plan(compiled.plan,"exchange-reuse");const auto saved=decode_plan(wire,"exchange-reuse");
                 require(encode_plan(saved,"exchange-reuse")==wire,"reused Exchange saved graph changed");
-                NetworkCoordinator coordinator(root/("exchange-reuse-"+std::to_string(mode)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("exchange-reuse-"+std::to_string(mode)),{server.endpoint()});
                 const auto result=coordinator.execute(saved);
                 const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
                 auto expected="SELECT l.v lv,r."+std::string(mode==6?"k":"v")+" rv FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k"+
@@ -737,7 +738,7 @@ int main(int argc, char **argv) {
                 }
                 const auto wire=encode_plan(compiled.plan,"hash-chain");
                 auto saved=decode_plan(wire,"hash-chain");
-                NetworkCoordinator coordinator(root/("hash-chain-"+std::to_string(mode)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("hash-chain-"+std::to_string(mode)),{server.endpoint()});
                 const auto actual="SELECT * FROM read_parquet("+sql_string(coordinator.execute(saved).string())+")";
                 const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
                 const std::string op=mode==1?" IS NOT DISTINCT FROM ":"=";
@@ -778,7 +779,7 @@ int main(int argc, char **argv) {
                 const auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto);
                 size_t gathers=0; for(const auto &stage:compiled.plan.stages) for(const auto &exchange:stage.exchanges) gathers+=exchange.kind==ExchangeKind::Gather;
                 require(gathers==1,"Scalar Gather requirement was not satisfied exactly once");
-                NetworkCoordinator coordinator(root/(aggregate?"single-avg":"scalar-cardinality"),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/(aggregate?"single-avg":"scalar-cardinality"),{server.endpoint()});
                 bool rejected=false;
                 try {
                     const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"single"),"single"));
@@ -866,7 +867,7 @@ int main(int argc, char **argv) {
                     require(changed && rejected,"validator accepted non-modulo bucket mapping against two-bucket input");
                 }
                 const auto saved=decode_plan(encode_plan(compiled,"bucket-sharing"),"bucket-sharing");
-                NetworkCoordinator coordinator(root/("bucket-sharing-"+std::to_string(mode)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("bucket-sharing-"+std::to_string(mode)),{server.endpoint()});
                 const auto output=coordinator.execute(saved);
                 const auto left="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
                 const auto right="["+sql_string(r.string())+","+sql_string(b.string())+"]";
@@ -955,7 +956,7 @@ int main(int argc, char **argv) {
                     const auto baseline=compile_rdd_graph(independent);
                     require(plan.stages.size()<baseline.stages.size(),"equal aggregate producers did not reduce Stages");
                 }
-                NetworkCoordinator coordinator(root/("production-run-"+std::to_string(mode)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("production-run-"+std::to_string(mode)),{server.endpoint()});
                 bool rejected=false;
                 try {
                     const auto output=coordinator.execute(decode_plan(encode_plan(plan,"production"),"production"));
@@ -986,7 +987,7 @@ int main(int argc, char **argv) {
                 const auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto,scan,optimizer);
                 require(compiled.plan.strategy_reason.find(enabled?"projection_normalization=on":"projection_normalization=off")!=std::string::npos,"projection switch was not recorded");
                 const auto directory=root/("projection-"+std::to_string(mode)+(enabled?"-on":"-off"));
-                NetworkCoordinator coordinator(directory,{server.endpoint()});bool failed=false;
+                cspark::test::RegisteredCoordinator coordinator(directory,{server.endpoint()});bool failed=false;
                 try {
                     const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"projection"),"projection"));
                     require(mode!=3,"projection normalization suppressed consumed evaluation error");
@@ -1051,7 +1052,7 @@ int main(int argc, char **argv) {
                     if(!enabled)off_stages=compiled.plan.stages.size();
                     else require(compiled.plan.stages.size()<off_stages,"composite Hash rule did not reduce Stages");
                     const auto name=std::to_string(static_cast<unsigned>(kind))+(enabled?"-on":"-off");
-                    NetworkCoordinator coordinator(root/("composite-"+name),{server.endpoint()});
+                    cspark::test::RegisteredCoordinator coordinator(root/("composite-"+name),{server.endpoint()});
                     const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"composite"),"composite"));
                     const std::string op=kind==LocalNodeKind::Intersect?" INTERSECT ":kind==LocalNodeKind::IntersectAll?" INTERSECT ALL ":kind==LocalNodeKind::Except?" EXCEPT ":" EXCEPT ALL ";
                     const auto expected="(SELECT * FROM read_parquet("+sql_string(left.string())+")"+op+"SELECT * FROM read_parquet("+sql_string(right.string())+"))"+op+"SELECT * FROM read_parquet("+sql_string(third.string())+")";
@@ -1100,7 +1101,7 @@ int main(int argc, char **argv) {
                 size_t hashes=0,broadcasts=0;for(const auto &stage:compiled.plan.stages)for(const auto &e:stage.exchanges){hashes+=e.kind==ExchangeKind::Hash;broadcasts+=e.kind==ExchangeKind::Broadcast;}
                 require(hashes==(enabled?0u:2u) && broadcasts==(enabled?1u:0u),"initial MapJoin did not replace Hash Exchanges");
                 const auto label=std::to_string(semi)+std::to_string(null_safe)+std::to_string(build)+std::to_string(no_rows)+std::to_string(enabled);
-                NetworkCoordinator coordinator(root/("map-"+label),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("map-"+label),{server.endpoint()});
                 const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"map"),"map"));
                 const auto left_files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
                 const auto expected="SELECT l.k,l.v"+std::string(semi?"":",r.k,r.v")+" FROM read_parquet("+left_files+") l "+(semi?"SEMI JOIN ":"JOIN ")+"read_parquet("+sql_string((no_rows?empty:r).string())+") r ON l.k "+(null_safe?"IS NOT DISTINCT FROM":"=")+" r.k";
@@ -1148,7 +1149,7 @@ int main(int argc, char **argv) {
             const auto wire=encode_plan(uuid_plan,"uuid");auto restored=decode_plan(wire,"uuid");
             require(encode_plan(restored,"uuid")==wire,"UUID saved execution plan changed");
             const auto job=root/(label+"-persisted");std::string query;
-            {NetworkCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();equivalent(db,coordinator.execute(restored),ua,ub,ur);}
+            {cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();equivalent(db,coordinator.execute(restored),ua,ub,ur);}
             {
                 const auto checkpoint=live_plan_diagnostics(job,query);
                 size_t uuid_fields=0;
@@ -1180,7 +1181,7 @@ int main(int argc, char **argv) {
                     require(aggregate_nodes>=2,"boolean aggregate did not retain Partial/Merge stages");
                 }
                 auto wire=encode_plan(compiled.plan,"smallint");require(encode_plan(decode_plan(wire,"smallint"),"smallint")==wire,"SMALLINT persistence");
-                NetworkCoordinator coordinator(root/(label+(grouped?"-grouped":"-global")),{server.endpoint()});auto output=coordinator.execute(compiled.plan);
+                cspark::test::RegisteredCoordinator coordinator(root/(label+(grouped?"-grouped":"-global")),{server.endpoint()});auto output=coordinator.execute(compiled.plan);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto expected="SELECT "+std::string(grouped?"value,":"")+"count(*),"+std::string(kind==TypeKind::Boolean?"min":"sum")+"(value)"+std::string(kind==TypeKind::Boolean?",max(value)":"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY value":"");
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"SMALLINT shuffle/group/global/NULL/duplicate mismatch");
@@ -1224,7 +1225,7 @@ int main(int argc, char **argv) {
                     }
                     if(optimized)require(std::none_of(planned.bindings.begin(),planned.bindings.end(),[](const auto &binding){return binding.node==2;}),"candidate bag claimed complete logical Sort binding");
                     const auto wire=encode_plan(planned.plan,"topk");require(encode_plan(decode_plan(wire,"topk"),"topk")==wire,"TopK saved plan");
-                    NetworkCoordinator coordinator(root/("topk-"+std::to_string(mode)+(optimized?"-on":"-off")),{server.endpoint()});const auto result=coordinator.execute(planned.plan);
+                    cspark::test::RegisteredCoordinator coordinator(root/("topk-"+std::to_string(mode)+(optimized?"-on":"-off")),{server.endpoint()});const auto result=coordinator.execute(planned.plan);
                     const auto actual="SELECT row_number() OVER() pos,* FROM read_parquet("+sql_string(result.string())+")";
                     const auto expected="SELECT row_number() OVER() pos,* FROM ("+ordered+") expected";
                     require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TopK changed row order, duplicates, NULL or offset");
@@ -1274,7 +1275,7 @@ int main(int argc, char **argv) {
                 require(binding.decision.inputs[0].distribution==(grouped?DataDistribution::Hash:DataDistribution::Gather),"complete aggregate input domain");
                 auto encoded=encode_plan(planned.plan,"complete-aggregate");
                 require(encode_plan(decode_plan(encoded,"complete-aggregate"),"complete-aggregate")==encoded,"v3 aggregate execution wire");
-                NetworkCoordinator coordinator(root/("complete-"+std::to_string(mode)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("complete-"+std::to_string(mode)),{server.endpoint()});
                 auto result=coordinator.execute(planned.plan);
                 const auto actual="SELECT "+std::string(grouped?(mode>=2?"key,extra,":"key,"):"")+"ndv,round(sd,10) sd,n,total FROM read_parquet("+sql_string(result.string())+")";
                 const auto expected="SELECT "+std::string(grouped?(mode==2?"k,k,":mode>=3?"k,7::BIGINT,":"k,"):"")+"count(DISTINCT v) ndv,round("+statistic+"("+(mode==6 || mode>=11?"DISTINCT ":"")+"v),10) sd,count(v) n,sum("+(mode>=5?"DISTINCT ":"")+"v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+(grouped?" GROUP BY k":"");
@@ -1307,7 +1308,7 @@ int main(int argc, char **argv) {
                     try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
                     require(rejected,"malformed nested pair coverage accepted");
                 }
-                NetworkCoordinator coordinator(root/("nested-"+std::to_string(scalar)+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("nested-"+std::to_string(scalar)+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto left_sql="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"])";
@@ -1333,7 +1334,7 @@ int main(int argc, char **argv) {
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
                     if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"set operation accepted incomplete input bag");
-                NetworkCoordinator coordinator(root/("set-"+std::to_string(unsigned(kind))+"-"+std::to_string(empty_side)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("set-"+std::to_string(unsigned(kind))+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string operation=kind==LocalNodeKind::Intersect?" INTERSECT ":kind==LocalNodeKind::IntersectAll?" INTERSECT ALL ":kind==LocalNodeKind::Except?" EXCEPT ":" EXCEPT ALL ";
                 const auto expected="SELECT * FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+","+sql_string(l.string())+"])"+operation+"SELECT * FROM read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"])";
@@ -1351,7 +1352,7 @@ int main(int argc, char **argv) {
                 auto wire=encode_plan(compiled.plan,"mark");require(encode_plan(decode_plan(wire,"mark"),"mark")==wire,"mark persistence");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Broadcast){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"mark accepted incomplete RHS");
-                NetworkCoordinator coordinator(root/("mark-"+std::to_string(empty)),{server.endpoint()});const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                cspark::test::RegisteredCoordinator coordinator(root/("mark-"+std::to_string(empty)),{server.endpoint()});const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto expected="SELECT a.*,a.v IN (SELECT v FROM read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"])) FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"mark true/false/NULL/empty/duplicate mismatch");
             }
@@ -1368,7 +1369,7 @@ int main(int argc, char **argv) {
                 g.operators.nodes={input,scalar};g.operators.outputs={{0,2,true}};
                 auto compiled=compile_bound_graph(bound,{{"scalar",TableDefinition({file},schema)}},3,JoinStrategy::Auto);
                 auto wire=encode_plan(compiled.plan,"scalar");require(encode_plan(decode_plan(wire,"scalar"),"scalar")==wire,"scalar persistence");
-                NetworkCoordinator coordinator(root/("scalar-run-"+std::to_string(count)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("scalar-run-"+std::to_string(count)),{server.endpoint()});
                 bool rejected=false;try{const auto output=coordinator.execute(compiled.plan);require(count<2,"scalar accepted many rows");
                     require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE value IS NULL").rows==1,"scalar empty/NULL did not yield one NULL");
                 }catch(const std::exception &error){rejected=std::string(error.what()).find("more than one row")!=std::string::npos;if(!rejected)throw;}
@@ -1399,7 +1400,7 @@ int main(int argc, char **argv) {
                     }
                     bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(changed && rejected,"invalid range order accepted");
                 }
-                NetworkCoordinator coordinator(root/("range-"+std::to_string(first)+"-"+std::to_string(descending)+"-"+std::to_string(nulls_first)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("range-"+std::to_string(first)+"-"+std::to_string(descending)+"-"+std::to_string(nulls_first)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);
                 const auto actual="SELECT row_number() OVER () __pos,* FROM read_parquet("+sql_string(output.string())+")";
                 const auto expected="SELECT row_number() OVER (ORDER BY "+ordering+") __pos,* FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
@@ -1421,7 +1422,7 @@ int main(int argc, char **argv) {
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"grouping accepted incomplete domain");
-                NetworkCoordinator coordinator(root/(std::string(empty?"grouping-empty":"grouping-data")+(computed?"-shared":"-direct")+(distinct?"-distinct":"-all")),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/(std::string(empty?"grouping-empty":"grouping-data")+(computed?"-shared":"-direct")+(distinct?"-distinct":"-all")),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 std::string files;
                 for(unsigned i=0;i<(computed?6u:3u);++i){if(i)files+=',';files+=sql_string(file.string());}
@@ -1447,7 +1448,7 @@ int main(int argc, char **argv) {
                 unsigned aggregates=0;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &n:stage.local_plan->nodes)if(n.kind==LocalNodeKind::Aggregate){require(n.aggregates.empty(),"dedup invented aggregate states");++aggregates;}
                 require(aggregates==2,"dedup missing partial/final operators");
                 const auto saved=encode_plan(compiled.plan,"distinct-local");require(encode_plan(decode_plan(saved,"distinct-local"),"distinct-local")==saved,"distinct saved plan");
-                NetworkCoordinator coordinator(root/("distinct-local-"+std::to_string(mode)+"-"+std::to_string(no_rows)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("distinct-local-"+std::to_string(mode)+"-"+std::to_string(no_rows)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto expected="SELECT DISTINCT "+keys+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"local distinct NULL/empty/constant/computed/duplicate mismatch");++distinct_cases;
@@ -1471,7 +1472,7 @@ int main(int argc, char **argv) {
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
                 require(compiled.bindings.back().decision.implementation==(distinct?RelationalImplementation::CompleteAggregate:RelationalImplementation::PartialMergeAggregate),"multi-count partial/complete selection");
                 const auto saved=encode_plan(compiled.plan,"count-partial");require(encode_plan(decode_plan(saved,"count-partial"),"count-partial")==saved,"partial count saved plan");
-                NetworkCoordinator coordinator(root/("count-partial-"+std::to_string(grouped)+"-"+std::to_string(no_rows)+"-"+std::to_string(distinct)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("count-partial-"+std::to_string(grouped)+"-"+std::to_string(no_rows)+"-"+std::to_string(distinct)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto count=distinct?"COUNT(DISTINCT CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN (k,d) END)":"COUNT(CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN 1 END)";
                 const auto expected=std::string("SELECT ")+(grouped?group_sql+",":"")+count+",COUNT(*),SUM(v),MIN(d),MAX(v) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY "+group_sql:"");
@@ -1498,7 +1499,7 @@ int main(int argc, char **argv) {
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"window accepted incomplete partitions");
-                NetworkCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(mode)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(mode)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string over=partition==0?"()":partition==1?"(PARTITION BY k)":partition==3?"(PARTITION BY abs(v),d)":"(PARTITION BY k,d)";
                 const auto expected="SELECT *,sum(v) OVER "+over+",count(v) OVER "+over+",count(*) OVER "+over+",min(d) OVER "+over+",max(k) OVER "+over+(average?",avg(v) OVER "+over:"")+(mode==2?",rank() OVER "+over+",dense_rank() OVER "+over:"")+(mode==3?",count(CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN (k,d) END) OVER "+over:"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
@@ -1518,7 +1519,7 @@ int main(int argc, char **argv) {
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"rank accepted incomplete peer domain");
-                NetworkCoordinator coordinator(root/("rank-"+std::to_string(partition)+"-"+std::to_string(order)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(kind))),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("rank-"+std::to_string(partition)+"-"+std::to_string(order)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(kind))),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string partitions=partition==0?"":partition==1?"PARTITION BY k ":"PARTITION BY k,d ";
                 std::string orders=order==0?"":order==1?"ORDER BY v ASC NULLS LAST":"ORDER BY v DESC NULLS FIRST,d ASC NULLS LAST";
@@ -1540,7 +1541,7 @@ int main(int argc, char **argv) {
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"cumulative accepted partial window");
-                NetworkCoordinator coordinator(root/("cumulative-"+std::to_string(partition)+"-"+std::to_string(frame)+"-"+std::to_string(no_rows)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("cumulative-"+std::to_string(partition)+"-"+std::to_string(frame)+"-"+std::to_string(no_rows)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string partitions=partition==0?"":partition==1?"PARTITION BY k ":"PARTITION BY k,d ";
                 const auto over=" OVER ("+partitions+"ORDER BY v DESC NULLS FIRST"+(rows?",k ASC NULLS FIRST,d ASC NULLS LAST":"")+(frame==2?" ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING)":frame==3?" ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING)":rows?" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)":" RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
@@ -1565,7 +1566,7 @@ int main(int argc, char **argv) {
                     if(!changed && (port.kind==PartitionReadKind::Broadcast || port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 require(changed,"outer test lacks distribution boundary");bool rejected=false;try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
                 require(rejected,"outer Join accepted incomplete matching domain");
-                NetworkCoordinator coordinator(root/("outer-"+std::to_string(unsigned(kind))+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("outer-"+std::to_string(unsigned(kind))+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string operation=kind==LocalNodeKind::LeftJoin?" LEFT JOIN ":kind==LocalNodeKind::RightJoin?" RIGHT JOIN ":" FULL JOIN ";
                 const std::string predicate=condition==0?"a.k=b.k":condition==1?"a.k=b.k AND a.v>b.v":condition==2?"a.v>b.v":condition==3?"true":"NULL::BOOLEAN";
@@ -1589,7 +1590,7 @@ int main(int argc, char **argv) {
                 size_t hashes=0;for(const auto &stage:compiled.plan.stages)for(const auto &e:stage.exchanges)hashes+=e.kind==ExchangeKind::Hash;
                 require(hashes==(strategy==JoinStrategy::Auto?2u:0u),"computed key projection did not reach requested distribution");
                 const auto wire=encode_plan(compiled.plan,"computed-key");require(encode_plan(decode_plan(wire,"computed-key"),"computed-key")==wire,"computed key SavedPlan roundtrip");
-                NetworkCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(strategy))),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(strategy))),{server.endpoint()});
                 const auto result=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
                 const auto expected="SELECT l.v,r.v,l.k FROM read_parquet(["+sql_string(left.string())+","+sql_string(left.string())+"]) l JOIN read_parquet(["+sql_string(build.string())+","+sql_string(build.string())+"]) r ON CAST(l.k AS DECIMAL(38,0)) "+std::string(null_safe?"IS NOT DISTINCT FROM":"=")+" CAST(r.k AS DECIMAL(38,0)) AND l.tag>=r.tag AND l.v>r.v";
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"computed key changed NULL, duplicate, residual or output field semantics");
@@ -1611,7 +1612,7 @@ int main(int argc, char **argv) {
                 size_t hashes=0,broadcasts=0;for(const auto &stage:compiled.plan.stages)for(const auto &exchange:stage.exchanges){hashes+=exchange.kind==ExchangeKind::Hash;broadcasts+=exchange.kind==ExchangeKind::Broadcast;}
                 require(hashes==(strategy==JoinStrategy::BroadcastRight?0u:2u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"NULL-safe decision not reflected in actual Exchanges");
                 const auto wire=encode_plan(compiled.plan,"null-safe");require(encode_plan(decode_plan(wire,"null-safe"),"null-safe")==wire,"NULL-safe saved plan roundtrip");
-                NetworkCoordinator coordinator(root/("null-safe-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(strategy))),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/("null-safe-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(strategy))),{server.endpoint()});
                 const auto result=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
                 const auto expected="SELECT l.v,r.v,l.k FROM read_parquet(["+sql_string(left.string())+","+sql_string(left.string())+"]) l JOIN read_parquet(["+sql_string(build.string())+","+sql_string(build.string())+"]) r ON l.k IS NOT DISTINCT FROM r.k AND l.tag IS NOT DISTINCT FROM r.tag AND l.v>r.v";
                 require(no_rows || db.query(expected).rows>8,"NULL-safe fixture must exercise duplicate NULL matches");
@@ -1637,7 +1638,7 @@ int main(int argc, char **argv) {
                 require(hashes==(strategy==JoinStrategy::Shuffle?2u:0u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"v4 selected distribution not present in actual Exchanges");
                 const auto expected="SELECT l.v,r.v,l.k FROM read_parquet("+sql_string(left.string())+") l JOIN read_parquet("+sql_string(build.string())+") r ON l.k=r.k AND l.tag=r.tag AND l.v>r.v";
                 require(db.query(expected).rows==(no_rows?0u:5u),"v4 fixture must prove duplicates, second equality and residual filtering");
-                NetworkCoordinator coordinator(root/(std::string("v4-")+(no_rows?"empty-":"nonempty-")+(strategy==JoinStrategy::Shuffle?"hash":"broadcast")),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/(std::string("v4-")+(no_rows?"empty-":"nonempty-")+(strategy==JoinStrategy::Shuffle?"hash":"broadcast")),{server.endpoint()});
                 const auto result=coordinator.execute(physical);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"v4 physical decision changed field provenance or Join row bag");
@@ -1658,7 +1659,7 @@ int main(int argc, char **argv) {
             require(std::any_of(split.plan.stages.begin(),split.plan.stages.end(),[](const auto &stage){
                 return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return bool(task.local_plan);});
             }),"uneven probe did not exercise task-specific fragments");
-            NetworkCoordinator split_coordinator(root/"v4-link-task-overrides",{server.endpoint()});
+            cspark::test::RegisteredCoordinator split_coordinator(root/"v4-link-task-overrides",{server.endpoint()});
             const auto split_result=split_coordinator.execute(split.plan);
             const auto expected="SELECT l.v,r.v,l.k FROM read_parquet("+sql_string(left.string())+") l JOIN read_parquet("+
                 sql_string(right.string())+") r ON l.k=r.k AND l.tag=r.tag AND l.v>r.v";
@@ -1677,7 +1678,7 @@ int main(int argc, char **argv) {
                 std::vector<uint32_t> covered;for(const auto &mapping:dep.partition_map)covered.insert(covered.end(),mapping.parents.begin(),mapping.parents.end());
                 std::sort(covered.begin(),covered.end());require(covered==parent->partitions,"UNION ALL duplicated or omitted an input partition");
             }
-            NetworkCoordinator union_coordinator(root/"v4-union-uneven",{server.endpoint()});
+            cspark::test::RegisteredCoordinator union_coordinator(root/"v4-union-uneven",{server.endpoint()});
             const auto union_result=union_coordinator.execute(union_plan.plan);
             const auto union_actual="SELECT * FROM read_parquet("+sql_string(union_result.string())+")";
             const auto union_expected="SELECT * FROM read_parquet("+sql_string(left.string())+") UNION ALL SELECT * FROM read_parquet("+sql_string(right.string())+")";
@@ -1706,7 +1707,7 @@ int main(int argc, char **argv) {
                 const auto physical=compile_rdd_graph(plan_rdds(chosen.graph,3));
                 const auto expected="SELECT r.value,a.k,b.k FROM read_parquet("+sql_string(inputs[0].string())+") a JOIN read_parquet("+sql_string(inputs[1].string())+") b ON SUBSTRING(a.zip,1,5)<>SUBSTRING(b.zip,1,5) JOIN read_parquet("+sql_string(inputs[2].string())+") r ON a.k=r.ak AND b.k=r.bk";
                 require(db.query(expected).rows==(scenario?0u:9u),"reassociation fixture lost nonempty bag/NULL/prefix coverage");
-                NetworkCoordinator query(root/("reassoc-"+std::to_string(scenario)+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast")),{server.endpoint()});
+                cspark::test::RegisteredCoordinator query(root/("reassoc-"+std::to_string(scenario)+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast")),{server.endpoint()});
                 const auto result=query.execute(physical);const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
                 require(db.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") SELECT * FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences").rows==0,"reassociation changed decimal values, provenance or duplicate/NULL semantics");
                 const auto sink=std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &stage){return stage.id==physical.result_stage;});
@@ -1731,7 +1732,7 @@ int main(int argc, char **argv) {
                 const auto chosen=plan_bound_graph(relation,tables,3,JoinStrategy::Auto,{enabled,16,256});
                 require(enabled?!chosen.rewrites.empty():chosen.rewrites.empty(),"logical optimization did not have a controlled enabled/disabled boundary");
                 const auto physical=compile_rdd_graph(plan_rdds(chosen.graph,3));
-                NetworkCoordinator coordinator(root/(enabled?"rules-on":"rules-off"),{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/(enabled?"rules-on":"rules-off"),{server.endpoint()});
                 const auto result=coordinator.execute(physical);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
                 const auto expected="SELECT v,k FROM read_parquet("+sql_string(input.string())+") WHERE v IS NOT NULL ORDER BY v DESC NULLS LAST,k DESC NULLS LAST LIMIT 2 OFFSET 1";
@@ -1748,7 +1749,7 @@ int main(int argc, char **argv) {
                 h.nodes.back().predicate=comparison_expression(consumed?">":"<",column(0,filter.schema[0]),integer_expression(0));
                 const auto chosen=plan_bound_graph(guarded,tables,3,JoinStrategy::Auto,{enabled,16,256});
                 const auto job=root/(std::string(enabled?"rules-overflow-on":"rules-overflow-off")+(consumed?"-consumed":"-rejected"));
-                NetworkCoordinator coordinator(job,{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()});
                 bool failed=false;
                 try {
                     const auto output=coordinator.execute(compile_rdd_graph(plan_rdds(chosen.graph,3)));
@@ -1804,7 +1805,7 @@ int main(int argc, char **argv) {
                 };
                 const auto job=root/("shared-root-"+std::to_string(mode));std::string query;
                 {
-                    NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+                    cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
                     const auto output=coordinator.execute(physical);std::string paths="[";
                     for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
                     const auto expected="WITH c AS MATERIALIZED (SELECT * FROM read_parquet("+paths+")) SELECT l.v lv,r.v rv FROM c l JOIN c r ON l.k "+std::string(null_safe?"IS NOT DISTINCT FROM":"=")+" r.k";
@@ -1863,7 +1864,7 @@ int main(int argc, char **argv) {
             const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
             require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
             {
-                NetworkCoordinator coordinator(root/"diamond-no-satisfaction-fused",{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(root/"diamond-no-satisfaction-fused",{server.endpoint()});
                 const auto result=coordinator.execute(fused_plan);
                 require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
                     "two reads of one Exchange in a fused Stage lost multiplicity");
@@ -1888,7 +1889,7 @@ int main(int argc, char **argv) {
                 const auto job=root/(loss?"diamond-no-satisfaction-loss":"diamond-no-satisfaction");
                 std::string query;
                 {
-                    NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+                    cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
                     const auto result=coordinator.execute(diamond);
                     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
                     const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
@@ -1963,7 +1964,7 @@ int main(int argc, char **argv) {
                 return true;
             };
             {
-                NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks); query = coordinator.query_id();
+                cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks); query = coordinator.query_id();
                 const auto selected = coordinator.execute_table(writing);
                 require(selected.size() == writing.stages.back().tasks.size(),"table handoff lost partition tasks");
                 std::string files = "[";
@@ -2009,7 +2010,7 @@ int main(int argc, char **argv) {
             };
             std::string query;
             {
-                NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks); query=coordinator.query_id();
+                cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks); query=coordinator.query_id();
                 equivalent(db,coordinator.execute(plan),a,b,r);
                 if(loss) {
                     bool repaired=false;
@@ -2104,7 +2105,7 @@ int main(int argc, char **argv) {
             const auto job=root/(both_sides?"split-paired-aggregation":"split-aggregation");
             std::string query;
             {
-                NetworkCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();
+                cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();
                 equivalent(db,coordinator.execute(split->plan),a,b,r,both_sides);
             }
             const auto checkpoint=live_plan_diagnostics(job,query);
@@ -2114,7 +2115,7 @@ int main(int argc, char **argv) {
                 "split Join aggregation result is missing");
         }
         {
-            NetworkCoordinator coordinator(root/"automatic",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"automatic",{server.endpoint()});
             equivalent(db,coordinator.execute(automatic),a,b,r);
         }
         auto invalid=graph;invalid.operators[2].inputs[0].partition_map={{0,{0}},{1,{0}},{2,{2}}};
@@ -2132,7 +2133,7 @@ int main(int argc, char **argv) {
         {
             const auto broadcast_plan=compile_rdd_graph(broadcast);
             require(broadcast_plan.stages.size()==3,"Broadcast preparation introduced a non-Exchange Stage");
-            NetworkCoordinator coordinator(root/"automatic-broadcast",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"automatic-broadcast",{server.endpoint()});
             equivalent(db,coordinator.execute(broadcast_plan),a,b,r);
         }
         // Non-one-to-one NarrowDependency maps three parent partitions into one
@@ -2152,7 +2153,7 @@ int main(int argc, char **argv) {
         bool incomplete_group=false;try{validate_plan(missing_group);}catch(const std::exception &){incomplete_group=true;}
         require(incomplete_group,"incomplete cloned dependency accepted");
         {
-            NetworkCoordinator coordinator(root/"coalesced-join",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"coalesced-join",{server.endpoint()});
             equivalent(db,coordinator.execute(coalesced),a,b,r);
         }
         // Rowwise narrow chains can combine parent ranges directly, without
@@ -2170,7 +2171,7 @@ int main(int argc, char **argv) {
         require(pipelined.stages.size()==1 && pipelined.stages[0].tasks.size()==1 &&
             pipelined.stages[0].tasks[0].inputs.size()==2,"rowwise narrow mapping was unnecessarily materialized");
         {
-            NetworkCoordinator coordinator(root/"rowwise",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"rowwise",{server.endpoint()});
             auto result=coordinator.execute(pipelined);
             require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==7,"coalesced narrow rows lost");
         }
@@ -2189,7 +2190,7 @@ int main(int argc, char **argv) {
         auto range_plan=compile_rdd_graph(ranged);
         require(range_plan.stages.size()==1 && range_plan.stages[0].tasks.size()==3,"RangeDependency-style Union was not pipelined");
         {
-            NetworkCoordinator coordinator(root/"narrow-union",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"narrow-union",{server.endpoint()});
             auto result=coordinator.execute(range_plan);
             require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,"range mapping lost UnionAll inputs");
         }
@@ -2229,7 +2230,7 @@ int main(int argc, char **argv) {
             }
             for(const auto &stage:generated.stages)for(const auto &exchange:stage.exchanges) {hashes+=exchange.kind==ExchangeKind::Hash;broadcasts+=exchange.kind==ExchangeKind::Broadcast;}
             require(hashes==(strategy==JoinStrategy::Shuffle?2u:1u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"Join aggregate added/lost a required Exchange");
-            NetworkCoordinator coordinator(root/(strategy==JoinStrategy::Shuffle?"logical-hash":"logical-broadcast"),{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/(strategy==JoinStrategy::Shuffle?"logical-hash":"logical-broadcast"),{server.endpoint()});
             compare(coordinator.execute(generated),"SELECT l.k,SUM(l.v)::DECIMAL(38,0),COUNT(*),MIN(r.v),MAX(r.v)"+joined_sql+" GROUP BY l.k");
         }
         auto regroup=logical;regroup.group_key=rv;regroup.projections[0]={"v",rv,AggregateFunction::None};regroup.output_schema[0].name="v";
@@ -2237,18 +2238,18 @@ int main(int argc, char **argv) {
         for(const auto &stage:regrouped.stages)for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
         require(hashes==3,"grouping on a different Join field needs its own Exchange");
         {
-            NetworkCoordinator coordinator(root/"logical-regroup",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"logical-regroup",{server.endpoint()});
             compare(coordinator.execute(regrouped),"SELECT r.v,SUM(l.v)::DECIMAL(38,0),COUNT(*),MIN(r.v),MAX(r.v)"+joined_sql+" GROUP BY r.v");
         }
         auto global=logical;global.group_key.reset();global.projections.erase(global.projections.begin());global.output_schema.erase(global.output_schema.begin());
         global.projections.resize(2);global.output_schema.resize(2);
         {
-            NetworkCoordinator coordinator(root/"logical-global",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"logical-global",{server.endpoint()});
             compare(coordinator.execute(lower_logical_plan(global,3)),"SELECT SUM(l.v)::DECIMAL(38,0),COUNT(*)"+joined_sql);
         }
         global.relations[1].definition.files.clear();global.relations[1].definition.empty_source=true;
         {
-            NetworkCoordinator coordinator(root/"logical-empty-global",{server.endpoint()});
+            cspark::test::RegisteredCoordinator coordinator(root/"logical-empty-global",{server.endpoint()});
             compare(coordinator.execute(lower_logical_plan(global,3)),"SELECT NULL::DECIMAL(38,0),0::BIGINT");
         }
         const auto arithmetic_file=root/"arithmetic.parquet";
@@ -2258,7 +2259,7 @@ int main(int argc, char **argv) {
         checked.projections={{"total",multiply_expression(bind_column(1,"s",decimal_schema,"v"),integer_expression(2)),AggregateFunction::Sum}};
         checked.output_schema={{1,"total",{TypeKind::Decimal,38,0},true}};
         {
-            NetworkCoordinator coordinator(root/"arithmetic-acceptance",{server.endpoint()});bool failed=false;
+            cspark::test::RegisteredCoordinator coordinator(root/"arithmetic-acceptance",{server.endpoint()});bool failed=false;
             auto checked_plan=lower_logical_plan(checked,2);
             uint32_t arithmetic_stage=UINT32_MAX;
             for(const auto &stage:checked_plan.stages)for(const auto &node:stage.local_plan->nodes)

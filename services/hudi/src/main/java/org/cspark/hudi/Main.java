@@ -282,9 +282,6 @@ public final class Main {
         return false;
     }
     private static void write(Path table, Path dir, String operation, Path input, boolean resume, boolean abort) throws Exception {
-        write(table, dir, operation, input, resume, abort, List.of());
-    }
-    private static void write(Path table, Path dir, String operation, Path input, boolean resume, boolean abort, List<String> dispatch) throws Exception {
         directories(dir);
         try (FileChannel channel = FileChannel.open(table.resolveSibling(table.getFileName() + ".cspark-writer.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = channel.tryLock()) {
@@ -295,7 +292,7 @@ public final class Main {
             if (Files.exists(record)) {
                 p = load(record); require(table.toString().equals(p.getProperty("table")), "operation table changed");
                 if (operation != null) {
-                    require(dispatch.isEmpty() ? !p.containsKey("distributed.binary") : dispatch.get(0).equals(p.getProperty("distributed.binary")) && String.join(",", dispatch.subList(1, dispatch.size())).equals(p.getProperty("distributed.workers")), "distributed request changed");
+                    require(!p.containsKey("distributed.binary"), "distributed request creation retired; submit computation through the resident master");
                     require(operation.equals(p.getProperty("operation")) && input.toString().equals(p.getProperty("input")) && sha(input).equals(p.getProperty("input.sha")), "operation request changed");
                 }
             } else {
@@ -306,11 +303,7 @@ public final class Main {
                 p.setProperty("input", input.toString()); p.setProperty("input.sha", sha(input)); p.setProperty("schema", s.toString());
                 p.setProperty("request", sha((table + "\n" + operation + "\n" + p.getProperty("input.sha") + "\n" + s).getBytes(StandardCharsets.UTF_8)));
                 p.setProperty("state", "prepared");
-                if (!dispatch.isEmpty()) {
-                    p.setProperty("distributed.binary", dispatch.get(0));
-                    p.setProperty("distributed.workers", String.join(",", dispatch.subList(1, dispatch.size())));
-                    p.setProperty("request", sha((p.getProperty("request") + "\ndistributed\n" + dispatch).getBytes(StandardCharsets.UTF_8)));
-                }
+
                 save(record, p);
             }
             require(sha(table.resolve(".hoodie/hoodie.properties")).equals(p.getProperty("table.config.sha")), "target table configuration changed");
@@ -327,6 +320,8 @@ public final class Main {
             if (!completed.isEmpty()) { require(!abort, "cannot abort committed operation"); p.setProperty("state", "committed"); save(record, p); System.out.println("committed=" + completed); return; }
             require(!p.getProperty("state").equals("committed"), "recorded commit lacks native evidence: UNKNOWN");
             require(!p.getProperty("state").equals("aborted") || abort, "operation aborted");
+            require(!p.containsKey("distributed.binary") || abort,
+                "legacy distributed computation cannot resume outside the resident master; retain the operation");
             require(s.toString().equals(p.getProperty("schema")), "schema changed");
             if (p.containsKey("distributed.binary")) require(!m.getTableConfig().isMetadataTableAvailable(), "distributed metadata table indexes unsupported");
             try (HoodieJavaWriteClient<OverwriteWithLatestAvroPayload> client = new HoodieJavaWriteClient<>(new HoodieJavaEngineContext(storage()), config(table, s))) {
@@ -364,9 +359,7 @@ public final class Main {
                 String instant = client.createNewInstantTime(); p.setProperty("instant", instant); p.setProperty("state", "writing"); save(record, p);
                 client.startCommitWithTime(instant);
                 List<WriteStatus> statuses;
-                if (p.containsKey("distributed.binary")) {
-                    statuses = Distributed.run(client, table, dir, p, s, input, records.size());
-                } else statuses = client.bulkInsert(records, instant);
+                statuses = client.bulkInsert(records, instant);
                 require(statuses.stream().noneMatch(w -> w.hasErrors() || w.hasGlobalError()), "native write contains errors");
                 p.setProperty("state", "ready"); save(record, p);
                 System.out.println("ready=" + instant); System.out.flush();
@@ -387,7 +380,6 @@ public final class Main {
             case "create": require(args.length == 4, "create TABLE SCHEMA KEY"); create(table, path(args[2]), args[3]); break;
             case "describe": require(args.length == 3, "describe TABLE OUTPUT"); describe(table, path(args[2])); break;
             case "read": require(args.length == 3, "read TABLE RECEIPT"); read(table, path(args[2])); break;
-            case "write-distributed": require(args.length >= 7, "write-distributed TABLE OPDIR OP INPUT BINARY WORKERS..."); write(table, path(args[2]), args[3], path(args[4]), false, false, Arrays.asList(args).subList(5, args.length)); break;
             case "write": require(args.length == 5, "write TABLE OPDIR OP INPUT"); write(table, path(args[2]), args[3], path(args[4]), false, false); break;
             case "resume": case "abort": require(args.length == 3, "resume/abort TABLE OPDIR"); write(table, path(args[2]), null, null, args[0].equals("resume"), args[0].equals("abort")); break;
             case "status": {

@@ -4,7 +4,7 @@
 
 ## 现状与范围
 
-旧 `src/master/planning/relational.cpp::range_sort` 对末端 Sort 采用：准备首排序键→共享已求值输入→原生 MIN/MAX 小状态→广播 bounds→私有范围桶→Range Exchange→分区内排序→删除隐藏字段。`range_sort` 默认开启，但不是当前 CLI 的独立显式开关。
+旧 `tests/legacy/master/relational.cpp::range_sort` 对末端 Sort 采用：准备首排序键→共享已求值输入→原生 MIN/MAX 小状态→广播 bounds→私有范围桶→Range Exchange→分区内排序→删除隐藏字段。`range_sort` 默认开启，但不是当前 CLI 的独立显式开关。
 原生终端排序现在在可证明的多任务输入上使用RangeRoute/RangeSort；其他排序保留完整Gather、DuckDB排序及已有有限TopN局部候选。Single/Hash 属性复用属于减少多余 Exchange 的另一性能问题，不应与本项一起重建通用物理优化器。
 
 本项迁移既有 min/max 单调分桶机制，仅支持可证明的终端排序。它不是 Spark RangePartitioner 的采样分位点，不承诺均衡、容量或性能收益。有限 TopN 沿既有 Local/Global 配对；WITH TIES、内部/共享 Sort、含局部切片或证明不足的图保留完整域，不允许截断 peers。

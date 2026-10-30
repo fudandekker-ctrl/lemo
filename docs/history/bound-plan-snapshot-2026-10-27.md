@@ -4,7 +4,7 @@
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](../design/README.md)为准，不据本文旧实现另定架构。
 
-2026-10-22：用户确认的最小切片已实现。公共契约为 `include/cspark/plan/bound_plan.hpp` 和 `src/plan/bound_plan.cpp`，不是 P01 实验 JSON，也不直接传递 PostgreSQL 原生 Plan。默认 `--sql` 已统一使用真实 PG 与同一 BoundPlan；显式计划用于已编译输入。
+2026-10-22：用户确认的最小切片已实现。公共契约为 `tests/legacy/include/cspark/plan/bound_plan.hpp` 和 `tests/legacy/plan/bound_plan.cpp`，不是 P01 实验 JSON，也不直接传递 PostgreSQL 原生 Plan。默认 `--sql` 已统一使用真实 PG 与同一 BoundPlan；显式计划用于已编译输入。
 
 后续 C01 已增加自有/外部目录解析及动态 PG 映射，见 [Catalog 查询](../guides/tables/catalog-query.md)。公共计划编码及算子范围保持 v1；下面固定演示命令仍兼容。
 
@@ -98,16 +98,16 @@ python3 tools/pg_frontend/compile.py \
 启动两个现有 Worker 后：
 
 ```sh
-./build/cspark explain --bound-plan runs/orders.bound \
+./build/cspark explain --native-query runs/orders.bound \
   --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
-./build/cspark sql runs/orders-query --bound-plan runs/orders.bound \
+./build/cspark sql runs/orders-query --native-query runs/orders.bound \
   --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet \
   --worker 127.0.0.1:9101 --worker 127.0.0.1:9102 --partitions 4
 ```
 
 这里 Parquet 必须与上述五字段映射一致。对于两字段 id/amount 表，可以使用前一节公共计划或 C++ API，也可通过 C01 动态绑定编译；默认演示适配器不会静默补列。
 
-Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中恰好包含 `table_id`、`catalog_revision`、`metadata_uri`、`snapshot_id`；这是来自受信任 Catalog 固定结果的外部绑定，不是 PG 实例 OID。执行时改用 `--catalog HOST:PORT --catalog-table orders --extensions DIR`。C++ 独立核验绑定身份、Schema 与真实 Iceberg 元信息。`--bound-plan` 与 `--sql` 互斥；双来源 v3 可指定 `--join-strategy`；拒绝时不静默退回旧绑定器。
+Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中恰好包含 `table_id`、`catalog_revision`、`metadata_uri`、`snapshot_id`；这是来自受信任 Catalog 固定结果的外部绑定，不是 PG 实例 OID。执行时改用 `--catalog HOST:PORT --catalog-table orders --extensions DIR`。C++ 独立核验绑定身份、Schema 与真实 Iceberg 元信息。`--native-query` 与 `--sql` 互斥；双来源 v3 可指定 `--join-strategy`；拒绝时不静默退回旧绑定器。
 
 ## 验证与限制
 

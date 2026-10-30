@@ -1,4 +1,4 @@
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
@@ -21,7 +21,7 @@ void check(bool value,const std::string &message) {if(!value)throw std::runtime_
 std::string read(const fs::path &file) {std::ifstream in(file);return {std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};}
 std::string explain(const std::string &binary,const fs::path &bound,const std::vector<fs::path> &files,
                     const ScanPlanningOptions &options,const fs::path &log) {
-    std::vector<std::string> args{binary,"explain","--bound-plan",bound.string(),"--scan-max-bytes",std::to_string(options.max_partition_bytes),
+    std::vector<std::string> args{binary,"explain","--native-query",bound.string(),"--scan-max-bytes",std::to_string(options.max_partition_bytes),
         "--scan-open-cost-bytes",std::to_string(options.open_cost_bytes),"--scan-min-partitions",std::to_string(options.minimum_partitions)};
     for(const auto &file:files){args.push_back("--table");args.push_back("scan="+file.string());}
     std::vector<char *> argv;for(auto &arg:args)argv.push_back(arg.data());argv.push_back(nullptr);

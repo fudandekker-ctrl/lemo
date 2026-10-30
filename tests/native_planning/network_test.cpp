@@ -1,11 +1,12 @@
 // Read the platform declaration before DuckDB's internal __restrict macro.
 #include <spawn.h>
+#include "../registered_cluster_fixture.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/adaptive.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/server.hpp"
@@ -259,7 +260,7 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
                 rejects([&]{validate_plan(broken);});
             }
             NetworkOptions options; options.rpc_timeout_ms=1000; // AQE remains enabled: native is explicitly ineligible.
-            NetworkCoordinator coordinator(root/("hash-job-"+std::to_string(case_id++)),
+            cspark::test::RegisteredCoordinator coordinator(root/("hash-job-"+std::to_string(case_id++)),
                 {first.endpoint,second.endpoint},options);
             const auto result=coordinator.execute(restored);
             const auto expected=select+" FROM "+lhs+" x "+kind+" "+rhs+" y ON "+condition;
@@ -274,7 +275,7 @@ void hash_stages(const fs::path &root, const Worker &first, const Worker &second
     auto join=compile("SELECT x.k,x.v FROM cspark_fragment_input_1() x LEFT JOIN cspark_fragment_input_2() y ON x.k=y.k",
         {l,r},{{11,"k",{},true},{12,"v",{},true}});
     auto empty=native_hash_join_stages(left,{a,b},right,{},join,5);
-    NetworkCoordinator coordinator(root/"hash-empty",{first.endpoint,second.endpoint});
+    cspark::test::RegisteredCoordinator coordinator(root/"hash-empty",{first.endpoint,second.endpoint});
     auto result=coordinator.execute(empty);
     require(scalar(oracle,"SELECT count(*)::BIGINT FROM read_parquet("+sql_string(result.string())+")")==12002,
         "empty build buckets lost outer Join rows");
@@ -305,7 +306,7 @@ void automatic_stages(const fs::path &root,const Worker &first,const Worker &sec
         require(stage_output_schema(plan.stages[0]).size()<columns().size() ||
             stage_output_schema(plan.stages[1]).size()<columns().size(),"automatic column pruning lost");
         const auto wire=encode_plan(plan,"automatic");plan=decode_plan(wire,"automatic");
-        NetworkCoordinator coordinator(root/("automatic-job-"+std::to_string(case_id++)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("automatic-job-"+std::to_string(case_id++)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         const auto expected=query(lhs,rhs,kind,null_safe);
         require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
@@ -316,7 +317,7 @@ void automatic_stages(const fs::path &root,const Worker &first,const Worker &sec
     }
     auto plan=compile_automatic(query("cspark_fragment_input_7()","cspark_fragment_input_9()","LEFT JOIN",false),
         {{left,{a,b}},{right,{}}},output);
-    NetworkCoordinator coordinator(root/"automatic-empty",{first.endpoint,second.endpoint});
+    cspark::test::RegisteredCoordinator coordinator(root/"automatic-empty",{first.endpoint,second.endpoint});
     const auto result=coordinator.execute(plan);
     const auto expected=query(lhs,"(SELECT * FROM "+rhs+" WHERE false)","LEFT JOIN",false);
     require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+
@@ -382,7 +383,7 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
             }
             return true;
         };
-        NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(job,{first.endpoint,second.endpoint},{},hooks);
         const auto result=coordinator.execute(plan);
         auto expected=sql;
         const auto lpos=expected.find("cspark_fragment_input_1()");expected.replace(lpos,std::string("cspark_fragment_input_1()").size(),files);
@@ -431,7 +432,7 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
             bool rejected=false;try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v9 Worker accepted reused aggregate");
         }
-        NetworkCoordinator coordinator(root/("reused-group-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("reused-group-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         auto expected=sql;
         auto at=expected.find("cspark_fragment_input_1()");expected.replace(at,std::string("cspark_fragment_input_1()").size(),files);
@@ -465,7 +466,7 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
                 require(rejected,"old Worker accepted aggregate states");
             }
         }
-        NetworkCoordinator coordinator(root/("grouped-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("grouped-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         auto expected=sql;
         auto at=expected.find("cspark_fragment_input_1()");expected.replace(at,std::string("cspark_fragment_input_1()").size(),files);
@@ -484,7 +485,7 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
         require(fallback.stages[2].native_fragment->format_version==2 &&
             fallback.stages[2].native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
             fallback.stages.back().native_fragment->format_version==2,"variable-width MIN/MAX did not retain complete aggregation");
-        NetworkCoordinator complete(root/(blob?"aggregate-blob-fallback":"aggregate-text-fallback"),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator complete(root/(blob?"aggregate-blob-fallback":"aggregate-text-fallback"),{first.endpoint,second.endpoint});
         const auto complete_result=complete.execute(fallback);
         auto expected_fallback=fallback_sql;
         auto offset=expected_fallback.find("cspark_fragment_input_1()");expected_fallback.replace(offset,std::string("cspark_fragment_input_1()").size(),files);
@@ -559,7 +560,7 @@ void single_source_stages(const fs::path &root,const Worker &first,const Worker 
         }
         // Persistence and cross-process restore must preserve the new one-source Stage graph.
         plan=decode_plan(encode_plan(plan,"single"),"single");
-        NetworkCoordinator coordinator(root/("single-source-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("single-source-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         auto expected=item.sql;
         expected.replace(expected.find(proxy),proxy.size(),item.empty?"(SELECT * FROM "+all_files+" WHERE false)":all_files);
@@ -649,7 +650,7 @@ void ordered_stages(const fs::path &root,const Worker &first,const Worker &secon
             }
         }
         plan=decode_plan(encode_plan(plan,"order"),"order");
-        NetworkCoordinator coordinator(root/("ordered-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("ordered-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         auto expected=item.sql;
         expected.replace(expected.find(proxy),proxy.size(),item.empty?"(SELECT * FROM "+scan+" WHERE false)":scan);
@@ -735,7 +736,7 @@ void local_topn_stages(const fs::path &root,const Worker &first,const Worker &se
         const auto parent_id=parent.id;const auto parent_tasks=parent.tasks.size();
         plan=decode_plan(encode_plan(plan,"local-topn"),"local-topn");
         const auto job=root/("local-topn-job-"+std::to_string(test));
-        NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(job,{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         auto expected=item.sql;
         expected.replace(expected.find(proxy),proxy.size(),item.single_file?"read_parquet("+sql_string(files[0].string())+")":scan);
@@ -833,7 +834,7 @@ void left_join_stages(const fs::path &root,const Worker &first,const Worker &sec
             require(actual_files==std::set<fs::path>(expected_files.begin(),expected_files.end()),"LEFT source file coverage mismatch");
         }
         plan=decode_plan(encode_plan(plan,"left-outer"),"left-outer");
-        NetworkCoordinator coordinator(root/("left-outer-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("left-outer-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);
         auto expected=item.sql;
         auto at=expected.find("cspark_fragment_input_1()");expected.replace(at,std::string("cspark_fragment_input_1()").size(),
@@ -933,7 +934,7 @@ void right_full_join_stages(const fs::path &root,const Worker &first,const Worke
                 require(actual_files==std::set<fs::path>(expected_files.begin(),expected_files.end()),kind+" source file coverage mismatch");
             }
             plan=decode_plan(encode_plan(plan,"right-full"),"right-full");
-            NetworkCoordinator coordinator(root/("right-full-"+kind+"-"+std::to_string(number)),{first.endpoint,second.endpoint});
+            cspark::test::RegisteredCoordinator coordinator(root/("right-full-"+kind+"-"+std::to_string(number)),{first.endpoint,second.endpoint});
             const auto result=coordinator.execute(plan);
             auto expected=item.sql;
             auto at=expected.find("cspark_fragment_input_1()");expected.replace(at,std::string("cspark_fragment_input_1()").size(),
@@ -1034,7 +1035,7 @@ void multi_join_stages(const fs::path &root,const Worker &first,const Worker &se
         if(item.eliminated)for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
             require(std::find(sources[2].files.begin(),sources[2].files.end(),input.file)==sources[2].files.end(),"eliminated outer source file was read");
         plan=decode_plan(encode_plan(plan,"multi-join"),"multi-join");
-        NetworkCoordinator coordinator(root/("multi-join-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("multi-join-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(plan);auto expected=item.sql;
         for(uint32_t side=0;side<item.count;++side) {
             const std::string name="cspark_fragment_input_"+std::to_string(side+1)+"()";
@@ -1158,7 +1159,7 @@ void complete_join_stages(const fs::path &root,const Worker &first,const Worker 
             }
             return true;
         };
-        NetworkCoordinator coordinator(root/("complete-join-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("complete-join-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
         fs::path result;try{result=coordinator.execute(plan);}catch(const std::exception &error) {
             throw std::runtime_error("complete Join case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
         }
@@ -1285,7 +1286,7 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
             require(count==1,"shared CTE source domain was duplicated or lost");
         }
         plan=decode_plan(encode_plan(plan,"composition"),"composition");
-        NetworkCoordinator coordinator(root/("composition-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("composition-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         fs::path result;
         try {result=coordinator.execute(plan);}
         catch(const std::exception &error) {
@@ -1437,7 +1438,7 @@ void distributed_set_stages(const fs::path &root,const Worker &first,const Worke
             }
             return true;
         };
-        NetworkCoordinator coordinator(root/("distributed-set-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("distributed-set-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
         fs::path result;std::optional<std::string> execution_error;
         try{result=coordinator.execute(plan);}
         catch(const std::exception &error) {
@@ -1677,7 +1678,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
                 return true;
             };
         }
-        NetworkCoordinator coordinator(root/("window-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("window-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
         fs::path result;
         try{result=coordinator.execute(plan);}catch(const std::exception &error){throw std::runtime_error("window case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());}
         auto expected=item.sql;const auto replacement=item.empty?"(SELECT * FROM "+scan+" WHERE false)":scan;
@@ -1875,7 +1876,7 @@ void advanced_aggregate_stages(const fs::path &root,const Worker &first,const Wo
                 }require(erased,"advanced aggregate selected output not found");
             }return true;
         };
-        NetworkCoordinator coordinator(root/("advanced-aggregate-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("advanced-aggregate-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
         const auto result=coordinator.execute(plan);auto expected=item.sql;
         for(uint32_t port=1;port<=inputs.size();++port) {
             const auto name="cspark_fragment_input_"+std::to_string(port)+"()";
@@ -1998,7 +1999,7 @@ void set_operation_stages(const fs::path &root,const Worker &first,const Worker 
                 require(erased,"selected set producer output not found");
             }return true;
         };
-        NetworkCoordinator coordinator(root/("set-operation-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("set-operation-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
         const auto result=coordinator.execute(plan);auto expected=item.sql;
         for(uint32_t side=0;side<2;++side) {
             const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
@@ -2125,7 +2126,7 @@ void object_source_stages(const fs::path &root,const Worker &first,const Worker 
             }
             return true;
         };
-        NetworkCoordinator coordinator(root/("object-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("object-job-"+std::to_string(number)),{first.endpoint,second.endpoint},{},hooks);
         const auto result=coordinator.execute(plan);auto expected=item.sql;
         for(uint32_t side=0;side<item.sources;++side) {
             const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
@@ -2181,7 +2182,7 @@ void values_stages(const fs::path &root,const Worker &first,const Worker &second
             require(rejected,"Task20 Worker accepted VALUES");
         }
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)require(task.inputs.empty(),"source-free VALUES acquired file input");
-        NetworkCoordinator coordinator(root/("values-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("values-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         const auto result=coordinator.execute(decode_plan(encode_plan(plan,"values"),"values"));
         require(scalar(oracle,"WITH expected AS ("+sql+"), actual AS (SELECT * FROM read_parquet("+sql_string(result.string())+")) SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) d")==0,"VALUES Worker bag/type mismatch");
     }
@@ -2265,7 +2266,7 @@ void range_sort_stages(const fs::path &root,const Worker &first,const Worker &se
             const bool recovery=bag==0 && !descending && nulls_first;std::atomic<bool> removed{false};SchedulingHooks hooks;
             if(recovery)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity){if(identity.stage_id==sort_stage && identity.attempt_id==0 && !removed.exchange(true)){const TaskIdentity producer{identity.query_id,route_stage,0,0};bool erased=false;for(const auto *worker:{&first,&second}){const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/output_file_name(TaskOperation::LocalPlan,0,0);if(fs::exists(path)){require(fs::remove(path),"failed to remove selected Range route bucket");erased=true;break;}}require(erased,"Range repair fixture could not locate selected bucket");}return true;};
             NetworkOptions options;options.aqe_enabled=false;
-            NetworkCoordinator coordinator(root/("range-sort-"+std::to_string(number++)),{first.endpoint,second.endpoint},options,hooks);
+            cspark::test::RegisteredCoordinator coordinator(root/("range-sort-"+std::to_string(number++)),{first.endpoint,second.endpoint},options,hooks);
             const auto output=coordinator.execute(plan);
             const auto expected="SELECT v AS label,k AS original_key FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+order;
             require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(output.string())+")")==ordered_rows(oracle,expected),"Range sort changed full global row order case "+std::to_string(number));
@@ -2275,7 +2276,7 @@ void range_sort_stages(const fs::path &root,const Worker &first,const Worker &se
                 plan_table_output(writing,target);
                 require(encode_native_task_fragment(*writing.stages.back().native_fragment)==original,"Range table handoff rewrote the actual computation schema/payload");
                 for(const auto &task:writing.stages.back().tasks){const auto spec=plan_task_spec(writing,writing.stages.back(),task,{"range-table",writing.result_stage,task.id,0},root/"range-table-spec");require(required_task_protocol(spec)==28 && spec.table_output && spec.table_output->schema==target,"Range table intent lost Task28 or target field mapping");}
-                NetworkCoordinator table(root/"range-table-output",{first.endpoint,second.endpoint},options);
+                cspark::test::RegisteredCoordinator table(root/"range-table-output",{first.endpoint,second.endpoint},options);
                 const auto candidates=table.execute_table(writing);require(candidates.size()==writing.stages.back().tasks.size(),"Range table handoff lost selected bucket tasks");
                 std::string files="[";uint64_t rows=0;
                 for(const auto &candidate:candidates){require(candidate.table_output && candidate.operation==TaskOperation::LocalPlan && candidate.outputs.size()==1,"Range table handoff lost single-file native table purpose");const auto &file=candidate.outputs[0];rows+=file.rows;if(files.size()>1)files+=',';files+=sql_string(file.path.string());require(scalar(oracle,"SELECT count(*) FROM parquet_schema("+sql_string(file.path.string())+") WHERE (name='target_label' AND field_id=501) OR (name='target_key' AND field_id=907)")==2,"Range candidate Parquet lost target names/field IDs");}
@@ -2345,7 +2346,7 @@ void auto_join_stages(const fs::path &root,const Worker &first,const Worker &sec
         } else require(consumer.native_fragment->partitioning.scope==NativePartitionScope::HashJoin && !selected_policy,
             "unknown statistics/forced Shuffle selected Auto Broadcast");
         NetworkOptions network;network.aqe_enabled=false;
-        NetworkCoordinator coordinator(root/("auto-join-"+std::to_string(index)),{first.endpoint,second.endpoint},network);
+        cspark::test::RegisteredCoordinator coordinator(root/("auto-join-"+std::to_string(index)),{first.endpoint,second.endpoint},network);
         const auto output=coordinator.execute(plan);
         const auto expected="SELECT l.label,l.k,r.amount,r.n FROM read_parquet(["+sql_string(scenario.left.string())+","+sql_string(scenario.left.string())+"]) l INNER JOIN read_parquet("+sql_string(scenario.right.string())+") r ON l.k=r.k";
         require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
@@ -2364,7 +2365,7 @@ void auto_join_stages(const fs::path &root,const Worker &first,const Worker &sec
         require(fragment.partitioning.scope==(automatic?NativePartitionScope::BroadcastJoin:NativePartitionScope::HashJoin) && native_task_protocol(fragment)==26,"computed string key did not retain direct Task26 Hash/Broadcast proof");
         require(fragment.output_schema.size()==4 && fragment.output_schema[0].name=="original_left" && fragment.output_schema[2].name=="original_right" && fragment.output_schema[1].type.kind==TypeKind::BigInt && fragment.output_schema[3].type.kind==TypeKind::Double,"computed hidden keys changed asymmetric public output");
         NetworkOptions network;network.aqe_enabled=false;
-        NetworkCoordinator coordinator(root/("computed-key-"+std::to_string(nullsafe)+"-"+std::to_string(automatic)),{first.endpoint,second.endpoint},network);
+        cspark::test::RegisteredCoordinator coordinator(root/("computed-key-"+std::to_string(nullsafe)+"-"+std::to_string(automatic)),{first.endpoint,second.endpoint},network);
         const auto output=coordinator.execute(plan);
         const auto expected=projection+"FROM read_parquet(["+sql_string(computed_left.string())+","+sql_string(computed_left.string())+"]) l JOIN read_parquet("+sql_string(computed_right.string())+") r ON "+predicate;
         require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,"computed lower/nullsafe key changed NULL/duplicate bag across Exchange");
@@ -2437,7 +2438,7 @@ void adaptive_skew_stages(const fs::path &root,const Worker &first,const Worker 
     };
     NetworkOptions options;options.native_adaptive_inspector=inspect_native_adaptive_join;
     const auto job=root/"adaptive-skew";
-    NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint},options,hooks);
+    cspark::test::RegisteredCoordinator coordinator(job,{first.endpoint,second.endpoint},options,hooks);
     const auto output=coordinator.execute(plan);
     size_t selected=0;
     for(const auto &attempt:coordinator.attempts())selected+=attempt.identity.stage_id==consumer.id && attempt.state=="selected";
@@ -2496,7 +2497,7 @@ void adaptive_join_stages(const fs::path &root,const Worker &first,const Worker 
         options.aqe_enabled=mode!=0;options.aqe_rules={};
         options.aqe_rules.skew=mode==3;options.aqe_rules.coalesce=mode==2;options.aqe_rules.broadcast=mode==3;
         const auto job=root/("adaptive-join-"+std::to_string(mode));
-        NetworkCoordinator coordinator(job,{first.endpoint,second.endpoint},options);
+        cspark::test::RegisteredCoordinator coordinator(job,{first.endpoint,second.endpoint},options);
         const auto output=coordinator.execute(decode_plan(encode_plan(plan,"adaptive-join"),"adaptive-join"));
         require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
             "native adaptive Join changed duplicate/NULL result bag");
@@ -2588,7 +2589,7 @@ void join_strategy_stages(const fs::path &root,const Worker &first,const Worker 
                         }return true;
                     };
                 }
-                NetworkCoordinator coordinator(root/("join-strategy-"+std::to_string(case_id++)),{first.endpoint,second.endpoint},{},hooks);
+                cspark::test::RegisteredCoordinator coordinator(root/("join-strategy-"+std::to_string(case_id++)),{first.endpoint,second.endpoint},{},hooks);
                 const auto output=coordinator.execute(decode_plan(encode_plan(plan,"join-strategy"),"join-strategy"));
                 if(lost) {
                     size_t repaired=0,invalidated=0;bool fetched=false;
@@ -2651,7 +2652,7 @@ void scan_stages(const fs::path &root,const Worker &first,const Worker &second,D
             try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task24 Worker accepted native row ranges");
         }
-        NetworkCoordinator coordinator(root/("scan-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("scan-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         const auto output=coordinator.execute(decode_plan(encode_plan(plan,"scan"),"scan"));
         auto expected=queries[number];expected.replace(expected.find("scan"),4,scan);
         require(scalar(oracle,"WITH e AS ("+expected+"),a AS (SELECT * FROM read_parquet("+sql_string(output.string())+")) SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,
@@ -2662,7 +2663,7 @@ void scan_stages(const fs::path &root,const Worker &first,const Worker &second,D
     packed.source_partitioner=[&](const TableDefinition &fixed){return plan_source_partitions(fixed,policy);};
     const auto plan=compile_native_sql("SELECT k,n FROM scan",{{"scan",source}},5,packed);
     require(plan.stages.front().tasks.size()==1 && plan.stages.front().tasks[0].inputs.size()==3,"native scan did not pack whole files and duplicates");
-    NetworkCoordinator coordinator(root/"scan-packed",{first.endpoint,second.endpoint});
+    cspark::test::RegisteredCoordinator coordinator(root/"scan-packed",{first.endpoint,second.endpoint});
     const auto output=coordinator.execute(plan);
     require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(output.string())+")")==12003,"native packed scan lost duplicate files");
     std::cout<<"native scan scenario=restore-contract-rejections"<<std::endl;
@@ -2739,7 +2740,7 @@ void generator_stages(const fs::path &root,const Worker &first,const Worker &sec
                 require(rejected,"Task23 Worker accepted streaming generator");capability=true;
             }
         }
-        NetworkCoordinator coordinator(root/("generator-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("generator-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         if(number==3) {
             bool failed=false;try{coordinator.execute(plan);}catch(const std::exception &error){failed=std::string(error.what()).find("interval cannot be 0")!=std::string::npos;}
             require(failed,"streaming zero step was not rejected");continue;
@@ -2820,7 +2821,7 @@ void subquery_stages(const fs::path &root,const Worker &first,const Worker &seco
                 }return true;
             };
         }
-        NetworkCoordinator coordinator(root/("subquery-job-"+std::to_string(i)),{first.endpoint,second.endpoint},{},hooks);
+        cspark::test::RegisteredCoordinator coordinator(root/("subquery-job-"+std::to_string(i)),{first.endpoint,second.endpoint},{},hooks);
         std::optional<fs::path> result;bool failed=false;
         try{result=coordinator.execute(decode_plan(encode_plan(plan,"subquery"),"subquery"));}catch(const std::exception &error){
             if(!item.error)throw;failed=std::string(error.what()).find("More than one row")!=std::string::npos;
@@ -2867,7 +2868,7 @@ void raw_sql_stages(const fs::path &root,const Worker &first,const Worker &secon
         "SELECT e.k,e.v=ANY(SELECT q.v FROM events q WHERE q.k=e.k) AS marker FROM events e ORDER BY e.k NULLS FIRST,e.v NULLS FIRST"
     }) {
         const auto plan=compile_native_sql(sql,fixed,3);const auto wire=encode_plan(plan,"raw-sql");
-        NetworkCoordinator coordinator(root/("raw-sql-"+std::to_string(index++)),{first.endpoint,second.endpoint});
+        cspark::test::RegisteredCoordinator coordinator(root/("raw-sql-"+std::to_string(index++)),{first.endpoint,second.endpoint});
         const auto actual=coordinator.execute(decode_plan(wire,"raw-sql"));
         require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw native SQL diverged from fixed DuckDB oracle: "+sql);
     }
@@ -2875,7 +2876,7 @@ void raw_sql_stages(const fs::path &root,const Worker &first,const Worker &secon
     const std::string sql="SELECT e.k,e.v FROM events e LEFT JOIN labels l ON FALSE ORDER BY e.k NULLS FIRST,e.v NULLS FIRST";
     const auto plan=compile_native_sql(sql,objects,3);size_t uris=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)uris+=!input.uri.empty() && !input.empty;
     require(uris==1,"raw outer Join fallback dropped its fixed object URI");
-    NetworkCoordinator coordinator(root/"raw-sql-outer-object",{first.endpoint,second.endpoint});const auto actual=coordinator.execute(plan);
+    cspark::test::RegisteredCoordinator coordinator(root/"raw-sql-outer-object",{first.endpoint,second.endpoint});const auto actual=coordinator.execute(plan);
     require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw SQL outer object fallback lost rows");
 }
 void run(const fs::path &executable,const fs::path &root) {

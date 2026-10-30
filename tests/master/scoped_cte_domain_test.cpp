@@ -1,4 +1,4 @@
-#include "../../src/master/planning/domain_lowering.hpp"
+#include "../../tests/legacy/master/domain_lowering.hpp"
 #include "cspark/plan/bound_subquery.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/executor.hpp"

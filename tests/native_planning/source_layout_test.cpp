@@ -1,3 +1,4 @@
+#include "cspark/plan/bound_plan.hpp"
 #include <unistd.h>
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"

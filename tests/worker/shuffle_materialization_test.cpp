@@ -1,6 +1,7 @@
+#include "../registered_cluster_fixture.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -180,7 +181,7 @@ void external_cluster_contract(const fs::path &root) {
             for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;
         require(hash,"external fixture did not exercise typed Hash Shuffle");
         const auto started=Clock::now();
-        NetworkCoordinator query(root/name,workers,options);
+        cspark::test::RegisteredCoordinator query(root/name,workers,options);
         const auto output=query.execute(plan); const auto elapsed=seconds(started);
         const auto expected=scenario==0 ? "SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) total FROM "+scan(inputs)+" GROUP BY user_id" :
             "SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";

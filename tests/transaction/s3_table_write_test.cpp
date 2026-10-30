@@ -1,3 +1,4 @@
+#include "../registered_cluster_fixture.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/catalog/catalog.hpp"
@@ -39,7 +40,7 @@ int main(int argc, char **argv) {
             if (source.empty_source) stage.tasks.push_back({0,{{{},{},{},true}}, {0, 0}});
             plan.partition_count=std::max<uint32_t>(2,id);
             plan.stages={stage};
-            cspark::NetworkCoordinator coordinator(argv[2],workers);
+            cspark::test::RegisteredCoordinator coordinator(argv[2],workers);
             cspark::LocalAppendRequest request{"orders",target.revision,options.at("--request-id"),
                 std::stoll(options.at("--snapshot-id")),std::stoll(options.at("--timestamp-ms")),"",
                 std::filesystem::absolute(options.at("--write-directory")).lexically_normal(),
@@ -91,7 +92,7 @@ int main(int argc, char **argv) {
             stage.tasks = {{0, {{{}, {}, "s3://cspark-test/resume-fast.parquet", false}}, {0, 0}},
                            {1, {{{}, {}, "s3://cspark-test/resume-slow.parquet", false}}, {1, 0}}};
             plan.stages = {stage};
-            cspark::NetworkCoordinator coordinator(argv[3], {cspark::Endpoint::parse(argv[4])});
+            cspark::test::RegisteredCoordinator coordinator(argv[3], {cspark::Endpoint::parse(argv[4])});
             cspark::InsertRecoveryContext context{coordinator.query_id(), cspark::Endpoint::parse(argv[2]), target.table_id,
                 {"orders", target.revision, "remote-resume", 117, std::stoll(argv[7]), "",
                  std::filesystem::absolute(argv[5]).lexically_normal(), std::filesystem::absolute(argv[6]).lexically_normal()},

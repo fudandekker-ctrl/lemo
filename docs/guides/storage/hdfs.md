@@ -21,7 +21,7 @@ auto bytes = reader.read_range("hdfs://warehouse/data/part.parquet", 4096, 8192)
 
 ## 验证与剩余工作
 
-此测试是协议契约验证，不是真实 HDFS 集群验证。真实单机服务另由 `scripts/test_real_hdfs.py` 验证；TLS、认证、HA 和多机性能仍未验证。
+此测试是协议契约验证，不是真实 HDFS 集群验证。旧真实服务脚本依赖独立 CLI，已随入口退役；常驻主链的真实服务验证需另补；TLS、认证、HA 和多机性能仍未验证。
 
 Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调用该执行入口时在本进程读取。HdfsFileIO、Catalog URI 校验与 SQL 存储选择已接入。已验证独立 Catalog/Worker/CLI 进程的空表和非空 Iceberg 查询，以及 Worker 短读失败后重跑；Worker RPC 取消已通过停顿读取测试，真实单机 HDFS 另有历史验收，HDFS 写入未实现。
 

@@ -6,7 +6,6 @@ namespace cspark {
 // a separately decoded, codec-validated snapshot; callers cannot mint evidence
 // from arbitrary plans or mutable expression aliases.
 class ValidatedAdaptivePlan {
-    friend class AdaptivePlanWriter;
     friend class AdaptivePlanState;
     friend class MaterializationState;
     ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query) : plan_(plan), query_(query) {}

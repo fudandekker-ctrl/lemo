@@ -1,4 +1,4 @@
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/executor/executor.hpp"
@@ -86,7 +86,7 @@ int main(int argc,char **argv){
             const auto run=[&](NativeJoinKind kind,const std::string &strategy,bool empty_build,const std::string &name,const std::vector<std::string> &extra=std::vector<std::string>{}){
                 const auto bound=root/(name+".bound");{std::ofstream out(bound);out<<encode_bound_plan(query(schema,kind));}
                 const auto build=empty_build?empty:right;
-                std::vector<std::string> options{"--bound-plan",bound.string(),"--table","left_input="+left.string(),"--table","left_input="+left.string(),"--table","right_input="+build.string(),"--partitions","3","--scan-max-bytes","1","--scan-open-cost-bytes","0","--join-strategy",strategy};
+                std::vector<std::string> options{"--native-query",bound.string(),"--table","left_input="+left.string(),"--table","left_input="+left.string(),"--table","right_input="+build.string(),"--partitions","3","--scan-max-bytes","1","--scan-open-cost-bytes","0","--join-strategy",strategy};
                 options.insert(options.end(),extra.begin(),extra.end());
                 std::vector<std::string> explain{argv[1],"explain"};explain.insert(explain.end(),options.begin(),options.end());const auto shown=launch(explain,root/(name+"-explain.log"));check(shown.first==0,"native Join explain failed: "+shown.second);
                 if(!empty_build && (kind==NativeJoinKind::Inner || kind==NativeJoinKind::Left)){
@@ -111,29 +111,21 @@ int main(int argc,char **argv){
             check(protected_rules.find("mandatory right-build protection")!=std::string::npos &&
                 protected_rules.find("filter-pushdown=off")!=std::string::npos,"CLI native optimizer effective settings missing");
             for(const auto &request:std::vector<std::pair<std::string,std::string>>{{"--optimizer-rule","range-sort=on"},{"--projection-normalization","off"}}){
-                const auto denied=launch({argv[1],"explain","--bound-plan",(root/"shuffle-inner.bound").string(),"--table","left_input="+left.string(),"--table","right_input="+right.string(),request.first,request.second},root/(request.first+"-native.log"));
+                const auto denied=launch({argv[1],"explain","--native-query",(root/"shuffle-inner.bound").string(),"--table","left_input="+left.string(),"--table","right_input="+right.string(),request.first,request.second},root/(request.first+"-native.log"));
                 check(denied.first!=0 && denied.second.find("legacy optimizer rule")!=std::string::npos,"explicit legacy default-valued rule silently ignored by native entry");
             }
-            // main's SQL frontend requires a resident PG service; --sql-compat
-            // belongs to coordinator-serve. Select the legacy compiler directly
-            // with a saved ordinary source plan, independent of frontend DSN.
-            const auto legacy_bound=root/"legacy-source.bound";
-            {std::ofstream out(legacy_bound);out<<encode_bound_plan(source_binding("left_input",TableDefinition({left},schema)));}
-            const auto display=launch({argv[1],"bound-plan-show",legacy_bound.string()},root/"legacy-show.log");
-            check(display.first==0 && display.second.find("CSPARK_BOUND_PLAN")!=std::string::npos,"historical codec display failed");
-            const auto implicit=launch({argv[1],"explain","--bound-plan",legacy_bound.string(),"--table","left_input="+left.string()},root/"implicit-history.log");
-            check(implicit.first!=0 && implicit.second.find("--historical-bound-plan")!=std::string::npos,"normal entry silently compiled historical plan");
-            const auto wrong_history=launch({argv[1],"explain","--historical-bound-plan",(root/"shuffle-inner.bound").string(),"--table","left_input="+left.string(),"--table","right_input="+right.string()},root/"native-in-history.log");
-            check(wrong_history.first!=0 && wrong_history.second.find("non-native artifact")!=std::string::npos,"historical entry accepted new native query");
-            const auto legacy=launch({argv[1],"explain","--table","left_input="+left.string(),"--historical-bound-plan",legacy_bound.string(),"--optimizer-rule","range-sort=on","--projection-normalization","off"},root/"legacy-optimizer.log");
-            check(legacy.first==0,"legacy optimizer option behavior changed: "+legacy.second);
-            const auto wrong_entry=launch({argv[1],"explain","--table","left_input="+left.string(),"--historical-bound-plan",legacy_bound.string(),"--native-optimizer-rule","top-n=off"},root/"legacy-native-optimizer.log");
-            check(wrong_entry.first!=0 && wrong_entry.second.find("requires native planning")!=std::string::npos,"native optimizer flag silently ignored by legacy entry");
+            // Metadata and retired historical commands cannot enter native execution.
+            const auto binding_file=root/"source.binding";
+            {std::ofstream out(binding_file);out<<encode_source_binding(source_binding("left_input",TableDefinition({left},schema)));}
+            const auto implicit=launch({argv[1],"explain","--native-query",binding_file.string(),"--table","left_input="+left.string()},root/"metadata-as-query.log");
+            check(implicit.first!=0 && implicit.second.find("native query")!=std::string::npos,"metadata accepted as native query");
+            const auto retired=launch({argv[1],"explain","--historical-bound-plan",binding_file.string()},root/"retired-history.log");
+            check(retired.first!=0,"retired historical entry accepted");
             run(NativeJoinKind::Inner,"broadcast-right",true,"empty-inner");run(NativeJoinKind::Left,"broadcast-right",true,"empty-left");
             for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){const auto shown=run(kind,"broadcast-right",false,kind==NativeJoinKind::Right?"right-fallback":"full-fallback");check(!exchanges(shown).second,"illegal right build used broadcast");check((shown.find("BroadcastRight")!=std::string::npos || shown.find("broadcast-right")!=std::string::npos) && shown.find("fallback")!=std::string::npos,"illegal right-build hint lost its fallback explanation");}
             auto single=query(schema,NativeJoinKind::Inner);single.relational->relations.resize(1);auto &single_block=single.native_blocks[0];single_block.inputs.resize(1);single_block.joins.resize(1);single_block.join_root=1;single_block.projections.resize(2);single_block.output_schema.resize(2);single.relational->output_schema=single_block.output_schema;
             const auto single_file=root/"single.bound";{std::ofstream out(single_file);out<<encode_bound_plan(single);}
-            const auto refused=launch({argv[1],"explain","--bound-plan",single_file.string(),"--table","left_input="+left.string(),"--join-strategy","broadcast-right"},root/"single.log");check(refused.first!=0 && (refused.second.find("Join")!=std::string::npos || refused.second.find("join")!=std::string::npos),"single-source broadcast hint was silently ignored");
+            const auto refused=launch({argv[1],"explain","--native-query",single_file.string(),"--table","left_input="+left.string(),"--join-strategy","broadcast-right"},root/"single.log");check(refused.first!=0 && (refused.second.find("Join")!=std::string::npos || refused.second.find("join")!=std::string::npos),"single-source broadcast hint was silently ignored");
         }
         fs::remove_all(root);std::cout<<"PASS native CLI Join strategies, actual Exchanges and two-Worker NULL/duplicate/empty bags\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<"\nretained "<<root<<'\n';return 1;}

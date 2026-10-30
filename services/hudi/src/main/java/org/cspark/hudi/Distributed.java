@@ -2,7 +2,6 @@ package org.cspark.hudi;
 
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericRecord;
-import org.apache.hudi.client.HoodieJavaWriteClient;
 import org.apache.hudi.client.WriteStatus;
 import org.apache.hudi.client.common.HoodieJavaEngineContext;
 import org.apache.hudi.common.engine.TaskContextSupplier;
@@ -138,35 +137,5 @@ final class Distributed {
             rows += stat.getNumWrites(); WriteStatus status = new WriteStatus(); status.setStat(stat); statuses.add(status);
         }
         require(rows == expectedRows, "native receipt incomplete"); return statuses;
-    }
-    static List<WriteStatus> run(HoodieJavaWriteClient<OverwriteWithLatestAvroPayload> client, Path table, Path dir, Properties p, Schema s, Path input, int rows) throws Exception {
-        String instant = p.getProperty("instant"); Path epoch = dir.resolve(instant); directories(epoch);
-        Properties e = new Properties(); e.setProperty("table", table.toString()); e.setProperty("schema", s.toString()); e.setProperty("instant", instant);
-        List<String> workers = Arrays.asList(p.getProperty("distributed.workers").split(","));
-        require(workers.size() >= 2 && workers.size() <= 32 && new HashSet<>(workers).size() == workers.size(), "requires 2..32 distinct Workers");
-        e.setProperty("tasks", "2"); e.setProperty("active", "true"); save(epoch.resolve("epoch.properties"), e);
-        client.initTable(WriteOperationType.BULK_INSERT, Option.of(instant));
-        client.preWrite(instant, WriteOperationType.BULK_INSERT, meta(table)); client.transitionInflight(instant);
-        List<String> command = new ArrayList<>(List.of(p.getProperty("distributed.binary"), "hudi-dispatch", epoch.toString(), input.toString())); command.addAll(workers);
-        Process dispatcher = new ProcessBuilder(command).inheritIO().start();
-        require(dispatcher.waitFor() == 0, "distributed write failed; retain operation and resume");
-        seal(epoch); // Also excludes late workers before native finalize/commit.
-        List<String> selected = Files.readAllLines(epoch.resolve("selected.txt")); require(selected.size() == 2, "native selection incomplete");
-        Set<String> tasks = new HashSet<>(); List<WriteStatus> result = new ArrayList<>(); long total = 0;
-        for (String line : selected) {
-            String[] parts = line.split(" "); require(parts.length == 2, "invalid native selection");
-            Properties task = load(task(epoch, parts[0])); require(tasks.add(task.getProperty("task")), "duplicate selected native task");
-            long n = Long.parseLong(parts[1]); result.addAll(verify(epoch, parts[0], n)); total += n;
-        }
-        require(tasks.equals(Set.of("0", "1")) && total == rows, "native selection coverage mismatch"); return result;
-    }
-    static void command(String[] args) throws Exception {
-        Path epoch = path(args[1]);
-        switch(args[0]) {
-            case "distributed-reserve": require(args.length == 5, "reserve EPOCH ID TASK ATTEMPT"); reserve(epoch, args[2], Integer.parseInt(args[3]), Integer.parseInt(args[4])); break;
-            case "distributed-attempt": require(args.length == 4, "attempt EPOCH ID INPUT"); attempt(epoch, args[2], path(args[3])); break;
-            case "distributed-verify": require(args.length == 4, "verify EPOCH ID ROWS"); verify(epoch, args[2], Long.parseLong(args[3])); break;
-            default: throw new IllegalArgumentException("unknown distributed command");
-        }
     }
 }

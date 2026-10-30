@@ -34,9 +34,9 @@
 |---|---|---|
 | `include/cspark/plan/dataset.hpp` | Dataset 携带 `operation/local_sql`；分区输入使用 Stage/Task 生产者引用 | 分开数据集合、转换及生成关系；计算图阶段只表达逻辑依赖 |
 | `src/master/planning/dataset.cpp` | `dependencies.size() <= 1`；基本一个 Dataset 生成一个 Stage | 多输入依赖、分区映射、窄依赖收集与真正 Stage 划分 |
-| `include/cspark/plan/bound_plan.hpp` | 线性单来源公共计划 | 为范围内的多来源/多输入查询扩展类型化表达和稳定字段引用 |
+| `tests/legacy/include/cspark/plan/bound_plan.hpp` | 线性单来源公共计划 | 为范围内的多来源/多输入查询扩展类型化表达和稳定字段引用 |
 | `include/cspark/plan/plan.hpp` | 全局 `partition_count`；扁平输入列表及 `left_input_count` | Exchange 独立布局、端口化输入、逻辑读取规格和局部计划引用 |
-| `src/master/planning/logical.cpp` | 受限原生 Hash/Broadcast Join 另走拼装路径 | 保留其行为与测试，迁入统一计算图/Stage 规划 |
+| `tests/legacy/master/logical.cpp` | 受限原生 Hash/Broadcast Join 另走拼装路径 | 保留其行为与测试，迁入统一计算图/Stage 规划 |
 | `src/master/query/coordinator.cpp` | `make_request` 绑定已选块；repair 重算生产者 | 使用新读取规格重新绑定，复用既有轮次、预算和取消/发布围栏 |
 | `src/master/scheduling/network_scheduler.cpp` | 固定任务集运行，失败时排空在途任务再同步修复上游 | 保留资源/FIFO 约束，不让新计划适配重新制造依赖等待环 |
 | `src/worker/task_execution.cpp` | 创建 input/left_input/right_input view，再执行 `spec.local_sql` | 类型化输入端口、DuckDB 原生局部计划与候选端口输出 |

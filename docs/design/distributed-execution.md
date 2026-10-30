@@ -261,7 +261,7 @@ Dataset 到 RDD 是分布式规划，不是把一个类改名。一个数据转�
 | Attempt | 一次 Task 执行身份、节点绑定及运行状态 | 改写 Task 的计算语义 |
 | 有效物化结果 | 已选 Attempt 的完整输出、位置、摘要与统计 | 另一份计算定义或输出选择策略 |
 
-多输入、多输出、分支与共享引用是图能力，不依赖新增特定算子；是否共享实际执行由规划明确，不由引用次数隐含决定。算子和类型按需扩展。正常 PG 通过 BoundPlan 输出来源契约和组合式类型化算子图；未降低关系语义使用 v7，具体编码及兼容范围见[BoundPlan 契约](../reference/protocols/bound-plan.md)。列绑定只引用直接子节点稳定字段 ID。公共 OperatorContract 集中声明节点元数和 Source/Partition/Keyed/Global 作用域；master 生成显式分布要求，Worker 只构造对应 DuckDB 原生算子。当前 Sort/Limit 为 Global，通过 Gather 形成单任务，局部计划和保存执行计划均校验计算域。PG 物理 Sort/Join 的隐含顺序不传递为全局 SQL 保证；分析阶段保存语义排序键，在 Limit 前显式建立排序。扩展位置与验收要求见[算子扩展开发说明](../development/extending-operators.md)。
+多输入、多输出、分支与共享引用由分布式规划明确。正常 PG 提交 NativeQuery，固定 Binder/Planner/Optimizer 处理关系语义，master 生成分布要求、Exchange、Stage 和原生任务片段；来源元数据使用独立 SourceBinding。旧 BoundPlan v7 及其算子图不再是生产交接合同，详见[查询值契约](../reference/protocols/bound-plan.md)。现有 LocalPlan、保存执行计划和 Worker 的算子作用域校验继续承担对应内部契约；这些值的保留不构成第二套 SQL 规划入口。
 
 ### Dependency、Exchange 与 Stage：采用 Spark 机制
 

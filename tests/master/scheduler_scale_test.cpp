@@ -2,7 +2,7 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/dispatch_fence.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "../rpc_fixture.hpp"
@@ -138,8 +138,8 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
                 return result;
             };
         }
-        q->context = scheduler.create_query(name, fs::temp_directory_path() / name, options, hooks, callbacks);
-        q->context->initialize({}, false);
+        q->context = scheduler.create_query(name, options, hooks, callbacks);
+        q->context->initialize();
         std::vector<RemoteTask> tasks;
         for (unsigned task = i; task < total; task += concurrency) tasks.push_back(request(name, task));
         q->context->submit_tasks({1, 1}, std::move(tasks)); queries.push_back(std::move(state));

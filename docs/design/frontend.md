@@ -183,7 +183,7 @@ adapter 复用窄值描述承载来源、字段、比较和投影，采用独立
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
 原生 v2/v3/v4/v5/v6/v7/v8 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
-旧 BoundPlan lowering 显式拒绝原生标记；旧保存值仅在明确的历史入口读取/编译，不作为正常业务编译失败后的后备。
+生产入口只接受 NativeQuery；SourceBinding 与 INSERT 目标独立。旧 BoundPlan reader/lowering 仅在测试库保留，不提供用户历史执行或失败回退入口。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
 [聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)及
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
@@ -243,7 +243,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 - PG core 补丁：Portal 策略、分派回调、业务计划标记、Executor 围栏、清理及 EXPLAIN 分派。
 - resident.c：PG hook、业务归属、权限和能力门禁、Foreign Table 元信息映射；保留改写/常量折叠前检查。
 - plan_adapter.c：PG Query/Plan/Expr → 纯 C 描述；分析阶段调用共享定型并映射结果描述，执行准备阶段转换实际计划和参数。
-- pg_operator_graph.cpp：纯 C 算子描述 → 公共 BoundPlan（存在未降低语义时为 v7）；pg_adapter.cpp 保留旧描述兼容。无 PG 内部对象。
+- pg_adapter.cpp：owned native Query/分析描述、来源绑定、保存计划解码和 INSERT 包装；正常语义分析交固定 Binder。旧图转换及手写类型推导仅属于 tests/frontend/pg_graph_fixture.cpp，不进入生产前端。
 - runtime.c：Portal 私有状态、结果描述/Slot、限行/EOF、DestReceiver 调用及幂等清理，无业务 EState/PlanState。
 - pg_gateway.cpp：后端 RPC、固定上下文、查询/游标身份、批次序号、续租、取消和释放。
 - 公共模块：类型、Schema、SourceSnapshot、查询计划/表达式和协议；Stage/Task 与运行状态仍归后端。
@@ -252,7 +252,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
 
-聚合适配保留原函数身份、参数、DISTINCT、FILTER、类型与可空性，结果签名须与缓存 Describe 和 Portal 一致。master 按完整聚合调用与参数身份建立状态、降低 FILTER 和 AVG 等关系语义，不能将普通 COUNT 与 COUNT DISTINCT 合并。分布、完整组与 partial/merge 选择归 master；具体聚合签名、去重、窗口及参数组合的支持范围由[能力矩阵](../development/capabilities.md)和[聚合契约](../reference/aggregation.md)维护。编译期语义使用 BoundPlan v7，Worker 只接受降低后的可执行 LocalPlan，版本按实际能力选择。
+聚合适配保留原函数身份、参数、DISTINCT、FILTER、类型与可空性，结果签名须与缓存 Describe 和 Portal 一致。master 按完整聚合调用与参数身份建立状态、降低 FILTER 和 AVG 等关系语义，不能将普通 COUNT 与 COUNT DISTINCT 合并。分布、完整组与 partial/merge 选择归 master；具体聚合签名、去重、窗口及参数组合的支持范围由[能力矩阵](../development/capabilities.md)和[聚合契约](../reference/aggregation.md)维护。编译期语义由 NativeQuery 交固定 Binder 处理，Worker 只接受降低后的可执行 LocalPlan，版本按实际能力选择。
 
 <a id="semantic-admission"></a>
 ### 类型语义接入与方言规范化（目标）

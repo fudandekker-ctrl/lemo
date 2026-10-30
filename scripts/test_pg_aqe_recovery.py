@@ -121,7 +121,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             run([binary, 'cluster-drain', endpoint, member[0]])
     directory = root / 'aqe-crash-worker'; directory.mkdir()
     log = (directory / 'worker.log').open('w')
-    worker = subprocess.Popen([str(binary), 'serve', '127.0.0.1', '0', str(directory)], stdout=log, stderr=log)
+    worker = subprocess.Popen([str(binary.parent / 'worker_server_fixture'), 'serve', '127.0.0.1', '0', str(directory)], stdout=log, stderr=log)
     try:
         deadline = time.monotonic() + 10
         while not (directory / 'endpoint').is_file():
@@ -213,7 +213,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             rows, errors, _, _ = client.read_until(b'Z'); assert not rows and errors and errors[0]['C'] == '08006', (rows, errors)
             rejected = subprocess.run([str(binary), 'resume-query', str(job), query, gate.endpoint], text=True, capture_output=True, timeout=10)
             (root/'aqe-crash-resume-rejected.log').write_text(rejected.stdout+rejected.stderr)
-            assert rejected.returncode == 2 and 'cspark serve' in rejected.stderr, (rejected.returncode, rejected.stderr)
+            assert rejected.returncode == 2 and 'coordinator-serve' in rejected.stderr, (rejected.returncode, rejected.stderr)
             assert not (job/'result.parquet').exists() and not (job/'result-remote.txt').exists()
             assert hashlib.sha256(plans[0].read_bytes()).hexdigest() == original_digest
             for name, digest in companion_hashes.items(): assert hashlib.sha256((evidence/name).read_bytes()).hexdigest() == digest

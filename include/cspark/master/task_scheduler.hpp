@@ -5,7 +5,6 @@
 #include "cspark/master/async_work.hpp"
 #include "cspark/master/control_timings.hpp"
 #include <map>
-#include <filesystem>
 #include <memory>
 #include <set>
 #include <tuple>
@@ -50,15 +49,13 @@ struct NetworkSchedulingCallbacks {
 class TaskSchedulerImpl;
 // Query-owned identities, callbacks and event mailbox. Managed queries are
 // advanced exclusively by the master TaskSchedulerImpl, not their callers.
-// Standalone drivers reuse the same transitions for CLI/recovery fixtures.
+// Standalone drivers reuse the same transitions for isolated scheduling fixtures.
 class TaskSchedulerQuery {
 public:
-    TaskSchedulerQuery(std::string query, std::filesystem::path tasks, NetworkOptions options,
+    TaskSchedulerQuery(std::string query, NetworkOptions options,
         SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
-    void initialize(const std::vector<Endpoint> &workers, bool recovering);
-    void restore(std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt,
-        std::vector<RemoteAttempt> history);
+    void initialize();
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     std::vector<TaskSetEvent> poll();
     bool has_background_control() const { return managed_; }
@@ -103,7 +100,6 @@ private:
     std::map<std::string,PushedStatus> pushed_status_;
     std::string query_;
     bool initialized_ = false, stopped_ = false;
-    std::filesystem::path task_directory_;
     NetworkOptions options_;
     SchedulingHooks scheduling_;
     NetworkSchedulingCallbacks callbacks_;
@@ -147,7 +143,7 @@ class TaskSchedulerImpl {
 public:
     TaskSchedulerImpl();
     ~TaskSchedulerImpl();
-    std::shared_ptr<TaskSchedulerQuery> create_query(std::string query, std::filesystem::path tasks,
+    std::shared_ptr<TaskSchedulerQuery> create_query(std::string query,
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
     void status_updates(const SchedulingWorker &worker,const std::vector<TaskStatusUpdate> &updates);

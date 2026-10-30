@@ -78,7 +78,7 @@ M5C本批范围与证据见[原生AQE](native-adaptive-planning.md)；这不是�
 删除的是旧 PG Plan→自有图生成闭包，不按函数名删除正常交接。
 
 保留本地系统/元信息查询的PG处理，不开放未支持的COPY/CTAS/RETURNING/ON CONFLICT等；
-旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。BoundPlan仍作为native信封容器，
+旧BoundPlan/LocalPlan/Task reader不因主链退出而重新解释版本。生产 native 信封已改为独立 NativeQuery，来源和 INSERT 目标改为 SourceBinding；旧 BoundPlan codec/lowering 仅编入测试 fixture 库。
 不以删除整个类型作为完成指标。
 
 ## 基线集成
@@ -612,3 +612,11 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 用户明确要求“合并解决掉……不用跑全部的测试了”。据此停止新增异步增量的剩余检查，不以其它测试替代。79e6f04构建已通过；20261030T034222Z-10d99c9b记录interrupted，已完成并通过的9项为：module_boundaries, transport_rpc, transport_endpoint_reuse, transport_depot_churn, transport_depot_cross_process, master_control, cluster_registry, worker_resources, pg_native_insert。其中原生core/extended与PG后续交互未在该最后异步组合上全部执行，不记作通过。原59项及Console/Hudi增量证据属于同步该异步增量前候选；源码不变的部分可按调用链复用，其余运行验证按用户要求保留缺口。源码/冲突/差异静态检查通过，合并保新异步RPC及原生能力门禁、重试预算和既有状态权威。
 
 本地main在核对干净工作树与祖先关系后，从1c4fedc快进至79eff09；源码已合入，未推送。此后仅追加本交付记录，不再运行测试。最终异步增量未完成的运行验证与历史单次下载超时均按上文如实保留，不将中断报告视为全通过。
+
+## 查询入口收敛（源码改动，未编译/未运行验证）
+
+生产 Worker 入口仅保留 join-worker 注册到常驻 master，删除 Backend 静态端点探测及独立 CLI 业务执行。NativeQuery、SourceBinding、Statement v2 和对应 RPC 消息分离；旧历史执行入口和旧 Statement v1 不再作为生产合同。旧编译器仅用于现有底层测试 fixture，不与生产 master 链接。此轮按用户要求未编译、未运行测试，不能将源码隔离表述为制品验收。
+
+调度对照实际读取 Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 CoarseGrainedSchedulerBackend.scala（RegisterExecutor、makeOffers、removeExecutor）与 TaskSchedulerImplSuite.scala。保留注册成员驱动资源 offers 和失效通知的语义；本项目继续以 Registry 的租约、incarnation/registration 和预留账本为权威，不引入 JVM Backend。未重新核验其他 Spark 调度机制，也未运行上游测试。
+
+Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未完成旧分布式操作的 resume 在新建原生 instant/回滚前明确拒绝，保留原生提交确认和显式 abort。实际核对固定 Hudi 1.0.2 的 [HoodieJavaWriteClient.bulkInsert/commit](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-java-client/src/main/java/org/apache/hudi/client/HoodieJavaWriteClient.java)、[BaseHoodieWriteClient.commitStats/rollback](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/client/BaseHoodieWriteClient.java) 及 [TestHoodieJavaClientOnCopyOnWriteStorage 的 bulk-insert 提交测试](https://github.com/apache/hudi/blob/release-1.0.2/hudi-client/hudi-java-client/src/test/java/org/apache/hudi/client/functional/TestHoodieJavaClientOnCopyOnWriteStorage.java)。保留原生 timeline/commit/rollback 权威，不在本轮实现新的 master Hudi 写入协议，也不宣称原生机制迁移或运行验收；其余 Hudi 机制未重审，上游测试未执行。

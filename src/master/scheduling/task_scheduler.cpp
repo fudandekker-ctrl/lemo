@@ -11,9 +11,9 @@ void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
 }
 }
-TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, std::filesystem::path tasks, NetworkOptions settings,
+TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions settings,
     SchedulingHooks resources, NetworkSchedulingCallbacks hooks, std::unique_ptr<SchedulerBackend> backend)
-    : query_(std::move(query_id)), task_directory_(std::move(tasks)), options_(settings), scheduling_(std::move(resources)), callbacks_(std::move(hooks)),
+    : query_(std::move(query_id)), options_(settings), scheduling_(std::move(resources)), callbacks_(std::move(hooks)),
       backend_(backend ? std::move(backend) : std::make_unique<NetworkSchedulerBackend>(settings.rpc_timeout_ms, scheduling_)) {
     check(!query_.empty(), "scheduler requires query identity");
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
@@ -26,20 +26,11 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, std::filesystem::pa
         options_.task_timeout_ms > 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms > 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
 }
-void TaskSchedulerQuery::initialize(const std::vector<Endpoint> &workers, bool recovering) {
+void TaskSchedulerQuery::initialize() {
     auto lock = lock_state();
     check(!initialized_, "scheduler already initialized");
     initialized_ = true;
-    backend_->initialize(workers, recovering);
-}
-void TaskSchedulerQuery::restore(std::map<std::pair<uint32_t, uint32_t>, uint32_t> attempts,
-    std::vector<RemoteAttempt> restored) {
-    auto lock = lock_state();
-    check(!initialized_ && history_.empty() && next_attempt_.empty(), "scheduler history already initialized");
-    for (const auto &attempt : restored) check(attempt.identity.query_id == query_, "restored attempt belongs to another query");
-    next_attempt_ = std::move(attempts);
-    history_ = std::move(restored);
-    for (size_t i = 0; i < history_.size(); ++i) history_index_[remote_task_key(history_[i].identity)] = i;
+    backend_->initialize();
 }
 void TaskSchedulerQuery::record(size_t index, const std::string &state, const std::string &detail) {
     auto &attempt = history_.at(index);
@@ -352,11 +343,10 @@ TaskSchedulerImpl::~TaskSchedulerImpl() {
         query->detach();
     }
 }
-std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string query,
-    std::filesystem::path tasks, NetworkOptions options, SchedulingHooks resources,
+std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string query, NetworkOptions options, SchedulingHooks resources,
     NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend) {
     check(bool(backend) || bool(resources.discover), "shared scheduler requires registered workers or an injected nonblocking backend");
-    auto context = std::make_shared<TaskSchedulerQuery>(std::move(query), std::move(tasks), options,
+    auto context = std::make_shared<TaskSchedulerQuery>(std::move(query), options,
         std::move(resources), std::move(callbacks), std::move(backend));
     context->managed_ = true;
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;

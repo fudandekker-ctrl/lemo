@@ -1,7 +1,7 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/master/query_service.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/transport/client.hpp"
@@ -32,17 +32,17 @@ int main(){
         setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"telemetry").c_str(),1);
         DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-        const auto plan=source_binding("orders",TableDefinition({file},raw_schema()));const auto wire=encode_bound_plan(plan);
+        const auto plan=legacy_source_binding("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(test::native_query_fixture(plan));
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
         ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
-            [&](const BoundPlan &p,uint32_t partitions,const std::string &role){
+            [&](const NativeQuery &p,uint32_t partitions,const std::string &role){
                 if(role!="reader")throw ClusterQueryError("42501","frontend role not authorized");
                 ++resolved;return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
             },
             {2500,20},[&](const std::vector<std::string> &names,const std::string &role){
-                check(names==std::vector<std::string>{"orders"} && role=="reader","context identity");auto binding=plan;
+                check(names==std::vector<std::string>{"orders"} && role=="reader","context identity");auto binding=source_binding("orders",TableDefinition({file},raw_schema()));
                 if(changed){auto schema=raw_schema();schema[0].type={TypeKind::Integer};binding=source_binding("orders",TableDefinition({file},schema));}
-                return std::vector<BoundPlan>{binding};
+                return std::vector<SourceBinding>{binding};
             });
         // A real master with no registered Workers can explain without admitting
         // any execution. Errors preserve authorization SQLSTATE across the C ABI.
@@ -134,10 +134,10 @@ int main(){
             {std::ofstream blocked(root/"blocked-sink");blocked << "file, not directory";}
             setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"blocked-sink").c_str(),1);
             ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{}, {},5000,
-                [&](const BoundPlan &p,uint32_t partitions,const std::string &){
+                [&](const NativeQuery &p,uint32_t partitions,const std::string &){
                     return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
                 },QueryConsumptionOptions{2500,20,0},
-                [&](const std::vector<std::string> &,const std::string &){return std::vector<BoundPlan>{plan};});
+                [&](const std::vector<std::string> &,const std::string &){return std::vector<SourceBinding>{source_binding("orders",TableDefinition({file},raw_schema()))};});
             WorkerServer limited_worker({"127.0.0.1",0},"127.0.0.1",root/"limited-worker");limited_worker.start();
             WorkerRegistration limited_registration(limited.endpoint(),limited_worker,50);
             const auto limited_endpoint=limited.endpoint().str();

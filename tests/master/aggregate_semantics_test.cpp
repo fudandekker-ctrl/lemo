@@ -1,4 +1,4 @@
-#include "../../src/master/planning/aggregate_semantics.hpp"
+#include "../../tests/legacy/master/aggregate_semantics.hpp"
 #include "cspark/plan/statement.hpp"
 #include <iostream>
 #include <stdexcept>

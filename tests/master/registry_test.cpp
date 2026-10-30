@@ -341,13 +341,10 @@ int main(int argc,char **argv) {
             check(capability_snapshot && capability_snapshot->at(0).worker.task_protocol == inventory.task_protocol,
                 "registry membership snapshot lost Task capability");
             NetworkSchedulerBackend managed_backend(500,hooks);
-            managed_backend.initialize({},false);
+            managed_backend.initialize();
             check(managed_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
                 "managed backend lost membership Task capability");
-            NetworkSchedulerBackend direct_backend(500,{});
-            direct_backend.initialize({worker.endpoint()},false);
-            check(direct_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
-                "fixed endpoint backend did not cache inventory Task capability");
+            rejects([&] { NetworkSchedulerBackend unregistered(500, {}); unregistered.initialize(); });
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             // Priority is applied by TaskSchedulerImpl. The resource ledger
             // only commits capacity atomically, without advisory FIFO probes.

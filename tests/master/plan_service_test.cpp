@@ -1,7 +1,7 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/query_service.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/registration.hpp"
@@ -39,26 +39,26 @@ int main() {
             {{{7,"total",{TypeKind::Decimal,38,0},true},{BoundExprKind::Column,{},2,{},{}}}}}};
         const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolutions{0};
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
-            [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal) {
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal) {
                 ++resolutions;
                 if(principal=="unsupported")throw std::invalid_argument("fixture unsupported planning expression");
                 if(principal=="reject")throw std::runtime_error("fixture planning failure \"quoted\"\nsecond line");
                 if(principal=="broken") {
-                    const auto broken=source_binding("orders",TableDefinition({root/"broken.parquet"},raw_schema()));
+                    const auto broken=legacy_source_binding("orders",TableDefinition({root/"broken.parquet"},raw_schema()));
                     return lower_bound_plan(broken,{{"orders",TableDefinition({root/"broken.parquet"},raw_schema())}},partitions);
                 }
                 check(principal=="reader","unrecognized frontend principal");
-                const std::vector<fs::path> files=bound.nodes.back().kind==BoundNodeKind::Project?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
+                const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
                 return lower_bound_plan(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
             },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
-                return std::vector<BoundPlan>{source_binding("orders",TableDefinition({source},raw_schema()))};
+                return std::vector<SourceBinding>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
         WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
         const auto context=decode_read_context(call("read_context 1 \"reader\" 1 \"orders\""));
-        const auto binding=decode_bound_plan(context.at(0));
+        const auto binding=decode_source_binding(context.at(0));
         check(binding.source_name=="orders" && binding.source_schema==raw_schema(),"read context source");
         rejects([&]{call("read_context 1 \"other\" 1 \"orders\"");});
         rejects([&]{call("read_context 1 \"reader\" 2 \"orders\" \"orders\"");});
@@ -113,7 +113,7 @@ int main() {
         rejects([&]{call(request);});
         rejects([&]{call("status \"bad\"");});
         check(resolutions==1,"invalid submissions reached plan resolver");
-        auto scan_plan=source_binding("orders",TableDefinition({source},raw_schema()));
+        auto scan_plan=legacy_source_binding("orders",TableDefinition({source},raw_schema()));
         const auto cursor_request="submit_cursor_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan));
         check(call(cursor_request)=="accepted" && call(cursor_request)=="accepted","partitioned submission replay");
         rejects([&]{call("submit_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)));});
@@ -293,7 +293,7 @@ int main() {
         fs::path expired_record;
         {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{}, {},5000,
-                [](const BoundPlan &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
+                [](const NativeQuery &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
                 QueryConsumptionOptions{100,10,4096});
             FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));

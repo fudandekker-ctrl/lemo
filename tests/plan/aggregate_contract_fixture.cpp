@@ -60,7 +60,7 @@ int main(int argc,char **argv) {
         if((argc!=4 && argc!=5) || (argc==5 && std::string(argv[4])!="--native")) throw std::invalid_argument("CASE SOURCE OUTPUT [--native]");
         const std::string shape=argv[1];BoundPlan plan;
         if(argc==5)plan=native_service(read_bound_plan(argv[2]),shape);
-        else if(shape=="source") plan=source_binding("orders",discover_parquet_table({argv[2]}));
+        else if(shape=="source") plan=legacy_source_binding("orders",discover_parquet_table({argv[2]}));
         else if(shape=="descriptor") {
             std::ifstream in(argv[2]);std::string name;unsigned pinned=0;SourceSnapshot snapshot;
             in>>std::quoted(name)>>pinned;
@@ -69,11 +69,11 @@ int main(int argc,char **argv) {
             if(!in) throw std::invalid_argument("invalid snapshot descriptor");
             TableDefinition source({},metadata_schema(in));source.snapshot=snapshot;
             in>>std::ws;if(!in.eof())throw std::invalid_argument("trailing descriptor");
-            plan=source_binding(name,source);
+            plan=legacy_source_binding(name,source);
         } else {
             const auto seed=read_bound_plan(argv[2]);
             TableDefinition source({},seed.source_schema);source.snapshot=seed.snapshot;
-            plan=source_binding(seed.source_name,source);plan.format_version=2;
+            plan=legacy_source_binding(seed.source_name,source);plan.format_version=2;
             const auto col=[&](const std::string &name) {
                 for(const auto &f:source.schema)if(f.name==name)return PlanExpression{BoundExprKind::Column,f.type,f.id,{}, {}};
                 throw std::invalid_argument("missing fixture field: "+name);

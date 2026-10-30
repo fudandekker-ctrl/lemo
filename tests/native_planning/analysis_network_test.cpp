@@ -108,14 +108,14 @@ void run(const fs::path &root) {
         [&](const std::string &, uint32_t) -> CompiledQuery {
             ++compiled; throw std::runtime_error("Describe reached SQL compiler");
         }, {}, 5000,
-        [&](const BoundPlan &, uint32_t, const std::string &) -> CompiledQuery {
+        [&](const NativeQuery &, uint32_t, const std::string &) -> CompiledQuery {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
         [&](const std::vector<std::string> &names, const std::string &principal) {
             ++contexts;
             if (principal != "reader") throw ClusterQueryError("42501", "source not authorized");
             require(names == std::vector<std::string>{"orders"}, "source context identity changed");
-            return std::vector<BoundPlan>{source_binding("orders", table)};
+            return std::vector<SourceBinding>{source_binding("orders", table)};
         }, {},
         [&](const StatementPlan &, uint32_t, const std::string &, const std::string &) -> PreparedClusterWrite {
             ++written; throw std::runtime_error("Describe reached write resolver");
@@ -226,7 +226,7 @@ void run(const fs::path &root) {
     require(!execution, "ordinary execution session accepted analysis wire");
     require(contexts == 0, "Describe implicitly refreshed a source context");
     const auto context=client.read_context("reader",{"orders"});
-    require(context.size()==1 && encode_bound_plan(context[0])==encode_bound_plan(source_binding("orders",table)),
+    require(context.size()==1 && encode_source_binding(context[0])==encode_source_binding(source_binding("orders",table)),
             "Describe integration changed the explicit fixed read-context contract");
     rejected_rpc([&] {client.read_context("forbidden",{"orders"});});
     require(compiled == 0 && lowered == 0 && written == 0 && contexts == 2,

@@ -37,7 +37,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct Request {
         std::string id, principal, sql, cursor;
         uint32_t partitions=0;
-        std::optional<BoundPlan> plan, target;
+        std::optional<NativeQuery> plan;
+        std::optional<SourceBinding> target;
         std::vector<std::string> names;
         ResultLimits limits;
         uint64_t sequence=0;
@@ -75,7 +76,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     struct Query {
         std::string id, sql, state="queued", detail, key, sha256;
-        std::optional<BoundPlan> bound_plan, insert_target;
+        std::optional<NativeQuery> bound_plan;
+        std::optional<SourceBinding> insert_target;
         std::optional<cspark::WriteResult> write_result;
         std::string sqlstate="XX000";
         bool publishing=false, partitioned_result=false;
@@ -421,7 +423,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             std::set<std::string> distinct;
             for(const auto &name:names)require(!name.empty() && name.size()<=256 && distinct.insert(name).second,"invalid/duplicate source");
             auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
-            for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i] && !bindings[i].relational,"read context source mismatch");
+            for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i],"read context source mismatch");
                 *response.context.add_bindings()=protobuf::to_wire(bindings[i]);}
             return response;
         }
@@ -435,14 +437,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto id=call.id; identity(id);
             const auto partitions=call.partitions; require(partitions>0 && partitions<=10000,"invalid partitions");
             std::string sql,wire,principal;
-            std::optional<BoundPlan> plan,target;
+            std::optional<NativeQuery> plan; std::optional<SourceBinding> target;
             if (typed) {
                 principal=call.principal;require(!principal.empty() && principal.size()<=256,"invalid frontend principal");
-                require(call.plan.has_value(),"missing query plan");plan=call.plan;validate_bound_plan(*plan);
+                require(call.plan.has_value(),"missing query plan");plan=call.plan;validate_native_query(*plan);
                 require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
                 if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
                     wire=encode_statement(StatementPlan{*plan,target});}
-                else wire=encode_bound_plan(*plan);
+                else wire=encode_native_query(*plan);
             } else {sql=call.sql;require(!sql.empty() && sql.size()<=1024*1024,"invalid SQL");}
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
             const auto found=queries.find(id);
@@ -640,7 +642,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
                 require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
                 require(request->plan().size()<=512*1024,"plan explanation request too large");
-                const auto plan=decode_bound_plan(request->plan());
+                const auto plan=decode_native_query(request->plan());
                 {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
                 const auto compiled=plan_resolver(plan,request->partitions(),request->principal());
                 const auto description=std::string("planning_path ")+(plan.native_query?"native":"legacy")+
@@ -835,7 +837,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto planning_ns=elapsed_ns(planning_started);
             intervals.record("planning",planning_started);
             const auto initialization_started=std::chrono::steady_clock::now();
-            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler,compiled.feedback);
+            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler,compiled.feedback);
             const auto initialization_ns=elapsed_ns(initialization_started);
             intervals.record("initialization",initialization_started);
             {

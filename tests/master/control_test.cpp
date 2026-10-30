@@ -3,7 +3,7 @@
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "cspark/master/scheduling.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/coordinator.hpp"
@@ -168,7 +168,7 @@ public:
     bool close_draining = false, close_unreachable = false;
     std::vector<std::pair<SchedulingWorker, std::string>> close_requests;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
-    void initialize(const std::vector<Endpoint> &, bool) override {}
+    void initialize() override {}
     bool lose_worker = false, worker_lost = false;
     void refresh() override {
         std::lock_guard<std::mutex> lock(mutex);
@@ -235,8 +235,8 @@ void backend_close(const fs::path &root) {
         return PreparedTaskResult{{}, {}, [] {}};
     };
     hooks.event = [](const auto &) {};
-    TaskSchedulerQuery scheduler("closing-query",root,{},resources,hooks,std::move(backend));
-    scheduler.initialize({},false);
+    TaskSchedulerQuery scheduler("closing-query",{},resources,hooks,std::move(backend));
+    scheduler.initialize();
     cancelled = true;
     scheduler.abandon(true);
     check(scheduler.close_query(1), "confirmed close did not cross Backend boundary");
@@ -253,12 +253,12 @@ void backend_close(const fs::path &root) {
             "cleanup changed Worker or Query identity");
     check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
 }
-enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Restored, WorkerLoss, WorkerLossNoDemand };
+enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand };
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None, bool managed = false) {
     fs::create_directories(root);
-    const bool restored = scenario == RecoveryScenario::Restored;
+    const bool preselected = scenario == RecoveryScenario::Preselected;
     const bool worker_loss = scenario == RecoveryScenario::WorkerLoss || scenario == RecoveryScenario::WorkerLossNoDemand;
-    const bool repair_failure = scenario != RecoveryScenario::None && !restored && scenario != RecoveryScenario::WorkerLossNoDemand;
+    const bool repair_failure = scenario != RecoveryScenario::None && !preselected && scenario != RecoveryScenario::WorkerLossNoDemand;
     const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers;
     const bool cancel_during_repair = scenario == RecoveryScenario::Cancel;
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
@@ -302,10 +302,10 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return node;
     };
     auto owner = managed ? std::make_shared<TaskSchedulerImpl>() : nullptr;
-    auto context = owner ? owner->create_query("dag",root / "tasks",{},placement,callbacks,std::move(backend)) :
-        std::make_shared<TaskSchedulerQuery>("dag",root / "tasks",NetworkOptions{},placement,callbacks,std::move(backend));
+    auto context = owner ? owner->create_query("dag",{},placement,callbacks,std::move(backend)) :
+        std::make_shared<TaskSchedulerQuery>("dag",NetworkOptions{},placement,callbacks,std::move(backend));
     auto &scheduler=*context;
-    scheduler.initialize({}, false);
+    scheduler.initialize();
     auto request = [&](uint32_t id) {
         const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
         RemoteTask task;
@@ -317,15 +317,11 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     StageExecutionState journal(plan, "dag");
     DAGScheduler dag(plan, outputs, journal);
     DAGScheduler::Callbacks hooks;
-    std::map<uint32_t, unsigned> restores;
-    hooks.restore = [&](uint32_t id) {
-        check(++restores[id] == 1, "DAG restored saved output more than once");
-        if (restored && id == 10) {
-            ResultManifest result{{"dag",10,0,0},TaskOperation::ScanProject,
-                {{0,"/restored/part-0",1,100}}};
-            outputs.restore({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
-        }
-    };
+    if (preselected) {
+        ResultManifest result{{"dag",10,0,0},TaskOperation::ScanProject,
+            {{0,"/preselected/part-0",1,100}}};
+        outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
+    }
     hooks.make_task = [&](const PlanStage &stage, const PlanTask &) {
         const auto id = stage.id;
         auto work = request(id);
@@ -373,18 +369,22 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         for (const auto &attempt : scheduler.attempts()) check(attempt.identity.attempt_id == 0, "cancelled repair dispatched a new Attempt");
         scheduler.abandon(true); scheduler.detach(); journal.abort(true); return;
     }
-    drive();
+    if (scenario == RecoveryScenario::None || preselected) {
+        // Normal progress needs no output-invalidation observer.
+        auto observer=std::move(hooks.invalidated);
+        drive();
+        hooks.invalidated=std::move(observer);
+    } else drive();
     check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
     check(!fs::exists(root / "tasks"), "memory scheduler wrote recovery records");
     check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");
     check(invalidations == (repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
-    check(restores.size() == plan.stages.size(), "Stage restore hook skipped");
     check(worker_loss_events == (worker_loss ? 1u : 0u), "Worker loss event duplicated or missing");
     if (scenario == RecoveryScenario::WorkerLossNoDemand) {
         check(!gate->producer_recomputed, "completed downstream caused unnecessary upstream repair");
         scheduler.detach(); return;
     }
-    if (restored) check(!gate->launched.count(10), "verified restored Stage was recomputed");
+    if (preselected) check(!gate->launched.count(10), "preselected Stage was recomputed");
     // Final result loss must use the same DAG path, preserve other stages, and
     // allocate a fresh round/Attempt. An old identity cannot invalidate it.
     const auto old_result = outputs.find(40,0)->local.identity;
@@ -421,7 +421,7 @@ public:
     std::set<std::string> active;
     bool executor_loss = false, malformed = false;
     unsigned cancelled = 0;
-    void initialize(const std::vector<Endpoint> &, bool) override {}
+    void initialize() override {}
     void refresh() override {}
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &request) override {
@@ -458,15 +458,15 @@ void retired_rounds(const fs::path &root, bool executor_loss = false, bool manag
     };
     hooks.event = [](const auto &) {};
     auto owner=managed?std::make_shared<TaskSchedulerImpl>():nullptr;
-    auto context=owner?owner->create_query("retire",root/"tasks",{},{},hooks,std::move(backend)):
-        std::make_shared<TaskSchedulerQuery>("retire",root/"tasks",NetworkOptions{},SchedulingHooks{},hooks,std::move(backend));
+    auto context=owner?owner->create_query("retire",{},{},hooks,std::move(backend)):
+        std::make_shared<TaskSchedulerQuery>("retire",NetworkOptions{},SchedulingHooks{},hooks,std::move(backend));
     auto &scheduler=*context;
     const auto event=[&] {
         std::vector<TaskSetEvent> events;
         for(unsigned i=0;i<200 && events.empty();++i)events=scheduler.poll();
         return events;
     };
-    scheduler.initialize({},false);
+    scheduler.initialize();
     auto task = [&](uint32_t id) { return simulated_task("retire",1,id); };
     const auto first = scheduler.submit_tasks({1,1}, executor_loss ? std::vector<RemoteTask>{task(0)} : std::vector<RemoteTask>{task(0),task(1)});
     if(!managed)check(scheduler.poll().empty(), "new tasks completed before dispatch");
@@ -504,7 +504,7 @@ public:
     std::vector<SchedulingNode> nodes{{{"127.0.0.1",1},"old",true,3}, {{"127.0.0.1",1},"new",true,3}};
     unsigned selected = 0;
     bool lost = false;
-    void initialize(const std::vector<Endpoint> &, bool) override {}
+    void initialize() override {}
     void refresh() override {
         if (selected == 2 && !lost) {
             lost = true; nodes[0].alive = false; nodes[0].outputs_lost = true;
@@ -537,8 +537,8 @@ void selected_worker_loss(const fs::path &root) {
         if (!candidates[node].available || candidates[node].occupied >= candidates[node].worker.slots) return {};
         return node;
     };
-    TaskSchedulerQuery scheduler("batch",root / "tasks",{},placement,callbacks,std::move(backend));
-    scheduler.initialize({},false);
+    TaskSchedulerQuery scheduler("batch",{},placement,callbacks,std::move(backend));
+    scheduler.initialize();
     scheduler.submit_tasks({1,1},{simulated_task("batch",1,0),simulated_task("batch",1,1),simulated_task("batch",1,2)});
     unsigned losses = 0;
     std::vector<TaskSetEvent> done;
@@ -568,7 +568,7 @@ void membership_loss_classification() {
     hooks.discover = [&] { return discovered; };
     hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" || valid; };
     NetworkSchedulerBackend backend(500,hooks);
-    backend.initialize({},false);
+    backend.initialize();
     check(backend.workers().at(0).task_protocol == 25 && backend.workers().at(0).descriptor().task_protocol == 25,
         "discover lost Worker capability");
     discovered.clear(); // Drain: no offers, but registration remains valid.
@@ -601,7 +601,7 @@ class AsyncBackend : public SchedulerBackend {
 public:
     std::vector<SchedulingNode> nodes{{{{"127.0.0.1",1},"instance",true,3,"generation"}}};
     AsyncGate *submit_gate=nullptr, *status_gate=nullptr;
-    void initialize(const std::vector<Endpoint> &, bool) override {}
+    void initialize() override {}
     void refresh() override {}
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &) override { if(submit_gate)submit_gate->wait(); }
@@ -620,8 +620,8 @@ void capability_snapshot_query(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
     callbacks.event = [](const auto &) {};
-    TaskSchedulerQuery query("capability-snapshot",root,{}, {},callbacks,std::move(backend));
-    query.initialize({},false);
+    TaskSchedulerQuery query("capability-snapshot",{}, {},callbacks,std::move(backend));
+    query.initialize();
     auto lock = query.lock_state();
     TaskSpec native; native.native_fragment = NativeTaskFragment{};
     native.native_fragment->format_version = 17;
@@ -673,8 +673,8 @@ void callback_scheduler(const fs::path &root) {
     for (unsigned i = 0; i < 12; ++i) {
         const auto id = "callback-" + std::to_string(i);
         auto backend = std::make_unique<CallbackBackend>(); backends.push_back(backend.get());
-        auto query = owner.create_query(id, root / id, {}, {}, callbacks, std::move(backend));
-        query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task(id, 1, 0)});
+        auto query = owner.create_query(id, {}, {}, callbacks, std::move(backend));
+        query->initialize(); query->submit_tasks({1, 1}, {simulated_task(id, 1, 0)});
         queries.push_back(std::move(query));
     }
     bool released = false;
@@ -800,10 +800,10 @@ void dispatch_retry(const fs::path &root, bool cancel) {
     hooks.release = [&](const auto &, const auto &) { ++released; };
     auto backend = std::make_unique<RetrySubmitBackend>();
     auto *remote = backend.get(); if (cancel) remote->first = &gate;
-    auto query = owner.create_query("dispatch-retry", root, {}, hooks, callbacks, std::move(backend));
+    auto query = owner.create_query("dispatch-retry", {}, hooks, callbacks, std::move(backend));
     std::future<void> cancellation;
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
-    query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task("dispatch-retry", 1, 0)});
+    query->initialize(); query->submit_tasks({1, 1}, {simulated_task("dispatch-retry", 1, 0)});
     const auto wait = [](const auto &predicate) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!predicate()) {
@@ -910,7 +910,7 @@ void coordinator_dispatch(const fs::path &root) {
     };
     auto owner = std::make_shared<TaskSchedulerImpl>();
     NetworkOptions options; options.rpc_timeout_ms = 5000;
-    NetworkCoordinator coordinator(root / "query", {}, options, hooks, owner);
+    NetworkCoordinator coordinator(root / "query", options, hooks, owner);
     std::vector<fs::path> inputs;
     for (unsigned i = 0; i < 12; ++i) {
         inputs.push_back(root / ("source-" + std::to_string(i)));
@@ -940,8 +940,8 @@ void coordinator_dispatch(const fs::path &root) {
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { selected = true; }};
     };
-    auto peer = owner->create_query("dispatch-peer", root / "peer", {}, {}, callbacks, std::make_unique<AsyncBackend>());
-    peer->initialize({}, false); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
+    auto peer = owner->create_query("dispatch-peer", {}, {}, callbacks, std::make_unique<AsyncBackend>());
+    peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
     wait([&] { return selected.load(); }); peer->detach();
     check(sends == 2 && maximum <= 4 && releases == 0, "blocked dispatch exceeded local permits or released remote occupancy");
     first_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
@@ -985,11 +985,11 @@ void callback_concurrency(const fs::path &root) {
         return PreparedTaskResult{{}, hashes, [&] { ++selected; }};
     };
     auto incomplete = callbacks; incomplete.confirm_result = {};
-    rejects([&] { owner.create_query("incomplete-split", root, {}, {}, incomplete, std::make_unique<AsyncBackend>()); });
+    rejects([&] { owner.create_query("incomplete-split", {}, {}, incomplete, std::make_unique<AsyncBackend>()); });
     auto backend = std::make_unique<AsyncBackend>(); backend->nodes[0].slots = 8;
-    auto query = owner.create_query("parallel-callbacks", root, {}, {}, callbacks, std::move(backend));
+    auto query = owner.create_query("parallel-callbacks", {}, {}, callbacks, std::move(backend));
     struct Release { AsyncGate &a, &b, &c; ~Release() { a.open(); b.open(); c.open(); } } release{prepare_gate, read_gate, confirm_gate};
-    query->initialize({}, false);
+    query->initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i = 0; i < 8; ++i) tasks.push_back(simulated_task("parallel-callbacks", 1, i));
     query->submit_tasks({1, 1}, std::move(tasks));
@@ -1007,8 +1007,8 @@ void callback_concurrency(const fs::path &root) {
         hooks.prepare_result = [done](const auto &, const auto &, const auto &) {
             return PreparedTaskResult{{}, {std::string(64, 'a')}, [done] { done->store(true); }};
         };
-        auto other = owner.create_query(name, root / name, {}, {}, hooks, std::make_unique<AsyncBackend>());
-        other->initialize({}, false); other->submit_tasks({1, 1}, {simulated_task(name, 1, 0)});
+        auto other = owner.create_query(name, {}, {}, hooks, std::make_unique<AsyncBackend>());
+        other->initialize(); other->submit_tasks({1, 1}, {simulated_task(name, 1, 0)});
         wait([&] { return done->load(); });
         other->detach();
     };
@@ -1044,9 +1044,9 @@ void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
     };
-    auto query = owner.create_query("serial-prepare", root, {}, {}, callbacks, std::make_unique<AsyncBackend>());
+    auto query = owner.create_query("serial-prepare", {}, {}, callbacks, std::make_unique<AsyncBackend>());
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
-    query->initialize({}, false);
+    query->initialize();
     query->submit_tasks({1, 1}, {simulated_task("serial-prepare", 1, 0), simulated_task("serial-prepare", 1, 1)});
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     const auto wait = [&](const auto &predicate) {
@@ -1062,8 +1062,8 @@ void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
     peer_callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { peer_done.store(true); }};
     };
-    auto peer = owner.create_query("serial-peer", root / "peer", {}, {}, peer_callbacks, std::make_unique<AsyncBackend>());
-    peer->initialize({}, false); peer->submit_tasks({1, 1}, {simulated_task("serial-peer", 1, 0)});
+    auto peer = owner.create_query("serial-peer", {}, {}, peer_callbacks, std::make_unique<AsyncBackend>());
+    peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("serial-peer", 1, 0)});
     wait([&] { return peer_done.load(); });
     check(calls == 1, "legacy or explicitly stateful preparation lost serialization");
     gate.open(); wait([&] { return selected == 2; });
@@ -1088,9 +1088,9 @@ void cancel_result_read(const fs::path &root) {
         ++confirms; return PreparedTaskResult{{}, hashes, [&] { ++selected; }};
     };
     SchedulingHooks hooks; hooks.release = [&](const auto &, const auto &) { ++releases; };
-    auto query = owner.create_query("cancel-read", root, {}, hooks, callbacks, std::make_unique<AsyncBackend>());
+    auto query = owner.create_query("cancel-read", {}, hooks, callbacks, std::make_unique<AsyncBackend>());
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
-    query->initialize({}, false);
+    query->initialize();
     query->submit_tasks({1, 1}, {simulated_task("cancel-read", 1, 0), simulated_task("cancel-read", 1, 1)});
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (reads != 2) {
@@ -1118,8 +1118,8 @@ void failed_result_read(const fs::path &root) {
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
         ++confirms; return PreparedTaskResult{};
     };
-    auto query = owner.create_query("failed-read", root, {}, {}, callbacks, std::make_unique<AsyncBackend>());
-    query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task("failed-read", 1, 0)});
+    auto query = owner.create_query("failed-read", {}, {}, callbacks, std::make_unique<AsyncBackend>());
+    query->initialize(); query->submit_tasks({1, 1}, {simulated_task("failed-read", 1, 0)});
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
@@ -1171,8 +1171,8 @@ void scheduling_cycle(const fs::path &root) {
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
     };
-    TaskSchedulerQuery query("cycle", root, {}, hooks, callbacks, std::move(backend));
-    query.initialize({}, false);
+    TaskSchedulerQuery query("cycle", {}, hooks, callbacks, std::move(backend));
+    query.initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i = 0; i < task_count; ++i) tasks.push_back(simulated_task("cycle", 1, i));
     const auto begin = std::chrono::steady_clock::now();
@@ -1199,8 +1199,8 @@ void completed_readiness(const fs::path &root) {
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
     };
-    TaskSchedulerQuery query("completed-ready", root, {}, hooks, callbacks, std::make_unique<AsyncBackend>());
-    query.initialize({}, false); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
+    TaskSchedulerQuery query("completed-ready", {}, hooks, callbacks, std::make_unique<AsyncBackend>());
+    query.initialize(); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
     check(pending == 1, "TaskSet submission did not publish pending summary");
     std::vector<TaskSetEvent> events;
     for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = query.poll();
@@ -1217,11 +1217,11 @@ void detached_readiness(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
     callbacks.event = [](const auto &) {};
-    auto query = owner.create_query("detach-ready", root, {}, hooks, callbacks, std::make_unique<AsyncBackend>());
+    auto query = owner.create_query("detach-ready", {}, hooks, callbacks, std::make_unique<AsyncBackend>());
     // Hold the state lock across submission and detach: no dispatch or timing
     // assumption is needed to exercise a pending readiness entry.
     auto lock = query->lock_state();
-    query->initialize({}, false);
+    query->initialize();
     query->submit_tasks({1, 1}, {simulated_task("detach-ready", 1, 0)});
     check(pending == 1, "submission did not advertise pending readiness");
     query->detach();
@@ -1269,13 +1269,13 @@ void taskset_offers(const fs::path &root) {
             return PreparedTaskResult{{},{std::string(64,'a')},[] {}};
         };
         callbacks.event = [](const auto &) {};
-        return owner.create_query(id,root/id,{},fifo.scheduling(ticket,ledger),callbacks,std::move(backend));
+        return owner.create_query(id,{},fifo.scheduling(ticket,ledger),callbacks,std::move(backend));
     };
     auto younger = create("younger",second);
-    auto younger_lock = younger->lock_state(); younger->initialize({},false);
+    auto younger_lock = younger->lock_state(); younger->initialize();
     younger->submit_tasks({0,1},{simulated_task("younger",0,0)});
     auto older = create("older",first);
-    auto older_lock = older->lock_state(); older->initialize({},false);
+    auto older_lock = older->lock_state(); older->initialize();
     older->submit_tasks({9,1},{simulated_task("older",9,0)});
     older->submit_tasks({2,1},{simulated_task("older",2,7),simulated_task("older",2,1),simulated_task("older",2,99)});
     older_lock.unlock();
@@ -1316,8 +1316,8 @@ void pending_offer_bound(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
     callbacks.event = [](const auto &) {};
-    TaskSchedulerQuery query("pending",root,{},hooks,callbacks,std::make_unique<AsyncBackend>());
-    query.initialize({},false);
+    TaskSchedulerQuery query("pending",{},hooks,callbacks,std::make_unique<AsyncBackend>());
+    query.initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
     query.submit_tasks({4,1},std::move(tasks));
@@ -1363,8 +1363,8 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
         };
         callbacks.event=[&](const auto &){std::lock_guard<std::mutex> lock(events_mutex);event_threads.insert(std::this_thread::get_id());};
         const auto ticket=fifo.admit(id);
-        auto query=scheduler.create_query(id,root/id,{},fifo.scheduling(ticket,ledger),callbacks,std::move(backend));
-        query->initialize({},false);
+        auto query=scheduler.create_query(id,{},fifo.scheduling(ticket,ledger),callbacks,std::move(backend));
+        query->initialize();
         query->submit_tasks({1,1},{simulated_task(id,1,0)});
         return query;
     };
@@ -1443,9 +1443,9 @@ void delayed_stage_validation(const fs::path &root, bool split = false) {
             return PreparedTaskResult{{}, hashes, [&, id = task.spec.identity] { selected.push_back(id); }};
         };
     }
-    auto query=scheduler.create_query("delayed",root,{}, {},callbacks,std::make_unique<DelayedValidationBackend>(gate));
+    auto query=scheduler.create_query("delayed",{}, {},callbacks,std::make_unique<DelayedValidationBackend>(gate));
     struct Release { AsyncGate &gate; ~Release(){gate.open();} } release{gate};
-    query->initialize({},false);
+    query->initialize();
     auto tasks=[] {return std::vector<RemoteTask>{simulated_task("delayed",1,0),simulated_task("delayed",1,1)};};
     query->submit_tasks({1,1},tasks());
     const auto next=[&] {
@@ -1493,8 +1493,8 @@ void sparse_task_events(const fs::path &root) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
     };
     NetworkOptions options; options.task_timeout_ms = 10000;
-    auto query = owner.create_query("sparse-events", root, options, {}, callbacks, std::move(backend));
-    query->initialize({}, false);
+    auto query = owner.create_query("sparse-events", options, {}, callbacks, std::move(backend));
+    query->initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i = 0; i < count; ++i) tasks.push_back(simulated_task("sparse-events", 1, i));
     query->submit_tasks({1, 1}, std::move(tasks));
@@ -1552,8 +1552,8 @@ void event_deadlines(const fs::path &root, bool admission) {
     NetworkOptions options; options.max_attempts = 1;
     options.admission_timeout_ms = admission ? 40 : 1000; options.task_timeout_ms = 40;
     const auto name = admission ? "admission-deadline" : "notice-deadline";
-    auto query = owner.create_query(name, root, options, ledger, callbacks, std::move(backend));
-    query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task(name, 1, 91)});
+    auto query = owner.create_query(name, options, ledger, callbacks, std::move(backend));
+    query->initialize(); query->submit_tasks({1, 1}, {simulated_task(name, 1, 91)});
     bool expired = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (!expired) {
@@ -1590,11 +1590,11 @@ void indexed_status_queries(const fs::path &root) {
     for (const auto &name : {"indexed-a", "indexed-b"}) {
         auto backend = std::make_unique<PushedStatusBackend>();
         backends.push_back(backend.get());
-        queries.push_back(owner.create_query(name, root / name, {}, {}, callbacks, std::move(backend)));
-        queries.back()->initialize({}, false);
+        queries.push_back(owner.create_query(name, {}, {}, callbacks, std::move(backend)));
+        queries.back()->initialize();
         queries.back()->submit_tasks({1, 1}, {simulated_task(name, 1, 777)});
     }
-    rejects([&] { owner.create_query("indexed-a", root, {}, {}, callbacks, std::make_unique<PushedStatusBackend>()); });
+    rejects([&] { owner.create_query("indexed-a", {}, {}, callbacks, std::make_unique<PushedStatusBackend>()); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (backends[0]->submits != 1 || backends[1]->submits != 1) {
         check(std::chrono::steady_clock::now() < deadline, "indexed queries did not dispatch");
@@ -1626,7 +1626,7 @@ void pushed_task_status(const fs::path &root) {
     callbacks.prepare_result=[&](const auto &,const auto &,const auto &){return PreparedTaskResult{{},{std::string(64,'a')},[&]{++selected;}};};
     SchedulingHooks ledger;ledger.release=[&](const auto &,const auto &){++released;};
     NetworkOptions options;options.task_timeout_ms=3000;
-    auto query=owner.create_query("push-status",root,options,ledger,callbacks,std::move(backend));query->initialize({},false);
+    auto query=owner.create_query("push-status",options,ledger,callbacks,std::move(backend));query->initialize();
     const char *phase="initial dispatch";
     const auto wait=[&](const auto &predicate) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -1731,14 +1731,14 @@ int main(int argc,char **argv) {
         global_progress(root / "global-cancel",0,true);
         global_progress(root / "global-cancel-preparation",1,true);
         global_progress(root / "global-cancel-validation",2,true);
-        for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Restored,RecoveryScenario::SingleLoss,
+        for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
             RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
             RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand})
             dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario,true);
         delayed_stage_validation(root / "delayed-stage-validation");
         delayed_stage_validation(root / "delayed-stage-read", true);
         membership_loss_classification(); selected_worker_loss(root / "batch-loss");
-        fifo(); stages(root); backend_close(root / "close"); dag_scheduling(root / "dag"); dag_scheduling(root / "restored", RecoveryScenario::Restored); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
+        fifo(); stages(root); backend_close(root / "close"); dag_scheduling(root / "dag"); dag_scheduling(root / "preselected", RecoveryScenario::Preselected); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
         dag_scheduling(root / "shared-stale", RecoveryScenario::StaleConsumer);
         dag_scheduling(root / "shared-simultaneous", RecoveryScenario::ConcurrentConsumers);
         dag_scheduling(root / "cancel-repair", RecoveryScenario::Cancel);

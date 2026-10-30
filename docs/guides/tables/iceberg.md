@@ -50,18 +50,9 @@ cmake --build build
 
 ```sh
 ./build/cspark metadata-create HOST:PORT local.default.orders create-orders /absolute/schema.txt
-./build/cspark metadata-sql HOST:PORT /absolute/new-job \
-  --table local.default.orders --alias orders \
-  --sql 'SELECT user_id,amount FROM business.orders' \
-  --worker WORKER_HOST:PORT
-./build/cspark metadata-sql HOST:PORT /absolute/new-write-job \
-  --table local.default.orders --alias orders \
-  --sql 'SELECT user_id,amount FROM business.orders WHERE user_id=1' \
-  --write append --request-id unique-operation \
-  --worker WORKER_HOST:PORT
 ```
 
-写模式也可为 `overwrite`；它表示**全表覆盖为该 SELECT 的结果**。目标列按 SELECT 输出顺序匹配，类型必须相同，NULL 按目标约束验证。现有默认规划器仍负责计算，TM 不执行 SQL。初次导入可以加 `--input /absolute/input.parquet`，该来源需在 resident frontend 同样注册；历史私有编译路径已删除。
+旧 metadata-sql 及其独立 append/overwrite 计算入口已移除。Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常驻 master，不能由旧 CLI 写模式推断当前 PG 已支持相同表写入能力。TM 不执行 SQL。
 
 正常编译使用 `CSPARK_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
 
@@ -150,4 +141,4 @@ ctest --test-dir build --output-on-failure
 
 回环进程与本地存储验证不代表物理多主机、Linux 新路径、HA、S3/HDFS 新 TM、完整 PG DML 或 Spark 兼容；这些不属于此单表本地闭环的已验证能力。
 
-`metadata-sql` 同时接受已绑定计划输入 `--bound-plan FILE`，与 `--sql` 互斥。读取上下文仍通过 metadata acquire/release 固定，原生 lowering 校验来源 Schema 与 snapshot；写入和恢复协议不变。
+`metadata-sql` 同时接受已绑定计划输入 `--native-query FILE`，与 `--sql` 互斥。读取上下文仍通过 metadata acquire/release 固定，原生 lowering 校验来源 Schema 与 snapshot；写入和恢复协议不变。

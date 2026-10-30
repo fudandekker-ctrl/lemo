@@ -1,6 +1,6 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/master/query_service.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -139,7 +139,7 @@ private:
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
-        [&](const BoundPlan &,uint32_t,const std::string &) {
+        [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
             stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
             stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
@@ -176,7 +176,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
-        [&](const BoundPlan &,uint32_t,const std::string &) {
+        [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
             stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
             stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
@@ -208,7 +208,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
         const auto directory=root/std::to_string(static_cast<int>(race));
         NetworkOptions options;options.rpc_timeout_ms=5000;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",{},options,10000,
-            [&](const BoundPlan &,uint32_t,const std::string &) {
+            [&](const NativeQuery &,uint32_t,const std::string &) {
                 ExecutionPlan plan;plan.partition_count=1;
                 PlanStage stage;stage.operation=TaskOperation::ScanProject;
                 stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();stage.legacy.local_sql="SELECT * FROM input";
@@ -288,7 +288,7 @@ int main(){
         retention_recovery(root/"retention-permanent",file,wire,true);
         terminal_races(root/"terminal-races",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
-            [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal){
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
                 if(principal=="gated")std::this_thread::sleep_for(std::chrono::milliseconds(1200));
                 return lower_bound_plan(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);

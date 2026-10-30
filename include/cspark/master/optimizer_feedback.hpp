@@ -58,6 +58,4 @@ struct CompiledQuery {
     CompiledQuery(ExecutionPlan value, std::shared_ptr<const OptimizerFeedbackPlan> evidence)
         : plan(std::move(value)), feedback(std::move(evidence)) {}
 };
-CompiledQuery compile_feedback_query(const BoundPlan &, const TableCatalog &, uint32_t partitions,
-    JoinStrategy strategy, ScanPlanningOptions scan = {}, RelationalOptimizerOptions optimizer = {});
 } // namespace cspark

@@ -51,8 +51,8 @@ service Worker {
   rpc ReleaseResults(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
 }
 
-message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; BoundPlan plan = 4; }
-message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; BoundPlan query = 4; BoundPlan target = 5; }
+message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; }
+message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; }
 message SubmitSqlRequest { string request_id = 1; uint32 partitions = 2; string sql = 3; }
 message QueryId { string request_id = 1; }
 // Independent saved/analysis codecs remain bounded values, never command dispatch.
@@ -61,7 +61,7 @@ message NativeDescribeResponse { bytes result = 1; ResultError error = 2; }
 message PlanExplanationRequest { string principal = 1; uint32 partitions = 2; bytes plan = 3; }
 message PlanExplanationResponse { string description = 1; ResultError error = 2; }
 message ReadContextRequest { string principal = 1; repeated string sources = 2; }
-message ReadContextResponse { repeated BoundPlan bindings = 1; }
+message ReadContextResponse { repeated SourceBinding bindings = 1; }
 message QueryStatus { string id = 1; string state = 2; string phase = 3; string sqlstate = 4; string message = 5; }
 message QueryArtifact { string state = 1; string detail = 2; string key = 3; uint64 bytes = 4; string sha256 = 5; }
 message WriteResult { string operation = 1; string table_id = 2; string metadata = 3; uint64 rows = 4; int64 revision = 5; }

@@ -413,7 +413,7 @@ std::string owner_value_key(const Expression &value) {
     std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
     for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
 }
-d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const BoundPlan &query) {
+d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const NativeQuery &query) {
     std::set<uint32_t> reachable;
     std::function<void(uint32_t)> visit=[&](uint32_t id) {
         if(!reachable.insert(id).second)return;
@@ -818,7 +818,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     relation->CreateView(d::Identifier(logical_source_name(physical.port)),false,true);
     return physical;
 }
-d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const BoundPlan &query) {return composition_query(connection,query);}
+d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}
 void partition_source(NativeSourceFiles &source,const TableDefinition &fixed,const NativePlanningOptions &options) {
     if(!options.source_partitioner)return;
     auto plan=options.source_partitioner(fixed);
@@ -867,7 +867,7 @@ void partition_source(NativeSourceFiles &source,const TableDefinition &fixed,con
     }
     source.partitions=std::move(plan);
 }
-std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const BoundPlan &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
+std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
     std::vector<NativeSourceFiles> sources;
     for(size_t i=0;i<query.relational->relations.size();++i) {
         const auto &relation=query.relational->relations[i];const auto found=fixed.find(relation.table);
@@ -890,7 +890,7 @@ std::vector<NativeSourceFiles> bind_sources(d::Connection &connection,const Boun
 }
 ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,const std::vector<NativeSourceFiles> &sources,
     const Schema &output_schema,uint32_t buckets,const std::vector<SourceSnapshot> &snapshots,bool has_outer,
-    const std::string &outer_reason,const BoundPlan *legacy,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
+    const std::string &outer_reason,const NativeQuery *legacy,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
     ExecutionPlan result;
     const auto used_sources=native_fragment_sources(*plan.root);
     // Candidate pruning is a terminal contract. Composition versions share
@@ -962,11 +962,11 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
 NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
     : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
       phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
-ExecutionPlan compile_native_query(const BoundPlan &query,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options) {
+ExecutionPlan compile_native_query(const NativeQuery &query,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options) {
     const char *phase="query_validation", *code="invalid_native_query";
     try {
         require(options.join_strategy==JoinStrategy::Auto || options.join_strategy==JoinStrategy::Shuffle || options.join_strategy==JoinStrategy::BroadcastRight,"unknown native Join strategy");
-        require(query.native_query && !query.native_analysis_only,"native analysis template cannot execute");validate_bound_plan(query);
+        require(query.native_query && !query.native_analysis_only,"native analysis template cannot execute");validate_native_query(query);
         if(!buckets || buckets>4096)throw NativeQueryPlanningError(phase,"invalid_buckets","native bucket count must be 1..4096");
         const auto &select=*query.relational;
         if(options.join_strategy==JoinStrategy::BroadcastRight){

@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "cspark/plan/plan.hpp"
 #include <stdexcept>
 #include <functional>
@@ -29,7 +29,7 @@ struct NativePlanningOptions {
     std::function<NativeScanPartitionPlan(const TableDefinition &)> source_partitioner;
 };
 // PG Query values -> DuckDB parsed nodes -> native Binder/Planner -> automatic Stages.
-ExecutionPlan compile_native_query(const BoundPlan &query, const TableCatalog &fixed, uint32_t buckets, const NativePlanningOptions &options = {});
+ExecutionPlan compile_native_query(const NativeQuery &query, const TableCatalog &fixed, uint32_t buckets, const NativePlanningOptions &options = {});
 // Standalone DuckDB SELECT over explicitly fixed, metadata-only source proxies.
 // Admission precedes native binding; opaque final output types require an explicit CAST.
 ExecutionPlan compile_native_sql(const std::string &sql,const TableCatalog &fixed,uint32_t buckets,const NativePlanningOptions &options = {});

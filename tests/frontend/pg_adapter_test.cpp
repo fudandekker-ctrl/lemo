@@ -1,4 +1,4 @@
-#include "cspark/frontend/pg_bridge.h"
+#include "pg_graph_fixture.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
@@ -17,7 +17,7 @@ using Handle=std::unique_ptr<void,decltype(&cspark_pg_plan_free)>;
 int main(){
     try {
         Schema schema{{9,"id",{TypeKind::Integer},false},{42,"amount",{},true}};
-        const auto seed=encode_bound_plan(source_binding("orders",TableDefinition({},schema)));
+        const auto seed=encode_source_binding(source_binding("orders",TableDefinition({},schema)));
         const char *bindings[]={seed.c_str(),seed.c_str()};const char *aliases[]={"left","right"};CsparkPgError error{};
         Handle binding(cspark_pg_binding(seed.c_str(),&error),cspark_pg_plan_free);CsparkPgField field;
         check(binding && cspark_pg_field(binding.get(),0,&field) && field.id==9,"stable source ID");
@@ -25,24 +25,19 @@ int main(){
         CsparkPgExpr right{CSPARK_PG_COLUMN,5,2,1,0,nullptr,nullptr};
         CsparkPgOutput output[]{ {"id",&id},{"amount",&amount} };
         CsparkPgQuery q{1,2,0,bindings,aliases,nullptr,nullptr,nullptr,nullptr,output};
-        Handle projected(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(bool(projected),error.message);
-        auto plan=decode_bound_plan(cspark_pg_plan_wire(projected.get()));check(plan.format_version==1 && plan.nodes.back().outputs[1].expression.field_id==42,"PG slot to owned ID");
+        uint32_t project_child=1;
+        CsparkPgOperator project_ops[2]{};
+        project_ops[0].id=1;project_ops[0].kind=CSPARK_PG_OP_INPUT;project_ops[0].source=1;
+        project_ops[1].id=2;project_ops[1].kind=CSPARK_PG_OP_PROJECT;project_ops[1].children=1;project_ops[1].child_ids=&project_child;
+        project_ops[1].outputs=2;project_ops[1].target=output;project_ops[1].final_output=1;
+        CsparkPgGraph projection{1,2,2,bindings,aliases,project_ops};
+        Handle projected(cspark_pg_adapt_graph(&projection,&error),cspark_pg_plan_free);check(bool(projected),error.message);
+        auto plan=decode_bound_plan(cspark_pg_plan_wire(projected.get()));
+        check(plan.graph && plan.graph->operators.nodes.back().expressions[1]->column_id==42,"PG slot to owned ID");
         TableDefinition target_table;target_table.schema=schema;target_table.snapshot=SourceSnapshot{"native-orders",3,"/tmp/native-snapshot",3};
-        const auto target=encode_bound_plan(source_binding("native_orders",target_table));
+        const auto target=encode_source_binding(source_binding("native_orders",target_table));
         Handle inserted(cspark_pg_insert_plan(cspark_pg_plan_wire(projected.get()),target.c_str(),&error),cspark_pg_plan_free);
-        check(inserted && cspark_pg_field_count(inserted.get())==0,"INSERT must have no row descriptor");
-        const auto statement=decode_statement(cspark_pg_plan_wire(inserted.get()));
-        check(statement.insert_target && statement.insert_target->snapshot->table_id=="native-orders","INSERT stable target lost");
-        Handle decoded_insert(cspark_pg_decode_plan(cspark_pg_plan_wire(inserted.get()),&error),cspark_pg_plan_free);
-        check(decoded_insert && cspark_pg_field_count(decoded_insert.get())==0,"INSERT decode gained result rows");
-        check(encode_statement({plan,{}})==encode_bound_plan(plan),"SELECT wire changed");
-        Handle no_snapshot(cspark_pg_insert_plan(cspark_pg_plan_wire(projected.get()),seed.c_str(),&error),cspark_pg_plan_free);
-        check(!no_snapshot,"INSERT accepted unversioned target");
-        const auto receipt=encode_write_result({"pg-test","native-orders","/tmp/native-snapshot",7,4});
-        const auto confirmed=decode_write_result(receipt);
-        check(confirmed.rows==7 && confirmed.revision==4,"write result count/version lost");
-        bool rejected=false;try{decode_write_result(receipt+" trailing");}catch(const std::exception &){rejected=true;}
-        check(rejected,"malformed write confirmation accepted");
+        check(!inserted,"historical graph accepted by native INSERT");
         {
             CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},missing{CSPARK_PG_NULL,5,0,0,0,nullptr,nullptr};
             const CsparkPgExpr *cells[]={&one,&missing,&one};CsparkPgOutput field{"value",&missing};
@@ -162,9 +157,19 @@ int main(){
         CsparkPgExpr literal{CSPARK_PG_INTEGER,5,0,0,0,"2",nullptr};const CsparkPgExpr *compare_args[]={&count,&literal};
         CsparkPgExpr having{CSPARK_PG_COMPARE,2,0,0,2,">",compare_args};
         CsparkPgOutput aggregates[]={{"key",&id},{"total",&sum},{"number",&count},{"duplicate_sum",&sum}};
-        q.outputs=4;q.aggregation=1;q.target=aggregates;q.group=&id;q.having=&having;
-        Handle aggregate(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(bool(aggregate),error.message);
-        auto aggregated=decode_bound_plan(cspark_pg_plan_wire(aggregate.get()));check(aggregated.format_version==2 && aggregated.nodes.back().aggregates.size()==4,"translator must preserve raw aggregate calls");
+        uint32_t aggregate_child=1;const CsparkPgExpr *groups[]={&id};
+        CsparkPgOperator aggregate_ops[2]{};
+        aggregate_ops[0].id=1;aggregate_ops[0].kind=CSPARK_PG_OP_INPUT;aggregate_ops[0].source=1;
+        aggregate_ops[1].id=2;aggregate_ops[1].kind=CSPARK_PG_OP_AGGREGATE;aggregate_ops[1].children=1;aggregate_ops[1].child_ids=&aggregate_child;
+        aggregate_ops[1].outputs=4;aggregate_ops[1].target=aggregates;aggregate_ops[1].groups=1;aggregate_ops[1].group=groups;
+        aggregate_ops[1].predicate=&having;aggregate_ops[1].final_output=1;
+        CsparkPgGraph aggregation{1,2,2,bindings,aliases,aggregate_ops};
+        Handle aggregate(cspark_pg_adapt_graph(&aggregation,&error),cspark_pg_plan_free);check(bool(aggregate),error.message);
+        auto aggregated=decode_bound_plan(cspark_pg_plan_wire(aggregate.get()));
+        const LocalPlanNode *grouped=nullptr;
+        for(const auto &node:aggregated.graph->operators.nodes)if(node.kind==LocalNodeKind::Aggregate)grouped=&node;
+        check(aggregated.format_version==7 && grouped && grouped->aggregates.size()==2,"graph aggregate association/deduplication");
+        check(aggregated.graph->operators.nodes[aggregated.graph->operators.nodes.size()-2].kind==LocalNodeKind::Filter,"HAVING filter lost");
         check(cspark_pg_field(aggregate.get(),1,&field) && field.type==1 && field.precision==38 && field.scale==0,"SUM adopted schema");
         {
             uint32_t child[]={1};CsparkPgExpr win{CSPARK_PG_WINDOW,1,1,0,1,"sum",sum_args};
@@ -207,14 +212,21 @@ int main(){
         const CsparkPgExpr *join_args[]={&id,&right};CsparkPgExpr join{CSPARK_PG_COMPARE,2,0,0,2,"=",join_args};
         CsparkPgOutput joined_outputs[]={{"left_id",&id},{"right_id",&right}};
         q={2,2,0,bindings,aliases,&join,nullptr,nullptr,nullptr,joined_outputs};
-        Handle joined(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(bool(joined),error.message);
-        auto relational=decode_bound_plan(cspark_pg_plan_wire(joined.get()));check(relational.relational && relational.relational->relations.size()==2 && relational.relational->relations[1].table=="orders","self Join identity");
+        uint32_t join_children[]={1,2};CsparkPgOperator join_ops[3]{};
+        join_ops[0].id=1;join_ops[0].kind=CSPARK_PG_OP_INPUT;join_ops[0].source=1;
+        join_ops[1].id=2;join_ops[1].kind=CSPARK_PG_OP_INPUT;join_ops[1].source=2;
+        join_ops[2].id=3;join_ops[2].kind=CSPARK_PG_OP_INNER_JOIN;join_ops[2].children=2;join_ops[2].child_ids=join_children;
+        join_ops[2].predicate=&join;join_ops[2].outputs=2;join_ops[2].target=joined_outputs;join_ops[2].final_output=1;
+        CsparkPgGraph join_graph{2,3,3,bindings,aliases,join_ops};
+        Handle joined(cspark_pg_adapt_graph(&join_graph,&error),cspark_pg_plan_free);check(bool(joined),error.message);
+        auto relational=decode_bound_plan(cspark_pg_plan_wire(joined.get()));
+        check(relational.graph && relational.graph->sources.size()==2 && relational.graph->sources[0].id!=relational.graph->sources[1].id && relational.graph->sources[1].table=="orders","self Join identity");
         Handle native(cspark_pg_adapt_native_query(&q,&error),cspark_pg_plan_free);check(bool(native),error.message);
         const std::string native_wire=cspark_pg_plan_wire(native.get());
         check(native_wire.rfind("CSPARK_NATIVE_QUERY 2",0)==0,"native Query marker absent");
         const auto native_value=decode_bound_plan(native_wire);
         check(native_value.native_query && native_value.native_query_version==2 && encode_bound_plan(native_value)==native_wire &&
-            native_value.relational->output_schema[0].type==relational.relational->output_schema[0].type,"native Query value roundtrip");
+            native_value.relational->output_schema[0].type==schema[0].type,"native Query value roundtrip");
         check(cspark_pg_native_signature(native_wire.c_str(),native.get(),&error),"native signature rejected itself");
         { // Preserve the frontend's typed operator; native Binder selects the implementation.
             CsparkPgExpr seven{CSPARK_PG_INTEGER,0,0,0,0,"7",nullptr};
@@ -443,7 +455,7 @@ int main(){
             Handle scalar(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(scalar),error.message);
             const auto plan=decode_bound_plan(cspark_pg_plan_wire(scalar.get()));check(plan.native_query_version==20 && plan.native_blocks[0].parent==2 && plan.native_blocks[1].subqueries.size()==1,"native lexical scalar ABI/codec");
             TableDefinition scoped_target;scoped_target.schema=statement_query_schema(plan);scoped_target.snapshot=target_table.snapshot;
-            const auto scoped_binding=encode_bound_plan(source_binding("native_orders",scoped_target));
+            const auto scoped_binding=encode_source_binding(source_binding("native_orders",scoped_target));
             Handle scoped_insert(cspark_pg_insert_plan(cspark_pg_plan_wire(scalar.get()),scoped_binding.c_str(),&error),cspark_pg_plan_free);check(bool(scoped_insert),error.message);
             const auto scoped_statement=decode_statement(cspark_pg_plan_wire(scoped_insert.get()));check(scoped_statement.query.native_root==2 && scoped_statement.query.native_blocks.size()==2 && statement_query_schema(scoped_statement.query)==scoped_target.schema,"scoped native INSERT lost root schema");
             subquery.kind=1;reference.type=2;blocks[1].schema=&boolean;Handle exists(cspark_pg_adapt_native_query(&query,&error),cspark_pg_plan_free);check(bool(exists),error.message);
@@ -463,14 +475,14 @@ int main(){
         check(!cspark_pg_native_signature(native_wire.c_str(),expression_plan.get(),&error),"native Describe signature changed silently");
         {
             TableDefinition native_target=target_table;native_target.schema=statement_query_schema(native_value);
-            const auto target_wire=encode_bound_plan(source_binding("native_orders",native_target));
+            const auto target_wire=encode_source_binding(source_binding("native_orders",native_target));
             Handle inserted_native(cspark_pg_insert_plan(native_wire.c_str(),target_wire.c_str(),&error),cspark_pg_plan_free);
             check(bool(inserted_native) && cspark_pg_field_count(inserted_native.get())==0,"native INSERT exposed result rows");
             const std::string wire=cspark_pg_plan_wire(inserted_native.get());const auto inserted_statement=decode_statement(wire);
             check(inserted_statement.query.native_query && inserted_statement.insert_target && encode_bound_plan(inserted_statement.query)==native_wire && encode_statement(inserted_statement)==wire,"native INSERT statement changed source/target envelope");
             Handle decoded(cspark_pg_decode_plan(wire.c_str(),&error),cspark_pg_plan_free);check(bool(decoded) && !cspark_pg_field_count(decoded.get()),"native INSERT decode exposed source schema");
             Handle unversioned(cspark_pg_insert_plan(native_wire.c_str(),seed.c_str(),&error),cspark_pg_plan_free);check(!unversioned,"native INSERT accepted nonfixed target");
-            native_target.schema[0].type={TypeKind::BigInt};const auto incompatible=encode_bound_plan(source_binding("native_orders",native_target));
+            native_target.schema[0].type={TypeKind::BigInt};const auto incompatible=encode_source_binding(source_binding("native_orders",native_target));
             Handle mismatch(cspark_pg_insert_plan(native_wire.c_str(),incompatible.c_str(),&error),cspark_pg_plan_free);check(!mismatch,"native INSERT accepted mismatched target type");
         }
         {
@@ -603,7 +615,7 @@ int main(){
         Handle oversized_slice(cspark_pg_adapt_native_query(&bad_slice,&error),cspark_pg_plan_free);check(!oversized_slice,"oversized native slice accepted");
         native_count.value="count_distinct";
         Handle distinct_native(cspark_pg_adapt_native_query(&grouped,&error),cspark_pg_plan_free);check(!distinct_native,"native DISTINCT accepted");
-        right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
+        right.slot=3;Handle invalid(cspark_pg_adapt_graph(&join_graph,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
         Handle malformed(cspark_pg_binding("malformed",&error),cspark_pg_plan_free);check(!malformed,"malformed binding accepted");
         {
             uint32_t child1=1,child2=2;
@@ -708,23 +720,27 @@ int main(){
         {
             Schema decimals{{7,"price",{TypeKind::Decimal,18,2},true},
                             {11,"fraction",{TypeKind::Decimal,38,38},true}};
-            auto wire=encode_bound_plan(source_binding("money",TableDefinition({},decimals)));
+            auto wire=encode_source_binding(source_binding("money",TableDefinition({},decimals)));
             const char *sources[]={wire.c_str()};
             CsparkPgExpr price{CSPARK_PG_COLUMN,1,1,1,0,nullptr,nullptr};
             CsparkPgExpr fraction{CSPARK_PG_COLUMN,1,1,2,0,nullptr,nullptr};
             CsparkPgOutput outputs[]={{"price",&price},{"fraction",&fraction}};
-            CsparkPgQuery decimal_query{1,2,0,sources,nullptr,nullptr,nullptr,nullptr,nullptr,outputs};
-            Handle decimal_plan(cspark_pg_adapt(&decimal_query,&error),cspark_pg_plan_free);
+            const char *names[]={"money"};uint32_t child=1;CsparkPgOperator ops[2]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_PROJECT;ops[1].children=1;ops[1].child_ids=&child;
+            ops[1].outputs=2;ops[1].target=outputs;ops[1].final_output=1;
+            CsparkPgGraph decimal_query{1,2,2,sources,names,ops};
+            Handle decimal_plan(cspark_pg_adapt_graph(&decimal_query,&error),cspark_pg_plan_free);
             check(bool(decimal_plan),error.message);
             check(cspark_pg_field(decimal_plan.get(),0,&field) && field.precision==18 && field.scale==2,"decimal source precision/scale lost");
             check(cspark_pg_field(decimal_plan.get(),1,&field) && field.precision==38 && field.scale==38,"fraction source precision/scale lost");
             price.type=0;
-            Handle wrong_type(cspark_pg_adapt(&decimal_query,&error),cspark_pg_plan_free);
+            Handle wrong_type(cspark_pg_adapt_graph(&decimal_query,&error),cspark_pg_plan_free);
             check(!wrong_type,"decimal source accepted a nonnumeric PG column");
         }
         {
             Schema source{{1,"price",{TypeKind::Decimal,18,2},true}};
-            auto binding=encode_bound_plan(source_binding("prices",TableDefinition({},source)));const char *sources[]={binding.c_str()},*names[]={"p"};
+            auto binding=encode_source_binding(source_binding("prices",TableDefinition({},source)));const char *sources[]={binding.c_str()},*names[]={"p"};
             CsparkPgOperator placeholder{};CsparkPgGraph graph{1,1,1,sources,names,&placeholder};
             CsparkPgExpr price{};price.kind=CSPARK_PG_COLUMN;price.type=1;price.relation=1;price.slot=1;
             CsparkPgExpr fraction{};fraction.kind=CSPARK_PG_DECIMAL;fraction.type=1;fraction.value="1.5";

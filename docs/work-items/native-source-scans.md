@@ -41,7 +41,7 @@ master dataset单元补helper重复文件range、ordinal同名fallback、未知�
 协议补Task25 roundtrip、旧24降级拒绝及对象/range/表用途max能力组合。
 `native_scan_network --scan-only`复用两个真实Worker，读取真实多row-group Parquet footer，覆盖重复文件/NULL、
 row-local、分组COUNT、排序前缀、whole-file打包、旧24派发前拒绝及非法range/后续文件Schema不匹配。
-`native_scan_cli`覆盖CLI --bound-plan配置与直接编译callback贯通；不切普通SQL默认入口。
+`native_scan_cli`覆盖CLI --native-query配置与直接编译callback贯通；不切普通SQL默认入口。
 
 ## 本批验收证据
 

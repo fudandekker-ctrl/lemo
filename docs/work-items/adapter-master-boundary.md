@@ -23,7 +23,7 @@
 | master | `plan_bound_graph` 在 `lower_zero_limit_inputs` 后调用 `optimize_bound_graph`，再选物理实现 | 应在普通关系规则和物理降低前消解相关语义，避免未处理引用进入局部执行 |
 | 公共校验 | BoundPlan v4/v5 调用 `validate_local_plan`，codec 仅接受既定格式 | 未执行关系语义不能偷偷塞进旧 LocalPlan，需显式的边界扩展 |
 
-源码：上述文件位于 `src/frontend/pg/`、`src/frontend/pg_operator_graph.cpp`、`include/cspark/{common,plan}/`、`src/plan/bound_graph.cpp` 与 `src/master/planning/relational.cpp`。
+源码：上述文件位于 `src/frontend/pg/`、`src/frontend/pg_operator_graph.cpp`、`include/cspark/{common,plan}/`、`tests/legacy/plan/bound_graph.cpp` 与 `tests/legacy/master/relational.cpp`。
 
 ## 本次实际读取的固定上游证据
 

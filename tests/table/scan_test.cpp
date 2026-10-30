@@ -1,7 +1,8 @@
+#include "../registered_cluster_fixture.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/plan/bound_plan.hpp"
@@ -63,9 +64,10 @@ struct WorkerProcess {
     pid_t pid = -1;
     Endpoint address;
     WorkerProcess(const std::string &exe, const fs::path &root) {
-        std::vector<std::string> args{exe, "serve", "127.0.0.1", "0", root.string()};
+        const auto fixture_exe = (fs::path(exe).parent_path() / "worker_server_fixture").string();
+        std::vector<std::string> args{fixture_exe, "serve", "127.0.0.1", "0", root.string()};
         std::vector<char *> argv; for (auto &arg : args) argv.push_back(arg.data()); argv.push_back(nullptr);
-        check(posix_spawn(&pid, exe.c_str(), nullptr, nullptr, argv.data(), environ) == 0, "worker spawn failed");
+        check(posix_spawn(&pid, fixture_exe.c_str(), nullptr, nullptr, argv.data(), environ) == 0, "worker spawn failed");
         try {
             for (int i = 0; i < 300; ++i) {
                 std::ifstream in(root / "endpoint"); std::string value;
@@ -193,7 +195,7 @@ int main(int argc, char **argv) {
             TableDefinition empty_source;
             collect_local_row_groups(empty_source);
             check(empty_source.file_row_groups.empty(),"empty bulk footer collection changed source");
-            const auto binding = source_binding("small", discovered);
+            const auto binding = legacy_source_binding("small", discovered);
             const auto graph = build_bound_rdds(binding, {{"small",discovered}}, 2, JoinStrategy::Auto, {1,0,0});
             uint64_t covered = 0; size_t ranges = 0;
             for (const auto &dataset : graph.rdds) for (const auto &partition : dataset.source_partitions)
@@ -305,7 +307,7 @@ int main(int argc, char **argv) {
                 });
             check(differences == 0, "scan differs from single-node Iceberg including duplicates/NULLs");
         };
-        NetworkCoordinator old_query(root / "old", {worker.endpoint()});
+        cspark::test::RegisteredCoordinator old_query(root / "old", {worker.endpoint()});
         check(rows(old_query.execute(old_plan), root / "check-old") == 4, "old plan read new snapshot");
         compare(old, root / "old/result.parquet");
         if (!remote) {
@@ -316,24 +318,17 @@ int main(int argc, char **argv) {
             const auto contract_file=root / "pinned.bound";
             {std::ofstream out(contract_file);out<<encode_bound_plan(contract);}
             rejects([&]{lower_bound_plan(contract,{{"orders",current.table}});},"stale source snapshot");
-            std::vector<std::string> args{argv[3],"sql",(root / "bound-old-cli").string(),"--bound-plan",contract_file.string(),
-                "--catalog",catalog_server.endpoint().str(),"--catalog-table","orders","--extensions",argv[2],"--worker",worker.endpoint().str(),"--partitions","4"};
-            std::vector<char *> child;for(auto &arg:args)child.push_back(arg.data());child.push_back(nullptr);
-            pid_t pid;check(posix_spawn(&pid,argv[3],nullptr,nullptr,child.data(),environ)==0,"bound CLI spawn failed");
-            int status=0;check(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0,"bound snapshot CLI failed");
-            compare(old,root / "bound-old-cli/result.parquet","SELECT SUM(amount) AS total FROM orders");
-            check(catalog.load("orders").revision==3,"bound execution changed Catalog head");
-            std::cout<<"PASS public contract CLI pinned historical Catalog revision after head advance\n";
+
         }
-        NetworkCoordinator repeated(root / "old-replayed", {worker.endpoint()});
+        cspark::test::RegisteredCoordinator repeated(root / "old-replayed", {worker.endpoint()});
         check(rows(repeated.execute(old_plan), root / "check-replayed") == 4, "reused plan refreshed snapshot");
-        NetworkCoordinator latest(root / "latest", {worker.endpoint()});
+        cspark::test::RegisteredCoordinator latest(root / "latest", {worker.endpoint()});
         check(rows(latest.execute(scan_fixture(current.table)), root / "check-new") == 5,
               "latest plan missed appended row");
         compare(current, root / "latest/result.parquet");
         const auto overwritten = format.plan(CatalogSnapshot{id, "orders", 3, third, raw_schema()}, *io);
         check(overwritten.table.files.size() + overwritten.table.object_uris.size() == 1, "deleted manifest entries leaked into scan");
-        NetworkCoordinator overwrite_query(root / "overwritten", {worker.endpoint()});
+        cspark::test::RegisteredCoordinator overwrite_query(root / "overwritten", {worker.endpoint()});
         const auto overwrite_result = overwrite_query.execute(scan_fixture(overwritten.table));
         check(rows(overwrite_result, root / "check-overwrite") == 1, "overwritten snapshot kept old rows");
         compare(overwritten, overwrite_result);
@@ -380,7 +375,7 @@ int main(int argc, char **argv) {
         const auto emptied = format.plan(CatalogSnapshot{id, "orders", 5, empty, raw_schema()}, *io);
         check(emptied.table_snapshot_id > 0 && emptied.table.empty_source, "deleted table should retain its empty snapshot");
         check(emptied.table.statistics && emptied.table.statistics->rows == 0 && emptied.table.statistics->data_bytes == 0, "deleted files included in statistics");
-        NetworkCoordinator pinned_empty(root / "initial-pinned", {worker.endpoint()});
+        cspark::test::RegisteredCoordinator pinned_empty(root / "initial-pinned", {worker.endpoint()});
         check(rows(pinned_empty.execute(initial_plan), root / "check-initial") == 0, "empty plan refreshed to latest data");
         size_t empty_index = 0;
         for (const auto &empty_scan : {initial_scan, emptied}) {
@@ -392,7 +387,7 @@ int main(int argc, char **argv) {
                         {ScanShape::GroupCount, "SELECT user_id, COUNT(*) AS n FROM orders GROUP BY user_id"}}) {
                     const auto &sql = scenario.second;
                     const auto job = root / ("empty-" + std::to_string(empty_index++));
-                    NetworkCoordinator query(job, {worker.endpoint()});
+                    cspark::test::RegisteredCoordinator query(job, {worker.endpoint()});
                     const auto result = query.execute(scan_fixture(empty_scan.table, scenario.first, partitions));
                     DuckDBExecutor baseline((root / "empty-baseline").string());
                     baseline.query("CREATE VIEW orders AS SELECT NULL::BIGINT AS user_id, NULL::BIGINT AS amount WHERE false");
@@ -416,7 +411,7 @@ int main(int argc, char **argv) {
         rejects([&] { encode_remote_task(empty_request); }, "invalid empty");
         size_t query_index = 0;
         for (const auto &sql : {"SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id"}) {
-            NetworkCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});
+            cspark::test::RegisteredCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});
             compare(current, query.execute(scan_fixture(current.table, ScanShape::GroupSum, 4)), sql);
         }
         if (remote) {
@@ -431,9 +426,9 @@ int main(int argc, char **argv) {
             const auto session = capacity_client.health();
             check(capacity_client.capacity(session).slots == 2, "unexpected advertised slots");
             NetworkOptions once; once.max_attempts = 1;
-            NetworkCoordinator occupying_a(root / "capacity-a", {worker.endpoint()}, once);
-            NetworkCoordinator occupying_b(root / "capacity-b", {worker.endpoint()}, once);
-            NetworkCoordinator waiting(root / "capacity-wait", {worker.endpoint()}, once);
+            cspark::test::RegisteredCoordinator occupying_a(root / "capacity-a", {worker.endpoint()}, once);
+            cspark::test::RegisteredCoordinator occupying_b(root / "capacity-b", {worker.endpoint()}, once);
+            cspark::test::RegisteredCoordinator waiting(root / "capacity-wait", {worker.endpoint()}, once);
             { std::ofstream armed(gate / "armed"); armed << "arm"; }
             auto a = std::async(std::launch::async, [&] { return occupying_a.execute(old_plan); });
             auto b = std::async(std::launch::async, [&] { return occupying_b.execute(old_plan); });
@@ -454,7 +449,7 @@ int main(int argc, char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             NetworkOptions short_wait; short_wait.max_attempts = 1; short_wait.admission_timeout_ms = 100;
-            NetworkCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
+            cspark::test::RegisteredCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
             bool admission_timed_out = false;
             try { admission_failure.execute(old_plan); }
             catch (const std::exception &error) {
@@ -473,7 +468,7 @@ int main(int argc, char **argv) {
             fs::remove(gate / "release"); fs::remove(gate / "entered");
             WorkerProcess doomed(argv[3], root / "doomed-worker");
             NetworkOptions options; options.rpc_timeout_ms = 200; options.task_timeout_ms = 10000;
-            NetworkCoordinator recovery(root / "s3-recovery", {doomed.endpoint(), worker.endpoint()}, options);
+            cspark::test::RegisteredCoordinator recovery(root / "s3-recovery", {doomed.endpoint(), worker.endpoint()}, options);
             { std::ofstream armed(gate / "armed"); armed << "arm"; }
             auto running = std::async(std::launch::async, [&] { return recovery.execute(old_plan); });
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -497,20 +492,11 @@ int main(int argc, char **argv) {
             }
             check(lost && selected, "S3 failure attempt was not replaced on healthy worker");
             auto missing = old.table; missing.object_uris[0] += "-missing";
-            NetworkCoordinator failed(root / "missing-object", {worker.endpoint()});
+            cspark::test::RegisteredCoordinator failed(root / "missing-object", {worker.endpoint()});
             rejects([&] { failed.execute(scan_fixture(missing)); }, "remote task error");
             check(!fs::exists(root / "missing-object/result.parquet"), "missing object published result");
         }
-        const auto cli_plan = root / "cli.bound";
-        { std::ofstream out(cli_plan); out << encode_bound_plan(scan_bound_fixture(current.table)); }
-        std::vector<std::string> args{argv[3], "sql", (root / "cli").string(), "--catalog", catalog_server.endpoint().str(),
-            "--catalog-table", "orders", "--extensions", argv[2], "--bound-plan", cli_plan.string(), "--worker", worker.endpoint().str()};
-        if (remote) args.insert(args.end(), {"--storage", "s3"});
-        std::vector<char *> child_args; for (auto &arg : args) child_args.push_back(arg.data()); child_args.push_back(nullptr);
-        pid_t pid; check(posix_spawn(&pid, argv[3], nullptr, nullptr, child_args.data(), environ) == 0, "cannot launch bound-plan CLI");
-        int status = 0; check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "Catalog bound-plan CLI failed");
-        check(rows(root / "cli/result.parquet", root / "check-cli") == 5, "CLI read incorrect snapshot");
-        std::cout << "PASS real Iceberg snapshots, remote Catalog, pinned plans, schema rejection and bound-plan CLI\n";
+        std::cout << "PASS real Iceberg snapshots, remote Catalog, pinned physical plans and schema rejection\n";
         cleanup.success = true; // Cleanup runs after servers stop; failures retain evidence.
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << " artifacts=" << root << '\n'; return 1; }

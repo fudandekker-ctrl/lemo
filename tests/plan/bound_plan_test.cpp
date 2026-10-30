@@ -1,4 +1,4 @@
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/master/relational_planning.hpp"
 #include "relational_fixture.hpp"
 #include "cspark/plan/bound_plan.hpp"
@@ -39,7 +39,7 @@ void legacy_source_binding_contract() {
     const DataType types[]={{},{TypeKind::SmallInt},{TypeKind::Integer},{TypeKind::Float},
         {TypeKind::Double},{TypeKind::Decimal,18,2},{TypeKind::Varchar},{TypeKind::Boolean}};
     for(uint32_t i=0;i<64;++i)schema.push_back({100+i*3,"field_"+std::to_string(i),types[i%8],bool(i%2)});
-    const auto plan=source_binding("wide-source",TableDefinition({},schema));
+    const auto plan=legacy_source_binding("wide-source",TableDefinition({},schema));
     const auto wire=encode_bound_plan(plan);
     check(encode_bound_plan(decode_bound_plan(wire))==wire);
     for(size_t i=0;i<schema.size();++i){
@@ -72,7 +72,7 @@ void source_descriptor_contract() {
         source.definition.snapshot=SourceSnapshot{"source-table",1,"s3://metadata/v1.json",0};
         mutate(source);
         bool legacy=true,graph=true;
-        try { (void)source_binding(source.table,source.definition); } catch(const std::exception &) { legacy=false; }
+        try { (void)legacy_source_binding(source.table,source.definition); } catch(const std::exception &) { legacy=false; }
         try { validate_bound_plan(plan); } catch(const std::exception &) { graph=false; }
         check(legacy==accepted && graph==accepted);
     };
@@ -1454,7 +1454,7 @@ void scan_grouping() {
     const auto configured = lower_logical_plan(remote_scan,7,JoinStrategy::Auto,sizing);
     check(configured.stages[0].tasks.size() == 2 && configured.partition_count == 1 &&
         configured.strategy_reason.find("target_bytes=50") != std::string::npos);
-    const auto legacy_binding = source_binding("remote",source);
+    const auto legacy_binding = legacy_source_binding("remote",source);
     check(lower_bound_plan(legacy_binding,{{"remote",source}},7,JoinStrategy::Auto,sizing).stages[0].tasks.size() == 2);
     BoundPlan relational_binding; relational_binding.format_version = 3; relational_binding.relational = remote_scan;
     relational_binding.relational->relations[0].definition = TableDefinition{};

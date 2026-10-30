@@ -12,14 +12,9 @@ psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, 
 
 ## CLI 与解释计划
 
-CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；来源名称、Schema 和固定 snapshot 必须与服务绑定匹配。以下文件和 Worker 地址需替换为实际部署值：
+业务 SQL 通过 PG frontend 提交到常驻 master；用 SQL `EXPLAIN` 取得 master 规划结果。已编译的 NativeQuery 也可通过 `cluster-submit MASTER ID --native-query FILE --principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
 
-```sh
-./build/cspark explain --table orders=runs/input/a.parquet --sql 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM orders GROUP BY user_id'
-./build/cspark sql runs/query --table orders=runs/input/a.parquet --worker 127.0.0.1:9001 --sql 'SELECT SUM(amount) AS total FROM orders'
-```
-
-重复 `--table orders=FILE` 可注册同一来源的多个文件。显式 `--bound-plan FILE` 使用已编译计划，不是另一套 SQL 编译器。查询输出目录应新建，CLI 结果保存为 `result.parquet`；恢复与结果未知处理见[恢复指南](recovery.md)。
+已移除本地 `sql`、`explain`、`insert`、`run-aggregate`、`run-join`、`aggregate`、`self-test`、`cluster`/`cluster-join` 和直接指定 Worker 的表查询命令。Worker 使用 `join-worker MASTER BIND ROOT` 注册；客户端不能直派任务。表目录与提交状态的管理命令不代表 SQL 执行入口。
 
 ### 原生路径的选择与诊断
 
@@ -50,7 +45,7 @@ Explain 需要 master 可用，且仍检查身份和固定来源。它明确标�
 实际执行会在派发前验证版本。`EXPLAIN ANALYZE` 同时展示初始规划并沿正常 Portal 执行；
 所示计划不是 AQE 最终运行计划，运行错误不会触发换路径重跑。
 
-保存的原生 Query 文件可通过 `explain --bound-plan FILE` 查看同一编译结果。
+保存的原生 Query 文件可通过 `explain --native-query FILE` 查看同一编译结果。
 协议和错误分类见[Explain 接口](../reference/protocols/frontend-master.md#只规划解释-v1)。
 
 ## 分组、Join 与派生查询

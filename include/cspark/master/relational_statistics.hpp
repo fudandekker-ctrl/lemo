@@ -1,5 +1,6 @@
 #pragma once
-#include "cspark/plan/bound_graph.hpp"
+#include "cspark/plan/logical.hpp"
+#include "cspark/protocol/local_plan.hpp"
 
 namespace cspark {
 enum class StatisticsKind { Unknown, Exact, UpperBound, Estimated };
@@ -29,10 +30,4 @@ struct RelationalStatistics {
     std::map<uint32_t, ColumnEstimate> columns;
     std::string reason;
 };
-// Pure estimates over the existing owned graph. No scan, source refresh, plan
-// rewriting or strategy selection; unsupported operators retain unknown rows.
-// Same cardinality/column model used by bounded join-order enumeration.
-RelationalStatistics estimate_relational_join(const LocalPlanNode &, const RelationalStatistics &, const RelationalStatistics &);
-std::map<uint32_t, RelationalStatistics> estimate_bound_graph(const BoundPlan &, const TableCatalog &);
-std::string describe_relational_statistics(const RelationalStatistics &, size_t max_columns = 4);
 } // namespace cspark

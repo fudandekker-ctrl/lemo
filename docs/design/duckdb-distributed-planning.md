@@ -39,7 +39,7 @@ PG 新业务编译默认使用原生 Query；不能把默认入口切换解释�
    为复现 Catalyst 而重写 DuckDB 已提供的关系分析和优化。
 3. PG 从 analyze/rewrite 后、业务 `standard_planner` 前的 Query 接入；
    协议、参数解码、权限、缓存、Describe、Portal 和系统查询仍由 PG 集成层承接。
-4. BoundPlan 的旧 reader 保留原合同；新方向不继续扩大它的自有关系/表达式体系。
+4. 生产使用独立 NativeQuery / SourceBinding；旧 BoundPlan reader 和自有关系编译只留在测试 fixture 库。
    运行时目标是 DuckDB 原生逻辑计划，加 cspark 的来源、字段及分布式边界描述。
 5. 本提案明确改变“master 规划不依赖 DuckDB”和“PG Plan 为最终业务翻译入口”的
    既有目标约束；不改变 Catalog、事务、Attempt 和有效输出的状态权威。
@@ -263,7 +263,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 
 | 当前结构 | 演进策略 |
 |---|---|
-| BoundPlan v1–v7 | 保留原 reader/validator；停止作为新能力的默认自有 LP 扩展点 |
+| BoundPlan v1–v7 | 生产退役；reader/validator 与旧 lowering 仅属于测试 fixture |
 | 新编译请求 | 新版本/新 kind 明确区分 native-query 与 legacy-bound，不能修改旧版本含义 |
 | `BoundOperatorGraph`、自有表达式/RBO | 按行为迁移并退出生产新查询路径；旧输入必要转换集中在兼容入口 |
 | DatasetGraph | 保留分布式输出/端口及属性职责，逐步将 computation 换成原生片段引用 |
@@ -271,7 +271,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 | LocalPlan | 旧任务读取/执行兼容；新原生片段不先降回 LocalPlan 再重新构建 DuckDB 图 |
 | `DuckDBPlan` | 保留 Worker-local factory 的生命周期边界，增加受控原生片段重建入口 |
 
-是否保留 BoundPlan 名称不影响机制；不能在旧版本内塞原生二进制并沿用旧 reader。
+生产已拆为 NativeQuery 与 SourceBinding；不能在旧版本内塞原生二进制并沿用旧 reader。
 不得将新原生图反向投影为只支持旧算子的 LocalPlan，造成“复用节点但仍重写 Binder”的结果。
 迁移期间用显式测试入口对照，最终只保留一个正常新查询编译链路，不建立自动旧路径后备。
 

@@ -113,8 +113,8 @@ Submit 前在某节点拒绝，仅证明未向该节点提交本次任务，不�
 
 ## 当前实现与剩余差距
 
-- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
-- [relational.cpp](../../src/master/planning/relational.cpp) 在关系改写后选择 Join、聚合、全局/范围排序等实现并构造 DatasetGraph。RelationalDecision 保留语义节点的实现选择及初步属性；不能用其单个 key_field 代替已降低物理输出的确切保证。
+- [BoundPlan](../../tests/legacy/include/cspark/plan/bound_plan.hpp) 表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
+- [relational.cpp](../../tests/legacy/master/relational.cpp) 在关系改写后选择 Join、聚合、全局/范围排序等实现并构造 DatasetGraph。RelationalDecision 保留语义节点的实现选择及初步属性；不能用其单个 key_field 代替已降低物理输出的确切保证。
 - [dataset.cpp](../../src/master/planning/dataset.cpp) 的 `prepare_dataset_physical` 按 Dataset 依赖顺序为每个实际物理输出推导分区域宽度和替代单字段 Hash 保证，在 DatasetInput 原始要求之上决定 Narrow 或必要 Exchange。来源布局未知；单文件不证明 Single。Hash/Range 要求落实为固定桶数，Gather 为 Single；Union 跨父域重映射后清除 Hash 保证。Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键可传递 Hash；计算键、丢失键及其他未知节点保守失效。多个 Hash 字段是各自可用的单键保证，不表示复合键。
 - [rdd.cpp](../../src/master/planning/rdd.cpp) 消费该准备结果，落实来源 Split、实际分区域和依赖。只有父域和子域与准备结果精确一致才使用已满足的 Narrow，否则仍建立原要求的 Exchange；不再维护关系级 Hash 推导或按算子名决定满足。公共 RDD 校验仍独立检查键类型、桶所有权和分区映射；Single 窄依赖须真实覆盖完整唯一父分区。
 - PG adapter 的私有排序说明区分根 SQL 排序及“存在显式嵌套排序”。无嵌套 SQL 排序时 SubqueryScan 不把 PG 算法附带顺序提升为全局 Sort；有显式嵌套排序时保守保留原边界，LIMIT 独立恢复所需顺序。旧缓存说明保持保守行为。该说明不是公共 BoundPlan/Task 协议或 PG core ABI 的变化。

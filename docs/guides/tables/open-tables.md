@@ -6,7 +6,7 @@
 
 | 来源 | 本次入口 | 保证与限制 |
 |---|---|---|
-| 普通 Parquet | `file-sql` | 固定显式输入，执行 SELECT，生成结果；可发布到一个不存在的新文件。无表级 append/overwrite、快照或多文件事务承诺 |
+| 普通 Parquet | 常驻 master 登记来源后通过 PG 查询 | 固定显式输入，执行 SELECT，生成结果；可发布到一个不存在的新文件。无表级 append/overwrite、快照或多文件事务承诺 |
 | Hudi | `hudi-create/read/sql/status/resume/abort` | Hudi 1.0.2、JDK 17、本地共享存储、无分区 COW/Parquet、固定 Schema、单写者、bulk insert；非 PG 直接 DML |
 
 Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行业务写入。独立 Spark 3.5.7 + Hudi 1.0.2 仅作为互操作测试 oracle。源版本调研基线为 `release-1.0.2` / `2abfbc14032ccf4aeb1dea34ed3a05cb1f9f00b3`；运行依赖使用 Maven 发布制品。
@@ -42,13 +42,9 @@ cmake -S . -B build -DCSPARK_HUDI_TEST_ORACLE="$PWD/build/hudi-oracle-local/orac
 
 无事务文件表：
 
-```sh
-./build/cspark file-sql /absolute/new-job --input /absolute/input.parquet \
-  --alias t --sql 'SELECT user_id,amount FROM t' --worker HOST:PORT \
-  --output /absolute/new-output.parquet
-```
+独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
 
-`file-sql` 和 `hudi-sql` 也接受 `--bound-plan /absolute/query.bound`，与 `--sql` 二选一。它只执行原生 owned 计划，直接计划路径不连接 PG；计划的来源名、Schema 和快照约束仍由既有校验核对实际来源，Hudi 原生 receipt 继续负责固定读取语义。该参数不会重新绑定计划至最新 Schema。历史非原生保存计划必须显式改用 `--historical-bound-plan`，与 `--bound-plan`、`--sql` 互斥；普通入口不会回退到历史编译器。`cspark bound-plan-show FILE` 可只解码展示旧计划，不解析来源或执行。
+独立 `file-sql` / `hudi-sql` 及直接指定 Worker 的派发入口已退役。业务 SQL 只通过常驻 master；保留的表格式 API、原生写入回调和管理命令不等于已经补齐这些来源的常驻 SQL 接入。
 
 允许多个 `--input`、`--worker`。省略 `--output` 则保留 job 内的 `result.parquet`；新目标已存在时拒绝。文件发布成功不代表存在表事务；源文件在查询期间须保持不变。
 
@@ -61,14 +57,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 ]}
 ```
 
-```sh
-./build/cspark hudi-create /absolute/orders /absolute/schema.avsc user_id
-./build/cspark hudi-sql /absolute/new-write-job --table /absolute/orders \
-  --input /absolute/input.parquet --sql 'SELECT user_id,amount FROM t' \
-  --worker HOST:PORT --write bulk-insert --operation insert-one
-./build/cspark hudi-sql /absolute/new-read-job --table /absolute/orders \
-  --sql 'SELECT user_id,amount FROM t' --worker HOST:PORT
-```
+独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
 
 输入 `--input` 是 SELECT 的来源，`--table` 是目标。未指定输入时从 Hudi 固定读取。操作 ID 不可在另一 job/操作目录复用；表内登记永久绑定操作目录，重放使用原 job 的恢复入口。
 
@@ -102,12 +91,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 ## 分布式原生 Writer 原型
 
-```sh
-./build/cspark hudi-sql /absolute/new-job --table /absolute/orders \
-  --input /absolute/input.parquet --sql 'SELECT user_id,amount FROM t' \
-  --worker HOST1:PORT --worker HOST2:PORT \
-  --write distributed-bulk-insert --operation distributed-one
-```
+独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
 
 该入口复用 SELECT 计算结果作为保留输入，再交给一个写入 Stage DAG：hash 分发为两个逻辑分片，两个 WriteTable 任务各自执行原生 `HoodieCreateHandle`，写 Hudi base files 与 direct markers。当前使用静态 `--worker` CLI 入口，不接常驻 Query service 的表写入；需要 2–32 个不同 Worker 地址（当前逻辑写分片固定为 2）；这些进程须能访问相同绝对路径的表、操作目录和相同版本的 Hudi launcher。当前只验证同机 loopback，不支持物理多机或远端文件系统；拒绝已启用 metadata table 索引的目标。
 
@@ -147,3 +131,5 @@ ctest --test-dir build -R '^(file_tables|hudi_cow|hudi_distributed)$' --output-o
 ```
 
 配置时存在 `.deps/hudi/run`、`.deps/hudi/oracle` 和 `CSPARK_S3_TEST_PYTHON`（复用已有 PyArrow 测试环境）才注册 Hudi 集成测试。测试采用两个真实 Worker、独立 Spark/Hudi oracle，比较完整行多重集合，并覆盖固定旧视图、原身份确认及原生写入进程退出。测试故障由 `oracle/Probe.java` 的独立 Java agent 在测试进程中制造，正常启动不加载 agent；Byte Buddy 1.14.18 仅为测试依赖。覆盖提交完成/回滚计划持久化/回滚完成后、本地记录更新前的真实 SIGKILL，并执行原生归档后确认。只构建成功不构成互操作验证；初版证据见[原型交付](../../work-items/open-table-prototype.md)，当前证据见[补强记录](../../work-items/open-table-hardening.md)。
+
+Hudi 桥接的旧 write-distributed / hudi-dispatch 编排已退役。已完成操作仍按原生提交证据确认；显式 abort 与旧 epoch 的封口保留。需要重新派发计算的未完成旧操作不能通过 resume 续跑，不改写为新操作；应保留原操作及回执，再由常驻 master 接入方案处理。此轮未验证新的常驻 Hudi 写入链路。

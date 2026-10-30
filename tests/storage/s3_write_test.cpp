@@ -1,3 +1,4 @@
+#include "../registered_cluster_fixture.hpp"
 #include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"
@@ -43,9 +44,10 @@ int main(int argc, char **argv) {
                 ~Child() { if (pid > 0) { kill(pid, SIGKILL); while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} } }
             } worker;
             const auto binary = std::filesystem::absolute(argv[0]).parent_path() / "cspark";
-            std::vector<std::string> args{binary.string(), "serve", "127.0.0.1", "0", (root / "worker").string()};
+            const auto fixture_binary = binary.parent_path() / "worker_server_fixture";
+            std::vector<std::string> args{fixture_binary.string(), "serve", "127.0.0.1", "0", (root / "worker").string()};
             std::vector<char *> child_args; for (auto &arg : args) child_args.push_back(arg.data()); child_args.push_back(nullptr);
-            if (posix_spawn(&worker.pid, binary.c_str(), nullptr, nullptr, child_args.data(), environ))
+            if (posix_spawn(&worker.pid, fixture_binary.c_str(), nullptr, nullptr, child_args.data(), environ))
                 throw std::runtime_error("cannot start publication Worker");
             auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             std::string address;
@@ -64,7 +66,7 @@ int main(int argc, char **argv) {
                 stage.legacy.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
                 for (uint32_t id = 0; id < 2; ++id) stage.tasks.push_back({id, {{{}, {}, {}, true}}, {id, 0}});
                 plan.stages.push_back(stage); plan.result_stage = 0;
-                cspark::NetworkCoordinator coordinator(root / "query", {cspark::Endpoint::parse(address)});
+                cspark::test::RegisteredCoordinator coordinator(root / "query", {cspark::Endpoint::parse(address)});
                 bool rejected = false;
                 std::vector<cspark::PublishedTableOutput> outputs;
                 try {

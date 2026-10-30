@@ -33,14 +33,14 @@ public:
     }
     std::string describe_native(const std::string &principal,const std::string &analysis);
     std::string explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan);
-    void submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const BoundPlan &plan,bool cursor=false);
+    void submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor=false);
     void submit_write(const std::string &id,uint32_t partitions,const std::string &principal,const StatementPlan &plan);
     void submit_sql(const std::string &id,uint32_t partitions,const std::string &sql);
     QueryStatus query_status(const std::string &id);
     wire::QueryArtifact query_artifact(const std::string &id);
     bool cancel_query(const std::string &id);
     void release_query(const std::string &id);
-    std::vector<BoundPlan> read_context(const std::string &principal,const std::vector<std::string> &sources);
+    std::vector<SourceBinding> read_context(const std::string &principal,const std::vector<std::string> &sources);
     ResultDescriptor open_result(const std::string &id,const std::string &cursor,const ResultLimits &limits);
     wire::FetchBatchResponse fetch_batch(const std::string &id,const std::string &cursor,uint64_t sequence);
     void close_result(const std::string &id,const std::string &cursor);

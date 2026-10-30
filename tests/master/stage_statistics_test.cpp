@@ -1,4 +1,4 @@
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/optimizer_feedback.hpp"

@@ -24,7 +24,7 @@
 PG 通过异步 C ABI 等待，使用 PG Explain 文本属性呈现；取消/错误清理继续沿现有 PG/RPC 生命周期。
 Analyze 也展示当前参数的初始规划，再经正常 PortalRun 执行一次；所示计划不冒充 AQE 最终运行计划。
 原生 Stage 的 required_task_protocol 仅表示片段最低版本要求，不探测 Worker 库存。
-CLI `--bound-plan` 根据原生标记选择同一编译器，不重新解析 SQL。
+CLI `--native-query` 根据原生标记选择同一编译器，不重新解析 SQL。
 
 ## 诊断边界
 

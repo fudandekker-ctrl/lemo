@@ -1,5 +1,5 @@
 #include "cspark/cli/insert_execution.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/native_planning/query.hpp"
 #include <filesystem>
 #include <fstream>

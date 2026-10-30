@@ -10,7 +10,7 @@ SQL 经完整 PG 17.4 分析、改写和规划，转换为 cspark 自有 BoundPl
 ./build/cspark sql runs/query --table orders=runs/input/a.parquet --worker 127.0.0.1:9001 --sql 'SELECT SUM(amount) AS total FROM orders'
 ```
 
-重复 `--table orders=FILE` 注册同一表多个文件；常驻入口最多 128 个关系来源；同一注册来源可自连接。Catalog 来源仍通过 `--catalog` / `--catalog-table` 固定快照，外部 Iceberg 通过 PG Catalog 工具生成绑定计划。显式 `--bound-plan FILE` 是已编译输入，不是另一套 SQL 实现。
+重复 `--table orders=FILE` 注册同一表多个文件；常驻入口最多 128 个关系来源；同一注册来源可自连接。Catalog 来源仍通过 `--catalog` / `--catalog-table` 固定快照，外部 Iceberg 通过 PG Catalog 工具生成绑定计划。显式 `--native-query FILE` 是已编译输入，不是另一套 SQL 实现。
 
 支持 SMALLINT/INTEGER/BIGINT/REAL/DOUBLE/TEXT/BOOLEAN/DATE/DECIMAL(p,s) 来源，直接列投影、基础比较、AND/OR、NULL 判断，多字段分组、多 SUM/COUNT/MIN/MAX/AVG 与 HAVING。整数/DECIMAL 的 SUM 采用 DECIMAL(38,s)（整数输入 s=0），DOUBLE 的 SUM 保持 DOUBLE，COUNT 为 BIGINT；空输入、NULL 和溢出规则见[聚合说明](pg-aggregation.md)。结果保存到新查询目录的 `result.parquet`；未指定全局 ORDER BY 不承诺顺序。
 

@@ -1,4 +1,4 @@
-#include "../../src/master/planning/series_semantics.hpp"
+#include "../../tests/legacy/master/series_semantics.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/master/planning_error.hpp"
 #include <iostream>

@@ -6,12 +6,12 @@
 
 namespace cspark {
 // Spark DAGScheduler subset. Owns stage decisions; output tracker supplies facts
-// and lifecycle guard reserves/checks durable rounds on the serialized event pump.
+// and lifecycle guard reserves/checks query-local rounds on the serialized event pump.
 class DAGScheduler {
 public:
     struct Callbacks {
-        std::function<void(uint32_t)> restore;
         std::function<RemoteTask(const PlanStage &, const PlanTask &)> make_task;
+        // Optional observer; output/scheduler owners perform invalidation.
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
         std::function<void(uint32_t)> completed;
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
@@ -35,7 +35,6 @@ private:
         std::set<uint32_t> parents;
         State state = State::Waiting;
         std::optional<Submission> current;
-        bool restored = false;
     };
     bool parents_ready(const Stage &stage) const;
     void invalidate_stage(uint32_t stage);

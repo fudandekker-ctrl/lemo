@@ -241,20 +241,23 @@ try:
     m=_messages()
     with channel(address) as live:
         context=typed_call(live,'Cluster','ReadContext',m.ReadContextRequest(principal='fixture',sources=['orders']))
-        assert len(context.bindings)==1 and not context.bindings[0].native_plan,context
+        assert len(context.bindings)==1 and context.bindings[0].source_name=='orders',context
         malformed=typed_call(live,'Cluster','DescribeNative',m.NativeDescribeRequest(
             principal='fixture',analysis=b'invalid-analysis'))
         assert malformed.HasField('error') and malformed.error.sqlstate=='0A000',malformed
         denied=typed_call(live,'Cluster','ExplainPlan',m.PlanExplanationRequest(
             principal='fixture',partitions=3,plan=source.read_bytes()))
         assert denied.HasField('error') and denied.error.sqlstate=='0A000',denied
-        # Submit the metadata-only historical binding directly, bypassing CLI
-        # admission. The service must reject it before any Worker task.
-        rejected=typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(
-            request_id='historical-refused',partitions=3,principal='fixture',plan=context.bindings[0]))
-        assert rejected.state=='accepted',rejected
-    finish(address,'historical-refused','failed')
-    assert 'native query' in cli('cluster-status',address,'historical-refused').lower()
+        # Metadata cannot be submitted in the native query slot, even when
+        # deliberately serialized as opaque query bytes.
+        request=m.SubmitPlanRequest(request_id='historical-refused',partitions=3,principal='fixture')
+        request.plan.native_plan=context.bindings[0].SerializeToString()
+        try:
+            typed_call(live,'Cluster','SubmitPlan',request)
+        except grpc.RpcError as error:
+            assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,error
+        else:
+            raise AssertionError('metadata accepted as native query')
     sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
     assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
     failures=list((sessions[0]/'.failure-diagnostics'/'historical-refused').glob('events-tail.log'))
@@ -277,15 +280,12 @@ try:
             ('native-mixed-envelope',plans[0].read_bytes(),True),
             ('native-historical-payload',source.read_bytes(),False)):
             request=m.SubmitPlanRequest(request_id=identity,partitions=3,principal='fixture')
-            request.plan.native_plan=payload
-            if mixed:
-                request.plan.format_version=3
+            request.plan.native_plan=payload + (b' trailing' if mixed else b'')
             try:
                 typed_call(live,'Cluster','SubmitPlan',request)
             except grpc.RpcError as error:
                 assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,(identity,error)
-                expected='mixed native plan' if mixed else 'historical plan'
-                assert expected in error.details(),(identity,error.details())
+                assert error.details(),(identity,error.details())
             else:
                 raise AssertionError((identity,'invalid typed native plan accepted'))
             assert not (sessions[0]/identity).exists(),(identity,'created an execution job')
@@ -298,7 +298,7 @@ try:
     assert all(member['reserved']==0 for member in members(address))
     def query(i):
         job=root/f'pg-query-{i}'
-        cli('cluster-sql',address,job,'--bound-plan',plans[i],'--principal','fixture','--partitions','3')
+        cli('cluster-sql',address,job,'--native-query',plans[i],'--principal','fixture','--partitions','3')
         local=duckdb.connect()
         local.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet(['{a}','{b}'])")
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()

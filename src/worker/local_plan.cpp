@@ -1534,7 +1534,7 @@ private:
                     auto rows=append_window(std::move(value));
                     d::ScalarFunction function("cspark_frame_aggregate",{rows->GetReturnType()},bound->GetReturnType(),frame_aggregate);
                     function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);function.SetErrorMode(d::FunctionErrors::CAN_THROW_RUNTIME_ERROR);
-                    d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(rows));const auto return_type=bound->GetReturnType();
+                    d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(rows));
                     result=d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function), std::move(arguments), d::make_uniq<FrameAggregateData>(std::move(bound),std::move(raw_types)));
                 }else{
                     auto value=make_window(d::ExpressionType::WINDOW_AGGREGATE, bound->GetReturnType(), d::make_uniq<d::BoundAggregateFunction>(bound->FunctionMutable()), std::move(bound->BindInfoMutable()));

@@ -1,6 +1,6 @@
-#include "../../src/master/planning/scoped_series.hpp"
-#include "../../src/master/planning/series_semantics.hpp"
-#include "../../src/master/planning/semantic_demand.hpp"
+#include "../../tests/legacy/master/scoped_series.hpp"
+#include "../../tests/legacy/master/series_semantics.hpp"
+#include "../../tests/legacy/master/semantic_demand.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include <iostream>

@@ -1,4 +1,4 @@
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <limits>

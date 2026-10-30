@@ -1,5 +1,5 @@
-#include "../../src/master/planning/subquery_lowering.hpp"
-#include "../../src/master/planning/semantic_demand.hpp"
+#include "../../tests/legacy/master/subquery_lowering.hpp"
+#include "../../tests/legacy/master/semantic_demand.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include <iostream>

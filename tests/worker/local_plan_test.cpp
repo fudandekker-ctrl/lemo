@@ -1,3 +1,4 @@
+#include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/worker/worker.hpp"
@@ -9,9 +10,8 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/client.hpp"
-#include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
@@ -2066,9 +2066,6 @@ int main(int argc,char **argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
             }
-            const auto checkpoint = directory / "checkpoint";
-            reserve_attempt(checkpoint, remote.spec.identity, server.endpoint(), server.incarnation());
-            save_attempt_request(checkpoint, remote);
             client.submit(server.incarnation(), remote);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             RemoteStatus status;
@@ -2185,13 +2182,11 @@ int main(int argc,char **argv) {
                 }
             }
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
-            try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
+            try { validate_result_layout(remote.spec,partial); }
             catch (const std::exception &) { rejected = true; }
-            require(rejected, "partial output attempt checkpoint selected");
-            save_attempt_selection(checkpoint, *status.result, {}, hashes);
-            auto restored = load_attempt_checkpoints(checkpoint, remote.spec.identity.query_id);
-            require(restored.size() == 1 && restored[0].selected && restored[0].selected->outputs.size() == 8 &&
-                restored[0].request->spec.local_plan.has_value(), "typed multi-port attempt recovery");
+            require(rejected, "partial multi-port output accepted");
+            validate_result_layout(remote.spec,*status.result);
+            require(status.result->outputs.size()==8 && remote.spec.local_plan.has_value(),"typed multi-port result lost");
             bool unavailable=false;
             try {client.retain_result(server.incarnation(),*status.result,2,std::string(64,'0'),30000);}
             catch(const NetworkError &){unavailable=true;}
@@ -2292,9 +2287,9 @@ int main(int argc,char **argv) {
             std::vector<RemoteResultFile> selected;
             {
                 const TableDefinition source({fs::path(left_file)},schema);
-                const auto bound=source_binding("held_source",source);
+                const auto bound=legacy_source_binding("held_source",source);
                 const auto query_plan=lower_bound_plan(bound,{{"held_source",source}});
-                NetworkCoordinator coordinator(remote_directory,{server.endpoint()});
+                cspark::test::RegisteredCoordinator coordinator(remote_directory,{server.endpoint()});
                 selected=coordinator.execute_remote_partitioned(query_plan);
                 require(!selected.empty() && fs::exists(remote_directory/"result-remote.txt") &&
                     !fs::exists(remote_directory/"final-input") && !fs::exists(remote_directory/"result-data"),

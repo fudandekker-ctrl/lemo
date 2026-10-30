@@ -1,6 +1,6 @@
-#include "../../src/master/planning/subquery_lowering.hpp"
-#include "../../src/master/planning/semantic_demand.hpp"
-#include "../../src/master/planning/unique_lowering.hpp"
+#include "../../tests/legacy/master/subquery_lowering.hpp"
+#include "../../tests/legacy/master/semantic_demand.hpp"
+#include "../../tests/legacy/master/unique_lowering.hpp"
 #include "cspark/master/planning_error.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/bound_subquery.hpp"
@@ -172,7 +172,7 @@ void check_independent_semantics() {
         const auto wire = encode_bound_plan(p);
         const auto lowered = lower_bound_subqueries(decode_bound_plan(wire));
         check(encode_bound_plan(p) == wire && lowered.graph->subqueries.empty());
-        check(statement_query_schema(lowered) == result.schema);
+        check(lowered.graph->operators.nodes.back().schema == result.schema);
         RelationalOptimizerOptions disabled; disabled.enabled = false;
         check(!compile_bound_graph(p, {}, 2, JoinStrategy::Auto, {}, disabled).plan.stages.empty());
         auto legacy = p; legacy.format_version = 6; rejects([&] { encode_bound_plan(legacy); });

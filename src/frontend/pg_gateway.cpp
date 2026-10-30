@@ -125,7 +125,7 @@ struct RpcHandle {
 struct Context {std::vector<std::string> bindings;};
 std::atomic<unsigned> active_sessions{0};
 struct Session {
-    ClusterClient client;StatementPlan statement;BoundPlan &plan;std::string principal,id=token(),cursor=token();
+    ClusterClient client;StatementPlan statement;NativeQuery &plan;std::string principal,id=token(),cursor=token();
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
@@ -152,22 +152,19 @@ struct Session {
     void refresh(){
         std::vector<std::string> names;
         if(const auto *relations=bound_relations(plan)){for(const auto &r:*relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
-        else names.push_back(plan.source_name);
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         if(names.empty()) {
-            require((plan.graph && plan.graph->operators.version>=35 && plan.graph->operators.inputs.empty()) ||
-                (plan.native_query && plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
+            require((plan.native_query && plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
                 "source-less plan requires owned literal/empty relation");
             return; // Submission still checks the principal; there is no source to refresh.
         }
         auto bindings=call([&]{return client.read_context(principal,names);});
-        require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,BoundPlan> fixed;
-        for(size_t i=0;i<names.size();++i){auto seed=std::move(bindings[i]);require(seed.source_name==names[i] && !seed.relational,"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
+        require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,SourceBinding> fixed;
+        for(size_t i=0;i<names.size();++i){auto seed=std::move(bindings[i]);require(seed.source_name==names[i],"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
         auto bind=[&](const std::string &name,const Schema &expected,std::optional<SourceSnapshot> &snapshot){
             const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");snapshot=seed.snapshot;
         };
         if(auto *relations=bound_relations(plan))for(auto &r:*relations)bind(r.table,r.definition.schema,r.definition.snapshot);
-        else bind(plan.source_name,plan.source_schema,plan.snapshot);
         if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
     }
     QueryStatus status(){auto s=call([&]{return client.query_status(id);});require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
@@ -259,7 +256,7 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
         }
         return new cspark::RpcHandle(endpoint,[principal=std::string(principal),names=std::move(names)](cspark::ClusterClient &client) {
             std::vector<std::string> bindings;
-            for(const auto &binding:client.read_context(principal,names))bindings.push_back(cspark::encode_bound_plan(binding));
+            for(const auto &binding:client.read_context(principal,names))bindings.push_back(cspark::encode_source_binding(binding));
             return cspark::encode_read_context(bindings); // Local C ABI, never an RPC payload.
         });
     });
@@ -269,7 +266,7 @@ void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
             std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
-        cspark::decode_bound_plan(wire);
+        cspark::decode_native_query(wire);
         return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire),partitions](cspark::ClusterClient &client) {
             return client.explain_plan(principal,partitions,wire);
         },true);
@@ -288,7 +285,7 @@ void *cspark_pg_describe_native_start(const char *endpoint,const char *principal
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}
 int cspark_pg_rpc_wait_fd(const void *p){return p?static_cast<const cspark::RpcHandle *>(p)->completion->descriptors[0]:-1;}
 void cspark_pg_rpc_free(void *p){delete static_cast<cspark::RpcHandle *>(p);}
-void *cspark_pg_context(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(wire,"missing read context");auto result=std::make_unique<cspark::Context>();result->bindings=cspark::decode_read_context(wire);for(const auto &s:result->bindings)cspark::decode_bound_plan(s);return result.release();});}
+void *cspark_pg_context(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(wire,"missing read context");auto result=std::make_unique<cspark::Context>();result->bindings=cspark::decode_read_context(wire);for(const auto &s:result->bindings)cspark::decode_source_binding(s);return result.release();});}
 uint32_t cspark_pg_context_count(const void *p){return p?static_cast<const cspark::Context *>(p)->bindings.size():0;}
 const char *cspark_pg_context_binding(const void *p,uint32_t i){if(!p)return nullptr;const auto &v=static_cast<const cspark::Context *>(p)->bindings;return i<v.size()?v[i].c_str():nullptr;}
 void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}

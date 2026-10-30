@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include <limits>
 #include <algorithm>
 

@@ -14,7 +14,7 @@ Q14 基线 query_convert 2.145s，而 PG planner 调用仅 0.000949s。
 源码链为 PG 转换/类型推导 → 来源 seed 编解码/验证 → 旧版逐列 bind_column → validate_schema。
 旧版 validate_bound_plan 入口已检查完整来源 Schema，每列仍重复检查整份 Schema。
 
-src/plan/bound_plan.cpp 的私有 bind_expression 在该入口内部复用已检查的 const Schema，
+tests/legacy/plan/bound_plan.cpp 的私有 bind_expression 在该入口内部复用已检查的 const Schema，
 按稳定字段 ID 构造列表达式；递归表达式共享同一调用范围。保留字段存在性、类型、NULL、
 表达式深度/形状和输出契约，非法未引用来源列仍在入口拒绝。独立公开绑定入口及 bind_column
 仍执行原有检查；无公开跳过选项、跨调用缓存或格式/调度改动。v2 聚合绑定路径保持原样。

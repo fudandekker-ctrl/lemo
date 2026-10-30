@@ -1,4 +1,4 @@
-#include "../../src/master/planning/mark_lowering.hpp"
+#include "../../tests/legacy/master/mark_lowering.hpp"
 #include "cspark/plan/statement.hpp"
 #include <iostream>
 #include <stdexcept>

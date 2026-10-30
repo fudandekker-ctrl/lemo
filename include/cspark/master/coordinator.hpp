@@ -20,13 +20,6 @@ using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentit
 // Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
 using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;
 
-struct TablePublicationCallbacks {
-    PrepareTablePublication prepare;
-    ConfirmTablePublication confirm;
-};
-// Called with the original plan while holding the query lease, before recovery mutations.
-using RestoreTablePublication = std::function<TablePublicationCallbacks(const ExecutionPlan &)>;
-
 // Restore a bounded selection marker and recheck every durable receipt. This
 // does not verify Parquet rows/schema or commit a table; callers must do so.
 std::vector<PublishedTableOutput> read_remote_table_outputs(
@@ -42,26 +35,11 @@ struct NativeWriteCallbacks {
 
 class NetworkCoordinator {
 public:
-    NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {},
+    NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
         std::shared_ptr<TaskSchedulerImpl> scheduler = {},
         std::shared_ptr<const OptimizerFeedbackPlan> feedback = {});
     ~NetworkCoordinator();
-    // Local inputs are streamed from the coordinator; object inputs are read directly by workers.
-    // Empty map_sql uses the typed graph; custom SQL explicitly retains the old contract.
-    std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
-                                   const std::string &map_sql = {}, uint32_t partitions = 2);
-    // BIGINT user_id equi inner join; inputs carry BIGINT amount payloads.
-    std::filesystem::path inner_join(const std::vector<std::filesystem::path> &left,
-                                     const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
     std::filesystem::path execute(const ExecutionPlan &plan);
-    // Identity typed results published as immutable local partitions plus a
-    // durable selection marker. Does not produce a downloadable merged Parquet.
-    // Admission receives a conservative total of retained/download candidate
-    // bytes before transferring payloads; its owner retains quota through cleanup.
-    // Returns the just-published validated file list without a second payload
-    // scan. Recovery still validates the durable marker and every payload.
-    std::vector<std::filesystem::path> execute_partitioned(const ExecutionPlan &plan,
-        std::function<void(uint64_t)> admit_bytes = {});
     // Publishes only a selected-file manifest; Worker leases retain payloads.
     // Consumer must renew/release those leases. No final payload is downloaded.
     std::vector<RemoteResultFile> execute_remote_partitioned(const ExecutionPlan &plan);

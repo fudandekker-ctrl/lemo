@@ -1,7 +1,7 @@
 #include <set>
 #include <algorithm>
-#include "../../src/master/planning/domain_lowering.hpp"
-#include "../../src/master/planning/scoped_errors.hpp"
+#include "../../tests/legacy/master/domain_lowering.hpp"
+#include "../../tests/legacy/master/scoped_errors.hpp"
 #include "cspark/plan/bound_subquery.hpp"
 #include <iostream>
 using namespace cspark;

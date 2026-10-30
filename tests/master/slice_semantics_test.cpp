@@ -1,5 +1,5 @@
-#include "../../src/master/planning/slice_semantics.hpp"
-#include "../../src/master/planning/semantic_demand.hpp"
+#include "../../tests/legacy/master/slice_semantics.hpp"
+#include "../../tests/legacy/master/semantic_demand.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/master/planning_error.hpp"
 #include <iostream>

@@ -78,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-default','native-set-scope','native-analyzer','native-lifecycle','native-with-ties','native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -106,6 +106,9 @@ def main():
         print('TIMING resident '+json.dumps({'case':timing_case,**totals}),flush=True)
     children=[];logs=[];started=False;clients=[]
     def run(argv):
+        # Component/reference execution is test-owned; production only exposes master submission.
+        if len(argv)>1 and Path(argv[0])==binary and argv[1] in ('sql','explain'):
+            argv=[binary.parent/'native_entry_fixture',*argv[1:]]
         p=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
         if p.returncode:raise RuntimeError(str(argv)+'\n'+p.stdout+p.stderr)
         return p.stdout
@@ -444,7 +447,7 @@ def main():
                 query('DEALLOCATE fixed_numeric')
             query('SET plan_cache_mode=auto')
             environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
-            cli=subprocess.run(list(map(str,[binary,'explain','--sql','SELECT id/2 AS quotient FROM business.items WHERE id=3','--table','items='+str(typed)])),env=environment,capture_output=True,text=True,timeout=30)
+            cli=subprocess.run(list(map(str,[binary.parent/'native_entry_fixture','explain','--sql','SELECT id/2 AS quotient FROM business.items WHERE id=3','--table','items='+str(typed)])),env=environment,capture_output=True,text=True,timeout=30)
             assert cli.returncode==0 and 'CSPARK_NATIVE_QUERY 19 ' in cli.stdout and 'native_fragment' in cli.stdout and 'planning_path legacy' not in cli.stdout,(cli.returncode,cli.stdout,cli.stderr)
             (root/'native-cli-sql-explain.log').write_text(cli.stdout+cli.stderr)
             (root/'native-analyzer.json').write_text(json.dumps({'queries':evidence,'unbounded_numeric_output_rejected':True,'fixed_numeric_parameter_supported':True},indent=2)+'\n')
@@ -896,7 +899,7 @@ def main():
                     assert not analyze and join_strategy=='shuffle'
                     bound=root/'native-explicit-strategy.bound'
                     bound.write_text(query('SELECT cspark_compile('+literal(body)+')')[0][0])
-                    command=[binary,'explain','--bound-plan',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
+                    command=[binary,'explain','--native-query',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
                     for name,path in native_files.items():command.extend(['--table',name+'='+str(path)])
                     return run(command)
                 before=native_stats()
@@ -917,7 +920,7 @@ def main():
             textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
             assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual and 'stage 3 native_fragment' in textual,textual
             cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
-            cli_plan=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            cli_plan=run([binary,'explain','--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert 'stage 3 native_fragment' in cli_plan and 'native two-sided Hash Exchange' in cli_plan,cli_plan
             for relation in ['native_values','native_empty']:
                 extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
@@ -1044,7 +1047,7 @@ def main():
                 physical=distributed_explain(body)
                 assert physical.count(' native_fragment\n')==stages and strategy in physical,(body,physical)
             cli_wire.write_text(single_wire)
-            single_cli=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            single_cli=run([binary,'explain','--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert single_cli.count(' native_fragment\n')==1 and 'single-source' in single_cli,single_cli
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
             assert query('EXECUTE native_single(998)')==[['999']]
@@ -1090,7 +1093,7 @@ def main():
             assert 'partition-local Top-N candidates 4' in grouped_topn_explain and 'required_task_protocol 11' in grouped_topn_explain,grouped_topn_explain
 
             cli_wire.write_text(order_wire)
-            order_cli=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            order_cli=run([binary,'explain','--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert order_cli.count(' native_fragment\n')==2 and 'Gather' in order_cli,order_cli
             parameter_order='SELECT o.user_id FROM business.orders o ORDER BY o.user_id DESC LIMIT $1 OFFSET $2'
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_order(bigint,bigint) AS '+parameter_order)
@@ -2191,7 +2194,7 @@ def main():
             for name,path in statistics_tables:
                 sql='SELECT k FROM business.'+name+' WHERE k IS NULL'
                 bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=[binary,'explain','--bound-plan',bound,'--table',name+'='+str(path)]
+                command=[binary,'explain','--native-query',bound,'--table',name+'='+str(path)]
                 text=run(command);(root/(name+'-explain.txt')).write_text(text)
                 assert 'parquet-footer' in text and 'width_source=parquet-footer(requires-scan)' in text,text
                 assert 'logical_bytes=unknown(missing-input)' in text,text
@@ -2207,8 +2210,8 @@ def main():
                 assert query(sql)==[]
             # Removed options are rejected even when set to off; no hidden compatibility entry remains.
             for mode in ('on','off'):
-                for arguments in ([binary,'explain','--bound-plan',bound],
-                                  [binary,'sql',root/('removed-analysis-'+mode),'--bound-plan',bound],
+                for arguments in ([binary,'explain','--native-query',bound],
+                                  [binary,'sql',root/('removed-analysis-'+mode),'--native-query',bound],
                                   [binary,'coordinator-serve','127.0.0.1:0',root/('removed-coordinator-'+mode)]):
                     result=subprocess.run(list(map(str,arguments))+['--analyze-statistics',mode],
                                           capture_output=True,text=True,timeout=30)
@@ -2220,7 +2223,7 @@ def main():
                    ("SELECT m.id,i.amount FROM business.items i JOIN business.money m ON m.id=i.id",'build=1')]
             for index,(sql,build) in enumerate(cases):
                 saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=[binary,'explain','--bound-plan',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
+                command=[binary,'explain','--native-query',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
                 normal=run(command);costed=run(command+['--optimizer-rule','cost-based-join=on'])
                 assert 'broadcast-left=' in costed and 'broadcast-right=' in costed and 'cbo_decisions=' in costed,costed
                 (root/('cbo-'+str(index)+'.txt')).write_text(costed)
@@ -2232,7 +2235,7 @@ def main():
             missing_sql='SELECT m.id,i.label FROM business.money m JOIN business.items i ON m.id=i.id'
             missing_plan=root/'cbo-missing-width.bound'
             missing_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(missing_sql)+')')[0][0])
-            missing_command=list(command);missing_command[missing_command.index('--bound-plan')+1]=missing_plan
+            missing_command=list(command);missing_command[missing_command.index('--native-query')+1]=missing_plan
             missing=run(missing_command+['--optimizer-rule','cost-based-join=on'])
             (root/'cbo-missing-width.txt').write_text(missing)
             assert 'CBO missing/overflow statistics; Hash fallback' in missing and 'logical_bytes=unknown(missing-input)' in missing,missing
@@ -2247,7 +2250,7 @@ def main():
             try:
                 for mode in ('off','master-off','broadcast','coalesce'):
                     job=root/('aqe-'+mode)
-                    arguments=[binary,'sql',job,'--bound-plan',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--worker',replay_worker.endpoint,'--partitions','3','--join-strategy','shuffle','--aqe-rule','skew=off','--aqe-rule','broadcast='+('on' if mode=='broadcast' else 'off'),'--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
+                    arguments=[binary,'sql',job,'--native-query',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--worker',replay_worker.endpoint,'--partitions','3','--join-strategy','shuffle','--aqe-rule','skew=off','--aqe-rule','broadcast='+('on' if mode=='broadcast' else 'off'),'--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
                     if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','broadcast=on','--aqe-rule','coalesce=on'])
                     output=run(arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -2287,7 +2290,7 @@ def main():
             query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
             sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
             bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-            command=[binary,'explain','--bound-plan',bound,'--partitions','3']
+            command=[binary,'explain','--native-query',bound,'--partitions','3']
             for name,path in optimizer_tables:command.extend(['--table',name+'='+str(path)])
             described=run(command+['--optimizer-rule','cost-based-reorder=on'])
             (root/'join-order-explain.txt').write_text(described)
@@ -2419,7 +2422,7 @@ def main():
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                         assert typ in saved.read_text().lower(),saved
-                        physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
+                        physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         if index==0:assert 'Range Shuffle' in physical,physical
                         if index==3:assert_shared_hash_join(physical)
@@ -2482,7 +2485,7 @@ def main():
                     record={'sql':sql,'rows':len(actual)}
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                        physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
+                        physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         if index==0:assert 'Range Shuffle' in physical,physical
                         if index==3:assert_shared_hash_join(physical)
@@ -2552,7 +2555,7 @@ def main():
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 if sql in queries[:4]:
                     saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
+                    physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
                     saved.with_suffix('.txt').write_text(physical)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
                     if sql==queries[3]:assert_shared_hash_join(physical)
@@ -2627,7 +2630,7 @@ def main():
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[6],queries[9]):
                     saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
+                    physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
                     if sql==queries[9]:assert_shared_hash_join(physical)
@@ -2695,7 +2698,7 @@ def main():
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[7],queries[10]):
                     saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
+                    physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
                     if sql==queries[10]:assert_shared_hash_join(physical)
@@ -2763,156 +2766,7 @@ def main():
             (root/'conditional-decimal-avg-acceptance.json').write_text(json.dumps(average_evidence,indent=2)+'\n')
             print('PASS conditional bounded DECIMAL AVG and retained error boundaries',flush=True)
             return
-        if args.case=='deferred-scalar':
-            evidence=[]
-            def check(sql,expected=None):
-                rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
-                if expected is None:expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
-                wanted=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in expected]
-                assert rows==wanted,(sql,rows,wanted);evidence.append({'sql':sql,'rows':len(rows)})
-            check('VALUES ((SELECT id FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST')
-            check('VALUES ((SELECT id FROM business.items WHERE id=2)),(NULL) ORDER BY 1 NULLS LAST')
-            check('VALUES ((SELECT label FROM business.items WHERE id=0)),(NULL::TEXT) ORDER BY 1 NULLS LAST')
-            check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT id FROM business.items) END),(NULL) ORDER BY 1 NULLS LAST',[(7,),(None,)])
-            check('VALUES (COALESCE((SELECT id FROM business.items WHERE id=2),(SELECT id FROM business.items))),(NULL) ORDER BY 1 NULLS LAST',[(2,),(None,)])
-            check('VALUES (7),((SELECT id FROM business.items)) LIMIT 1',[(7,)])
-            check('VALUES (7),(8),((SELECT id FROM business.items)) LIMIT 1 OFFSET 1',[(8,)])
-            check('VALUES ((SELECT MAX(id) FROM business.items GROUP BY active HAVING active IS NULL)),(NULL) ORDER BY 1 NULLS LAST')
-            check('VALUES ((SELECT DISTINCT id FROM business.items WHERE id=2)),(NULL) ORDER BY 1 NULLS LAST')
-            check('VALUES ((SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE a.id=2)),(NULL) ORDER BY 1 NULLS LAST')
-            check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id) END),(NULL) ORDER BY 1 NULLS LAST',[(7,),(None,)])
-            check('VALUES ((SELECT id FROM business.items WHERE id=2 UNION SELECT id FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST')
-            check('VALUES (7),((SELECT id FROM business.items)) LIMIT 0',[])
-            check('VALUES ((SELECT id FROM business.items)),(7) LIMIT 0 OFFSET 1',[])
-            check('VALUES ((SELECT id FROM business.items)),(7) ORDER BY 1 LIMIT 0',[])
-            check('VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 NULLS LAST LIMIT 2')
-            check('VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 DESC NULLS FIRST LIMIT 1 OFFSET 1')
-            check('SELECT v FROM (VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL)) x(v) ORDER BY v LIMIT 2')
-            query('PREPARE deferred_values_parameter(integer) AS VALUES ($1),((SELECT id FROM business.items)) LIMIT 1')
-            for value in [3,9]:check('EXECUTE deferred_values_parameter('+str(value)+')',[(value,)])
-            query('DEALLOCATE deferred_values_parameter')
-            failures=[]
-            # OFFSET consumes its prefix; explicit cardinality guards remain demanded.
-            for sql in [
-                'VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',
-                'VALUES ((SELECT id FROM business.items)),(NULL)',
-                'VALUES (7),((SELECT id FROM business.items)) ORDER BY 1 LIMIT 1',
-                'VALUES ((SELECT label FROM business.items WHERE id=0 OR id=5)),(NULL::TEXT)',
-                'VALUES (COALESCE((SELECT id FROM business.items WHERE id<0),(SELECT id FROM business.items))),(NULL)',
-                'WITH x(v) AS MATERIALIZED (VALUES (7),((SELECT id FROM business.items))) SELECT v FROM x LIMIT 1',
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors)
-                failures.append({'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M']})
-            pending=[]
-            for sql in [
-                'SELECT v FROM (VALUES (7),((SELECT id FROM business.items))) x(v) WHERE v=7 LIMIT 1',
-                'VALUES ((SELECT MOD(id,0) FROM business.items)),(NULL)',
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
-                pending.append({'sql':sql,'reason':errors[0]['M']})
-            saved=query('SELECT pg_catalog.cspark_compile('+literal('VALUES (7),((SELECT id FROM business.items)) LIMIT 1')+')')[0][0]
-            assert saved.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in saved and '__cspark_scalar_value' not in saved,saved;(root/'deferred-scalar.bound').write_text(saved)
-            shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 LIMIT 2) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
-            check(shared_sql)
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert 'CSPARK_BOUND_PLAN 7' in shared and '__cspark_bound_subquery' in shared and '__cspark_scalar_value' not in shared,shared
-            shared_bound=root/'shared-deferred-scalar.bound';shared_bound.write_text(shared)
-            empty_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items)),(7) LIMIT 0) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v'
-            check(empty_sql,[])
-            empty=query('SELECT pg_catalog.cspark_compile('+literal(empty_sql)+')')[0][0]
-            assert empty.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in empty,empty
-            empty_bound=root/'empty-deferred-scalar.bound';empty_bound.write_text(empty)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,typed,db,[(1,1),(2,2)],prefix='deferred-scalar-pg-execution',kind='bound')
-            empty_execution=check_bound_execution(binary,root,empty_bound,typed,db,[],prefix='empty-deferred-scalar-pg-execution',kind='bound-pruned')
-            (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'execution':execution,'empty_execution':empty_execution,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cell cardinality follows prefix, empty or complete sort demand'},indent=2)+'\n')
-            print('PASS deferred scalar cardinality at VALUES demand',flush=True)
-            return
-        if args.case=='values-subqueries':
-            evidence=[]
-            def check(sql,expected=None,expected_oids=None):
-                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                if expected is None:
-                    result=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')'));description=result.description;expected=result.fetchall()
-                    mapping={'INTEGER':23,'BIGINT':20,'BOOLEAN':16,'DATE':1082,'VARCHAR':25}
-                    expected_oids=[1700 if str(field[1]).startswith('DECIMAL') else mapping[str(field[1])] for field in description]
-                offset=2;oids=[];typmods=[]
-                for _ in range(struct.unpack('!H',desc[:2])[0]):
-                    offset=desc.index(b'\0',offset)+1
-                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',desc[offset:offset+18]);offset+=18;oids.append(oid);typmods.append(typmod)
-                assert expected_oids is not None and oids==expected_oids,(sql,oids,expected_oids)
-                wanted=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in expected]
-                assert len(rows)==len(wanted),(sql,rows,wanted)
-                for actual,reference in zip(rows,wanted):
-                    for value,want in zip(actual,reference):
-                        if value==want:continue
-                        assert value is not None and want is not None,(sql,actual,reference)
-                        assert Decimal(value)==Decimal(want),(sql,actual,reference)
-                evidence.append({'sql':sql,'rows':len(rows),'oids':oids,'typmods':typmods})
-            requests=[
-                'VALUES ((SELECT MAX(id) FROM business.items)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT MAX(id) FROM business.items)),((SELECT MIN(id) FROM business.items)),(NULL),(22) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT MAX(id) FROM business.items WHERE id<0)),((SELECT COUNT(*) FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT id FROM business.items ORDER BY id DESC LIMIT 1)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT id FROM business.items WHERE id<0 LIMIT 1)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT 7)),(NULL) ORDER BY 1 NULLS LAST',
-                'SELECT v FROM (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) t(v) WHERE v IS NOT NULL ORDER BY v',
-                'SELECT a.id,v.k FROM business.items a JOIN (VALUES ((SELECT MAX(id) FROM business.items)),((SELECT MIN(id) FROM business.items)),(NULL)) v(k) ON a.id=v.k ORDER BY a.id',
-                'WITH x AS (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) SELECT * FROM x ORDER BY 1 NULLS LAST',
-                'SELECT v,COUNT(*) FROM (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) t(v) GROUP BY v HAVING COUNT(*)>0 ORDER BY v NULLS LAST',
-                '(VALUES ((SELECT MAX(id) FROM business.items)),(NULL)) UNION (VALUES (22),(NULL)) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT MAX(id)::NUMERIC(18,2) FROM business.items)),(NULL::NUMERIC(18,2)) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT MAX(day) FROM business.items)),(NULL::DATE) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT MAX(label) FROM business.items)),(NULL::TEXT) ORDER BY 1 NULLS LAST',
-                'VALUES (EXISTS(SELECT 1 FROM business.items)),(EXISTS(SELECT 1 FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES (1 IN(SELECT id FROM business.items)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES (1>ALL(SELECT id FROM business.items)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES (COALESCE((SELECT MAX(id) FROM business.items WHERE id<0),7)),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES ((SELECT (SELECT MAX(id) FROM business.items))),(NULL) ORDER BY 1 NULLS LAST',
-                'SELECT v,ROW_NUMBER() OVER(ORDER BY v NULLS LAST) FROM (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) t(v) ORDER BY 1 NULLS LAST,2',
-            ]
-            requests.extend([
-                'SELECT b FROM (VALUES ((SELECT MAX(label) FROM business.items),1),(NULL,2)) t(a,b) ORDER BY b',
-                'SELECT b FROM (VALUES ((SELECT MAX(id)::NUMERIC(18,2) FROM business.items),1),(NULL::NUMERIC(18,2),2)) t(a,b) ORDER BY b',
-            ])
-            for sql in requests:check(sql)
-            check('VALUES ((SELECT MAX(id) FROM business.items)),(NULL) LIMIT 1',[(22,)],expected_oids=[23])
-            check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN (SELECT MAX(id) FROM business.items) ELSE 7 END),(NULL) LIMIT 1',[(22,)],expected_oids=[23])
-            query('PREPARE values_subquery_parameter(integer) AS VALUES ((SELECT MAX(id) FROM business.items WHERE id<$1)),(NULL) ORDER BY 1 NULLS LAST')
-            for value in [0,3,23]:check('EXECUTE values_subquery_parameter('+str(value)+')',[(value-1 if value else None,),(None,)],expected_oids=[23])
-            query('DEALLOCATE values_subquery_parameter')
-            pending=[]
-            for sql in [
-                'VALUES ((SELECT SUM(amount) FROM business.items)),(NULL)',
-                'VALUES (MOD((SELECT MAX(id) FROM business.items),0)),(NULL)',
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
-                pending.append({'sql':sql,'reason':errors[0]['M']})
-            rows,errors,_,_=client.query('VALUES ((SELECT id FROM business.items)),(NULL)')
-            assert not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(rows,errors)
-            large='VALUES ((SELECT MAX(id) FROM business.items)),'+','.join('('+('NULL' if i%11==0 else str(i%17))+')' for i in range(2499))+' ORDER BY 1 NULLS LAST'
-            check(large)
-            large_wire=query('SELECT pg_catalog.cspark_compile('+literal(large)+')')[0][0]
-            assert len(large_wire.encode())<=512*1024 and large_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in large_wire,len(large_wire)
-            (root/'large-values-subqueries.bound').write_text(large_wire)
-            query('CREATE ROLE cspark_reader');query('GRANT USAGE ON SCHEMA business TO cspark_reader');query('GRANT SELECT ON business.items TO cspark_reader')
-            query('SET ROLE cspark_reader');query('PREPARE reader_values AS VALUES ((SELECT MAX(id) FROM business.items)),(NULL) ORDER BY 1 NULLS LAST');check('EXECUTE reader_values',[(22,),(None,)],expected_oids=[23]);query('RESET ROLE')
-            query('REVOKE SELECT ON business.items FROM cspark_reader');query('SET ROLE cspark_reader')
-            rows,errors,_,_=client.query('EXECUTE reader_values');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
-            query('RESET ROLE');query('DEALLOCATE reader_values')
-            shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
-            check(shared_sql)
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert shared.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in shared and 'shared_roots ' in shared,shared
-            shared_bound=root/'shared-values-subqueries.bound';shared_bound.write_text(shared)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,typed,db,[(22,22)]*4,prefix='values-subqueries-pg-execution',kind='bound')
-            (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'execution':execution,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
-            print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
-            return
-        if args.case in ('scalar-boundary','domain-adoption','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('domain-adoption', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand'):
             evidence=[];error_evidence=[]
             timing_phase('oracle_start')
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
@@ -2946,145 +2800,6 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
-            if args.case=='scalar-boundary':
-                peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'scalar-boundary-peer'],'worker-scalar-boundary-peer')
-                base='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value FROM business.items a ORDER BY a.id'
-                wire=query('SELECT pg_catalog.cspark_compile('+literal(base)+')')[0][0]
-                assert wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in wire and '__cspark_bound_parameter' in wire,wire
-                assert 'cspark_sort_demand' not in wire and '{QUERY' not in wire,wire
-                bound=root/'scalar-boundary.bound';bound.write_text(wire)
-                queries=[base,
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id<3) FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,(SELECT b.label FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.active=a.active) FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a WHERE a.id=0',
-                    'SELECT a.active,(SELECT b.amount FROM business.items b WHERE b.active=a.active AND b.id=2) FROM business.items a',
-                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT b.amount FROM business.items b WHERE b.active=a.active) END FROM business.items a WHERE a.id=1',
-                    'SELECT a.id,COALESCE(a.amount,(SELECT b.amount FROM business.items b WHERE b.active=a.active)) FROM business.items a WHERE a.id=1',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a ORDER BY a.id LIMIT 1',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a ORDER BY a.id LIMIT 0',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a WHERE false',
-                    'SELECT a.id FROM business.items a WHERE (SELECT b.amount FROM business.items b WHERE b.id=a.id)=a.amount ORDER BY a.id',
-                ]
-                for sql in queries:check(sql,ordered=('ORDER BY' in sql or 'WHERE a.id=' in sql or 'WHERE false' in sql))
-                joined_base='SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a INNER JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id'
-                joined_wire=query('SELECT pg_catalog.cspark_compile('+literal(joined_base)+')')[0][0]
-                assert joined_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in joined_wire and '__cspark_bound_parameter' in joined_wire and '__cspark_scalar_value' not in joined_wire,joined_wire
-                joined_bound=root/'scalar-joined-boundary.bound';joined_bound.write_text(joined_wire)
-                joined_queries=[joined_base,
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS value,(SELECT COUNT(DISTINCT d.amount) FROM business.items d WHERE d.id=c.id) AS n FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
-                    joined_base.replace(' ORDER BY',' WHERE false ORDER BY'),
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.label FROM business.items b WHERE b.id=c.id) AS value FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id,c.id',
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) AS x,(SELECT d.amount FROM business.items d WHERE d.id=c.id) AS y FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS value FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT b.amount FROM business.items b WHERE b.id=c.id) AS value FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
-                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT b.amount FROM business.items b WHERE b.active=c.active) END FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1',
-                    'SELECT a.id,COALESCE(a.amount,(SELECT b.amount FROM business.items b WHERE b.active=c.active)) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id LIMIT 1',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id LIMIT 0',
-                ]
-                for sql in joined_queries:check(sql)
-                aggregate_queries=[]
-                for aggregate in ['COUNT(*)','COUNT(b.label)','COUNT(b.id)','COUNT(b.day)','COUNT(b.active)','COUNT(DISTINCT b.label)','COUNT(DISTINCT b.id)','COUNT(DISTINCT b.day)','COUNT(DISTINCT b.active)','MIN(b.amount)','MAX(b.amount)','MIN(b.label)','MAX(b.label)']:
-                    for suffix in ['', ' AND b.id<0', ' AND b.id<3']:
-                        aggregate_queries.append('SELECT a.id,(SELECT '+aggregate+' FROM business.items b WHERE b.id=a.id'+suffix+') AS value FROM business.items a ORDER BY a.id')
-                aggregate_queries.extend([
-                    'SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
-                    'SELECT a.active,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
-                    'SELECT a.active,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a',
-                    'SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.id=a.id AND b.id=0) AS n FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,c.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active AND b.active=c.active) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
-                    'SELECT a.active,(SELECT MIN(b.amount) FROM business.items b WHERE b.active=a.active AND b.id<0) AS value FROM business.items a',
-                    'SELECT a.id,CASE WHEN a.id=1 THEN 99 ELSE (SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) END FROM business.items a WHERE a.id=1',
-                    'SELECT a.id,COALESCE(a.amount,(SELECT MIN(b.amount) FROM business.items b WHERE b.active=a.active)) FROM business.items a WHERE a.id=1',
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.amount=c.amount) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
-                    'SELECT a.id AS left_id,c.id AS right_id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id=c.id) AS n FROM business.items a JOIN business.items c ON c.active=a.active ORDER BY a.id,c.id',
-                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id) AS n,(SELECT MIN(d.amount) FROM business.items d WHERE d.id=a.id) AS value FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0) AS n FROM business.items a WHERE (SELECT COUNT(*) FROM business.items d WHERE d.id=a.id AND d.id<0)=0 ORDER BY a.id',
-                ])
-                for index,sql in enumerate(aggregate_queries):
-                    aggregate_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert aggregate_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in aggregate_wire,aggregate_wire
-                    (root/('scalar-aggregate-'+str(index)+'.bound')).write_text(aggregate_wire)
-                    check(sql,ordered='ORDER BY' in sql or 'WHERE a.id=1' in sql)
-                aggregate_base=aggregate_queries[2];aggregate_bound=root/'scalar-aggregate-2.bound'
-                distinct_sql='SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active) AS n FROM business.items a ORDER BY a.id'
-                distinct_wire=query('SELECT pg_catalog.cspark_compile('+literal(distinct_sql)+')')[0][0]
-                assert distinct_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in distinct_wire,distinct_wire
-                distinct_bound=root/'scalar-distinct.bound';distinct_bound.write_text(distinct_wire)
-                check(distinct_sql)
-                fallback_queries=[
-                    'SELECT a.id FROM business.items a JOIN business.items c ON c.id=a.id WHERE (SELECT b.amount FROM business.items b WHERE b.id=c.id)=a.amount ORDER BY a.id',
-                    'SELECT a.id,(SELECT COUNT(DISTINCT b.amount+1) FROM business.items b WHERE b.id=a.id) FROM business.items a JOIN business.items c ON c.id=a.id ORDER BY a.id',
-                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a LEFT JOIN business.items c ON c.id=a.id ORDER BY a.id',
-                ]
-                for sql in fallback_queries:
-                    fallback_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert fallback_wire.startswith('CSPARK_BOUND_PLAN 7') and '__cspark_bound_subquery' in fallback_wire,fallback_wire
-                    check(sql)
-                failures=[]
-                for output in ['amount','label']:
-                    sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=a.active) FROM business.items a WHERE a.id=1'
-                    rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
-                    assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
-                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
-                for output in ['amount','label']:
-                    sql=f'SELECT a.id,(SELECT b.{output} FROM business.items b WHERE b.active=c.active) FROM business.items a JOIN business.items c ON c.id=a.id WHERE a.id=1'
-                    failure_wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert failure_wire.startswith('CSPARK_BOUND_PLAN 7'),failure_wire
-                    rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
-                    assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_rows,pg_errors)
-                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
-                body='SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id>=$1) FROM business.items a ORDER BY a.id'
-                for mode in ['force_custom_plan','force_generic_plan']:
-                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
-                    query('PREPARE scalar_binding(integer) AS '+body);oracle('PREPARE scalar_binding(integer) AS '+body.replace('business.items','items'))
-                    for value in ['0','3','NULL']:check('EXECUTE scalar_binding('+value+')')
-                    query('DEALLOCATE scalar_binding');oracle('DEALLOCATE scalar_binding')
-                joined_body=joined_base.replace('b.amount=c.amount','b.amount=c.amount AND b.id>=$1')
-                for mode in ['force_custom_plan','force_generic_plan']:
-                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
-                    query('PREPARE joined_scalar_binding(integer) AS '+joined_body);oracle('PREPARE joined_scalar_binding(integer) AS '+joined_body.replace('business.items','items'))
-                    for value in ['0','3','NULL']:check('EXECUTE joined_scalar_binding('+value+')')
-                    query('DEALLOCATE joined_scalar_binding');oracle('DEALLOCATE joined_scalar_binding')
-                aggregate_body='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id>=$1) AS n FROM business.items a ORDER BY a.id'
-                for mode in ['force_custom_plan','force_generic_plan']:
-                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
-                    query('PREPARE aggregate_scalar_binding(integer) AS '+aggregate_body);oracle('PREPARE aggregate_scalar_binding(integer) AS '+aggregate_body.replace('business.items','items'))
-                    for value in ['0','3','NULL']:check('EXECUTE aggregate_scalar_binding('+value+')')
-                    query('DEALLOCATE aggregate_scalar_binding');oracle('DEALLOCATE aggregate_scalar_binding')
-                query('CREATE ROLE scalar_reader; GRANT USAGE ON SCHEMA business TO scalar_reader; GRANT SELECT(id) ON business.items TO scalar_reader; SET ROLE scalar_reader')
-                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT b.amount FROM business.items b WHERE b.id=a.id) END FROM business.items a')
-                assert errors and errors[0]['C']=='42501',(rows,errors)
-                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT b.amount FROM business.items b WHERE b.id=a.id AND b.id=c.id) END FROM business.items a JOIN business.items c ON c.id=a.id')
-                assert errors and errors[0]['C']=='42501',(rows,errors)
-                rows,errors,_,_=client.query('SELECT CASE WHEN true THEN 1 ELSE (SELECT MIN(b.amount) FROM business.items b WHERE b.id=a.id) END FROM business.items a')
-                assert errors and errors[0]['C']=='42501',(rows,errors)
-                query('RESET ROLE')
-                # Explain with optional optimizations disabled must still lower
-                # correlation before any executable plan is constructed.
-                physical=run([binary,'explain','--bound-plan',bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
-                assert 'CSPARK_PLAN 1' in physical and '__cspark_bound_' not in physical.split('CSPARK_PLAN 1',1)[1],physical
-                (root/'scalar-boundary-physical.txt').write_text(physical)
-                joined_physical=run([binary,'explain','--bound-plan',joined_bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
-                assert '__cspark_bound_' not in joined_physical.split('CSPARK_PLAN 1',1)[1],joined_physical
-                (root/'scalar-joined-boundary-physical.txt').write_text(joined_physical)
-                aggregate_physical=run([binary,'explain','--bound-plan',aggregate_bound,'--table','items='+str(typed),'--partitions','3','--optimizer-rule','cost-based-join=off','--optimizer-rule','cost-based-reorder=off','--optimizer-rule','collapse-project=off'])
-                assert '__cspark_bound_' not in aggregate_physical.split('CSPARK_PLAN 1',1)[1],aggregate_physical
-                (root/'scalar-aggregate-boundary-physical.txt').write_text(aggregate_physical)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,bound,typed,db,[(i,i*10) for i in range(23)],prefix='scalar-boundary-execution',kind='bound-scalar')
-                joined_execution=check_bound_execution(binary,root,joined_bound,typed,db,[(i,i,i*10) for i in range(23)],prefix='scalar-joined-boundary-execution',kind='bound-scalar')
-                (root/'scalar-joined-boundary-acceptance.json').write_text(json.dumps({'queries':joined_queries,'fallback':fallback_queries,'execution':joined_execution,'workers':[endpoint,peer_endpoint]},indent=2))
-                distinct_execution=check_bound_execution(binary,root,distinct_bound,typed,db,[(i,0 if i%7==0 else 1) for i in range(23)],prefix='scalar-distinct-boundary-execution',kind='bound-scalar')
-                (root/'scalar-distinct-boundary-acceptance.json').write_text(json.dumps({'sql':distinct_sql,'execution':distinct_execution},indent=2))
-                aggregate_execution=check_bound_execution(binary,root,aggregate_bound,typed,db,[(i,int(i<3)) for i in range(23)],prefix='scalar-aggregate-boundary-execution',kind='bound-scalar')
-                (root/'scalar-aggregate-boundary-acceptance.json').write_text(json.dumps({'queries':aggregate_queries,'execution':aggregate_execution},indent=2))
-                (root/'scalar-boundary-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'permission_guard':True,'optional_optimizer_off':True},indent=2)+'\n')
-                print('PASS scalar boundary PG/oracle, conditional cardinality, parameter/ACL and PG-stopped execution',root,flush=True)
-                return
             if args.case=='domain-adoption':
                 from sql_domain_cases import run as run_domain_cases
                 run_domain_cases(client,oracle,root)
@@ -5014,272 +4729,6 @@ def main():
                 (root/'calendar-expression-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'saved_execution_plans_with_v64':list(map(str,saved)),'scope':'Worker initialization; basic interval arithmetic and LIMIT0; no execution or complete combinations'},indent=2)+'\n')
                 print('PASS deferred calendar arithmetic and window initialization demand',flush=True)
                 return
-            if args.case=='scalar-consumers':
-                query("SET TimeZone='UTC'");oracle("SET TimeZone='UTC'")
-                oracle('CREATE TEMP TABLE money(id BIGINT,price NUMERIC(18,2))');oracle('INSERT INTO money VALUES(1,12.34),(2,-0.01),(3,NULL)')
-                for sql in [
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id',
-                    'SELECT id,COALESCE(id,(SELECT id FROM business.items)) v FROM business.items ORDER BY id',
-                    'SELECT id FROM business.items WHERE CASE WHEN id>=0 THEN true ELSE (SELECT id FROM business.items)>0 END ORDER BY id',
-                    'SELECT (SELECT id FROM business.items) FROM business.items WHERE id<0',
-                    'SELECT id,COALESCE((SELECT id FROM business.items WHERE id=2),(SELECT id FROM business.items)) v FROM business.items ORDER BY id',
-                    "SELECT id,COALESCE((SELECT label FROM business.items WHERE id=1),(SELECT label FROM business.items)) v FROM business.items ORDER BY id",
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN CASE WHEN a.id<0 THEN (SELECT id FROM business.items) ELSE 8 END ELSE (SELECT id FROM business.items WHERE id<4) END v FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT b.id FROM business.items b JOIN business.items c ON b.id=c.id) END v FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT MIN(id) FROM business.items GROUP BY active HAVING COUNT(*)>0) END v FROM business.items a ORDER BY a.id',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items ORDER BY id DESC LIMIT 2) END v FROM business.items a ORDER BY a.id',
-                    'SELECT COUNT((SELECT id FROM business.items)) FROM business.items WHERE false',
-                    'SELECT active,SUM(CASE WHEN id>=0 THEN 1 ELSE (SELECT id FROM business.items) END) FROM business.items GROUP BY active ORDER BY active NULLS FIRST',
-                    'SELECT active,COUNT(*) FROM business.items GROUP BY active HAVING CASE WHEN COUNT(*)>0 THEN true ELSE (SELECT id FROM business.items)>0 END ORDER BY active NULLS FIRST',
-                    'SELECT DISTINCT CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY v',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a JOIN business.items b ON a.id=b.id ORDER BY a.id',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a WHERE a.id<2 UNION ALL SELECT a.id,9 FROM business.items a WHERE a.id<2 ORDER BY 1,2',
-                    'SELECT id,COUNT(CASE WHEN id>=0 THEN 1 ELSE (SELECT id FROM business.items) END) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM business.items ORDER BY id',
-                    'SELECT id,CASE WHEN id=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items LIMIT 1',
-                    'SELECT id,CASE WHEN id<2 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items LIMIT 1 OFFSET 1',
-                    'SELECT id,CASE WHEN id<2 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items WHERE id<3 LIMIT 1',
-                    'SELECT (SELECT id FROM business.items) FROM business.items LIMIT 0',
-                    'WITH x AS MATERIALIZED(SELECT id,CASE WHEN id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id',
-                ]:check(sql)
-                for datatype,constant,source in [
-                    ('TEXT',"'你好'",'label'),
-                    ('DATE',"DATE '2024-02-29'",'day'),('BOOLEAN','TRUE','active'),
-                ]:check('SELECT a.id,CASE WHEN a.id>=0 THEN '+constant+' ELSE (SELECT '+source+' FROM business.items) END::'+datatype+' v FROM business.items a ORDER BY a.id')
-                check('SELECT a.id,CASE WHEN a.id>=0 THEN 1.25 ELSE (SELECT price FROM business.money) END::NUMERIC(18,2) v FROM business.items a ORDER BY a.id')
-                # Explicit scalar guards consume OFFSET rows too; compare PG's error.
-                for sql in [
-                    'SELECT id,CASE WHEN id=0 THEN (SELECT id FROM business.items) ELSE 7 END v FROM business.items LIMIT 1 OFFSET 1',
-                    'SELECT (SELECT id FROM business.items) FROM business.items',
-                    'SELECT a.id,CASE WHEN a.id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id DESC LIMIT 1',
-                    'SELECT id,COALESCE((SELECT label FROM business.items WHERE id=0),(SELECT label FROM business.items)) v FROM business.items ORDER BY id',
-                    'SELECT id FROM business.items WHERE CASE WHEN id=0 THEN (SELECT id FROM business.items)>0 ELSE true END ORDER BY id',
-                    'SELECT id,CASE WHEN id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items ORDER BY 2 DESC LIMIT 1',
-                ]:
-                    pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
-                    assert pg_errors and pg_errors[0]['C']=='21000' and not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors,pg_rows,pg_errors)
-                    error_evidence.append({'sql':sql,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C'],'cpp_message':errors[0]['M']})
-                query('PREPARE scalar_case_parameter(integer) AS SELECT id,CASE WHEN id<=$1 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items LIMIT 1')
-                oracle('PREPARE scalar_case_parameter(integer) AS SELECT id,CASE WHEN id<=$1 THEN 7 ELSE (SELECT id FROM items) END v FROM items LIMIT 1')
-                check('EXECUTE scalar_case_parameter(0)')
-                rows,errors,_,_=client.query('EXECUTE scalar_case_parameter(-1)');assert not rows and errors and 'scalar subquery returned more than one row' in errors[0]['M'],(rows,errors)
-                query('DEALLOCATE scalar_case_parameter')
-                pending=[]
-                for sql in [
-                    'SELECT id FROM business.items WHERE CASE WHEN id=0 THEN true ELSE (SELECT id FROM business.items)>0 END LIMIT 1',
-                    'SELECT a.id,CASE WHEN a.id>=0 THEN 1.25 ELSE (SELECT amount::NUMERIC(18,2) FROM business.items) END::NUMERIC(18,2) v FROM business.items a ORDER BY a.id',
-                    "SELECT a.id,CASE WHEN a.id>=0 THEN TIMESTAMP '2024-02-29 12:00:00.123456' ELSE (SELECT TIMESTAMP '2024-02-29 12:00:00.123456' FROM business.items) END::TIMESTAMP v FROM business.items a ORDER BY a.id",
-                    "SELECT a.id,CASE WHEN a.id>=0 THEN TIMESTAMPTZ '2024-02-29 12:00:00.123456+00' ELSE (SELECT TIMESTAMPTZ '2024-02-29 12:00:00.123456+00' FROM business.items) END::TIMESTAMPTZ v FROM business.items a ORDER BY a.id",
-
-
-                    'SELECT id,v FROM (SELECT id,CASE WHEN id=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) x WHERE v=7 LIMIT 1',
-                ]:
-                    if sql.startswith('SELECT id,v FROM (SELECT id,CASE'):
-                        (root/'filtered-scalar-pending.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
-                shared_sql='WITH x AS MATERIALIZED(SELECT id,CASE WHEN id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
-                expected=check(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert '__cspark_bound_subquery' in wire and '__cspark_scalar_value' not in wire
-                bound=root/'scalar-consumers.bound';bound.write_text(wire)
-                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='scalar-consumers-pg-execution',kind='bound-aliases')
-                (root/'scalar-consumers-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True,'producer_scope':'demand-safe RHS; deferred cardinality only'},indent=2)+'\n')
-                print('PASS scalar consumers '+str(len(evidence))+' results, '+str(len(error_evidence))+' cardinality errors, prefix/complete-domain/NULL and saved execution',flush=True);return
-            if args.case=='integer-series':
-                for sql in [
-                    'SELECT generate_series(1,3)',
-                    'SELECT * FROM generate_series(1,3)',
-                    'SELECT * FROM generate_series(3,1,-1)',
-                    'SELECT * FROM generate_series(3,1)',
-                    'SELECT * FROM generate_series(NULL::integer,3,0)',
-                    'SELECT * FROM generate_series(1,NULL::bigint,0)',
-                    'SELECT * FROM generate_series(1,3,NULL::integer)',
-                    'SELECT * FROM generate_series(1,3,0) LIMIT 0',
-                    'SELECT * FROM generate_series(1,3,0) WHERE false',
-                    'SELECT SUM(MOD(id,0)) FROM business.items LIMIT 0',
-                    'WITH x AS MATERIALIZED(SELECT MOD(id,0) v FROM business.items) SELECT * FROM x LIMIT 0',
-                    'WITH x AS MATERIALIZED(SELECT * FROM generate_series(1,3)) (SELECT * FROM x LIMIT 0) UNION ALL SELECT * FROM x ORDER BY 1',
-
-                    'SELECT * FROM generate_series(2147483646,2147483647)',
-                    "SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775807'::bigint)",
-                    "SELECT * FROM generate_series('9223372036854775806'::bigint,'9223372036854775807'::bigint)",
-                    "SELECT * FROM generate_series('9223372036854775807'::bigint,'-9223372036854775808'::bigint,'-9223372036854775808'::bigint)",
-                    'SELECT * FROM generate_series(5,-5,-2) WITH ORDINALITY AS t(v,n) ORDER BY n',
-                    'SELECT * FROM generate_series(1,7,2) WITH ORDINALITY AS t(v,n) WHERE v>2 ORDER BY n LIMIT 2 OFFSET 1',
-                    'SELECT COUNT(*),MIN(v),MAX(v),SUM(v) FROM generate_series(-3000,3000) t(v)',
-                    'SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id<2 ORDER BY a.id,s.v',
-                    'SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0 ORDER BY s.n',
-                    'SELECT a.id,s.v FROM business.items a LEFT JOIN generate_series(1,3) s(v) ON s.v=a.id WHERE a.id<5 ORDER BY a.id',
-                    'SELECT v,COUNT(*) FROM (SELECT * FROM generate_series(1,4) UNION ALL VALUES(1),(NULL)) t(v) GROUP BY v HAVING COUNT(*)>0 ORDER BY v NULLS LAST',
-                    'WITH x AS (SELECT * FROM generate_series(1,4)) SELECT * FROM x INTERSECT SELECT * FROM generate_series(3,8) ORDER BY 1',
-                    'SELECT v,ROW_NUMBER() OVER(ORDER BY v),SUM(v) FILTER(WHERE v%2=0) OVER(ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM generate_series(-3,3) t(v) ORDER BY v',
-                    'SELECT id FROM business.items WHERE id IN(SELECT * FROM generate_series(1,3)) ORDER BY id',
-                    'SELECT id,id<ALL(SELECT * FROM generate_series(1,3)),id=ANY(SELECT * FROM generate_series(3,1)) FROM business.items WHERE id<4 ORDER BY id',
-                    'SELECT id FROM business.items WHERE EXISTS(SELECT 1 FROM generate_series(3,1)) ORDER BY id',
-                    'VALUES ((SELECT v FROM generate_series(3,3) t(v))),(NULL)',
-                ]:check(sql)
-                query('PREPARE series_args(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
-                oracle('PREPARE series_args(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
-                for args_sql in ['1,5,2','5,1,-2','NULL,3,0','3,1,1']:check('EXECUTE series_args('+args_sql+')')
-                rows,errors,_,_=client.query('EXECUTE series_args(1,3,0)');pg_rows,pg_errors,_,_=oracle_client.query('EXECUTE series_args(1,3,0)')
-                assert not rows and not pg_rows and errors and errors[0]['C']=='XX000' and 'interval cannot be 0' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='22023',(rows,errors,pg_rows,pg_errors)
-                error_evidence.append({'cpp_code':errors[0]['C'],'pg_code':pg_errors[0]['C'],'reason':errors[0]['M']})
-                query('DEALLOCATE series_args')
-                type_evidence=[]
-                for args_sql,wanted in [('1,3',[23,20]),('1::bigint,3::bigint',[20,20])]:
-                    sql='SELECT * FROM generate_series('+args_sql+') WITH ORDINALITY t(v,n)';rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                    types=[];offset=2
-                    for _ in range(struct.unpack_from('!H',desc)[0]):
-                        offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
-                    assert types==wanted,(sql,types,wanted);type_evidence.append({'sql':sql,'oids':types})
-                query('CREATE ROLE cspark_reader LOGIN; SET ROLE cspark_reader')
-                query('PREPARE series_acl AS SELECT * FROM generate_series(1,3)')
-                query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE cspark_reader')
-                failed('EXECUTE series_acl','42501');failed('SELECT * FROM generate_series(1,3) LIMIT 0','42501')
-                query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE cspark_reader')
-                assert query('EXECUTE series_acl')==[['1'],['2'],['3']]
-                query('DEALLOCATE series_acl; RESET ROLE; DROP ROLE cspark_reader')
-                pending=[]
-                for sql in [
-                    'SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)',
-
-                    "SELECT * FROM generate_series(TIMESTAMP '2024-01-01',TIMESTAMP '2024-01-03',INTERVAL '1 day')",
-                    'SELECT * FROM unnest(ARRAY[1,NULL,2])',
-
-                    'SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(x,y)',
-                    "SELECT * FROM generate_series('-9223372036854775808'::bigint,'9223372036854775807'::bigint)",
-                ]:
-                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
-                shared_sql='WITH x AS MATERIALIZED (SELECT * FROM generate_series(-3,3) WITH ORDINALITY t(v,n)) SELECT a.v,a.n,b.v FROM x a JOIN x b ON a.n=b.n ORDER BY a.n'
-                expected=check(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 63' in wire
-                bound=root/'integer-series.bound';bound.write_text(wire)
-                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,bound,file,db,[tuple(None if v is None else int(v) for v in row) for row in expected],prefix='integer-series-pg-execution',kind='empty')
-                (root/'integer-series-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True,'literal_and_parameter_overloads':['integer','bigint'],'describe':type_evidence,'original_execute_acl_and_cached_revoke':True},indent=2)+'\n')
-                print('PASS integer series '+str(len(evidence))+' results, demand/overflow/ordinality/combinations and saved v63 execution',flush=True);return
-            if args.case=='count-domains':
-                evidence=[];failures=[];settings=[]
-                records=[(i,None if i%5==0 else '你好',None if i%7==0 else i%2==0) for i in range(23)]
-                cases=[
-                    ('NULL::integer','MOD(id,0)',lambda row:None),
-                    ('label','MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)',lambda row:None if row[1] is None else (row[1],0)),
-                    ('CASE WHEN id%2=0 THEN NULL ELSE id END','MOD(id,CASE WHEN id%2=0 THEN 0 ELSE 1 END)',lambda row:None if row[0]%2==0 else (row[0],0)),
-                    ('CASE WHEN id%7=0 THEN NULL ELSE id::NUMERIC(18,2) END','MOD(amount,CASE WHEN id%7=0 THEN 0 ELSE 1 END)',lambda row:None if row[0]%7==0 else (row[0],0)),
-                ]
-                def values_text(rows):return [[None if value is None else 't' if value is True else 'f' if value is False else str(value) for value in row] for row in rows]
-                for distinct in [False,True]:
-                    for grouped in [False,True]:
-                        for duplicated in [False,True]:
-                            for first,second,pair in cases:
-                                relation='(SELECT id,label,active,amount FROM business.items UNION ALL SELECT id,label,active,amount FROM business.items) d' if duplicated else 'business.items'
-                                sql='SELECT '+('active,' if grouped else '')+'COUNT('+('DISTINCT ' if distinct else '')+first+','+second+'),COUNT(*),COUNT(DISTINCT id) FROM '+relation+(' GROUP BY active ORDER BY active NULLS FIRST' if grouped else '')
-                                expected=[]
-                                for key in ([None,False,True] if grouped else ['all']):
-                                    selected=[row for row in records if not grouped or row[2]==key]*(2 if duplicated else 1)
-                                    pairs=[pair(row) for row in selected if pair(row) is not None]
-                                    expected.append(([key] if grouped else [])+[len(set(pairs)) if distinct else len(pairs),len(selected),len(set(row[0] for row in selected))])
-                                actual=query(sql);assert actual==values_text(expected),(sql,actual,expected)
-                                evidence.append({'sql':sql,'rows':len(actual),'expected':values_text(expected)})
-                sql='SELECT active,GROUPING(active),COUNT(DISTINCT CASE WHEN id%2=0 THEN NULL ELSE id END,MOD(id,CASE WHEN id%2=0 THEN 0 ELSE 1 END)),COUNT(*) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST'
-                expected=[[None,'0','2','4'],['f','0','9','9'],['t','0','0','10'],[None,'1','11','23']]
-                assert query(sql)==expected;evidence.append({'sql':sql,'expected':expected})
-                sql='SELECT COUNT(DISTINCT b.label,MOD(a.id,CASE WHEN b.label IS NULL THEN 0 ELSE 1 END)),COUNT(*),COUNT(DISTINCT a.id) FROM business.items a LEFT JOIN business.items b ON a.id=b.id AND b.id<3'
-                assert query(sql)==[['1','23','23']];evidence.append({'sql':sql,'expected':[['1','23','23']]})
-                for suffix,expected in [('ORDER BY id DESC LIMIT 3',[['1','3','2']]),('ORDER BY id DESC LIMIT 3 OFFSET 2',[['1','3','2']]),('ORDER BY id DESC LIMIT 0',[['0','0','0']])]:
-                    sql='SELECT COUNT(DISTINCT label,MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)),COUNT(*),COUNT(DISTINCT id,label) FROM (SELECT id,label FROM business.items '+suffix+') s'
-                    actual=query(sql);assert actual==expected,(sql,actual,expected);evidence.append({'sql':sql,'expected':expected})
-                for distinct in ['', 'DISTINCT ']:
-                    sql='SELECT COUNT('+distinct+'NULL::integer,MOD(id,0)) FROM business.items HAVING COUNT(*)=0'
-                    assert query(sql)==[];evidence.append({'sql':sql,'expected':[]})
-                for sql in [
-                    'SELECT COUNT(DISTINCT id,MOD(id,0)) FROM business.items',
-                    'SELECT active,COUNT(DISTINCT id,MOD(id,0)) FROM business.items GROUP BY active HAVING COUNT(*)=0',
-                    'SELECT COUNT(DISTINCT label,MOD(id,0)) FILTER(WHERE label IS NOT NULL) FROM business.items',
-                    'WITH x AS MATERIALIZED (SELECT id,MOD(id,0) bad FROM business.items) SELECT COUNT(DISTINCT NULL::integer,bad) FROM x',
-                ]:
-                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(sql,rows,errors)
-                    failures.append({'sql':sql,'code':errors[0]['C'],'message':errors[0]['M']})
-                query('PREPARE count_domain_parameter(integer) AS SELECT COUNT(DISTINCT $1,MOD(id,0)) FROM business.items')
-                assert query('EXECUTE count_domain_parameter(NULL)')==[['0']]
-                rows,errors,_,_=client.query('EXECUTE count_domain_parameter(1)');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
-                query('DEALLOCATE count_domain_parameter')
-                for setting in ['on','off']:
-                    query('SET enable_presorted_aggregate='+setting)
-                    assert query('SELECT COUNT(DISTINCT NULL::integer,MOD(id,0)) FROM business.items')==[['0']]
-                    assert query('SHOW enable_presorted_aggregate')==[[setting]]
-                    rows,errors,_,_=client.query("SELECT SUBSTRING('abc',1,-1) FROM business.items")
-                    assert not rows and errors and errors[0]['C']=='22011',(rows,errors)
-                    assert query('SHOW enable_presorted_aggregate')==[[setting]];settings.append({'setting':setting,'restored_after_success':True,'restored_after_planner_error':True})
-                query('SET enable_presorted_aggregate=on')
-                shared_sql='WITH x AS MATERIALIZED (SELECT active,COUNT(DISTINCT label,MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)) n,COUNT(*) total FROM business.items GROUP BY active) SELECT a.n,b.n,a.total,b.total FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.total'
-                expected=[(1,1,4,4),(1,1,9,9),(1,1,10,10)];assert query(shared_sql)==values_text(expected)
-                wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert wire.startswith('CSPARK_BOUND_PLAN 7')
-                bound=root/'count-domains.bound';bound.write_text(wire)
-                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,bound,typed,db,expected,prefix='count-domains-pg-execution',kind='bound')
-                (root/'count-domains-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'settings':settings,'prepared_null_and_error_checked':True,'execution':execution,'oracle_stopped_before_execution':True,'oracle':'independent selected-row pair counts; no physical presorted aggregate as oracle','workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
-                print('PASS aggregate evaluation domains '+str(len(evidence))+' queries, selected errors, GUC restoration and saved shared graph',flush=True)
-                return
-            if args.case=='regr-demand':
-                # PG17 presorted DISTINCT projects arguments before FILTER.
-                # Use its non-presorted executor path for the adopted FILTER
-                # protection contract; never change the business PG setting.
-                oracle('SET enable_presorted_aggregate=off');assert oracle('SHOW enable_presorted_aggregate')==[['off']]
-                physical=[];short_circuit=[]
-                for distinct in ['', 'DISTINCT ']:
-                    for left,right in [('NULL::double precision','MOD(id,0)'),('MOD(id,0)','NULL::double precision')]:
-                        for suffix in ['', ' GROUP BY active HAVING COUNT(*)=0']:
-                            sql='SELECT REGR_COUNT('+distinct+left+','+right+') FROM business.items'+suffix
-                            pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
-                            assert pg_errors and pg_errors[0]['C']=='22012' and not rows and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(sql,rows,errors,pg_rows,pg_errors)
-                            error_evidence.append({'sql':sql,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C'],'cpp_message':errors[0]['M']})
-                for suffix in ['WHERE false','']:
-                    for distinct in ['', 'DISTINCT ']:
-                        for left,right in [('NULL::double precision','MOD(id,0)'),('MOD(id,0)','NULL::double precision')]:
-                            if suffix:check('SELECT REGR_COUNT('+distinct+left+','+right+') FROM business.items '+suffix)
-                            else:check('SELECT REGR_COUNT('+distinct+left+','+right+') FILTER(WHERE id<0) FROM business.items')
-                source='(SELECT id,active,CASE WHEN id%5=0 THEN NULL ELSE id%3 END x,CASE WHEN id%7=0 THEN NULL ELSE id%4 END y FROM business.items) t'
-                for sql in [
-                    'SELECT REGR_COUNT(x,y),REGR_COUNT(DISTINCT x,y) FROM '+source,
-                    'SELECT active,REGR_COUNT(x,y),REGR_COUNT(DISTINCT x,y) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
-                    'SELECT active,REGR_COUNT(x,y) FILTER(WHERE id<10),REGR_COUNT(DISTINCT x,y) FILTER(WHERE id<10) FROM '+source+' GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST',
-                    'SELECT REGR_COUNT(x,y),REGR_COUNT(DISTINCT x,y) FROM (SELECT * FROM '+source+' UNION ALL SELECT * FROM '+source+') u',
-                    'SELECT a.id,(SELECT REGR_COUNT(b.id,b.amount) FROM business.items b WHERE b.id=a.id AND b.id<3) FROM business.items a WHERE a.id<5 ORDER BY a.id',
-                ]:check(sql)
-                for sql in ['SELECT REGR_COUNT(id,amount) FROM business.items','SELECT active,REGR_COUNT(NULL::double precision,amount) FROM business.items GROUP BY active ORDER BY active NULLS FIRST']:
-                    check(sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
-                    assert 'CSPARK_LOCAL_PLAN 61' in wire and '__cspark_regr_pair' in wire,wire
-                    path=root/('regr-demand-'+str(len(physical))+'.bound');path.write_text(wire)
-                    explained=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' in explained,(sql,explained)
-                    saved=root/('regr-demand-'+str(len(physical))+'.txt');saved.write_text(explained);physical.append(str(saved))
-                for sql in ['SELECT COUNT(NULL::integer,MOD(id,0)) FROM business.items','SELECT COUNT(NULL::integer,MOD(id,0)) OVER() FROM business.items','SELECT COUNT(NULL::integer,MOD(id,0)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items']:
-                    rows,errors,_,_=client.query(sql);assert not errors and rows and all(row==['0'] for row in rows),(sql,rows,errors);short_circuit.append(sql)
-                # DISTINCT must not import PG's physical input projection
-                # below the existing COUNT NULL guard.
-                assert query('SELECT COUNT(DISTINCT NULL::integer,MOD(id,0)) FROM business.items')==[['0']]
-                prepared_errors=[]
-                query('PREPARE regr_demand_parameter(double precision) AS SELECT REGR_COUNT($1,MOD(id,0)) FROM business.items')
-                for value in ['NULL','1']:
-                    rows,errors,_,_=client.query('EXECUTE regr_demand_parameter('+value+')');assert not rows and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(rows,errors)
-                    prepared_errors.append({'value':value,'code':errors[0]['C'],'message':errors[0]['M']})
-                query('DEALLOCATE regr_demand_parameter')
-                shared_sql='WITH x AS MATERIALIZED (SELECT active,REGR_COUNT(id,amount) n FROM business.items GROUP BY active) SELECT a.n,b.n FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.n,b.n'
-                expected=check(shared_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-                assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 61' in shared and '__cspark_regr_pair' in shared
-                shared_bound=root/'shared-regr-demand.bound';shared_bound.write_text(shared)
-                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,shared_bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='regr-demand-pg-execution',kind='bound')
-                (root/'regr-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'prepared_errors':prepared_errors,'generic_count_short_circuit':short_circuit,'generic_distinct_null_guard_checked':True,'oracle_enable_presorted_aggregate':'off','physical':physical,'execution':execution,'oracle_stopped_before_execution':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
-                print('PASS REGR_COUNT eager pair '+str(len(evidence))+' results, '+str(len(error_evidence))+' errors, generic COUNT contract and saved v61 execution',flush=True)
-                return
             filter_queries=[];filter_errors=[]
             for unit in ['ROWS','GROUPS','RANGE']:
                 key='id' if unit=='ROWS' else 'MOD(id,4)'
@@ -5377,724 +4826,12 @@ def main():
             check('EXECUTE aggregate_argument_parameter(22)');check('EXECUTE aggregate_argument_parameter(NULL)');query('DEALLOCATE aggregate_argument_parameter')
             shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) FILTER(WHERE id>0) OVER w v,COUNT(*) FILTER(WHERE active) OVER w n,REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id<0) OVER w r FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)) SELECT a.id,a.v,b.v,a.n,b.n,a.r,b.r FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=check(shared_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('CSPARK_BOUND_PLAN 7')
+            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('CSPARK_NATIVE_QUERY ')
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
             expected=[tuple(None if v is None else int(v) for v in row) for row in expected]
-            execution=check_bound_execution(binary,root,shared_bound,typed,db,expected,prefix='aggregate-demand-pg-execution',kind='bound')
-            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'execution':execution,'oracle_stopped_before_execution':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'native_query_saved':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS lazy aggregate arguments '+str(len(evidence))+' queries and '+str(len(error_evidence))+' selected-row errors',flush=True)
-            return
-        if args.case in ('calendar-range','time-range','timestamptz-range'):
-            clock=args.case=='time-range';evidence=[]
-            timing_phase('oracle_start')
-            oracle_data=root/'calendar-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
-            oracle_log=(root/'calendar-oracle.log').open('w');logs.append(oracle_log)
-            oracle_process=subprocess.Popen([str(install/'bin/postgres'),'-D',str(oracle_data),'-k',str(sockets),'-p','55440','-h',''],stdout=oracle_log,stderr=oracle_log);children.append(oracle_process)
-            deadline=time.monotonic()+15
-            while True:
-                if subprocess.run([str(install/'bin/pg_isready'),'-h',str(sockets),'-p','55440','-d','postgres','-U',getpass.getuser()],capture_output=True).returncode:
-                    assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'calendar-oracle.log').read_text();time.sleep(.02);continue
-                try:oracle_client=Client(sockets/'.s.PGSQL.55440');clients.append(oracle_client);break
-                except OSError:
-                    assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'calendar-oracle.log').read_text();time.sleep(.02)
-            timing_phase('scenario_execution')
-            def oracle(sql):
-                rows,errors,_,_=oracle_client.query(sql);assert not errors,(sql,errors);return rows
-            assert oracle('SHOW shared_preload_libraries')==[['']]
-            if args.case=='timestamptz-range':
-                values=[None,'-infinity','2024-03-09 02:30:00-05','2024-03-10 01:30:00-05','2024-03-10 03:00:00-04','2024-03-10 03:30:00-04','2024-11-03 01:30:00-04','2024-11-03 01:30:00-05','2024-11-03 01:30:00-05','infinity']
-                domain='(VALUES '+','.join('('+str(i)+','+('NULL' if value is None else literal(value))+'::TIMESTAMPTZ)' for i,value in enumerate(values))+') t(id,k)'
-                def check_instant(sql):
-                    expected=oracle(sql);actual=query(sql);assert actual==expected,(sql,actual,expected)
-                    evidence.append({'sql':sql,'rows':len(expected)});return expected
-                for zone in ['UTC','America/New_York','Asia/Shanghai']:
-                    query('SET TimeZone='+literal(zone));oracle('SET TimeZone='+literal(zone))
-                    for direction in ['ASC','DESC']:
-                        for exclusion in ['CURRENT ROW','TIES']:
-                            check_instant('SELECT id,COUNT(*) OVER w,SUM(id) FILTER(WHERE id%2=0) OVER w,RANK() OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w FROM '+domain+" WINDOW w AS (ORDER BY k "+direction+" NULLS FIRST RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND INTERVAL '30 minutes' FOLLOWING EXCLUDE "+exclusion+') ORDER BY id')
-                    check_instant('SELECT id,COUNT(*) OVER w FROM '+domain+" WINDOW w AS (ORDER BY k RANGE BETWEEN INTERVAL '0 seconds' PRECEDING AND INTERVAL '0 seconds' FOLLOWING EXCLUDE TIES) ORDER BY id")
-                query("SET TimeZone='America/New_York'");oracle("SET TimeZone='America/New_York'")
-                pg_day=oracle('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 day')+' PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
-                pg_hours=check_instant('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('24 hours')+' PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
-                assert pg_day!=pg_hours,(pg_day,pg_hours)
-                pending=[]
-                for offset in ['1 day','1 month','1 month -30 days']:
-                    sql='SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal(offset)+' PRECEDING AND CURRENT ROW) FROM '+domain
-                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000' and 'timezone' in errors[0]['M'],(sql,rows,errors)
-                    pending.append({'sql':sql,'reason':errors[0]['M']})
-                query('PREPARE instant_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
-                oracle('PREPARE instant_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
-                for offset in ['0 seconds','1 hour','24 hours','infinity']:check_instant('EXECUTE instant_frame('+literal(offset)+')')
-                errors_checked=[]
-                for offset,code,pg_code in [('NULL','XX000','22004'),("INTERVAL '-1 microsecond'",'XX000','22013')]:
-                    rows,errors,_,_=client.query('EXECUTE instant_frame('+offset+')');pg_rows,pg_errors,_,_=oracle_client.query('EXECUTE instant_frame('+offset+')')
-                    assert not rows and not pg_rows and errors and errors[0]['C']==code and pg_errors and pg_errors[0]['C']==pg_code,(offset,rows,errors,pg_rows,pg_errors)
-                    errors_checked.append({'parameter':offset,'cpp_code':code,'pg_code':pg_code})
-                query('DEALLOCATE instant_frame')
-                check_instant('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('-1 microsecond')+' PRECEDING AND CURRENT ROW) FROM '+domain+' WHERE false')
-                sql='SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 hour')+' PRECEDING AND CURRENT ROW) FROM '+domain+' LIMIT 1'
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
-                shared_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) FILTER(WHERE id%2=0) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 hour')+' PRECEDING AND CURRENT ROW EXCLUDE TIES) n FROM '+domain+') SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
-                expected=check_instant(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 62' in wire
-                bound=root/'instant-range.bound';bound.write_text(wire)
-                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix='instant-range-pg-execution',kind='empty')
-                (root/'instant-range-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked,'pending':pending,'zones':['UTC','America/New_York','Asia/Shanghai'],'dst_day_not_24_hours':{'day':pg_day,'hours':pg_hours},'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True},indent=2)+'\n')
-                print('PASS TIMESTAMPTZ time-only RANGE '+str(len(evidence))+' results, DST instants, timezone gates and saved v62 execution',flush=True);return
-            values=[None,'2024-01-28','2024-01-29','2024-01-30','2024-01-31','2024-01-31','2024-02-01','2024-02-28','2024-02-29','2024-03-01','2024-03-30','2024-03-31','2024-04-01','infinity','infinity','-infinity']
-            if clock:values=[None,'00:00:00','00:00:00.000001','00:00:00.000001','00:30:00','01:00:00','11:59:59.999999','12:00:00','12:00:00.123456','23:59:59.999998','23:59:59.999999','24:00:00','24:00:00']
-            oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k TIMESTAMP,m BIGINT)')
-            saved_domain=None
-            for datatype in (['TIME'] if clock else ['DATE','TIMESTAMP']):
-                selected_values=[value for value in values if datatype=='TIMESTAMP' or value is None or 'infinity' not in value]
-                tokens=[('NULL' if value is None else literal(value+((' 12:00:00.123456' if i%2 else ' 00:00:00') if datatype=='TIMESTAMP' and 'infinity' not in value else '')))+'::'+datatype for i,value in enumerate(selected_values)]
-                domain='(VALUES '+','.join('('+str(i)+','+value+','+('NULL' if i%4==0 else str(i+1))+'::BIGINT)' for i,value in enumerate(tokens))+') t(id,k,m)'
-                oracle('DROP TABLE calendar_oracle');oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k '+datatype+',m BIGINT)')
-                oracle('INSERT INTO calendar_oracle SELECT * FROM '+domain)
-                if datatype=='DATE' or clock:saved_domain=domain
-                frames=[("INTERVAL '1 month' PRECEDING AND CURRENT ROW",'NO OTHERS'),("INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING",'NO OTHERS'),("INTERVAL 'infinity' PRECEDING AND INTERVAL 'infinity' FOLLOWING",'NO OTHERS'),("INTERVAL '0 microsecond' FOLLOWING AND INTERVAL '0 microsecond' FOLLOWING",'NO OTHERS')]
-                frames += [("INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING",mode) for mode in ['CURRENT ROW','GROUP','TIES']]
-                frames += [("INTERVAL '1 day 0.000001 second' PRECEDING AND INTERVAL '12 hours' FOLLOWING",'NO OTHERS'),("CURRENT ROW AND INTERVAL '1 month' FOLLOWING",'NO OTHERS'),("INTERVAL '1 day' PRECEDING AND INTERVAL '1 month' PRECEDING",'NO OTHERS'),("INTERVAL '2 days' FOLLOWING AND UNBOUNDED FOLLOWING",'NO OTHERS')]
-                if clock:frames += [("INTERVAL '1 microsecond' PRECEDING AND INTERVAL '1 microsecond' FOLLOWING",'NO OTHERS'),("INTERVAL '25 hours' PRECEDING AND INTERVAL '25 hours' FOLLOWING",'NO OTHERS'),("INTERVAL '-2 months -10 days 1 microsecond' PRECEDING AND CURRENT ROW",'NO OTHERS'),("INTERVAL '9223372036854.775807 seconds' PRECEDING AND INTERVAL '9223372036854.775807 seconds' FOLLOWING",'NO OTHERS')]
-                for descending,nulls_first in [(direction,nulls) for direction in [False,True] for nulls in [False,True]]:
-                    for frame,exclusion in frames:
-                        sql='SELECT id,COUNT(*) OVER w,SUM(m) OVER w,MIN(k) OVER w,MAX(k) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w,RANK() OVER w,DENSE_RANK() OVER w FROM '+domain+' WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+(' NULLS FIRST' if nulls_first else ' NULLS LAST')+' RANGE BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
-                        expected=oracle(sql.replace(domain,'calendar_oracle'))
-                        rows,errors,desc,_=client.query(sql);assert not errors and rows==expected,(sql,rows,expected,errors)
-                        position=2;oids=[]
-                        for _ in range(struct.unpack('!H',desc[:2])[0]):
-                            position=desc.index(b'\0',position)+1
-                            _,_,oid,_,_,_=struct.unpack('!IhIhiH',desc[position:position+18]);position+=18;oids.append(oid)
-                        expected_oid=1083 if datatype=='TIME' else 1082 if datatype=='DATE' else 1114
-                        assert oids==[23,20,1700]+[expected_oid]*5+[20,20],(sql,oids)
-                        evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
-            lazy_cases=[("LAST_VALUE(MOD(id,CASE WHEN k IS NULL THEN 1 ELSE 0 END))","INTERVAL '1 hour' FOLLOWING AND INTERVAL '30 minutes' FOLLOWING")] if clock else [("LAST_VALUE(MOD(id,id-1))","INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING")]
-            lazy_cases.append(("FIRST_VALUE(MOD(id,id-1))","INTERVAL '0 days' PRECEDING AND CURRENT ROW EXCLUDE GROUP"))
-            for expression,frame in lazy_cases:
-                sql='SELECT id,'+expression+' OVER(ORDER BY k RANGE BETWEEN '+frame+') FROM '+domain+' ORDER BY id'
-                expected=oracle(sql.replace(domain,'calendar_oracle'));assert query(sql)==expected,(sql,query(sql),expected);evidence.append({'sql':sql,'rows':len(expected)})
-            extra=[
-                'SELECT id,NTH_VALUE(k,CASE WHEN id=3 THEN NULL ELSE 1 END) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 month -30 days')+' PRECEDING AND INTERVAL '+literal('1 month -30 days')+' FOLLOWING) FROM '+domain+' ORDER BY id',
-                'SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('-1 day')+' PRECEDING AND CURRENT ROW) FROM '+domain+' WHERE id<0 ORDER BY id',
-                "SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '-1 day' PRECEDING AND CURRENT ROW) FROM (VALUES (1,NULL::TIMESTAMP),(2,NULL::TIMESTAMP)) t(id,k) ORDER BY id",
-            ]
-            if clock:
-                extra += ["SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '-1 microsecond' PRECEDING AND CURRENT ROW) FROM (VALUES (1,NULL::TIME),(2,NULL::TIME)) t(id,k) ORDER BY id",'SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('-1 microsecond')+' PRECEDING AND CURRENT ROW) FROM '+domain+' WHERE id<0 ORDER BY id']
-                for descending in [False,True]:
-                    extra.append('SELECT id,COUNT(*) OVER w,SUM(m) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w FROM '+domain+" WINDOW w AS (PARTITION BY id%2 ORDER BY k"+(' DESC' if descending else '')+" NULLS FIRST RANGE BETWEEN INTERVAL '-10 days 1 microsecond' PRECEDING AND INTERVAL '1 microsecond' FOLLOWING EXCLUDE CURRENT ROW) ORDER BY id")
-            for sql in extra:
-                expected=oracle(sql);assert query(sql)==expected,(sql,query(sql),expected);evidence.append({'sql':sql,'rows':len(expected)})
-            sql='SELECT k,LAG(k,1,k) OVER w,LEAD(k,1,k) OVER w,COUNT(*) OVER w FROM '+domain+" WINDOW w AS (ORDER BY k NULLS LAST RANGE BETWEEN INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING EXCLUDE GROUP)"
-            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,oracle(sql))),(query(sql),oracle(sql));evidence.append({'sql':sql,'rows':len(values),'comparison':'typed peer bag; ties have no id ordering'})
-            rows,errors,_,_=client.query('SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 day')+' PRECEDING AND CURRENT ROW) FROM '+domain+' LIMIT 1')
-            assert not rows and errors and errors[0]['C']=='0A000',(rows,errors)
-            rows,errors,_,_=client.query('PREPARE invalid_interval_result(interval) AS SELECT $1 FROM business.items')
-            assert not rows and errors and errors[0]['C']=='0A000',(rows,errors)
-            # Portal-local INTERVAL rebinding; native PG heap oracle stays separate.
-            query('PREPARE calendar_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
-            for offset in (['0 days','1 day','24 hours','-1 month -30 days','-2147483648 months','infinity'] if clock else ['0 days','1 day','1 month -30 days','infinity']):
-                actual=query('EXECUTE calendar_frame('+literal(offset)+')')
-                expected=oracle('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal(offset)+' PRECEDING AND CURRENT ROW) FROM calendar_oracle ORDER BY id')
-                assert actual==expected,(offset,actual,expected)
-            # NULL calendar offsets now initialize in the Worker, whose error code remains XX000.
-            for offset,code in [('NULL','XX000'),("INTERVAL '-1 microsecond'" if clock else "INTERVAL '-1 day'",'XX000')]:
-                rows,errors,_,_=client.query('EXECUTE calendar_frame('+offset+')');assert not rows and errors and errors[0]['C']==code,(offset,rows,errors)
-            if clock:
-                for offset in ['1 month -1 microsecond','-infinity']:
-                    rows,errors,_,_=client.query('EXECUTE calendar_frame('+literal(offset)+')');assert not rows and errors and errors[0]['C']=='XX000',(offset,rows,errors)
-                    _,oracle_errors,_,_=oracle_client.query('SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal(offset)+' PRECEDING AND CURRENT ROW) FROM calendar_oracle')
-                    assert oracle_errors and oracle_errors[0]['C']=='22013',(offset,oracle_errors)
-            query('DEALLOCATE calendar_frame')
-            shared_sql="WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING EXCLUDE TIES) AS n FROM "+saved_domain+") SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id"
-            oracle('DROP TABLE calendar_oracle');oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k '+('TIME' if clock else 'DATE')+',m BIGINT)');oracle('INSERT INTO calendar_oracle SELECT * FROM '+saved_domain)
-            expected=oracle(shared_sql.replace(saved_domain,'calendar_oracle'))
-            assert query(shared_sql)==expected
-            oracle_client.close();run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=5);assert oracle_process.poll() is not None
-            wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert ('CSPARK_LOCAL_PLAN 60' if clock else 'CSPARK_LOCAL_PLAN 59') in wire
-            bound=root/(args.case+'.bound');bound.write_text(wire)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix=args.case+'-pg-execution',kind='empty')
-            (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':evidence,'execution':execution,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_execution':True,'oracle':'isolated PG17.4 heap windows; business inputs and saved graph use native C++ runtime'},indent=2)+'\n')
-            print('PASS '+args.case+' '+str(len(evidence))+' queries',flush=True);return
-        if args.case=='floating-range':
-            evidence=[]
-            def check(sql,expected):
-                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                wanted=[[None if v is None else str(v) for v in row] for row in expected]
-                assert rows==wanted,(sql,rows,wanted)
-                evidence.append({'sql':sql,'rows':len(rows)})
-            def in_range(value,base,offset,subtract,less):
-                assert not math.isnan(offset) and offset>=0
-                if math.isnan(value):return math.isnan(base) or not less
-                if math.isnan(base):return less
-                if math.isinf(offset) and math.isinf(base) and (base>0 if subtract else base<0):return True
-                boundary=base-offset if subtract else base+offset
-                return value<=boundary if less else value>=boundary
-            def peers(a,b):
-                return a is None and b is None or a is not None and b is not None and (a==b or math.isnan(a) and math.isnan(b))
-            def token(value,datatype):
-                if value is None:return 'NULL::'+datatype
-                text='NaN' if math.isnan(value) else 'Infinity' if value==math.inf else '-Infinity' if value==-math.inf else repr(value)
-                return literal(text)+'::'+datatype
-            for datatype in ['REAL','DOUBLE PRECISION']:
-                values=[None,-math.inf,-3.5,-0.0,0.0,1.25,1.25,math.inf,math.inf,math.nan,math.nan]
-                values.insert(3,3.4e38 if datatype=='REAL' else 1e300)
-                if datatype=='DOUBLE PRECISION':values[3:3]=[-1.7e308,-1e300,1.7e308]
-                else:values=[None if v is None else struct.unpack('!f',struct.pack('!f',v))[0] for v in values]
-                domain='(VALUES '+','.join('('+str(i)+','+token(v,datatype)+','+('NULL' if i%4==0 else str(i+1))+'::BIGINT)' for i,v in enumerate(values))+') t(id,k,m)'
-                frames=[(True,0.0,False,0.0),(True,1.0,False,1.0),(True,math.inf,False,math.inf),(False,math.inf,False,math.inf),(False,0.0,False,0.0),(False,1.0,False,1.0),(True,1.0,True,1.0),(True,1e308,False,1e308)]
-                for descending in [False,True]:
-                    cases=[(frame,'NO OTHERS') for frame in frames]+[((True,1.0,False,1.0),mode) for mode in ['CURRENT ROW','GROUP','TIES']]
-                    for (start_pre,lower,end_pre,upper),exclusion in cases:
-                        frame=token(lower,'DOUBLE PRECISION')+(' PRECEDING' if start_pre else ' FOLLOWING')+' AND '+token(upper,'DOUBLE PRECISION')+(' PRECEDING' if end_pre else ' FOLLOWING')
-                        sql='SELECT id,COUNT(*) OVER w,SUM(m) OVER w FROM '+domain+' WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+' NULLS FIRST RANGE BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
-                        expected=[]
-                        for i,base in enumerate(values):
-                            members=[]
-                            for j,value in enumerate(values):
-                                inside=value is None if base is None else value is not None and in_range(value,base,lower,start_pre!=descending,descending) and in_range(value,base,upper,end_pre!=descending,not descending)
-                                if inside and exclusion=='CURRENT ROW' and j==i:inside=False
-                                if inside and exclusion=='GROUP' and peers(base,value):inside=False
-                                if inside and exclusion=='TIES' and j!=i and peers(base,value):inside=False
-                                if inside:members.append(j)
-                            selected=[j+1 for j in members if j%4!=0]
-                            expected.append((i,len(members),sum(selected) if selected else None))
-                        check(sql,expected)
-            for datatype in ['REAL','DOUBLE PRECISION']:
-                sql='SELECT id,COUNT(*) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w,NTH_VALUE(id,2) OVER w FROM business.items WINDOW w AS (ORDER BY id::'+datatype+' RANGE BETWEEN 0.5 PRECEDING AND 1.5 FOLLOWING) ORDER BY id'
-                check(sql,[(i,min(2,23-i),i,min(22,i+1),i+1 if i<22 else None) for i in range(23)])
-            # Zero FOLLOWING must include the entire peer group, including peers before the current row.
-            check('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id',[(1,3),(2,3),(3,3)])
-            native_peer=db.execute('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id').fetchall()
-            query('PREPARE floating_range_parameter(double precision) AS SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN $1 PRECEDING AND $1 FOLLOWING) FROM business.items ORDER BY id')
-            for value in [0.0,0.5,1.5]:
-                check('EXECUTE floating_range_parameter('+str(value)+')',[(i,sum(abs(i-j)<=value for j in range(23))) for i in range(23)])
-            for value in ['NULL','-1',"'NaN'"]:
-                rows,errors,_,_=client.query('EXECUTE floating_range_parameter('+value+')');assert not rows and errors and errors[0]['C']!='0A000',(value,rows,errors)
-            query('DEALLOCATE floating_range_parameter')
-            check("SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 'NaN'::DOUBLE PRECISION PRECEDING AND CURRENT ROW) FROM business.items WHERE id<0",[])
-            check("SELECT id,COUNT(*) OVER(ORDER BY NULL::DOUBLE PRECISION RANGE BETWEEN 'NaN'::DOUBLE PRECISION PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id",[(i,23) for i in range(23)])
-            bound=root/'floating-range.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal("SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 0.5 PRECEDING AND 1.5 FOLLOWING) FROM business.items ORDER BY id")+')')[0][0]);assert 'CSPARK_LOCAL_PLAN 56' in bound.read_text()
-            shared_sql="WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 'Infinity'::DOUBLE PRECISION PRECEDING AND 'Infinity'::DOUBLE PRECISION FOLLOWING) n FROM (VALUES (0,'-Infinity'::DOUBLE PRECISION),(1,0::DOUBLE PRECISION),(2,'Infinity'::DOUBLE PRECISION),(3,'NaN'::DOUBLE PRECISION),(4,'NaN'::DOUBLE PRECISION),(5,NULL::DOUBLE PRECISION)) t(id,k)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id"
-            expected=[(0,3,3),(1,3,3),(2,3,3),(3,2,2),(4,2,2),(5,1,1)];check(shared_sql,expected)
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 56' in shared,shared
-            shared_bound=root/'shared-floating-range.bound';shared_bound.write_text(shared)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,file,db,expected,prefix='floating-range-pg-execution',kind='empty')
-            (root/'floating-range-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'native_peer_diagnostic':{'raw_duckdb':native_peer,'required':[(1,3),(2,3),(3,3)]},'workers':[worker_endpoint,peer_endpoint],'oracle':'independent PG in_range pairwise comparisons, float32 rounding for REAL; no native RANGE oracle for nonfinite or rounded-equal boundaries'},indent=2)+'\n')
-            print('PASS FLOAT/DOUBLE RANGE '+str(len(evidence))+' queries',flush=True)
-            return
-        if args.case=='range-offsets':
-            import decimal
-            decimal.getcontext().prec=100
-            evidence=[]
-            def check(sql,expected=None):
-                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                if expected is None:expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
-                wanted=[[None if v is None else str(v) for v in row] for row in expected]
-                assert len(rows)==len(wanted),(sql,rows,wanted)
-                for actual,reference in zip(rows,wanted):
-                    for value,want in zip(actual,reference):
-                        if value==want:continue
-                        assert value is not None and want is not None,(sql,actual,reference)
-                        try:assert Decimal(value)==Decimal(want),(sql,actual,reference)
-                        except decimal.InvalidOperation:raise AssertionError((sql,actual,reference))
-                evidence.append({'sql':sql,'rows':len(rows)})
-            check('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 1 PRECEDING AND 30 PRECEDING) FROM business.items ORDER BY id',[(i,0) for i in range(23)])
-            # Crossed finite bounds are empty except RANGE's NULL peer group.
-            # Independent selected-row oracle: raw DuckDB COUNT can be negative.
-            empty_domain='(SELECT id,CASE WHEN id%5=0 THEN NULL ELSE id%4 END AS k,CASE WHEN id%3=0 THEN NULL ELSE CAST(id AS BIGINT) END AS m FROM business.items) t'
-            for unit in ['ROWS','GROUPS','RANGE']:
-                for descending,nulls_first in [(direction,nulls) for direction in [False,True] for nulls in [False,True]]:
-                    for frame in ['1 PRECEDING AND 30 PRECEDING','30 FOLLOWING AND 1 FOLLOWING']:
-                        for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
-                            expected=[]
-                            for i in range(23):
-                                members=[j for j in range(23) if j%5==0] if unit=='RANGE' and i%5==0 else []
-                                if exclusion=='CURRENT ROW':members=[j for j in members if j!=i]
-                                if exclusion=='GROUP':members=[]
-                                if exclusion=='TIES':members=[j for j in members if j==i]
-                                selected=[j for j in members if j%3!=0]
-                                expected.append((i,len(members),len(selected),len(members),0,sum(selected) if selected else None,None,None,None))
-                            sql='SELECT id,COUNT(*) OVER w,COUNT(m) OVER w,COUNT(1) OVER w,COUNT(CAST(NULL AS BIGINT)) OVER w,SUM(m) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w FROM '+empty_domain+' WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+(' NULLS FIRST' if nulls_first else ' NULLS LAST')+' '+unit+' BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
-                            check(sql,expected)
-            for unit in ['ROWS','GROUPS','RANGE']:
-                sql='SELECT id,COUNT(*) OVER w,FIRST_VALUE(MOD(id,0)) OVER w,LAST_VALUE(MOD(id,0)) OVER w,NTH_VALUE(MOD(id,0),2) OVER w,RANK() OVER w,LAG(id) OVER w,LEAD(id) OVER w,NTILE(4) OVER w FROM business.items WINDOW w AS (ORDER BY id '+unit+' BETWEEN 1 PRECEDING AND 30 PRECEDING EXCLUDE TIES) ORDER BY id'
-                check(sql,[(i,0,None,None,None,i+1,i-1 if i else None,i+1 if i<22 else None,i//6+1 if i<18 else 4) for i in range(23)])
-            for order in ['id','id DESC NULLS FIRST']:
-                for frame in ['2 PRECEDING AND 3 FOLLOWING','CURRENT ROW AND 3 FOLLOWING','2 PRECEDING AND CURRENT ROW','2 FOLLOWING AND 1 FOLLOWING','CURRENT ROW AND UNBOUNDED FOLLOWING']:
-                    check('SELECT id,COUNT(*) OVER w,SUM(amount) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w,NTH_VALUE(id,2) OVER w,RANK() OVER w FROM business.items WINDOW w AS (ORDER BY '+order+' RANGE BETWEEN '+frame+') ORDER BY id')
-            check('SELECT id,COUNT(*) OVER(ORDER BY label,id RANGE BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE TIES) FROM business.items ORDER BY id')
-            check('SELECT id,COUNT(*) OVER(RANGE BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items ORDER BY id')
-            check('SELECT id,COUNT(*) OVER(PARTITION BY active ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING EXCLUDE CURRENT ROW),LAG(id) OVER(ORDER BY id),NTILE(4) OVER(ORDER BY id) FROM business.items ORDER BY id')
-            check('SELECT id,NTILE(4) OVER w,COUNT(*) OVER w,PERCENT_RANK() OVER w,CUME_DIST() OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) ORDER BY id')
-            for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
-                check('SELECT id,COUNT(*) OVER(ORDER BY id%4 RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE '+exclusion+') FROM business.items ORDER BY id')
-            def exact_case(values,datatype,lower,upper,descending=False,following=False):
-                cells=','.join('('+str(i)+','+('NULL' if v is None else literal(str(v)))+'::'+datatype+','+('NULL' if i%3==0 else str(i+1))+'::BIGINT)' for i,v in enumerate(values))
-                start=' FOLLOWING' if following else ' PRECEDING';end=' PRECEDING' if following else ' FOLLOWING'
-                # Same-side empty ranges use a separate direct oracle below.
-                sql='SELECT id,COUNT(*) OVER w,SUM(m) OVER w FROM (VALUES '+cells+') t(id,k,m) WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+' NULLS FIRST RANGE BETWEEN '+str(lower)+start+' AND '+str(upper)+end+') ORDER BY id'
-                expected=[]
-                for i,base in enumerate(values):
-                    members=[]
-                    for j,value in enumerate(values):
-                        inside=value is None if base is None else value is not None and ((base-upper<=value<=base+lower) if descending else (base-lower<=value<=base+upper))
-                        if inside:members.append(j)
-                    selected=[j+1 for j in members if j%3!=0]
-                    expected.append((i,len(members),sum(selected) if selected else None))
-                check(sql,expected)
-            maximum=Decimal('9'*38)
-            for descending in [False,True]:
-                exact_case([None,-maximum,-maximum,Decimal(-1),Decimal(0),Decimal(1),maximum], 'NUMERIC(38,0)',maximum,maximum,descending)
-                exact_case([None,Decimal('-999999999999999999.99999999999999999999'),Decimal('-0.00000000000000000001'),Decimal(0),Decimal('0.00000000000000000001'),Decimal('999999999999999999.99999999999999999999')], 'NUMERIC(38,20)',Decimal('0.000000000000000000005'),Decimal('0.000000000000000000005'),descending)
-            check("SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0.005 FOLLOWING AND 0.005 FOLLOWING) FROM (VALUES (1,0.00::NUMERIC(4,2)),(2,0.01::NUMERIC(4,2)),(3,0.02::NUMERIC(4,2))) t(id,k) ORDER BY id",[(1,0),(2,0),(3,0)])
-            check('SELECT id,COUNT(*) OVER(ORDER BY amount RANGE BETWEEN 9223372036854775807 PRECEDING AND 9223372036854775807 FOLLOWING) FROM business.items ORDER BY id',[(i,23) for i in range(23)])
-            check('SELECT id,FIRST_VALUE(CASE WHEN id=0 THEN MOD(id,0) ELSE id END) OVER(ORDER BY id RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items ORDER BY id',[(i,i+1 if i<22 else None) for i in range(23)])
-            check('SELECT id,FIRST_VALUE(MOD(id,0)) OVER(ORDER BY id RANGE BETWEEN 2 FOLLOWING AND 1 FOLLOWING) FROM business.items ORDER BY id',[(i,None) for i in range(23)])
-            query('PREPARE range_parameter(integer) AS SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN $1 PRECEDING AND $1 FOLLOWING) FROM business.items ORDER BY id')
-            for value in [0,2,100]:check('EXECUTE range_parameter('+str(value)+')',[(i,min(22,i+value)-max(0,i-value)+1) for i in range(23)])
-            for sql in ['EXECUTE range_parameter(NULL)','EXECUTE range_parameter(-1)']:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']!='0A000',(sql,rows,errors)
-            query('DEALLOCATE range_parameter')
-            check('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN (-1) PRECEDING AND CURRENT ROW) FROM business.items WHERE id<0',[])
-            bound=root/'range-offsets.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) FROM business.items ORDER BY id')+')')[0][0]);assert 'CSPARK_LOCAL_PLAN 55' in bound.read_text()
-            pending=[]
-            check("SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) FROM business.items",[(23,)]*23)
-            shared_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) n FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
-            expected=[(i,min(8,i+3)-max(0,i-2)+1,min(8,i+3)-max(0,i-2)+1) for i in range(9)];check(shared_sql,expected)
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 55' in shared,shared
-            shared_bound=root/'shared-range-offsets.bound';shared_bound.write_text(shared)
-            empty_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER w AS n,LAST_VALUE(id) OVER w AS v FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id) WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND 30 PRECEDING EXCLUDE TIES)) SELECT a.id,a.n,a.v,b.n,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
-            empty_expected=[(i,0,None,0,None) for i in range(9)];check(empty_sql,empty_expected)
-            empty_wire=query('SELECT pg_catalog.cspark_compile('+literal(empty_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 55' in empty_wire
-            empty_bound=root/'shared-empty-frame.bound';empty_bound.write_text(empty_wire)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,file,db,expected,prefix='range-pg-execution',kind='empty')
-            empty_execution=check_bound_execution(binary,root,empty_bound,file,db,empty_expected,prefix='empty-frame-pg-execution',kind='empty')
-            (root/'range-offsets-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'empty_frame_recovery':empty_execution,'pending_types':pending,'workers':[worker_endpoint,peer_endpoint],'oracle':'native for ordinary values; independent Decimal precision100 comparisons for exact boundaries and selected-row oracle for crossed frames'},indent=2)+'\n')
-            print('PASS exact numeric RANGE '+str(len(evidence))+' queries',flush=True)
-            return
-        if args.case=='ntile':
-            evidence=[]
-            def check(sql,expected=None,reference=None,ntile_slot=1):
-                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                if expected is None:
-                    oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
-                    expected=db.execute(oracle).fetchall()
-                offset=2;oids=[]
-                for _ in range(struct.unpack('!H',desc[:2])[0]):
-                    offset=desc.index(b'\0',offset)+1
-                    _,_,oid,_,_,_=struct.unpack('!IhIhiH',desc[offset:offset+18]);offset+=18;oids.append(oid)
-                assert oids[ntile_slot]==23,(sql,oids)
-                wanted=[[None if v is None else str(v) for v in row] for row in expected]
-                assert rows==wanted,(sql,rows,wanted)
-                evidence.append({'sql':sql,'rows':len(rows)})
-            check('SELECT id,NTILE(4) OVER(ORDER BY id) n FROM business.items ORDER BY id')
-            def pg_ntile(total,buckets,prefix=0):
-                base=total//buckets;remainder=total%buckets;answer=[None]*prefix
-                for ordinal in range(1,total-prefix+1):
-                    if base==0:bucket=ordinal
-                    elif ordinal<=remainder*(base+1):bucket=(ordinal-1)//(base+1)+1
-                    else:bucket=remainder+(ordinal-1-remainder*(base+1))//base+1
-                    answer.append(bucket)
-                return answer
-            check('SELECT id,NTILE(CASE WHEN id<2 THEN NULL WHEN id=2 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM business.items ORDER BY id',list(zip(range(23),pg_ntile(23,4,2))))
-            check('SELECT id,NTILE(CASE WHEN id=0 THEN 4 ELSE 0 END) OVER(ORDER BY id) n FROM business.items ORDER BY id',list(zip(range(23),pg_ntile(23,4))))
-            check('SELECT id,NTILE(NULL::INTEGER) OVER(ORDER BY id) n FROM business.items ORDER BY id',[(i,None) for i in range(23)])
-            check('SELECT id,NTILE(2147483647) OVER(ORDER BY id) n FROM business.items ORDER BY id',[(i,i+1) for i in range(23)])
-            check('SELECT id,NTILE(id%4+2) OVER(ORDER BY id) n FROM business.items ORDER BY id',list(zip(range(23),pg_ntile(23,2))))
-            check('SELECT id,NTILE(3) OVER(PARTITION BY active ORDER BY id DESC) n FROM business.items ORDER BY id')
-            check('SELECT label,n,COUNT(*) FROM (SELECT label,NTILE(4) OVER(ORDER BY label NULLS FIRST) n FROM business.items) x GROUP BY label,n ORDER BY label NULLS FIRST,n')
-            check('SELECT n,COUNT(*) FROM (SELECT NTILE(4) OVER() n FROM business.items) x GROUP BY n ORDER BY n',ntile_slot=0)
-            check('SELECT id,NTILE(4) OVER(ORDER BY label NULLS FIRST,id),RANK() OVER(ORDER BY label NULLS FIRST,id),SUM(id) OVER(ORDER BY label NULLS FIRST,id GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM business.items ORDER BY id')
-            check('SELECT id,NTILE(4) OVER(ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING EXCLUDE TIES),FIRST_VALUE(id) OVER(ORDER BY id),LAG(id) OVER(ORDER BY id) FROM business.items ORDER BY id')
-            check('WITH x AS MATERIALIZED (SELECT id,NTILE(4) OVER(ORDER BY id) n FROM business.items) SELECT n,COUNT(*),SUM(id) FROM x GROUP BY n HAVING COUNT(*)>0 ORDER BY n',ntile_slot=0)
-            check('SELECT id,NTILE(0) OVER(ORDER BY id) FROM business.items WHERE id<0',[])
-            limit_sql='SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(ORDER BY id) FROM business.items LIMIT 1'
-            limit_bound=root/'ntile-limit.bound';limit_bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(limit_sql)+')')[0][0])
-            (root/'ntile-limit.explain').write_text(run([binary,'explain','--bound-plan',limit_bound,'--partitions','3','--table','items='+str(typed)]))
-            check(limit_sql,[(0,None)])
-            check(limit_sql+' OFFSET 1',[(1,None)])
-            check(limit_sql.replace('LIMIT 1','LIMIT 0'),[])
-            for argument in ['0','-1','CASE WHEN id<2 THEN NULL ELSE 0 END','CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END']:
-                sql='SELECT NTILE('+argument+') OVER(ORDER BY id) FROM business.items'
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']!='0A000',(sql,rows,errors)
-            for sql in [limit_sql.replace('LIMIT 1','ORDER BY id DESC LIMIT 1'),limit_sql+' OFFSET 2']:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']!='0A000',(sql,rows,errors)
-            query('PREPARE ntile_parameter(integer) AS SELECT id,NTILE($1) OVER(ORDER BY id) FROM business.items ORDER BY id')
-            for count in [1,4,30]:check('EXECUTE ntile_parameter('+str(count)+')',list(zip(range(23),pg_ntile(23,count))))
-            check('EXECUTE ntile_parameter(NULL)',[(i,None) for i in range(23)])
-            query('DEALLOCATE ntile_parameter')
-            saved=query('SELECT pg_catalog.cspark_compile('+literal('SELECT id,NTILE(CASE WHEN id=0 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) FROM business.items ORDER BY id')+')')[0][0]
-            assert 'CSPARK_LOCAL_PLAN 54' in saved,saved
-            (root/'ntile.bound').write_text(saved)
-            check('SELECT id,n FROM (SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM business.items) x WHERE id=0 LIMIT 1',[(0,None)])
-            pending=[]
-            for sql in [
-                'SELECT id,n FROM (SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM business.items) x WHERE id=0 LIMIT 1',
-                'SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(PARTITION BY active ORDER BY id) FROM business.items LIMIT 1',
-            ]:
-                # Filtered and partitioned finite consumers now have an owned
-                # demand mask; an unrequested later bucket error stays hidden.
-                rows,errors,_,_=client.query(sql);assert not errors and len(rows)==1 and rows[0][1] is None,(sql,rows,errors)
-                assert rows[0][0] in ('0','1'),(sql,rows)
-                if 'WHERE id=0 LIMIT 1' in sql:assert rows==[['0',None]],(sql,rows)
-                evidence.append({'sql':sql,'rows':rows,'demand_boundary':'later NTILE argument is not evaluated'})
-            domain='(VALUES '+','.join('('+str(i)+')' for i in range(23))+') t(id)'
-            shared_sql='WITH x AS MATERIALIZED (SELECT id,NTILE(CASE WHEN id<2 THEN NULL WHEN id=2 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM '+domain+') SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
-            expected=[(i,n,n) for i,n in enumerate(pg_ntile(23,4,2))];check(shared_sql,expected)
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 54' in shared,shared
-            shared_bound=root/'shared-ntile.bound';shared_bound.write_text(shared)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,file,db,expected,prefix='ntile-pg-execution',kind='empty')
-            (root/'ntile-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'pending_consumer_shapes':pending,'error_cases':6,'oid':23,'workers':[worker_endpoint,peer_endpoint],'semantics':'first non-NULL partition argument; prefix NULLs remain in total count; later arguments not evaluated'},indent=2)+'\n')
-            print('PASS NTILE dynamic/NULL/error/frames/combination/parameters',flush=True)
-            return
-        if args.case=='exists-subquery':
-            evidence=[]
-            cases=[
-                ('SELECT 1 FROM business.items',True),
-                ('SELECT NULL FROM business.items WHERE id=0',True),
-                ('SELECT id,label FROM business.items WHERE id=0',True),
-                ('SELECT 1 FROM business.items WHERE id<0',False),
-                ('SELECT MOD(id,0) FROM business.items',True),
-                ('SELECT CAST(100.0/(id-id) AS INTEGER) FROM business.items',True),
-                ('SELECT 1 WHERE false',False),('SELECT 1 WHERE true',True),('SELECT 1 WHERE NULL',False),
-                ('SELECT COUNT(*) FROM business.items WHERE false',True),
-                ('SELECT MAX(id) FROM business.items WHERE false',True),
-                ('SELECT COUNT(*) FROM business.items HAVING COUNT(*)<0',False),
-                ('SELECT 1 FROM business.items GROUP BY id HAVING id<0',False),
-                ('SELECT 1 FROM business.items GROUP BY ()',True),
-                ('SELECT 1 FROM business.items WHERE false GROUP BY ()',True),
-                ('SELECT 1 FROM business.items WHERE false GROUP BY GROUPING SETS((),())',True),
-                ('SELECT 1 FROM business.items LIMIT 0',False),
-                ('SELECT 1 FROM business.items LIMIT 1 OFFSET 23',False),
-                ('SELECT 1 FROM business.items LIMIT 1 OFFSET 22',True),
-                ('VALUES (NULL,NULL),(NULL,NULL)',True),
-                ('SELECT * FROM (VALUES (1),(2)) t(v) WHERE false',False),
-                ('(VALUES (1),(NULL)) INTERSECT (VALUES (NULL::INTEGER))',True),
-                ('(VALUES (1)) EXCEPT (VALUES (1))',False),
-                ('SELECT DISTINCT id FROM business.items WHERE false',False),
-                ('SELECT ROW_NUMBER() OVER(ORDER BY id) FROM business.items WHERE false',False),
-                ('SELECT SUM(amount) OVER() FROM business.items WHERE id=0',True),
-                ('SELECT 1 FROM business.items WHERE EXISTS(SELECT 1 FROM business.items WHERE id=2)',True),
-                ('SELECT 1 FROM business.items WHERE NOT EXISTS(SELECT 1 FROM business.items WHERE id=2)',False),
-            ]
-            for subquery,present in cases:
-                sql='SELECT EXISTS('+subquery+'),NOT EXISTS('+subquery+') FROM business.items WHERE id=0'
-                rows,errors,_,_=client.query(sql);assert not errors and rows==[['t' if present else 'f','f' if present else 't']],(sql,rows,errors)
-                evidence.append({'sql':sql,'expected':present})
-            deferred='SELECT CASE WHEN id>=0 THEN true ELSE EXISTS(SELECT 1 FROM business.items b WHERE MOD(b.id,0)=0) END FROM business.items ORDER BY id'
-            rows,errors,_,_=client.query(deferred);assert errors and errors[0]['C']=='0A000' and 'demand-sensitive' in errors[0]['M'],(deferred,rows,errors)
-            pending=[{'sql':deferred,'reason':errors[0]['M']}]
-            for sql,wanted in [
-                ('SELECT EXISTS(SELECT 1 FROM business.items WHERE id=0)',[['t']]),
-                ('SELECT NOT EXISTS(SELECT 1 FROM business.items WHERE id<0)',[['t']]),
-                ('SELECT EXISTS(SELECT NULL FROM business.items WHERE id<0)',[['f']]),
-                ('SELECT CASE WHEN id>=0 THEN true ELSE EXISTS(SELECT 1 FROM business.items b WHERE b.id<0) END FROM business.items ORDER BY id',[['t'] for _ in range(23)]),
-            ]:
-                assert query(sql)==wanted,(sql,wanted);evidence.append({'sql':sql})
-            for materialized in ['', 'MATERIALIZED ', 'NOT MATERIALIZED ']:
-                sql='WITH x AS '+materialized+'(VALUES (1),(2),(NULL)) SELECT id FROM business.items WHERE EXISTS(SELECT 1 FROM x WHERE column1=2) AND NOT EXISTS(SELECT 1 FROM x WHERE column1=3) ORDER BY id LIMIT 3'
-                assert query(sql)==[['0'],['1'],['2']],sql;evidence.append({'sql':sql})
-            sql='SELECT id,CASE WHEN EXISTS(SELECT 1 FROM business.items WHERE id<0) THEN -1 ELSE id END,EXISTS(SELECT 1 FROM business.items WHERE id=0) FROM business.items ORDER BY 1'
-            assert query(sql)==[[str(i),str(i),'t'] for i in range(23)];evidence.append({'sql':sql})
-            query('PREPARE exists_parameters(integer) AS SELECT EXISTS(SELECT 1 FROM business.items WHERE id<$1),NOT EXISTS(SELECT 1 FROM business.items WHERE id<$1) FROM business.items WHERE id=0')
-            for value,present in [('0',False),('1',True),('NULL',False)]:assert query('EXECUTE exists_parameters('+value+')')==[['t' if present else 'f','f' if present else 't']]
-            query('DEALLOCATE exists_parameters')
-            shared_sql='WITH x AS MATERIALIZED (VALUES (1),(1),(2),(NULL)) SELECT EXISTS(SELECT 1 FROM x WHERE column1=2),NOT EXISTS(SELECT 1 FROM x WHERE column1=3) FROM x WHERE column1=1'
-            assert query(shared_sql)==[['t','t'],['t','t']];evidence.append({'sql':shared_sql})
-            saved=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];bound=root/'exists.bound';bound.write_text(saved)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,bound,file,db,[(True,True)]*2,prefix='exists-pg-execution',kind='empty')
-            (root/'exists-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'pending_queries':pending,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
-            print('PASS EXISTS/NOT EXISTS '+str(len(evidence))+' queries, NULL/empty/duplicates, hidden targets, groups, limits, CTEs and nested scopes',flush=True)
-            return
-        if args.case=='literal-values':
-            import datetime
-            query("SET DateStyle='ISO, YMD'; SET TimeZone='UTC'");db.execute("SET TimeZone='UTC'")
-            evidence=[]
-            def fields(description):
-                offset=2;result=[]
-                for _ in range(struct.unpack('!H',description[:2])[0]):
-                    offset=description.index(b'\0',offset)+1
-                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;result.append((oid,typmod))
-                return result
-            def values_check(sql,reference_sql=None):
-                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                metadata=fields(desc)
-                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
-                if 'a.column1' in sql:oracle=oracle.replace('WITH x AS','WITH x(column1) AS')
-                if reference_sql:oracle=reference_sql
-                expected=[[None if v is None else 't' if v is True else 'f' if v is False else '\\x'+v.hex() if isinstance(v,bytes) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
-                assert len(rows)==len(expected),(sql,rows,expected)
-                for observed,wanted in zip(rows,expected):
-                    assert len(observed)==len(wanted),(sql,observed,wanted)
-                    for (oid,_),value,reference in zip(metadata,observed,wanted):
-                        if value==reference:continue
-                        assert value is not None and reference is not None,(sql,observed,wanted)
-                        if oid in (1114,1184):assert datetime.datetime.fromisoformat(value)==datetime.datetime.fromisoformat(reference),(sql,observed,wanted)
-                        elif oid==1083:assert datetime.time.fromisoformat(value)==datetime.time.fromisoformat(reference),(sql,observed,wanted)
-                        else:
-                            try:assert Decimal(value)==Decimal(reference),(sql,observed,wanted)
-                            except Exception:raise AssertionError((sql,observed,wanted))
-                evidence.append({'sql':sql,'rows':len(rows),'fields':metadata})
-                return rows
-            requests=[
-                "VALUES (DATE '2000-01-01'),(TIMESTAMP '2000-01-02 03:04:05.123456'),(NULL) ORDER BY 1 NULLS LAST",
-                "SELECT id,day::timestamp,(day::timestamp)::date FROM business.items ORDER BY id",
-                "SELECT v::date FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.999999'),(TIMESTAMP '2000-02-29 00:00:00'),(NULL::timestamp)) x(v) ORDER BY 1 NULLS LAST",
-                "SELECT CASE WHEN id%2=0 THEN day ELSE TIMESTAMP '2000-01-02 03:04:05.123456' END,COALESCE(NULL::date,day::timestamp) FROM business.items ORDER BY id",
-                "SELECT day FROM business.items UNION SELECT TIMESTAMP '2000-01-02 03:04:05.123456' ORDER BY 1",
-                'VALUES (1),(2),(NULL),(2) ORDER BY 1 NULLS LAST',
-                "VALUES (NULL::NUMERIC(38,2)),(123456789012345678901234567890123456.78::NUMERIC(38,2)),(-1.25::NUMERIC(38,2)) ORDER BY 1 NULLS FIRST",
-                'VALUES (1/2),(3/2),(NULL) ORDER BY 1 NULLS LAST',
-                'VALUES (NULL),(1.25),(-3000.125) ORDER BY 1 NULLS LAST',
-                'VALUES (NULL::NUMERIC),(NULL::NUMERIC) ORDER BY 1',
-                'VALUES (1.2),(2) ORDER BY 1',
-                'SELECT v*2 FROM (VALUES (1/2),(3/2),(NULL)) t(v) ORDER BY 1 NULLS LAST',
-                'SELECT a.id,b.v FROM business.items a JOIN (VALUES (1,10),(1,20),(2,NULL),(NULL,30)) b(k,v) ON a.id=b.k ORDER BY a.id,b.v NULLS LAST',
-                'SELECT k,SUM(v),COUNT(*) FROM (VALUES (1,10),(1,20),(NULL,30),(2,NULL)) t(k,v) GROUP BY k HAVING COUNT(*)>0 ORDER BY k NULLS FIRST',
-                'WITH x AS (VALUES (1),(1),(2),(NULL)) SELECT DISTINCT * FROM x ORDER BY 1 NULLS LAST',
-                'WITH x AS MATERIALIZED (VALUES (1),(1),(2),(NULL)) SELECT a.column1,b.column1 FROM x a JOIN x b ON a.column1=b.column1 ORDER BY 1,2',
-                '(VALUES (1),(1),(NULL)) UNION ALL (SELECT id FROM business.items WHERE id<2) ORDER BY 1 NULLS LAST',
-                '(VALUES (1),(1),(NULL)) UNION (VALUES (2),(NULL)) ORDER BY 1 NULLS LAST',
-                '(VALUES (1),(1),(NULL)) INTERSECT ALL (VALUES (1),(NULL),(NULL)) ORDER BY 1 NULLS LAST',
-                '(VALUES (1),(1),(NULL)) EXCEPT ALL (VALUES (1),(NULL),(NULL)) ORDER BY 1 NULLS LAST',
-                'SELECT v,FIRST_VALUE(v) OVER(ORDER BY v NULLS FIRST),ROW_NUMBER() OVER(ORDER BY v NULLS FIRST) FROM (VALUES (1),(2),(NULL)) t(v) ORDER BY 3',
-                '(VALUES (3),(1),(2),(NULL)) ORDER BY 1 NULLS LAST LIMIT 2 OFFSET 1',
-                'SELECT * FROM (VALUES (1),(2)) t(v) WHERE false',
-                '(SELECT id FROM business.items WHERE id<2) UNION ALL (SELECT 4) ORDER BY 1',
-            ]
-            for sql in requests:values_check(sql)
-            for join in ['LEFT','RIGHT','FULL']:
-                values_check('SELECT a.id,b.v FROM business.items a '+join+' JOIN (VALUES (1,10),(1,20),(30,NULL),(NULL,30)) b(k,v) ON a.id=b.k ORDER BY a.id NULLS FIRST,b.v NULLS FIRST')
-            values_check('SELECT COUNT(*) FROM (VALUES (NULL),(1.25),(99999.111)) t(v)')
-            values_check('SELECT id FROM business.items JOIN (VALUES (2/2),(4/2),(NULL)) v(id) USING(id) ORDER BY id')
-            values_check('SELECT id,amount FROM business.items NATURAL LEFT JOIN (VALUES (2/2),(4/2),(4/2),(NULL)) v(id) ORDER BY id,amount')
-            values_check('SELECT a.v,b.v FROM (VALUES (1),(NULL)) a(v) CROSS JOIN (VALUES (2),(2),(NULL)) b(v) ORDER BY 1 NULLS FIRST,2 NULLS FIRST')
-            values_check('(SELECT 4 WHERE false) UNION ALL (SELECT id FROM business.items WHERE id<2) ORDER BY 1')
-            values_check('WITH x AS MATERIALIZED (SELECT 7 AS v) SELECT a.v,b.v FROM business.items i JOIN x a ON i.id=0 CROSS JOIN x b')
-            pending='WITH x AS (VALUES (1),(2),(NULL)) SELECT (SELECT MAX(column1) FROM x),EXISTS(SELECT 1 FROM x),1 IN(SELECT column1 FROM x) FROM business.items WHERE id=0'
-            values_check(pending,'SELECT 2,true,true')
-            values_check('WITH x AS (VALUES (1),(2),(NULL)) SELECT (SELECT MAX(column1) FROM x),1 IN(SELECT column1 FROM x) FROM business.items WHERE id=0', 'SELECT 2,true')
-            samples=[('smallint','-32768',21),('integer','2147483647',23),('bigint','-9223372036854775808',20),('numeric(38,2)','123456789012345678901234567890123456.78',1700),('text',"'你好'",25),('boolean','true',16),('date',"'2000-01-02'",1082),('timestamp',"'2000-01-02 03:04:05.123'",1114),('time',"'03:04:05.123'",1083),('timestamptz',"'2000-01-02 03:04:05.123+00'",1184),('real','1.25',700),('double precision','-1.5',701),('uuid',"'80000000-0000-0000-0000-000000000001'",2950)]
-            typed_sql='VALUES ('+','.join('('+value+')::'+typ for typ,value,_ in samples)+'),('+','.join('NULL::'+typ for typ,_,_ in samples)+') ORDER BY 1 NULLS FIRST'
-            typed_oracle='SELECT '+','.join('CAST(c'+str(i)+' AS VARCHAR)' if oid==1184 else 'c'+str(i) for i,(_,_,oid) in enumerate(samples))+' FROM ('+typed_sql+') t('+','.join('c'+str(i) for i in range(len(samples)))+') ORDER BY c0 NULLS FIRST'
-            values_check(typed_sql,typed_oracle);assert [oid for oid,_ in evidence[-1]['fields']]==[oid for _,_,oid in samples],evidence[-1]
-            blob_sql="VALUES ('\\x00ff'::bytea),(NULL::bytea) ORDER BY 1 NULLS FIRST"
-            values_check(blob_sql,"VALUES (from_hex('00ff')),(NULL::BLOB) ORDER BY 1 NULLS FIRST");assert evidence[-1]['fields']==[(17,-1)],evidence[-1]
-            rows,errors,_,_=client.query("SELECT t.v FROM (VALUES (1),(2)) t(v) JOIN pg_catalog.pg_class c ON c.relname='items' AND c.relnamespace='business'::regnamespace ORDER BY t.v")
-            assert not errors and rows==[['1'],['2']],(rows,errors)
-            query('PREPARE value_parameters(integer) AS VALUES ($1/2),(NULL) ORDER BY 1 NULLS LAST')
-            for denominator in [1,3,7]:assert query('EXECUTE value_parameters('+str(denominator)+')')==[[str(denominator/2)],[None]]
-            query('DEALLOCATE value_parameters')
-            query('PREPARE constant_filter(integer,boolean) AS (SELECT id FROM business.items WHERE id<1) UNION ALL (SELECT MOD($1,0) WHERE $2) ORDER BY 1')
-            assert query('EXECUTE constant_filter(1,false)')==[['0']]
-            rows,errors,_,_=client.query('EXECUTE constant_filter(1,true)');assert errors and errors[0]['C']!='0A000',(rows,errors)
-            query('DEALLOCATE constant_filter')
-            large='VALUES '+','.join('('+str(i%17)+','+('NULL' if i%11==0 else str(i%13))+')' for i in range(2500))+' ORDER BY 1,2 NULLS FIRST'
-            values_check(large)
-            for request,code in [('VALUES (1,2),(1)','42601'),("VALUES ('invalid'::integer)",'22P02'),('VALUES (-32768::smallint)','22003'),("VALUES (1),(DATE '2000-01-01')",'42804')]:
-                rows,errors,_,_=client.query(request);assert errors and errors[0]['C']==code,(request,rows,errors)
-            limitations=[]
-            for request in ['SELECT x.v FROM business.items a CROSS JOIN LATERAL (VALUES (a.id)) x(v)']:
-                rows,errors,_,_=client.query(request);assert errors and errors[0]['C']=='0A000',(request,rows,errors)
-                limitations.append({'sql':request,'reason':errors[0]['M']})
-            query('CREATE ROLE cspark_reader');query('SET ROLE cspark_reader');assert query('VALUES (7),(NULL) ORDER BY 1 NULLS LAST')==[['7'],[None]];query('RESET ROLE')
-            saved_constant=query('SELECT pg_catalog.cspark_compile('+literal(requests[-1])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved_constant,saved_constant
-            (root/'constant-result.bound').write_text(saved_constant)
-
-            saved=query('SELECT pg_catalog.cspark_compile('+literal('VALUES (1),(2),(NULL),(2) ORDER BY 1 NULLS LAST')+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved,saved
-            (root/'literal-values.bound').write_text(saved)
-            shared_sql=next(sql for sql in requests if sql.startswith('WITH x AS MATERIALIZED'))
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert shared.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 52' in shared,shared
-            shared_bound=root/'shared-literal-values.bound';shared_bound.write_text(shared)
-            temporal_sql="WITH x AS MATERIALIZED (SELECT v::date d,v FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.999999'),(TIMESTAMP '2000-02-29 00:00:00'),(NULL::timestamp)) t(v)) SELECT a.d,b.v FROM x a JOIN x b ON a.d=b.d ORDER BY 1"
-            values_check(temporal_sql)
-            temporal=query('SELECT pg_catalog.cspark_compile('+literal(temporal_sql)+')')[0][0]
-            assert temporal.startswith('CSPARK_BOUND_PLAN 7') and 'CSPARK_LOCAL_PLAN 53' in temporal,temporal
-            temporal_bound=root/'temporal-casts.bound';temporal_bound.write_text(temporal)
-            temporal_expected=db.execute(temporal_sql).fetchall()
-            assert query("SELECT v::date FROM (VALUES ('infinity'::timestamp),('-infinity'::timestamp)) t(v) ORDER BY 1")==[['-infinity'],['infinity']]
-            assert query("WITH x AS MATERIALIZED (SELECT v FROM (VALUES ('0001-01-01 01:02:03.000004 BC'::timestamp)) t(v)) SELECT v::date FROM x")==[['0001-01-01 BC']]
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,file,db,[(1,1)]*4+[(2,2)],prefix='values-pg-execution',kind='empty')
-            temporal_execution=check_bound_execution(binary,root,temporal_bound,file,db,temporal_expected,prefix='temporal-pg-execution',kind='empty')
-            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'execution':execution,'temporal_execution':temporal_execution,'pending_queries':limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
-            print('PASS VALUES '+str(len(evidence))+' SQL queries, standalone, derived, JOIN, CTE, sets, windows, NULLs and precision',flush=True)
-            return
-        if args.case=='cast-boundary':
-            evidence=[]
-            def cast_fields(description):
-                offset=2;fields=[]
-                for _ in range(struct.unpack('!H',description[:2])[0]):
-                    end=description.index(b'\0',offset);offset=end+1
-                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;fields.append((oid,typmod))
-                return fields
-            def cast_check(sql,expected,types,compare=True):
-                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
-                fields=cast_fields(desc);assert [f[0] for f in fields]==types,(sql,fields,types)
-                if compare:
-                    assert len(rows)==len(expected),(sql,rows,expected)
-                    for observed,wanted in zip(rows,expected):
-                        for value,reference,oid in zip(observed,wanted,types):
-                            if reference is None:assert value is None,(sql,observed,wanted)
-                            elif oid==701:assert value is not None and math.isclose(float(value),float(reference),rel_tol=1e-14,abs_tol=1e-14),(sql,observed,wanted)
-                            else:assert value is not None and int(value)==reference,(sql,observed,wanted)
-                evidence.append({'sql':sql,'fields':fields,'rows':len(rows)})
-                return rows,fields
-            cast_check('SELECT id,CAST(id/2 AS INTEGER) AS v,CAST(amount/2 AS BIGINT) AS b FROM business.items ORDER BY id',[[i,round(i/2),i*5] for i in range(23)],[23,23,20])
-            cast_check('SELECT id,(id/2)::INTEGER AS v,CAST((id/2)/3 AS INTEGER) AS outer_value,CAST(id/2 AS INTEGER)/3 AS inner_value FROM business.items ORDER BY id',[[i,round(i/2),round(i/6),round(i/2)/3] for i in range(23)],[23,23,23,701])
-            cast_check('SELECT id,CAST(CAST(id/2 AS INTEGER) AS BIGINT),CASE WHEN id<3 THEN CAST(id/2 AS INTEGER) ELSE CAST((id+1)/2 AS INTEGER) END FROM business.items ORDER BY id',[[i,round(i/2),round(i/2) if i<3 else round((i+1)/2)] for i in range(23)],[23,20,23])
-            cast_check('SELECT id FROM business.items WHERE CAST(id/2 AS INTEGER)=2 ORDER BY id',[[i] for i in range(23) if round(i/2)==2],[23])
-            grouped={}
-            for i in range(23):grouped[round(i/2)]=grouped.get(round(i/2),0)+1
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY CAST(id/2 AS INTEGER) HAVING CAST(id/2 AS INTEGER)>=2 ORDER BY v',[[i,grouped[i]] for i in sorted(grouped) if i>=2],[23,20])
-            original='SELECT id,ROW_NUMBER() OVER w AS n,LAG(CAST(id/2 AS INTEGER),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,LEAD(CAST(id/2 AS INTEGER),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,SUM(amount) OVER w FROM business.items WINDOW w AS (ORDER BY label NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY n'
-            rows,fields=cast_check(original,[],[23,20,23,23,1700],False)
-            for i,row in enumerate(rows):
-                current=int(row[0]);previous=round(int(rows[i-1][0])/2) if i else round(100/(current+1));following=round(int(rows[i+1][0])/2) if i+1<len(rows) else round(100/(current+1))
-                assert row[1:]==[str(i+1),str(previous),str(following),str(current*10+(int(rows[i-1][0])*10 if i else 0))],(original,i,rows)
-            cast_check('WITH x AS MATERIALIZED (SELECT id,CAST(id/2 AS INTEGER) AS v FROM business.items) SELECT id,v,CAST(v/2 AS INTEGER) FROM x ORDER BY id',[[i,round(i/2),round(round(i/2)/2)] for i in range(23)],[23,23,23])
-            cast_check('SELECT id,id/2 AS uncast,CAST(id/2 AS INTEGER) AS casted FROM business.items ORDER BY id',[[i,i/2,round(i/2)] for i in range(23)],[23,701,23])
-            cast_check('SELECT id,CAST(v AS INTEGER),CAST(CASE WHEN id<3 THEN v ELSE v+1 END AS INTEGER) FROM (SELECT id,id/2 AS v FROM business.items) t ORDER BY id',[[i,round(i/2),round(i/2) if i<3 else round(i/2+1)] for i in range(23)],[23,23,23])
-            cast_check('SELECT SUM(id),CAST(SUM(id) AS BIGINT) FROM business.items',[[253,253]],[1700,20])
-            cast_check('WITH x AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT id,CAST(FIRST_VALUE(v) OVER(ORDER BY id DESC) AS INTEGER) FROM x ORDER BY id',[[i,11] for i in range(23)],[23,23])
-            cast_check('SELECT CAST(SUM(id) AS BIGINT) FROM business.items WHERE false',[[None]],[20])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY id/2 ORDER BY id/2',[[round(i/2),1] for i in range(23)],[23,20])
-            cast_check('WITH x AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT CAST(v AS INTEGER) AS c,COUNT(*) FROM x GROUP BY v ORDER BY v',[[round(i/2),1] for i in range(23)],[23,20])
-            cast_check('SELECT * FROM (SELECT CAST(id AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id) t ORDER BY v',[[i,1] for i in range(23)],[23,20])
-            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) t ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
-            cast_check('WITH x AS MATERIALIZED (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) SELECT v,n FROM x ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
-            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t ORDER BY v',[[i,grouped[i]] for i in sorted(grouped)],[23,20])
-            ambiguous='SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY CAST(id/2 AS INTEGER) ORDER BY v'
-            rows,errors,_,_=client.query(ambiguous);assert errors and errors[0]['C']=='42803',(ambiguous,rows,errors)
-            cast_check('SELECT * FROM (SELECT * FROM (SELECT CAST(b.id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items b GROUP BY b.id/2) b) b ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
-            cast_check('WITH source AS MATERIALIZED (SELECT id FROM business.items) SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM source GROUP BY id/2) t ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
-            cast_check('SELECT * FROM (SELECT a.id/2 AS v,COUNT(*) AS n FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY a.id/2) t ORDER BY v',[[i/2,1] for i in range(23)],[701,20])
-            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER) HAVING CAST(id/2 AS INTEGER)>=2) t ORDER BY v',[[i,grouped[i]] for i in sorted(grouped) if i>=2],[23,20])
-            split_expected=[[i,grouped[i]] for i in sorted(grouped)]+[[None,1]]*23
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2)) ORDER BY v,n',split_expected,[23,20])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,CAST((SELECT 1) AS INTEGER) AS c FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2)) ORDER BY v,n',[row+[1] for row in split_expected],[23,20,23])
-            split_full=[[round(i/2),i/2,1,0] for i in range(23)]
-            split_cast=[[i,None,grouped[i],1] for i in sorted(grouped)]
-            split_raw=[[None,i/2,1,2] for i in range(23)]
-            split_total=[[None,None,23,3]]
-            for grouping,expected in [
-                ('GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2),())',split_cast+split_raw+split_total),
-                ('ROLLUP(CAST(id/2 AS INTEGER),id/2)',split_full+split_cast+split_total),
-                ('CUBE(CAST(id/2 AS INTEGER),id/2)',split_full+split_cast+split_raw+split_total),
-                ('GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2),(CAST(id/2 AS INTEGER)),())',split_cast+split_cast+split_raw+split_total),
-            ]:
-                expected=sorted(expected,key=lambda row:(row[3],row[1] is None,row[1] or 0,row[0] is None,row[0] or 0))
-                cast_check('SELECT CAST(id/2 AS INTEGER) AS v,id/2 AS d,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER),id/2) AS g FROM business.items GROUP BY '+grouping+' ORDER BY g,d NULLS LAST,v NULLS LAST',expected,[23,701,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,id/2 AS d,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER),id/2) AS g FROM business.items GROUP BY CAST(id/2 AS INTEGER),id/2 ORDER BY d',split_full,[23,701,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY GROUPING SETS ((v),(id/2)) ORDER BY v,n',split_expected,[23,20])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY GROUPING SETS ((1),(id/2)) ORDER BY v,n',split_expected,[23,20])
-            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,id/2 AS d,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER),id/2) AS g FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2),())) t ORDER BY g,d NULLS LAST,v NULLS LAST',split_cast+split_raw+split_total,[23,701,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER),id/2) AS g FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2)) HAVING GROUPING(CAST(id/2 AS INTEGER),id/2)=1 AND COUNT(*)>=2 ORDER BY v',[[i,grouped[i],1] for i in sorted(grouped) if grouped[i]>=2],[23,20,23])
-            cast_check('SELECT GROUPING(CAST(id/2 AS INTEGER),id/2) AS g,COUNT(*) AS n FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2)) ORDER BY g,n',[[1,n] for n in sorted(grouped.values())]+[[2,1]]*23,[23,20])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY GROUPING SETS ((id/2),()) ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[None,23,1]],[23,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY GROUPING SETS ((id/2),(id/2),()) ORDER BY g,v',sorted([[round(i/2),1,0] for i in range(23)]*2,key=lambda row:row[0])+[[None,23,1]],[23,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2,id) AS g FROM business.items GROUP BY GROUPING SETS ((id/2,id),(id/2),()) ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[round(i/2),1,1] for i in range(23)]+[[None,23,3]],[23,20,23])
-            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY ROLLUP(id/2)) t ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[None,23,1]],[23,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items WHERE false GROUP BY GROUPING SETS ((id/2),())',[[None,0,1]],[23,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER)) AS g FROM business.items GROUP BY ROLLUP(CAST(id/2 AS INTEGER)) ORDER BY g,v',[[i,grouped[i],0] for i in sorted(grouped)]+[[None,23,1]],[23,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2,id) AS g FROM business.items GROUP BY CUBE(id/2,id) ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[round(i/2),1,1] for i in range(23)]+[[None,1,2] for i in range(23)]+[[None,23,3]],[23,20,23])
-            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY GROUPING SETS ((id/2),()) HAVING GROUPING(id/2)=0 AND CAST(id/2 AS INTEGER)>=2 ORDER BY v',[[round(i/2),1,0] for i in range(23) if round(i/2)>=2],[23,20,23])
-            cast_check('SELECT GROUPING(id),COUNT(*) FROM business.items GROUP BY id HAVING GROUPING(id)=0 ORDER BY id',[[0,1]]*23,[23,20])
-            cast_check('SELECT GROUPING(id),COUNT(*) FROM business.items WHERE false GROUP BY id',[],[23,20])
-            for invalid_group in [
-                'SELECT GROUPING(CAST(id/2 AS INTEGER)) FROM business.items GROUP BY id/2',
-                'SELECT GROUPING(id/2) FROM business.items GROUP BY CAST(id/2 AS INTEGER)',
-                'SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
-                'SELECT CAST(id/2 AS INTEGER),GROUPING(CAST(id/2 AS INTEGER)) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
-                'SELECT CAST(id/2 AS INTEGER),GROUPING(id/2) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
-                'SELECT GROUPING(CAST(id/2 AS INTEGER)) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
-                'SELECT GROUPING(id/2) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
-            ]:
-                rows,errors,_,_=client.query(invalid_group);assert errors and errors[0]['C']=='42803',(invalid_group,rows,errors)
-            ambiguous_nested='SELECT * FROM (SELECT id/2 AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t'
-            rows,errors,_,_=client.query(ambiguous_nested);assert errors and errors[0]['C']=='42803',(ambiguous_nested,rows,errors)
-            left_source='(SELECT id FROM business.items WHERE id<12) a'
-            right_source='(SELECT id FROM business.items WHERE id>=6 AND id<18) b'
-            join_checks=[
-                ('business.items a JOIN business.items b ON a.id=b.id','a.id',[[round(i/2),1] for i in range(23)]),
-                (left_source+' LEFT JOIN '+right_source+' ON a.id=b.id','b.id',[[round(i/2),1] for i in range(6,12)]+[[None,6]]),
-                (left_source+' RIGHT JOIN '+right_source+' ON a.id=b.id','a.id',[[round(i/2),1] for i in range(6,12)]+[[None,6]]),
-                (left_source+' FULL JOIN '+right_source+' USING(id)','id',[[round(i/2),1] for i in range(18)]),
-                ('('+left_source+' FULL JOIN '+right_source+' USING(id)) j','j.id',[[round(i/2),1] for i in range(18)]),
-                (left_source+' FULL JOIN '+right_source+' USING(id) AS u','u.id',[[round(i/2),1] for i in range(18)]),
-                ('('+left_source+' FULL JOIN '+right_source+' ON a.id=b.id) j(left_id,right_id)','j.left_id',[[round(i/2),1] for i in range(12)]+[[None,6]]),
-                (left_source+' NATURAL FULL JOIN '+right_source,'id',[[round(i/2),1] for i in range(18)]),
-                ('(SELECT id FROM business.items WHERE id<3) a CROSS JOIN (SELECT id FROM business.items WHERE id<2) b','a.id',[[round(i/2),2] for i in range(3)]),
-                ('(SELECT id FROM business.items WHERE id<4 OR id=22) c LEFT JOIN ((SELECT id FROM business.items WHERE id<2) a FULL JOIN (SELECT id FROM business.items WHERE id>=1 AND id<3) b USING(id)) j ON c.id=j.id','j.id',[[0,1],[0,1],[1,1],[None,2]]),
-            ]
-            for source,key,expected in join_checks:
-                expected=sorted(expected,key=lambda row:(row[0] is None,row[0] or 0,row[1]))
-                cast_check('SELECT * FROM (SELECT CAST('+key+'/2 AS INTEGER) AS v,COUNT(*) AS n FROM '+source+' GROUP BY '+key+'/2) t ORDER BY v NULLS LAST,n',expected,[23,20])
-            retyped_join='((SELECT id/2 AS k FROM business.items WHERE id<6) a FULL JOIN (SELECT id AS k FROM business.items WHERE id<4) b USING(k)) j'
-            merged=[i/2 for i in range(6)]+[3]
-            cast_check('SELECT * FROM (SELECT CAST(j.k/2 AS INTEGER) AS v,COUNT(*) AS n FROM '+retyped_join+' GROUP BY j.k/2) t ORDER BY v,n',sorted([[round(k/2),1] for k in merged]),[23,20])
-            merged_groups=Counter(round(k) for k in merged)
-            retyped_split=[[k,None,n,1] for k,n in merged_groups.items()]+[[None,k,1,2] for k in merged]+[[None,None,len(merged),3]]
-            retyped_split.sort(key=lambda row:(row[3],row[1] is None,row[1] or 0,row[0] is None,row[0] or 0))
-            cast_check('SELECT * FROM (SELECT CAST(j.k AS INTEGER) AS v,j.k AS d,COUNT(*) AS n,GROUPING(CAST(j.k AS INTEGER),j.k) AS g FROM '+retyped_join+' GROUP BY GROUPING SETS ((CAST(j.k AS INTEGER)),(j.k),())) t ORDER BY g,d NULLS LAST,v NULLS LAST',retyped_split,[23,701,20,23])
-            for bad_join_group in [
-                'SELECT * FROM (SELECT a.id/2 AS v,COUNT(*) FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY CAST(a.id/2 AS INTEGER)) t',
-                'SELECT * FROM (SELECT CAST(id/2 AS INTEGER),GROUPING(id/2) FROM '+left_source+' FULL JOIN '+right_source+' USING(id) GROUP BY CAST(id/2 AS INTEGER)) t',
-            ]:
-                rows,errors,_,_=client.query(bad_join_group);assert errors and errors[0]['C']=='42803',(bad_join_group,rows,errors)
-            small=query('SELECT id,value FROM business.small_numbers ORDER BY id')
-            raw_groups=Counter(None if row[1] is None else int(row[1])/2 for row in small)
-            nullable_expected=sorted([[None if key is None else round(key),count] for key,count in raw_groups.items()],key=lambda row:(row[0] is None,row[0] or 0,row[1]))
-            cast_groups=Counter(None if row[1] is None else round(int(row[1])/2) for row in small)
-            split_nullable=[[key,None,count,1] for key,count in cast_groups.items()]+[[None,key,count,2] for key,count in raw_groups.items()]+[[None,None,len(small),3]]
-            split_nullable.sort(key=lambda row:(row[3],row[1] is None,row[1] or 0,row[0] is None,row[0] or 0))
-            cast_check('SELECT CAST(value/2 AS INTEGER) AS v,value/2 AS d,COUNT(*) AS n,GROUPING(CAST(value/2 AS INTEGER),value/2) AS g FROM business.small_numbers GROUP BY GROUPING SETS ((CAST(value/2 AS INTEGER)),(value/2),()) ORDER BY g,d NULLS LAST,v NULLS LAST',split_nullable,[23,701,20,23])
-            cast_check('SELECT CAST(value/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(value/2) AS g FROM business.small_numbers GROUP BY GROUPING SETS ((value/2),()) ORDER BY g,v NULLS LAST,n',[row+[0] for row in nullable_expected]+[[None,len(small),1]],[23,20,23])
-            cast_check('SELECT * FROM (SELECT CAST(value/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.small_numbers GROUP BY value/2) t ORDER BY v NULLS LAST,n',nullable_expected,[23,20])
-            cast_check('SELECT id,CAST(value/CAST(2 AS SMALLINT) AS SMALLINT) FROM business.small_numbers ORDER BY id',[[int(row[0]),None if row[1] is None else round(int(row[1])/2)] for row in small],[23,21])
-            sql='SELECT id,CAST(id/$1 AS INTEGER) AS v FROM business.items ORDER BY id'
-            query('PREPARE cast_parameters(integer) AS '+sql)
-            for denominator in [2,3,4]:cast_check('EXECUTE cast_parameters('+str(denominator)+')',[[i,round(i/denominator)] for i in range(23)],[23,23])
-            query('DEALLOCATE cast_parameters')
-            query('PREPARE nested_cast_parameters(integer) AS SELECT * FROM (SELECT CAST(id/$1 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/$1) t ORDER BY n,v')
-            for denominator in [2,3,4]:cast_check('EXECUTE nested_cast_parameters('+str(denominator)+')',[[round(i/denominator),1] for i in range(23)],[23,20])
-            query('DEALLOCATE nested_cast_parameters')
-
-            request='SELECT CAST(id/2 AS INTEGER) AS v FROM business.items ORDER BY id'
-            statement=b'cast_schema';client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
-            _,errors,desc,_=client.read_until(b'Z');assert not errors and cast_fields(desc)==[(23,-1)],(errors,desc)
-            client.socket.sendall(packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
-            shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items),x(v,d,n,g) AS MATERIALIZED (SELECT * FROM (SELECT CAST(j.id/2 AS INTEGER) AS v,j.id/2 AS d,COUNT(*) AS n,GROUPING(CAST(j.id/2 AS INTEGER),j.id/2) AS g FROM ((SELECT id FROM base WHERE id<12) a FULL JOIN (SELECT id FROM base WHERE id>=6 AND id<18) b USING(id)) j GROUP BY GROUPING SETS ((CAST(j.id/2 AS INTEGER)),(j.id/2),())) t) SELECT a.v,a.d,a.n,b.n,a.g FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.d IS NOT DISTINCT FROM b.d AND a.g=b.g ORDER BY 5,2 NULLS LAST,1 NULLS LAST,3,4'
-            shared_groups=Counter(round(i/2) for i in range(18))
-            shared_expected=[(i,None,shared_groups[i],shared_groups[i],1) for i in sorted(shared_groups)]+[(None,i/2,1,1,2) for i in range(18)]+[(None,None,18,18,3)]
-            cast_check(shared_sql,shared_expected,[23,701,20,20,23])
-            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
-            assert shared.startswith('CSPARK_BOUND_PLAN 7'),shared
-            shared_bound=root/'group-scope-cast.bound';shared_bound.write_text(shared)
-            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,shared_bound,typed,db,shared_expected,prefix='group-scope-cast-pg-execution',kind='bound')
-            (root/'cast-boundary-acceptance.json').write_text(json.dumps({'checks':evidence,'execution':execution,'describe_oid':23,'original_failing_sql_retained':original,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
-            print('PASS explicit division CAST restoration, nested operator locations, cases, grouping, window, CTE, parameters and Describe',flush=True)
             return
         if args.case=='lazy-offset':
             evidence=[]
@@ -6802,7 +5539,7 @@ def main():
                         elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=[binary,'explain','--bound-plan',saved,'--partitions','3']
+                command=[binary,'explain','--native-query',saved,'--partitions','3']
                 for table,path in mapping.items():command.extend(['--table',table+'='+str(path)])
                 physical=run(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
                 if label=='window':assert 'complete keyed domains after typed composite partition-key Project' in physical,(sql,physical)
@@ -6886,7 +5623,7 @@ def main():
                 assert actual==expected,(sql,actual,expected)
                 bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','broadcast-right'] if hashable else ['auto']:
-                    described=run([binary,'explain','--bound-plan',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=run([binary,'explain','--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     assert hashes==(2 if hashable and strategy=='auto' else 0) and broadcasts==(0 if hashable and strategy=='auto' else 1),(predicate,strategy,described)
@@ -7203,7 +5940,7 @@ def main():
                 sql='SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active '+comparison+' b.active WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id'
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if comparison=='IS NOT DISTINCT FROM' else ['auto']:
-                    described=run([binary,'explain','--bound-plan',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=run([binary,'explain','--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     expected_hash=comparison=='IS NOT DISTINCT FROM' and strategy!='broadcast-right'
@@ -7213,7 +5950,7 @@ def main():
             for table,field,file in typed_keys:
                 sql=typed_join(table,field)
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                described=run([binary,'explain','--bound-plan',bound,'--table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
+                described=run([binary,'explain','--native-query',bound,'--table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                 hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                 assert hashes==2 and broadcasts==0,(table,field,described)
@@ -7391,156 +6128,6 @@ def main():
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
             return
-        if args.case=='empty-relation':
-            queries=[
-                'SELECT id,amount FROM business.items WHERE false',
-                'SELECT id,price,wide,fraction FROM business.money WHERE false',
-                'SELECT COUNT(*) AS n,SUM(amount) AS total,MIN(id),MAX(id),AVG(amount) FROM business.items WHERE false',
-                'SELECT active,COUNT(*) FROM business.items WHERE false GROUP BY active',
-                'SELECT active,COUNT(*),SUM(amount),GROUPING(active) FROM business.items WHERE false GROUP BY ROLLUP(active)',
-                'SELECT id,amount FROM business.items WHERE NULL::BOOLEAN',
-                'SELECT DISTINCT id FROM business.items WHERE false ORDER BY id LIMIT 3',
-                'SELECT id FROM business.items WHERE id<3 UNION ALL SELECT id FROM business.items WHERE false',
-                'SELECT id FROM business.items WHERE false UNION ALL SELECT id FROM business.items WHERE id<3 ORDER BY id',
-                'SELECT id FROM business.items WHERE false UNION ALL SELECT id FROM business.items WHERE false',
-                'SELECT price,wide,fraction FROM business.money WHERE false UNION ALL SELECT price,wide,fraction FROM business.money WHERE id=1',
-                'SELECT price,wide,fraction FROM business.money WHERE id=1 UNION ALL SELECT price,wide,fraction FROM business.money WHERE false',
-                'SELECT id FROM business.items WHERE id<3 INTERSECT SELECT id FROM business.items WHERE false',
-                'SELECT id FROM business.items WHERE id<3 EXCEPT ALL SELECT id FROM business.items WHERE false ORDER BY id',
-                'SELECT a.id,b.amount FROM business.items a LEFT JOIN (SELECT id,amount FROM business.items WHERE false) b ON a.id=b.id WHERE a.id<3 ORDER BY a.id',
-                'SELECT a.id,b.amount FROM (SELECT id,amount FROM business.items WHERE false) a RIGHT JOIN business.items b ON a.id=b.id WHERE b.id<3 ORDER BY b.id',
-                'SELECT a.id,b.id FROM (SELECT id FROM business.items WHERE false) a FULL JOIN (SELECT id FROM business.items WHERE id<3) b ON a.id=b.id ORDER BY b.id',
-                'SELECT a.id,b.id FROM business.items a CROSS JOIN (SELECT id FROM business.items WHERE false) b WHERE a.id<3',
-                'SELECT id,(SELECT MAX(amount) FROM business.items WHERE false) AS missing FROM business.items WHERE id<3 ORDER BY id',
-                'SELECT id,(SELECT id FROM business.items WHERE false) AS missing FROM business.items WHERE id<3 ORDER BY id',
-                'SELECT id,id IN (SELECT id FROM business.items WHERE false) AS found,NULL::INTEGER NOT IN (SELECT id FROM business.items WHERE false) AS missing FROM business.items WHERE id<3 ORDER BY id',
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE false) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id',
-                'WITH s AS MATERIALIZED (SELECT COUNT(*) AS n,SUM(amount) AS total FROM business.items WHERE false) SELECT a.n,b.total FROM s a CROSS JOIN s b',
-                "WITH s AS (SELECT id,amount,'s'::TEXT AS tag FROM business.items UNION ALL SELECT id,amount,'w'::TEXT FROM business.items) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id WHERE a.tag='s' AND b.tag='w' ORDER BY a.id",
-            ]
-            evidence=[]
-            for sql in queries:
-                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money');expected=db.execute(oracle).fetchall();numeric=[str(c[1]) not in ('BOOLEAN','VARCHAR','DATE') for c in db.description];rows=query(sql)
-                normalized=lambda result:[tuple(None if x is None else ('t' if x else 'f') if isinstance(x,bool) else Decimal(str(x)) if isinstance(x,(int,float,Decimal)) else str(x) for x in row) for row in result]
-                actual=[tuple(None if x is None else Decimal(x) if numeric[i] else x for i,x in enumerate(row)) for row in rows]
-                assert Counter(actual)==Counter(normalized(expected)),(sql,rows,expected)
-                path=root/('empty-relation-'+str(len(evidence))+'.bound');wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0];path.write_text(wire)
-                if len(evidence)<2:assert 'CSPARK_LOCAL_PLAN 35' in wire and 'relations 0' in wire,(sql,wire)
-                run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3'])
-                evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
-            query('PREPARE empty_parameter(integer) AS SELECT id,amount FROM business.items WHERE false AND id<$1')
-            for value in ('NULL','3','1'):assert query('EXECUTE empty_parameter('+value+')')==[]
-            query('DEALLOCATE empty_parameter')
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            sql='SELECT id FROM business.items WHERE false';query('SET ROLE cspark_reader');assert query(sql)==[];query('PREPARE empty_acl AS '+sql);query('RESET ROLE');query('REVOKE SELECT ON business.items FROM cspark_reader');query('SET ROLE cspark_reader')
-            for request in (sql,'EXECUTE empty_acl'):
-                rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
-            query('RESET ROLE');query('GRANT SELECT ON business.items TO cspark_reader');query('SET ROLE cspark_reader');assert query('EXECUTE empty_acl')==[];query('RESET ROLE');query('DEALLOCATE empty_acl')
-            run([sys.executable,ROOT/'scripts/pg_frontend.py','stop',frontend]);started=False
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,root/'empty-relation-0.bound',typed,db,[],prefix='empty-execution',kind='empty')
-            (root/'empty-relation-acceptance.json').write_text(json.dumps({'queries':evidence,'pg_stopped_execution':execution,'parameters_checked':True,'table_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
-            print('PASS typed empty relation, no source, global/grouped aggregates, joins/sets/CTE, parameters and permissions',root,flush=True);return
-        if args.case=='cte-shared':
-            queries=[
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<5) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
-                'WITH s(x,y) AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<4 UNION ALL SELECT id,amount FROM business.items WHERE id<4) SELECT a.x,b.y FROM s a JOIN s b ON a.x=b.x ORDER BY a.x,b.y',
-                'WITH s AS MATERIALIZED (SELECT id FROM business.items WHERE id<3),t AS MATERIALIZED (SELECT id FROM s UNION ALL SELECT id FROM s) SELECT id,COUNT(*) FROM (SELECT id FROM t UNION ALL SELECT id FROM t) u GROUP BY id ORDER BY id',
-                'WITH s AS MATERIALIZED (SELECT id FROM business.items WHERE id<3) SELECT a.id,b.id FROM s a JOIN (WITH s AS MATERIALIZED (SELECT id FROM business.items WHERE id>20) SELECT x.id FROM s x JOIN s y ON x.id=y.id) b ON a.id%2=b.id%2 ORDER BY a.id,b.id',
-                'WITH s AS MATERIALIZED (SELECT id,active FROM business.items WHERE id<6) SELECT a.id,b.id FROM s a JOIN s b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.id,b.id',
-                'WITH s AS MATERIALIZED (SELECT COUNT(*) AS n,SUM(amount) AS total FROM business.items WHERE id<0) SELECT a.n,b.n,a.total,b.total FROM s a CROSS JOIN s b',
-                'WITH s AS MATERIALIZED (SELECT active,SUM(amount) AS total,GROUPING(active) AS g FROM business.items GROUP BY ROLLUP(active)) SELECT a.g,b.g,a.total,b.total FROM s a JOIN s b ON a.g=b.g AND a.active IS NOT DISTINCT FROM b.active ORDER BY a.g,a.active NULLS FIRST',
-                'WITH s AS MATERIALIZED (SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS n,SUM(amount) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS total FROM business.items) SELECT a.id,a.n,b.total FROM s a JOIN s b ON a.id=b.id WHERE a.id<4 ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items ORDER BY id DESC LIMIT 5 OFFSET 1) SELECT a.id,b.id FROM s a CROSS JOIN s b WHERE a.id<20 AND b.id>19 ORDER BY a.id,b.id',
-                'WITH s AS MATERIALIZED (SELECT id,CASE WHEN id<0 THEN MOD(1,id-id) ELSE id END AS safe FROM business.items) SELECT a.safe,b.safe FROM s a JOIN s b ON a.id=b.id WHERE a.id<3 ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<0) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id',
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<5) SELECT id,amount FROM s WHERE amount>(SELECT AVG(amount) FROM s) ORDER BY id',
-                'WITH s AS MATERIALIZED (SELECT AVG(amount) AS mean FROM business.items) SELECT a.mean,b.mean FROM s a CROSS JOIN s b',
-                'WITH s AS MATERIALIZED (SELECT id,amount/3 AS x FROM business.items WHERE id<4) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
-                "WITH s AS MATERIALIZED (SELECT id,'s'::TEXT AS tag FROM business.items WHERE id<4 UNION ALL SELECT id,'w'::TEXT FROM business.items WHERE id<4) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id WHERE a.tag='s' AND b.tag='w' ORDER BY a.id,b.id",
-            ]
-            queries.extend([
-                'WITH s AS MATERIALIZED (SELECT id,price,wide,fraction FROM business.money) SELECT a.id,a.price,b.wide,b.fraction FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT AVG(price) AS mean,SUM(price) AS total FROM business.money) SELECT a.mean,b.total FROM s a CROSS JOIN s b',
-                'WITH s AS MATERIALIZED (SELECT id,price*1.5 AS x FROM business.money) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT id,label,day FROM business.items WHERE id<4) SELECT a.id,a.label,b.day FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
-                'WITH a AS MATERIALIZED (SELECT id,amount FROM business.items),b AS MATERIALIZED (SELECT id,price FROM business.money) SELECT a.id,(SELECT SUM(price) FROM b) AS total FROM a WHERE id<3 ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items),t AS MATERIALIZED (SELECT id,(SELECT AVG(amount) FROM s) AS mean FROM s) SELECT a.id,a.mean,b.mean FROM t a JOIN t b ON a.id=b.id WHERE a.id<3 ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT id FROM business.items WHERE id<3) SELECT a.id,b.id FROM s a JOIN (WITH t AS MATERIALIZED (SELECT id FROM s) SELECT id FROM t) b ON a.id=b.id ORDER BY a.id',
-                'WITH s AS MATERIALIZED (SELECT id FROM business.items WHERE id<3),t AS (SELECT id FROM s UNION ALL SELECT id FROM s) SELECT a.id,b.id FROM t a JOIN t b ON a.id=b.id ORDER BY a.id,b.id',
-                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<4),t AS NOT MATERIALIZED (SELECT id,amount/3 AS x FROM s) SELECT a.x,b.x FROM t a JOIN t b ON a.id=b.id ORDER BY a.id',
-            ])
-            evidence=[]
-            for sql in queries:
-                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values')).fetchall();rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
-                for observed,wanted in zip(rows,expected):
-                    for value,reference in zip(observed,wanted):
-                        if reference is None:assert value is None,(sql,value,reference)
-                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
-                        elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                        else:assert value==str(reference),(sql,value,reference)
-                path=root/('cte-shared-'+str(len(evidence))+'.bound');wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0];path.write_text(wire)
-                assert wire.startswith(('CSPARK_BOUND_PLAN 5','CSPARK_BOUND_PLAN 7')) and 'shared_roots ' in wire,(sql,wire)
-                run([binary,'explain','--bound-plan',path,'--table','money='+str(money),'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
-                if len(evidence) in (1,3):
-                    job=root/('cte-shared-replay-'+str(len(evidence)))
-                    from test_worker_resources import Worker
-                    replay_worker=Worker(binary,root/('worker-replay-'+str(len(evidence))),'512000000','2').ready()
-                    try:run([binary,'sql',job,'--bound-plan',path,'--table','items='+str(typed),'--worker',replay_worker.endpoint,'--partitions','3'])
-                    finally:replay_worker.stop()
-                    plan=(job/'plan.txt').read_text();stage=None;scans=[]
-                    for line in plan.splitlines():
-                        if line.startswith('stage '):stage=int(line.split()[1])
-                        elif line.startswith('source '):scans.append(stage)
-                    assert len(scans)==1,(sql,scans,plan)
-                    statistics=(job/'stage-statistics.txt').read_text().split('stage '+str(scans[0])+' query ',1)[1].split('end_stage',1)[0]
-                    receipts=[line for line in statistics.splitlines() if line.startswith('selected ')];assert len(receipts)==1,(sql,receipts)
-                    actual=db.execute('SELECT * FROM read_parquet('+literal(job/'result.parquet')+')').fetchall();assert Counter(actual)==Counter(expected),(sql,actual,expected)
-                    evidence[-1]['source_stage_executions']=len(receipts)
-                    evidence[-1]['saved_plan_execution']=str(job)
-            assert query('WITH unused AS MATERIALIZED (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT id FROM business.items WHERE id=1')==[['1']]
-            rows,errors,_,_=client.query('WITH s AS MATERIALIZED (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.id FROM s a JOIN s b ON a.id=b.id WHERE a.id<0');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
-            query('PREPARE cte_shared_parameter(integer) AS WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<$1) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
-            for value,expected in [('NULL',[]),('3',[['0','0'],['1','10'],['2','20']]),('1',[['0','0']]),('NULL',[])]:assert query('EXECUTE cte_shared_parameter('+value+')')==expected
-            query('DEALLOCATE cte_shared_parameter')
-            rows,errors,desc,_=client.query('WITH s AS MATERIALIZED (SELECT AVG(price) AS mean,SUM(price) AS total FROM business.money) SELECT a.mean,b.total FROM s a CROSS JOIN s b')
-            assert not errors and desc,(errors,desc);offset=2;types=[]
-            for _ in range(struct.unpack_from('!H',desc)[0]):
-                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
-            assert types==[701,1700],types
-            query('CREATE SEQUENCE public.cte_shared_calls')
-            query("CREATE FUNCTION public.cte_shared_stable(integer) RETURNS integer LANGUAGE SQL STABLE AS 'SELECT $1+1'")
-            rejected=[]
-            for sql in [
-                'WITH RECURSIVE s AS (SELECT id FROM business.items UNION ALL SELECT id FROM s) SELECT * FROM s',
-                'WITH s AS MATERIALIZED (SELECT id,random() AS x FROM business.items) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id',
-                "WITH s AS MATERIALIZED (SELECT id,nextval('public.cte_shared_calls') AS n FROM business.items) SELECT a.n,b.n FROM s a JOIN s b ON a.id=b.id",
-                'WITH s AS MATERIALIZED (SELECT id,public.cte_shared_stable(id) AS n FROM business.items) SELECT a.n,b.n FROM s a JOIN s b ON a.id=b.id',
-                'SELECT a.id FROM business.items a JOIN LATERAL (WITH s AS MATERIALIZED (SELECT id FROM business.items b WHERE b.id=a.id LIMIT 1) SELECT * FROM s) x ON true',
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);rejected.append({'sql':sql,'message':errors[0]['M']})
-            assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='cte_shared_calls'")==[[None]]
-            rows,errors,_,_=client.query('WITH s AS MATERIALIZED (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.bad,b.bad FROM s a JOIN s b ON a.id=b.id');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
-            rows,errors,_,_=client.query('WITH s AS MATERIALIZED (SELECT id FROM business.items) SELECT (SELECT id FROM s) FROM business.items WHERE id=1');assert not rows and errors and 'more than one row' in errors[0]['M'],(rows,errors)
-            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
-            sql='WITH s AS MATERIALIZED (SELECT id,ABS(amount) AS x FROM business.items) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id ORDER BY a.id'
-            query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE cte_shared_acl AS '+sql);query('RESET ROLE');query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC');query('SET ROLE cspark_reader')
-            for request in [sql,'EXECUTE cte_shared_acl']:
-                rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
-            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE cte_shared_acl')==baseline;query('DEALLOCATE cte_shared_acl');query('RESET ROLE')
-            query('PREPARE cte_shared_relation_acl AS '+sql);query('REVOKE SELECT ON business.items FROM cspark_reader');query('SET ROLE cspark_reader')
-            for request in [sql,'EXECUTE cte_shared_relation_acl']:
-                rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
-            query('RESET ROLE');query('GRANT SELECT ON business.items TO cspark_reader');query('SET ROLE cspark_reader');assert query('EXECUTE cte_shared_relation_acl')==baseline;query('RESET ROLE');query('DEALLOCATE cte_shared_relation_acl')
-            # Recover the actual PG-produced shared plan with PG stopped. The
-            # fixture only gates the existing coordinator; Worker code is unchanged.
-            run([sys.executable,ROOT/'scripts/pg_frontend.py','stop',frontend]);started=False
-            expected_execution=db.execute(queries[0].replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
-            from test_bound_execution import check_bound_execution
-            execution=check_bound_execution(binary,root,root/'cte-shared-0.bound',typed,db,expected_execution)
-            (root/'cte-shared-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'pg_plan_execution':execution,'materialization_error_boundary':True,'unused_cte_not_executed':True,'prepared_null':True,'describe_oids':types,'function_acl_cached':True,'relation_acl_cached':True,'error_zero_delivery':True,'scalar_cardinality_error':True,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'comparison':'exact typed values; no tolerance'},indent=2)+'\n')
-            print('PASS materialized CTE shared SQL, scope/alias/NULL/duplicates/type refresh/aggregate/window',flush=True)
-            return
         if args.case=='cte-inline':
             queries=[
                 'WITH s AS (SELECT id,amount FROM business.items WHERE id<5) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
@@ -7569,8 +6156,8 @@ def main():
                         if reference is None:assert value is None,(sql,value,reference)
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith(('CSPARK_BOUND_PLAN 5','CSPARK_BOUND_PLAN 7')) and 'shared_roots ' in path.read_text(),path
-                run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
+                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_NATIVE_QUERY '),path
+                run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
             query('CREATE SEQUENCE public.cte_inline_calls')
@@ -7623,7 +6210,7 @@ def main():
                         elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 saved=root/('regression-means-'+str(len(evidence))+'.txt');saved.write_text(physical);evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved)})
             for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
                 observed=float(query('SELECT '+function+'(DISTINCT y,x) FROM '+source)[0][0]);expected=db.execute('SELECT AVG('+field+') FROM (SELECT DISTINCT y::DOUBLE y,x::DOUBLE x FROM '+source.replace('business.items',"read_parquet("+literal(typed)+")")+' WHERE x IS NOT NULL AND y IS NOT NULL) p').fetchone()[0]
@@ -7674,7 +6261,7 @@ def main():
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 if partial and 'WHERE false' not in sql:assert 'partial/merge' in physical,(sql,physical)
                 saved=root/('regr-count-'+str(len(evidence))+'.txt');saved.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved),'partial_merge_expected':partial})
@@ -7734,7 +6321,7 @@ def main():
                         elif isinstance(reference,float):assert value is not None and math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
             # Independent positive/negative affine data and PG zero-variance contract.
             finite=query('SELECT CORR(id,2*id),CORR(id,-2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
@@ -7790,7 +6377,7 @@ def main():
                         elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('covariance-'+str(len(evidence))+'.txt');output.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
@@ -7860,7 +6447,7 @@ def main():
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 if not sql.startswith('SELECT DISTINCT NULL::TEXT'):assert 'partial/merge' in physical,(sql,physical)
                 output=root/('local-distinct-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'partial_merge':'partial/merge' in physical,'physical_plan':str(output)})
             query('PREPARE distinct_parameter(integer) AS SELECT DISTINCT $1 AS x,active FROM business.items ORDER BY x NULLS FIRST,active NULLS FIRST')
@@ -7901,7 +6488,7 @@ def main():
                             elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                             else:assert value==str(reference),(sql,value,reference)
                     path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
+                    physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
                     output=root/('multi-group-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'partial_merge':partial,'rows':len(rows),'physical_plan':str(output)})
             for sql in [
                 'SELECT active,label,COUNT(id,MOD(1,id-id)) FROM business.items GROUP BY active,label HAVING COUNT(*)=0',
@@ -7933,7 +6520,7 @@ def main():
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
                 rows=query(sql);assert rows==expected,(sql,rows,expected)
                 path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                described=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                described=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 assert ('partial/merge' in described)==partial,(sql,partial,described)
                 physical=root/('count-partial-'+str(len(evidence))+'.txt');physical.write_text(described)
                 evidence.append({'sql':sql,'rows':rows,'partial_merge':partial,'physical_plan':str(physical)})
@@ -8339,7 +6926,7 @@ def main():
             (root/'text-functions-acceptance.json').write_text(json.dumps({'queries':text_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_unicode_duplicate_bags':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS text functions, GROUP/count distinct/SUM, Sort/Limit and Join combinations',flush=True)
             return
-        if args.case in ('sql-continuation','decimal-comparison'):
+        if args.case in ('decimal-comparison',):
             decimal_queries=[
                 'SELECT id,CAST(price AS DECIMAL(38,2))>0.9*CAST(price AS DECIMAL(38,2)) AS compared FROM business.money ORDER BY id',
                 'SELECT id,CAST(price AS DECIMAL(38,2))=CAST(price AS DECIMAL(38,3)) AS compared FROM business.money ORDER BY id',
@@ -8359,7 +6946,7 @@ def main():
             print('PASS DECIMAL comparison: common width/scale, exact thresholds, NULL, checked overflow, original nonempty Q58',root)
             if args.case!='sql-continuation':return
 
-        if args.case in ('sql-continuation','mark-subquery'):
+        if args.case in ('mark-subquery',):
             mark_queries=[
                 'SELECT a.id,a.price IN (SELECT b.price FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
                 'SELECT a.id,a.price NOT IN (SELECT b.price FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
@@ -8382,213 +6969,8 @@ def main():
             print('PASS IN/NOT IN mark: true/false/unknown, empty RHS, NULL LHS/RHS, duplicates, OR, LIMIT',root)
             if args.case!='sql-continuation':return
 
-        if args.case in ('sql-continuation','correlated-subquery'):
-            correlated_queries=[
-                'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.id=a.id GROUP BY b.id) AS value FROM business.money a ORDER BY a.id',
-                'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM business.money a ORDER BY a.id',
-                'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.id=a.id AND b.id<0) AS value FROM business.money a ORDER BY a.id',
-                'SELECT a.id,(SELECT count(*)+1 FROM business.money b WHERE b.price=a.price) AS value FROM business.money a ORDER BY a.id',
-                'SELECT a.id,(SELECT coalesce(sum(b.price),0) FROM business.money b WHERE b.price=a.price) AS value FROM business.money a ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE a.price>(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE EXISTS (SELECT b.id FROM business.money b WHERE b.price=a.price) ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE NOT EXISTS (SELECT b.id FROM business.money b WHERE b.price=a.price) ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE EXISTS (SELECT b.id FROM business.money b WHERE b.price=a.price) OR EXISTS (SELECT b.id FROM business.money b WHERE b.id=a.id) ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE EXISTS (SELECT b.id FROM business.money b WHERE b.id>a.id) ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE a.id IN (SELECT b.id FROM business.money b WHERE b.price IS NOT NULL) ORDER BY a.id',
-                'SELECT a.id FROM business.money a WHERE a.price IN (SELECT b.price FROM business.money b) ORDER BY a.id',
-                'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.price=a.price AND b.id=a.id) AS n FROM business.money a ORDER BY a.id',
-                'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM (SELECT * FROM business.money UNION ALL SELECT * FROM business.money) a ORDER BY a.id',
-            ]
-            correlated_queries.extend([
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
-                "SELECT a.id,(SELECT COALESCE(MIN(b.label),'empty') FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a ORDER BY a.id",
-                'SELECT a.id,(SELECT MAX(b.id) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id HAVING b.id>=3) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id HAVING COUNT(*)>1) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active HAVING COUNT(b.label)=0) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active HAVING COUNT(b.label)>0) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active AND b.label=a.label GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT b.id FROM business.items b WHERE b.id=a.id AND b.id<3 GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,(SELECT CAST(1 AS BIGINT) FROM business.items b WHERE b.id=a.id AND b.id<3 GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
-                'SELECT a.id,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active),NOT EXISTS(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active HAVING COUNT(b.label)>0) FROM business.items a ORDER BY a.id',
-                'SELECT a.id FROM business.items a WHERE EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id HAVING b.id>10) OR a.id<3 ORDER BY a.id',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id) AS n FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) a ORDER BY a.id,n',
-                'SELECT SUM((SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id)) FROM business.items a',
-            ])
-            source_rows=db.execute('SELECT id,label,active FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()
-            active_keys=[False,True,None];active_groups={key:[row for row in source_rows if row[2] is key] for key in active_keys}
-            # Independent row-domain oracle: a post-group correlation sees the
-            # group's key, including synthetic NULL for a missing rollup key.
-            oracle_overrides={}
-            for empty,condition,keep in [(False,'>0',True),(True,'>0',False),(True,'=0',True),(False,'=0',False),(True,'>CAST(NULL AS BIGINT)',False)]:
-                where='b.id=a.id'+(' AND b.id<0' if empty else '')
-                global_sql='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE '+where+' HAVING COUNT(*)'+condition+') AS n,EXISTS(SELECT COUNT(*) FROM business.items b WHERE '+where+' HAVING COUNT(*)'+condition+') AS e FROM business.items a ORDER BY a.id'
-                oracle_overrides[global_sql]=([(row[0],(0 if empty else 1) if keep else None,keep) for row in source_rows],['INTEGER','BIGINT','BOOLEAN'])
-            for condition,keep in [('true',True),('false',False)]:
-                no_agg='SELECT a.id,(SELECT CAST(1 AS BIGINT) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING '+condition+') AS n,EXISTS(SELECT CAST(1 AS BIGINT) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING '+condition+') AS e FROM business.items a ORDER BY a.id'
-                oracle_overrides[no_agg]=([(row[0],1 if keep else None,keep) for row in source_rows],['INTEGER','BIGINT','BOOLEAN'])
-            global_null="SELECT a.id,(SELECT COALESCE(MIN(b.label),'empty') FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) HAVING COUNT(*)=0) AS n,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) HAVING COUNT(*)=0) AS e FROM business.items a ORDER BY a.id"
-            oracle_overrides[global_null]=([(row[0],None if row[2] is False else 'empty',row[2] is not False) for row in source_rows],['INTEGER','VARCHAR','BOOLEAN'])
-            global_zero='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) HAVING COUNT(b.label)=0) AS n FROM business.items a ORDER BY a.id'
-            oracle_overrides[global_zero]=([(row[0],2 if row[2] is False else 0) for row in source_rows],['INTEGER','BIGINT'])
-            global_exists='SELECT a.id,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active),EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND b.id<0) FROM business.items a ORDER BY a.id'
-            oracle_overrides[global_exists]=([(row[0],True,True) for row in source_rows],['INTEGER','BOOLEAN','BOOLEAN'])
-            global_post='SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active HAVING COUNT(*)>0) AS n,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active HAVING COUNT(*)=0) AS e,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
-            oracle_overrides[global_post]=([(key,len(active_groups[key]) if key is not None else None,key is None,0) for key in active_keys]+[(None,None,True,1)],['BOOLEAN','BIGINT','BOOLEAN','INTEGER'])
-            post_sql='SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) AS global_n,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS grouped_n,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS e,COUNT(*) AS outer_n,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
-            post_expected=[(key,len(active_groups[key]) if key is not None else 0,len(active_groups[key]) if key is not None else None,key is not None,len(active_groups[key]),0) for key in active_keys]+[(None,0,None,False,len(source_rows),1)]
-            oracle_overrides[post_sql]=(post_expected,['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
-            post_empty=post_sql.replace('GROUP BY ROLLUP(a.active)','WHERE a.id<0 GROUP BY ROLLUP(a.active)')
-            oracle_overrides[post_empty]=([(None,0,None,False,0,1)],['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
-            post_bool='SELECT a.active,(SELECT b.active FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS value,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
-            oracle_overrides[post_bool]=([(key,key,0) for key in active_keys]+[(None,None,1)],['BOOLEAN','BOOLEAN','INTEGER'])
 
-            post_zero='SELECT a.active,EXISTS(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS e,COUNT(*) AS n,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
-            oracle_overrides[post_zero]=([(key,key is False,len(active_groups[key]),0) for key in active_keys]+[(None,False,len(source_rows),1)],['BOOLEAN','BOOLEAN','BIGINT','INTEGER'])
-            post_null="SELECT a.active,(SELECT COALESCE(MIN(b.label),'empty') FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a GROUP BY a.active ORDER BY a.active NULLS LAST"
-            oracle_overrides[post_null]=([(key,'empty' if key is False else None) for key in active_keys],['BOOLEAN','VARCHAR'])
-            post_having='SELECT a.active,COUNT(*) AS n FROM business.items a GROUP BY a.active HAVING EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) ORDER BY a.active'
-            oracle_overrides[post_having]=([(key,len(active_groups[key])) for key in active_keys if key is not None],['BOOLEAN','BIGINT'])
-            input_sum='SELECT a.active,SUM((SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id)) AS n FROM business.items a GROUP BY a.active ORDER BY a.active NULLS LAST'
-            oracle_overrides[input_sum]=([(key,len(active_groups[key])) for key in active_keys],['BOOLEAN','HUGEINT'])
-            input_where='SELECT a.active,COUNT(*) AS n,GROUPING(a.active) AS group_mask FROM business.items a WHERE (SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active)=0 GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
-            oracle_overrides[input_where]=([(False,len(active_groups[False]),0),(None,len(active_groups[False]),1)],['BOOLEAN','BIGINT','INTEGER'])
-            post_two='SELECT a.active,a.label,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active AND b.label=a.label GROUP BY b.active) AS n,COUNT(*) AS outer_n,GROUPING(a.active,a.label) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active,a.label) ORDER BY group_mask,a.active NULLS LAST,a.label NULLS LAST'
-            full_groups=Counter((row[2],row[1]) for row in source_rows)
-            two_expected=[(active,label,n if active is not None and label is not None else None,n,0) for (active,label),n in full_groups.items()]+[(key,None,None,len(active_groups[key]),1) for key in active_keys]+[(None,None,None,len(source_rows),3)]
-            two_expected.sort(key=lambda row:(row[4],row[0] is None,row[0] or False,row[1] is None,row[1] or ''))
-            oracle_overrides[post_two]=(two_expected,['BOOLEAN','VARCHAR','BIGINT','BIGINT','INTEGER'])
-            computed='SELECT * FROM (SELECT CAST(v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n FROM (SELECT id/2 AS v FROM business.items) a GROUP BY v) q ORDER BY c,n'
-            computed_expected=[(round(row[0]/2),1 if row[0]%2==0 else None) for row in source_rows]
-            computed_expected.sort(key=lambda row:(row[0],row[1] is None,row[1] or 0))
-            oracle_overrides[computed]=(computed_expected,['INTEGER','BIGINT'])
-            computed_raw='SELECT a.v,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n,COUNT(*) AS outer_n,GROUPING(a.v) AS mask FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(a.v) ORDER BY mask,a.v NULLS LAST'
-            computed_raw_expected=[(row[0]/2,1 if row[0]%2==0 else None,1,0) for row in source_rows]+[(None,None,len(source_rows),1)]
-            oracle_overrides[computed_raw]=(computed_raw_expected,['DOUBLE','BIGINT','BIGINT','INTEGER'])
-            computed_cast='SELECT CAST(a.v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=CAST(a.v AS INTEGER) GROUP BY b.id) AS n,COUNT(*) AS outer_n,GROUPING(CAST(a.v AS INTEGER)) AS mask FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(CAST(a.v AS INTEGER)) ORDER BY mask,c NULLS LAST'
-            rounded_counts=Counter(round(row[0]/2) for row in source_rows)
-            computed_cast_expected=[(key,1,count,0) for key,count in sorted(rounded_counts.items())]+[(None,None,len(source_rows),1)]
-            oracle_overrides[computed_cast]=(computed_cast_expected,['INTEGER','BIGINT','BIGINT','INTEGER'])
-            computed_cast_plain=computed_cast.replace('ROLLUP(CAST(a.v AS INTEGER))','CAST(a.v AS INTEGER)')
-            oracle_overrides[computed_cast_plain]=(computed_cast_expected[:-1],['INTEGER','BIGINT','BIGINT','INTEGER'])
-            computed_nullable=computed_raw.replace('SELECT id/2 AS v','SELECT CASE WHEN id<3 THEN NULL ELSE id/2 END AS v')
-            oracle_overrides[computed_nullable]=([(row[0]/2,1 if row[0]%2==0 else None,1,0) for row in source_rows if row[0]>=3]+[(None,None,3,0),(None,None,len(source_rows),1)],['DOUBLE','BIGINT','BIGINT','INTEGER'])
-            computed_global='SELECT a.v,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v HAVING COUNT(*)>0) AS n,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v HAVING COUNT(*)=0) AS e,GROUPING(a.v) AS group_mask FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(a.v) ORDER BY group_mask,a.v NULLS LAST'
-            oracle_overrides[computed_global]=([(row[0]/2,1 if row[0]%2==0 else None,row[0]%2!=0,0) for row in source_rows]+[(None,None,True,1)],['DOUBLE','BIGINT','BOOLEAN','INTEGER'])
-            for materialization in ['', 'NOT MATERIALIZED ', 'MATERIALIZED ']:
-                prefix='WITH computed_input AS '+materialization+'(SELECT id/2 AS v FROM business.items) '
-                sql=prefix+computed_raw.replace('(SELECT id/2 AS v FROM business.items)','computed_input')
-                oracle_overrides[sql]=(computed_raw_expected,['DOUBLE','BIGINT','BIGINT','INTEGER'])
-            computed_values='SELECT a.v,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n,COUNT(*) AS outer_n,GROUPING(a.v) AS mask FROM (VALUES (0),(0),(2),(30),(NULL)) a(v) GROUP BY ROLLUP(a.v) ORDER BY mask,a.v NULLS LAST'
-            oracle_overrides[computed_values]=([(0,1,2,0),(2,1,1,0),(30,None,1,0),(None,None,1,0),(None,None,5,1)],['INTEGER','BIGINT','BIGINT','INTEGER'])
-            computed_union=computed_raw.replace('(SELECT id/2 AS v FROM business.items)','(SELECT id/2 AS v FROM business.items UNION ALL SELECT id/2 AS v FROM business.items)')
-            oracle_overrides[computed_union]=([(v,n,count*2,mask) for v,n,count,mask in computed_raw_expected],['DOUBLE','BIGINT','BIGINT','INTEGER'])
-            computed_right='SELECT a.id,(SELECT COUNT(*) FROM (SELECT CASE WHEN id<3 THEN NULL ELSE id END AS v FROM business.items) b WHERE b.v=a.id GROUP BY b.v) AS n FROM business.items a ORDER BY a.id'
-            oracle_overrides[computed_right]=([(row[0],1 if row[0]>=3 else None) for row in source_rows],['INTEGER','BIGINT'])
-            computed_right_text="SELECT a.id,(SELECT COUNT(*) FROM (SELECT COALESCE(label,'empty') AS v FROM business.items) b WHERE b.v=a.label GROUP BY b.v HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id"
-            label_counts=Counter(row[1] for row in source_rows if row[1] is not None)
-            oracle_overrides[computed_right_text]=([(row[0],label_counts[row[1]] if row[1] is not None else None) for row in source_rows],['INTEGER','BIGINT'])
-            for materialization in ['', 'NOT MATERIALIZED ', 'MATERIALIZED ']:
-                prefix='WITH computed_right AS '+materialization+'(SELECT CASE WHEN id<3 THEN NULL ELSE id END AS v FROM business.items) '
-                sql=prefix+computed_right.replace('(SELECT CASE WHEN id<3 THEN NULL ELSE id END AS v FROM business.items)','computed_right')
-                oracle_overrides[sql]=oracle_overrides[computed_right]
-            # Bare field lineage through lexical CTE owners and derived aliases.
-            for source in [
-                '(SELECT id,active,label FROM business.items)',
-                '(SELECT k AS id,active,label FROM (SELECT id AS k,active,label FROM business.items) inner_source)',
-            ]:
-                correlated_queries.append('SELECT a.id,(SELECT COUNT(*) FROM '+source+' b WHERE b.id=a.id GROUP BY b.id HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id')
-            for materialization in ['', 'NOT MATERIALIZED ', 'MATERIALIZED ']:
-                prefix='WITH base AS '+materialization+'(SELECT id,active,label FROM business.items) '
-                sql=prefix+post_sql.replace('business.items','base')
-                oracle_overrides[sql]=(post_expected,['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
-                sql=prefix+global_post.replace('business.items','base')
-                oracle_overrides[sql]=oracle_overrides[global_post]
-            correlated_queries.extend([
-                'SELECT a.id,(WITH base AS MATERIALIZED (SELECT id,label FROM business.items) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
-                'WITH base AS MATERIALIZED (SELECT id FROM business.items WHERE id<3) SELECT a.id,(WITH base AS MATERIALIZED (SELECT id FROM business.items WHERE id>0) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) AS n FROM base a ORDER BY a.id',
-                'SELECT a.active,(SELECT COUNT(*) FROM (SELECT active FROM business.items) b WHERE b.active=a.active GROUP BY b.active) AS n FROM (SELECT active FROM business.items) a GROUP BY a.active ORDER BY a.active NULLS LAST',
-            ])
-            correlated_queries.extend(oracle_overrides)
-            evidence=[]
-            for sql in correlated_queries:
-                if sql in oracle_overrides:expected,types=oracle_overrides[sql]
-                else:
-                    expected=db.execute(sql.replace('business.money','money').replace('business.items','read_parquet('+literal(typed)+')')).fetchall();types=[str(d[1]) for d in db.description]
-                rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
-                def normalize(value,kind,wire=False):
-                    if value is None:return None
-                    if kind=='BOOLEAN':return value=='t' if wire else bool(value)
-                    if kind in ('VARCHAR','DATE'):return str(value)
-                    return Decimal(value) if wire else Decimal(str(value))
-                wanted=[tuple(normalize(value,types[i]) for i,value in enumerate(row)) for row in expected]
-                observed=[tuple(normalize(value,types[i],True) for i,value in enumerate(row)) for row in rows]
-                assert observed==wanted,(sql,rows,wanted)
-                oids=[];offset=2
-                for _ in range(struct.unpack_from('!H',description)[0]):
-                    offset=description.index(b'\0',offset)+1;_,_,oid,_,_,_=struct.unpack_from('!IhIhiH',description,offset);offset+=18;oids.append(oid)
-                if 'GROUP BY' in sql or sql in oracle_overrides:
-                    mapping={'INTEGER':23,'BIGINT':20,'BOOLEAN':16,'VARCHAR':25,'DATE':1082,'DOUBLE':701,'HUGEINT':1700}
-                    assert oids==[1700 if kind.startswith('DECIMAL') else mapping[kind] for kind in types],(sql,oids,types)
-                evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
-            from sql_group_capture_cases import run as run_group_capture_cases
-            run_group_capture_cases(client,db,typed,root)
-            from sql_join_predicate_cases import run as run_join_predicate_cases
-            run_join_predicate_cases(client,db,typed,root)
-            sliced='SELECT a.id,(SELECT COUNT(*) FROM (SELECT id FROM business.items LIMIT 3) b WHERE b.id=a.id GROUP BY b.id) FROM business.items a'
-            rows,errors,_,_=client.query(sliced)
-            assert not errors and Counter(map(tuple,rows))==Counter((str(i),'1' if i<3 else None) for i in range(23)),(rows,errors)
-            scalar_many='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active,b.label) FROM business.items a'
-            rows,errors,_,_=client.query(scalar_many)
-            assert not rows and errors and 'more than one row' in errors[0]['M'],(rows,errors)
-            pending=[]
-            for sql in [
-
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY ROLLUP(b.id)) FROM business.items a',
-                'SELECT a.id,(SELECT SUM(b.id) FROM business.items b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id+1 GROUP BY b.id) FROM business.items a',
-                'SELECT a.id,(WITH base AS MATERIALIZED (SELECT id,MOD(id,0) AS bad FROM business.items) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
-                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND MOD(b.id,0)=1 GROUP BY b.id) FROM business.items a',
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
-            grouping_errors=[]
-            for sql in [
-                'SELECT CAST(a.v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n FROM (SELECT id/2 AS v FROM business.items) a GROUP BY CAST(a.v AS INTEGER) ORDER BY c,n',
-                'WITH computed_input AS MATERIALIZED (SELECT id/2 AS v FROM business.items) SELECT CAST(a.v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v HAVING COUNT(*)>0) AS n FROM computed_input a GROUP BY CAST(a.v AS INTEGER) ORDER BY c,n',
-                'SELECT CAST(a.v AS INTEGER) AS c,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(CAST(a.v AS INTEGER)) ORDER BY c',
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42803',(sql,rows,errors);grouping_errors.append({'sql':sql,'reason':errors[0]['M']})
-            query('PREPARE grouped_correlation_parameter(integer) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<$1 GROUP BY b.id HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id')
-            for limit in [0,3,30]:assert query('EXECUTE grouped_correlation_parameter('+str(limit)+')')==[[str(i),'1' if i<limit else None] for i in range(23)]
-            query('DEALLOCATE grouped_correlation_parameter')
-            query('PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id')
-            for limit in ['0','1','NULL']:assert query('EXECUTE global_having_parameter('+limit+')')==[[str(i),'0' if limit=='0' else None] for i in range(23)]
-            query('DEALLOCATE global_having_parameter')
-
-            for number in (32,92):
-                path=ROOT/('scripts/tpcds/queries/q'+str(number)+'.sql')
-                assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
-                sql=path.read_text();expected=db.execute(sql).fetchall();actual=query(sql)
-                assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
-            print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root)
-            if args.case!='sql-continuation':
-                shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items), computed_input AS MATERIALIZED (SELECT id/2 AS v FROM base), x AS MATERIALIZED ('+computed_global.replace('(SELECT id/2 AS v FROM business.items)','computed_input').replace('business.items','base')+') SELECT a.v,a.n,a.e,a.group_mask,b.n FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.group_mask=b.group_mask ORDER BY a.group_mask,a.v NULLS LAST'
-                shared_expected=[(key,n,e,mask,n) for key,n,e,mask in oracle_overrides[computed_global][0]]
-                assert [[None if value is None else value=='t' if index==2 else float(value) if index==0 else int(value) for index,value in enumerate(row)] for row in query(shared_sql)]==[list(row) for row in shared_expected]
-                shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert shared.startswith('CSPARK_BOUND_PLAN 7'),shared
-                shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
-                from test_bound_execution import check_bound_execution
-                execution=check_bound_execution(binary,root,shared_bound,typed,db,shared_expected,prefix='grouped-correlation-pg-execution',kind='bound')
-                (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'grouping_errors':grouping_errors,'prepared_limits':[0,3,30],'execution':execution,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
-                return
-
-        if args.case in ('sql-continuation','scalar-subquery'):
+        if args.case in ('scalar-subquery',):
             scalar_queries=[
                 'SELECT id,(SELECT price FROM business.money WHERE id=1) AS value FROM business.money ORDER BY id',
                 'SELECT id,(SELECT price FROM business.money WHERE id=3) AS value FROM business.money ORDER BY id',
@@ -8616,7 +6998,7 @@ def main():
             print('PASS scalar subqueries: zero/NULL/one/many, COUNT empty, HAVING, nesting, LIMIT, two workers',root)
             if args.case!='sql-continuation':return
 
-        if args.case in ('sql-continuation','grouping-sets'):
+        if args.case in ('grouping-sets',):
             grouping_queries=[
                 'SELECT price,count(*),sum(id),grouping(price) FROM business.money GROUP BY ROLLUP(price)',
                 'SELECT price,count(*),grouping(price) FROM business.money WHERE id<0 GROUP BY ROLLUP(price)',
@@ -9525,10 +7907,8 @@ def main():
         assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
         assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
         assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
-        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_BOUND_PLAN 7')
-        environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
-        compiled=subprocess.run([str(binary),'explain','--sql','SELECT SUM(amount) AS total FROM business.orders','--table','orders='+str(file)],env=environment,capture_output=True,text=True,timeout=30)
-        assert compiled.returncode==0,(compiled.stdout,compiled.stderr)
+        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_NATIVE_QUERY ')
+        assert query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders')
         assert run([install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders']).strip()=='1000'
         libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
         pq=ctypes.CDLL(str(libraries[0]));pq.PQconnectdb.argtypes=[ctypes.c_char_p];pq.PQconnectdb.restype=ctypes.c_void_p

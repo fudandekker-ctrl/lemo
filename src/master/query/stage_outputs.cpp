@@ -48,9 +48,9 @@ void StageOutputTracker::selected(SelectedStageOutput output) {
     require(output.local.identity.query_id == query_, "selected foreign query output");
     require(pending_.emplace(key, std::move(output)).second, "duplicate selected output");
 }
-void StageOutputTracker::restore(SelectedStageOutput output) {
+void StageOutputTracker::register_selected(SelectedStageOutput output) {
     const auto identity = output.local.identity;
-    require(identity.query_id == query_, "restored foreign query output");
+    require(identity.query_id == query_, "registered foreign query output");
     tracker_.register_selected(std::move(output));
 }
 void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifest> &results) {
@@ -60,7 +60,7 @@ void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifes
         const auto key = remote_task_key(manifest.identity);
         auto found = pending_.find(key);
         require(found != pending_.end(), "selected output missing");
-        restore(std::move(found->second));
+        register_selected(std::move(found->second));
         pending_.erase(found);
     }
 }

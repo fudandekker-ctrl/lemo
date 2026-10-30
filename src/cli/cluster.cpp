@@ -3,10 +3,11 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/planning.hpp"
 #include "cluster.hpp"
+#include "worker_host.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/frontend/sql.hpp"
 #include "cspark/cli/sql_execution.hpp"
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/adaptive.hpp"
@@ -62,12 +63,10 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--join-strategy auto|shuffle|broadcast-right] [--aqe on|off] [--projection-normalization on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--join-strategy auto|shuffle|broadcast-right] [--aqe on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
-        cspark::RelationalOptimizerOptions optimizer;
         cspark::NativeOptimizerOptions native_optimizer;
-        std::set<std::string> explicit_legacy_optimizer;
         cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;
         std::set<std::string> shared_tables;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
@@ -77,12 +76,6 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
-            else if(option=="--optimizer-rule") {
-                const auto equal=value.find('=');require(equal!=std::string::npos,"--optimizer-rule requires NAME=on|off");
-                const auto state=value.substr(equal+1);require(state=="on" || state=="off","--optimizer-rule requires NAME=on|off");
-                cspark::set_optimizer_rule(optimizer,value.substr(0,equal),state=="on");
-                explicit_legacy_optimizer.insert(value.substr(0,equal));
-            }
             else if(option=="--native-optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--native-optimizer-rule requires NAME=on|off");
                 const auto state=value.substr(equal+1);require(state=="on" || state=="off","--native-optimizer-rule requires NAME=on|off");
@@ -92,7 +85,6 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(!strategy_set && (value=="auto" || value=="shuffle" || value=="broadcast-right"),"--join-strategy requires auto|shuffle|broadcast-right and may occur once");
                 strategy_set=true;strategy=value=="shuffle"?cspark::JoinStrategy::Shuffle:value=="broadcast-right"?cspark::JoinStrategy::BroadcastRight:cspark::JoinStrategy::Auto;
             }
-            else if(option=="--projection-normalization"){require(value=="on" || value=="off","--projection-normalization requires on or off");optimizer.projection_normalization=value=="on";explicit_legacy_optimizer.insert("projection-normalization");}
         else if (option == "--aqe-rule") {
             const auto equal = value.find('=');
             if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
@@ -164,27 +156,24 @@ bool run_cluster_cli(int argc,char **argv) {
         };
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
-            require(explicit_legacy_optimizer.empty(),"legacy optimizer rules are not supported for native SQL; use --native-optimizer-rule");
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
             compiler=[tables,scan,native_optimizer,strategy](const std::string &sql,uint32_t partitions){return cspark::CompiledQuery(cspark::compile_native_entry(cspark::bind_sql(sql,tables),tables,partitions,cspark::native_entry_options(strategy,scan,native_optimizer)));};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize](const cspark::BoundPlan &plan,const std::string &principal) {
+        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal) {
                 authorize(principal);cspark::TableCatalog fixed;
                 const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
                     const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
                     fixed.emplace(name,table);
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
-                else add(plan.source_name,plan.snapshot);
                 return fixed;
             };
-        const auto lower = [fixed_sources,scan,strategy,native_optimizer,explicit_legacy_optimizer](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [fixed_sources,scan,strategy,native_optimizer](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
                 if(plan.native_query){
-                    require(explicit_legacy_optimizer.empty(),"legacy optimizer rules are not supported for native planning; use --native-optimizer-rule for fixed DuckDB rules");
                     const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
                     return cspark::CompiledQuery(cspark::compile_native_entry(plan,fixed,partitions,native_options));
                 }
@@ -194,7 +183,7 @@ bool run_cluster_cli(int argc,char **argv) {
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
-                authorize(principal);std::vector<cspark::BoundPlan> bindings;
+                authorize(principal);std::vector<cspark::SourceBinding> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
                 return bindings;
             },std::move(source_catalogs),
@@ -247,13 +236,13 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && heartbeat_ms>=50 && heartbeat_ms<=60000,"heartbeat must be 50..60000 ms");
             } else throw std::invalid_argument("unknown Worker membership option");
         }
-        cspark::WorkerServer worker(bind,advertise,argv[4]);
-        worker.set_cluster_registration(""); worker.start();
-        cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),worker,heartbeat_ms);
-        std::cout<<"worker="<<worker.endpoint().str()<<" id="<<worker.worker_id()<<" incarnation="<<worker.incarnation()<<std::endl;
+        auto worker = make_registered_worker(bind,advertise,argv[4]);
+        worker->set_cluster_registration(""); worker->start();
+        cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),*worker,heartbeat_ms);
+        std::cout<<"worker="<<worker->endpoint().str()<<" id="<<worker->worker_id()<<" incarnation="<<worker->incarnation()<<std::endl;
         wait_for_stop(); return true;
     }
-    if (command.rfind("cluster-",0)!=0 || command=="cluster-aggregate" || command=="cluster-join") return false;
+    if (command.rfind("cluster-",0)!=0) return false;
     require(argc>=3,"missing Coordinator endpoint"); const auto coordinator=cspark::Endpoint::parse(argv[2]);
     if (command=="cluster-diagnostics") {
         require(argc==3,"cluster-diagnostics COORDINATOR"); std::cout<<cspark::ClusterClient(coordinator,3000).diagnostics()<<'\n';
@@ -277,25 +266,25 @@ bool run_cluster_cli(int argc,char **argv) {
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR REQUEST_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
-        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID (--sql SQL | --bound-plan FILE --principal ROLE) [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
+        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID (--sql SQL | --native-query FILE --principal ROLE) [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
         std::string sql,principal; fs::path bound_path; uint32_t partitions=2;
         for (int i=4;i<argc;i+=2) {
             const std::string key=argv[i],value=argv[i+1];
             if (key=="--sql" && sql.empty()) sql=value;
-            else if(key=="--bound-plan" && bound_path.empty()) bound_path=value;
+            else if(key=="--native-query" && bound_path.empty()) bound_path=value;
             else if(key=="--principal" && principal.empty()) principal=value;
             else if (key=="--partitions") {
                 const auto p=std::from_chars(value.data(),value.data()+value.size(),partitions);
                 require(p.ec==std::errc{} && p.ptr==value.data()+value.size() && partitions>0 && partitions<=10000,"invalid partitions");
             } else throw std::invalid_argument("unknown query option");
         }
-        require(sql.empty()!=bound_path.empty(),"exactly one of --sql or --bound-plan required");
-        require(bound_path.empty()?principal.empty():!principal.empty(),"bound plan requires principal; SQL compatibility does not accept principal");
+        require(sql.empty()!=bound_path.empty(),"exactly one of --sql or --native-query required");
+        require(bound_path.empty()?principal.empty():!principal.empty(),"native query requires principal; SQL compatibility does not accept principal");
         const auto wire=[&] {
             if(bound_path.empty())return std::string{};
-            const auto query=cspark::read_bound_plan(bound_path);
-            require(query.native_query,"normal cluster submission requires native query; historical artifacts may only execute via explicit local historical entry");
-            return cspark::encode_bound_plan(query);
+            const auto query=cspark::read_native_query(bound_path);
+            require(query.native_query,"normal cluster submission requires native query; historical saved plans are no longer supported");
+            return cspark::encode_native_query(query);
         }();
         fs::path destination;
         std::string id=argv[3];
@@ -306,7 +295,7 @@ bool run_cluster_cli(int argc,char **argv) {
         }
         cspark::ClusterClient client(coordinator,3000);
         if(bound_path.empty())client.submit_sql(id,partitions,sql);
-        else client.submit_plan(id,partitions,principal,cspark::read_bound_plan(bound_path));
+        else client.submit_plan(id,partitions,principal,cspark::read_native_query(bound_path));
         std::cout<<"accepted request_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {

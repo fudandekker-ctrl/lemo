@@ -29,7 +29,7 @@ class Worker:
         env.update(CSPARK_WORKER_MEMORY_BYTES=memory, CSPARK_WORKER_THREADS=threads)
         if max_temp is not None:
             env['CSPARK_WORKER_MAX_TEMP_BYTES'] = max_temp
-        self.process = subprocess.Popen([str(executable), 'serve', '127.0.0.1', '0', str(root)],
+        self.process = subprocess.Popen([str(Path(executable).parent / 'worker_server_fixture'), 'serve', '127.0.0.1', '0', str(root)],
                                         stdout=self.log, stderr=self.log, env=env)
 
     def ready(self):

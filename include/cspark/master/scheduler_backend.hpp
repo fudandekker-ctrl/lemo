@@ -23,7 +23,7 @@ struct SchedulingNode {
 class SchedulerBackend {
 public:
     virtual ~SchedulerBackend() = default;
-    virtual void initialize(const std::vector<Endpoint> &workers, bool recovering) = 0;
+    virtual void initialize() = 0;
     virtual void refresh() = 0;
     virtual std::vector<SchedulingNode> &workers() = 0;
     virtual void submit(size_t worker, const RemoteTask &task) = 0;
@@ -54,7 +54,7 @@ public:
 class NetworkSchedulerBackend final : public SchedulerBackend {
 public:
     NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources);
-    void initialize(const std::vector<Endpoint> &workers, bool recovering) override;
+    void initialize() override;
     void refresh() override;
     std::vector<SchedulingNode> &workers() override { return nodes_; }
     void submit(size_t worker, const RemoteTask &task) override;
@@ -76,7 +76,5 @@ private:
     uint64_t membership_revision_ = 0;
     SchedulingHooks resources_;
     std::vector<SchedulingNode> nodes_;
-    std::chrono::steady_clock::time_point next_probe_;
-    std::vector<unsigned> probe_failures_;
 };
 } // namespace cspark

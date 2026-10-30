@@ -8,7 +8,7 @@
 
 原 16 个 raw oracle SQL（每个 1/4 分区）、5 个 typed aggregate oracle（每个 1/4 分区）、单结果、两类 Join aggregation 和其他 typed 场景全部保留原 SQL 作为 DuckDB 双向 EXCEPT ALL 参考；只将计划输入改为显式 fixture。保留 INT64 最小值、超 double 精度的整数、NULL/重复、空聚合、输出字段次序/引号别名、可空/错误声明类型、统计、whole-file 分组、identity finalization、单终端输出指纹与无额外 spill 检查。
 
-CLI sql/explain 使用原已有 --bound-plan；按真实 Parquet discovery 构造其来源 Schema，而不是复用测试声明的不同字段 ID/nullability。仍验证新作业目录、worker 执行结果及 explain 不创建目录。它不再提供 SQL 编译证据。
+CLI sql/explain 使用原已有 --native-query；按真实 Parquet discovery 构造其来源 Schema，而不是复用测试声明的不同字段 ID/nullability。仍验证新作业目录、worker 执行结果及 explain 不创建目录。它不再提供 SQL 编译证据。
 
 network_test 不再 include frontend/sql.hpp 或 cli/sql_execution.hpp，不链接 entry/frontend/libpq。network_cluster 直接运行 network_test --execution，清除 private debug；network_lifecycle、DAG、六类 coordinator resume、bound-plan/aggregate 专项的函数和命令未改。
 
@@ -24,7 +24,7 @@ network_test 不再 include frontend/sql.hpp 或 cli/sql_execution.hpp，不链�
 
 ## 依据与差异
 
-检查现有 BoundPlan v3/v4、LogicalPlan、LocalPlanNode/Aggregate、lower_bound_plan、CLI --bound-plan，以及 src/plan/logical.cpp 的 canonical l/r qualifier 和 src/plan/bound_relational.cpp 的两来源约束。没有修改运行时规划、Shuffle、调度、AQE 或恢复机制，也不改变产品依赖/状态权威；无新的上游机制移植声明。只使用现有公开计划格式，不把测试 fixture 的有限表达式集合变成产品能力边界。
+检查现有 BoundPlan v3/v4、LogicalPlan、LocalPlanNode/Aggregate、lower_bound_plan、CLI --native-query，以及 src/plan/logical.cpp 的 canonical l/r qualifier 和 src/plan/bound_relational.cpp 的两来源约束。没有修改运行时规划、Shuffle、调度、AQE 或恢复机制，也不改变产品依赖/状态权威；无新的上游机制移植声明。只使用现有公开计划格式，不把测试 fixture 的有限表达式集合变成产品能力边界。
 
 ## 构建、失败与最终验证
 

@@ -1,4 +1,4 @@
-#include "cspark/master/planning.hpp"
+#include "../legacy_planning_api.hpp"
 #include "cspark/common/expression.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
@@ -32,7 +32,7 @@ PlanExpression ref(const ColumnField &field) {
 }
 BoundPlan projection_fixture(const std::string &name, const TableDefinition &table,
     const std::vector<std::pair<uint32_t, std::string>> &fields, PlanExpression predicate) {
-    auto plan = source_binding(name, table);
+    auto plan = legacy_source_binding(name, table);
     auto &project = plan.nodes.back(); project.id = 3; project.input = 2; project.outputs.clear();
     for (const auto &selected : fields) {
         const auto field = std::find_if(table.schema.begin(), table.schema.end(),
@@ -54,7 +54,7 @@ BoundPlan join_bound_fixture(const TableCatalog &tables, const std::string &left
     validate_bound_plan(bound); return bound;
 }
 BoundPlan grouped_sum_fixture(const std::string &name, const TableDefinition &table) {
-    auto plan = source_binding(name, table); plan.format_version = 2;
+    auto plan = legacy_source_binding(name, table); plan.format_version = 2;
     auto &root = plan.nodes.back(); root.kind = BoundNodeKind::AggregateSet;
     root.group = PlanOutput{{100, "__group", {}, true}, ref(table.schema[0])};
     root.aggregates = {{BoundAggregateFunction::Sum, {101, "__sum", {TypeKind::Decimal,38,0}, true}, ref(table.schema[1])}};
@@ -134,7 +134,7 @@ int main() {
         const auto self_join = join_bound_fixture(catalog,"t","t");
         check(self_join.relational->relations.size() == 2, "self Join identities lost");
         check(!lower_bound_plan(self_join,catalog).stages.empty(), "self Join did not lower");
-        rejects([&] { lower_bound_plan(source_binding("t",catalog.at("t")),catalog,4,JoinStrategy::BroadcastRight); });
+        rejects([&] { lower_bound_plan(legacy_source_binding("t",catalog.at("t")),catalog,4,JoinStrategy::BroadcastRight); });
         TableCatalog typed{{"items", TableDefinition({root / "items.parquet"},
             {{5, "id", {}, false}, {8, "label", {TypeKind::Varchar}, true}})}};
         const auto logical = projection_fixture("items", typed.at("items"), {{8, "title"}, {5, "id"}},

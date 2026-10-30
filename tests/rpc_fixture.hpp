@@ -1,6 +1,7 @@
 #pragma once
 // Test-local command notation. Only generated typed messages cross the network.
 #include "cspark/client/cluster.hpp"
+#include "native_query_fixture.hpp"
 #include "worker_commands_fixture.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/transport/server.hpp"
@@ -80,7 +81,7 @@ public:
         if(command=="read_context") {
             wire_text::require(in.number(1)==1,"fixture context version");auto principal=in.text(256);auto count=in.number(129);std::vector<std::string> names;
             for(uint32_t i=0;i<count;++i)names.push_back(in.text(256));in.end();std::vector<std::string> bindings;
-            for(const auto &binding:client.read_context(principal,names))bindings.push_back(encode_bound_plan(binding));return encode_read_context(bindings);
+            for(const auto &binding:client.read_context(principal,names))bindings.push_back(encode_source_binding(binding));return encode_read_context(bindings);
         }
         if(command=="submit" || command=="submit_plan" || command=="submit_cursor_plan" || command=="submit_write_plan") {
             if(command!="submit")wire_text::require(in.number(1)==1,"fixture submit version");
@@ -88,7 +89,7 @@ public:
             if(command=="submit"){auto sql=in.text();in.end();client.submit_sql(id,partitions,sql);}
             else {auto principal=in.text(256);auto plan=in.text(512*1024);in.end();
                 if(command=="submit_write_plan")client.submit_write(id,partitions,principal,decode_statement(plan));
-                else client.submit_plan(id,partitions,principal,decode_bound_plan(plan),command=="submit_cursor_plan");}
+                else client.submit_plan(id,partitions,principal,test::decode_service_query_fixture(plan),command=="submit_cursor_plan");}
             return "accepted";
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {

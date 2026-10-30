@@ -118,7 +118,7 @@ int main(int argc,char **argv) {
         backend_hooks.membership_snapshot=[&](uint64_t &version) {
             auto view=hooks.membership_snapshot(version);if(view)++snapshots;return view;
         };
-        NetworkSchedulerBackend backend(1000,backend_hooks);backend.initialize({},false);
+        NetworkSchedulerBackend backend(1000,backend_hooks);backend.initialize();
         for (unsigned i=0;i<100;++i) backend.refresh();
         check(snapshots==1 && validations==0,"unchanged membership was rescanned per scheduler turn");
         check(backend.workers().size()==count,"scheduler lost scale members");
