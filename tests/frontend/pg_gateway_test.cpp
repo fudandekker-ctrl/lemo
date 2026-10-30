@@ -65,8 +65,8 @@ int main(){
             std::string rejected;
             check(explain("forbidden",rejected)==-1 && !strcmp(failure.sqlstate,"42501") && rejected.empty() &&
                 resolved==1,"explanation lost authorization error or retried planning");
-            RpcClient inspect(master.endpoint(),1000);
-            check(inspect.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")!=std::string::npos,
+            ClusterClient inspect(master.endpoint(),1000);
+            check(inspect.diagnostics().find("CSPARK_QUERIES 1 0")!=std::string::npos,
                 "explanation admitted a Query");
             for(const auto &entry:fs::directory_iterator(root/"master")) {
                 if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)

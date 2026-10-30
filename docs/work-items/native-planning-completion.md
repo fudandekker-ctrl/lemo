@@ -566,3 +566,5 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 冲突解决保留main的生成消息/共享Channel缓存，同时将本分支已有原生分析、Explain、BoundPlan值和Task片段接入类型化接口；不恢复通用文本Call，也不改变来源/提交/Attempt权威。该增量使跨进程传输证据需要更新；旧macOS本机结果不能直接证明新组合制品。
 
 环境准备先完成独立metadata构建，再按原生计划/协议、PG准备与Portal、集群交接和表输出选择最终验收。已有main调度/Shuffle及未变的存储机制证据按实际差异复用，不为合并重复无关全集。间歇输入超时仍需观察和证据判断，不能因缓存实现改变或一轮通过声明根因修复。
+
+同步制品的预检发现三份本分支新增测试仍引用main已删除的通用RPC接口；这是测试源码适配遗漏，不是依赖bootstrap失败或引擎运行失败。`20261030T005424Z-b442ea9b`与`20261030T005540Z-1293079f`均在构建阶段结束，未执行验收。修正网关Diagnostics、原生分析typed方法及19处旧能力WorkerFixture；后者明确Remote8，保原Task能力拒绝和正向网络负载。`20261030T005732Z-6d2c6c21`的pg_gateway与native_analysis_network通过；后续同生产制品验收复用这两项，不重复运行。

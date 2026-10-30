@@ -4,7 +4,7 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/plan/statement.hpp"
-#include "cspark/protocol/cluster.hpp"
+#include "cspark/client/cluster.hpp"
 #include "cspark/protocol/result_batch.hpp"
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/transport/client.hpp"
@@ -29,9 +29,6 @@ template<class F> void rejects(F action, const char *message) {
     bool rejected = false;
     try { action(); } catch (const std::exception &) { rejected = true; }
     require(rejected, message);
-}
-std::string quoted(const std::string &value) {
-    std::ostringstream out; out << std::quoted(value); return out.str();
 }
 Expression observe(uint32_t id, Expression value) {
     BoundExpression expression{ExpressionKind::Scalar, value->type, value->nullable};
@@ -62,9 +59,9 @@ std::set<std::string> files_under(const fs::path &root) {
         result.insert(fs::relative(entry.path(), root).string());
     return result;
 }
-void check_no_execution(RpcClient &client, const fs::path &root,
+void check_no_execution(ClusterClient &client, const fs::path &root,
                         const std::set<std::string> &initial_files) {
-    require(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0") != std::string::npos,
+    require(client.diagnostics().find("CSPARK_QUERIES 1 0") != std::string::npos,
             "native Describe admitted a Query");
     require(files_under(root) == initial_files, "native Describe created query/WAL/Stage artifacts");
     for (const auto &entry : fs::recursive_directory_iterator(root))
@@ -83,18 +80,13 @@ NativeAnalysisResult describe_response(const std::string &response,const std::st
     try {return decode_native_analysis_result(response);}
     catch(const std::exception &error){throw std::runtime_error("native Describe ["+phase+"] response decoding: "+error.what());}
 }
-std::string describe_command(const std::string &wire, const std::string &principal = "reader") {
-    return "describe_native 1 " + quoted(principal) + " " + quoted(wire);
+template<class F> void rejected_rpc(F action) {
+    rejects(action,"malformed/purpose-confused typed RPC was accepted");
 }
-void rejected_rpc(RpcClient &client, const std::string &body) {
-    bool rejected = false;
-    try {
-        const auto response = client.service(cluster_request(body));
-        if (response.rfind("CSPARK_RESULT_ERROR ", 0) == 0) {
-            (void)decode_result_error(response); rejected = true;
-        }
-    } catch (const std::exception &) { rejected = true; }
-    require(rejected, "malformed/purpose-confused Describe RPC was accepted");
+template<class F> void sqlstate(F action,const char *state,const char *message) {
+    try {action();}
+    catch(const ResultFetchError &error) {require(error.sqlstate==state,message);return;}
+    throw std::runtime_error(message);
 }
 using Handle = std::unique_ptr<void, decltype(&cspark_pg_rpc_free)>;
 int completed(void *handle, const char **response, CsparkPgError &error) {
@@ -133,9 +125,9 @@ void run(const fs::path &root) {
             if (principal != "reader") throw ClusterQueryError("42501", "Describe source not authorized");
             return analyze_native_query(input, fixed);
         });
-    RpcClient client(service.endpoint(), 10000);
+    ClusterClient client(service.endpoint(), 10000);
     const auto initial_files = files_under(root / "master");
-    const auto response = client.service(cluster_request(describe_command(wire)));
+    const auto response = client.describe_native("reader",wire);
     const auto result = describe_response(response,"fixed-source",root);
     require(result.fields.size() == 2 && result.fields[0].name == "amount" &&
             result.fields[0].type.kernel_type == "BIGINT" && result.fields[0].type.public_type == DataType{} &&
@@ -153,7 +145,7 @@ void run(const fs::path &root) {
     aggregate.projections = {{"total", observe(91, std::make_shared<const BoundExpression>(reference))}};
     aggregate.output_schema = {{1, "total", {}, true}};
     wide.query.relational->output_schema = aggregate.output_schema;
-    const auto wide_result = describe_response(client.service(cluster_request(describe_command(encode_native_analysis(wide)))),"wide-sum",root);
+    const auto wide_result = describe_response(client.describe_native("reader",encode_native_analysis(wide)),"wide-sum",root);
     require(wide_result.fields.size() == 1 && wide_result.fields[0].type.kernel_type == "HUGEINT" &&
             !wide_result.fields[0].type.public_type && wide_result.expressions.size() == 1 &&
             wide_result.expressions[0].id == 91 && !wide_result.expressions[0].public_type,
@@ -169,32 +161,38 @@ void run(const fs::path &root) {
     block.projections = {{"n", observe(101, bind_column(1, "s1", literal.schema, "n"))}};
     block.output_schema = {{1, "n", {TypeKind::Decimal, 38, 0}, true}};
     values.query.relational->output_schema = block.output_schema;
-    const auto values_result = describe_response(client.service(cluster_request(describe_command(encode_native_analysis(values)))),"zero-source-values",root);
+    const auto values_result = describe_response(client.describe_native("reader",encode_native_analysis(values)),"zero-source-values",root);
     require(values_result.fields.size() == 1 && values_result.fields[0].type.public_type &&
             values_result.fields[0].type.public_type->kind == TypeKind::Decimal &&
             values_result.fields[0].type.public_type->scale == 3 && values_result.expressions[0].id == 101,
             "zero-source VALUES Describe froze the nominal DECIMAL scale");
 
-    const auto denied = decode_result_error(client.service(cluster_request(describe_command(wire, "forbidden"))));
-    require(denied.sqlstate == "42501", "Describe lost authorization SQLSTATE");
-    auto stale = request; stale.query.relational->relations[0].definition.snapshot->snapshot_id++;
-    const auto stale_response = client.service(cluster_request(describe_command(encode_native_analysis(stale))));
-    require(decode_result_error(stale_response).sqlstate == "0A000", "Describe accepted a stale snapshot");
-    const auto before = described.load();
-    rejected_rpc(client, "describe_native 2 " + quoted("reader") + " " + quoted(wire));
-    rejected_rpc(client, describe_command(wire) + " trailing");
-    rejected_rpc(client, describe_command(wire, std::string(257, 'r')));
-    rejected_rpc(client, describe_command(wire + " trailing"));
-    rejected_rpc(client, describe_command("CSPARK_NATIVE_ANALYSIS 999"));
-    rejected_rpc(client, describe_command(std::string(512 * 1024 + 1, 'x')));
+    sqlstate([&] {client.describe_native("forbidden",wire);},"42501","Describe lost authorization SQLSTATE");
+    auto stale=request;stale.query.relational->relations[0].definition.snapshot->snapshot_id++;
+    sqlstate([&] {client.describe_native("reader",encode_native_analysis(stale));},"0A000","Describe accepted a stale snapshot");
+    const auto before=described.load();
+    rejected_rpc([&] {client.describe_native(std::string(257,'r'),wire);});
+    rejected_rpc([&] {client.describe_native("reader",wire+" trailing");});
+    rejected_rpc([&] {client.describe_native("reader","CSPARK_NATIVE_ANALYSIS 999");});
+    rejected_rpc([&] {client.describe_native("reader",std::string(512*1024+1,'x'));});
     require(described == before, "malformed Describe reached the Binder resolver");
     rejects([&] { (void)decode_bound_plan(wire); }, "executable reader accepted analysis magic");
     rejects([&] { (void)decode_statement(wire); }, "statement reader accepted analysis magic");
     rejects([&] { (void)encode_statement({request.query, {}}); }, "analysis object encoded as executable statement");
     rejects([&] { (void)compile_native_query(request.query, fixed, 5); }, "execution compiler accepted analysis object");
-    for (const auto &command : {"submit_plan", "submit_cursor_plan", "submit_write_plan"})
-        rejected_rpc(client, std::string(command) + " 1 " + quoted(std::string("analysis-") + command) + " 1 " + quoted("reader") + " " + quoted(wire));
-    rejected_rpc(client, "explain_plan 1 1 " + quoted("reader") + " " + quoted(wire));
+    // Bypass client-side owned validation to prove typed server plan slots
+    // reject analysis magic before creating any Query or admission ticket.
+    cspark::wire::SubmitPlanRequest confused;
+    confused.set_request_id("analysis-plan");confused.set_partitions(1);confused.set_principal("reader");
+    confused.mutable_plan()->set_native_plan(wire);
+    rejected_rpc([&] {client.call<cspark::wire::Ack>(confused,&cspark::wire::Cluster::Stub::SubmitPlan);});
+    confused.set_request_id("analysis-cursor");
+    rejected_rpc([&] {client.call<cspark::wire::Ack>(confused,&cspark::wire::Cluster::Stub::SubmitCursorPlan);});
+    cspark::wire::SubmitWritePlanRequest confused_write;
+    confused_write.set_request_id("analysis-write");confused_write.set_partitions(1);confused_write.set_principal("reader");
+    confused_write.mutable_query()->set_native_plan(wire);
+    rejected_rpc([&] {client.call<cspark::wire::Ack>(confused_write,&cspark::wire::Cluster::Stub::SubmitWritePlan);});
+    sqlstate([&] {client.explain_plan("reader",1,wire);},"0A000","Explain accepted analysis carrier");
     rejects([&] { (void)decode_native_analysis_result(response + " trailing"); }, "Describe result accepted trailing fields");
     rejects([&] { (void)decode_native_analysis_result("CSPARK_NATIVE_ANALYSIS_RESULT 999"); }, "Describe result accepted unknown version");
 
@@ -219,7 +217,7 @@ void run(const fs::path &root) {
     // Free is abandonment of a bounded RPC, not cancellation of server Binder.
     Handle abandoned(cspark_pg_describe_native_start(endpoint.c_str(), "reader", wire.c_str(), &error), cspark_pg_rpc_free);
     require(bool(abandoned), error.message); abandoned.reset();
-    require(describe_response(client.service(cluster_request(describe_command(wire))),"after-early-free",root).fields.size() == 2,
+    require(describe_response(client.describe_native("reader",wire),"after-early-free",root).fields.size() == 2,
             "early-free Describe poisoned the next request");
     Handle malformed(cspark_pg_describe_native_start(endpoint.c_str(), "reader", "malformed", &error), cspark_pg_rpc_free);
     require(!malformed, "C ABI started malformed analysis RPC");
@@ -227,10 +225,10 @@ void run(const fs::path &root) {
         cspark_pg_session_start(endpoint.c_str(), wire.c_str(), "reader", 1, 3, 256, &error), cspark_pg_session_free);
     require(!execution, "ordinary execution session accepted analysis wire");
     require(contexts == 0, "Describe implicitly refreshed a source context");
-    const auto context = decode_read_context(client.service(cluster_request("read_context 1 "+quoted("reader")+" 1 "+quoted("orders"))));
-    require(context.size() == 1 && context[0] == encode_bound_plan(source_binding("orders", table)),
+    const auto context=client.read_context("reader",{"orders"});
+    require(context.size()==1 && encode_bound_plan(context[0])==encode_bound_plan(source_binding("orders",table)),
             "Describe integration changed the explicit fixed read-context contract");
-    rejected_rpc(client, "read_context 1 "+quoted("forbidden")+" 1 "+quoted("orders"));
+    rejected_rpc([&] {client.read_context("forbidden",{"orders"});});
     require(compiled == 0 && lowered == 0 && written == 0 && contexts == 2,
             "Describe invoked execution or implicitly refreshed source contexts");
     check_no_execution(client, root / "master", initial_files);
