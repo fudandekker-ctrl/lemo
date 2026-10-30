@@ -431,18 +431,4 @@ void TaskSchedulerImpl::run() {
         }
     }
 }
-std::vector<ResultManifest> TaskSchedulerQuery::run(std::vector<RemoteTask> requests, uint64_t round) {
-    for (const auto &entry : task_sets_) check(entry.second->zombie_, "isolated run cannot consume another task set's events");
-    const uint32_t stage = requests.empty() ? 0 : requests.front().spec.identity.stage_id;
-    if (!round) round = latest_round_[stage] + 1;
-    const auto id = submit_tasks({stage, round}, std::move(requests));
-    while (true) {
-        for (auto &event : poll()) {
-            check(event.task_set == id, "unexpected task set completion");
-            check(event.kind == TaskSetEventKind::Completed, event.detail.empty() ? "FetchFailed requires DAGScheduler" : event.detail);
-            return std::move(event.results);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-}
 } // namespace cspark

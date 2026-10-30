@@ -59,8 +59,6 @@ public:
     bool has_background_control() const { return managed_; }
     std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerQuery();
-    // Isolated compatibility entry point; FetchFailed requires DAGScheduler.
-    std::vector<ResultManifest> run(std::vector<RemoteTask> requests, uint64_t stage_round = 0);
     // Read-only references require a quiescent/detached context. Active state
     // access must hold lock_state(); the Coordinator reads these after cleanup.
     const std::vector<SchedulingNode> &workers() const { return backend_->workers(); }
