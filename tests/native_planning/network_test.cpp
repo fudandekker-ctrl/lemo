@@ -10,6 +10,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
+#include "cspark/worker/task_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../rpc_fixture.hpp"
@@ -2878,8 +2879,30 @@ void raw_sql_stages(const fs::path &root,const Worker &first,const Worker &secon
     NetworkCoordinator coordinator(root/"raw-sql-outer-object",{first.endpoint,second.endpoint});const auto actual=coordinator.execute(plan);
     require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw SQL outer object fallback lost rows");
 }
+void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
+    uint32_t stage = 0;
+    for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+        for (bool empty : {false, true}) {
+            auto fragment = compile("SELECT 42::BIGINT AS k" + std::string(empty ? " WHERE false" : ""),
+                {}, {{1,"k",{},false}});
+            auto request = task(root,"native-writer-receipt",stage++,std::move(fragment),{},{});
+            request.spec.input_ports.clear();
+            std::vector<std::string> hashes{"stale receipt"};
+            execute_task(request.spec,&executor,{},mode,&hashes);
+            const auto result = accept_result(request.spec);
+            require(hashes.size()==result.outputs.size(),"native writer receipt was not propagated");
+            for (size_t i=0;i<hashes.size();++i) {
+                const auto actual = fingerprint_local_file(result.outputs[i].path);
+                require(actual.bytes==result.outputs[i].bytes && actual.sha256==hashes[i],
+                    "native writer receipt differs from closed Parquet bytes");
+                require(result.outputs[i].rows==(empty ? 0u : 1u),"native receipt fixture row count changed");
+            }
+        }
+    }
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
+    native_writer_receipts(root,oracle);
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
     for(size_t i=0;i<2;++i) {
         const auto path=i?b:a;
