@@ -4,7 +4,7 @@
 
 状态：**W01～W07 架构切换阶段已完成；28 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有优化器仍原样返回，不新增 AQE、成本选择、窄链融合或上游算法。
 
-核对环境为 macOS ARM64 / Debug、本机两个注册 Worker；已提交实现基线为 `2098137`（`codex/physical-plan`）；该提交未合入 main，未推送。实际证据由统一 runner 的 `native_physical_pipeline`、`native_physical_contract` 和 `pg_resident --case physical-operators-first-batch` 提供。协议描述测试使用不执行的片段工厂，不能替代查询结果；原 PG 首批入口另由 `physical-pipeline` 覆盖。没有物理多机、故障恢复、完整 SQL 或全部旧测试通过的结论。
+核对环境为 macOS ARM64 / Debug、本机两个注册 Worker；已提交实现基线为 `2098137`（`codex/physical-plan`）；该提交未合入 main，未推送。实际证据由统一 runner 的 `native_physical_pipeline`、`native_physical_contract` 和 `pg_resident --case physical-operators-first-batch` 提供。组合验证由 `pg_resident --case physical-combinations` 补充。协议描述测试使用不执行的片段工厂，不能替代查询结果；原 PG 首批入口另由 `physical-pipeline` 覆盖。没有物理多机、故障恢复、完整 SQL 或全部旧测试通过的结论。
 
 目标是在 DuckDB LogicalPlan 与已有 Stage/Task 之间建立显式、完整、可校验的分布式 PhysicalPlan，将散落的物理决策收敛到这一层。沿现有 Dataset/RDD 和原生片段能力演进，不从零重写执行引擎。总体角色见[总体设计](README.md)，关系/字段/Dataset/RDD 的数据视角见[数据分层](data-description.md)，DuckDB 接入见[规划复用](duckdb-distributed-planning.md)。
 
@@ -57,9 +57,15 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | 后续事项 | 范围和完成证据 | 状态 |
 |---|---|---|
 | 类型与输出合同 | HUGEINT 中间结果、重复列名/列槽映射和未证明的 NOT NULL；保留值域/溢出语义，补对应合同与 PG 场景 | 未启动 |
-| 算子组合 | 多层 Join/聚合/排序、CTE 多消费者、集合/窗口、GroupingSets/HAVING 等；按具体失败确定最小恢复范围 | 未启动 |
-| 运行边界 | 取消、资源限制、错误传播、输出失效，以及独立的物理多机/恢复证据 | 未启动 |
+| 算子组合 | Join→聚合→HAVING→排序→Limit、三表 Join、嵌套聚合、聚合 CTE 多消费者、EXISTS 后聚合、Union 后聚合、窗口后过滤、GroupingSets/HAVING/切片、空 Join 全局聚合 | 首批 9 场景通过；其余组合未验证 |
+| 运行边界 | PG 取消、事务内超时、Worker 算术溢出/标量基数错误与连接复用 | 首批 4 场景通过；资源限制、输出失效、物理多机/恢复及 HDFS 取消未验证 |
 | 可选优化 | 自有规则、成本选择、AQE、窄链融合 | 延后，未启动 |
+
+首批组合验证采用现有 DOUBLE 聚合路径，真实 PG → 常驻 master → 两个注册 Worker，与固定 DuckDB 比较行袋/顺序和结果类型；报告为 `runs/test-runner/20261030T102432Z-8911ecab/report.json`，逐场景结果在 `runs/pg-resident-vd8t1som/physical-combinations.json`。本轮构建和 9 个组合均通过，未修改执行源码；HUGEINT 与其他类型对齐单独暂缓，不能从这些结果外推任意 SQL 组合。
+
+运行边界通过 `pg_resident --case physical-runtime-boundaries` 验证（`runs/test-runner/20261030T103035Z-b74cae7b/report.json`，逐场景 `runs/pg-resident-ex1dn1_m/physical-runtime-boundaries.json`）：真实 PG、常驻 master、一个注册 Worker，观察运行中 CancelRequest、保存点内 statement_timeout、Join 后 BIGINT 溢出和 Scalar 多行错误；错误返回后没有结果行，查询登记和 Worker running/queued 清空，清理后无最终结果文件，同连接可继续读取。它不证明所有取消时序、资源额度归还或从未短暂产生候选文件。首次连接复用探针 `COUNT(*)` 遇到 `result descriptor mismatch`，按暂缓的输出合同缺口保留，未修复或独立归因；最终探针改用已验证的读取。
+
+本轮只增加验证代码，未改变现有取消/错误机制。固定 DuckDB v2.0.0 的 `duckdb_interrupt → Connection::Interrupt → ClientContext::Interrupt/InterruptCheck` 及 `pipeline_executor.cpp` 中断检查，与 `test_query_result_stream.cpp`、`test_query_result.cpp`、`test_pending_query.cpp` 的中断及后续连接使用场景已做源码核对，未运行上游测试。静态审查另见 `native_fragment.cpp` 的 writer 停止回调覆盖 `task_execution.cpp` 注册的 HDFS bridge 回调；普通本地 Parquet 场景不经过该旁支，HDFS 取消接线另行修复，不能由本轮通过推断无缺口。
 
 具体已知支持与拒绝仍由上方实现表及[能力矩阵](../development/capabilities.md)维护，不在后续事项中另抄一套能力清单。架构收尾仅复用既有验证证据，文档变更不触发引擎回归。
 

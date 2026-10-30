@@ -10,6 +10,10 @@
 
 默认 PG 路径已通过读取/过滤/投影、Inner/Cross/非等值 Join、SUM DOUBLE 分组/全局及空输入、排序/TopN/Limit、VALUES、受控整数生成器、DISTINCT/DISTINCT ON、Union/Intersect/Except、非递归物化 CTE、代表 Window 和封闭 Scalar/Exists/NotIn 的真实 SQL 验证。多行 scalar 保留原生错误；GroupingSets 的单直接来源/直接键场景保留重复集合、GROUPING 和 COUNT 语义。代表性通过不授权任意类型、函数或作用域组合。
 
+`pg_resident --case physical-combinations` 另已验证 9 个代表组合：Join/聚合/HAVING/排序/Limit、三表 Join、嵌套聚合、聚合 CTE 多消费者、EXISTS 后聚合、Union 后聚合、窗口后过滤、GroupingSets/HAVING/切片与空 Join 全局聚合。聚合使用现有 DOUBLE 路径；类型对齐、其他组合及故障行为未因此获得验证。
+
+`pg_resident --case physical-runtime-boundaries` 已通过普通 Parquet 主干的运行中取消、事务内超时、Worker 溢出和 Scalar 多行错误；检查错误后查询/Worker 活动清空与同连接复用。资源额度、其他取消时序、HDFS 停止回调和物理多机/恢复未由这些场景覆盖；详见[物理计划运行边界](../design/physical-plan.md#架构阶段收尾与后续事项)。
+
 Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值/Cross 使用显式完整 SingleJoin，不作为其他节点的后备。
 
 完整聚合默认不拆状态。显式 `state_aggregates` 只选择已登记 export/combine/finalize 合同的 COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX；不能合并最终标量或混合状态签名，DISTINCT/FILTER/ORDER 不强拆。SUM BIGINT 的 HUGEINT 中间结果仍未接通，不把公开 NUMERIC 类型等同于内部 HUGEINT。
