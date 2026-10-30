@@ -5,9 +5,6 @@
 #include <transport.grpc.pb.h>
 
 namespace cspark::transport_detail {
-std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data = false);
-void unary(const Endpoint &endpoint, int timeout_ms,
-    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call);
 
 // gRPC objects are created lazily in the process that makes the call. PG's
 // postmaster never initializes this runtime; backend helpers run after fork.

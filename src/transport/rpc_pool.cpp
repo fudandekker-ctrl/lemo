@@ -3,26 +3,24 @@
 
 namespace cspark::transport_detail {
 namespace {
-class RpcPermit {
-public:
-    explicit RpcPermit(std::chrono::steady_clock::time_point expires) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (!ready_.wait_until(lock, expires, [] { return active_ < 128; }))
-            throw WorkerBusy("local RPC admission timed out before request send");
-        ++active_;
-    }
-    ~RpcPermit() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        --active_; ready_.notify_one();
-    }
-private:
-    static std::mutex mutex_;
-    static std::condition_variable ready_;
-    static size_t active_;
+struct Admission {
+    std::mutex mutex;
+    std::map<std::pair<std::string, RpcClass>, size_t> peers;
+    size_t control = 0, lifecycle = 0;
 };
-std::mutex RpcPermit::mutex_;
-std::condition_variable RpcPermit::ready_;
-size_t RpcPermit::active_ = 0;
+Admission &admission_state() { static Admission state; return state; }
+struct Permit {
+    std::pair<std::string, RpcClass> key;
+    bool held = false;
+    ~Permit() {
+        if (!held) return;
+        auto &state = admission_state();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto found = state.peers.find(key);
+        if (!--found->second) state.peers.erase(found);
+        --(key.second == RpcClass::Control ? state.control : state.lifecycle);
+    }
+};
 size_t configured_capacity() {
     const auto *text = std::getenv("CSPARK_RPC_CHANNEL_CACHE_CAPACITY");
     if (!text) return 128;
@@ -42,11 +40,25 @@ struct Entry {
     std::chrono::steady_clock::time_point used;
 };
 }
-std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data) {
+std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
+    auto permit = std::make_shared<Permit>();
+    permit->key = {endpoint.str(), kind};
+    auto &state = admission_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    auto &total = kind == RpcClass::Control ? state.control : state.lifecycle;
+    const auto found = state.peers.find(permit->key);
+    const auto active = found == state.peers.end() ? 0 : found->second;
+    if (total >= 4096 || active >= (kind == RpcClass::Control ? 128u : 32u))
+        throw WorkerBusy("local RPC admission full before request send");
+    ++state.peers[permit->key]; ++total; permit->held = true;
+    return permit;
+}
+void check_rpc_status(const grpc::Status &status) { check_status(status, true); }
+std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
     static std::mutex mutex;
     static std::map<std::string, Entry> channels;
     std::lock_guard<std::mutex> lock(mutex);
-    const auto key = endpoint.str() + (data ? "/data" : "/control");
+    const auto key = endpoint.str() + (data ? "/data" : lifecycle ? "/lifecycle" : "/control");
     auto found = channels.find(key);
     if (found != channels.end()) {
         found->second.used = std::chrono::steady_clock::now();
@@ -75,12 +87,12 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
     return wire::Transport::NewStub(channel_for(endpoint, data));
 }
 void unary(const Endpoint &endpoint, int timeout_ms,
-    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call) {
+    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call, RpcClass kind) {
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     deadline(context, timeout_ms);
-    RpcPermit permit(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
-    check_status(call(channel_for(endpoint), context), true);
+    auto permit = admit_rpc(endpoint, kind);
+    check_status(call(channel_for(endpoint, false, kind == RpcClass::Lifecycle), context), true);
 }
 } // namespace cspark::transport_detail
 

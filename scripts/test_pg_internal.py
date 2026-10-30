@@ -337,9 +337,18 @@ def main():
             for ep, counters in worker_stats.items():
                 assert all(counters[key] > 0 for key in
                            ('completed_attempts', 'source_bytes', 'exchange_bytes', 'bytes_sent')), (ep, counters)
-            for row in run([binary, 'cluster-members', endpoint]).splitlines()[1:]:
-                fields = shlex.split(row)
-                assert fields[8:10] == ['0', '0'], fields
+            # Query cleanup and the latest heartbeat inventory are independent.
+            # Require both Workers to converge, rather than treating a stale
+            # activity snapshot as an immediate resource leak.
+            for _ in range(350):
+                members = [shlex.split(row) for row in
+                           run([binary, 'cluster-members', endpoint]).splitlines()[1:]]
+                if len(members) == 2 and all(fields[4] == 'alive' and fields[8:10] == ['0', '0']
+                                             for fields in members):
+                    break
+                time.sleep(.02)
+            else:
+                raise AssertionError(('Worker occupancy did not drain', members))
             (root / 'multiprocess.json').write_text(json.dumps({
                 'topology': 'single_host_loopback', 'physical_multi_host': False,
                 'worker_pids': [worker.pid, second_worker.pid],

@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <memory>
 #include <stdexcept>
 
 namespace cspark {
@@ -11,17 +12,15 @@ namespace cspark {
 class DispatchFence {
 public:
     explicit DispatchFence(std::mutex &terminal_mutex) : mutex_(terminal_mutex) {}
+    std::shared_ptr<void> acquire(const std::function<void()> &check_admission = {}) {
+        return acquire_impl(check_admission, true);
+    }
+    // Control threads must yield if the outcome owner is doing terminal I/O.
+    std::shared_ptr<void> try_acquire(const std::function<void()> &check_admission = {}) {
+        return acquire_impl(check_admission, false);
+    }
     void run(const std::function<void()> &send, const std::function<void()> &check_admission = {}) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (closed_) throw Cancelled();
-            if (check_admission) check_admission();
-            ++active_;
-        }
-        struct Permit {
-            DispatchFence &owner;
-            ~Permit() { owner.finish(); }
-        } permit{*this};
+        auto permit = acquire(check_admission);
         send();
     }
     // Called by the outcome owner while holding its terminal mutex. Waiting
@@ -33,6 +32,21 @@ public:
         changed_.wait(lock, [this] { return active_ == 0; });
     }
 private:
+    struct Permit {
+        DispatchFence *owner = nullptr;
+        ~Permit() { if (owner) owner->finish(); }
+    };
+    std::shared_ptr<void> acquire_impl(const std::function<void()> &check_admission, bool wait) {
+        auto permit = std::make_shared<Permit>();
+        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+        if (wait) lock.lock();
+        else if (!lock.try_lock()) return {};
+        if (closed_) throw Cancelled();
+        if (check_admission) check_admission();
+        ++active_;
+        permit->owner = this;
+        return permit;
+    }
     void finish() {
         bool idle;
         {
