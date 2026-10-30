@@ -11,7 +11,8 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
@@ -2261,8 +2262,8 @@ int main(int argc,char **argv) {
             std::vector<RemoteResultFile> selected;
             {
                 const TableDefinition source({fs::path(left_file)},schema);
-                const auto bound=legacy_source_binding("held_source",source);
-                const auto query_plan=lower_bound_plan(bound,{{"held_source",source}});
+                const auto bound=test::scan_query_fixture("held_source",source);
+                const auto query_plan=compile_native_query(bound,{{"held_source",source}},2);
                 cspark::test::RegisteredCoordinator coordinator(remote_directory,{server.endpoint()});
                 selected=coordinator.execute_remote_partitioned(query_plan);
                 require(!selected.empty() && fs::exists(remote_directory/"result-remote.txt") &&

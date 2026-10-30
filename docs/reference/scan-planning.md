@@ -82,7 +82,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 |---|---|
 | PG 绑定 | [plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 的 `get_bindings` 对无缓存来源去重后调用 `cspark_pg_read_sources`，随后验证映射；有缓存种子则复核描述。[resident.c](../../src/frontend/pg/resident.c) 的来源读取和映射 DDL 也使用 read_context，本地 Context 最后释放 |
 | 执行刷新 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../src/cli/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
-| 规划匹配 | [bound_plan.cpp](../../tests/legacy/master/bound_plan.cpp) 和 [relational.cpp](../../tests/legacy/master/relational.cpp) 的 `source_matches` 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含 read_id 或释放能力 |
+| 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含 read_id 或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::pin` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 acquire_read，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，按 Catalog/read_id 幂等确认，release 标记 released，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
 | CLI 退出 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 在 client.acquire 成功返回后建立 Release 守卫，普通返回/栈展开时尽力释放；释放异常被忽略，调用方不记录后续重试责任，不能确认已释放。acquire 响应失败或服务 describe 失败发生在守卫安装前，不能据 RAII 推导这些场景已清理 |

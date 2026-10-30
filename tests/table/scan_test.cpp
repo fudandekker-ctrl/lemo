@@ -2,13 +2,15 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "cspark/master/planning.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
-#include "cspark/plan/bound_plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include <fstream>
 #include <future>
+#include <functional>
 #include <cstdlib>
 #include <csignal>
 #include <thread>
@@ -81,64 +83,107 @@ struct WorkerProcess {
     ~WorkerProcess() { stop(); }
     Endpoint endpoint() const { return address; }
 };
+void footer_source_statistics() {
+    const auto check=[](bool ok){if(!ok)throw std::runtime_error("Parquet footer statistics contract");};
+    const auto rejects=[](const std::function<void()> &action){try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid footer statistics accepted");};
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
+    fs::create_directories(root);
+    struct Cleanup {fs::path root;~Cleanup(){std::error_code error;fs::remove_all(root,error);}} cleanup{root};
+    DuckDBExecutor db((root/"spill").string());
+    const auto a=root/"a' quoted.parquet",b=root/"b.parquet";
+    db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",from_hex('00ff') AS payload FROM (VALUES (1,'汉'),(2,'ab'),(NULL,NULL)) q(k,t)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",NULL::BLOB AS payload FROM (VALUES (2,'ab'),(3,''),(NULL,NULL)) q(k,t)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    const auto ordinary=discover_parquet_table({a,b,a});
+    const auto shared=discover_shared_parquet_table({a,b,a});
+    check(shared.files.empty() && shared.object_uris.size()==3 && shared.object_uris[0]==shared.object_uris[2]);
+    check(shared.schema==ordinary.schema && shared.statistics->rows==ordinary.statistics->rows);
+    for(const auto &file:ordinary.files) {
+        const auto uri="file://"+file.string();
+        check(shared.file_statistics.at(uri).data_bytes==ordinary.file_statistics.at(file.string()).data_bytes);
+        const auto groups=ordinary.file_row_groups.find(file.string());
+        if(groups!=ordinary.file_row_groups.end())check(shared.file_row_groups.at(uri).size()==groups->second.size());
+    }
+    check(ordinary.statistics->columns.at(1).null_count==3 && ordinary.statistics->columns.at(1).minimum==1 && ordinary.statistics->columns.at(1).maximum==3);
+    check(!ordinary.statistics->columns.at(1).distinct_count && !ordinary.statistics->columns.at(2).average_width);
+    check(ordinary.statistics->columns.at(1).null_evidence.origin==StatisticsOrigin::Derived);
+    auto budget=ordinary;budget.statistics->columns.clear();collect_parquet_footer_statistics(budget,1);
+    check(!budget.statistics->columns.at(1).null_count && budget.statistics->columns.at(1).null_evidence.unavailable==StatisticsUnavailable::BudgetExceeded);
+    check(budget.statistics->rows==9 && budget.statistics->data_bytes==ordinary.statistics->data_bytes);
+    auto invalid=ordinary;invalid.schema[0].type={TypeKind::Varchar};
+    rejects([&]{collect_parquet_footer_statistics(invalid);});
+    check(invalid.statistics->columns.at(1).null_count==ordinary.statistics->columns.at(1).null_count);
+    invalid=ordinary;invalid.statistics->rows=8;
+    rejects([&]{collect_parquet_footer_statistics(invalid);});
+    invalid=ordinary;invalid.file_statistics.at(a.string()).rows+=1;
+    rejects([&]{collect_parquet_footer_statistics(invalid);});
+    const auto nulls=root/"nulls.parquet";
+    db.query("COPY (SELECT NULL::VARCHAR AS text FROM range(4)) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
+    const auto all_nulls=discover_parquet_table({nulls});
+    check(all_nulls.statistics->columns.at(1).distinct_count==0 && all_nulls.statistics->columns.at(1).null_count==4 &&
+        !all_nulls.statistics->columns.at(1).average_width);
+    TableStatistics merged=*ordinary.statistics;add_statistics(merged,*ordinary.statistics);check(merged.rows==18 && !merged.columns.at(1).distinct_count && merged.columns.at(1).null_count==6 &&
+        merged.columns.at(1).minimum==1 && merged.columns.at(1).maximum==3);
+    const auto constant=root/"constant.parquet";
+    db.query("COPY (SELECT 7::BIGINT k FROM range(4)) TO "+sql_string(constant.string())+" (FORMAT PARQUET)");
+    const auto cheap=discover_parquet_table({constant,constant});
+    check(cheap.statistics->rows==8 && cheap.statistics->columns.at(1).distinct_count==1 && cheap.statistics->columns.at(1).null_count==0);
+    check(cheap.statistics->columns.at(1).minimum==7 && cheap.statistics->columns.at(1).ndv_evidence.origin==StatisticsOrigin::Derived);
+    auto preserved=ordinary;auto &provided=*preserved.statistics;
+    provided.columns.at(1).distinct_count=3;
+    provided.columns.at(1).ndv_evidence.origin=StatisticsOrigin::Provided;
+    provided.columns.at(2).average_width=2.0;
+    provided.columns.at(2).width_evidence.origin=StatisticsOrigin::Provided;
+    collect_parquet_footer_statistics(preserved);
+    check(preserved.statistics->columns.at(1).distinct_count==3 && preserved.statistics->columns.at(2).average_width==2.0 &&
+        preserved.statistics->columns.at(2).width_evidence.origin==StatisticsOrigin::Provided);
+    const auto dates=root/"dates.parquet";
+    db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE '2000-01-03'),(NULL)) t(d)) TO "+sql_string(dates.string())+" (FORMAT PARQUET)");
+    const auto date_stats=discover_parquet_table({dates}).statistics->columns.at(1);
+    check(date_stats.minimum==10957 && date_stats.maximum==10959);
+    const auto infinite=root/"infinite.parquet";
+    db.query("COPY (SELECT d FROM (VALUES (DATE '2000-01-01'),(DATE 'infinity')) t(d)) TO "+sql_string(infinite.string())+" (FORMAT PARQUET)");
+    check(!discover_parquet_table({infinite}).statistics->columns.at(1).minimum);
+    const auto empty=root/"empty.parquet";
+    db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    const auto no_rows=discover_parquet_table({empty});
+    check(no_rows.statistics->rows==0 && no_rows.statistics->columns.at(1).distinct_count==0 &&
+        no_rows.statistics->columns.at(2).null_count==0 && !no_rows.statistics->columns.at(2).average_width);
+}
 // Storage tests consume owned plans; SQL parsing belongs to resident frontend tests.
 enum class ScanShape { Rows, SelfJoin, Count, Sum, GroupCount, GroupSum };
-BoundPlan scan_bound_fixture(const TableDefinition &table, ScanShape shape = ScanShape::Rows) {
-    BoundPlan plan; plan.format_version = 4; plan.graph = BoundOperatorGraph{};
-    auto &bound = *plan.graph;
-    TableDefinition source({}, table.schema); source.snapshot = table.snapshot;
-    bound.sources = {{1, "orders", "l", source}};
-    auto &graph = bound.operators;
-    graph.inputs = {{1, table.schema}};
-    LocalPlanNode input; input.id = 1; input.input_port = 1; input.schema = table.schema;
-    graph.nodes = {input};
-    const auto field = [&](const std::string &name) -> const ColumnField & {
-        for (const auto &column : table.schema) if (column.name == name) return column;
-        throw std::runtime_error("scan fixture missing column: " + name);
-    };
-    const auto column = [](uint32_t side, const ColumnField &f) {
-        return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Column, f.type, f.nullable, side, f.id, {}, f.name, 0, {}});
-    };
-    LocalPlanNode output; output.id = 2; output.kind = LocalNodeKind::Project; output.children = {1};
-    if (shape == ScanShape::Rows) {
-        uint32_t id = 0;
-        for (auto f : table.schema) {
-            output.expressions.push_back(column(0, f)); f.id = ++id; output.schema.push_back(f);
-        }
-    } else if (shape == ScanShape::SelfJoin) {
-        bound.sources.push_back({2, "orders", "r", source});
-        graph.inputs.push_back({2, table.schema});
-        auto right = input; right.id = 2; right.input_port = 2; graph.nodes.push_back(right);
-        output.id = 3; output.kind = LocalNodeKind::InnerJoin; output.children = {1, 2};
-        const auto &key = field("user_id");
-        output.predicate = comparison_expression("=", column(0, key), column(1, key));
-        auto result = key; result.id = 1; output.schema = {result}; output.expressions = {column(0, key)};
+NativeQuery scan_query(const TableDefinition &table, ScanShape shape = ScanShape::Rows) {
+    auto query=test::scan_query_fixture("orders",table);auto &block=query.native_blocks[0];
+    if(shape==ScanShape::Rows)return query;
+    const auto key=bind_column(1,"s",table.schema,"user_id");
+    block.projections.clear();block.output_schema.clear();
+    if(shape==ScanShape::SelfJoin) {
+        auto relation=query.relational->relations[0];relation.id=2;relation.alias="r";query.relational->relations.push_back(relation);
+        block.inputs.push_back({2,0,"r",table.schema});block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",key,bind_column(2,"r",table.schema,"user_id"))});block.join_root=3;
+        block.projections={{"user_id",key}};block.output_schema={{1,"user_id",key->type,key->nullable}};
     } else {
-        output.kind = LocalNodeKind::Aggregate;
-        if (shape == ScanShape::GroupCount || shape == ScanShape::GroupSum) {
-            auto key = field("user_id"); output.expressions = {column(0, key)};
-            key.id = 1; output.schema.push_back(key);
-        }
-        const auto id = static_cast<uint32_t>(output.schema.size() + 1);
-        if (shape == ScanShape::Sum || shape == ScanShape::GroupSum) {
-            output.schema.push_back({id, "total", {TypeKind::Decimal, 38, 0}, true});
-            output.aggregates = {{LocalAggregateKind::Sum, column(0, field("amount"))}};
-        } else {
-            output.schema.push_back({id, "n", {}, false});
-            output.aggregates = {{LocalAggregateKind::CountStar, {}}};
-        }
+        block.aggregation=true;
+        if(shape==ScanShape::GroupCount || shape==ScanShape::GroupSum){block.groups={key};block.projections={{"user_id",key}};block.output_schema={{1,"user_id",key->type,key->nullable}};}
+        const bool sum=shape==ScanShape::Sum || shape==ScanShape::GroupSum;
+        const DataType type=sum?DataType{TypeKind::Decimal,38,0}:DataType{};
+        block.aggregates.push_back({sum?"sum":"count_star",type,sum?std::vector<Expression>{bind_column(1,"s",table.schema,"amount")}:std::vector<Expression>{}});
+        BoundExpression reference{ExpressionKind::Scalar,type,sum};reference.name="__cspark_native_aggregate";reference.integer=1;
+        Expression expression=std::make_shared<const BoundExpression>(reference);
+        if(sum)expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,type,true,0,0,{},{},0,{expression}});
+        const auto name=sum?"total":"n";block.projections.push_back({name,expression});
+        block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),name,type,sum});
     }
-    graph.nodes.push_back(output); graph.outputs = {{0, output.id, true}};
-    validate_bound_plan(plan); return plan;
+    query.relational->output_schema=block.output_schema;validate_native_query(query);return query;
 }
 ExecutionPlan scan_fixture(const TableDefinition &table, ScanShape shape = ScanShape::Rows, uint32_t partitions = 2) {
-    return lower_bound_plan(scan_bound_fixture(table, shape), {{"orders", table}}, partitions);
+    return compile_native_query(scan_query(table,shape),{{"orders",table}},partitions);
 }
 
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-scan-test-" + std::to_string(getpid()));
     try {
+        footer_source_statistics();
         check(argc == 4 || argc == 5, "expected fixture directory, extensions and executable"); fs::create_directories(root);
         const bool remote = argc == 5 && std::string(argv[4]) == "s3";
         std::ifstream fixture(fs::path(argv[1]) / "fixture.txt");
@@ -195,11 +240,10 @@ int main(int argc, char **argv) {
             TableDefinition empty_source;
             collect_local_row_groups(empty_source);
             check(empty_source.file_row_groups.empty(),"empty bulk footer collection changed source");
-            const auto binding = legacy_source_binding("small", discovered);
-            const auto graph = build_bound_rdds(binding, {{"small",discovered}}, 2, JoinStrategy::Auto, {1,0,0});
+            const auto partitions = plan_source_partitions(discovered, {1,0,0});
             uint64_t covered = 0; size_t ranges = 0;
-            for (const auto &dataset : graph.rdds) for (const auto &partition : dataset.source_partitions)
-                for (const auto &input : partition.inputs) {
+            for (const auto &partition : partitions.groups)
+                for (const auto &input : partition) {
                     check(input.range && input.range->begin==covered, "configured small scan did not use contiguous ranges");
                     covered=input.range->end;++ranges;
                 }
@@ -311,13 +355,8 @@ int main(int argc, char **argv) {
         check(rows(old_query.execute(old_plan), root / "check-old") == 4, "old plan read new snapshot");
         compare(old, root / "old/result.parquet");
         if (!remote) {
-            BoundPlan contract; contract.source_name="orders";contract.source_schema=old.table.schema;contract.snapshot=old.table.snapshot;
-            contract.nodes={{1,BoundNodeKind::Scan,0,{},{}},
-                {2,BoundNodeKind::Aggregate,1,{},{{{1,"total",{TypeKind::Decimal,38,0},true},
-                    {BoundExprKind::Column,{},2,{},{}}}}}};
-            const auto contract_file=root / "pinned.bound";
-            {std::ofstream out(contract_file);out<<encode_bound_plan(contract);}
-            rejects([&]{lower_bound_plan(contract,{{"orders",current.table}});},"stale source snapshot");
+            const auto contract=scan_query(old.table,ScanShape::Sum);
+            rejects([&]{compile_native_query(contract,{{"orders",current.table}},2);},"stale native source snapshot");
 
         }
         cspark::test::RegisteredCoordinator repeated(root / "old-replayed", {worker.endpoint()});

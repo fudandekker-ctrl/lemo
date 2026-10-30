@@ -176,7 +176,7 @@ void run(const fs::path &root) {
     rejected_rpc([&] {client.describe_native("reader","CSPARK_NATIVE_ANALYSIS 999");});
     rejected_rpc([&] {client.describe_native("reader",std::string(512*1024+1,'x'));});
     require(described == before, "malformed Describe reached the Binder resolver");
-    rejects([&] { (void)decode_bound_plan(wire); }, "executable reader accepted analysis magic");
+    rejects([&] { (void)decode_native_query(wire); }, "executable reader accepted analysis magic");
     rejects([&] { (void)decode_statement(wire); }, "statement reader accepted analysis magic");
     rejects([&] { (void)encode_statement({request.query, {}}); }, "analysis object encoded as executable statement");
     rejects([&] { (void)compile_native_query(request.query, fixed, 5); }, "execution compiler accepted analysis object");

@@ -76,7 +76,7 @@
 | 改动行为 | 直接检查入口 | 条件追加 |
 |---|---|---|
 | PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
-| BoundPlan、Dataset/RDD、物理规划 | `bound_plan`、`dataset`，按契约加 `local_plan` / `typed_execution` | 对应 `bound_plan_network` / `bound_aggregation_network`、SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
+| NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment`、`dataset`，按契约加 `local_plan` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
 | Worker 原生绑定、表达式、执行与输出 | `local_plan`、`worker_local_plan`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖 `network_cluster` 中实际受影响的运行中失效/重试场景 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
@@ -183,10 +183,10 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 
 ## 已退役查询入口的测试边界
 
-旧 BoundPlan codec/优化/lowering 已移到 tests/legacy，仅通过 BUILD_TESTING 的 fixture 库为 LocalPlan/Stage 单元场景构造参考数据。旧独立 CLI、历史保存查询及旧 PG 图格式的专属集成注册随入口退役；不能把这些旧用例当作 native 主链验收。
+旧 PG 图适配、BoundPlan codec/优化/lowering 和两个兼容测试库已删除，不再保留第二套查询编译器供测试使用。当前 PG adapter、原生算子/分析和来源布局测试直接使用 NativeQuery/SourceBinding；原混合文件的原生格式往返/拒绝合同迁至 `native_query_contract`，Parquet footer 统计场景迁至扫描测试；服务消费与固定快照场景调用当前原生编译器。Dataset/RDD、物理 Stage、AQE、Shuffle 和生命周期场景构造现有合同值；只验证旧规划器、旧格式和旧规则诊断的专属注册随实现删除。迁移后的场景是否通过须以实际执行为准。
 
 现有 PG/native 与生命周期用例保留；组件级的固定来源规划/执行比较使用 native_entry_fixture，Worker 资源与故障 RPC 使用 worker_server_fixture。这些是测试组件，不是应用部署或 SQL 提交入口。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
 
 本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
 
-旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。旧 INSERT 上下文及发布组合已删除；原生 SQL 字符串参考解析器和旧关系规划仍属于显式测试库，留待后续清理。
+旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。旧 INSERT 上下文及发布组合已删除；旧关系规划测试链已删除；原生 SQL 字符串参考解析器仍属于显式测试库。

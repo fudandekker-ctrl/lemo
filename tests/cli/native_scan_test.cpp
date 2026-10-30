@@ -1,5 +1,6 @@
 #include "../native_planning/raw_query_fixture.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/plan/native_query.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
@@ -34,9 +35,9 @@ std::string explain(const std::string &binary,const fs::path &bound,const std::v
     int status=0;pid_t waited;do {waited=waitpid(pid,&status,0);}while(waited<0 && errno==EINTR);
     const auto output=read(log);check(waited==pid && WIFEXITED(status) && WEXITSTATUS(status)==0,"native scan CLI failed: "+output);return output;
 }
-BoundPlan query(const Schema &schema) {
+NativeQuery query(const Schema &schema) {
     TableDefinition binding;binding.schema=schema;
-    BoundPlan result;result.format_version=3;result.native_query=true;result.native_query_version=19;result.native_root=1;result.relational=LogicalPlan{};
+    NativeQuery result;result.format_version=3;result.native_query=true;result.native_query_version=19;result.native_root=1;result.relational=LogicalPlan{};
     result.relational->relations={{1,"scan","s1",binding}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
@@ -56,7 +57,7 @@ int main(int argc,char **argv) {
         DuckDBExecutor writer((root/"writer").string());const auto large=root/"row groups.parquet";
         writer.query("COPY (SELECT i::INTEGER AS id FROM range(6144) t(i)) TO "+sql_string(large.string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         const auto fixed=discover_parquet_table({large});check(fixed.file_row_groups.at(large.string()).size()==3,"fixture needs three row groups");
-        const auto bound=query(fixed.schema);const auto wire=root/"query.bound";{std::ofstream out(wire);out<<encode_bound_plan(bound);}
+        const auto bound=query(fixed.schema);const auto wire=root/"query.bound";{std::ofstream out(wire);out<<encode_native_query(bound);}
         const auto run=[&](const TableDefinition &source,const ScanPlanningOptions &scan,const std::string &name){
             const auto partitioned=plan_source_partitions(source,scan);NativePlanningOptions options;
             options.source_partitioner=[scan](const TableDefinition &table){return plan_source_partitions(table,scan);};

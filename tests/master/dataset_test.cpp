@@ -1,7 +1,6 @@
 #include "../task_plan_fixture.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/protocol/task.hpp"
-#include "cspark/master/relational_planning.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
@@ -181,7 +180,7 @@ void adaptive_diagnostic_contract() {
     std::ostringstream out;log.write(out);check(out.str().find("\"advisory\":true")!=std::string::npos && out.str().find("failed")!=std::string::npos);
 }
 void adaptive_coalescing() {
-    auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
+    auto plan = cspark::test::aggregate_tasks({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
     // Exercise actual rowwise successors rather than assuming the normal SUM
     // lowering manufactures redundant Project Stages after its final aggregate.
     for(unsigned step=0;step<2;++step) {
@@ -633,7 +632,7 @@ void native_adaptive_contracts() {
 
 }
 void adaptive_join_coalescing() {
-    const auto plan = inner_join_plan({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
+    const auto plan = cspark::test::join_tasks({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
         {"/tmp/join-right-a.parquet", "/tmp/join-right-b.parquet"}, 4);
     const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
         return stage.local_plan && std::any_of(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
@@ -710,7 +709,7 @@ void adaptive_join_coalescing() {
     check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<join->tasks.size());
     rejects([&]{set_adaptive_rule(policy,"unknown",true);});
     {
-        const auto sparse_plan=inner_join_plan({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
+        const auto sparse_plan=cspark::test::join_tasks({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
         const auto consumer=std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[](const auto &s){
             return s.local_plan && std::any_of(s.local_plan->nodes.begin(),s.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::InnerJoin;});});
         check(consumer!=sparse_plan.stages.end());
@@ -1060,25 +1059,6 @@ int main() {
             TableDefinition empty({},source.schema);empty.empty_source=true;
             const auto empty_plan=plan_source_partitions(empty,scan);
             check(empty_plan.groups.size()==1 && empty_plan.groups[0].size()==1 && empty_plan.groups[0][0].empty);
-        }
-        {
-            BoundPlan plan;plan.format_version=5;plan.graph=BoundOperatorGraph{};auto &local=plan.graph->operators;local.version=63;
-            LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;series.schema={{1,"v",{},false}};series.expressions={integer_expression(1),integer_expression(3),integer_expression(0)};
-            LocalPlanNode limit;limit.id=2;limit.kind=LocalNodeKind::Limit;limit.schema=series.schema;limit.children={1};limit.limit=0;
-            local.nodes={series,limit};local.outputs={{0,2,true}};plan.graph->shared_roots={1};
-            const auto original=encode_bound_plan(plan);
-            for(bool enabled:{false,true}){
-                RelationalOptimizerOptions options;options.enabled=enabled;
-                const auto compiled=compile_bound_graph(plan,{},3,JoinStrategy::Auto,{},options);
-                validate_relational_compilation(compiled);bool empty=false,generated=false;
-                for(const auto &stage:compiled.plan.stages)for(const auto &task:stage.tasks){const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-                    for(const auto &node:fragment.nodes){empty|=node.kind==LocalNodeKind::Empty;generated|=node.kind==LocalNodeKind::IntegerSeries;}}
-                check(empty && !generated && encode_bound_plan(plan)==original);
-            }
-            LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;united.schema=series.schema;united.children={2,1};local.nodes.push_back(united);local.outputs[0].node=3;
-            RelationalOptimizerOptions options;options.enabled=false;const auto selected=plan_bound_graph(plan,{},3,JoinStrategy::Auto,options);
-            bool generated=false;for(const auto &op:selected.graph.operators)for(const auto &node:op.computation.nodes)generated|=node.kind==LocalNodeKind::IntegerSeries;
-            check(generated); // A live second reference still demands the shared generator.
         }
         {
             using adaptive_comparison_detail::Comparison;

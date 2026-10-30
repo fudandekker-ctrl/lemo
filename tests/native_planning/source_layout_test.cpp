@@ -1,5 +1,5 @@
 #include "raw_query_fixture.hpp"
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
 #include <unistd.h>
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -27,8 +27,8 @@ std::vector<std::string> execute(const ExecutionPlan &plan,const std::vector<std
         for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';text+=chunk->GetValue(col,row).ToString();}rows.push_back(text);}
     std::sort(rows.begin(),rows.end());return rows;
 }
-BoundPlan owned(const Schema &schema){
-    TableDefinition definition;definition.schema=schema;BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
+NativeQuery owned(const Schema &schema){
+    TableDefinition definition;definition.schema=schema;NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
     query.relational->relations={{1,"orders","s1",definition}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});

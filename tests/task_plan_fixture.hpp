@@ -109,6 +109,35 @@ inline ExecutionPlan aggregate_tasks(const std::vector<std::filesystem::path> &f
     }
     plan.stages.push_back(std::move(reduce)); plan.result_stage = 1; return plan;
 }
+// Fixed two-sided Hash Join data for Shuffle/AQE contracts. No strategy selection.
+inline ExecutionPlan join_tasks(const std::vector<std::filesystem::path> &left,
+                                const std::vector<std::filesystem::path> &right, uint32_t partitions = 2) {
+    auto plan = partitioned_scan(left, partitions);
+    auto rhs = partitioned_scan(right, partitions).stages.front(); rhs.id = 1; rhs.exchanges[0].id = 2;
+    plan.stages.push_back(rhs);
+    const auto source = raw_schema();
+    LocalPlan local; local.inputs = {{0, source}, {1, source}};
+    LocalPlanNode l; l.id = 0; l.input_port = 0; l.schema = source;
+    auto r = l; r.id = 1; r.input_port = 1;
+    LocalPlanNode join; join.id = 2; join.kind = LocalNodeKind::InnerJoin; join.children = {0, 1};
+    join.schema = joined_schema(); join.predicate = comparison_expression("=", field(source[0]), field(source[0], 1));
+    join.expressions = {field(source[0]), field(source[1]), field(source[1], 1)};
+    local.nodes = {l, r, join}; local.outputs = {{0, 2, true}};
+    PlanStage reduce; reduce.id = 2; reduce.local_plan = local;
+    for (uint32_t bucket = 0; bucket < partitions; ++bucket) {
+        PlanTask task; task.id = bucket;
+        for (uint32_t side = 0; side < 2; ++side) {
+            PlanInputPort port; port.port = side; port.kind = PartitionReadKind::Shuffle; port.exchange = side + 1;
+            for (const auto &producer : plan.stages[side].tasks) {
+                port.inputs.push_back(task.inputs.size());
+                task.inputs.push_back({{}, ProducerPartition{side, producer.id, bucket, 0}});
+            }
+            task.input_ports.push_back(port);
+        }
+        task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}}; reduce.tasks.push_back(task);
+    }
+    plan.stages.push_back(reduce); plan.result_stage = 2; return plan;
+}
 inline LocalPlan constant_rows(const Schema &schema, std::vector<Expression> values) {
     LocalPlan plan; plan.version = 52;
     LocalPlanNode node; node.kind = LocalNodeKind::Values; node.schema = schema; node.expressions = std::move(values);

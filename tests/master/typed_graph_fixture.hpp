@@ -1,5 +1,5 @@
 #pragma once
-#include "../legacy_planning_api.hpp"
+#include "cspark/master/planning.hpp"
 
 // A shared multi-output producer, independent branches and a reconvergent result.
 inline cspark::DatasetGraph diamond_fixture(const std::filesystem::path &a,const std::filesystem::path &b,

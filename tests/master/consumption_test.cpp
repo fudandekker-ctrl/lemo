@@ -1,7 +1,8 @@
 #include "../task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/query_service.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -279,11 +280,8 @@ int main(){
     try {
         fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, i::BIGINT AS amount FROM range(20) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-        BoundPlan plan;plan.source_name="orders";plan.source_schema=raw_schema();
-        BoundPlanNode scan;scan.id=1;scan.kind=BoundNodeKind::Scan;
-        BoundPlanNode project;project.id=2;project.kind=BoundNodeKind::Project;project.input=1;
-        for(const auto &field:raw_schema()){PlanExpression expr;expr.field_id=field.id;project.outputs.push_back({field,expr});}
-        plan.nodes={scan,project};const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolved{0};
+        const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));
+        const auto wire=encode_native_query(plan);std::atomic<unsigned> resolved{0};
         capability_rejection(root/"capability",file,wire);
         retention_recovery(root/"retention-recovery",file,wire);
         retention_recovery(root/"retention-permanent",file,wire,true);
@@ -292,7 +290,7 @@ int main(){
             [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
                 if(principal=="gated")std::this_thread::sleep_for(std::chrono::milliseconds(1200));
-                return lower_bound_plan(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
+                return compile_native_query(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
             },{500,20});
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
         WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);

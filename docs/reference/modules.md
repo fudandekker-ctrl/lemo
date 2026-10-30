@@ -10,7 +10,7 @@
 |---|---|
 | frontend 执行准备 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 先请求 read_context、匹配 Schema/固定快照，再按同一身份提交；PG 描述和运行句柄边界见[frontend 参考](frontend.md) |
 | 来源与提交组合 | [cluster.cpp](../../src/cli/cluster.cpp) 的 `resolve/authorize/lower` 及 QueryService 构造回调解析来源、编译计划、注入内部表 `publish`；[query_service.hpp](../../include/cspark/master/query_service.hpp) 定义三类解析回调和 PreparedClusterWrite |
-| 关系到任务 | [relational.cpp](../../tests/legacy/master/relational.cpp) 的 `plan_bound_graph/compile_bound_graph` 顺序执行必须降低、优化、Dataset、RDD 与边界编译；共享编译结果不持有执行选择 |
+| 关系到任务 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 绑定 NativeQuery，并交原生 Stage 切分；Dataset/RDD 仍由 master 的低层规划 API 负责 |
 | 请求与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 的提交分支核对规范请求，`cancel_execution/execute_query/release` 区分取消裁决、publication、执行结果、消费与清理；拒绝身份复用的标记不提供重启接管 |
 | DAG 与资源 | [dag_scheduler.hpp](../../include/cspark/master/dag_scheduler.hpp) 的串行事件入口和 [task_scheduler.hpp](../../include/cspark/master/task_scheduler.hpp) 的查询上下文/全局宿主分离；[registry.cpp](../../src/master/cluster/registry.cpp) 的 `reserve/accept/finish_query` 核对当前成员并保留未知关闭的预留 |
 | Worker 输出 | [server.cpp](../../src/worker/server.cpp) 的 submit 按 canonical 请求去重，执行后原子登记全部 artifact 才报告 succeeded；[task_execution.cpp](../../src/worker/task_execution.cpp) 验收完整布局并发布候选目录 |
@@ -26,7 +26,7 @@
 
 | 模块 | 已读取的源码接点 | 设计需要保留的区分 |
 |---|---|---|
-| 规划 | [relational.cpp](../../tests/legacy/master/relational.cpp) 的 finish_semantic_lowering/compile_bound_graph/validate_relational_compilation；[relational_optimizer.cpp](../../tests/legacy/master/relational_optimizer.cpp) 的 optimize_bound_graph；[rdd.cpp](../../src/master/planning/rdd.cpp) 的 plan_rdds | 必须降低与可选规则；初步属性与实际分区域；编译字段链接与运行时选择 |
+| 规划 | [query.cpp](../../src/native_planning/query.cpp) 的 compile_native_query；[rdd.cpp](../../src/master/planning/rdd.cpp) 的 plan_rdds | 必须降低与可选规则；初步属性与实际分区域；编译字段链接与运行时选择 |
 | 调度与 AQE | [task_set_manager.cpp](../../src/master/scheduling/task_set_manager.cpp) 的结果验收/选择分支；[task_scheduler.cpp](../../src/master/scheduling/task_scheduler.cpp) 的 poll/detach/drain_work；[dag_scheduler.cpp](../../src/master/query/dag_scheduler.cpp) 的 handle_events；Coordinator 的候选快照和分步安装 | 异步就绪与状态生效；当前 TaskSet/轮次围栏；候选形成与多对象安装完成 |
 | Worker | [server.cpp](../../src/worker/server.cpp) 的输入缓存、staging_lease、InputCleanup 和执行连接交接；[worker.cpp](../../src/worker/worker.cpp) 的 open_task/configure；[task_execution.cpp](../../src/worker/task_execution.cpp) 的校验和候选目录发布 | 已接纳与正在计算；任务连接与实例；候选目录与服务发布；删除成功与预算归还 |
 | Shuffle | [shuffle_io.cpp](../../src/worker/shuffle_io.cpp) 的 reserve_staging/reserve_read_for/fetch/fetch_many | 输入暂存与网络许可；缓存副本与生产输出；读取错误的输入索引与 DAG 修复 |
@@ -45,7 +45,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 生产入口编译 NativeQuery；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；旧 BoundPlan lowering 仅属于测试 |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 生产入口编译 NativeQuery；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；旧 BoundPlan lowering 及其测试库已删除 |
 | compute-master：调度 | `src/master/scheduling/` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 与共享 FIFO |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/coordinator_checkpoint.hpp` | 内存 AQE 计划状态、结果标记读取与表输出发布围栏；旧查询目录锁、执行上下文恢复、Attempt 文件读写及 AQE 磁盘修订链已移除 |
@@ -62,7 +62,7 @@
 
 `src/cli/open_table_execution.cpp` 组合普通文件读写及可选 Hudi 原型，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。分布式写入通过 CLI 注入的 NativeTableWriter 与 master 的 prepare/confirm 回调衔接；Remote v6 携带不透明 native context，Worker 核心只负责调用，master 仍选择完整 Attempt。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。
 
-旧预计/实际反馈模型、构造器和采集器仅归 `tests/legacy`，供旧规划器的独立测试使用。生产查询服务直接接收 ExecutionPlan，不传递反馈对象，也不写空的 `optimizer-feedback.txt`；实际选中输出统计仍归 master。测试模型契约见[优化器反馈](optimizer-framework.md#预计与实际反馈关联)。
+旧预计/实际反馈模型、构造器和采集器随旧规划器测试链删除。生产查询服务直接接收 ExecutionPlan，不传递反馈对象，也不写空的 `optimizer-feedback.txt`；实际选中输出统计仍归 master。测试模型契约见[优化器反馈](optimizer-framework.md#预计与实际反馈关联)。
 
 ## 公共基础
 
@@ -171,7 +171,7 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 | `common/` | `cspark_common` | 类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
-| `plan/` | `cspark_query_plan` | BoundPlan、LogicalPlan、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
+| `plan/` | `cspark_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
 | `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
@@ -205,7 +205,7 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-`compile_sql` 是常驻 master 的可选 SQL 组合入口，声明在 cli/sql_execution.hpp；bind_sql 留在 frontend，经专用 libpq 连接取得 NativeQuery 并核对固定来源。native_entry_options 注入 master 的 Auto Join/Scan 策略，compile_native_entry 只接受原生查询，不重试旧编译器。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也仅保留于 tests/legacy/entry；transaction/append.hpp 继续维护表提交自身接口。
+无调用方的 `compile_sql` 已删除；bind_sql 留在 frontend，经专用 libpq 连接取得 NativeQuery 并核对固定来源。native_entry_options 注入 master 的 Auto Join/Scan 策略，compile_native_entry 只接受原生查询，不重试旧编译器。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也已删除；transaction/append.hpp 继续维护表提交自身接口。
 
 ## iceberg-cpp 独立构建
 
@@ -333,7 +333,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 ## Dataset/RDD 框架收敛
 
-`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 导出 NativeQuery，交 native_planning 的统一 Binder 和 Stage 切分；SourceBinding 独立承载来源元数据。旧图转换、codec、关系优化/lowering 以及其私有头文件已移至 tests/legacy 和 tests/frontend，仅由测试 fixture 库使用。生产不提供历史保存查询的执行边界。既有 LocalPlan/ExecutionPlan/Task 值及 Worker 读取契约继续保留，不因此改变输出选择或 Attempt 权威。
+`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 导出 NativeQuery，交 native_planning 的统一 Binder 和 Stage 切分；SourceBinding 独立承载来源元数据。旧 PG 图适配、BoundPlan codec、关系优化/lowering 及其私有头文件和测试库均已删除。生产不提供历史保存查询的执行边界。既有 LocalPlan/ExecutionPlan/Task 值及 Worker 读取契约继续保留，不因此改变输出选择或 Attempt 权威。
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
@@ -341,7 +341,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `plan/rdd.hpp::rdd_field_origins` 是从既有 RDD 校验提取的纯字段来源推导；公共校验与 master Hash 满足规划共用，不包含分发策略或角色实现。`master/planning/rdd.cpp` 根据实际 HashExchange、完整类型和一对一分区域维护编译期保证，满足现有 Dataset Hash 要求时选 Narrow，最终仍由原 RDD 布局校验检查。见[交付记录](../work-items/hash-distribution-satisfaction.md)。
 
-`tests/legacy/include/cspark/master/relational_statistics.hpp` / `tests/legacy/master/relational_statistics.cpp` 仅属于旧规划测试库，读取固定 TableCatalog 与 owned graph，提供中间关系统计及有界说明，不扫描或选择执行策略。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
+旧关系规划器的估计接口与独立测试模型已删除。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
 
 `master/adaptive_options.hpp` 仅维护规则提交策略，NetworkOptions 携带它；`master/planning/dataset.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。CBO 选择仍在 relational.cpp，来源统计层不决策。见[优化器边界](../design/data-description.md#optimizer-rbo-cbo-aqe)。
 
@@ -351,7 +351,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 规则执行器与编译期OptimizerDiagnostics同属master/planning；内置描述共用于逻辑规则设置与三阶段执行，强制契约不属于策略开关。RelationalPlanningResult/RelationalCompilation携带诊断，未增加公共wire或执行状态。见[执行契约](optimizer-framework.md#规则执行与诊断契约)。
 
-`tests/legacy/include/cspark/master/cost_diagnostics.hpp` 与纯 evaluate_join_candidates 仅属于旧规划测试的编译期候选决策边界，复用已有统计类型；不拥有来源采集、物理有效性、AQE激活或持久恢复。诊断通过现有规划/编译结果传递，未改模块依赖。见[CBO契约](optimizer-framework.md#cbo候选决策与诊断契约)。
+旧规划器的编译期成本候选模型及测试已删除；当前 NativeQuery 的 Join 策略入口见 `master/planning.hpp` 与 `native_planning/query.hpp`。
 
 `master/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator在内存候选核验及安装位置记录结果，AdaptivePlanState持有codec校验后的独立快照；旧磁盘AdaptivePlanWriter已移除。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
 
@@ -390,12 +390,12 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 生产查询载体为 `plan/native_query.hpp` 的 NativeQuery；元数据绑定为 `plan/source_binding.hpp` 的 SourceBinding。Cluster SubmitPlan/SubmitWritePlan 与 ReadContext 分别使用这两种 protobuf 消息。Statement v2 的 INSERT 目标不含查询图，旧 Statement v1/BoundPlan 不作为运行兼容入口。
 
-旧 BoundPlan codec、旧关系优化/lowering 与旧线性演示规划仅在 BUILD_TESTING 的 cspark_legacy_query_fixture / cspark_legacy_planning_fixture 中编译；生产角色不链接它们。现有 LocalPlan、ExecutionPlan 与 Task 契约继续保留，不能将测试构造器的保留理解为生产有第二套查询规划器。
+旧 BoundPlan codec、关系优化/lowering、线性演示规划及两个 BUILD_TESTING 兼容库均已删除。PG adapter 和原生规划测试直接使用 NativeQuery/SourceBinding；调度、Shuffle、Dataset/RDD 与 AQE 测试直接构造现有 LocalPlan/Stage 值。现有 LocalPlan、ExecutionPlan 与 Task 契约继续保留，不能将测试构造器的保留理解为生产有第二套查询规划器。
 
 生产 Worker 仅由 join-worker 启动并向常驻 master 注册。Worker 的 S3 发布和原生表输出回调统一在 cli/worker_host.cpp 组合；已移除独立 serve 及直接指定 Worker 的 SQL/演示执行命令。测试中的 registered_cluster_fixture.hpp 为故障 Worker 提供 Registry 注册和续租，不是生产部署入口。
 
 Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 SQL 测试入口的变体。旧 Task/Stage SQL payload、专用操作枚举、旧模分区规则及 v1 Task/Result、v1/v2/v4 执行计划读取已移除。`tests/task_plan_fixture.hpp` 仅构造现有 LocalPlan、端口和 TableOutput 值，不解析 SQL，也不拥有执行器；资源、取消、重试、失联、Shuffle 修复与发布测试均使用当前合同。进程故障宿主仍可注入退出/信号，执行时调用同一生产代码。`cli/worker_host.cpp` 由 cspark_entry 单独编译并链接生产 Worker，CLI 与测试进程宿主共用同一启动组合，不重复编译该源文件。
 
-`compile_native_sql` 及直接 DuckDB SQL 准入器位于 `tests/native_planning/raw_query_fixture.*`，只由显式需要的原生规划参考测试链接。生产原生规划仅接收 PG-owned NativeQuery；测试的旧规划和参考解析器库按明确目标清单链接，不再按可执行文件名称统一附加。
+`compile_native_sql` 及直接 DuckDB SQL 准入器位于 `tests/native_planning/raw_query_fixture.*`，只由显式需要的原生规划参考测试链接。生产原生规划仅接收 PG-owned NativeQuery；参考解析器库按明确目标清单链接，不再按可执行文件名称统一附加。
 
 旧 `CSPARK_INSERT_CONTEXT`、InsertRecoveryContext 及其保存/读取、发布回调只剩自测，已与 cspark_legacy_entry_fixture 一并删除。原生表输出的计算/目标 Schema 分离、端口、字段 ID、格式往返和拒绝边界由 native_insert_contract 测试直接使用生产 master/native_planning 核对，不依赖旧规划器或事务恢复夹具；常驻 INSERT 的真实提交与持久回执仍由原有生产实现负责。

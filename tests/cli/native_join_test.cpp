@@ -1,4 +1,4 @@
-#include "../legacy_planning_api.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/executor/executor.hpp"
@@ -55,8 +55,8 @@ void optimizer_contract(){
     bool rejected=false;try{set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     check(rejected,"legacy rule was falsely mapped to a native optimizer stage");
 }
-BoundPlan query(const Schema &source,NativeJoinKind kind){
-    TableDefinition definition;definition.schema=source;BoundPlan plan;plan.format_version=3;plan.native_query=true;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
+NativeQuery query(const Schema &source,NativeJoinKind kind){
+    TableDefinition definition;definition.schema=source;NativeQuery plan;plan.format_version=3;plan.native_query=true;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
     plan.relational->relations={{1,"left_input","s1",definition},{2,"right_input","s2",definition}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source},{2,0,"s2",source}};
     block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,kind,comparison_expression("=",bind_column(1,"s1",source,"k"),bind_column(2,"s2",source,"k"))}};block.join_root=3;
@@ -84,7 +84,7 @@ int main(int argc,char **argv){
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"first"),second({"127.0.0.1",0},"127.0.0.1",root/"second");first.start();second.start();
             const auto run=[&](NativeJoinKind kind,const std::string &strategy,bool empty_build,const std::string &name,const std::vector<std::string> &extra=std::vector<std::string>{}){
-                const auto bound=root/(name+".bound");{std::ofstream out(bound);out<<encode_bound_plan(query(schema,kind));}
+                const auto bound=root/(name+".bound");{std::ofstream out(bound);out<<encode_native_query(query(schema,kind));}
                 const auto build=empty_build?empty:right;
                 std::vector<std::string> options{"--native-query",bound.string(),"--table","left_input="+left.string(),"--table","left_input="+left.string(),"--table","right_input="+build.string(),"--partitions","3","--scan-max-bytes","1","--scan-open-cost-bytes","0","--join-strategy",strategy};
                 options.insert(options.end(),extra.begin(),extra.end());
@@ -124,7 +124,7 @@ int main(int argc,char **argv){
             run(NativeJoinKind::Inner,"broadcast-right",true,"empty-inner");run(NativeJoinKind::Left,"broadcast-right",true,"empty-left");
             for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){const auto shown=run(kind,"broadcast-right",false,kind==NativeJoinKind::Right?"right-fallback":"full-fallback");check(!exchanges(shown).second,"illegal right build used broadcast");check((shown.find("BroadcastRight")!=std::string::npos || shown.find("broadcast-right")!=std::string::npos) && shown.find("fallback")!=std::string::npos,"illegal right-build hint lost its fallback explanation");}
             auto single=query(schema,NativeJoinKind::Inner);single.relational->relations.resize(1);auto &single_block=single.native_blocks[0];single_block.inputs.resize(1);single_block.joins.resize(1);single_block.join_root=1;single_block.projections.resize(2);single_block.output_schema.resize(2);single.relational->output_schema=single_block.output_schema;
-            const auto single_file=root/"single.bound";{std::ofstream out(single_file);out<<encode_bound_plan(single);}
+            const auto single_file=root/"single.bound";{std::ofstream out(single_file);out<<encode_native_query(single);}
             const auto refused=launch({argv[1],"explain","--native-query",single_file.string(),"--table","left_input="+left.string(),"--join-strategy","broadcast-right"},root/"single.log");check(refused.first!=0 && (refused.second.find("Join")!=std::string::npos || refused.second.find("join")!=std::string::npos),"single-source broadcast hint was silently ignored");
         }
         fs::remove_all(root);std::cout<<"PASS native CLI Join strategies, actual Exchanges and two-Worker NULL/duplicate/empty bags\n";return 0;

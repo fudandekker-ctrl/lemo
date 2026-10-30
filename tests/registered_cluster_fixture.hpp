@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
-#include "legacy_planning_api.hpp"
+#include "task_plan_fixture.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/worker/client.hpp"
 #include <condition_variable>
@@ -89,13 +89,6 @@ public:
                           NetworkOptions options = {}, SchedulingHooks injected = {})
         : RegisteredClusterLease(std::move(workers)),
           NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling(std::move(injected))) {}
-    std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
-        uint32_t partitions = 2) {
-        return execute(aggregate_plan(inputs, partitions));
-    }
-    std::filesystem::path inner_join(const std::vector<std::filesystem::path> &left,
-        const std::vector<std::filesystem::path> &right, uint32_t partitions = 2) {
-        return execute(inner_join_plan(left, right, partitions));
-    }
+
 };
 } // namespace cspark::test

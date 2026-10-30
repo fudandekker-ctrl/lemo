@@ -3,7 +3,7 @@
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/dispatch_fence.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "../rpc_fixture.hpp"

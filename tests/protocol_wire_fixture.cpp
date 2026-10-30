@@ -3,8 +3,7 @@
 #include <iomanip>
 // Test-only conversion between saved/local fixture formats and generated messages.
 #include "../src/protocol/worker_wire.hpp"
-#include "legacy_query_wire.hpp"
-#include "native_query_fixture.hpp"
+#include "../src/plan/query_wire.hpp"
 #include "cspark/plan/statement.hpp"
 #include <transport.pb.h>
 #include <iostream>
@@ -36,7 +35,7 @@ int main(int argc,char **argv) {
         }
         else if(mode=="decode-remote")decode<wire::RemoteTask>(data,decode_remote_task);
         else if(mode=="encode-remote")encode<wire::RemoteTask>(data,encode_remote_task);
-        else if(mode=="decode-plan")decode<wire::NativeQuery>(data,test::decode_service_query_fixture);
+        else if(mode=="decode-plan")decode<wire::NativeQuery>(data,decode_native_query);
         else if(mode=="encode-plan")encode<wire::NativeQuery>(data,encode_native_query);
         else if(mode=="encode-source-binding")encode<wire::SourceBinding>(data,encode_source_binding);
         else if(mode=="decode-manifest")decode<wire::ResultManifest>(data,decode_result_manifest);

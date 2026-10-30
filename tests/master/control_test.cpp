@@ -4,7 +4,7 @@
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "cspark/master/scheduling.hpp"
-#include "../legacy_planning_api.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/coordinator.hpp"
@@ -124,7 +124,7 @@ void fifo() {
     check(queue.describe() == "CSPARK_SCHEDULING 1 FIFO 0" && reservations.empty(), "queue did not converge");
 }
 void stages(const fs::path &root) {
-    const auto plan = aggregate_plan({root / "source.parquet"}, 2);
+    const auto plan = cspark::test::aggregate_tasks({root / "source.parquet"}, 2);
     const auto order = validate_plan(plan);
     check(order.size() >= 2, "expected stage dependency fixture");
     const auto parent = order.front(), child = order.back();

@@ -20,7 +20,7 @@ PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 绑定描述 → `frontend/pg_
 | 持久协议 | `src/protocol/local_plan_codec.cpp` | 有界编码/解码及版本；保持旧格式含义，不能让旧版本接受新参数 |
 | SQL 适配 | `src/frontend/pg/plan_adapter.c`、`src/frontend/pg_operator_graph.cpp` | 支持的 PG 结构转自有语义；缓存稳定描述与每次执行值分开；没有 SQL 字符串执行回退 |
 | 必须语义降低 | `src/master/planning/` 的 `*_semantics`、`*_lowering` 等既有拥有者 | 新的未降低语义先在 master 完成必需转换及严格图校验，不将通用关系改写放回 PG adapter；模块明细见模块参考 |
-| 分布要求 | `tests/legacy/master/relational.cpp`、`rdd.cpp` 及现有 bound-plan 入口 | Partition 算子走公共默认路径；Keyed 算子明确完整组/匹配对归属；Global 算子自动请求 Gather，单分区父节点可保留窄依赖 |
+| 分布要求 | `src/native_planning/stage.cpp`、`rdd.cpp` 及 NativeQuery 入口 | Partition 算子走公共默认路径；Keyed 算子明确完整组/匹配对归属；Global 算子自动请求 Gather，单分区父节点可保留窄依赖 |
 | 原生计算 | `src/worker/local_plan.cpp` | 只绑定 Task 输入并创建 DuckDB 逻辑节点；不选 Worker、不调整 Exchange/全局分区 |
 | 验证 | 现有 protocol/frontend/master/worker 和相关 resident/运行中依赖恢复测试 | wire roundtrip、非法元数/类型/计算域、NULL/空/重复、真实多进程结果、所需恢复/预算场景 |
 

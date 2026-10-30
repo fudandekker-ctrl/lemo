@@ -1,4 +1,4 @@
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/distribution.hpp"
@@ -172,7 +172,7 @@ void streaming_generator_contracts() {
     auto forged=cspark::plan_native_query(owner,parse(owner,sql("1","3","1")));
     std::function<void(d::LogicalOperator &)> corrupt=[&](d::LogicalOperator &node){if(node.type==d::LogicalOperatorType::LOGICAL_GET){auto &get=node.Cast<d::LogicalGet>();if(get.function.GetName()=="generate_series")get.function.in_out_function=nullptr;}for(auto &child:node.children)corrupt(*child);};corrupt(*forged.root);
     fails([&]{(void)cspark::serialize_native_fragment(owner,forged);},"registered source proxies or builtin generator");
-    cspark::BoundPlan query;query.native_query=true;query.native_query_version=22;query.format_version=3;query.native_root=1;query.relational=cspark::LogicalPlan{};
+    cspark::NativeQuery query;query.native_query=true;query.native_query_version=22;query.format_version=3;query.native_root=1;query.relational=cspark::LogicalPlan{};
     cspark::NativeQueryGenerator generator;generator.type={cspark::TypeKind::Integer};const auto integer32=[](int64_t number){auto value=std::make_shared<cspark::BoundExpression>(*cspark::integer_expression(number));value->type={cspark::TypeKind::Integer};return cspark::Expression(value);};generator.start=integer32(1);generator.end=integer32(3);generator.step=integer32(1);
     cspark::NativeQueryInput input;input.kind=cspark::NativeQueryInputKind::IntegerSeries;input.alias="g";input.schema={{1,"value",generator.type,false}};input.generator=generator;
     cspark::NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,cspark::NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=input.schema;block.projections={{"value",cspark::bind_column(1,"s1",input.schema,"value")}};
@@ -184,7 +184,7 @@ void streaming_generator_contracts() {
     require(generator_rows==Rows({{"1"},{"2"},{"3"}}),"owned Integer generator returned wrong values actual="+row_diagnostic+" graph="+generator_graph);
     const auto marker=[](const std::string &name,uint32_t slot,cspark::DataType type=cspark::DataType{}){cspark::BoundExpression value{cspark::ExpressionKind::Scalar,type,false};value.name=name;value.integer=slot;return std::make_shared<const cspark::BoundExpression>(std::move(value));};
     std::string owned_diagnostic;
-    const auto run_owned=[&](const cspark::BoundPlan &value){auto stages=cspark::compile_native_query(value,{},3);require(stages.stages.size()==1 && stages.stages[0].native_fragment,"ProjectSet escaped complete native domain");auto root=cspark::restore_native_task(receiver,*stages.stages[0].native_fragment,{});owned_diagnostic=" graph="+root->ToString();auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));auto rows=collect(*result);std::string actual=" actual=";for(const auto &row:rows){actual+="[";for(const auto &cell:row)actual+=cell+",";actual+="]";}owned_diagnostic=actual+owned_diagnostic;return rows;};
+    const auto run_owned=[&](const cspark::NativeQuery &value){auto stages=cspark::compile_native_query(value,{},3);require(stages.stages.size()==1 && stages.stages[0].native_fragment,"ProjectSet escaped complete native domain");auto root=cspark::restore_native_task(receiver,*stages.stages[0].native_fragment,{});owned_diagnostic=" graph="+root->ToString();auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));auto rows=collect(*result);std::string actual=" actual=";for(const auto &row:rows){actual+="[";for(const auto &cell:row)actual+=cell+",";actual+="]";}owned_diagnostic=actual+owned_diagnostic;return rows;};
     auto enormous=query;auto &enormous_input=enormous.native_blocks[0].inputs[0];enormous_input.schema[0].type={};enormous_input.generator->type={};
     enormous_input.generator->start=cspark::integer_expression(std::numeric_limits<int64_t>::min());enormous_input.generator->end=cspark::integer_expression(std::numeric_limits<int64_t>::max());enormous_input.generator->step=cspark::integer_expression(1);
     auto &enormous_block=enormous.native_blocks[0];enormous_block.projections={{"value",cspark::bind_column(1,"s1",enormous_input.schema,"value")}};enormous_block.output_schema=enormous_input.schema;enormous.relational->output_schema=enormous_input.schema;enormous_block.has_slice=true;enormous_block.limit=1;
@@ -1063,7 +1063,7 @@ void window_stage_contracts() {
     fails([&]{(void)restore_native_fragment(connection,forged_frames,bindings());},"window frames graph capability mismatch");
     const auto bounded_range=compile("SELECT k,count(*) OVER (PARTITION BY k ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS r FROM cspark_fragment_input_1()",ranked);
     require(bounded_range.stages.back().native_fragment->window_ranges,"bounded RANGE did not advertise its actual graph capability");
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=10;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=10;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"a","s1",TableDefinition({},a.schema)}};
     owned.relational->output_schema=ranked;owned.native_root=1;
     NativeQueryBlock block;block.inputs={{1,0,"s1",a.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
@@ -1072,18 +1072,18 @@ void window_stage_contracts() {
     const auto reference=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},false,0,0,"","__cspark_native_window",1,{}});
     block.projections={{"k",k},{"r",reference}};block.output_schema=ranked;owned.native_blocks={block};
     const TableCatalog fixed{{"a",TableDefinition({"/a1.parquet","/a2.parquet"},a.schema)}};
-    const auto built=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
+    const auto built=compile_native_query(decode_native_query(encode_native_query(owned)),fixed,5);
     require(built.stages.back().native_fragment->window && built.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
         "v10 owned window must bind through native WindowExpression");
     owned.native_query_version=11;
     auto &extended_call=owned.native_blocks[0].windows[0];
     extended_call.function="count_star";extended_call.frame_unit=NativeWindowFrameUnit::Groups;
     extended_call.exclusion=NativeWindowExclusion::Ties;extended_call.start=NativeWindowBoundary::Preceding;extended_call.start_offset=1;
-    const auto owned_groups=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
+    const auto owned_groups=compile_native_query(decode_native_query(encode_native_query(owned)),fixed,5);
     require(owned_groups.stages.back().native_fragment->format_version==9 && owned_groups.stages.back().native_fragment->window_frames,
         "v11 GROUPS/EXCLUDE must bind through native WindowExpression and advertise capability");
     extended_call.frame_unit=NativeWindowFrameUnit::Range;extended_call.start=NativeWindowBoundary::CurrentRow;extended_call.start_offset=0;
-    const auto owned_range=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),fixed,5);
+    const auto owned_range=compile_native_query(decode_native_query(encode_native_query(owned)),fixed,5);
     require(owned_range.stages.back().native_fragment->format_version==9,"v11 peer RANGE frame lost capability");
 }
 void window_value_contracts() {
@@ -1150,7 +1150,7 @@ void window_value_contracts() {
     for(const auto &call:std::vector<std::string>{"count(DISTINCT v)","first_value(v IGNORE NULLS)"})
         fails([&]{(void)plan_native_query(connection,parse(connection,"SELECT "+call+frame+" FROM cspark_fragment_input_1()"));},"unsupported native window modifiers");
 
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=15;owned.native_root=1;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=15;owned.native_root=1;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"window-source","s1",TableDefinition({},source.schema)}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     const auto k=bind_column(1,"s1",source.schema,"k"),v=bind_column(1,"s1",source.schema,"v");
@@ -1165,8 +1165,8 @@ void window_value_contracts() {
             auto reference=value;reference.type={};owned.native_blocks[0].projections[1].expression=std::make_shared<const BoundExpression>(reference);
             owned.native_blocks[0].output_schema[1].type={};owned.relational->output_schema=owned.native_blocks[0].output_schema;
         }
-        const auto encoded=encode_bound_plan(owned);const auto decoded=decode_bound_plan(encoded);
-        require(encode_bound_plan(decoded)==encoded,"v15 window FILTER codec changed owned values");
+        const auto encoded=encode_native_query(owned);const auto decoded=decode_native_query(encoded);
+        require(encode_native_query(decoded)==encoded,"v15 window FILTER codec changed owned values");
         const auto compiled=compile_native_query(decoded,{{"window-source",TableDefinition({"/w1.parquet","/w2.parquet"},source.schema)}},5);
         require(compiled.stages.back().native_fragment->window_values && compiled.stages.back().native_fragment->format_version==12,
             "owned value/FILTER window did not bind native nodes");
@@ -1250,7 +1250,7 @@ void window_range_contracts() {
         value.name="__cspark_native_range_numeric";value.children={std::make_shared<const BoundExpression>(lexeme)};
         return std::make_shared<const BoundExpression>(value);
     };
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=17;owned.native_root=1;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=17;owned.native_root=1;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"range-source","s1",TableDefinition({},source.schema)}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     const auto k=bind_column(1,"s1",source.schema,"k"),v=bind_column(1,"s1",source.schema,"v");
@@ -1263,8 +1263,8 @@ void window_range_contracts() {
     const TableCatalog fixed{{"range-source",TableDefinition({"/r1.parquet","/r2.parquet"},source.schema)}};
     for(const auto &offset:std::vector<std::string>{"0.125","0.00000000000000000000000000000000000001",""}) {
         auto input=owned;input.native_blocks[0].windows[0].start_expression=numeric(offset);
-        const auto encoded=encode_bound_plan(input);const auto decoded=decode_bound_plan(encoded);
-        require(encode_bound_plan(decoded)==encoded,"typed RANGE numeric metadata codec changed lexeme");
+        const auto encoded=encode_native_query(input);const auto decoded=decode_native_query(encoded);
+        require(encode_native_query(decoded)==encoded,"typed RANGE numeric metadata codec changed lexeme");
         const auto compiled=compile_native_query(decoded,fixed,5);
         require(compiled.stages.back().native_fragment->window_ranges && compiled.stages.back().native_fragment->format_version==13,
             "owned exact NUMERIC/NULL RANGE did not bind native endpoint");
@@ -1280,8 +1280,8 @@ void window_range_contracts() {
     LocalCalendarOffset scaled;scaled.operation=5;scaled.arguments={literal};scaled.factor=cast_expression(integer_expression(2),{TypeKind::Double});
     for(const auto &calendar:std::vector<LocalCalendarOffset>{literal,null,scaled}) {
         temporal_call.start_calendar=calendar;temporal_call.end_calendar=literal;
-        const auto encoded=encode_bound_plan(temporal);const auto decoded=decode_bound_plan(encoded);
-        require(encode_bound_plan(decoded)==encoded,"calendar RANGE metadata codec changed tree");
+        const auto encoded=encode_native_query(temporal);const auto decoded=decode_native_query(encoded);
+        require(encode_native_query(decoded)==encoded,"calendar RANGE metadata codec changed tree");
         const auto compiled=compile_native_query(decoded,{{"range-source",TableDefinition({"/calendar.parquet"},temporal_source)}},5);
         require(compiled.stages.back().native_fragment->window_ranges,"owned calendar RANGE did not bind native interval expression");
     }
@@ -1307,7 +1307,7 @@ void native_typed_value_contracts() {
         {{TypeKind::TimestampTz}, "2024-02-29 23:59:59.123456+00"}
     };
     const Schema input{{1,"k",{},false}};
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=9;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=9;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"typed-source","s1",TableDefinition({},input)}};
     owned.native_root=1;
     NativeQueryBlock block;block.inputs={{1,0,"s1",input}};
@@ -1332,10 +1332,10 @@ void native_typed_value_contracts() {
         oracle+=",CAST(NULL AS "+native_type.ToString()+") AS "+null_name;
     }
     owned.relational->output_schema=block.output_schema;owned.native_blocks={block};
-    const auto wire=encode_bound_plan(owned);
-    require(encode_bound_plan(decode_bound_plan(wire))==wire,"typed values changed owned v9 encoding");
+    const auto wire=encode_native_query(owned);
+    require(encode_native_query(decode_native_query(wire))==wire,"typed values changed owned v9 encoding");
     // compile_native_query destroys its complete planning database before return.
-    const auto compiled=compile_native_query(decode_bound_plan(wire),
+    const auto compiled=compile_native_query(decode_native_query(wire),
         {{"typed-source",TableDefinition({"/typed-source.parquet"},input)}},5);
     require(compiled.stages.size()==1,"typed literal projection added execution boundaries");
     const auto task=decode_native_task_fragment(encode_native_task_fragment(*compiled.stages[0].native_fragment));
@@ -1389,7 +1389,7 @@ void native_scalar_value_contracts() {
         {call("round_even",{TypeKind::Double},{cast_expression(text("2.5"),{TypeKind::Double})}),"round_even(2.5::DOUBLE,0)"},
         {call("date_extract",integer,{text("year"),cast_expression(text("2024-02-29"),{TypeKind::Date})}),"date_part('year',DATE '2024-02-29')"}
     };
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=9;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=9;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"scalar-source","s1",TableDefinition({},source)}};owned.native_root=1;
     NativeQueryBlock block;block.inputs={{1,0,"s1",source}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     block.projections={{"k",k}};block.output_schema=source;std::string oracle="SELECT k";
@@ -1400,7 +1400,7 @@ void native_scalar_value_contracts() {
     }
     oracle+=" FROM (VALUES (7::BIGINT),(-3::BIGINT),(NULL::BIGINT)) t(k)";
     owned.relational->output_schema=block.output_schema;owned.native_blocks={block};
-    auto decoded=decode_bound_plan(encode_bound_plan(owned));
+    auto decoded=decode_native_query(encode_native_query(owned));
     const auto compiled=compile_native_query(decoded,{{"scalar-source",TableDefinition({"/scalar.parquet"},source)}},5);
     d::DuckDB database(nullptr);d::Connection receiver(database);
     auto restored=restore_native_task_plan(receiver,*compiled.stages[0].native_fragment);
@@ -1414,7 +1414,7 @@ void native_scalar_value_contracts() {
     for(const auto &name:std::vector<std::string>{"__cspark_partition_hash","__cspark_deferred_error","not_a_public_function"}) {
         auto bad=owned;auto value=call(name,{}, {k});bad.native_blocks[0].projections[1].expression=value;
         bad.native_blocks[0].output_schema[1].type=value->type;bad.relational->output_schema=bad.native_blocks[0].output_schema;
-        fails([&]{validate_bound_plan(bad);},name=="not_a_public_function"?"unsupported scalar function":"private scalar");
+        fails([&]{validate_native_query(bad);},name=="not_a_public_function"?"unsupported scalar function":"private scalar");
     }
 }
 
@@ -1473,7 +1473,7 @@ void native_aggregate_expression_contracts() {
     const auto k=bind_column(1,"s1",source.schema,"k"),v=bind_column(1,"s1",source.schema,"v");
     const auto positive=comparison_expression(">",v,integer_expression(0));
     const auto vd=cast_expression(v,{TypeKind::Double}),kd=cast_expression(k,{TypeKind::Double});
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=13;owned.native_root=1;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=13;owned.native_root=1;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"aggregate-source","s1",TableDefinition({},source.schema)}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     block.aggregation=true;block.groups={k};
@@ -1488,8 +1488,8 @@ void native_aggregate_expression_contracts() {
         block.projections.push_back({block.output_schema[index+1].name,std::make_shared<const BoundExpression>(std::move(reference))});
     }
     owned.relational->output_schema=block.output_schema;owned.native_blocks={block};
-    const auto encoded=encode_bound_plan(owned);const auto decoded=decode_bound_plan(encoded);
-    require(encode_bound_plan(decoded)==encoded,"aggregate descriptor codec changed owned values");
+    const auto encoded=encode_native_query(owned);const auto decoded=decode_native_query(encoded);
+    require(encode_native_query(decoded)==encoded,"aggregate descriptor codec changed owned values");
     const auto compiled=compile_native_query(decoded,{{"aggregate-source",TableDefinition({"/aggregate-a.parquet","/aggregate-b.parquet"},source.schema)}},5);
     validate_plan(compiled);
     const auto &final=*compiled.stages.back().native_fragment;
@@ -1534,7 +1534,7 @@ void count_compatibility_contracts() {
     using namespace cspark;
     const Schema source{{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar},true}};
     const auto k=bind_column(1,"s1",source,"k"),v=bind_column(1,"s1",source,"v");
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=16;owned.native_root=1;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=16;owned.native_root=1;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"count-source","s1",TableDefinition({},source)}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     block.aggregation=true;block.groups={k};block.output_schema={{1,"k",{},true},{2,"n",{},false}};
@@ -1547,8 +1547,8 @@ void count_compatibility_contracts() {
         auto args=std::vector<Expression>{v,k};
         if(name=="regr_count")for(auto &arg:args)arg=cast_expression(arg,{TypeKind::Double});
         query.aggregates={{name,{},args,distinct,comparison_expression(">",v,integer_expression(20))}};
-        const auto encoded=encode_bound_plan(input);const auto decoded=decode_bound_plan(encoded);
-        require(encode_bound_plan(decoded)==encoded,"COUNT compatibility descriptor codec changed values");
+        const auto encoded=encode_native_query(input);const auto decoded=decode_native_query(encoded);
+        require(encode_native_query(decoded)==encoded,"COUNT compatibility descriptor codec changed values");
         const auto compiled=compile_native_query(decoded,fixed,5);validate_plan(compiled);
         for(const auto &stage:compiled.stages) {
             const auto fragment=decode_native_task_fragment(encode_native_task_fragment(*stage.native_fragment));
@@ -1564,13 +1564,13 @@ void count_compatibility_contracts() {
         NativeQueryWindow call;call.function=name;call.arguments=args;call.filter=comparison_expression(">",v,integer_expression(20));call.partitions={k};
         window_block.windows={call};auto reference=aggregate;reference.name="__cspark_native_window";
         window_block.projections[1].expression=std::make_shared<const BoundExpression>(reference);
-        const auto window_plan=compile_native_query(decode_bound_plan(encode_bound_plan(window)),fixed,5);
+        const auto window_plan=compile_native_query(decode_native_query(encode_native_query(window)),fixed,5);
         require(window_plan.stages.back().native_fragment->window_values &&
             window_plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::HashWindow,
             "COUNT compatibility window lost its FILTER or complete partition");
     }
     auto wide=owned;wide.native_blocks[0].aggregates={{"count",{},std::vector<Expression>(100,v),true,{}}};
-    validate_plan(compile_native_query(decode_bound_plan(encode_bound_plan(wide)),fixed,5));
+    validate_plan(compile_native_query(decode_native_query(encode_native_query(wide)),fixed,5));
 
     // Exercise the actual Join cut with a private STRUCT below the final
     // public projection. Neither side may be moved before both are preflighted.
@@ -1646,7 +1646,7 @@ void grouping_sets_contracts() {
     const auto k=bind_column(1,"s1",source,"k"),v=bind_column(1,"s1",source,"v");
     BoundExpression grouping{ExpressionKind::Scalar,{TypeKind::Integer},false};
     grouping.name="__cspark_native_grouping";grouping.children={k,v};
-    BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=14;owned.native_root=1;
+    NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=14;owned.native_root=1;
     owned.relational=LogicalPlan{};owned.relational->relations={{1,"grouping-source","s1",TableDefinition({},source)}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",source}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
     block.aggregation=true;block.groups={k,v};block.grouping_sets={{0,1},{0},{1},{},{}};
@@ -1655,8 +1655,8 @@ void grouping_sets_contracts() {
     owned.native_blocks={block};owned.relational->output_schema=block.output_schema;
     for(bool explicit_sets:{true,false}) {
         auto input=owned;if(!explicit_sets)input.native_blocks[0].grouping_sets.clear();
-        const auto encoded=encode_bound_plan(input);const auto decoded=decode_bound_plan(encoded);
-        require(encode_bound_plan(decoded)==encoded,"grouping set codec lost ordering or duplicate empty sets");
+        const auto encoded=encode_native_query(input);const auto decoded=decode_native_query(encoded);
+        require(encode_native_query(decoded)==encoded,"grouping set codec lost ordering or duplicate empty sets");
         const auto compiled=compile_native_query(decoded,{{"grouping-source",TableDefinition({"/g1.parquet","/g2.parquet"},source)}},5);
         validate_plan(compiled);
         require(std::none_of(compiled.stages.begin(),compiled.stages.end(),[](const auto &stage){
@@ -1726,7 +1726,7 @@ void set_operation_stage_contracts() {
         auto hash=wire;hash.partitioning=NativePartitionContract{NativePartitionScope::HashDistinct,{{1,0}}};
         fails([&]{(void)restore_native_fragment(connection,hash,bind_inputs(connection,true));},"set operations require complete Single");
 
-        BoundPlan owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=12;owned.native_root=3;
+        NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=12;owned.native_root=3;
         owned.relational=LogicalPlan{};owned.relational->relations={{1,"a","s1",TableDefinition({},a.schema)},{2,"b","s2",TableDefinition({},b.schema)}};
         owned.relational->output_schema=output;
         for(const auto &input:std::vector<NativeTaskSource>{a,b}) {
@@ -1734,7 +1734,7 @@ void set_operation_stage_contracts() {
             leaf.projections={{"k",bind_column(1,"s1",input.schema,"k")}};leaf.output_schema=output;owned.native_blocks.push_back(leaf);
         }
         NativeQueryBlock root;root.kind=mode.second;root.left=1;root.right=2;root.output_schema=output;owned.native_blocks.push_back(root);
-        const auto compiled=compile_native_query(decode_bound_plan(encode_bound_plan(owned)),
+        const auto compiled=compile_native_query(decode_native_query(encode_native_query(owned)),
             {{"a",TableDefinition({"/a.parquet"},a.schema)},{"b",TableDefinition({"/b.parquet"},b.schema)}},5);
         require(compiled.stages.back().native_fragment->set_operations && compiled.stages.back().native_fragment->format_version==11,
             "owned v12 set kind lost native set operation");
@@ -1846,11 +1846,11 @@ void native_query_compile_contracts() {
     const auto left=bind_column(1,"l",fields,"k"),right=bind_column(2,"r",fields,"k");
     select.join_condition=comparison_expression("=",left,right);
     select.projections={{"k",left}};select.output_schema=fields;
-    BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=2;query.relational=select;
+    NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=2;query.relational=select;
     // Compilation inspects fixed contracts, never opens these execution inputs.
     TableCatalog fixed{{"left",TableDefinition({"/native-left.parquet"},fields)},
         {"right",TableDefinition({"/native-right.parquet"},fields)}};
-    const auto diagnostic=[&](const BoundPlan &value,const TableCatalog &sources,uint32_t buckets,
+    const auto diagnostic=[&](const NativeQuery &value,const TableCatalog &sources,uint32_t buckets,
         const std::string &phase,const std::string &code) {
         try {(void)compile_native_query(value,sources,buckets);}
         catch(const NativeQueryPlanningError &error) {
@@ -1876,7 +1876,7 @@ void native_query_compile_contracts() {
         {0,3,4,NativeJoinKind::Inner,comparison_expression("=",sparse_right,sparse_third)}};
     tree.native_join_root=5;
     auto tree_sources=fixed;tree_sources.emplace("third",TableDefinition({"/native-third.parquet"},fields));
-    const auto sparse_plan=compile_native_query(decode_bound_plan(encode_bound_plan(tree)),tree_sources,5);
+    const auto sparse_plan=compile_native_query(decode_native_query(encode_native_query(tree)),tree_sources,5);
     require(sparse_plan.stages.size()==5,"sparse reordered relation IDs must retain Join source identity");
     auto single=query;single.native_query_version=4;
     single.relational->relations.resize(1);single.relational->join_condition={};

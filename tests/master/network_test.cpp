@@ -4,8 +4,6 @@
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include "cspark/worker/server.hpp"
-#include "network_plan_fixture.hpp"
-#include "../legacy_planning_api.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
@@ -15,7 +13,6 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
-#include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/table/table.hpp"
 
@@ -180,223 +177,6 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     return task;
 }
 
-void run_bound_contract(const fs::path &executable, const fs::path &root) {
-    using namespace cspark;
-    Worker first(executable, root / "first"), second(executable, root / "second");
-    DuckDBExecutor db((root / "fixture-spill").string());
-    const auto a = root / "a.parquet", b = root / "b.parquet", empty = root / "empty.parquet";
-    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(11,20),(12,NULL),(11,20)) t(user_id,amount)) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
-    db.query("COPY (SELECT * FROM (VALUES (15::BIGINT,30::BIGINT),(NULL,50),(16,-5)) t(user_id,amount)) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
-    db.query("COPY (SELECT NULL::BIGINT user_id,NULL::BIGINT amount WHERE false) TO " + sql_string(empty.string()) + " (FORMAT PARQUET)");
-    BoundPlan p; p.source_name="orders"; p.source_schema=raw_schema();
-    PlanExpression key{BoundExprKind::Column,{},1,{},{}}, value{BoundExprKind::Column,{},2,{},{}}, ten{BoundExprKind::Integer,{},0,"10",{}};
-    p.nodes={{1,BoundNodeKind::Scan,0,{},{}},
-        {2,BoundNodeKind::Filter,1,PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,">",{key,ten}},{}},
-        {3,BoundNodeKind::Aggregate,2,{},{{{1,"total",{TypeKind::Decimal,38,0},true},value}}}};
-    const TableDefinition source({a,b},p.source_schema);
-    const std::vector<Endpoint> workers{first.endpoint,second.endpoint};
-    for (unsigned n : {1u,4u}) {
-        cspark::test::RegisteredCoordinator query(root / ("sum-"+std::to_string(n)),workers);
-        const auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},n);
-        check(std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==1,"global SUM was partitioned into multiple consumers");
-        verify(db,{a,b},query.execute(graph),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
-    }
-    auto projected=p;projected.nodes.back().kind=BoundNodeKind::Project;
-    projected.nodes.back().outputs={{{9,"id",{},true},key}};
-    cspark::test::RegisteredCoordinator projection(root / "projection",workers);
-    verify(db,{a,b},projection.execute(lower_bound_plan(projected,{{"orders",source}},4)),"SELECT user_id AS id FROM input WHERE user_id>10");
-    auto no_values=p;no_values.nodes[1].predicate=PlanExpression{BoundExprKind::IsNull,{TypeKind::Boolean},0,{}, {value}};
-    cspark::test::RegisteredCoordinator nulls(root / "nulls",workers);
-    const auto null_result=nulls.execute(lower_bound_plan(no_values,{{"orders",source}},4));
-    check(scalar(db,"SELECT COUNT(*)::BIGINT FROM read_parquet("+sql_string(null_result.string())+") WHERE total IS NULL")==1,"all-NULL SUM is not one NULL row");
-    for (int kind=0;kind<2;++kind) {
-        auto empty_source=source;empty_source.files={empty};
-        if(kind) {empty_source.files.clear();empty_source.empty_source=true;}
-        cspark::test::RegisteredCoordinator query(root / ("empty-"+std::to_string(kind)),workers);
-        const auto result=query.execute(lower_bound_plan(p,{{"orders",empty_source}},4));
-        check(scalar(db,"SELECT COUNT(*)::BIGINT FROM read_parquet("+sql_string(result.string())+") WHERE total IS NULL")==1,"empty SUM is not one NULL row");
-    }
-    // Exact large integer arithmetic, above DOUBLE's exact range.
-    const auto large=root / "large.parquet";
-    db.query("COPY (SELECT * FROM (VALUES (11::BIGINT,9223372036854775807::BIGINT),(12,9223372036854775807)) t(user_id,amount)) TO "+sql_string(large.string())+" (FORMAT PARQUET)");
-    cspark::test::RegisteredCoordinator precise(root / "precise",workers);
-    verify(db,{large},precise.execute(lower_bound_plan(p,{{"orders",TableDefinition({large},p.source_schema)}})),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
-    // A DECIMAL input lets a tiny fixture hit the same checked SUM state boundary.
-    const auto overflow=root / "overflow.parquet";
-    db.query("COPY (SELECT 11::BIGINT user_id, CAST('90000000000000000000000000000000000000' AS DECIMAL(38,0)) amount FROM range(2)) TO "+sql_string(overflow.string())+" (FORMAT PARQUET)");
-    auto wide=p;wide.source_schema[1].type={TypeKind::Decimal,38,0};wide.nodes.back().outputs[0].expression.type={TypeKind::Decimal,38,0};
-    cspark::test::RegisteredCoordinator failure(root / "overflow",workers);
-    bool huge_overflow=false;
-    try {failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({overflow},wide.source_schema)}}));}
-    catch(const std::exception &e) {huge_overflow=std::string(e.what()).find("Overflow")!=std::string::npos;}
-    check(huge_overflow,"SUM did not report backing integer overflow");
-    check(!fs::exists(root / "overflow/result.parquet"),"overflow published result");
-    const auto edge_a=root / "edge-a.parquet", edge_b=root / "edge-b.parquet";
-    for(const auto &path : {edge_a,edge_b})
-        db.query("COPY (SELECT 11::BIGINT user_id, CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
-    cspark::test::RegisteredCoordinator decimal_failure(root / "decimal-overflow",workers);
-    bool decimal_overflow=false;
-    try {decimal_failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({edge_a,edge_b},wide.source_schema)}}));}
-    catch(const std::exception &e) {const std::string detail=e.what();decimal_overflow=detail.find("exceeds declared DECIMAL precision")!=std::string::npos || detail.find("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)")!=std::string::npos;}
-    check(decimal_overflow,"SUM did not enforce DECIMAL range across partial states");
-    check(!fs::exists(root / "decimal-overflow/result.parquet"),"DECIMAL range overflow published result");
-    cspark::test::RegisteredCoordinator retry(root / "retry",workers);
-    first.stop(); // Real owned process dies after discovery, before its first submit.
-    const auto result=retry.execute(lower_bound_plan(p,{{"orders",source}},4));
-    verify(db,{a,b},result,"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
-    bool replaced=false;
-    for(const auto &a : retry.attempts()) if(a.identity.attempt_id>0 && a.state=="selected") replaced=true;
-    check(replaced,"public SUM did not retry after real Worker SIGKILL");
-    verify_statistics(root / "retry",retry);
-    std::cout<<"PASS public plan network projection/filter/SUM, empty/NULL, exact BIGINT, overflow and real Worker death retry\n";
-}
-
-void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
-    using namespace cspark;
-    Worker first(executable,root/"first"), second(executable,root/"second");
-    const std::vector<Endpoint> workers{first.endpoint,second.endpoint};
-    DuckDBExecutor db((root/"spill").string());
-    const auto a=root/"a.parquet",b=root/"b.parquet",empty=root/"empty.parquet";
-    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,NULL),(NULL,50),(2,NULL)) t(user_id,amount)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
-    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(NULL,-5),(3,-9),(3,NULL)) t(user_id,amount)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
-    db.query("COPY (SELECT NULL::BIGINT user_id,NULL::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-    PlanExpression key{BoundExprKind::Column,{},1,{},{}},value{BoundExprKind::Column,{},2,{}, {}};
-    PlanExpression gref{BoundExprKind::Column,{},101,{},{}},sref{BoundExprKind::Column,{TypeKind::Decimal,38,0},102,{}, {}};
-    BoundPlan p;p.format_version=2;p.source_name="orders";p.source_schema=raw_schema();
-    BoundPlanNode aggregate{2,BoundNodeKind::AggregateSet,1,{},{}};
-    aggregate.group=PlanOutput{{101,"__g",{},true},key};
-    aggregate.aggregates={{BoundAggregateFunction::Sum,{102,"__sum",{TypeKind::Decimal,38,0},true},value},
-        {BoundAggregateFunction::CountStar,{103,"__n",{},false},{}},
-        {BoundAggregateFunction::Count,{104,"__nn",{},false},value},
-        {BoundAggregateFunction::Min,{105,"__lo",{},true},value},
-        {BoundAggregateFunction::Max,{106,"__hi",{},true},value}};
-    aggregate.outputs={{{1,"user_id",{},true},gref},{{2,"total",{TypeKind::Decimal,38,0},true},sref}};
-    for (uint32_t i=103;i<=106;++i)
-        aggregate.outputs.push_back({{i-100,i==103?"n":i==104?"nn":i==105?"lo":"hi",{},i>=105},{BoundExprKind::Column,{},i,{},{}}});
-    p.nodes={{1,BoundNodeKind::Scan,0,{},{}},aggregate};
-    TableDefinition source({a,b},p.source_schema);
-    const auto oracle="SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) AS total,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input GROUP BY user_id";
-    for (unsigned partitions : {1u,4u}) {
-        cspark::test::RegisteredCoordinator query(root/("grouped-"+std::to_string(partitions)),workers);
-        auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},partitions);
-        verify(db,{a,b},query.execute(graph),oracle);
-        if (partitions == 4) {
-            check(!fs::exists(root/"grouped-4"/"result-coalescing.plan"), "normal query persisted AQE restart state");
-            size_t selected = 0;
-            for (const auto &attempt : query.attempts())
-                selected += attempt.identity.stage_id == graph.result_stage && attempt.state == "selected";
-            check(selected == 1, "normal query retained uncoalesced final tasks");
-            const auto shuffle = std::find_if(graph.stages.begin(), graph.stages.end(), [](const auto &stage) {
-                return !stage.tasks.empty() && !stage.tasks[0].input_ports.empty() && stage.tasks[0].input_ports[0].kind == PartitionReadKind::Shuffle;
-            });
-            check(shuffle != graph.stages.end(), "grouped fixture lacks a Shuffle consumer");
-            size_t reduced = 0;
-            for (const auto &attempt : query.attempts()) reduced += attempt.identity.stage_id == shuffle->id && attempt.state == "selected";
-            check(reduced == 1, "normal query only coalesced the final projection");
-            verify_statistics(root/"grouped-4", query);
-        }
-        check(graph.stages.size()==2 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
-        for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan,"aggregate retained a compute SQL task");
-    }
-    auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
-    cspark::test::RegisteredCoordinator qglobal(root/"global",workers);
-    verify(db,{a,b},qglobal.execute(lower_bound_plan(global,{{"orders",source}},4)),
-        "SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input");
-    auto hidden=p;hidden.nodes.back().outputs.erase(hidden.nodes.back().outputs.begin()+1);
-    hidden.nodes.back().having=PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,">",{sref,{BoundExprKind::Integer,{},0,"0",{}}}};
-    cspark::test::RegisteredCoordinator qhidden(root/"hidden-having",workers);
-    verify(db,{a,b},qhidden.execute(lower_bound_plan(hidden,{{"orders",source}},4)),
-        "SELECT user_id,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input GROUP BY user_id HAVING SUM(amount)>0");
-    for(int no_snapshot=0;no_snapshot<2;++no_snapshot) {
-        auto esource=source;esource.files={empty};
-        if(no_snapshot){esource.files.clear();esource.empty_source=true;}
-        cspark::test::RegisteredCoordinator qg(root/("empty-group-"+std::to_string(no_snapshot)),workers);
-        const auto grouped=qg.execute(lower_bound_plan(p,{{"orders",esource}},4));
-        check(scalar(db,"SELECT COUNT(*) FROM read_parquet("+sql_string(grouped.string())+")")==0,"empty grouping invented rows");
-        cspark::test::RegisteredCoordinator qn(root/("empty-global-"+std::to_string(no_snapshot)),workers);
-        const auto result=qn.execute(lower_bound_plan(global,{{"orders",esource}},4));
-        check(scalar(db,"SELECT COUNT(*) FROM read_parquet("+sql_string(result.string())+") WHERE total IS NULL AND n=0 AND nn=0 AND lo IS NULL AND hi IS NULL")==1,"empty aggregate NULL/COUNT contract");
-    }
-    // Tiny DECIMAL fixtures exercise the public API's same scale-zero SUM states.
-    auto wide=p;wide.source_schema[1].type={TypeKind::Decimal,38,0};
-    auto &root_node=wide.nodes.back();root_node.aggregates.resize(1);root_node.aggregates[0].argument->type={TypeKind::Decimal,38,0};
-    root_node.outputs.resize(1); // SUM is hidden behind a false HAVING; still must overflow.
-    root_node.having=PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,"<",{sref,{BoundExprKind::Decimal,{TypeKind::Decimal,38,0},0,"0",{}}}};
-    const auto edge_a=root/"edge-a.parquet",edge_b=root/"edge-b.parquet",local=root/"local-overflow.parquet";
-    for(const auto &path:{edge_a,edge_b}) db.query("COPY (SELECT 1::BIGINT user_id,CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
-    db.query("COPY (SELECT 1::BIGINT user_id,CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount FROM range(2)) TO "+sql_string(local.string())+" (FORMAT PARQUET)");
-    for (int kind=0;kind<2;++kind) {
-        const auto job=root/(kind?"local-overflow":"merge-overflow");
-        cspark::test::RegisteredCoordinator query(job,workers);
-        const auto files=kind?std::vector<fs::path>{local}:std::vector<fs::path>{edge_a,edge_b};
-        bool overflow=false;
-        try {query.execute(lower_bound_plan(wide,{{"orders",TableDefinition(files,wide.source_schema)}},4));}
-        catch(const std::exception &e){const std::string detail=e.what();overflow=detail.find("exceeds declared DECIMAL precision")!=std::string::npos || detail.find("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)")!=std::string::npos;}
-        check(overflow && !fs::exists(job/"result.parquet"),"hidden aggregate overflow was masked/published");
-    }
-    // Exercise the same public graph builder with fixed 4-to-2 reads and a
-    // deterministic test-driver data loss after all map outputs are selected.
-    for (bool loss : {false, true}) {
-        auto definition=build_bound_rdds(p,{{"orders",source}},4);
-        if(!loss) {
-            for(auto &dataset:definition.rdds)if(dataset.partitions==std::vector<uint32_t>({0,1,2,3}))dataset.partitions={0,1};
-            for(auto &op:definition.operators)for(auto &dependency:op.inputs)
-                if(dependency.kind==DependencyKind::HashExchange)dependency.partition_map={{0,{0,2}},{1,{1,3}}};
-        }
-        const auto graph=compile_rdd_graph(definition);
-        const auto map=std::find_if(graph.stages.begin(),graph.stages.end(),[](const auto &s){return !s.exchanges.empty();});
-        const auto merge=std::find_if(graph.stages.begin(),graph.stages.end(),[](const auto &s){
-            for(const auto &port:s.tasks[0].input_ports)if(port.kind==PartitionReadKind::Shuffle)return true;
-            return false;
-        });
-        check(map!=graph.stages.end() && merge!=graph.stages.end(),"native aggregate lacks Shuffle boundary");
-        const auto job=root/(loss?"coalesced-loss":"coalesced");
-        ClusterRegistry registry(3600000);FifoTaskQueue fifo;const auto ticket=fifo.admit("lineage");
-        SchedulingHooks hooks;bool removed=false;
-        if(loss) {
-            NetworkClient client(second.endpoint);const auto instance=client.health();
-            registry.register_worker(client.inventory(instance).worker_id,instance,second.endpoint);
-            hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place_offers;
-            check(bool(place),"FIFO resource-offer placement hook missing");
-            hooks.place_offers=[&,place,instance](auto &offers,size_t start,const TaskIdentity &id) {
-                auto assigned=place(offers,start,id);
-                if(assigned && id.stage_id==merge->id && !removed) {
-                    const auto key=remote_task_key({id.query_id,map->id,0,0});
-                    const auto name=output_file_name(TaskOperation::LocalPlan,map->local_plan->outputs[0].id,0);
-                    check(fs::remove(second.root/("session-"+instance)/"tasks"/key/"output"/name),"cannot remove typed coalesced producer block");
-                    check(!fs::exists(job/"mirror"),"typed shuffle created Master mirror");removed=true;
-                }
-                return assigned;
-            };
-        }
-        cspark::test::RegisteredCoordinator query(job,loss?std::vector<Endpoint>{}:std::vector<Endpoint>{second.endpoint},{},hooks);
-        verify(db,{a,b},query.execute(graph),oracle);
-        if(loss) {
-            std::ifstream events(job/"materializations.log");const std::string text{std::istreambuf_iterator<char>(events),std::istreambuf_iterator<char>()};
-            check(removed && text.find("invalidated "+std::to_string(map->id)+" 0 0")!=std::string::npos &&
-                text.find("ready "+std::to_string(map->id)+" generation 2")!=std::string::npos,"materialization repair lifecycle missing");
-            bool repaired=false;
-            for(const auto &attempt:query.attempts())repaired|=attempt.identity.stage_id==map->id && attempt.identity.task_id==0 &&
-                attempt.identity.attempt_id==1 && attempt.state=="selected";
-            check(repaired,"native coalesced lost producer not recomputed");
-            check(registry.members().at(0).reserved==0,"lineage repair retained reservations");
-            for(const auto &attempt:query.attempts())check(attempt.stage_round>0,"Attempt missing Stage round");
-            std::cout<<"PASS shared FIFO typed lineage repair with pending consumer peers and global reservations\n";
-        }
-        check(merge->tasks.size()==(loss?4u:2u) && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==(loss?4u:2u),
-            "coalesced task count did not remain independent of physical buckets");
-        verify_statistics(job,query);
-    }
-    std::cout << "PASS dataset 4-to-2 bucket reads, narrow projection, missing block recomputation and materialization generation\n";
-    cspark::test::RegisteredCoordinator retry(root/"retry",workers);
-    first.stop(); // Real Worker dies after discovery, before first submission.
-    verify(db,{a,b},retry.execute(lower_bound_plan(p,{{"orders",source}},4)),oracle);
-    bool replaced=false;
-    for(const auto &attempt:retry.attempts()) if(attempt.identity.attempt_id>0 && attempt.state=="selected") replaced=true;
-    check(replaced,"v2 grouped aggregate did not replace dead Worker attempt");
-    std::cout<<"PASS v2 multi-aggregate, grouped/global/hidden HAVING, NULL/empty, local/merge overflow and real Worker retry\n";
-}
-
 void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     fs::create_directories(root);
     cspark::DuckDBExecutor db((root/"spill").string());
@@ -529,7 +309,7 @@ void run_memory_state(const fs::path &root) {
     db.query("COPY (SELECT i::BIGINT user_id, i::BIGINT amount FROM range(100) t(i)) TO "+cspark::sql_string(source.string())+" (FORMAT PARQUET)");
     cspark::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
     cspark::test::RegisteredCoordinator query(root/"query",{server.endpoint()});
-    const auto output=query.aggregate({source},4);
+    const auto output=query.execute(cspark::test::aggregate_tasks({source},4));
     int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
     check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
     check(!query.request_cancel(),"late cancellation overwrote successful publication");
@@ -538,7 +318,7 @@ void run_memory_state(const fs::path &root) {
         check(ext!=".reservation" && ext!=".remote" && ext!=".selected" && name!="execution.context" && name!="stage-rounds" && name!="coordinator.lock","memory query persisted recovery state");
     }
     cspark::test::RegisteredCoordinator failed(root/"failed",{server.endpoint()});
-    rejects([&]{failed.aggregate({root/"missing.parquet"});},"missing input");
+    rejects([&]{failed.execute(cspark::test::aggregate_tasks({root/"missing.parquet"}));},"missing input");
     check(!fs::exists(root/"failed/query.failed") && !fs::exists(root/"failed/tasks"),"failed query wrote recovery authority");
     check(!failed.request_cancel(true),"pre-commit cancellation overwrote failed execution");
     cspark::NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"replay-source");
@@ -569,14 +349,8 @@ int main(int argc, char **argv) {
             check(fs::create_directory(root), "fresh recovery test directory required");
             run_concurrent_recovery(fs::canonical(argv[2]),root/"concurrent-repair"); fs::remove_all(root); return 0;
         }
-        if (argc == 3 && std::string(argv[1]) == "--aggregate-v2") {
-            check(fs::create_directory(root), "fresh aggregate test directory required");
-            run_aggregation_v2(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
-        }
-        if (argc == 3 && std::string(argv[1]) == "--legacy-plan-fixture") {
-            check(fs::create_directory(root), "fresh bound test directory required");
-            run_bound_contract(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
-        }
+
+
         if (argc == 4 && std::string(argv[1]) == "--consumer-state") {
             cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]));
             std::cout << client.status(client.health(), {argv[3], 1, 0, 0}).state << '\n';

@@ -1,7 +1,7 @@
 #include "../registered_cluster_fixture.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "../legacy_planning_api.hpp"
+#include "../task_plan_fixture.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -163,20 +163,7 @@ void external_cluster_contract(const fs::path &root) {
             executor.query("COPY (SELECT 1::BIGINT user_id,1::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
             inputs={empty};
         }
-        auto plan=aggregate_plan(inputs,6);
-        if(scenario!=0) {
-            LogicalPlan logical;
-            const auto fields=raw_schema();
-            logical.relations={{1,"left","l",TableDefinition(inputs,fields)},
-                {2,"right","r",TableDefinition(right,fields)}};
-            const auto key=bind_column(1,"l",fields,"user_id");
-            logical.join_condition=comparison_expression("=",key,bind_column(2,"r",fields,"user_id"));
-            logical.projections={{"user_id",key,AggregateFunction::None},
-                {"left_amount",bind_column(1,"l",fields,"amount"),AggregateFunction::None},
-                {"right_amount",bind_column(2,"r",fields,"amount"),AggregateFunction::None}};
-            logical.output_schema=joined_schema();
-            plan=lower_logical_plan(logical,6,JoinStrategy::Shuffle);
-        }
+        const auto plan=scenario==0?test::aggregate_tasks(inputs,6):test::join_tasks(inputs,right,6);
         bool hash=false;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
             for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;

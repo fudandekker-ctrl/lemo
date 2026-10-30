@@ -251,7 +251,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 - PG core 补丁：Portal 策略、分派回调、业务计划标记、Executor 围栏、清理及 EXPLAIN 分派。
 - resident.c：PG hook、业务归属、权限和能力门禁、Foreign Table 元信息映射；保留改写/常量折叠前检查。
 - plan_adapter.c：PG Query/Plan/Expr → 纯 C 描述；分析阶段调用共享定型并映射结果描述，执行准备阶段转换实际计划和参数。
-- pg_adapter.cpp：owned native Query/分析描述、来源绑定、保存计划解码和 INSERT 包装；正常语义分析交固定 Binder。旧图转换及手写类型推导仅属于 tests/frontend/pg_graph_fixture.cpp，不进入生产前端。
+- pg_adapter.cpp：owned native Query/分析描述、来源绑定、保存计划解码和 INSERT 包装；正常语义分析交固定 Binder。旧图转换及手写类型推导的测试夹具也已删除；当前适配测试直接核对 NativeQuery。
 - runtime.c：Portal 私有状态、结果描述/Slot、限行/EOF、DestReceiver 调用及幂等清理，无业务 EState/PlanState。
 - pg_gateway.cpp：后端 RPC、固定上下文、查询/游标身份、批次序号、续租、取消和释放。
 - 公共模块：类型、Schema、SourceSnapshot、查询计划/表达式和协议；Stage/Task 与运行状态仍归后端。

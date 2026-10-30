@@ -1,7 +1,7 @@
 #pragma once
 // Test-local command notation. Only generated typed messages cross the network.
 #include "cspark/client/cluster.hpp"
-#include "native_query_fixture.hpp"
+#include "cspark/plan/native_query.hpp"
 #include "worker_commands_fixture.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/transport/server.hpp"
@@ -89,7 +89,7 @@ public:
             if(command=="submit"){auto sql=in.text();in.end();client.submit_sql(id,partitions,sql);}
             else {auto principal=in.text(256);auto plan=in.text(512*1024);in.end();
                 if(command=="submit_write_plan")client.submit_write(id,partitions,principal,decode_statement(plan));
-                else client.submit_plan(id,partitions,principal,test::decode_service_query_fixture(plan),command=="submit_cursor_plan");}
+                else client.submit_plan(id,partitions,principal,decode_native_query(plan),command=="submit_cursor_plan");}
             return "accepted";
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
