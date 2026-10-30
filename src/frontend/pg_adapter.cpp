@@ -23,7 +23,7 @@ struct Adapter {
     std::vector<Schema> native_schemas;
     uint32_t native_block_index=0,native_subquery_rhs=0;
     explicit Adapter(const CsparkPgQuery &query,bool analysis=false):q(query),analysis_only(analysis){
-        require(q.native_blocks && q.sources<=128 && (!q.sources || q.bindings) && q.outputs && q.outputs<=10000 && q.native_block,"invalid PG query dimensions");
+        require(q.native_blocks && q.sources<=128 && (!q.sources || q.bindings) && q.native_block,"invalid PG query dimensions");
         for(uint32_t i=0;i<q.sources;++i){auto seed=decode_source_binding(text_wire(q.bindings[i]));seeds.push_back(std::move(seed));}
     }
     static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"invalid binding wire size");return wire;}
@@ -173,9 +173,9 @@ struct Adapter {
         return {type(g.type),native_expression(g.start),native_expression(g.end),native_expression(g.step),bool(g.ordinality)};
     }
     NativeQuery composition_build() {
-        require(q.native_relations<=1 && q.native_binder_values<=1 && q.native_binder_types<=1 && q.native_with_ties<=1,"native relation/VALUES/Binder marker");
+        require(q.native_binder_values<=1 && q.native_binder_types<=1,"native relation/VALUES/Binder marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
-        NativeQuery result;result.native_query_version=q.native_binder_values?21:(q.native_relations || q.native_binder_types)?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
+        NativeQuery result;result.native_query_version=q.native_binder_values?21:q.native_binder_types?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;require(b.with_ties<=1,"native WITH TIES marker ABI");out.with_ties=b.with_ties;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
@@ -243,7 +243,7 @@ struct Adapter {
             if(b.parent || b.subqueries)result.native_query_version=std::max(result.native_query_version,20u);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
-        if(q.native_with_ties)result.native_query_version=23;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
     }
 
 

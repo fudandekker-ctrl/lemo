@@ -179,7 +179,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); plan.result_sql = r.quoted();
     r.field("strategy"); plan.strategy_reason = r.quoted();
     r.field("snapshots"); const auto snapshots = r.count();
-    if (version >= 3) { r.field("result_port"); plan.result_port = r.number(); }
+    r.field("result_port"); plan.result_port = r.number();
     for (uint64_t i = 0; i < snapshots; ++i) {
         r.field("snapshot"); SourceSnapshot s; s.table_id = r.quoted();
         s.catalog_revision = static_cast<int64_t>(r.number(INT64_MAX));
@@ -197,18 +197,16 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         }
         for (unsigned reserved = 0; reserved < 3; ++reserved)
             require(r.schema().empty(), "retired SQL-stage schema must be empty");
-        if (version >= 3) {
-            if (version >= 13) { r.field("native_plan"); const auto payload = r.quoted();
-                if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload); }
-            r.field("local_plan"); const auto fragment = r.quoted();
-            if (s.native_fragment) require(fragment.empty(), "mixed native/local Stage");
-            else s.local_plan = decode_local_plan(fragment);
-            r.field("exchanges"); auto count = r.count();
-            for (uint64_t j = 0; j < count; ++j) {
-                r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
-                exchange.kind = static_cast<ExchangeKind>(r.number(version>=12?3:2)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
-                s.exchanges.push_back(exchange);
-            }
+        if (version >= 13) { r.field("native_plan"); const auto payload = r.quoted();
+            if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload); }
+        r.field("local_plan"); const auto fragment = r.quoted();
+        if (s.native_fragment) require(fragment.empty(), "mixed native/local Stage");
+        else s.local_plan = decode_local_plan(fragment);
+        r.field("exchanges"); auto count = r.count();
+        for (uint64_t j = 0; j < count; ++j) {
+            r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
+            exchange.kind = static_cast<ExchangeKind>(r.number(version>=12?3:2)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
+            s.exchanges.push_back(exchange);
         }
         r.field("tasks"); const auto tasks = r.count();
         for (uint64_t j = 0; j < tasks; ++j) {
@@ -225,7 +223,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     const auto stage = static_cast<uint32_t>(r.number());
                     const auto task = static_cast<uint32_t>(r.number());
                     input.producer = ProducerPartition{stage, task, static_cast<uint32_t>(r.number())};
-                    if (version >= 3) input.producer->port = r.number();
+                    input.producer->port = r.number();
                 } else throw std::runtime_error("saved plan: unknown source");
                 if (version >= 5) {
                     r.field("range");
@@ -236,22 +234,20 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 }
                 t.inputs.push_back(input);
             }
-            if (version >= 3) {
-                r.field("input_ports"); auto count = r.count();
-                for (uint64_t k = 0; k < count; ++k) {
-                    r.field("input_port"); PlanInputPort port; port.port = r.number();
-                    port.kind = static_cast<PartitionReadKind>(r.number(version >= 7 ? 8 : (version >= 6 ? 6 : 4))); port.exchange = r.number();
-                    auto size = r.count();
-                    for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
-                    if(version>=9){const bool grouped=r.number(1);const auto group=r.number();if(grouped)port.read_group=group;else require(!group,"group on ungrouped read");}
-                    t.input_ports.push_back(std::move(port));
-                }
-                r.field("output_ports"); count = r.count();
-                for (uint64_t k = 0; k < count; ++k) {
-                    r.field("output_port"); TaskOutputPort port; port.port = r.number();
-                    port.layout = static_cast<OutputLayout>(r.number(version>=12?2:1)); port.buckets = r.number(max_entries);
-                    port.partition = r.number(); port.key_field = r.number(); t.output_ports.push_back(port);
-                }
+            r.field("input_ports"); auto count = r.count();
+            for (uint64_t k = 0; k < count; ++k) {
+                r.field("input_port"); PlanInputPort port; port.port = r.number();
+                port.kind = static_cast<PartitionReadKind>(r.number(version >= 7 ? 8 : (version >= 6 ? 6 : 4))); port.exchange = r.number();
+                auto size = r.count();
+                for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
+                if(version>=9){const bool grouped=r.number(1);const auto group=r.number();if(grouped)port.read_group=group;else require(!group,"group on ungrouped read");}
+                t.input_ports.push_back(std::move(port));
+            }
+            r.field("output_ports"); count = r.count();
+            for (uint64_t k = 0; k < count; ++k) {
+                r.field("output_port"); TaskOutputPort port; port.port = r.number();
+                port.layout = static_cast<OutputLayout>(r.number(version>=12?2:1)); port.buckets = r.number(max_entries);
+                port.partition = r.number(); port.key_field = r.number(); t.output_ports.push_back(port);
             }
             s.tasks.push_back(std::move(t));
         }
