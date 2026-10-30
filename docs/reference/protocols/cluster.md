@@ -81,7 +81,7 @@ Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务按需结果分
 
 ## 扫描规划配置
 
-`coordinator-serve` 可指定 `--scan-max-bytes BYTES`（默认 134217728）、`--scan-open-cost-bytes BYTES`（默认 4194304）、`--scan-min-partitions N`（默认 0，最多 10000）。配置应用于正常 PG 的固定来源 lowering 及 SQL 兼容编译回调，服务启动后捕获固定值。`sql`/`explain` 命令也可使用这三个选项。
+`coordinator-serve` 可指定 `--scan-max-bytes BYTES`（默认 134217728）、`--scan-open-cost-bytes BYTES`（默认 4194304）、`--scan-min-partitions N`（默认 0，最多 10000）。配置应用于 NativeQuery 的固定来源规划，服务启动后捕获固定值；旧 SQL 编译回调及独立 `sql`/`explain` 命令均已删除。
 
 扫描期望并行度与 Shuffle 的 --partitions 分开；目标大小与文件分组/已有行组范围共用，但不是实际任务数或磁盘/网络字节硬上限。未知元数据回退、不可拆文件、默认行组元数据收集门槛与恢复规则见 [执行计划](execution-plan.md)。未从实时 Worker 数动态重规划，不宣称性能收益已验证。
 

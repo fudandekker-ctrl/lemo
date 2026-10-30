@@ -12,6 +12,7 @@ import time
 import duckdb
 import grpc
 from grpc_transport import channel, call as typed_call, _messages
+from rpc_fixture import convert,values
 
 binary=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
@@ -84,13 +85,16 @@ try:
     db=duckdb.connect()
     data=root/'data.parquet'
     db.execute(f"COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
+    fixture_query=root/'fixture.native'
+    subprocess.run([str(fixture),'--query-plan',str(fixture_query)],check=True)
+    fixture_message=convert('decode-plan',fixture_query.read_bytes(),values().NativeQuery)
     coor,address,_=start([fixture,root/'fixture',data],root/'fixture','coordinator')
     # Existing service paths are never owned by a submitted query or release.
-    cli('cluster-submit',address,'rpc','--sql','fast',ok=False)
+    cli('cluster-submit',address,'rpc','--native-query',fixture_query,'--principal','fast',ok=False)
     cli('cluster-release',address,'rpc',ok=False)
     assert next((root/'fixture').glob('session-*/rpc')).is_dir()
     # Query may wait for a node to join; clients never send a Worker list.
-    cli('cluster-submit',address,'before-join','--sql','fast')
+    cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','fast')
     assert state(address,'before-join')=='running'
     w1,e1,_=worker(address,'w1');w2,e2,_=worker(address,'w2')
     wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
@@ -98,15 +102,15 @@ try:
     initial_job=next((root/'fixture').glob('session-*/before-join'))
     initial_control=json.loads((initial_job/'coordinator-timings.json').read_text())['control']
     assert initial_control['phases']['result_status']['calls']==2,initial_control
-    cli('cluster-submit',address,'before-join','--sql','fast') # exact retry is idempotent
-    cli('cluster-submit',address,'before-join','--sql','slow',ok=False)
-    # Admission order alone does not block capacity while an earlier compiler waits.
-    cli('cluster-submit',address,'gated','--sql','gated')
-    cli('cluster-submit',address,'gated-second','--sql','gated')
+    cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','fast') # exact retry is idempotent
+    cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','slow',ok=False)
+    # Admission order alone does not block capacity while an earlier resolver waits.
+    cli('cluster-submit',address,'gated','--native-query',fixture_query,'--principal','gated')
+    cli('cluster-submit',address,'gated-second','--native-query',fixture_query,'--principal','gated')
     wait(lambda: state(address,'gated')=='running' and state(address,'gated-second')=='running')
-    # Both earlier callers are blocked in the real fixture compiler. A third
+    # Both earlier callers are blocked in the real fixture resolver. A third
     # query must finish before either gate opens, not just eventually converge.
-    cli('cluster-submit',address,'bypass-idle','--sql','fast')
+    cli('cluster-submit',address,'bypass-idle','--native-query',fixture_query,'--principal','fast')
     finish(address,'bypass-idle')
     assert state(address,'gated')=='running' and state(address,'gated-second')=='running'
     (root/'release-gate').touch()
@@ -115,8 +119,8 @@ try:
     # checks FIFO when the eligible node set changes between scheduler polls.
     initial=members(address)
     for m in initial: cli('cluster-drain',address,m['id'])
-    cli('cluster-submit',address,'fifo-first','--sql','slow-many')
-    cli('cluster-submit',address,'fifo-second','--sql','fast')
+    cli('cluster-submit',address,'fifo-first','--native-query',fixture_query,'--principal','slow-many')
+    cli('cluster-submit',address,'fifo-second','--native-query',fixture_query,'--principal','fast')
     def queued():
         text=cli('cluster-diagnostics',address)
         rows=[shlex.split(line) for line in text.splitlines() if '"fifo-' in line and line.split()[0].isdigit()]
@@ -156,19 +160,19 @@ try:
         assert control['phases']['result_status']['calls']==count,control
     wait(lambda: all(m['reserved']==0 for m in members(address)))
     # Cancel a waiting query and verify the next query can use the released queue.
-    cli('cluster-submit',address,'queue-head','--sql','slow-many')
-    cli('cluster-submit',address,'queue-cancel','--sql','fast')
+    cli('cluster-submit',address,'queue-head','--native-query',fixture_query,'--principal','slow-many')
+    cli('cluster-submit',address,'queue-cancel','--native-query',fixture_query,'--principal','fast')
     wait(lambda: '"queue-cancel"' in cli('cluster-diagnostics',address))
     cli('cluster-cancel',address,'queue-cancel');finish(address,'queue-cancel','cancelled')
     cli('cluster-cancel',address,'queue-head');finish(address,'queue-head','cancelled')
-    cli('cluster-submit',address,'after-queue-cancel','--sql','fast');finish(address,'after-queue-cancel')
+    cli('cluster-submit',address,'after-queue-cancel','--native-query',fixture_query,'--principal','fast');finish(address,'after-queue-cancel')
     for m in initial: cli('cluster-resume',address,m['id'])
     # Reuse one typed connection so CLI process startup cannot hide the brief
-    # four-reservation overlap. The real SQL workload and kill boundary stay intact.
+    # four-reservation overlap. The typed slow workload and kill boundary stay intact.
     with channel(address) as live:
         m=_messages()
         for query in ('parallel-a','parallel-b'):
-            typed_call(live,'Cluster','SubmitSql',m.SubmitSqlRequest(request_id=query,partitions=2,sql='slow'))
+            typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(request_id=query,partitions=2,principal='slow',plan=fixture_message))
         def simultaneous():
             rows=typed_call(live,'Cluster','Members').members
             if sum(row.reserved for row in rows)!=4:return None
@@ -199,8 +203,8 @@ try:
     # This is a Query cancellation check, not a CPU-execution barrier.
     with channel(address) as live:
         m=_messages()
-        submitted=typed_call(live,'Cluster','SubmitSql',m.SubmitSqlRequest(
-            request_id='cancel-running',partitions=2,sql='slow'))
+        submitted=typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(
+            request_id='cancel-running',partitions=2,principal='slow',plan=fixture_message))
         assert submitted.state=='accepted',submitted
         def cancel_capacity():
             rows=typed_call(live,'Cluster','Members').members
@@ -211,7 +215,7 @@ try:
         assert cancelled.state=='accepted',cancelled
     finish(address,'cancel-running','cancelled')
     cli('cluster-resume',address,restarted['id'])
-    cli('cluster-submit',address,'healthy','--sql','fast');finish(address,'healthy')
+    cli('cluster-submit',address,'healthy','--native-query',fixture_query,'--principal','fast');finish(address,'healthy')
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
@@ -221,10 +225,10 @@ try:
     assert not healthy_job.exists()
     cli('cluster-status',address,'healthy',ok=False)
     cli('cluster-result',address,'healthy',root/'released-result.parquet',ok=False)
-    cli('cluster-submit',address,'healthy','--sql','fast',ok=False)
+    cli('cluster-submit',address,'healthy','--native-query',fixture_query,'--principal','fast',ok=False)
     assert data.exists(), 'release deleted source data'
     # An invalid query fails explicitly and leaves healthy capacity reusable.
-    cli('cluster-submit',address,'bad','--sql','unknown');finish(address,'bad','failed')
+    cli('cluster-submit',address,'bad','--native-query',fixture_query,'--principal','unknown');finish(address,'bad','failed')
     stop(w1);stop(w2);stop(coor)
     # Public CLI submits owned plans; separate processes, two files and NULL semantics.
     a=root/'orders-a.parquet';b=root/'orders-b.parquet'

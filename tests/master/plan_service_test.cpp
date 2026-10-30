@@ -47,7 +47,7 @@ int main() {
         block.projections={{"total",boundary}};block.output_schema={{1,"total",{TypeKind::Decimal,38,0},true}};
         plan.relational->output_schema=block.output_schema;
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolutions{0};
-        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal) {
                 ++resolutions;
                 if(principal=="unsupported")throw std::invalid_argument("fixture unsupported planning expression");
@@ -303,7 +303,7 @@ int main() {
         // The lease sweeper uses the same release path without a client RPC.
         fs::path expired_record;
         {
-            ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{}, {},5000,
+            ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{},5000,
                 [](const NativeQuery &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
                 QueryConsumptionOptions{100,10,4096});
             FixtureClient expiring_client(expiring.endpoint(),1000);

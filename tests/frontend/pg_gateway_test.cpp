@@ -35,7 +35,7 @@ int main(){
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
-        ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
+        ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &p,uint32_t partitions,const std::string &role){
                 if(role!="reader")throw ClusterQueryError("42501","frontend role not authorized");
                 ++resolved;return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
@@ -134,7 +134,7 @@ int main(){
             // Export failure must not replace the original quota error.
             {std::ofstream blocked(root/"blocked-sink");blocked << "file, not directory";}
             setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"blocked-sink").c_str(),1);
-            ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{}, {},5000,
+            ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{},5000,
                 [&](const NativeQuery &p,uint32_t partitions,const std::string &){
                     return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
                 },QueryConsumptionOptions{2500,20,0},

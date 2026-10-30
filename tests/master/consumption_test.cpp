@@ -140,7 +140,7 @@ private:
     std::unique_ptr<WorkerFixture> fixture_;
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
-    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
+    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
         [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
             stage.local_plan=cspark::test::identity_fragment(raw_schema());
@@ -177,7 +177,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     call("close_result 1 \"recover\" \"rows\"");call("release \"recover\"");
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
-    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
+    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
         [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
             stage.local_plan=cspark::test::identity_fragment(raw_schema());
@@ -209,7 +209,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
                          TerminalRace::ExpireAfterPublish,TerminalRace::WorkerCancelled}) {
         const auto directory=root/std::to_string(static_cast<int>(race));
         NetworkOptions options;options.rpc_timeout_ms=5000;
-        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",{},options,10000,
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",options,10000,
             [&](const NativeQuery &,uint32_t,const std::string &) {
                 ExecutionPlan plan;plan.partition_count=1;
                 PlanStage stage;stage.operation=TaskOperation::LocalPlan;
@@ -286,7 +286,7 @@ int main(){
         retention_recovery(root/"retention-recovery",file,wire);
         retention_recovery(root/"retention-permanent",file,wire,true);
         terminal_races(root/"terminal-races",file,wire);
-        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
                 if(principal=="gated")std::this_thread::sleep_for(std::chrono::milliseconds(1200));

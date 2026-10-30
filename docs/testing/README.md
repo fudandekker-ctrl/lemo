@@ -190,3 +190,5 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
 
 旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。旧 INSERT 上下文及发布组合已删除；旧关系规划测试链已删除；原生 SQL 字符串参考解析器也已删除；只检验其准入白名单的专属用例随该模型退役，当前业务 SQL 的准入由 PG 测试维护。
+
+SQL compatibility 测试链已删除。cluster_service 与显式跨主机 scheduler 场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 沿生产协议续租。源 SQL 解析仅由 PG 测试覆盖。失效的 test_typed_recovery.py 不再保留；独立检查当前活查询的输出失效修复与 master 退出后查询失败，不能把旧磁盘恢复脚本视为当前能力。

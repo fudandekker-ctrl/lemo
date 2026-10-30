@@ -46,7 +46,7 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 
 统一 runner 负责依赖来源预检、构建及测试环境，不直接运行独立测试脚本绕过它。
 
-测试脚本显式部署独立 catalog、master、worker、frontend 后，再启动 Web 验证。它检查原生 PG 查询、同一 postmaster、任务/历史关联、外部 PG 查询可观测、Web 退出后集群仍存活，并最终清理自己的测试服务。测试数据初始化由 `metadata_seed_fixture` 完成，业务 SQL 使用常驻 PG/master。旧测试脚本名 `test_console.py` / `test_console_catalog.py` 转发到此验证，不再启动旧控制台。
+测试脚本显式部署独立 catalog、master、worker、frontend 后，再启动 Web 验证。它检查原生 PG 查询、同一 postmaster、任务/历史关联、外部 PG 查询可观测、Web 退出后集群仍存活，并最终清理自己的测试服务。测试数据初始化由 `metadata_seed_fixture` 完成，业务 SQL 使用常驻 PG/master。重复脚本入口 `test_console.py` / `test_console_catalog.py` 已删除，仅保留 `test_console_resident.py`。
 
 底层 fixture 的 `--preview` 是显式保留独立示例集群的调试能力，不是普通 runner 验收步骤；需要使用时应先确认 runner 是否提供对应入口，不能据此绕过统一预检。Web 本身不管理集群服务。验证为同机真实独立进程，不代表物理多机或生产容量验证。
 

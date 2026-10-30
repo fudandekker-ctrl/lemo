@@ -83,13 +83,11 @@ public:
             for(uint32_t i=0;i<count;++i)names.push_back(in.text(256));in.end();std::vector<std::string> bindings;
             for(const auto &binding:client.read_context(principal,names))bindings.push_back(encode_source_binding(binding));return encode_read_context(bindings);
         }
-        if(command=="submit" || command=="submit_plan" || command=="submit_cursor_plan" || command=="submit_write_plan") {
-            if(command!="submit")wire_text::require(in.number(1)==1,"fixture submit version");
-            auto id=in.text(80);auto partitions=in.number(10000);
-            if(command=="submit"){auto sql=in.text();in.end();client.submit_sql(id,partitions,sql);}
-            else {auto principal=in.text(256);auto plan=in.text(512*1024);in.end();
-                if(command=="submit_write_plan")client.submit_write(id,partitions,principal,decode_statement(plan));
-                else client.submit_plan(id,partitions,principal,decode_native_query(plan),command=="submit_cursor_plan");}
+        if(command=="submit_plan" || command=="submit_cursor_plan" || command=="submit_write_plan") {
+            wire_text::require(in.number(1)==1,"fixture submit version");
+            auto id=in.text(80);auto partitions=in.number(10000);auto principal=in.text(256);auto plan=in.text(512*1024);in.end();
+            if(command=="submit_write_plan")client.submit_write(id,partitions,principal,decode_statement(plan));
+            else client.submit_plan(id,partitions,principal,decode_native_query(plan),command=="submit_cursor_plan");
             return "accepted";
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {

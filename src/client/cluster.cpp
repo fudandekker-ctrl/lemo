@@ -34,10 +34,6 @@ void ClusterClient::submit_write(const std::string &id,uint32_t partitions,const
     *request.mutable_query()=protobuf::to_wire(plan.query);*request.mutable_target()=protobuf::to_wire(*plan.insert_target);
     accepted(call<wire::Ack>(request,&wire::Cluster::Stub::SubmitWritePlan),"accepted");
 }
-void ClusterClient::submit_sql(const std::string &id,uint32_t partitions,const std::string &sql) {
-    wire::SubmitSqlRequest request;request.set_request_id(id);request.set_partitions(partitions);request.set_sql(sql);
-    accepted(call<wire::Ack>(request,&wire::Cluster::Stub::SubmitSql),"accepted");
-}
 QueryStatus ClusterClient::query_status(const std::string &id) {
     auto value=protobuf::from_wire(call<wire::QueryStatus>(query_id(id),&wire::Cluster::Stub::QueryStatus));
     wire_text::require(value.id==id,"query status identity mismatch");return value;

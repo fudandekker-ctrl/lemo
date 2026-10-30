@@ -1,5 +1,7 @@
 # frontend–master 类型化查询与结果接口
 
+旧 SubmitSql RPC 与 SQL 字符串编译回调已删除；未升级的客户端调用该旧方法会被拒绝，不回退到查询编译。当前提交接口只接收带 principal 的 NativeQuery/Statement。
+
 内部接口由 `proto/transport.proto` 的 `Cluster` 服务和 `proto/values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
 ## 计划提交与固定来源
@@ -10,7 +12,6 @@
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | request_id、partitions、principal、NativeQuery | accepted |
 | SubmitWritePlan | request_id、partitions、principal、输入 NativeQuery、目标 SourceBinding | accepted |
-| SubmitSql | request_id、partitions、SQL；仅显式 SQL compatibility 配置 | accepted |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | QueryArtifact | request_id | state、detail、key、bytes、sha256 |
@@ -505,7 +506,7 @@ OFFSET/COUNT仍在原scope绑定，公共builder用完整ORDER的原生排名组
 
 ## 分区结果与结果游标
 
-SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是消费 token，bytes/sha256 绑定分区清单，不提供合并文件下载。原整文件交付仍由 SubmitPlan/SubmitSql 明确选择，不因下载失败自动换方式重新执行。
+SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是消费 token，bytes/sha256 绑定分区清单，不提供合并文件下载。原整文件交付仍由 SubmitPlan 明确选择，不因下载失败自动换方式重新执行。
 
 保留清单绑定 Query、结果 Task Attempt、输出序号、owner/incarnation/key/bytes/SHA-256，最多 10000 条/4 MiB；它只证明已发布选择，消费还须核对原 Worker 租约及 payload。保留准备在 Publishing 围栏之前；明确不可用可按原 Attempt 预算失效重算。清单发布后不因消费失败重算，避免已经返回的行重复。
 

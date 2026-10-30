@@ -205,7 +205,7 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-无调用方的 `compile_sql` 已删除；bind_sql 留在 frontend，经专用 libpq 连接取得 NativeQuery 并核对固定来源。native_entry_options 注入 master 的 Auto Join/Scan 策略，compile_native_entry 只接受原生查询，不重试旧编译器。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也已删除；transaction/append.hpp 继续维护表提交自身接口。
+旧 `compile_sql`、`bind_sql` 及仅承载 C++ libpq 编译包装的 cspark_frontend 构建目标已删除；生产 PG 模块与 cspark_frontend_runtime 保留。native_entry_options 注入 master 的 Auto Join/Scan 策略，compile_native_entry 只接受原生查询，不重试旧编译器。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也已删除；transaction/append.hpp 继续维护表提交自身接口。
 
 ## iceberg-cpp 独立构建
 
@@ -399,3 +399,9 @@ Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 S
 测试专用 `native_entry_fixture`、`compile_native_sql` 及手写 DuckDB SQL 准入器均已删除。PG 测试的计划说明调用生产 master 的 ExplainPlan；策略重放启动生产 master 与 join-worker，并用 cluster-sql 提交。Join、扫描和 AQE 合同测试构造显式 NativeQuery，调用当前生产编译器。少数 DuckDB 内核专用函数的 Stage 切分测试直接构造内核计划，不提供 SQL 准入、CLI 或查询提交入口。`tools/catalog.py` 仅解析挂接元信息，使用 SourceBinding 导出格式，不再拼装查询执行命令。
 
 旧 `CSPARK_INSERT_CONTEXT`、InsertRecoveryContext 及其保存/读取、发布回调只剩自测，已与 cspark_legacy_entry_fixture 一并删除。原生表输出的计算/目标 Schema 分离、端口、字段 ID、格式往返和拒绝边界由 native_insert_contract 测试直接使用生产 master/native_planning 核对，不依赖旧规划器或事务恢复夹具；常驻 INSERT 的真实提交与持久回执仍由原有生产实现负责。
+
+### 单一查询提交合同
+
+ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标），不再提供 ClusterCompiler/SubmitSql 分支。CLI 的 cluster-submit/cluster-sql 均要求 --native-query 和 --principal；业务 SQL 的解析、权限及绑定仍由常驻 PG 完成。Query 始终持有有效原生计划，消费租约和结果 Schema 沿同一 typed 路径处理；状态查询续租，取消、Attempt 选择和发布裁决保持既有机制。
+
+调度服务 fixture 通过测试身份选择慢任务、门闩与任务数场景，提交有效 NativeQuery，不解析场景 SQL；FIFO、资源重叠、Worker 丢失与取消断言保留。已失效的 test_typed_recovery.py 及两个控制台转发脚本已删除；当前查询不支持重启恢复，活查询的依赖修复测试继续保留。

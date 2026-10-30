@@ -134,14 +134,11 @@ def call(connection, command, body='', timeout=5):
                     format_response=lambda r:r.state
                 elif verb in ('drain','resume'):
                     method='DrainWorker';request=m.DrainWorkerRequest(worker_id=t.text(),enabled=verb=='drain');format_response=lambda r:r.state
-                elif verb in ('submit','submit_plan','submit_cursor_plan','submit_write_plan'):
-                    if verb!='submit':assert t.number()==1
-                    args=dict(request_id=t.text(),partitions=t.number())
-                    if verb=='submit':method='SubmitSql';request=m.SubmitSqlRequest(**args,sql=t.text())
-                    else:
-                        args['principal']=t.text();text=t.text()
-                        if verb=='submit_write_plan':method='SubmitWritePlan';request=convert('decode-statement',text,m.SubmitWritePlanRequest);request.request_id=args['request_id'];request.partitions=args['partitions'];request.principal=args['principal']
-                        else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.NativeQuery))
+                elif verb in ('submit_plan','submit_cursor_plan','submit_write_plan'):
+                    assert t.number()==1
+                    args=dict(request_id=t.text(),partitions=t.number(),principal=t.text());text=t.text()
+                    if verb=='submit_write_plan':method='SubmitWritePlan';request=convert('decode-statement',text,m.SubmitWritePlanRequest);request.request_id=args['request_id'];request.partitions=args['partitions'];request.principal=args['principal']
+                    else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.NativeQuery))
                     format_response=lambda r:r.state
                 elif verb=='read_context':
                     assert t.number()==1;principal=t.text();names=[t.text() for _ in range(t.number())]

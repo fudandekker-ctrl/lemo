@@ -103,11 +103,9 @@ void run(const fs::path &root) {
     const TableCatalog fixed{{"orders", table}};
     const auto request = request_for_source(schema, snapshot);
     const auto wire = encode_native_analysis(request);
-    std::atomic<unsigned> compiled{0}, lowered{0}, written{0}, described{0}, contexts{0};
+    std::atomic<unsigned> lowered{0}, written{0}, described{0}, contexts{0};
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master",
-        [&](const std::string &, uint32_t) -> ExecutionPlan {
-            ++compiled; throw std::runtime_error("Describe reached SQL compiler");
-        }, {}, 5000,
+        {}, 5000,
         [&](const NativeQuery &, uint32_t, const std::string &) -> ExecutionPlan {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
@@ -229,7 +227,7 @@ void run(const fs::path &root) {
     require(context.size()==1 && encode_source_binding(context[0])==encode_source_binding(source_binding("orders",table)),
             "Describe integration changed the explicit fixed read-context contract");
     rejected_rpc([&] {client.read_context("forbidden",{"orders"});});
-    require(compiled == 0 && lowered == 0 && written == 0 && contexts == 2,
+    require(lowered == 0 && written == 0 && contexts == 2,
             "Describe invoked execution or implicitly refreshed source contexts");
     check_no_execution(client, root / "master", initial_files);
     require(!fs::exists(absent), "analysis read or generated source data");

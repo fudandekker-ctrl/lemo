@@ -61,13 +61,6 @@ cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp
 target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
 
 # Existing roles: compilation, worker execution and master control.
-# Compile-only libpq client uses the official resident frontend.
-cspark_module(cspark_frontend src/frontend/sql.cpp)
-execute_process(COMMAND "${CSPARK_PG_FRONTEND_DEPS}/install/bin/pg_config" --includedir
-  OUTPUT_VARIABLE CSPARK_PG_CLIENT_INCLUDE OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-find_library(CSPARK_PQ_LIBRARY NAMES pq PATHS "${CSPARK_PG_FRONTEND_DEPS}/install/lib" NO_DEFAULT_PATH REQUIRED)
-target_include_directories(cspark_frontend SYSTEM PRIVATE "${CSPARK_PG_CLIENT_INCLUDE}")
-target_link_libraries(cspark_frontend PUBLIC cspark_frontend_runtime "${CSPARK_PQ_LIBRARY}")
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
@@ -99,7 +92,7 @@ target_link_libraries(cspark_transaction PUBLIC cspark_table)
 # Current cross-role convenience entry points, not role-owned services.
 cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp src/cli/worker_host.cpp)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
-target_link_libraries(cspark_entry PUBLIC cspark_frontend cspark_master cspark_transaction cspark_metadata_client cspark_duckdb_planning cspark_worker)
+target_link_libraries(cspark_entry PUBLIC cspark_master cspark_transaction cspark_metadata_client cspark_duckdb_planning cspark_worker)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)
 target_compile_options(cspark PRIVATE -Wall -Wextra -Wpedantic)
@@ -122,20 +115,19 @@ function(cspark_forbid_dependencies target)
     endif()
   endwhile()
 endfunction()
-set(cspark_role_targets cspark_pg cspark_frontend_runtime cspark_frontend cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_duckdb_planning)
+set(cspark_role_targets cspark_pg cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_duckdb_planning)
 foreach(foundation cspark_cluster_client cspark_common cspark_storage_base cspark_transport cspark_query_protocol cspark_query_plan cspark_protocol cspark_plan)
   cspark_forbid_dependencies(${foundation} ${cspark_role_targets} cspark_executor)
 endforeach()
-cspark_forbid_dependencies(cspark_duckdb_planning cspark_pg cspark_frontend_runtime cspark_frontend
+cspark_forbid_dependencies(cspark_duckdb_planning cspark_pg cspark_frontend_runtime
   cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_executor)
 cspark_forbid_dependencies(cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_executor cspark_entry)
-cspark_forbid_dependencies(cspark_frontend cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_executor cspark_entry)
 cspark_forbid_dependencies(cspark_master_planning ${cspark_role_targets} cspark_executor)
 cspark_forbid_dependencies(cspark_worker_client ${cspark_role_targets} cspark_executor)
-cspark_forbid_dependencies(cspark_master cspark_frontend cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry)
-cspark_forbid_dependencies(cspark_worker cspark_frontend cspark_master cspark_catalog cspark_table cspark_transaction cspark_entry)
-cspark_forbid_dependencies(cspark_catalog cspark_frontend cspark_master cspark_worker cspark_table cspark_transaction cspark_executor cspark_entry)
-cspark_forbid_dependencies(cspark_transaction cspark_frontend cspark_master cspark_worker cspark_entry)
+cspark_forbid_dependencies(cspark_master cspark_frontend_runtime cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry)
+cspark_forbid_dependencies(cspark_worker cspark_frontend_runtime cspark_master cspark_catalog cspark_table cspark_transaction cspark_entry)
+cspark_forbid_dependencies(cspark_catalog cspark_frontend_runtime cspark_master cspark_worker cspark_table cspark_transaction cspark_executor cspark_entry)
+cspark_forbid_dependencies(cspark_transaction cspark_frontend_runtime cspark_master cspark_worker cspark_entry)
 
 include(CTest)
 set(CSPARK_S3_TEST_PYTHON "" CACHE FILEPATH "Pinned Python with grpcio/Protobuf and integration fixtures")

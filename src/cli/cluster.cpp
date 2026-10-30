@@ -5,7 +5,6 @@
 #include "cluster.hpp"
 #include "worker_host.hpp"
 #include "cspark/master/query_service.hpp"
-#include "cspark/frontend/sql.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/query.hpp"
@@ -63,7 +62,7 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--join-strategy auto|shuffle|broadcast-right] [--aqe on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--aqe on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
@@ -72,7 +71,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
-        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;cspark::ScanPlanningOptions scan;bool sql_compat=false;std::set<std::string> roles;
+        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;cspark::ScanPlanningOptions scan;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
@@ -115,7 +114,6 @@ bool run_cluster_cli(int argc,char **argv) {
                 else scan.minimum_partitions=static_cast<uint32_t>(bytes);
             }
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
-            else if(option=="--sql-compat"){require(value=="on","--sql-compat requires on");sql_compat=true;}
             else {
                 require(option=="--table" || option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
@@ -134,7 +132,6 @@ bool run_cluster_cli(int argc,char **argv) {
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         scan.validate();
-        require(!sql_compat || shared_tables.empty(),"shared tables require the typed frontend");
         for(auto &entry:tables)entry.second=shared_tables.count(entry.first) ?
             cspark::discover_shared_parquet_table(entry.second.files) :
             cspark::discover_parquet_table(entry.second.files);
@@ -154,11 +151,6 @@ bool run_cluster_cli(int argc,char **argv) {
             cspark::CatalogClient catalog(*catalog_endpoint);cspark::LocalFileIO io;cspark::IcebergTableFormat format(extensions);
             return cspark::ScanPlanner(catalog,format,io).pin(remote->second,revision).table;
         };
-        cspark::ClusterCompiler compiler;
-        if(sql_compat) {
-            require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables,scan,native_optimizer,strategy](const std::string &sql,uint32_t partitions){return cspark::compile_native_entry(cspark::bind_sql(sql,tables),tables,partitions,cspark::native_entry_options(strategy,scan,native_optimizer));};
-        }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
@@ -181,7 +173,7 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         execution_options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
-        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,member_lease_ms,
+        cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::SourceBinding> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
@@ -266,26 +258,19 @@ bool run_cluster_cli(int argc,char **argv) {
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR REQUEST_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
-        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID (--sql SQL | --native-query FILE --principal ROLE) [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
-        std::string sql,principal; fs::path bound_path; uint32_t partitions=2;
+        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID --native-query FILE --principal ROLE [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
+        std::string principal; fs::path bound_path; uint32_t partitions=2;
         for (int i=4;i<argc;i+=2) {
             const std::string key=argv[i],value=argv[i+1];
-            if (key=="--sql" && sql.empty()) sql=value;
-            else if(key=="--native-query" && bound_path.empty()) bound_path=value;
+            if(key=="--native-query" && bound_path.empty()) bound_path=value;
             else if(key=="--principal" && principal.empty()) principal=value;
             else if (key=="--partitions") {
                 const auto p=std::from_chars(value.data(),value.data()+value.size(),partitions);
                 require(p.ec==std::errc{} && p.ptr==value.data()+value.size() && partitions>0 && partitions<=10000,"invalid partitions");
             } else throw std::invalid_argument("unknown query option");
         }
-        require(sql.empty()!=bound_path.empty(),"exactly one of --sql or --native-query required");
-        require(bound_path.empty()?principal.empty():!principal.empty(),"native query requires principal; SQL compatibility does not accept principal");
-        const auto wire=[&] {
-            if(bound_path.empty())return std::string{};
-            const auto query=cspark::read_native_query(bound_path);
-            require(query.native_query,"normal cluster submission requires native query; historical saved plans are no longer supported");
-            return cspark::encode_native_query(query);
-        }();
+        require(!bound_path.empty() && !principal.empty(),"native query and principal required");
+        const auto query=cspark::read_native_query(bound_path);
         fs::path destination;
         std::string id=argv[3];
         if (command=="cluster-sql") {
@@ -294,8 +279,7 @@ bool run_cluster_cli(int argc,char **argv) {
             id="cli-"+std::to_string(::getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         }
         cspark::ClusterClient client(coordinator,3000);
-        if(bound_path.empty())client.submit_sql(id,partitions,sql);
-        else client.submit_plan(id,partitions,principal,cspark::read_native_query(bound_path));
+        client.submit_plan(id,partitions,principal,query);
         std::cout<<"accepted request_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {

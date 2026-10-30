@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/master/planning.hpp"
-#include "cspark/frontend/sql.hpp"
 #include "cspark/native_planning/query.hpp"
 
 namespace cspark {

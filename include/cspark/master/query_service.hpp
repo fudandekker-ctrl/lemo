@@ -8,8 +8,6 @@
 #include <stdexcept>
 
 namespace cspark {
-// The caller owns SQL semantics; this module only manages queries and execution.
-using ClusterCompiler = std::function<ExecutionPlan(const std::string &, uint32_t)>;
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
 using ClusterPlanResolver = std::function<ExecutionPlan(const NativeQuery &, uint32_t, const std::string &)>;
 using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
@@ -31,7 +29,7 @@ struct QueryConsumptionOptions {
     int sweep_ms = 250;
     // Current-service on-demand result partitions, including in-flight downloads.
     // Released after the cursor drops/deletes each partition. Metadata, Worker
-    // retained payloads, spill and legacy results have separate ownership.
+    // retained payloads, spill and merged result files have separate ownership.
     uint64_t result_staging_bytes = 8ULL * 1024 * 1024 * 1024;
 };
 struct ClusterCatalogSource {
@@ -40,7 +38,7 @@ struct ClusterCatalogSource {
 class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
-                        ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 60000,
+                        NetworkOptions options = {}, int lease_ms = 60000,
                         ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;

@@ -1,12 +1,19 @@
 #include "../task_plan_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include <fstream>
 #include "cspark/master/query_service.hpp"
 #include "cspark/executor/executor.hpp"
 #include <iostream>
 #include <thread>
-// Deliberately long Worker SQL exists only in this test compiler, never in the public PG frontend.
+// Named fault scenarios use typed plans and the same production service/Worker.
 int main(int argc,char **argv) {
     if (argc!=3 && argc!=4) return 2;
     try {
+        const auto query=cspark::test::scan_query_fixture("fixture",cspark::TableDefinition({},cspark::raw_schema()));
+        if(argc==3 && std::string(argv[1])=="--query-plan") {
+            std::ofstream out(argv[2]);out<<cspark::encode_native_query(query);
+            if(!out)throw std::runtime_error("cannot write fixture query");return 0;
+        }
         if (argc==4 && std::string(argv[1])=="--check-result") {
             cspark::DuckDBExecutor db(std::string(argv[2])+".spill", {1,64000000,{}});
             const auto expected=std::stoull(argv[3]);
@@ -29,27 +36,28 @@ int main(int argc,char **argv) {
             db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO " + cspark::sql_string(file.string()) + " (FORMAT PARQUET)");
         }
         cspark::NetworkOptions options; options.rpc_timeout_ms=1000; options.admission_timeout_ms=15000;
-        cspark::ClusterQueryService service({host,0},host,argv[1],
-            [file=std::filesystem::path(argv[2])](const std::string &sql,uint32_t partitions) {
-                if (sql!="slow" && sql!="fast" && sql!="gated" && sql!="slow-many" && sql!="many") throw std::invalid_argument("unknown fixture");
-                if (sql=="gated") {
+        cspark::ClusterQueryService service({host,0},host,argv[1],options,1500,
+            [file=std::filesystem::path(argv[2]),query](const cspark::NativeQuery &submitted,uint32_t partitions,const std::string &scenario) {
+                if(cspark::encode_native_query(submitted)!=cspark::encode_native_query(query))throw std::invalid_argument("unknown fixture query");
+                if (scenario!="slow" && scenario!="fast" && scenario!="gated" && scenario!="slow-many" && scenario!="many") throw std::invalid_argument("unknown fixture");
+                if (scenario=="gated") {
                     const auto gate = file.parent_path()/"release-gate";
                     const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(10);
                     while (!std::filesystem::exists(gate)) {
-                        if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("test compiler gate deadline");
+                        if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("test resolver gate deadline");
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
                 }
                 cspark::ExecutionPlan plan; cspark::PlanStage stage;
                 stage.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
-                if(sql=="slow" || sql=="slow-many")cspark::test::slow_fragment(*stage.local_plan,500000000);
-                uint32_t count=sql=="slow-many"?8:2;
-                if(sql=="many") {
+                if(scenario=="slow" || scenario=="slow-many")cspark::test::slow_fragment(*stage.local_plan,500000000);
+                uint32_t count=scenario=="slow-many"?8:2;
+                if(scenario=="many") {
                     if (!partitions || partitions>2048) throw std::invalid_argument("remote fixture partitions outside 1..2048");
                     count=partitions;
                 }
                 for(uint32_t i=0;i<count;++i)stage.tasks.push_back(cspark::test::source_task(i,{{file,{}}}));
-                if(sql=="slow" || sql=="slow-many") {
+                if(scenario=="slow" || scenario=="slow-many") {
                     cspark::LocalPlan merged;cspark::PlanTask result;std::vector<uint32_t> children;
                     for(uint32_t i=0;i<count;++i) {
                         auto source=stage;source.id=i;source.tasks={stage.tasks[i]};source.tasks[0].id=0;
@@ -66,7 +74,7 @@ int main(int argc,char **argv) {
                     plan.stages.push_back(collector);plan.result_stage=count;
                 } else plan.stages={stage};
                 return plan;
-            },options,1500);
+            });
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         while (true) std::this_thread::sleep_for(std::chrono::seconds(1));
     } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
