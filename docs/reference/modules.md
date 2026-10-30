@@ -126,18 +126,18 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
-| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；新增 `physical_*` 为尚未接入执行的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；不持有 DuckDB 对象、物理工作生成策略或物化状态 |
+| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；不持有 DuckDB 对象、物理工作生成策略或物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
 | `executor/` | `cspark_executor` | 通过 storage_base 复用有序字节流 SHA256（无 DuckDB 反向依赖）；DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
-`native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义 W02 独占会话、原生区域与多项字段绑定，以及 Source/Filter/Project 和 W03 首批 Join/complete 聚合/Sort/Limit 的 Draft 构建入口；尚未接入生产编译或 Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared，不链接 DuckDB。会话中的 DuckDB 类型不进入公共 plan 头。源码边界和未编译/测试状态见[物理计划设计](../design/physical-plan.md)。
+`native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared，不链接 DuckDB。会话中的 DuckDB 类型不进入公共 plan 头。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 
-W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧 RDD/Stage 类型保留给独立历史/专用消费者；实现和未验证范围仍归[物理计划设计](../design/physical-plan.md)。
+W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧 RDD/Stage 类型保留给独立历史/专用消费者；实现和验证范围仍归[物理计划设计](../design/physical-plan.md)。
 
-W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，不链接 DuckDB。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。未切换生产入口，未构建/测试，细节和源码对照归[物理计划设计](../design/physical-plan.md)。
+W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，不链接 DuckDB。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。生产入口已切换，细节、源码对照与验证范围归[物理计划设计](../design/physical-plan.md)。
 
 共享类型与校验不承担服务决策。`plan/bound_subquery.cpp` 校验 v6/v7 编译期作用域；`master/planning/subquery_lowering.cpp` 拥有该语义的必须降低，frontend 不链接 master 规划实现；Worker 仅拒绝未消解描述，不增加 Apply 执行能力。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。
 

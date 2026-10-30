@@ -96,7 +96,7 @@ protected:
 InputRequirements physical_input_requirements(const PhysicalNode &);
 PhysicalOutputProperties derive_physical_output_properties(const PhysicalNode &, const ChildProperties &);
 bool same_hash_contract(const HashContract &, const HashContract &);
-// Sort/Limit/Window computation equality, normalized through declared input bindings.
+// Frozen region computation equality, normalized through declared input bindings.
 // Producer identities and source positions may change; semantic values may not.
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected);
 bool distribution_satisfies(const OutputProperties &, const DistributionRequirement &);

@@ -189,6 +189,36 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
                 left[i].nulls_first != right[i].nulls_first || !same_comparison(left[i].comparison,right[i].comparison)) return false;
         return true;
     };
+    const auto same_keys = [&](const PhysicalKey &left, const PhysicalKey &right) {
+        if (left.size() != right.size()) return false;
+        for (size_t i = 0; i < left.size(); ++i)
+            if (!same_key(left[i], right[i])) return false;
+        return true;
+    };
+    if (frozen.kind() == PhysicalNodeKind::PartitionLocal) {
+        const auto &a = dynamic_cast<const PartitionLocalNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const PartitionLocalNode &>(selected).parameters();
+        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order)) return false;
+        for (size_t i = 0; i < a.steps.size(); ++i)
+            if (a.steps[i].kind != b.steps[i].kind || !(a.steps[i].computation == b.steps[i].computation)) return false;
+        return true;
+    }
+    if (frozen.kind() == PhysicalNodeKind::Distinct) {
+        const auto &a = dynamic_cast<const DistinctNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const DistinctNode &>(selected).parameters();
+        return a.comparison == b.comparison && same_keys(a.keys, b.keys);
+    }
+    if (frozen.kind() == PhysicalNodeKind::OrderedDistinct) {
+        const auto &a = dynamic_cast<const OrderedDistinctNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const OrderedDistinctNode &>(selected).parameters();
+        return a.computation == b.computation && same_keys(a.keys, b.keys) &&
+            same_order(a.selection_order, b.selection_order);
+    }
+    if (frozen.kind() == PhysicalNodeKind::SetOperation) {
+        const auto &a = dynamic_cast<const SetOperationNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const SetOperationNode &>(selected).parameters();
+        return a.mode == b.mode && a.all == b.all && a.comparison == b.comparison;
+    }
     if (frozen.kind() == PhysicalNodeKind::Sort) {
         const auto &a=dynamic_cast<const SortNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const SortNode &>(selected).parameters();

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <set>
 #include <type_traits>
 #include <unistd.h>
 
@@ -159,6 +160,116 @@ void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &
     }
     check(rejected, "Merge template accepted a forged Partial phase");
 }
+void verify_shared_read_identities(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query = test::scan_query_fixture("l", tables.at("l"));
+    auto producer = query.native_blocks.front();
+    producer.materialized = true;
+    producer.projections[1].expression = producer.projections[0].expression;
+    NativeQueryBlock consumer;
+    consumer.inputs = {{0,1,"a",producer.output_schema},{0,1,"b",producer.output_schema}};
+    const auto column = [&](uint32_t input, const char *name) {
+        return bind_column(input, input == 1 ? "a" : "b", producer.output_schema, name);
+    };
+    consumer.joins = {{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,NativeJoinKind::Inner,comparison_expression("<",column(1,"k"),column(2,"k"))}};
+    consumer.join_root = 3;
+    consumer.projections = {{"ak",column(1,"k")},{"av",column(1,"v")},
+        {"bk",column(2,"k")},{"bv",column(2,"v")}};
+    for (const auto &item : consumer.projections)
+        consumer.output_schema.push_back({static_cast<uint32_t>(consumer.output_schema.size()+1),
+            item.name,item.expression->type,item.expression->nullable});
+    consumer.order = {{column(2,"k"),true,false},{column(1,"k"),false,false}};
+    consumer.has_slice = true; consumer.limit = 3;
+    query.native_blocks = {producer,consumer}; query.native_root = 2;
+    query.relational->output_schema = consumer.output_schema;
+    auto build = build_native_physical_query(query,tables);
+    std::set<p::ValueId> seen;
+    size_t reads = 0, boundaries = 0;
+    for (const auto &entry : build.plan.plan().nodes()) {
+        if (entry.second->kind() == p::PhysicalNodeKind::SharedBoundary) ++boundaries;
+        if (entry.second->kind() != p::PhysicalNodeKind::SharedRead) continue;
+        ++reads;
+        const auto &node = *entry.second;
+        std::map<p::ValueId,p::ValueId> identities;
+        std::set<p::ValueId> occurrence;
+        for (size_t i=0;i<node.outputs()[0].columns.size();++i) {
+            const auto source = node.inputs()[0].columns[i].value;
+            const auto target = node.outputs()[0].columns[i].value;
+            check(source != target,"SharedRead reused a producer value identity");
+            const auto previous = identities.emplace(source,target);
+            check(previous.second || previous.first->second == target,"SharedRead lost repeated-slot equality");
+            check(!seen.count(target),"different SharedRead occurrences share a value identity");
+            occurrence.insert(target);
+        }
+        seen.insert(occurrence.begin(),occurrence.end());
+    }
+    check(reads == 2 && boundaries == 1,"shared identity fixture lost one producer or two reads");
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    auto partitions = p::lower_physical_partitions(prepared);
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        return encode_native_region(*build.session,request);
+    });
+}
+void verify_closed_input_contracts(const TableCatalog &tables) {
+    namespace p=cspark::physical;
+    for(bool computed:{false,true}) {
+        auto query=test::join_query_fixture(tables,"l","r");auto &block=query.native_blocks[0];
+        auto key=test::query_column(query,1,"k");
+        if(computed)key=arithmetic_expression(ExpressionKind::Add,key,integer_expression(1));
+        block.aggregation=true;block.groups={key};block.grouping_sets={{0},{},{0}};
+        block.aggregates={{"sum",{TypeKind::Double},{cast_expression(test::query_column(query,2,"v"),{TypeKind::Double})}}};
+        test::query_outputs(query,{{"key",key},{"total",test::aggregate_reference({TypeKind::Double},1)}});
+        auto build=build_native_physical_query(query,tables);
+        bool join=false,grouped=false;
+        for(const auto &entry:build.plan.plan().nodes()) {
+            join=join||entry.second->kind()==p::PhysicalNodeKind::HashPartitionedJoin;
+            if(entry.second->kind()==p::PhysicalNodeKind::GroupingSetsAggregate) {
+                const auto &node=dynamic_cast<const p::GroupingSetsAggregateNode &>(*entry.second);
+                check(node.inputs().size()==1 && node.parameters().sets==block.grouping_sets,
+                    "GroupingSets did not retain one complete input and occurrence order");
+                const auto &key=node.parameters().aggregate.groups.at(0);
+                check(node.inputs()[0].producer==key.output && node.inputs()[0].columns.at(key.ordinal).value==key.value,
+                    "GroupingSets bound key does not match materialized input");grouped=true;
+            }
+        }
+        check(join&&grouped,"GroupingSets swallowed its Join input instead of compiling PP");
+        auto prepared=p::prepare_physical_plan(std::move(build.plan));auto partitions=p::lower_physical_partitions(prepared);
+        p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){
+            if(request.kind==p::PhysicalNodeKind::GroupingSetsAggregate) {
+                auto forged=request;forged.inputs[0].bindings.clear();bool rejected=false;
+                try{encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"GroupingSets accepted missing derived-input bindings");
+                forged=request;forged.inputs[0].port+=17;rejected=false;
+                try{encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"GroupingSets accepted a changed boundary port");
+                forged=request;forged.grouping_sets->aggregate.groups[0].output.node=p::NodeId{999999};rejected=false;
+                try{encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"GroupingSets accepted a foreign key producer with the same ValueId");
+            }
+            return encode_native_region(*build.session,request);
+        });
+    }
+    auto query=test::join_query_fixture(tables,"l","r");
+    auto inner=query.native_blocks[0];inner.parent=2;
+    inner.projections={{"n",test::query_column(query,2,"v")}};inner.output_schema={{1,"n",{TypeKind::BigInt},true}};
+    inner.has_slice=true;inner.limit=1;
+    NativeQueryBlock outer;outer.inputs={query.native_blocks[0].inputs[0]};
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
+    outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
+    outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};outer.output_schema=inner.output_schema;
+    query.native_blocks={inner,outer};query.native_root=2;query.native_query_version=20;query.relational->output_schema=outer.output_schema;
+    auto build=build_native_physical_query(query,tables);
+    bool join=false,closed=false;
+    for(const auto &entry:build.plan.plan().nodes()) {
+        join=join||entry.second->kind()==p::PhysicalNodeKind::HashPartitionedJoin;
+        closed=closed||entry.second->kind()==p::PhysicalNodeKind::ClosedSubquery;
+    }
+    check(join&&closed,"scalar closure swallowed a self-contained Join input");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));auto partitions=p::lower_physical_partitions(prepared);
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){return encode_native_region(*build.session,request);});
+}
 void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &tables) {
     namespace p = cspark::physical;
     query.native_blocks.front().grouping_sets = {{0},{}};
@@ -224,6 +335,56 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
         return encode_native_region(*build.session,request);
     });
     check(rejected,label + ": fixture did not exercise selected operator");
+}
+void verify_local_computation_contracts(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query = test::scan_query_fixture("l",tables.at("l"));
+    query.native_blocks[0].filter = comparison_expression(">",test::query_column(query,1,"v"),integer_expression(5));
+    test::query_outputs(query,{{"computed",arithmetic_expression(ExpressionKind::Add,
+        test::query_column(query,1,"v"),integer_expression(1))},{"k",test::query_column(query,1,"k")}});
+    reject_changed_computation<p::PartitionLocalNode>(query,tables,p::PhysicalNodeKind::PartitionLocal,
+        [](auto &spec) { spec.steps[0].kind = spec.steps[0].kind == p::LocalStepKind::Filter ?
+            p::LocalStepKind::Project : p::LocalStepKind::Filter; },"local step kind");
+    reject_changed_computation<p::PartitionLocalNode>(query,tables,p::PhysicalNodeKind::PartitionLocal,
+        [](auto &spec) { spec.steps.push_back(spec.steps[0]); },"local step count");
+    reject_changed_computation<p::PartitionLocalNode>(query,tables,p::PhysicalNodeKind::PartitionLocal,
+        [](auto &spec) { ++spec.steps[0].computation.region.value; },"local computation region",true);
+    query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,false}};
+    auto build = build_native_physical_query(query,tables);
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    auto partitions = p::lower_physical_partitions(prepared);
+    bool ordered = false, filter = false, project = false;
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::PartitionLocal) {
+            const auto &node = dynamic_cast<const p::PartitionLocalNode &>(*request.selected_node);
+            filter = filter || node.parameters().steps[0].kind == p::LocalStepKind::Filter;
+            project = project || node.parameters().steps[0].kind == p::LocalStepKind::Project;
+            const auto reject = [&](p::FragmentRequest forged) {
+                bool rejected = false;
+                try { encode_native_region(*build.session,forged); }
+                catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                check(rejected,"local computation accepted a changed or missing snapshot");
+            };
+            auto forged = request; forged.selected_node.reset(); reject(forged);
+            if (!node.parameters().input_order.empty()) {
+                ordered = true;
+                auto spec = node.parameters(); spec.input_order[0].descending = !spec.input_order[0].descending;
+                forged = request;
+                forged.selected_node = std::make_shared<const p::PartitionLocalNode>(node.description(),std::move(spec));
+                reject(forged);
+                spec = node.parameters(); spec.input_order[0].nulls_first = !spec.input_order[0].nulls_first;
+                forged.selected_node = std::make_shared<const p::PartitionLocalNode>(node.description(),std::move(spec));
+                reject(forged);
+                spec = node.parameters(); spec.input_order.clear();
+                auto description = node.description();
+                description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
+                forged.selected_node = std::make_shared<const p::PartitionLocalNode>(std::move(description),std::move(spec));
+                reject(forged);
+            }
+        }
+        return encode_native_region(*build.session,request);
+    });
+    check(ordered && filter && project,"local fixture did not retain Filter, Project and declared input order");
 }
 physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const TableCatalog &tables,
                                                physical::ExchangeMode mode) {
@@ -589,13 +750,45 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
         [](auto &spec) { ++spec.start.offset->region.value; },"Window offset region",true);
 
-    for (const auto &query : {sort,limit,window}) {
+    auto distinct = test::scan_query_fixture("l",tables.at("l"));
+    distinct.native_blocks[0].distinct = true;
+    reject_changed_computation<p::DistinctNode>(distinct,tables,p::PhysicalNodeKind::Distinct,
+        [](auto &spec) { spec.keys.pop_back(); },"Distinct key set");
+    auto ordered_distinct = test::scan_query_fixture("l",tables.at("l"));
+    ordered_distinct.native_blocks[0].distinct_on = {test::query_column(ordered_distinct,1,"k")};
+    ordered_distinct.native_blocks[0].order = {{test::query_column(ordered_distinct,1,"k"),false,false},
+        {test::query_column(ordered_distinct,1,"v"),true,false}};
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec) { spec.selection_order.back().descending = !spec.selection_order.back().descending; },
+        "OrderedDistinct selection direction");
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec) { spec.selection_order.back().nulls_first = !spec.selection_order.back().nulls_first; },
+        "OrderedDistinct NULL selection");
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec, const p::NodeDescription &description) {
+            const auto &input = description.inputs.front();
+            spec.keys = {{input.producer,1,input.columns[1].value}};
+        },"OrderedDistinct key");
+    auto set = test::scan_query_fixture("l",tables.at("l"));
+    NativeQueryBlock operation;
+    operation.kind = NativeQueryKind::IntersectAll; operation.left = 1; operation.right = 2;
+    operation.output_schema = set.native_blocks[0].output_schema;
+    set.native_blocks = {set.native_blocks[0],set.native_blocks[0],operation}; set.native_root = 3;
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { spec.mode = p::SetMode::Except; },"SetOperation mode");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { spec.all = !spec.all; },"SetOperation ALL");
+
+    for (const auto &query : {sort,limit,window,distinct,ordered_distinct,set}) {
         auto build = build_native_physical_query(query,tables);
         std::map<p::NodeId,p::OutputRef> original_inputs;
         for (const auto &entry : build.plan.plan().nodes())
             if (entry.second->kind() == p::PhysicalNodeKind::Sort ||
                 entry.second->kind() == p::PhysicalNodeKind::Limit ||
-                entry.second->kind() == p::PhysicalNodeKind::Window)
+                entry.second->kind() == p::PhysicalNodeKind::Window ||
+                entry.second->kind() == p::PhysicalNodeKind::Distinct ||
+                entry.second->kind() == p::PhysicalNodeKind::OrderedDistinct ||
+                entry.second->kind() == p::PhysicalNodeKind::SetOperation)
                 original_inputs.emplace(entry.first,entry.second->inputs().front().producer);
         auto prepared = p::prepare_physical_plan(std::move(build.plan));
         auto partitioned = p::lower_physical_partitions(prepared);
@@ -731,11 +924,14 @@ int main() {
         zero.native_blocks[0].has_slice = true;
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
+        verify_shared_read_identities(tables);
+        verify_closed_input_contracts(tables);
         verify_zero_column_row_domains();
         verify_seed_contracts(tables);
         verify_expression_key_contracts(tables);
         verify_input_read_contracts(join,tables);
         verify_frozen_computation_contracts(tables);
+        verify_local_computation_contracts(tables);
         reject_public_result_tampering(tables);
         reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
         reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);

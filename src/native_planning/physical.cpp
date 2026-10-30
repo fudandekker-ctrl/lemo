@@ -145,6 +145,7 @@ struct NativePlanningSession::Impl {
     bool range_sort = false;
     bool state_aggregates = false;
     std::optional<NativeQueryBlock> closed_grouping;
+    d::vector<d::ColumnBinding> closed_grouping_outputs;
     bool building_closed_grouping = false;
     detail::RowWitnesses row_witnesses;
     std::set<const d::LogicalOperator *> order_stops;
@@ -259,7 +260,9 @@ struct NativePlanningSession::Impl {
     }
     void freeze_computation(const p::PhysicalNode &node) {
         if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit &&
-            node.kind() != p::PhysicalNodeKind::Window) return;
+            node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
+            node.kind() != p::PhysicalNodeKind::OrderedDistinct && node.kind() != p::PhysicalNodeKind::SetOperation &&
+            node.kind() != p::PhysicalNodeKind::PartitionLocal) return;
         require(node.description().regions.size() == 1, "computation snapshot requires one region");
         regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
@@ -610,7 +613,7 @@ struct NativePlanningSession::Impl {
             semantic_order[result] = remap_order(input_order, result, columns);
         } else semantic_order[result] = {};
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
-        cut_region(op, description, path); draft.add_node(std::move(node));
+        cut_region(op, description, path); freeze_computation(*node); draft.add_node(std::move(node));
         return result;
     }
     p::OutputRef extended(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,
@@ -1159,6 +1162,13 @@ struct NativePlanningSession::Impl {
                 for (size_t i = 0; same && i < frozen.aggregate.groups.size(); ++i)
                     same = frozen.aggregate.groups[i].ordinal == selected.aggregate.groups[i].ordinal &&
                         frozen.aggregate.groups[i].value == selected.aggregate.groups[i].value;
+                for(size_t i=0;same && i<frozen.aggregate.groups.size();++i) {
+                    const auto old_input=std::find_if(region.info.inputs.begin(),region.info.inputs.end(),
+                        [&](const NativeRegionInput &input){return input.producer==frozen.aggregate.groups[i].output;});
+                    const auto new_input=std::find_if(request.inputs.begin(),request.inputs.end(),
+                        [&](const p::FragmentInput &input){return input.producer==selected.aggregate.groups[i].output;});
+                    same=old_input!=region.info.inputs.end() && new_input!=request.inputs.end() && old_input->port==new_input->port;
+                }
                 // Prepare may replace the producer with an explicit Gather;
                 // the selected source slot and value identity must not change.
                 require(same, "GroupingSets contract differs from native region");
@@ -1298,8 +1308,17 @@ struct NativePlanningSession::Impl {
                             [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
                                 b.port == input.port && b.ordinal == original; });
                         require(frozen != info.bindings.end(), "missing frozen compound input slot");
-                        const auto column = std::find_if(input.columns.begin(), input.columns.end(),
+                        auto column = std::find_if(input.columns.begin(), input.columns.end(),
                             [&](const p::PhysicalColumn &c) { return c.value == frozen->value.value; });
+                        const auto occurrence = std::find_if(input.bindings.begin(), input.bindings.end(),
+                            [&](const p::SlotBinding &b) { return b.source_ordinal == frozen->value.ordinal &&
+                                b.value == frozen->value.value; });
+                        require(occurrence != input.bindings.end() || std::count_if(info.bindings.begin(), info.bindings.end(),
+                            [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
+                                b.port == input.port && b.value.value == frozen->value.value; }) == 1,
+                            "compound mapping omits a required repeated value occurrence");
+                        if (occurrence != input.bindings.end())
+                            column = input.columns.begin() + occurrence->target_ordinal;
                         require(column != input.columns.end(), "compound region still requires omitted input column");
                         append(source_slot(static_cast<uint32_t>(column-input.columns.begin())), proxy.names[original]);
                     }
@@ -1378,8 +1397,20 @@ struct NativePlanningSession::Impl {
                                 [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
                                     b.port == input.port && b.ordinal == i; });
                             require(frozen != info.bindings.end(), "missing frozen input slot");
-                            const auto target = std::find_if(input.columns.begin(), input.columns.end(),
+                            auto target = std::find_if(input.columns.begin(), input.columns.end(),
                                 [&](const p::PhysicalColumn &c) { return c.value == frozen->value.value; });
+                            // Repeated occurrences of one value can occupy distinct producer slots.
+                            // Preserve the frozen occurrence when that source slot is retained;
+                            // ValueId lookup alone would collapse a later TopN key to the first slot.
+                            const auto occurrence = std::find_if(input.bindings.begin(), input.bindings.end(),
+                                [&](const p::SlotBinding &b) { return b.source_ordinal == frozen->value.ordinal &&
+                                    b.value == frozen->value.value; });
+                            require(occurrence != input.bindings.end() || std::count_if(info.bindings.begin(), info.bindings.end(),
+                                [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
+                                    b.port == input.port && b.value.value == frozen->value.value; }) == 1,
+                                "fragment mapping omits a required repeated value occurrence");
+                            if (occurrence != input.bindings.end())
+                                target = input.columns.begin() + occurrence->target_ordinal;
                             if (target == input.columns.end()) continue;
                             bool duplicate = false;
                             for (size_t j = 0; j < i; ++j) duplicate |= before[j] == before[i];
@@ -1560,6 +1591,7 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context,logical.root);
             });
         }
+        closed_grouping_outputs=public_bindings;
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
         p::ResultContract contract;

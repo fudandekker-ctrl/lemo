@@ -46,6 +46,72 @@ bool closed_grouping_nonnull(const Expression &expression, const NativeQueryBloc
     return aggregate.function == "count" || aggregate.function == "count_star";
 }
 
+static bool consumes_all_rows(d::LogicalOperatorType kind) {
+    return kind==d::LogicalOperatorType::LOGICAL_PROJECTION || kind==d::LogicalOperatorType::LOGICAL_FILTER ||
+        kind==d::LogicalOperatorType::LOGICAL_ORDER_BY || kind==d::LogicalOperatorType::LOGICAL_UNION ||
+        kind==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || kind==d::LogicalOperatorType::LOGICAL_WINDOW;
+}
+// A materialized input must be a self-contained business-typed subtree. Internal
+// state, correlation and scalar demand guards remain owned by the closed body.
+bool closed_input(d::LogicalOperator &root, bool full_input) {
+    std::set<uint64_t> local_ctes;
+    std::function<void(d::LogicalOperator &)> owners=[&](d::LogicalOperator &node) {
+        if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
+            local_ctes.insert(node.Cast<d::LogicalMaterializedCTE>().table_index.index);
+        for(auto &child:node.children) owners(*child);
+    };
+    owners(root);
+    detail::RowWitnesses produced,referenced;
+    bool safe=true;
+    std::function<void(d::LogicalOperator &,bool)> inspect=[&](d::LogicalOperator &node,bool demand) {
+        try {(void)public_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
+        using K=d::LogicalOperatorType;
+        switch(node.type) {
+        case K::LOGICAL_GET:case K::LOGICAL_PROJECTION:case K::LOGICAL_FILTER:case K::LOGICAL_ORDER_BY:
+        case K::LOGICAL_LIMIT:case K::LOGICAL_TOP_N:case K::LOGICAL_AGGREGATE_AND_GROUP_BY:
+        case K::LOGICAL_COMPARISON_JOIN:case K::LOGICAL_ANY_JOIN:case K::LOGICAL_CROSS_PRODUCT:
+        case K::LOGICAL_UNION:case K::LOGICAL_INTERSECT:case K::LOGICAL_EXCEPT:case K::LOGICAL_DISTINCT:
+        case K::LOGICAL_WINDOW:case K::LOGICAL_EXPRESSION_GET:case K::LOGICAL_EMPTY_RESULT:case K::LOGICAL_DUMMY_SCAN:
+        case K::LOGICAL_MATERIALIZED_CTE:case K::LOGICAL_CTE_REF:break;
+        default:safe=false;return;
+        }
+        if(node.type==K::LOGICAL_UNION && !node.Cast<d::LogicalSetOperation>().setop_all) {safe=false;return;}
+
+        if(node.type==d::LogicalOperatorType::LOGICAL_DELIM_JOIN || node.type==d::LogicalOperatorType::LOGICAL_DELIM_GET ||
+            owns_subquery_expression(node)) {safe=false;return;}
+        if(node.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
+            if(type==d::JoinType::MARK || type==d::JoinType::SINGLE) {safe=false;return;}
+        }
+        if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF) {
+            const auto &ref=node.Cast<d::LogicalCTERef>();
+            if(ref.is_recurring || ref.correlated_columns ||
+                (!local_ctes.count(ref.cte_index.index) && !shared_ctes.count(ref.cte_index.index))) {safe=false;return;}
+        }
+        if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+            !node.Cast<d::LogicalMaterializedCTE>().correlated_columns.empty()) {safe=false;return;}
+        if(node.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+            const auto &aggregate=node.Cast<d::LogicalAggregate>();
+            if(!aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1) {safe=false;return;}
+        }
+        for(const auto &binding:node.GetColumnBindings()) produced.insert(binding);
+        d::LogicalOperatorVisitor::EnumerateExpressions(node,[&](d::unique_ptr<d::Expression> *expression) {
+            d::ExpressionIterator::EnumerateExpression(*expression,[&](d::Expression &value) {
+                if(!demand && (value.IsVolatile() || value.CanThrow())) safe=false;
+                if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY) safe=false;
+                if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
+                    const auto &ref=value.Cast<d::BoundColumnRefExpression>();
+                    if(ref.Depth()) safe=false;referenced.insert(ref.Binding());
+                }
+            });
+        });
+        for(auto &child:node.children) inspect(*child,demand && consumes_all_rows(node.type));
+    };
+    inspect(root,full_input);
+    for(const auto &binding:referenced) if(!produced.count(binding)) safe=false;
+    return safe;
+}
+
 // Included in the session implementation: only explicitly recognized native
 // subquery closures use this path. Every external source/shared-read occurrence
 // is a separate physical input; the closed DuckDB domain is evaluated once.
@@ -56,12 +122,60 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         std::vector<uint32_t> path;
         p::OutputRef producer;
         NativeFragmentSource proxy;
+        d::vector<d::ColumnBinding> bindings;
     };
     std::vector<Leaf> leaves;
+    struct GroupKernel {d::LogicalAggregate *node;std::vector<uint32_t> indices;};
+    std::vector<GroupKernel> kernels;
+    std::map<d::ColumnBinding,d::ColumnBinding,detail::RowBindingLess> origins;
+    std::map<uint64_t,d::LogicalOperator *> ctes;
+    std::function<void(d::LogicalOperator &)> cte_owners=[&](d::LogicalOperator &node) {
+        if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
+            ctes.emplace(node.Cast<d::LogicalMaterializedCTE>().table_index.index,node.children[0].get());
+        for(auto &child:node.children) cte_owners(*child);
+    };
+    cte_owners(op);
+    std::function<void(d::LogicalOperator &)> lineage=[&](d::LogicalOperator &node) {
+        const auto outputs=node.GetColumnBindings();
+        const auto edge=[&](d::ColumnBinding target,const d::Expression &expression) {
+            if(expression.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
+                const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
+                if(!ref.Depth() && !(target==ref.Binding())) origins.emplace(target,ref.Binding());
+            }
+        };
+        if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION)
+            for(size_t i=0;i<node.expressions.size();++i) edge(outputs.at(i),*node.expressions[i]);
+        else if(node.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+            auto &aggregate=node.Cast<d::LogicalAggregate>();
+            bool ordinary=aggregate.grouping_sets.empty();
+            if(aggregate.grouping_sets.size()==1) {
+                ordinary=aggregate.grouping_sets.front().size()==aggregate.groups.size();
+                for(size_t i=0;ordinary && i<aggregate.groups.size();++i)
+                    ordinary=aggregate.grouping_sets.front().count(d::ProjectionIndex(i));
+            }
+            if(ordinary) for(size_t i=0;i<aggregate.groups.size();++i)
+                edge({aggregate.group_index,d::ProjectionIndex(i)},*aggregate.groups[i]);
+        } else if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF) {
+            const auto found=ctes.find(node.Cast<d::LogicalCTERef>().cte_index.index);
+            if(found!=ctes.end()) {
+                const auto source=found->second->GetColumnBindings();
+                require(source.size()==outputs.size(),"closed CTE lineage width differs");
+                for(size_t i=0;i<source.size();++i) origins.emplace(outputs[i],source[i]);
+            }
+        }
+        for(auto &child:node.children) lineage(*child);
+    };
+    lineage(op);
+    std::function<bool(d::LogicalOperator &)> has_fixed_input=[&](d::LogicalOperator &node) {
+        if(node.type==d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node)) return true;
+        if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF && shared_ctes.count(node.Cast<d::LogicalCTERef>().cte_index.index)) return true;
+        for(auto &child:node.children) if(has_fixed_input(*child)) return true;
+        return false;
+    };
     p::SubqueryMode mode = p::SubqueryMode::Scalar;
     bool has_mark = false;
-    std::function<void(d::LogicalOperator &, std::vector<uint32_t>)> collect =
-        [&](d::LogicalOperator &node, std::vector<uint32_t> position) {
+    std::function<void(d::LogicalOperator &, std::vector<uint32_t>,bool,std::optional<size_t>,bool)> collect =
+        [&](d::LogicalOperator &node, std::vector<uint32_t> position,bool input_domain,std::optional<size_t> branch,bool full_demand) {
             if (position.size() > 256 || path.size() + position.size() > 256)
                 unavailable("closed subquery region depth limit");
             if (node.type == d::LogicalOperatorType::LOGICAL_DELIM_JOIN || node.type == d::LogicalOperatorType::LOGICAL_DELIM_GET)
@@ -78,9 +192,10 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             const bool external_source = node.type == d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node);
             const bool external_shared = node.type == d::LogicalOperatorType::LOGICAL_CTE_REF &&
                 shared_ctes.count(node.Cast<d::LogicalCTERef>().cte_index.index);
-            if (external_source || external_shared) {
+            const bool subtree=!position.empty() && (grouping ? input_domain : has_fixed_input(node)) && closed_input(node,grouping && full_demand);
+            if (external_source || external_shared || subtree) {
                 auto source_path = path; source_path.insert(source_path.end(), position.begin(), position.end());
-                const auto producer = external_source ? source(node, draft, source_path) :
+                const auto producer = subtree ? build(node,draft,source_path) : external_source ? source(node, draft, source_path) :
                     *build_shared(node, draft, source_path);
                 NativeFragmentSource proxy;
                 require(next_proxy && next_proxy <= 128, "closed subquery proxy budget");
@@ -91,29 +206,52 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                     proxy.types.push_back(node.types[i]);
                 }
                 register_native_fragment_source(*connection, proxy);
-                leaves.push_back({std::move(position), producer, std::move(proxy)});
+                leaves.push_back({std::move(position), producer, std::move(proxy),node.GetColumnBindings()});
                 return;
             }
+            bool child_domain=input_domain;
+            bool child_demand=full_demand && consumes_all_rows(node.type);
+            if(grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+                auto &aggregate=node.Cast<d::LogicalAggregate>();
+                std::vector<uint32_t> indices;
+                if(aggregate.groups.size()==grouping->groups.size())
+                    for(size_t i=0;i<aggregate.groups.size();++i) indices.push_back(i);
+                else if(branch && *branch<grouping->grouping_sets.size() &&
+                    aggregate.groups.size()==grouping->grouping_sets[*branch].size()) {
+                    indices=grouping->grouping_sets[*branch];std::sort(indices.begin(),indices.end());
+                }
+                if(!indices.empty()) kernels.push_back({&aggregate,std::move(indices)});
+                child_domain=true;child_demand=true;
+            }
             for (size_t i = 0; i < node.children.size(); ++i) {
-                auto child = position; child.push_back(i); collect(*node.children[i], std::move(child));
+                auto child = position; child.push_back(i);
+                auto occurrence=branch;
+                if(grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_UNION &&
+                    node.children.size()==grouping->grouping_sets.size()) occurrence=i;
+                bool producer=grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && i==0;
+                if(producer) try{(void)public_types(node.children[i]->types);}catch(const std::invalid_argument &){producer=false;}
+                collect(*node.children[i], std::move(child),child_domain||producer,occurrence,child_demand||producer);
             }
         };
-    collect(op, {});
+    collect(op, {},false,{},false);
     if (leaves.empty() && grouping) unavailable("source-free GroupingSets input is not connected");
-    if (grouping && (leaves.size() != 1 || grouping->inputs.size() != 1 ||
-        !grouping->inputs.front().source || grouping->inputs.front().query ||
-        grouping->grouping_sets.empty()))
-        unavailable("closed GroupingSets requires one direct source and explicit set occurrences");
+    if(grouping && grouping->grouping_sets.empty()) unavailable("GroupingSets requires explicit occurrences");
     p::Columns columns;
     const auto types = public_types(op.types);
-    if (grouping)
-        require(grouping->projections.size() == types.size() && grouping->output_schema.size() == types.size(),
-            "closed GroupingSets output signature width differs");
+    std::vector<std::optional<size_t>> public_slots(types.size());
+    if(grouping) {
+        require(grouping->projections.size()==closed_grouping_outputs.size(),"GroupingSets public binding width differs");
+        const auto bindings=op.GetColumnBindings();
+        for(size_t i=0;i<closed_grouping_outputs.size();++i) {
+            const auto found=std::find(bindings.begin(),bindings.end(),closed_grouping_outputs[i]);
+            require(found!=bindings.end(),"GroupingSets public binding is outside closed output");
+            public_slots[found-bindings.begin()]=i;
+        }
+    }
     for (size_t i = 0; i < types.size(); ++i) {
-        // Keep the public descriptor exact even if COUNT/GROUPING internally
-        // prove a stronger guarantee. A requested NOT NULL still needs proof.
-        const bool nonnull = grouping && !grouping->output_schema[i].nullable &&
-            closed_grouping_nonnull(grouping->projections[i].expression, *grouping);
+        const auto slot=public_slots[i];
+        const bool nonnull=grouping && slot && !grouping->output_schema[*slot].nullable &&
+            closed_grouping_nonnull(grouping->projections[*slot].expression,*grouping);
         columns.push_back({allocate_id<p::ValueId>(next_value), "__closed_" + std::to_string(i),
             types[i], !nonnull, p::ValueRole::Business, comparison(op.types[i])});
     }
@@ -139,23 +277,35 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         auto binder = d::Binder::CreateBinder(*connection->context);
         d::LogicalPlanStatement statement(op.Copy(*connection->context));
         auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
-        d::ColumnBindingReplacer replacements;
         for (size_t side = 0; side < leaves.size(); ++side) {
             auto *target = &bound.plan;
-            for (auto index : leaves[side].path) target = &(*target)->children[index];
+            std::vector<d::unique_ptr<d::LogicalOperator> *> ancestors;
+            std::vector<d::vector<d::ColumnBinding>> old_children;
+            for(auto index:leaves[side].path) {
+                ancestors.push_back(target);old_children.push_back((*target)->children[index]->GetColumnBindings());
+                target=&(*target)->children[index];
+            }
             const auto before = (*target)->GetColumnBindings();
             auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
             auto child = child_binder->Bind(*queries[side]); child.plan->ResolveOperatorTypes();
             const auto after = child.plan->GetColumnBindings();
             require(before.size() == after.size(), "closed subquery source width differs");
-            replacements.AddReplacements(before, after);
             const auto &input = description.inputs[side];
             for (size_t i = 0; i < after.size(); ++i)
                 info.bindings.push_back({ref, {input.producer, static_cast<uint32_t>(i), input.columns[i].value},
                     after[i], before[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
             *target = std::move(child.plan);
+            for(size_t depth=ancestors.size();depth>0;--depth) {
+                auto &parent=*ancestors[depth-1];const auto index=leaves[side].path[depth-1];
+                const auto actual=parent->children[index]->GetColumnBindings();const auto &old=old_children[depth-1];
+                require(old.size()==actual.size(),"closed input replacement changed ancestor width");
+                d::BindingReplacementGraph replacements;
+                for(size_t i=0;i<old.size();++i)
+                    if(!(old[i]==actual[i]) && std::find(old.begin(),old.begin()+i,old[i])==old.begin()+i)
+                        replacements.Add(old[i],actual[i]);
+                d::ColumnBindingRewrite::ApplyToChild(parent,index,old,replacements);
+            }
         }
-        replacements.VisitOperator(*bound.plan);
         bound.plan->ResolveOperatorTypes();
         d::Planner::VerifyPlan(*connection->context, bound.plan);
         body = native_plan(std::move(bound.plan), columns);
@@ -167,25 +317,43 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.aggregate.computation = ref;
         spec.aggregate.buckets = 1;
         spec.sets = grouping->grouping_sets; // Preserve order and duplicate occurrences.
-        const auto producer = leaves.front().producer;
-        const auto &input_columns = description.inputs.front().columns;
-        const auto same_column = [](const Expression &left, const Expression &right) {
-            return left && right && left->kind == ExpressionKind::Column && right->kind == ExpressionKind::Column &&
-                left->relation_id == right->relation_id && left->column_id == right->column_id &&
-                left->type == right->type;
+        std::function<bool(const Expression &,const Expression &)> same_expression=[&](const Expression &left,const Expression &right) {
+            if(!left || !right) return left==right;
+            if(left->kind!=right->kind || left->type!=right->type || left->nullable!=right->nullable ||
+                left->relation_id!=right->relation_id || left->column_id!=right->column_id || left->qualifier!=right->qualifier ||
+                left->name!=right->name || left->integer!=right->integer || left->children.size()!=right->children.size()) return false;
+            for(size_t i=0;i<left->children.size();++i) if(!same_expression(left->children[i],right->children[i])) return false;
+            return true;
         };
-        for (const auto &group : grouping->groups) {
-            if (!group || group->kind != ExpressionKind::Column)
-                unavailable("closed GroupingSets requires a direct materialized group column");
-            std::optional<size_t> ordinal;
-            for (size_t i = 0; i < input_columns.size(); ++i) {
-                if (input_columns[i].name != group->name) continue;
-                require(!ordinal, "closed GroupingSets source field name is ambiguous");
-                require(input_columns[i].type == group->type, "closed GroupingSets group type differs from source");
-                ordinal = i;
+        std::vector<std::optional<p::PhysicalValueRef>> group_keys(grouping->groups.size());
+        const auto resolve=[&](d::ColumnBinding binding) -> std::optional<p::PhysicalValueRef> {
+            detail::RowWitnesses seen;
+            for(;;) {
+                if(!seen.insert(binding).second) throw p::InvalidPhysicalPlan("cyclic closed input lineage");
+                for(const auto &leaf:leaves) {
+                    const auto found=std::find(leaf.bindings.begin(),leaf.bindings.end(),binding);
+                    if(found!=leaf.bindings.end()) {
+                        const auto slot=static_cast<uint32_t>(found-leaf.bindings.begin());
+                        return p::PhysicalValueRef{leaf.producer,slot,draft.plan().output(leaf.producer).columns.at(slot).value};
+                    }
+                }
+                const auto found=origins.find(binding);if(found==origins.end()) return {};
+                binding=found->second;
             }
-            if (!ordinal) unavailable("closed GroupingSets group is absent from its source projection");
-            spec.aggregate.groups.push_back({producer, static_cast<uint32_t>(*ordinal), input_columns[*ordinal].value});
+        };
+        for(const auto &kernel:kernels) for(size_t j=0;j<kernel.indices.size();++j) {
+            const auto &expression=*kernel.node->groups[j];
+            if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) continue;
+            const auto key=resolve(expression.Cast<d::BoundColumnRefExpression>().Binding());if(!key) continue;
+            const auto index=kernel.indices[j];const auto &column=draft.plan().output(key->output).columns.at(key->ordinal);
+            require(column.type==grouping->groups[index]->type,"GroupingSets bound group type differs");
+            if(group_keys[index]) require(group_keys[index]->output==key->output && group_keys[index]->ordinal==key->ordinal &&
+                group_keys[index]->value==key->value,"GroupingSets group has ambiguous input identity");
+            else group_keys[index]=key;
+        }
+        for(const auto &key:group_keys) {
+            if(!key) unavailable("GroupingSets key has no proven materialized input binding");
+            spec.aggregate.groups.push_back(*key);
         }
         std::function<void(const Expression &)> grouping_functions = [&](const Expression &expression) {
             if (!expression) return;
@@ -194,7 +362,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                 for (const auto &argument : expression->children) {
                     std::optional<uint32_t> found;
                     for (size_t i = 0; i < grouping->groups.size(); ++i)
-                        if (same_column(argument, grouping->groups[i])) { found = static_cast<uint32_t>(i); break; }
+                        if (same_expression(argument, grouping->groups[i])) { found = static_cast<uint32_t>(i); break; }
                     if (!found) unavailable("closed GROUPING argument is not a direct group key");
                     keys.push_back(*found);
                 }
@@ -202,11 +370,11 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             }
             for (const auto &child : expression->children) grouping_functions(child);
         };
-        require(grouping->projections.size() == columns.size(), "closed GroupingSets public projection width differs");
-        for (size_t slot = 0; slot < grouping->projections.size(); ++slot) {
-            const auto &expression = grouping->projections[slot].expression;
+        for (size_t slot = 0; slot < columns.size(); ++slot) {
+            if(!public_slots[slot]) continue;
+            const auto &expression = grouping->projections[*public_slots[slot]].expression;
             for (const auto &group : grouping->groups)
-                if (same_column(expression, group)) {
+                if (same_expression(expression, group)) {
                     spec.synthetic_null_outputs.push_back(columns[slot].value);
                     break;
                 }
