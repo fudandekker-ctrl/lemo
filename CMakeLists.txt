@@ -144,9 +144,6 @@ if(BUILD_TESTING)
   cspark_module(cspark_legacy_planning_fixture tests/legacy/master/relational_statistics.cpp tests/legacy/master/defaults.cpp tests/legacy/master/logical.cpp tests/legacy/master/bound_plan.cpp tests/legacy/master/subquery_lowering.cpp tests/legacy/master/semantic_demand.cpp tests/legacy/master/unique_lowering.cpp tests/legacy/master/aggregate_semantics.cpp tests/legacy/master/window_semantics.cpp tests/legacy/master/series_semantics.cpp tests/legacy/master/mark_lowering.cpp tests/legacy/master/subquery_consumer_lowering.cpp tests/legacy/master/domain_lowering.cpp tests/legacy/master/scoped_errors.cpp tests/legacy/master/scoped_series.cpp tests/legacy/master/slice_semantics.cpp tests/legacy/master/relational.cpp tests/legacy/master/relational_optimizer.cpp tests/legacy/master/bound_aggregation.cpp tests/legacy/master/optimizer_feedback.cpp tests/legacy/master/optimizer_feedback_report.cpp)
   target_link_libraries(cspark_legacy_planning_fixture PUBLIC cspark_master cspark_legacy_query_fixture)
   target_include_directories(cspark_legacy_planning_fixture PRIVATE src/master/planning)
-  cspark_module(cspark_legacy_entry_fixture tests/legacy/entry/insert_execution.cpp)
-  target_link_libraries(cspark_legacy_entry_fixture PUBLIC cspark_master cspark_transaction)
-  target_include_directories(cspark_legacy_entry_fixture PUBLIC tests/legacy/include)
   cspark_module(cspark_raw_query_fixture tests/native_planning/raw_query_fixture.cpp)
   target_link_libraries(cspark_raw_query_fixture PUBLIC cspark_duckdb_planning)
   add_executable(worker_server_fixture tests/worker/server_fixture.cpp)
@@ -409,11 +406,11 @@ if(BUILD_TESTING)
   add_dependencies(native_scan_cli_test native_entry_fixture)
   add_test(NAME native_scan_cli COMMAND native_scan_cli_test $<TARGET_FILE:native_entry_fixture>)
   set_tests_properties(native_scan_cli PROPERTIES TIMEOUT 60)
-  add_executable(insert_context_test tests/cli/insert_context_test.cpp)
-  target_link_libraries(insert_context_test PRIVATE cspark_transaction cspark_entry)
-  target_compile_options(insert_context_test PRIVATE -Wall -Wextra -Wpedantic)
-  add_test(NAME insert_context COMMAND insert_context_test)
-  set_tests_properties(insert_context PROPERTIES TIMEOUT 30)
+  add_executable(native_insert_contract_test tests/cli/native_insert_contract_test.cpp)
+  target_link_libraries(native_insert_contract_test PRIVATE cspark_master cspark_duckdb_planning)
+  target_compile_options(native_insert_contract_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME native_insert_contract COMMAND native_insert_contract_test)
+  set_tests_properties(native_insert_contract PROPERTIES TIMEOUT 30)
   add_executable(stage_statistics_test tests/master/stage_statistics_test.cpp)
   target_link_libraries(stage_statistics_test PRIVATE cspark_master cspark_entry cspark_table)
   target_compile_options(stage_statistics_test PRIVATE -Wall -Wextra -Wpedantic)
@@ -615,7 +612,7 @@ if(BUILD_TESTING)
   foreach(fixture_user IN ITEMS
     aggregate_semantics_test bound_plan_test bound_subquery_test cluster_registry_test
     consumption_test dataset_test domain_demand_test domain_lowering_test
-    domain_prefix_test insert_context_test mark_lowering_test master_control_test
+    domain_prefix_test mark_lowering_test master_control_test
     native_entry_fixture native_fragment_network_test native_join_cli_test native_join_policy_test
     native_scan_cli_test network_test pg_gateway_test plan_service_test
     planning_contracts_test project_set_demand_test protocol_wire_fixture
@@ -634,13 +631,6 @@ if(BUILD_TESTING)
   )
     if(TARGET ${fixture_user})
       target_link_libraries(${fixture_user} PRIVATE cspark_legacy_query_fixture)
-    endif()
-  endforeach()
-  foreach(fixture_user IN ITEMS
-    insert_context_test
-  )
-    if(TARGET ${fixture_user})
-      target_link_libraries(${fixture_user} PRIVATE cspark_legacy_entry_fixture)
     endif()
   endforeach()
 endif()

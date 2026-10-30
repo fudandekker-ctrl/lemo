@@ -13,7 +13,7 @@ cspark_label_tests(core
   project_set_demand domain_prefix domain_demand slice_semantics aggregate_semantics window_semantics series_semantics mark_lowering subquery_consumer_lowering domain_lowering scoped_cte_domain bound_graph_metadata
   transport_rpc transport_endpoint_reuse transport_depot_churn transport_depot_cross_process bound_subquery
   internal_transaction module_boundaries worker_node worker_local_plan master_control cluster_registry cluster_membership_scale
-  catalog_gc immutable_file console_diagnostics catalog_service catalog insert_context
+  catalog_gc immutable_file console_diagnostics catalog_service catalog native_insert_contract
   stage_statistics dataset result_batch result_stream pg_gateway
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
   native_join_policy native_plan native_fragment native_analysis native_adaptive native_raw_query native_source_layout task_protocol local_plan)
@@ -39,6 +39,7 @@ cspark_label_tests(system
   network_cluster
   )
 cspark_label_tests(master
+  native_insert_contract
   pg_native_insert native_table_output_network native_raw_query_network
   native_analysis_network
   membership_wire
@@ -69,13 +70,14 @@ cspark_label_tests(frontend
   console_resident bound_plan bound_aggregation_network bound_plan_network)
 cspark_label_tests(table
   pg_native_insert native_table_output_network native_raw_query_network
-      internal_transaction  pg_internal external_catalog catalog_gc catalog_service catalog insert_context
+      internal_transaction  pg_internal external_catalog catalog_gc catalog_service catalog native_insert_contract
     iceberg_scan
   pg_resident_catalog )
 cspark_label_tests(storage
   planning_contracts immutable_file hdfs_transport hdfs_bridge s3_write  s3_scan
   iceberg_scan    )
 cspark_label_tests(plan
+  native_insert_contract
   pg_native_insert native_table_output_network native_raw_query_network
   native_adaptive native_fragment native_fragment_network native_analysis native_analysis_network native_raw_query native_source_layout native_raw_query_network
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_native_sql_udf pg_native_with_ties pg_native_lifecycle pg_native_analyzer pg_native_set_scope pg_native_default pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
