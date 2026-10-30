@@ -13,7 +13,6 @@ struct PhysicalOptimizationOptions {
     bool exchange_reuse = true, aggregate_exchange_reuse = true;
     bool bucket_reuse = true, source_packing_reuse = true;
     bool composite_hash_satisfaction = false;
-    bool auto_map_join = true; // Initial broadcast selection from fixed-source statistics; explicitly disable if needed.
 };
 struct DatasetInput {
     uint32_t dataset_id = 0, port = 0;

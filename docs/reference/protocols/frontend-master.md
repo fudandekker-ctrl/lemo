@@ -382,17 +382,18 @@ principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 tr
 成功响应为不含 NUL、最多 512 KiB 的纯文本，前缀为：
 
 ```text
-planning_path native|legacy
+planning_path native
 fallback disabled (explicit path selection)
 worker_capabilities not_checked (validated before dispatch)
 CSPARK_PLAN 1
 ...
 ```
 
-`native|legacy` 在实际响应中为单个路径值。后续为 `describe_plan()` 的真实规划描述，
+查询解释只使用原生路径；后续为 `describe_plan()` 的真实规划描述，
 包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
 所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
 原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。
+PG 的 C ABI 接受现有 SELECT/INSERT Statement 值，完成现有 Statement 校验后，仅将内含 NativeQuery 交给同一个 ExplainPlan RPC。INSERT 标注 `Planning Scope: INSERT source query`；该解释不包含目标写入、发布或提交，也不调用 SubmitWritePlan。源权限照常由 master resolver 核对，目标权限及绑定仍由 PG 的 INSERT 准备路径处理。
 CLI `explain --native-query` 同样按原生载荷标记选择编译器，不重新解析 SQL。
 
 失败沿现有 `CSPARK_RESULT_ERROR` 信封返回：显式 `ClusterQueryError` 保持 SQLSTATE，

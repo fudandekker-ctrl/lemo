@@ -266,8 +266,9 @@ void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
             std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
-        cspark::decode_native_query(wire);
-        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire),partitions](cspark::ClusterClient &client) {
+        const auto statement=cspark::decode_statement(wire);
+        const auto query=cspark::encode_native_query(statement.query);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=query,partitions](cspark::ClusterClient &client) {
             return client.explain_plan(principal,partitions,wire);
         },true);
     });

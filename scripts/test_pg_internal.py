@@ -243,6 +243,16 @@ def main():
                                                 'GROUP BY user_id HAVING SUM(amount)>0'))) == Counter([
                     ('1', '11'), (None, '31')])
             insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+            # EXPLAIN plans the current INSERT input without publishing a write.
+            before_explain = head()
+            explain = json.loads(query('EXPLAIN (FORMAT JSON) ' + insert)[0][0])[0]
+            assert explain['Planning Path'] == 'native', explain
+            assert explain['Planning Scope'] == 'INSERT source query', explain
+            assert 'planning_path native' in explain['Distributed Plan'] and 'stage ' in explain['Distributed Plan'], explain
+            assert head() == before_explain
+            empty_registry()
+            failed('EXPLAIN ANALYZE ' + insert, '0A000')
+            assert head() == before_explain
             probe = root / 'portal-probe'
             probe.mkdir()
             shutil.copy2(ROOT / 'tests/frontend/pg_portal_probe.c', probe / 'cspark_portal_probe.c')
