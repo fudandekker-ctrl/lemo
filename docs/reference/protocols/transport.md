@@ -16,9 +16,13 @@
 
 ## 客户端生命周期与超时
 
-进程内按 endpoint 和 control/data 分域缓存 channel，默认最多保留 128 项，最近最少使用条目被驱逐；在途调用持有自己的引用。启动前通过环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 设置容量，范围 1..131072；非法值明确拒绝。嵌入式调用方可在首次使用前调用 `configure_rpc_channel_cache`，默认仍为 128。控制和数据各占一个缓存项，LRU 淘汰只释放缓存引用，不中断仍持有 channel 的调用；后续访问可能重新建立连接。channel 的连接建立、多路复用、流控和重连由 gRPC 管理，缓存数量不是底层 socket 总数或全局在途请求上限。
+进程内按 endpoint 和 control/lifecycle/data 分域缓存 channel，默认最多保留 128 项，最近最少使用条目被驱逐；在途调用持有自己的引用。启动前通过环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 设置容量，范围 1..131072；非法值明确拒绝。嵌入式调用方可在首次使用前调用 `configure_rpc_channel_cache`，默认仍为 128。普通控制、生命周期和数据各占一个缓存项，LRU 淘汰只释放缓存引用，不中断仍持有 channel 的调用；后续访问可能重新建立连接。channel 的连接建立、多路复用、流控和重连由 gRPC 管理，缓存数量不是底层 socket 总数或全局在途请求上限。
 
-控制调用从创建 ClientContext 时设置总 deadline，覆盖后续本地准入、channel 获取与 RPC。每进程最多 128 个在途控制调用，本地取得额度超时返回 WorkerBusy，尚未发送请求；不沿用旧每端点 4 条独占连接限制。调用允许在期限内等待 channel 就绪；关闭 retry，transport 不主动重放业务请求；超时仍表示结果未知，不证明未执行或已终止。业务同身份 submit 重试由原调度器与 Worker 去重负责。
+控制调用从入口设置总 deadline，覆盖 channel 获取、连接就绪等待与 RPC。客户端按 endpoint 和普通控制/生命周期类别分别准入：每端点普通控制最多 128 项、生命周期最多 32 项，每类全进程最多 4096 项；额度满立即返回 WorkerBusy，请求尚未发送，不阻塞等待额度。这些是调用数量保护上限，不是内存字节预算或已验证容量。普通同步适配入口使用控制类别；取消、关闭、结果续租/释放及 Worker 注册/心跳/状态通知显式使用生命周期类别和独立 channel，避免普通控制的额度或 HTTP/2 stream 饱和挡住生命周期请求。
+
+托管调度的 SubmitTask、TaskStatus、CancelTask，以及 Worker 注册、HeartbeatReport、TaskStatusUpdates 使用固定 gRPC 的原生 callback unary API。请求、响应、ClientContext、stub 和准入许可由每次调用的共享状态持有到终态回调；等待远端不占用通信工作池线程。gRPC 异步等待连接就绪，不另建无界 Outbox；完成回调只交付回复和唤醒所有者。注册线程分别推进最多一个心跳/注册调用和一个通知批次，心跳等待不阻止通知发送，通知回执按原注册关系应用。
+
+PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口；它们不因共用 channel 而成为异步调用。调用允许在期限内等待 channel 就绪；关闭 retry，transport 不主动重放业务请求；超时仍表示结果未知，不证明未执行或已终止。同身份 submit 的至多一次重试属于 Worker 客户端的派发适配，每次发送重新取得查询围栏许可，保留同一规范请求；Worker 继续负责去重。
 
 文件使用独立 channel 和无进展超时：连接等待及连续未收到 chunk 超过原 timeout_ms 时取消流，不把短 RPC timeout 当成大文件的整体完成期限。每块检查调用方取消；文件系统调用本身不保证可中断。底层流控不替代暂存预算或 artifact reader 租约。
 

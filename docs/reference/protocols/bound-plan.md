@@ -185,3 +185,10 @@ master 对旧分组聚合的状态/totality 准入只作用于带实际聚合状
 不把 DISTINCT 的 Timestamp 等合法常量翻译误认为未证明的聚合输入。
 非捕获作用域的负 LIMIT/OFFSET 继续编译阶段能力拒绝（0A000）；
 捕获参数的关联切片沿既有延迟初始化错误合同，不混为同一负数路径。
+
+## 原生 Query 单源值信封
+
+原生 `CSPARK_NATIVE_QUERY` 的版本独立于 `CSPARK_BOUND_PLAN`。单源由 Native Query v4 /
+Native Values v3 承载，要求一个直接关系、无 Join，可包含既有 filter/projections 及普通聚合语义。
+它不改变 BoundPlan v4 图格式，也不放宽旧 Native Query v1/v2/v3 的双源合同。
+具体字段及缓存兼容见[frontend–master 值信封](frontend-master.md)，能力见[原生入口](../../design/frontend.md#原生-query-入口)。

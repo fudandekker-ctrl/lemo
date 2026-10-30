@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/master/scheduling.hpp"
 #include <chrono>
+#include <future>
+#include <memory>
 
 namespace cspark {
 struct SchedulingNode {
@@ -13,7 +15,8 @@ struct SchedulingNode {
     // Confirmed membership/session loss, distinct from transport quarantine.
     bool outputs_lost = false;
     bool task_status_updates = false;
-    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates}; }
+    uint32_t task_protocol = 0;
+    SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots, task_status_updates, task_protocol}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.
@@ -29,6 +32,13 @@ public:
     // True confirms all work for this query closed on the exact incarnation;
     // false means draining. Exceptions mean unknown. No resource-ledger changes.
     virtual bool close_query(size_t worker, const std::string &query) = 0;
+    virtual bool asynchronous() const { return false; }
+    virtual std::future<int> submit_async(size_t, const RemoteTask &,
+        std::function<std::shared_ptr<void>()>, std::function<void()>) { throw std::logic_error("async backend unavailable"); }
+    virtual std::future<RemoteStatus> status_async(size_t, const TaskIdentity &,
+        std::function<void()>) { throw std::logic_error("async backend unavailable"); }
+    virtual std::future<RemoteStatus> retire_async(size_t, const TaskIdentity &, bool,
+        std::function<void()>) { throw std::logic_error("async backend unavailable"); }
     // Snapshot transport work before handing it to an I/O thread. Production
     // closures capture the exact incarnation and never access the mutable nodes.
     virtual std::function<void()> send(size_t worker, RemoteTask task) {
@@ -51,6 +61,13 @@ public:
     RemoteStatus status(size_t worker, const TaskIdentity &identity) override;
     void cancel(size_t worker, const TaskIdentity &identity) override;
     bool close_query(size_t worker, const std::string &query) override;
+    bool asynchronous() const override { return true; }
+    std::future<int> submit_async(size_t worker, const RemoteTask &task,
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) override;
+    std::future<RemoteStatus> status_async(size_t worker, const TaskIdentity &identity,
+        std::function<void()> completed) override;
+    std::future<RemoteStatus> retire_async(size_t worker, const TaskIdentity &identity, bool fetch_status,
+        std::function<void()> completed) override;
     std::function<void()> send(size_t worker, RemoteTask task) override;
     std::function<RemoteStatus()> fetch_status(size_t worker, TaskIdentity identity) override;
     std::function<void()> send_cancel(size_t worker, TaskIdentity identity) override;

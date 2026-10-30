@@ -53,7 +53,7 @@ def main():
     def execute(wire,name,expected,extra,partitions=4):
         plan=root/(name+'.bound');plan.write_text(wire)
         job=root/('query-'+name)
-        command=[str(binary),'sql',str(job),'--bound-plan',str(plan),'--partitions',str(partitions),*extra]
+        command=[str(binary),'sql',str(job),'--historical-bound-plan',str(plan),'--partitions',str(partitions),*extra]
         for w in workers:command+=['--worker',w.endpoint]
         with (root/(name+'.log')).open('w') as log:subprocess.run(command,stdout=log,stderr=log,check=True,timeout=30,env=env)
         actual="SELECT * FROM read_parquet('"+str(job/'result.parquet')+"')"

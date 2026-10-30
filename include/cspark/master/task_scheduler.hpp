@@ -24,6 +24,8 @@ struct NetworkSchedulingCallbacks {
     // Admit an exact send before cancellation closes admission. Accepted
     // cancellation must drain all admitted actions before returning.
     std::function<void(const std::function<void()> &)> submit_fenced;
+    // Async sends retain this lease until their response callback completes.
+    std::function<std::shared_ptr<void>()> acquire_dispatch;
     std::function<void(RemoteTask &)> prepare_attempt;
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> prepare_result;
     std::function<void(const RemoteAttempt &)> event;
@@ -67,6 +69,9 @@ public:
     // Read-only references require a quiescent/detached context. Active state
     // access must hold lock_state(); the Coordinator reads these after cleanup.
     const std::vector<SchedulingNode> &workers() const { return backend_->workers(); }
+    // Caller holds lock_state() (or owns a quiescent Query). Capability only:
+    // occupied slots do not disqualify a compatible live registration.
+    bool supports_task_locked(const TaskSpec &spec) const;
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
     void abandon(bool cancelled);
@@ -127,6 +132,7 @@ private:
     static constexpr size_t submission_limit_ = 2, dispatch_pipeline_limit_ = 4;
     size_t submissions_ = 0, dispatch_pending_ = 0;
     std::vector<std::future<void>> background_;
+    std::vector<std::future<RemoteStatus>> background_rpc_;
     std::exception_ptr failure_;
     std::vector<TaskSetEvent> delivered_;
     std::vector<SchedulingWorker> returned_losses_;

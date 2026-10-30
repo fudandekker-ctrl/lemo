@@ -64,7 +64,7 @@ def main():
             plan_path = root/(name+'.bound')
             make_plan(name,source_plan,plan_path)
             job = root/('query-'+name)
-            command = [str(args.executable.resolve()), 'sql', str(job), '--bound-plan', str(plan_path), '--partitions', '4']
+            command = [str(args.executable.resolve()), 'sql', str(job), '--historical-bound-plan', str(plan_path), '--partitions', '4']
             for path in inputs:
                 command += ['--table', 'orders='+str(path)]
             for worker in workers:
@@ -121,7 +121,7 @@ def main():
         path = root/'catalog-pinned.bound'
         path.write_text(wire)
         job = root/'catalog-pinned-query'
-        command = [str(args.executable.resolve()),'sql',str(job),'--bound-plan',str(path),'--catalog',endpoint,
+        command = [str(args.executable.resolve()),'sql',str(job),'--historical-bound-plan',str(path),'--catalog',endpoint,
                    '--catalog-table','orders','--extensions',str(args.extensions.resolve()),'--partitions','4']
         for worker in workers:
             command += ['--worker',worker.endpoint]
@@ -137,7 +137,7 @@ def main():
             path = root/(name+'-invalid.bound')
             path.write_text(bad)
             job = root/(name+'-invalid-query')
-            command = [str(args.executable.resolve()),'sql',str(job),'--bound-plan',str(path),
+            command = [str(args.executable.resolve()),'sql',str(job),'--historical-bound-plan',str(path),
                        '--table','orders='+str(inputs[0]),'--worker',workers[0].endpoint]
             rejected = subprocess.run(command, text=True, capture_output=True, timeout=10, env=env)
             assert rejected.returncode != 0 and not job.exists(), name

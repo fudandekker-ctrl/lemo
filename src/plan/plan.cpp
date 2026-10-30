@@ -64,7 +64,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
         return validate_typed_execution_plan(plan);
     require(plan.result_port == 0, "result port on legacy plan");
     for (const auto &stage : plan.stages) {
-        require(!stage.table_output && !stage.local_plan && stage.exchanges.empty(), "typed fields on legacy stage");
+        require(!stage.table_output && !stage.local_plan && !stage.native_fragment && stage.exchanges.empty(), "typed fields on legacy stage");
         for (const auto &task : stage.tasks) {
             require(task.input_ports.empty() && task.output_ports.empty() && !task.local_plan, "ports on legacy task");
             for (const auto &input : task.inputs) require(!input.producer || input.producer->port == 0, "nonzero legacy producer port");
@@ -249,7 +249,23 @@ std::string describe_plan(const ExecutionPlan &plan) {
         if (stage.table_output) out << "table_output port " << stage.table_output->port << " schema "
             << std::quoted(describe_schema(stage.table_output->schema)) << '\n';
         if (stage.operation == TaskOperation::LocalPlan) {
-            out << "stage " << id << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
+            out << "stage " << id;
+            if (stage.native_fragment) {
+                auto protocol=native_task_protocol(*stage.native_fragment);
+                for(const auto &task:stage.tasks)protocol=std::max(protocol,required_task_protocol(
+                    plan_task_spec(plan,stage,task,{"explain",stage.id,task.id,0},"/explain")));
+                out << " native_fragment\nformat " << stage.native_fragment->format_version
+                    << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
+                    << "required_task_protocol " << protocol << '\n';
+            }
+            else out << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
+            if(stage.native_fragment && stage.native_fragment->topn) {
+                const auto &topn=*stage.native_fragment->topn;
+                out << "topn " << (topn.role==NativeTopNRole::Local?"local":"global")
+                    << " limit " << topn.limit << " offset " << topn.offset << '\n';
+                for(const auto &key:topn.keys)out << "topn_key " << key.column_index << " descending " << key.descending
+                    << " nulls_first " << key.nulls_first << '\n';
+            }
             for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
                 << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
             for (const auto &task : stage.tasks) {

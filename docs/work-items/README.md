@@ -4,6 +4,7 @@
 
 当前架构见[设计](../design/README.md)，支持范围见[能力矩阵](../development/capabilities.md)，后续依赖见[路线图](../development/roadmap.md)。剩余记录中的提交、试验与环境描述只属于其固定基线，不是当前制品或生产可用性的证明。`runs/` 是开发运行材料，不是本目录或产品文档必须长期维护的附件库。
 
+- [原生末端 RangeSort 迁移方案](native-range-sort.md)
 - [内部通信统一迁移到 gRPC](grpc-transport.md)
 - [Q23 标量 Cross Join 广播与裁列](q23-scalar-cross-broadcast.md)
 - [Q75 保留侧 Inner/Left Join 重关联](q75-left-join-reassociation.md)
@@ -80,6 +81,30 @@
 - [SchedulerBackend 查询关闭边界](backend-query-close.md)
 
 ## 关系规划、算子与类型
+
+- [DuckDB 原生规划与跨实例片段首片](duckdb-native-fragment.md)
+- [DuckDB 原生片段 Task v6 与两 Worker 交接](duckdb-native-network.md)
+- [DuckDB 原生图的分布需求分析](duckdb-native-distribution.md)
+- [原生 Hash Exchange 接入现有 Stage](duckdb-native-hash-stage.md)
+- [完整原生逻辑图自动切分单 Join Stage](duckdb-native-auto-stage.md)
+- [PG Query 接入 DuckDB 原生规划首片](pg-native-query.md)
+- [原生 INSERT SELECT 与 Task23 表输出](native-insert-select.md)
+- [原生流式整数生成器与 ProjectSet](native-generators.md)
+- [原生固定来源扫描配置与 Task25 行范围](native-source-scans.md)
+- [原生计划的自适应分区与能力门禁](native-adaptive-planning.md)
+- [原生入口的安全 SQL UDF 展开](native-sql-udf.md)
+- [原生 FETCH WITH TIES](native-with-ties.md)
+- [原生前端生命周期与类型边界](native-frontend-lifecycle.md)
+- [原生业务查询统一公共 Analyzer](native-analyzer-unification.md)
+- [原生优化器配置](native-optimizer-options.md)
+- [原生 Auto Join 策略](native-auto-join.md)
+- [原生 Join 策略、Broadcast 与宽键](native-join-strategies.md)
+- [PG 原生表达式与参数](pg-native-expressions-parameters.md)
+- [PG 原生聚合与 Gather](pg-native-aggregate-gather.md)
+- [PG 原生分组 Hash 完整聚合](pg-native-grouped-hash.md)
+- [PG 原生分段聚合与状态合并](pg-native-partial-aggregate.md)
+- [原生 Join 分布复用与完整聚合融合](native-exchange-reuse.md)
+- [原生规划诊断、显式路径边界与只规划 Explain](native-planning-diagnostics.md)
 
 - [M01：master 基础执行控制闭环](M01-result.md)
 - [M02 实施进度与验证证据](M02-progress.md)
@@ -219,3 +244,30 @@
 - [Q2 MIN/MAX 小阶段合并](q2-minmax-coalescing-20261028.md)
 
 - [关联 COUNT DISTINCT 的 master 迁移](adapter-distinct-boundary.md)
+
+- [原生单源查询与聚合](native-single-source.md)：单源值合同、单 Stage 读取、两 Stage 聚合及验证边界。
+
+- [原生全局排序与切片](native-order-limit.md)：完整 Gather 后 ORDER BY/Top-N/LIMIT/OFFSET，局部 Top-N 的保留边界。
+
+- [原生局部 Top-N 候选](native-local-topn.md)：显式角色与 Task v11、完整 Gather 配对及候选行数验证。
+
+- [原生 LEFT JOIN](native-left-join.md)：ON/WHERE、补 NULL、跨桶分组与优化后完整域回退。
+
+- [原生 RIGHT/FULL JOIN](native-right-full-join.md)：两侧 NULL 扩展、跨桶分组、排序与完整域边界。
+
+- [原生多来源 Join 树与递归 Stage](native-multi-join.md)
+
+- [原生查询组合：派生表、CTE、去重和集合](native-query-composition.md)
+
+- [原生查询组合的分布执行：去重、分支拼接与共享 CTE](native-composition-distribution.md)
+
+- [原生窗口：排名、ROWS frame 与分区执行](native-window.md)
+- [原生窗口帧：RANGE、GROUPS、EXCLUDE 与分数排名](native-window-frames.md)
+- [adapter / 原生逻辑与分布式物理规划整体迁移](native-planning-completion.md)
+- [原生公共类型字面值与 Portal 参数](native-types-parameters.md)
+- [原生基础算术与公共标量函数](native-scalars.md)
+- [原生 Join 完整输入域与非 Hash 执行](native-complete-join.md)
+- [原生固定对象来源](native-object-sources.md)
+- [原生 INTERSECT / EXCEPT 集合运算](native-set-operations.md)
+- [原生聚合表达式：DISTINCT、FILTER 与统计聚合](native-aggregate-expressions.md)
+- [原生 GROUPING SETS、ROLLUP、CUBE 与位图](native-grouping-sets.md)

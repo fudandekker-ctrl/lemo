@@ -2,6 +2,8 @@
 
 日期：2026-10-23。基线 `d1e5b8a`，分支 `codex/worker-direct-output`，独立 worktree。用户授权继续 S04，并明确要求本次不运行测试。架构沿用[标准 Shuffle 职责](../design/distributed-execution.md#8-shuffle)，不新增并行设计。
 
+> 以下接口行为与验证状态限定于上述历史首片制品。当前功能、架构、摘要核对、输入管线、物化容器及镜像边界以[正式 Shuffle 设计](../design/distributed-execution.md#shuffle-architecture)为准；本文的“先下载全部输入”“无新增网络校验”和镜像描述不能作为现行实现说明。
+
 ## 已实现的接口与接入
 
 | 接口 | 归属 | 当前行为 |

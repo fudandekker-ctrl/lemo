@@ -5,6 +5,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/scheduler_backend.hpp"
 #include "cspark/executor/executor.hpp"
 #include "../worker_commands_fixture.hpp"
 #include "../../src/worker/resource_publication.hpp"
@@ -372,6 +373,8 @@ int main(int argc,char **argv) {
             set_wire(old_hash+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             set_wire(prefix.str()+" 1");
             const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
+            auto upgraded=prefix.str();upgraded.replace(capability,5," 6 8 ");
+            set_wire(upgraded+" 1");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
             set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
         }
         std::string stable,old_incarnation;
@@ -381,9 +384,22 @@ int main(int argc,char **argv) {
             ClusterRegistry registry(500); const auto lease=registry.register_worker(stable,old_incarnation,worker.endpoint());
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==5 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==28 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
+            check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
+            uint64_t capability_revision = 0;
+            const auto capability_snapshot = hooks.membership_snapshot(capability_revision);
+            check(capability_snapshot && capability_snapshot->at(0).worker.task_protocol == inventory.task_protocol,
+                "registry membership snapshot lost Task capability");
+            NetworkSchedulerBackend managed_backend(500,hooks);
+            managed_backend.initialize({},false);
+            check(managed_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
+                "managed backend lost membership Task capability");
+            NetworkSchedulerBackend direct_backend(500,{});
+            direct_backend.initialize({worker.endpoint()},false);
+            check(direct_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
+                "fixed endpoint backend did not cache inventory Task capability");
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             // Priority is applied by TaskSchedulerImpl. The resource ledger
             // only commits capacity atomically, without advisory FIFO probes.

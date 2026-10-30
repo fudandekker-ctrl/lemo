@@ -280,6 +280,10 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if(scheduler.uses_task_status_updates(task.node)) {
                     if(task.retiring.valid()) {task.retiring.get();task.cancel_sent=true;}
                     if(!task.cancel_sent) {
+                        if (scheduler.backend_->asynchronous()) {
+                            task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, false, completion(i, scheduler));
+                            continue;
+                        }
                         auto cancel=scheduler.backend_->send_cancel(task.node,request.spec.identity);
                         auto work=scheduler.transport_pool_->submit([cancel]{cancel();return RemoteStatus{"queued",0,{},{},{}};}, completion(i, scheduler));
                         if(work)task.retiring=std::move(*work);
@@ -290,6 +294,10 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                     status.state=notice->state;
                 } else {
                 if (!task.retiring.valid()) {
+                    if (scheduler.backend_->asynchronous()) {
+                        task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, true, completion(i, scheduler));
+                        continue;
+                    }
                     auto cancel = scheduler.backend_->send_cancel(task.node, request.spec.identity);
                     auto status = scheduler.backend_->fetch_status(task.node, request.spec.identity);
                     auto work = scheduler.transport_pool_->submit([cancel, status] { cancel(); return status(); }, completion(i, scheduler));
@@ -325,6 +333,9 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
             task.active = false; --occupied[task.node];
             offers.update(task.node, nodes[task.node].alive && nodes[task.node].schedulable, occupied[task.node]);
             scheduler.record(task.history_index, "cancelled", "Stage Attempt retired; late result ignored");
+        } catch (const WorkerBusy &) {
+            // Local/remote admission rejection does not prove Attempt loss.
+            // Keep its reservation and retry retirement on the next turn.
         } catch (const NetworkError &) {
             // Unknown termination retains the global reservation. A direct
             // backend quarantines this node, so its capacity is not reused.
@@ -376,9 +387,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // or membership expiry. Do not make capacity available speculatively.
         if (scheduling_.discover) {
             if (scheduler.transport_pool_) {
-                auto cancel = backend_->send_cancel(state.node, requests[i].spec.identity);
-                auto work = scheduler.transport_pool_->submit([cancel] { try { cancel(); } catch (...) {} });
-                if (work) scheduler.background_.push_back(std::move(*work));
+                if (backend_->asynchronous()) {
+                    scheduler.background_rpc_.push_back(backend_->retire_async(state.node, requests[i].spec.identity, false, {}));
+                } else {
+                    auto cancel = backend_->send_cancel(state.node, requests[i].spec.identity);
+                    auto work = scheduler.transport_pool_->submit([cancel] { try { cancel(); } catch (...) {} });
+                    if (work) scheduler.background_.push_back(std::move(*work));
+                }
             } else { try { backend_->cancel(state.node, requests[i].spec.identity); } catch (const std::exception &) {} }
         }
         state.waiting_since=std::chrono::steady_clock::now();
@@ -460,11 +475,17 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (scheduler.transport_pool_ && serial_preparation && scheduler.preparations_) continue;
             auto admission_timer = control->measure(ControlTimings::TaskAdmission);
             const auto placement = reserve_worker(offers, i + state.tries,
-                request.spec.identity, scheduling_);
+                request.spec.identity, scheduling_, [&](const SchedulingWorker &worker) {
+                    return task_protocol_compatible(request.spec, worker.task_protocol);
+                });
             admission_timer.stop();
             const auto selected = placement.value_or(nodes_.size());
-            if (!scheduling_.discover)
+            if (!scheduling_.discover) {
                 check(std::any_of(nodes_.begin(), nodes_.end(), [](const auto &node) { return node.alive; }), "no live workers remain");
+                check(std::any_of(nodes_.begin(), nodes_.end(), [&](const auto &node) {
+                    return node.alive && node.schedulable && task_protocol_compatible(request.spec,node.task_protocol);
+                }), "no compatible live workers support Task protocol");
+            }
             if (selected == nodes_.size()) {
                 if (scheduling_.discover) check(std::chrono::steady_clock::now()-state.waiting_since <
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
@@ -536,6 +557,16 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (scheduler.transport_pool_) {
                 if (!state.submitting.valid()) {
                     if (scheduler.submissions_ >= TaskSchedulerQuery::submission_limit_) continue;
+                    if (backend_->asynchronous() && callbacks_.acquire_dispatch) {
+                        const auto begin = control->now();
+                        auto completed = completion(i, scheduler);
+                        state.submitting = backend_->submit_async(selected, request, callbacks_.acquire_dispatch,
+                            [control, begin, completed] {
+                                control->observe(ControlTimings::TaskSubmit, control->now() - begin); completed();
+                            });
+                        state.submission_counted = true; ++scheduler.submissions_;
+                        continue;
+                    }
                     auto send = backend_->send(selected, request);
                     auto fence = callbacks_.submit_fenced;
                     auto work = scheduler.transport_pool_->submit([send, fence, control] {
@@ -593,6 +624,16 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             const auto request_status = [&] {
                 const auto now = std::chrono::steady_clock::now();
                 if (now < state.next_status) return;
+                if (backend_->asynchronous()) {
+                    const auto begin = control->now();
+                    auto completed = completion(i, scheduler);
+                    state.reading = backend_->status_async(state.node, request.spec.identity,
+                        [control, begin, completed] {
+                            control->observe(ControlTimings::ResultStatus, control->now() - begin); completed();
+                        });
+                    state.next_status = now + std::chrono::milliseconds(5);
+                    return;
+                }
                 auto fetch = backend_->fetch_status(state.node, request.spec.identity);
                 auto work = scheduler.transport_pool_->submit([fetch, control] {
                     auto status_timer = control->measure(ControlTimings::ResultStatus);
@@ -753,6 +794,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 lose(i, status.detail);
             } else check(status.state == "queued" || status.state == "running", "unknown remote task state");
             if(!state.active || state.selected)scheduler.pushed_status_.erase(remote_task_key(request.spec.identity));
+        } catch (const WorkerBusy &) {
+            state.next_status = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
         } catch (const NetworkError &error) { callbacks_.check_cancelled(); lose(i, error.what()); }
     }
 

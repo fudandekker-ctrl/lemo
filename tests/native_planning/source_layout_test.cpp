@@ -1,0 +1,57 @@
+#include <unistd.h>
+#include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/task.hpp"
+#include <duckdb.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <unistd.h>
+#include "cspark/executor/executor.hpp"
+namespace fs=std::filesystem;
+using namespace cspark;
+namespace {
+void check(bool ok,const std::string &message){if(!ok)throw std::runtime_error(message);}
+template<class F>void rejects(F action){bool rejected=false;try{action();}catch(const std::exception &){rejected=true;}check(rejected,"invalid source layout accepted");}
+std::vector<std::string> execute(const ExecutionPlan &plan,const std::vector<std::string> &files,bool empty=false){
+    check(plan.stages.size()==1 && plan.stages[0].native_fragment,"layout fixture escaped one native region");
+    const auto &fragment=*plan.stages[0].native_fragment;
+    check(fragment.sources.size()==1 && fragment.sources[0].schema.size()==3,"physical proxy Schema was replaced by logical Schema");
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    auto graph=restore_native_task(connection,fragment,{{fragment.sources[0].port,files,empty,{}}});
+    auto result=connection.Query(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(graph)));
+    check(!result->HasError(),result->GetError());std::vector<std::string> rows;
+    while(auto chunk=result->Fetch())for(duckdb::idx_t row=0;row<chunk->size();++row){std::string text;
+        for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';text+=chunk->GetValue(col,row).ToString();}rows.push_back(text);}
+    std::sort(rows.begin(),rows.end());return rows;
+}
+BoundPlan owned(const Schema &schema){
+    TableDefinition definition;definition.schema=schema;BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
+    query.relational->relations={{1,"orders","s1",definition}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
+    for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
+    query.native_blocks={block};query.relational->output_schema=schema;return query;
+}
+}
+int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+std::to_string(getpid()));try{
+    check(fs::create_directory(root),"fresh layout fixture required");const auto file=root/"physical.parquet",bad=root/"bad.parquet";
+    duckdb::DuckDB database(nullptr);duckdb::Connection writer(database);
+    auto result=writer.Query("COPY (SELECT * FROM (VALUES ('c'::VARCHAR,11::BIGINT,'a'::VARCHAR),('d',12,'b'),('d',12,'b')) t(_hoodie_commit_time,n,label)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");check(!result->HasError(),result->GetError());
+    result=writer.Query("COPY (SELECT 11::BIGINT n,'a'::VARCHAR label) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");check(!result->HasError(),result->GetError());
+    const Schema logical{{107,"label",{TypeKind::Varchar},true},{42,"n",{},true}};
+    const Schema physical{{1,"_hoodie_commit_time",{TypeKind::Varchar},true},{2,"n",{},true},{3,"label",{TypeKind::Varchar},true}};
+    TableDefinition source({file},logical);TableCatalog fixed{{"orders",source}};
+    NativePlanningOptions options;options.source_layout=[&](const std::string &name,const TableDefinition &value)->std::optional<NativeSourceLayout>{check(name=="orders" && value.schema==logical,"layout lost logical fixed source contract");return NativeSourceLayout{physical,{2,1}};};
+    const auto query=owned(logical);const auto expected=std::vector<std::string>{"a|11","b|12","b|12"};
+    const auto compiled=compile_native_query(query,fixed,1,options);
+    check(compiled.stages[0].native_fragment->output_schema==logical,"owned output logical IDs/order changed");
+    check(execute(compiled,{file.string()})==expected,"owned physical-to-logical projection changed bag");
+    const auto raw=compile_native_sql("SELECT * FROM orders",fixed,1,options);
+    check(execute(raw,{file.string()})==expected,"raw physical-to-logical projection changed bag");
+    rejects([&]{(void)compile_native_sql("SELECT _hoodie_commit_time FROM orders",fixed,1,options);});
+    rejects([&]{(void)execute(compiled,{file.string(),bad.string()});});
+    auto empty=fixed;empty["orders"].files.clear();empty["orders"].empty_source=true;
+    check(execute(compile_native_query(query,empty,1,options),{},true).empty(),"empty layout source invented rows");
+    for(unsigned scenario=0;scenario<3;++scenario){auto invalid=options;invalid.source_layout=[&,scenario](const auto &,const auto &)->std::optional<NativeSourceLayout>{auto layout=NativeSourceLayout{physical,{2,1}};if(!scenario)layout.logical_to_physical={2};else if(scenario==1)layout.logical_to_physical={2,2};else layout.physical_schema[1].type={TypeKind::Varchar};return layout;};rejects([&]{(void)compile_native_query(query,fixed,1,invalid);});}
+    fs::remove_all(root);std::cout<<"PASS native physical source layout and logical projection\n";return 0;
+}catch(const std::exception &error){std::cerr<<error.what()<<"; retained "<<root<<'\n';return 1;}}

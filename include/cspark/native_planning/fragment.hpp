@@ -1,0 +1,80 @@
+#pragma once
+
+#include <duckdb.hpp>
+#include <duckdb/parser/query_node.hpp>
+#include <duckdb/parser/sql_statement.hpp>
+#include <duckdb/planner/logical_operator.hpp>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "cspark/protocol/native_fragment.hpp"
+#include <optional>
+
+namespace cspark {
+// Compile-time input contract, not a table location or an execution snapshot resolver.
+struct NativeFragmentSource {
+    uint32_t port = 0;
+    std::string identity;
+    std::vector<std::string> names;
+    std::vector<duckdb::LogicalType> types;
+};
+
+std::string native_source_function(uint32_t port);
+// Register the fixed contract per connection; immutable functions may share a database.
+// The proxy has unknown statistics and cannot execute.
+void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source);
+
+// Owned native objects remain tied to the caller's planning context until serialized.
+struct NativeLogicalPlan {
+    duckdb::unique_ptr<duckdb::LogicalOperator> root;
+    duckdb::vector<duckdb::Identifier> names;
+    duckdb::vector<duckdb::LogicalType> types;
+};
+NativeLogicalPlan plan_native_query(duckdb::Connection &connection,
+    duckdb::unique_ptr<duckdb::SQLStatement> statement);
+// Inspect registered proxy contracts in the graph, deduplicated by port.
+std::vector<NativeFragmentSource> native_fragment_sources(duckdb::LogicalOperator &root);
+
+// Internal fixed-version experiment envelope. Not a production or untrusted-input wire API.
+struct NativeFragment {
+    uint32_t format_version = 1;
+    std::string engine_version;
+    std::string payload;
+    std::vector<std::string> names;
+    std::vector<duckdb::LogicalType> types;
+    // In this internal graph signature key fields are source column positions.
+    std::optional<NativePartitionContract> partitioning;
+    bool state_codec = false;
+    bool composition = false;
+    bool window = false;
+    bool window_frames = false;
+    bool any_join = false; // Complete-domain LogicalAnyJoin capability.
+    bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
+    std::optional<NativeTopNContract> topn;
+    bool window_values = false; // Format 12: value/navigation functions, FILTER or extended aggregate windows.
+    bool subqueries = false; // Format 15: closed native subquery domain.
+    bool values = false; // Format 14: internal LogicalExpressionGet.
+    bool window_ranges = false; // Format 13: typed RANGE offsets.
+    bool join_keys = false; // Formats17/18 ordinary Join qualification (Broadcast/broad/Skew).
+    bool generators = false; // Format 16: fixed builtin streaming integer series.
+    std::optional<NativeRangeContract> range = {};
+};
+bool native_subquery_graph(duckdb::LogicalOperator &root);
+bool native_values_graph(duckdb::LogicalOperator &root);
+bool native_generator_graph(duckdb::LogicalOperator &root);
+NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
+NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
+NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
+
+struct NativeFragmentInput {
+    NativeFragmentSource source;
+    // Explicit caller-owned input query, in the declared source column order.
+    // A caller can supply an upstream fragment's result without SQL reconstruction.
+    duckdb::unique_ptr<duckdb::QueryNode> query;
+};
+// Each used port must have exactly one binding; repeated references retain bag multiplicity.
+// The receiving database must register the expected proxy definitions before deserialization.
+duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_fragment(duckdb::Connection &connection,
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs);
+} // namespace cspark

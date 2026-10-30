@@ -263,6 +263,7 @@ message BoundPlan {
   repeated BoundPlanNode nodes = 6;
   LogicalPlan relational = 7;
   BoundOperatorGraph graph = 8;
+  bytes native_plan = 9; // Independent native codec; mutually exclusive with legacy fields.
 }
 message TaskIdentity {
   string query_id = 1;
@@ -306,6 +307,68 @@ message LegacyTaskComputation {
   string partition_key = 7;
   repeated ColumnField right_input_schema = 8;
 }
+enum NativePartitionScopeValue {
+  NATIVE_PARTITION_SINGLE = 0;
+  NATIVE_PARTITION_ROW_LOCAL = 1;
+  NATIVE_PARTITION_HASH_JOIN = 2;
+  NATIVE_PARTITION_HASH_AGGREGATE = 3;
+  NATIVE_PARTITION_PARTIAL_AGGREGATE = 4;
+  NATIVE_PARTITION_HASH_JOIN_AGGREGATE = 5;
+  NATIVE_PARTITION_HASH_DISTINCT = 6;
+  NATIVE_PARTITION_HASH_WINDOW = 7;
+  NATIVE_PARTITION_BROADCAST_JOIN = 8;
+  NATIVE_PARTITION_SKEW_JOIN = 9;
+  NATIVE_PARTITION_RANGE_ROUTE = 10;
+  NATIVE_PARTITION_RANGE_SORT = 11;
+}
+message NativeHashKey { uint32 port = 1; uint32 field = 2; }
+message NativeBroadcastJoin { uint32 build_port = 1; uint32 probe_port = 2; }
+message NativePartitionContract {
+  NativePartitionScopeValue scope = 1;
+  repeated NativeHashKey keys = 2;
+  NativeBroadcastJoin broadcast = 3;
+}
+enum NativeTopNRoleValue { NATIVE_TOP_N_LOCAL = 0; NATIVE_TOP_N_GLOBAL = 1; }
+message NativeTopNKey { uint32 column_index = 1; bool descending = 2; bool nulls_first = 3; }
+message NativeTopNContract {
+  NativeTopNRoleValue role = 1;
+  uint64 limit = 2;
+  uint64 offset = 3;
+  repeated NativeTopNKey keys = 4;
+}
+enum NativeRangeRoleValue { NATIVE_RANGE_ROUTE = 0; NATIVE_RANGE_SORT = 1; NATIVE_RANGE_BOUNDS = 2; }
+message NativeRangeContract {
+  NativeRangeRoleValue role = 1;
+  uint32 buckets = 2;
+  uint32 data_port = 3;
+  uint32 bounds_port = 4;
+  uint32 bucket_column = 5;
+  repeated NativeTopNKey keys = 6;
+}
+message NativeTaskSource { uint32 port = 1; string identity = 2; repeated ColumnField schema = 3; }
+message NativeTaskFragment {
+  uint32 format_version = 1;
+  string engine_version = 2;
+  string build_id = 3;
+  bytes payload = 4;
+  repeated NativeTaskSource sources = 5;
+  repeated ColumnField output_schema = 6;
+  NativePartitionContract partitioning = 7;
+  bool state_codec = 8;
+  NativeTopNContract topn = 9;
+  bool composition = 10;
+  bool window = 11;
+  bool window_frames = 12;
+  bool any_join = 13;
+  bool set_operations = 14;
+  bool window_values = 15;
+  bool subqueries = 16;
+  bool values = 17;
+  bool window_ranges = 18;
+  bool generators = 19;
+  bool join_keys = 20;
+  NativeRangeContract range = 21;
+}
 message TaskSpec {
   TaskIdentity identity = 1;
   TaskOperationValue operation = 2;
@@ -316,6 +379,7 @@ message TaskSpec {
   repeated TaskOutputPort output_ports = 7;
   LegacyTaskComputation legacy = 8;
   TableOutput table_output = 9;
+  NativeTaskFragment native_fragment = 10;
 }
 message OutputFile {
   uint32 partition = 1;

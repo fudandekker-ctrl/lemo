@@ -18,7 +18,7 @@
 | 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
 |---|---|---|
 | 基础映射 | 公共19种类型；PG OID/typmod与Worker原生LogicalType分别映射；5种窄/无符号整数在扫描边界显式无损拓宽，PG后续使用较宽域；Catalog保留原始来源Schema；Iceberg读取映射仅5种 | 默认保持精确值域；分别审计参数、结果、每种格式读写与操作能力，缺项拒绝，不把enum存在当端到端支持 |
-| `/`、AVG、SUM | 新SQL整数/Decimal除法及AVG结果DOUBLE；整数SUM使用Decimal(38,0)；旧算术助手保留历史推导 | `/`与AVG方向已有采用基础；SUM及旧助手与原生绑定差异需选择迁移或显式兼容例外；旧保存计划须可识别，不能直接改变既有编码含义 |
+| `/`、AVG、SUM | 新SQL整数/Decimal除法及AVG结果DOUBLE；整数SUM使用Decimal(38,0)；旧算术助手保留历史推导 | `/`与AVG采用原生结果；整数SUM按下述公开 checked CAST 保留有界兼容例外；旧助手及旧保存计划保持可识别的既有含义 |
 | Decimal/NUMERIC | 上限38；无约束NUMERIC参数有限制；比较可封顶共同宽度并检查CAST，UNION要求精确共同表示 | 与固定原生推导逐入口核对，不将PG无约束NUMERIC冒充有界Decimal；哪些限制解除需真实参数/精度/Describe证据 |
 | PG折叠/CAST | 常量可能先按PG规则折叠或报错；数值CAST和ROUND存在签名相关行为 | 对常量/列/参数建立差分矩阵，选择折叠前规范化或受限准入；ROUND的PG兼容行为迁移须决定，不能只替换Worker函数 |
 | 文本 | text映射Varchar，C collation；LOWER/UPPER采用ASCII，LIKE默认转义、SUBSTRING边界和分配上限有显式补偿 | 逐项与固定DuckDB调用的默认/显式选项核对，决定保留的兼容例外；Unicode、collation、长度和错误变化单列，不把全部补偿一次删除 |
@@ -33,14 +33,14 @@
 
 | 范围 | PG 17.4 | DuckDB 1.4.3 | 当前 cspark / 采用方向 |
 |---|---|---|---|
-| AVG(BIGINT/DECIMAL) | NUMERIC | DOUBLE | 已接入 DOUBLE，SUM/COUNT 展开，不强转为指定小数位 DECIMAL |
+| AVG(BIGINT/DECIMAL) | NUMERIC | DOUBLE | 默认由原生 Binder 定型为 DOUBLE，使用原生 AVG；历史路径保留 SUM/COUNT 降低 |
 | DECIMAL 除法 | NUMERIC，结果小数位由运行数值/规则决定 | DOUBLE | 已接入 DOUBLE 全链路 |
 | 整数 `/` | 整数截断，例如 1/2=0，-3/2=-1 | DOUBLE，例如 1/2=0.5 | 已在 PG 优化前归一化为 DOUBLE 运算，使用公共结果类型 |
 | 除以零 | 报错 | 浮点除法可返回 Infinity；0/0 为 NaN | 非恒定表达式已验证 Infinity；公共 DOUBLE 及协议保留非有限值。PG 常量折叠仍可能先报错，见下述限制 |
-| SUM(INTEGER) | BIGINT | HUGEINT | 既有 cspark 规则为 DECIMAL(38,0)，不是完全采用任一引擎的类型；保留历史兼容事实，后续讨论 |
-| SUM(BIGINT/DECIMAL) | NUMERIC | 整数通常 HUGEINT，DECIMAL 为 DECIMAL(38,s) | 当前有界 DECIMAL(38,s)，存在溢出上限；不宣称支持 PG 无约束 NUMERIC |
-| DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 新 SQL 使用独立集中构造器，按固定 DuckDB 18/38 位规则推导；旧直接计划扩宽助手保持兼容，后续可单独讨论收敛 |
-| CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | 已补 CASE/COALESCE、数值转换和共同结果类型；来源 Schema 保持不变，文本/日期等一般 CAST 仍不开放 |
+| SUM(INTEGER) | BIGINT | HUGEINT | 既有 cspark 公共边界保留 DECIMAL(38,0)：原生分析及计算仍为 HUGEINT，仅当最终公开 target 包含整数 SUM 且 Analyzer 实际 kernel 类型为 HUGEINT 时，才加显式 checked CAST，超 38 位报错；其他 HUGEINT 不映为公共类型 |
+| SUM(BIGINT/DECIMAL) | NUMERIC | 整数通常 HUGEINT，DECIMAL 为 DECIMAL(38,s) | 整数 SUM 按上述公开 checked CAST 承接；DECIMAL SUM 保持 DuckDB DECIMAL(38,s)。存在溢出上限，不宣称支持 PG 无约束 NUMERIC |
+| DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 默认由原生 Binder 按固定 DuckDB 规则推导；显式历史计划的扩宽助手保留旧合同 |
+| CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | CASE/COALESCE、CAST 和共同结果类型由原生 Binder 决定；来源 Schema 不变，PG I/O CAST 与公共域仍按能力矩阵准入 |
 
 本次实测例子（使用固定安装，不来自记忆）：
 
@@ -61,6 +61,9 @@ PG 缓存的 Query targetList 决定 Statement Describe，公共 Schema 映射�
 
 ## 3. AVG 的分布式状态
 
+默认路径使用固定 DuckDB 的原生 AVG；符合资格时复用其 EXPORT_STATE、combine_aggr 与 finalize，
+其余使用完整域原生聚合。下述 SUM/COUNT 展开说明历史计划及一般正确性约束，不是新 Analyzer 的实现。
+
 AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除法；不能合并各分区平均值。空输入/全 NULL 要返回 NULL，不产生 0/0 的 NaN。不同分区大小、NULL 比例、重试与有效 Attempt 选择必须覆盖。
 
 现有 Dataset/RDD/Stage/Task 图能表达这些状态和最终投影，当前未发现需要重做调度、Shuffle、输出发布或恢复状态机。具体累计类型、浮点累加误差与 DuckDB 原生 AVG 的结果一致性仍需实现后验证；“SUM/COUNT 展开”不等于已证明任意输入逐位等同 DuckDB AVG。
@@ -78,18 +81,23 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 实现、原始 99 查询结果和最终测试见[交付记录](../work-items/expression-types.md)。源码位置：`common/expression.cpp`、`frontend/pg/plan_adapter.c`、`frontend/pg_operator_graph.cpp`、`frontend/pg/runtime.c`、`master/planning/bound_aggregation.cpp`、`worker/local_plan.cpp`。
 
 
-## 文本兼容例外
+## 文本与舍入的前端边界
 
-| 范围 | 当前采用行为与差异 |
-|---|---|
-| LOWER/UPPER | PG C locale 的 ASCII 转换；非 ASCII 保持，不直接采用 DuckDB Unicode 大小写转换 |
-| SUBSTRING | PG 区间语义：起点≤0 截断请求区间，负长度报错，NULL 优先；不能套 DuckDB 负起点从尾计数的行为 |
-| LIKE | 显式绑定 escape/not_escape，PG 默认反斜线转义；限 C collation |
-| CONCAT | 忽略 NULL，全 NULL 返回空串；只开放文本，不等于 PG concat(any) 的任意格式化 |
-| ROUND | PG FLOAT8 单参 ties-even，NUMERIC ties-away；DECIMAL scale 为固定非 NULL 整数，不能经 DOUBLE 降精度绕过 |
-| REPEAT/LPAD/RPAD | 文本分配上限和负长度/次数边界按既有契约适配；二进制和数组签名未开放 |
+新业务默认采用固定 DuckDB 2.0.0 的计算语义。旧保存计划的 ASCII 转换、PG substring 区间和文本分配守卫
+仅由明确历史执行入口保留，不可用来解释原生查询结果。
 
-ROUND 的 DECIMAL(p,s) 单参结果 DECIMAL(p,0)，双参固定整数 k 得 DECIMAL(p,min(s,max(k,0)))；整数/DOUBLE 的执行期 scale 与 PG 合法签名仍分开。PG 不存在的 round(double,integer) 签名不会因 Worker 支持函数而自动可绑定。
+| 范围 | 默认原生路径 | 历史保存计划 |
+|---|---|---|
+| LOWER/UPPER | DuckDB Unicode 大小写转换 | PG C locale ASCII 转换 |
+| SUBSTRING | DuckDB 起点/长度行为，包括负起点语义 | PG 区间与负长度错误适配 |
+| LIKE | 显式 escape/not_escape，保留 PG 默认反斜线转义和已准入 collation 边界 | 保留原载荷合同 |
+| CONCAT | 忽略 NULL，全 NULL 返回空串；仅开放已登记文本签名 | 保留原载荷合同 |
+| ROUND | PG FLOAT8 单参以 round_even 显式映射；其他计算/类型由 Binder 及 DuckDB round 决定 | 保留既有固定精度和错误守卫 |
+| REPEAT/LPAD/RPAD | 直接采用已准入的 DuckDB 内置函数 | 保留原 PG 边界与分配守卫 |
+
+原始 SQL 仍须先通过 PG 解析和函数选择。原生 Binder 定型后不再以新的结果类型二次调用 PG 重选函数；
+例如普通除法宽化后可由 DuckDB 执行 round(DOUBLE, INTEGER)，不能据 PG 没有该重载拒绝原先合法的表达式。
+这不开放 PG 初次解析已拒绝的语法或任意未登记签名。
 
 ## 精度、统计与成对去重
 
@@ -110,3 +118,12 @@ Parquet 往返可能使 INTERVAL、纳秒或其他原生类型丢失精度/类�
 ## 实施与验证边界
 
 关系、窗口、CTE 和分布的当前共同语义见[语义参考](sql-semantics.md)，不在本页重复版本接入清单。原反例、数值样本、PG 权限差异和各版本验证引用完整保存在[历史快照](../history/type-semantics-snapshot-2026-10-27.md)与对应工作项。任何兼容行为迁移需明确影响、版本和正反例，不能从本页候选动作推断运行时已经改变。
+
+
+### 原生前端的文本整数 CAST 与有界 NUMERIC
+
+PG CoerceViaIO的TEXT→SMALLINT/INTEGER/BIGINT现映射到DuckDB原生CAST，保原IO函数权限身份；
+采用固定DuckDB字符串转换语义（包括小数字符串舍入），不宣称与PG整数输入函数逐值一致。
+有界NUMERIC参数和RANGE lexeme在绑定时拒NaN/±Infinity，FLOAT非有限值不受此变更影响。
+普通AVG整数经公共Binder定为DOUBLE并更新PG Describe；这与无约束NUMERIC参数输出仍需固定typmod是不同边界。
+源码及验证范围见[前端生命周期工作项](../work-items/native-frontend-lifecycle.md)。

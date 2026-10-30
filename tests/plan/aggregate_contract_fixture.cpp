@@ -6,13 +6,61 @@
 #include <iomanip>
 #include <stdexcept>
 
+namespace {
+cspark::BoundPlan native_service(const cspark::BoundPlan &seed,const std::string &shape) {
+    using namespace cspark;
+    if(shape!="service-group" && shape!="service-global" && shape!="service-join")throw std::invalid_argument("native fixture supports service shapes only");
+    TableDefinition source;source.schema=seed.source_schema;source.snapshot=seed.snapshot;
+    BoundPlan plan;plan.format_version=3;plan.native_query=true;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
+    plan.relational->relations={{1,seed.source_name,"l",source}};
+    NativeQueryBlock block;block.inputs={{1,0,"s1",source.schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.aggregation=true;
+    const auto key=bind_column(1,"s1",source.schema,"user_id"),amount=bind_column(1,"s1",source.schema,"amount");
+    if(shape=="service-join") {
+        plan.relational->relations.push_back({2,seed.source_name,"r",source});block.inputs.push_back({2,0,"s2",source.schema});
+        block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",key,bind_column(2,"s2",source.schema,"user_id"))});block.join_root=3;
+    }
+    const auto emit=[&](const std::string &name,const Expression &expression,bool nullable) {
+        block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),name,expression->type,nullable});
+        block.projections.push_back({name,expression});
+    };
+    const auto aggregate=[&](const std::string &function,DataType type,std::vector<Expression> arguments,bool nullable) {
+        block.aggregates.push_back({function,type,std::move(arguments),false,{}});
+        BoundExpression reference{ExpressionKind::Scalar,type,nullable};reference.name="__cspark_native_aggregate";reference.integer=block.aggregates.size();
+        return std::make_shared<const BoundExpression>(std::move(reference));
+    };
+    if(shape!="service-global"){block.groups={key};emit("user_id",key,key->nullable);}
+    const auto count=aggregate("count_star",{}, {},false);emit("n",count,false);
+    if(shape=="service-global") {
+        emit("nn",aggregate("count",{}, {amount},false),false);
+        block.filter=comparison_expression(">",key,integer_expression(2));
+    }
+    if(shape!="service-join") {
+        const DataType decimal{TypeKind::Decimal,38,0};
+        // The descriptor type is nominal; Binder's integer SUM is HUGEINT.
+        // Keep a real public boundary even when that nominal hint is DECIMAL.
+        const auto sum=aggregate("sum",decimal,{amount},true);
+        const auto boundary=std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Cast,decimal,true,0,0,{},{},0,{sum}});
+        emit("total",boundary,true);
+        if(shape=="service-group") {
+            emit("lo",aggregate("min",amount->type,{amount},true),true);
+            emit("hi",aggregate("max",amount->type,{amount},true),true);
+            block.having=comparison_expression(">",count,integer_expression(1));
+        }
+    }
+    plan.relational->output_schema=block.output_schema;plan.native_blocks={block};return plan;
+}
+}
+
 // Named test shapes only; no SQL parser, optimizer, or alternate table authority.
 int main(int argc,char **argv) {
     using namespace cspark;
     try {
-        if(argc!=4) throw std::invalid_argument("CASE SOURCE OUTPUT");
+        if((argc!=4 && argc!=5) || (argc==5 && std::string(argv[4])!="--native")) throw std::invalid_argument("CASE SOURCE OUTPUT [--native]");
         const std::string shape=argv[1];BoundPlan plan;
-        if(shape=="source") plan=source_binding("orders",discover_parquet_table({argv[2]}));
+        if(argc==5)plan=native_service(read_bound_plan(argv[2]),shape);
+        else if(shape=="source") plan=source_binding("orders",discover_parquet_table({argv[2]}));
         else if(shape=="descriptor") {
             std::ifstream in(argv[2]);std::string name;unsigned pinned=0;SourceSnapshot snapshot;
             in>>std::quoted(name)>>pinned;

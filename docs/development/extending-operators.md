@@ -4,11 +4,11 @@
 
 ## 当前实现与长线演进
 
-本文描述现有 BoundPlan v4/v5与LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新增关系/分布/求值语义在已授权范围内参照固定源码实现并版本化验证；真实架构冲突才先讨论。
+本文描述现有 BoundPlan owned 关系语义（未降低描述使用 v7）与 LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新增关系/分布/求值语义在已授权范围内参照固定源码实现并版本化验证；真实架构冲突才先讨论。
 
 ## 当前调用链
 
-PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_operator_graph.cpp` 的 BoundPlan v4/v5 → `master/planning/bound_plan.cpp` 的 Dataset → 既有 RDD/Exchange/Stage/Task → `worker/local_plan.cpp` 的 DuckDB 原生逻辑节点。
+PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 绑定描述 → `frontend/pg_operator_graph.cpp` 的 owned BoundPlan → master 必须语义降低与严格可执行图校验 → 可选 RBO/CBO 与 Dataset 构造 → 既有 RDD/Exchange/Stage/Task → `worker/local_plan.cpp` 的 DuckDB 原生逻辑节点。具体入口见[模块归属](../reference/modules.md)；BoundPlan 外层和内嵌 LocalPlan 版本分别维护。
 
 公共图只包含逻辑来源名称、Schema、固定 snapshot 和类型化节点。PG OID、OUTER/INNER slot、源文件路径、Attempt 和 Worker 位置不进入前端公共图。PG slot 在 adapter 内转换为直接子节点序号和稳定字段 ID；每层投影重新声明输出 Schema，避免跨层表达式签名或列名猜测。聚合输出中的非聚合 child slot 若被 PG 从分组键中消去，则保留为附加键，以表达 PG 已证明的常量/函数依赖值，不依赖任选一行的隐含行为。
 
@@ -19,9 +19,10 @@ PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_
 | 公共语义 | `include/cspark/protocol/local_plan.hpp`、`src/protocol/local_plan.cpp` | 节点参数、输入元数、输出 Schema、类型/NULL 规则；`operator_contract` 声明 Source/Partition/Keyed/Global 作用域，未知节点拒绝 |
 | 持久协议 | `src/protocol/local_plan_codec.cpp` | 有界编码/解码及版本；保持旧格式含义，不能让旧版本接受新参数 |
 | SQL 适配 | `src/frontend/pg/plan_adapter.c`、`src/frontend/pg_operator_graph.cpp` | 支持的 PG 结构转自有语义；缓存稳定描述与每次执行值分开；没有 SQL 字符串执行回退 |
-| 分布要求 | `src/master/planning/bound_plan.cpp` | Partition 算子走公共默认路径；Keyed 算子明确完整组/匹配对归属；Global 算子自动请求 Gather，单分区父节点可保留窄依赖 |
+| 必须语义降低 | `src/master/planning/` 的 `*_semantics`、`*_lowering` 等既有拥有者 | 新的未降低语义先在 master 完成必需转换及严格图校验，不将通用关系改写放回 PG adapter；模块明细见模块参考 |
+| 分布要求 | `src/master/planning/relational.cpp`、`rdd.cpp` 及现有 bound-plan 入口 | Partition 算子走公共默认路径；Keyed 算子明确完整组/匹配对归属；Global 算子自动请求 Gather，单分区父节点可保留窄依赖 |
 | 原生计算 | `src/worker/local_plan.cpp` | 只绑定 Task 输入并创建 DuckDB 逻辑节点；不选 Worker、不调整 Exchange/全局分区 |
-| 验证 | 现有 protocol/frontend/master/worker 和 resident/recovery 测试 | wire roundtrip、非法元数/类型/计算域、NULL/空/重复、真实多进程结果、所需恢复/预算场景 |
+| 验证 | 现有 protocol/frontend/master/worker 和相关 resident/运行中依赖恢复测试 | wire roundtrip、非法元数/类型/计算域、NULL/空/重复、真实多进程结果、所需恢复/预算场景 |
 
 普通新单输入算子无需改 QueryService、调度器、RPC 服务、Attempt 选择、输出发布或恢复状态机。新全局算子继承作用域校验；新的键分布语义仍必须明确实现和验证，不能用一个注册项声称任意算子自动支持。新增表达式则还需扩展公共表达式类型规则及 Worker 绑定，不能仅增加 PG 识别分支。
 

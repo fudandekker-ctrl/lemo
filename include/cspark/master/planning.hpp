@@ -2,12 +2,17 @@
 #include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
+#include "cspark/plan/native_scan.hpp"
+#include "cspark/plan/native_join.hpp"
+#include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/relational_optimizer.hpp"
 #include <set>
 #include "cspark/master/adaptive_options.hpp"
 
 namespace cspark {
+// Fixed-source Auto policy; native bridge receives this via compile-only injection.
+std::optional<NativeJoinDecision> select_native_join_build(const NativeJoinFacts &);
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
@@ -19,6 +24,7 @@ struct ScanPlanningOptions {
     uint32_t minimum_partitions = 0; // Hint; zero preserves fixed-size planning.
     void validate() const;
 };
+NativeScanPartitionPlan plan_source_partitions(const TableDefinition &source, const ScanPlanningOptions &options);
 uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
     const std::map<std::string, TableStatistics> &file_statistics = {});
 
@@ -53,22 +59,27 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
 // Paired Hash Join candidate; activation requires supplying both source
 // materializations to the journal for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 // Retains all task IDs, outputs and downstream topology. The Join must dominate
 // the sole output through unary operators; aggregation/Exchange boundaries stay.
 std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
+    const NativeAdaptiveInspector &inspector = {});
 // Pure ordered policy over existing validated transforms. A null right input
 // denotes a unary consumer; the caller still fences unstarted tasks and persists.
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
-    AdaptiveDecisionDiagnostic *diagnostic = nullptr);
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr, const NativeAdaptiveInspector &inspector = {});
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

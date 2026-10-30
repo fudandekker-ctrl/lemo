@@ -7,6 +7,22 @@ namespace {
 wire::QueryId query_id(const std::string &id) {wire::QueryId request;request.set_request_id(id);return request;}
 void accepted(const wire::Ack &ack,const char *expected) {wire_text::require(ack.state()==expected,"invalid cluster acknowledgement");}
 }
+std::string ClusterClient::describe_native(const std::string &principal,const std::string &analysis) {
+    wire_text::require(!principal.empty() && principal.size()<=256 && analysis.size()<=512*1024,"invalid native description request");
+    wire::NativeDescribeRequest request;request.set_principal(principal);request.set_analysis(analysis);
+    const auto response=call<wire::NativeDescribeResponse>(request,&wire::Cluster::Stub::DescribeNative);
+    if(response.has_error())throw ResultFetchError(response.error().sqlstate(),response.error().message());
+    auto result=response.result();
+    wire_text::require(result.size()<=512*1024,"native description response too large");return result;
+}
+std::string ClusterClient::explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan) {
+    wire_text::require(!principal.empty() && principal.size()<=256 && partitions>0 && partitions<=10000 && plan.size()<=512*1024,"invalid plan explanation request");
+    wire::PlanExplanationRequest request;request.set_principal(principal);request.set_partitions(partitions);request.set_plan(plan);
+    const auto response=call<wire::PlanExplanationResponse>(request,&wire::Cluster::Stub::ExplainPlan);
+    if(response.has_error())throw ResultFetchError(response.error().sqlstate(),response.error().message());
+    auto result=response.description();
+    wire_text::require(result.size()<=512*1024,"plan explanation response too large");return result;
+}
 void ClusterClient::submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const BoundPlan &plan,bool cursor) {
     validate_bound_plan(plan);wire::SubmitPlanRequest request;request.set_request_id(id);request.set_partitions(partitions);
     request.set_principal(principal);*request.mutable_plan()=protobuf::to_wire(plan);
@@ -28,10 +44,10 @@ QueryStatus ClusterClient::query_status(const std::string &id) {
 }
 wire::QueryArtifact ClusterClient::query_artifact(const std::string &id) {return call<wire::QueryArtifact>(query_id(id),&wire::Cluster::Stub::QueryArtifact);}
 bool ClusterClient::cancel_query(const std::string &id) {
-    const auto state=call<wire::Ack>(query_id(id),&wire::Cluster::Stub::CancelQuery).state();
+    const auto state=call<wire::Ack>(query_id(id),&wire::Cluster::Stub::CancelQuery, transport_detail::RpcClass::Lifecycle).state();
     wire_text::require(state=="accepted" || state=="terminal","invalid cancel acknowledgement");return state=="accepted";
 }
-void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery),"released");}
+void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery, transport_detail::RpcClass::Lifecycle),"released");}
 std::vector<BoundPlan> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources) {
     wire::ReadContextRequest request;request.set_principal(principal);for(const auto &source:sources)request.add_sources(source);
     const auto response=call<wire::ReadContextResponse>(request,&wire::Cluster::Stub::ReadContext);
@@ -59,7 +75,7 @@ wire::FetchBatchResponse ClusterClient::fetch_batch(const std::string &id,const 
 }
 void ClusterClient::close_result(const std::string &id,const std::string &cursor) {
     wire::CloseResultRequest request;request.set_request_id(id);request.set_cursor_id(cursor);
-    accepted(call<wire::Ack>(request,&wire::Cluster::Stub::CloseResult),"closed");
+    accepted(call<wire::Ack>(request,&wire::Cluster::Stub::CloseResult, transport_detail::RpcClass::Lifecycle),"closed");
 }
 WriteResult ClusterClient::write_result(const std::string &id) {return protobuf::from_wire(call<wire::WriteResult>(query_id(id),&wire::Cluster::Stub::WriteResult));}
 std::string ClusterClient::diagnostics() {return call<wire::DiagnosticResponse>(wire::Empty{},&wire::Cluster::Stub::Diagnostics).text();}

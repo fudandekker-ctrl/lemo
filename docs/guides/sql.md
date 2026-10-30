@@ -21,6 +21,38 @@ CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；�
 
 重复 `--table orders=FILE` 可注册同一来源的多个文件。显式 `--bound-plan FILE` 使用已编译计划，不是另一套 SQL 编译器。查询输出目录应新建，CLI 结果保存为 `result.parquet`；恢复与结果未知处理见[恢复指南](recovery.md)。
 
+### 原生路径的选择与诊断
+
+`SET cspark.native_planning=on` 只为之后新编译的受支持查询选择原生路径，默认关闭。
+支持单个映射表的扫描/过滤/投影及普通聚合，也支持最多 32 个直接映射表的 INNER/LEFT/RIGHT/FULL 等值 Join 树子集；
+单表通常分别形成一 Stage 或两 Stage，具体以 Explain 为准。
+派生表、非递归 CTE、普通 DISTINCT 与 UNION ALL/UNION DISTINCT 可组合接入；UNION ALL 可直接拼接分区，受支持去重可分桶执行，安全的共享 CTE 复用独立生产 Stage；未证明形状保留完整 Gather。
+顶层 ORDER BY、LIMIT/OFFSET 在完整 Gather 后全局执行，支持多键 NULL 顺序和整数参数，
+NULL LIMIT 为无界、NULL OFFSET 为 0，暂不支持 WITH TIES。
+符合条件的多 Task Top-N 会先保留每个 Task 的 LIMIT+OFFSET 个候选，再全局合并；Explain 显示候选上限及回退原因。
+不支持时会明确拒绝；不会自动改走旧规划器。`off` 选择既有路径，但不会重解释已经缓存的原生计划。
+常用排名、percent_rank/cume_dist 和普通聚合窗口可组合使用；支持 ROWS、无偏移 RANGE（含有序默认帧）、GROUPS 和 EXCLUDE，数值/时间 RANGE 偏移尚未开放。
+具体准入仍以[能力矩阵](../development/capabilities.md)为准。
+
+原生普通 `EXPLAIN` 向 master 请求规划，能看到 Stage、Exchange 和选择原因，不提交计算任务。
+例如已有两个来源都绑定同类型整数 `user_id` 时：
+
+```sql
+SET cspark.native_planning=on;
+EXPLAIN SELECT l.user_id, count(*)
+FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id
+GROUP BY l.user_id HAVING count(*)>0;
+```
+
+分组键复用 Join Hash 键时，计划会显示完整聚合留在 Join Stage、没有第二次 Exchange 的原因。
+其他聚合按实际资格显示 partial/final 或完整聚合路径；不满足准入的查询报告阶段及拒绝原因。
+Explain 需要 master 可用，且仍检查身份和固定来源。它明确标注尚未核查 Worker 能力；
+实际执行会在派发前验证版本。`EXPLAIN ANALYZE` 同时展示初始规划并沿正常 Portal 执行；
+所示计划不是 AQE 最终运行计划，运行错误不会触发换路径重跑。
+
+保存的原生 Query 文件可通过 `explain --bound-plan FILE` 查看同一编译结果。
+协议和错误分类见[Explain 接口](../reference/protocols/frontend-master.md#只规划解释-v1)。
+
 ## 分组、Join 与派生查询
 
 聚合示例中的 COUNT(*) 统计行，COUNT(amount) 只统计非 NULL 值；无分组空输入返回一行，普通分组空输入没有组。完整类型、溢出和 partial/merge 规则见[聚合参考](../reference/aggregation.md)。

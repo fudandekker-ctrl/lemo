@@ -4,7 +4,7 @@
 
 ## 目标与语义边界
 
-cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、绑定、权限、必要改写和初始规划；adapter 转换为自有 C++ 关系语义；C++ master 承担关系优化、分布式物理规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
+cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 复用固定 DuckDB Binder/Planner/Optimizer，承担分布式物理规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
 
 <a id="cpp-spark-target"></a>
 ### C++ Spark 迁移目标
@@ -22,8 +22,8 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、绑�
 
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
-| frontend / PG | 协议、会话、解析绑定、权限、初始规划、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
-| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系语义由 master 必须降低及关系优化处理；不选择全局 Join 顺序、分布策略或运行时调度 |
+| frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
+| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系语义由 master 内固定 DuckDB Binder/Planner/Optimizer 处理；不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布 | 不修改全局输入域、Exchange、字段身份或输出契约 |
@@ -33,7 +33,7 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、绑�
 | Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
 | 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |
 
-角色不要求一一对应进程。基本部署为多个 frontend、一个 master 和多个 worker；Catalog、transaction 和内置 Shuffle 可按职责同进程组合。物理多机、HA 和容量需独立验证。
+角色不要求一一对应进程。基本计算部署为多个 frontend、一个 master 和多个 worker；内置 Shuffle 随现有计算角色运行，没有独立 Shuffle 服务。当前目录/元信息实现还提供独立 C++23 服务，使用相应 Catalog 或表能力时另行部署；入口层组合 transaction 回调不意味着它与元信息服务必须同进程。实际支持见[元信息服务](../reference/metadata-service.md)。万级成员的组件分工、扩展机制和待验证问题见[大规模组群架构](master.md#large-cluster-architecture)。物理多机、HA 和容量需独立验证。
 
 ```mermaid
 flowchart LR
@@ -58,17 +58,26 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
+新业务查询默认复用 DuckDB 规划内核，cspark 负责分布式计算。
+PG Query 接入、adapter、片段和 BoundPlan 演进见[规划复用方案](duckdb-distributed-planning.md)；
+剩余迁移与验收门槛见[整体跟踪](../work-items/native-planning-completion.md)。默认切换不表示全部门槛通过。
+
 ```text
-PG Query/Plan → owned 关系语义 → C++ 关系优化和物理策略
-  → Dataset / RDD / Exchange → Stage / Task / LocalPlan
-  → Worker 原生绑定 → DuckDB 局部优化与执行
+PG analyze/rewrite Query → owned 作用域/身份/参数和方言映射
+  → DuckDB Binder / Planner / Optimizer → 原生 LogicalOperator
+  → cspark 分布要求 / Exchange / Stage / Task / 原生片段
+  → Worker 固定输入绑定 → DuckDB 局部优化和物理执行
 ```
 
-关系语义、分布式实现和任务片段是职责层次，不要求复制多套 AST 或另建优化器。沿 BoundPlan、Dataset/RDD 和 LocalPlan 演进；当前结构与目标差距见[数据分层](data-description.md)及[实现参考](../reference/protocols/execution-plan.md)。
+adapter 不从 PG 物理算法还原普通业务语义；PlannedStmt 仅为 externalExecution 的权限、Describe 和 Portal 外壳。
+SQL 的排序、LIMIT、NULL、重复行、字段身份及已登记兼容边界继续保留。
+公共 Analyzer 指固定 DuckDB Binder/Planner 及窄的兼容校验；去关联和通用关系改写由同一内核完成，
+不再为正常新查询维护第二套自有 Analyzer/关系优化图。
 
-PG 初始 PlannedStmt/Plan 是既定交接入口。adapter 可读取 Query 的绑定与作用域辅助还原语义；SQL 要求的排序、LIMIT、NULL、重复行及求值边界必须保留。PG 辅助 Sort 和本地 Join 算法不自动成为 master 的实现义务。
-
-去关联等通用关系改写归 master 关系规划；adapter 保留相关绑定、词法共享身份及消费边界。BoundPlan v7 表达尚未降低的子查询、聚合、去重、切片及 ProjectSet 语义；master 在可选规则之前完成必须的语义降低，再校验严格可执行图。旧 v6 保存计划仍按旧合同读取。迁移不能扩大 PG 业务 Executor 职责，不能以第三条长期后备路径代替已有路径退出。实现与验证状态见[迁移记录](../work-items/adapter-semantic-migration.md)。
+旧 BoundPlan 值保留明确的历史读取合同，与来源/写入目标的 metadata binding 区分；
+历史计划不能作为正常查询失败后的后备执行链。Dataset/RDD、Stage/Task、既有执行计划和
+Attempt 恢复继续承担原有分布式职责，不因关系表示迁移重设状态权威。
+当前结构和协议见[数据分层](data-description.md)及[执行计划](../reference/protocols/execution-plan.md)。
 
 ## 跨模块交接契约
 

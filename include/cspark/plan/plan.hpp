@@ -82,6 +82,7 @@ struct PlanStage {
     std::optional<LocalPlan> local_plan = {};
     std::vector<PlanExchange> exchanges = {};
     std::optional<TableOutput> table_output = {};
+    std::optional<NativeTaskFragment> native_fragment = {};
 };
 inline bool is_table_output(const PlanStage &stage) {
     return stage.table_output.has_value() || stage.operation == TaskOperation::WriteTable;

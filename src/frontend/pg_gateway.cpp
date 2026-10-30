@@ -1,6 +1,7 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/plan/statement.hpp"
+#include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/protocol/query_status.hpp"
@@ -52,7 +53,6 @@ int rpc_timeout() {
             "CSPARK_PG_RPC_TIMEOUT_MS must be 1..3600000");
     return value;
 }
-std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
 std::string token(){std::random_device random;std::ostringstream out;out<<"pg-"<<getpid()<<"-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
 // PG signal handlers belong to its backend thread. Network helpers inherit a
 // blocked mask; restore the creator before returning across the C ABI.
@@ -102,11 +102,22 @@ struct RpcHandle {
     // also keeps notification descriptors alive during constructor failure.
     std::future<void> worker;
     std::string response;CsparkPgError failure{};int state=0;
-    RpcHandle(std::string endpoint,std::function<std::string(ClusterClient &)> request)
-        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)){}
+    bool explanation=false;
+    bool analysis=false;
+    RpcHandle(std::string endpoint,std::function<std::string(ClusterClient &)> request,bool explain=false,bool describe=false)
+        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)),explanation(explain),analysis(describe){}
     int poll(CsparkPgError *out,const char **result) noexcept {
         if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
-            if(guard(&failure,[&]()->void *{response=future.get();state=1;return this;})==nullptr)state=-1;
+            if(guard(&failure,[&]()->void *{
+                response=future.get();
+                if(explanation || analysis) {
+                    if(response.rfind("CSPARK_RESULT_ERROR ",0)==0)throw decode_result_error(response);
+                    require(response.size()<=512*1024 && response.find('\0')==std::string::npos &&
+                        (analysis || response.rfind("planning_path ",0)==0),"invalid metadata response");
+                    if(analysis)(void)decode_native_analysis_result(response);
+                }
+                state=1;return this;
+            })==nullptr)state=-1;
         }
         if(state==1 && result)*result=response.c_str();if(state<0 && out)*out=failure;return state;
     }
@@ -144,7 +155,9 @@ struct Session {
         else names.push_back(plan.source_name);
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         if(names.empty()) {
-            require(plan.graph && plan.graph->operators.version>=35 && plan.graph->operators.inputs.empty(),"source-less plan requires owned literal/empty relation");
+            require((plan.graph && plan.graph->operators.version>=35 && plan.graph->operators.inputs.empty()) ||
+                (plan.native_query && plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
+                "source-less plan requires owned literal/empty relation");
             return; // Submission still checks the principal; there is no source to refresh.
         }
         auto bindings=call([&]{return client.read_context(principal,names);});
@@ -249,6 +262,27 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
             for(const auto &binding:client.read_context(principal,names))bindings.push_back(cspark::encode_bound_plan(binding));
             return cspark::encode_read_context(bindings); // Local C ABI, never an RPC payload.
         });
+    });
+}
+void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *principal,
+                              uint32_t partitions,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
+            std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
+        cspark::decode_bound_plan(wire);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire),partitions](cspark::ClusterClient &client) {
+            return client.explain_plan(principal,partitions,wire);
+        },true);
+    });
+}
+void *cspark_pg_describe_native_start(const char *endpoint,const char *principal,const char *wire,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 && wire &&
+            std::strlen(wire)<=512*1024,"invalid native description input");
+        cspark::decode_native_analysis(wire);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire)](cspark::ClusterClient &client) {
+            return client.describe_native(principal,wire);
+        },false,true);
     });
 }
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}

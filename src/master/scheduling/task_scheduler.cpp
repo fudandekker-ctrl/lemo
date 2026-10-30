@@ -47,6 +47,13 @@ void TaskSchedulerQuery::record(size_t index, const std::string &state, const st
     attempt.detail = detail;
     callbacks_.event(attempt);
 }
+bool TaskSchedulerQuery::supports_task_locked(const TaskSpec &spec) const {
+    const auto &workers = backend_->workers();
+    return std::any_of(workers.begin(), workers.end(), [&](const auto &worker) {
+        return worker.alive && worker.schedulable &&
+            task_protocol_compatible(spec, worker.task_protocol);
+    });
+}
 bool TaskSchedulerQuery::uses_task_status_updates(size_t worker) const {
     return managed_ && backend_->workers().at(worker).task_status_updates;
 }
@@ -206,6 +213,11 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
 std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     auto timer = control_timings_->measure(ControlTimings::SchedulerTurn);
     callbacks_.check_cancelled();
+    background_rpc_.erase(std::remove_if(background_rpc_.begin(), background_rpc_.end(), [](auto &work) {
+        if (!reply_ready(work)) return false;
+        try { work.get(); } catch (...) {}
+        return true;
+    }), background_rpc_.end());
     background_.erase(std::remove_if(background_.begin(), background_.end(), [](auto &work) {
         if (!reply_ready(work)) return false;
         try { work.get(); } catch (...) {} // Optional diagnostics cannot change execution.
@@ -306,6 +318,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
     return events;
 }
 void TaskSchedulerQuery::drain_work() {
+    for (auto &work : background_rpc_) if (work.valid()) work.wait();
     for (auto &work : background_) if (work.valid()) work.wait();
     for (auto &entry : task_sets_) for (auto &task : entry.second->tasks_) {
         if (task.preparing.valid()) task.preparing.wait();

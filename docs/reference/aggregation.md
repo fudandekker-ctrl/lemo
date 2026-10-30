@@ -24,6 +24,20 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 独立验收边界在当前 Worker 任务内实现，不以额外切 Stage 代替。失败或未选中 Attempt 的贡献不能累加，固定来源不随重试或 HAVING 改变。
 
+### 可选原生规划的状态路径
+
+`cspark.native_planning` 对已证明的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX
+使用 DuckDB `EXPORT_STATE`、`combine_aggr`、`finalize`。AVG 合并原生 count/sum 状态，
+不平均分区均值；不为此路径重新实现聚合 buffer。文本/BLOB 等变长 MIN/MAX、缺少状态
+类型或 combine callback 的实现，以及其他未证明组合，保持原完整组 Hash/Gather。
+
+局部状态值经固定 DuckDB 值 codec 交接为 BLOB，函数/参数/类型身份与构建版本受检；
+类型化 NULL 状态不同于缺失状态信封。局部状态只进入既有选中 Attempt 的输出链，
+重算和最终合并不获得另一份输出选择权威。HAVING/最终投影在状态合并和 finalize 之后执行。
+空输入、NULL、数值边界及失败重算的实际证据见
+[分段聚合记录](../work-items/pg-native-partial-aggregate.md)，状态协议见
+[Task v9](protocols/task.md#task-v9-聚合状态片段)。
+
 ## FILTER、去重及权限
 
 FILTER 保留组域，保护可失败输入，只将有效参数交给聚合。多参数 DISTINCT 按完整参数向量去重，REGR_AVGX/AVGY 保留 PG 整对 DISTINCT 域。窗口 FILTER 支持受控类型化 CASE 降低，先按帧/EXCLUDE 选行，再按原谓词保护参数；空帧不求谓词，恒 NULL 参数也不能隐藏可失败谓词。窗口 DISTINCT 仍未开放。详细求值边界见[SQL 转换契约](sql-foundations.md#window-filter-case)。

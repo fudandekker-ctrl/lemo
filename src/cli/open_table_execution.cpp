@@ -1,6 +1,7 @@
 #include "cspark/cli/open_table_execution.hpp"
 #include "cspark/catalog/metadata_client.hpp"
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/historical_execution.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -192,15 +193,16 @@ bool run_open_table_cli(int argc, char **argv) {
     }
     if (command != "file-sql" && command != "hudi-sql") return false;
     require(argc >= 5 && (argc - 3) % 2 == 0,
-            "file-sql|hudi-sql NEW_JOB (--sql SELECT | --bound-plan FILE) --worker HOST:PORT [--input FILE --alias t --output NEW_FILE | --table HUDI_TABLE --read-receipt FILE --write bulk-insert --operation ID]");
+            "file-sql|hudi-sql NEW_JOB (--sql SELECT | --bound-plan FILE | --historical-bound-plan FILE) --worker HOST:PORT [--input FILE --alias t --output NEW_FILE | --table HUDI_TABLE --read-receipt FILE --write bulk-insert --operation ID]");
     const auto job = absolute(argv[2]);
     std::string sql, alias = "t", mode, operation;
     fs::path table, output, bound_plan, receipt = job.string() + ".source";
+    bool historical_plan=false;
     std::vector<fs::path> inputs; std::vector<Endpoint> workers;
     for (int i = 3; i < argc; i += 2) {
         const std::string option = argv[i], value = argv[i + 1];
         if (option == "--sql") sql = value;
-        else if (option == "--bound-plan") { require(bound_plan.empty(), "duplicate bound plan"); bound_plan = absolute(value); }
+        else if (option == "--bound-plan" || option == "--historical-bound-plan") { require(bound_plan.empty(), "duplicate bound plan"); bound_plan = absolute(value);historical_plan=option=="--historical-bound-plan"; }
         else if (option == "--alias") alias = value;
         else if (option == "--input") inputs.push_back(absolute(value));
         else if (option == "--worker") workers.push_back(Endpoint::parse(value));
@@ -211,7 +213,7 @@ bool run_open_table_cli(int argc, char **argv) {
         else if (option == "--operation") operation = value;
         else throw std::invalid_argument("unknown open table option: " + option);
     }
-    require(sql.empty() != bound_plan.empty(), "exactly one of --sql or --bound-plan required");
+    require(sql.empty() != bound_plan.empty(), "exactly one of --sql, --bound-plan or --historical-bound-plan required");
     require(!fs::exists(job) && !alias.empty() && !workers.empty(), "new job, alias and Workers required");
     const bool hudi = command == "hudi-sql";
     require(hudi ? (!table.empty() && output.empty() && (mode.empty() || mode == "bulk-insert" || mode == "distributed-bulk-insert") && mode.empty() == operation.empty()) :
@@ -220,8 +222,29 @@ bool run_open_table_cli(int argc, char **argv) {
     Schema physical;
     auto source = inputs.empty() ? hudi_source(table, receipt, physical) : discover_parquet_table(inputs);
     TableCatalog tables{{alias, source}};
-    auto plan = bound_plan.empty() ? compile_sql(sql, tables, 2) : lower_bound_plan(read_bound_plan(bound_plan), tables, 2);
-    if (!physical.empty()) bind_hudi_scan(plan, source, physical);
+    bool native_layout=false;
+    auto plan = [&] {
+        if(historical_plan)return compile_historical_saved_plan(read_bound_plan(bound_plan),tables,2).plan;
+        if(physical.empty() || physical==source.schema)
+            return bound_plan.empty()?compile_sql(sql,tables,2):compile_entry_plan(read_bound_plan(bound_plan),tables,2);
+        auto query=bound_plan.empty()?bind_sql(sql,tables):read_bound_plan(bound_plan);
+        if(!query.native_query)return compile_entry_plan(query,tables,2);
+        NativeSourceLayout layout;layout.physical_schema=physical;
+        for(const auto &field:source.schema) {
+            const auto found=std::find_if(layout.physical_schema.begin(),layout.physical_schema.end(),[&](const auto &value){return value.name==field.name;});
+            require(found!=layout.physical_schema.end() && found->type==field.type,"Hudi physical column differs from logical schema");
+            found->nullable=field.nullable;
+            layout.logical_to_physical.push_back(static_cast<uint32_t>(found-layout.physical_schema.begin()));
+        }
+        auto options=native_entry_options();
+        options.source_layout=[alias,source,layout](const std::string &name,const TableDefinition &fixed)->std::optional<NativeSourceLayout> {
+            require(name==alias && fixed.schema==source.schema && fixed.files==source.files,"stale Hudi source layout binding");
+            return layout;
+        };
+        native_layout=true;
+        return compile_native_entry(query,tables,2,options);
+    }();
+    if (!physical.empty() && !native_layout) bind_hudi_scan(plan, source, physical);
     NetworkCoordinator coordinator(job, workers);
     const auto result = coordinator.execute(plan);
     if (!mode.empty()) {

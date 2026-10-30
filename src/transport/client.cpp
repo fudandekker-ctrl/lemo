@@ -1,5 +1,8 @@
 #include "cspark/transport/client.hpp"
 #include "grpc_detail.hpp"
+#include <atomic>
+#include <algorithm>
+#include <iomanip>
 
 namespace cspark {
 namespace fs = std::filesystem;
@@ -21,6 +24,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
     const std::function<void()> &check_cancelled) {
     if (check_cancelled) check_cancelled();
     require(valid_key(key), "invalid artifact key");
+    const auto started=std::chrono::steady_clock::now();
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     // A large artifact has an idle-progress timeout, not a short whole-file
@@ -31,6 +35,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
         std::condition_variable changed;
         std::chrono::steady_clock::time_point progress = std::chrono::steady_clock::now();
         bool done = false;
+        std::atomic<bool> expired{false};
         std::thread thread;
         ProgressTimeout(grpc::ClientContext &value, int timeout) : context(value), thread([this, timeout] {
             std::unique_lock<std::mutex> lock(mutex);
@@ -38,6 +43,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
                 const auto expires = progress + std::chrono::milliseconds(timeout);
                 if (changed.wait_until(lock, expires) == std::cv_status::timeout &&
                     !done && std::chrono::steady_clock::now() >= progress + std::chrono::milliseconds(timeout)) {
+                    expired.store(true);
                     context.TryCancel(); return;
                 }
             }
@@ -51,7 +57,12 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
             changed.notify_one(); thread.join();
         }
     } progress(context, timeout_ms_);
-    auto stub = stub_for(endpoint_, true);
+    const auto phase_ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();};
+    RpcLookupTrace lookup;
+    const auto stub_begin_ms=phase_ms();
+    auto stub = stub_for(endpoint_, true, &lookup);
+    const auto stub_ready_ms=phase_ms();
+    int64_t call_begin_ms=-1,reader_ready_ms=-1,first_read_complete_ms=-1,first_data_ms=-1;
     wire::ArtifactRequest request;
     request.set_key(key); request.set_expected_bytes(bytes);
     const fs::path temporary = destination.string() + ".download";
@@ -59,10 +70,17 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     require(bool(out), "cannot create download destination");
     try {
+        call_begin_ms=phase_ms();
         auto reader = stub->Download(&context, request);
+        reader_ready_ms=phase_ms();
         wire::ArtifactChunk chunk;
         uint64_t remaining = bytes;
-        while (reader->Read(&chunk)) {
+        bool first_read=true;
+        while (true) {
+            const bool received=reader->Read(&chunk);
+            if(first_read){first_read_complete_ms=phase_ms();first_read=false;}
+            if(!received)break;
+            if(first_data_ms<0)first_data_ms=phase_ms();
             progress.received();
             if (check_cancelled) check_cancelled();
             require(!chunk.data().empty() && chunk.data().size() <= 65536 && chunk.data().size() <= remaining,
@@ -71,7 +89,28 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
             require(bool(out), "cannot write download");
             remaining -= chunk.data().size();
         }
-        check_status(reader->Finish());
+        const auto status=reader->Finish();
+        if(!status.ok()) {
+            std::string debug=context.debug_error_string();
+            std::replace(debug.begin(),debug.end(),'\n',' ');
+            if(debug.size()>1024)debug.resize(1024);
+            std::ostringstream detail;
+            detail<<status.error_message()<<" [artifact_download endpoint="<<std::quoted(endpoint_.str())
+                <<" key="<<std::quoted(key)<<" expected="<<bytes<<" received="<<(bytes-remaining)
+                <<" statuscode="<<static_cast<int>(status.error_code())
+                <<" watchdog_expired="<<(progress.expired.load()?1:0)
+                <<" stub_begin_ms="<<stub_begin_ms<<" stub_ready_ms="<<stub_ready_ms
+                <<" cache_hit="<<lookup.cache_hit<<" cache_lock_ms="<<lookup.lock_wait_ms
+                <<" cache_eviction_ms="<<lookup.eviction_ms<<" channel_create_ms="<<lookup.create_ms
+                <<" evicted_endpoint="<<std::quoted(lookup.evicted_endpoint)
+                <<" call_begin_ms="<<call_begin_ms<<" reader_ready_ms="<<reader_ready_ms
+                <<" first_read_complete_ms="<<first_read_complete_ms<<" first_data_ms="<<first_data_ms
+                <<" elapsed_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()
+                <<" peer="<<std::quoted(context.peer())<<" debug="<<std::quoted(debug)<<']';
+            // Reuse the same status classifier; callbacks and local file errors
+            // continue through the original catch/cleanup without translation.
+            check_status(grpc::Status(status.error_code(),detail.str(),status.error_details()));
+        }
         require(remaining == 0, "artifact size mismatch");
         if (check_cancelled) check_cancelled();
         out.close();

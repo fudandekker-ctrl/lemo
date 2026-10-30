@@ -1,0 +1,93 @@
+#pragma once
+#include "cspark/common/schema.hpp"
+#include <cstdint>
+#include <string>
+#include <optional>
+#include <vector>
+
+namespace cspark {
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort };
+struct NativeHashKey {
+    uint32_t port = 0, field = 0;
+};
+inline bool operator==(const NativeHashKey &a, const NativeHashKey &b) {
+    return a.port == b.port && a.field == b.field;
+}
+struct NativeBroadcastJoin {
+    uint32_t build_port = 0, probe_port = 0;
+};
+inline bool operator==(const NativeBroadcastJoin &a,const NativeBroadcastJoin &b) {
+    return a.build_port==b.build_port && a.probe_port==b.probe_port;
+}
+struct NativePartitionContract {
+    NativePartitionScope scope = NativePartitionScope::Single;
+    std::vector<NativeHashKey> keys;
+    std::optional<NativeBroadcastJoin> broadcast = {};
+};
+inline bool operator==(const NativePartitionContract &a, const NativePartitionContract &b) {
+    return a.scope == b.scope && a.keys == b.keys && a.broadcast == b.broadcast;
+}
+enum class NativeTopNRole { Local, Global };
+struct NativeTopNKey {
+    uint32_t column_index = 0;
+    bool descending = false, nulls_first = false;
+};
+inline bool operator==(const NativeTopNKey &a,const NativeTopNKey &b) {
+    return a.column_index==b.column_index && a.descending==b.descending && a.nulls_first==b.nulls_first;
+}
+struct NativeTopNContract {
+    NativeTopNRole role = NativeTopNRole::Local;
+    uint64_t limit = 0, offset = 0;
+    std::vector<NativeTopNKey> keys;
+};
+inline bool operator==(const NativeTopNContract &a,const NativeTopNContract &b) {
+    return a.role==b.role && a.limit==b.limit && a.offset==b.offset && a.keys==b.keys;
+}
+enum class NativeRangeRole { Route, Sort, Bounds };
+struct NativeRangeContract {
+    NativeRangeRole role = NativeRangeRole::Route;
+    uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
+    // Column positions (0-based), not public schema field IDs. Route keys refer
+    // to data input; its bucket_column refers to output. Sort uses data input.
+    std::vector<NativeTopNKey> keys;
+};
+inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b) {
+    return a.role==b.role && a.buckets==b.buckets && a.data_port==b.data_port &&
+        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys;
+}
+inline constexpr const char *native_fragment_build_id =
+    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-1";
+struct NativeTaskSource {
+    uint32_t port = 0;
+    std::string identity;
+    Schema schema;
+};
+// Values only: no DuckDB objects or execution locations in the native computation contract.
+struct NativeTaskFragment {
+    uint32_t format_version = 1;
+    std::string engine_version;
+    std::string build_id;
+    std::string payload;
+    std::vector<NativeTaskSource> sources;
+    Schema output_schema;
+    NativePartitionContract partitioning = {};
+    bool state_codec = false;
+    std::optional<NativeTopNContract> topn;
+    bool composition = false; // Format 6/7: UNION/DISTINCT graph capability.
+    bool window = false; // Format 8/9: native window graph capability.
+    bool window_frames = false; // Format 9: peer frames, exclusion or fractional ranking.
+    bool any_join = false; // Complete-domain LogicalAnyJoin capability.
+    bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
+    bool window_values = false; // Format 12: value/navigation functions, FILTER or extended aggregate windows.
+    bool subqueries = false; // Format 15: closed native subquery domain.
+    bool values = false; // Format 14: internal LogicalExpressionGet.
+    bool window_ranges = false; // Format 13: typed RANGE offsets.
+    bool generators = false; // Format 16: streaming builtin integer series.
+    bool join_keys = false; // Formats17/18: ordinary Join qualification; 18 adds strict Inner Skew domain.
+    std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
+};
+uint32_t native_task_protocol(const NativeTaskFragment &fragment);
+void validate_native_task_fragment(const NativeTaskFragment &fragment);
+std::string encode_native_task_fragment(const NativeTaskFragment &fragment);
+NativeTaskFragment decode_native_task_fragment(const std::string &text);
+} // namespace cspark

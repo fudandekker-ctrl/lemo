@@ -24,15 +24,32 @@ std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIden
     const auto first = current;
     do {
         const auto index = *current;
-        if (!reserve || reserve(candidates_[index].worker, attempt)) return index;
+        if ((!eligibility_ || eligibility_(candidates_[index].worker)) &&
+            (!reserve || reserve(candidates_[index].worker, attempt))) return index;
         if (++current == available_.end()) current = available_.begin();
     } while (current != first);
     return std::nullopt;
 }
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
-    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks) {
-    if (hooks.place_offers) return hooks.place_offers(offers, start, attempt);
-    if (hooks.place) return hooks.place(offers.candidates(), start, attempt);
+    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks, WorkerEligibility eligibility) {
+    struct RestoreEligibility {
+        SchedulingOfferBatch &offers;
+        WorkerEligibility previous;
+        ~RestoreEligibility() { offers.exchange_eligibility(std::move(previous)); }
+    } restore{offers, offers.exchange_eligibility(eligibility)};
+    const auto validate = [&](std::optional<size_t> selected) {
+        if (selected && (*selected >= offers.candidates().size() ||
+            (eligibility && !eligibility(offers.candidates()[*selected].worker))))
+            throw std::invalid_argument("placement selected an incompatible Worker");
+        return selected;
+    };
+    if (hooks.place_offers) return validate(hooks.place_offers(offers, start, attempt));
+    if (hooks.place) {
+        auto candidates = offers.candidates();
+        for (auto &candidate : candidates)
+            candidate.available = candidate.available && (!eligibility || eligibility(candidate.worker));
+        return validate(hooks.place(candidates, start, attempt));
+    }
     return offers.reserve(start, attempt, hooks.reserve);
 }
 std::optional<size_t> reserve_worker(const std::vector<SchedulingCandidate> &candidates,

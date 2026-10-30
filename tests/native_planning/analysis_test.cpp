@@ -1,0 +1,338 @@
+#include "cspark/native_planning/analysis.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/task.hpp"
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb.hpp>
+#include <cmath>
+#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+namespace d = duckdb;
+using namespace cspark;
+void require(bool value,const std::string &reason) {if(!value)throw std::runtime_error(reason);}
+void fails(const std::function<void()> &action,const std::string &expected) {
+    try {action();}catch(const std::exception &error){require(std::string(error.what()).find(expected)!=std::string::npos,error.what());return;}
+    throw std::runtime_error("expected failure: "+expected);
+}
+Expression observe(uint32_t id,Expression child) {
+    BoundExpression value{ExpressionKind::Scalar,child->type,child->nullable};value.name="__cspark_native_analysis_expression";value.integer=id;value.children={std::move(child)};
+    return std::make_shared<const BoundExpression>(std::move(value));
+}
+Expression numeric(const std::string &text) {
+    BoundExpression lexeme{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};lexeme.name=text;
+    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},false};value.name="__cspark_native_analysis_numeric";value.children={std::make_shared<const BoundExpression>(lexeme)};
+    return std::make_shared<const BoundExpression>(value);
+}
+NativeAnalysisRequest scalar(Expression value) {
+    NativeAnalysisRequest request;auto &query=request.query;query.format_version=3;query.native_query=true;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
+    query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
+    query.native_blocks={block};query.relational->output_schema=block.output_schema;return request;
+}
+void ties_contracts() {
+    BoundPlan query;query.format_version=3;query.native_query=true;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
+    const Schema schema{{1,"s",{},true},{2,"v",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema=schema;
+    input.rows={{integer_expression(1),integer_expression(7)},{integer_expression(1),integer_expression(8)},{integer_expression(1),integer_expression(8)},{integer_expression(2),integer_expression(9)},{null_expression(),integer_expression(11)}};
+    const auto s=bind_column(1,"s1",schema,"s"),v=bind_column(1,"s1",schema,"v");NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.projections={{"value",v}};block.output_schema={{1,"value",{},true}};block.order={{s,false,false}};block.has_slice=true;block.limit=1;block.with_ties=true;query.native_blocks={block};query.relational->output_schema=block.output_schema;
+    const auto execute=[](const BoundPlan &value){const auto decoded=decode_bound_plan(encode_bound_plan(value));const auto plan=compile_native_query(decoded,{},3);require(plan.stages.size()==1 && plan.stages[0].tasks.size()==1,"WITH TIES escaped complete Single domain");d::DuckDB database(nullptr);d::Connection connection(database);auto root=restore_native_task(connection,*plan.stages[0].native_fragment,{});auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));require(!result->HasError(),result->GetError());std::vector<std::string> rows;while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row)rows.push_back(chunk->GetValue(0,row).ToString());require(!result->HasError(),result->GetError());return rows;};
+    require(execute(query)==std::vector<std::string>({"7","8","8"}),"WITH TIES lost boundary peers or hidden ORDER key");
+    auto offset=query;offset.native_blocks[0].order.push_back({v,false,false});offset.native_blocks[0].offset=1;require(execute(offset)==std::vector<std::string>({"8","8"}),"WITH TIES OFFSET selected wrong peer domain");
+    auto zero=query;zero.native_blocks[0].limit=0;zero.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(INT64_MIN)}};zero.native_blocks[0].projections[0].expression=scalar_expression("abs",{v});require(execute(zero).empty(),"FETCH0 evaluated its child");
+    auto unlimited=query;unlimited.native_blocks[0].limit.reset();require(execute(unlimited).size()==5,"NULL FETCH count did not remain unlimited");
+    auto huge=query;huge.native_blocks[0].limit=uint64_t(INT64_MAX);huge.native_blocks[0].offset=uint64_t(INT64_MAX);require(execute(huge).empty(),"WITH TIES endpoint overflowed");
+    auto late=query;late.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(1)},{integer_expression(2),integer_expression(INT64_MIN)}};late.native_blocks[0].projections[0].expression=scalar_expression("abs",{v});require(execute(late)==std::vector<std::string>({"1"}),"WITH TIES evaluated an unselected projection");
+    auto distinct=query;distinct.native_blocks[0].distinct=true;distinct.native_blocks[0].order={{v,false,false}};distinct.native_blocks[0].limit=2;require(execute(distinct)==std::vector<std::string>({"7","8"}),"DISTINCT ran after FETCH peers");
+    auto distinct_on=query;distinct_on.native_blocks[0].distinct_on={s};distinct_on.native_blocks[0].order.push_back({v,false,false});distinct_on.native_blocks[0].limit=2;require(execute(distinct_on)==std::vector<std::string>({"7","9"}),"DISTINCT ON did not select before FETCH peers");
+    auto set=query;auto branch=set.native_blocks[0];branch.with_ties=false;branch.has_slice=false;branch.limit.reset();branch.order.clear();NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=branch.output_schema;combined.order={{bind_column(1,"set",combined.output_schema,"value"),false,false}};combined.with_ties=true;combined.has_slice=true;combined.limit=1;set.native_blocks={branch,branch,combined};set.native_root=3;set.relational->output_schema=combined.output_schema;require(execute(set)==std::vector<std::string>({"7","7"}),"set-scope FETCH did not retain peers");
+    auto described=query;described.native_analysis_only=true;described.native_blocks[0].projections[0].expression=observe(701,v);const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({described})),{});require(result.expressions.size()==1 && result.expressions[0].id==701,"WITH TIES lost Analyzer observations");
+    auto old=query;old.native_query_version=22;fails([&]{(void)encode_bound_plan(old);},"WITH TIES");
+    auto no_order=query;no_order.native_blocks[0].order.clear();fails([&]{(void)encode_bound_plan(no_order);},"WITH TIES");
+}
+void contracts() {
+    // Preserve the explicit no-op CAST node: cast_expression deliberately
+    // simplifies equal-type casts before an analysis request is constructed.
+    BoundExpression no_op{ExpressionKind::Cast,{},false};no_op.children={observe(2,integer_expression(7))};
+    const auto basic=scalar(observe(1,std::make_shared<const BoundExpression>(no_op)));
+    const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis(basic)),{});
+    require(result.fields.size()==1 && result.fields[0].name=="value" && result.expressions.size()==2,"no-op cast lost observer or output name");
+    const auto null=analyze_native_query(scalar(observe(1,null_expression({}))),{});
+    require(null.expressions.size()==1,"NULL bypassed observer binding");
+    BoundExpression divide{ExpressionKind::Divide,{},true};divide.children={integer_expression(1),integer_expression(2)};
+    const auto division=analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(divide))),{});
+    require(division.fields[0].type.public_type==std::optional<DataType>(DataType{TypeKind::Double}),"nominal integer division replaced native DOUBLE result");
+    divide.children[1]=null_expression();
+    require(analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(divide))),{}).fields[0].type.kernel_type=="DOUBLE",
+        "NULL divisor changed native division type");
+    divide.children[1]=integer_expression(0);
+    require(analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(divide))),{}).fields[0].type.kernel_type=="DOUBLE",
+        "zero divisor changed native division type");
+    duckdb::DuckDB oracle_database(nullptr);duckdb::Connection oracle(oracle_database);
+    auto division_values=oracle.Query("SELECT 1::BIGINT/2::BIGINT,1::BIGINT/NULL::BIGINT,1::BIGINT/0::BIGINT");
+    require(!division_values->HasError(),division_values->GetError());auto division_chunk=division_values->Fetch();
+    require(division_chunk && division_chunk->GetValue(0,0).GetValue<double>()==0.5 && division_chunk->GetValue(1,0).IsNull() &&
+        std::isinf(division_chunk->GetValue(2,0).GetValue<double>()),"pinned DuckDB division oracle differs from adopted semantics");
+    BoundExpression absolute{ExpressionKind::Scalar,{},false};absolute.name="abs";absolute.children={numeric("-1.250")};
+    const auto inferred_absolute=analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(absolute))),{});
+    require(inferred_absolute.fields[0].type.public_type && inferred_absolute.fields[0].type.public_type->kind==TypeKind::Decimal &&
+        inferred_absolute.fields[0].type.public_type->scale==3,"nominal scalar result narrowed actual Decimal");
+    BoundExpression explicit_cast{ExpressionKind::Cast,{},false};explicit_cast.children={std::make_shared<const BoundExpression>(absolute)};
+    require(analyze_native_query(scalar(observe(1,std::make_shared<const BoundExpression>(explicit_cast))),{}).fields[0].type.kernel_type=="BIGINT",
+        "explicit CAST was removed with nominal hints");
+    const auto numeric_null=analyze_native_query(scalar(observe(1,numeric(""))),{});
+    require(numeric_null.expressions.size()==1,"NULL numeric metadata was not observed");
+    const auto whole=analyze_native_query(scalar(observe(1,numeric("12345678901234567890123456789012345678"))),{});
+    require(whole.fields[0].type.public_type && *whole.fields[0].type.public_type==DataType{TypeKind::Decimal,38,0},
+        "whole NUMERIC literal was rebound as opaque HUGEINT");
+    const auto decimal=analyze_native_query(scalar(observe(1,numeric("12345678901234567890123456789012345.125"))),{});
+    require(decimal.fields[0].type.kernel_type=="DECIMAL(38,3)" && decimal.fields[0].type.public_type && *decimal.fields[0].type.public_type==DataType{TypeKind::Decimal,38,3},"exact numeric literal was narrowed to nominal metadata");
+
+    auto values=scalar(integer_expression(1));auto &block=values.query.native_blocks[0];
+    NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema={{1,"n",{TypeKind::Decimal,38,0},true}};
+    input.infer_numeric_columns={0};input.rows={{observe(1,numeric("1.25"))},{observe(2,numeric("2.500"))},{observe(5,numeric(""))}};
+    block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.projections={{"value",observe(3,bind_column(1,"s1",input.schema,"n"))}};block.output_schema={{1,"value",{TypeKind::Decimal,38,0},true}};values.query.relational->output_schema=block.output_schema;
+    const auto common=analyze_native_query(values,{});
+    require(common.fields[0].type.kernel_type=="DECIMAL(4,3)" && common.expressions.size()==4,"VALUES Binder did not choose common fractional type");
+    auto derived=values;NativeQueryBlock consumer;consumer.inputs={{0,1,"s1",block.output_schema}};
+    consumer.joins={{1,0,0,NativeJoinKind::Inner,{}}};consumer.join_root=1;
+    BoundExpression addition{ExpressionKind::Add,{TypeKind::Decimal,38,0},true};
+    addition.children={bind_column(1,"s1",block.output_schema,"value"),numeric("0.125")};
+    consumer.projections={{"derived",observe(4,std::make_shared<const BoundExpression>(addition))}};
+    consumer.output_schema={{1,"derived",{TypeKind::Decimal,38,0},true}};
+    derived.query.native_blocks.push_back(consumer);derived.query.native_root=2;derived.query.relational->output_schema=consumer.output_schema;
+    const auto computed=analyze_native_query(derived,{});
+    require(computed.fields[0].type.public_type && computed.fields[0].type.public_type->kind==TypeKind::Decimal &&
+        computed.fields[0].type.public_type->scale==3,"derived VALUES arithmetic was narrowed by placeholder schema");
+
+    auto source=scalar(integer_expression(1));const Schema schema{{1,"k",{},true}};
+    source.query.relational->relations={{1,"missing-source","s1",TableDefinition({},schema)}};
+    auto &group=source.query.native_blocks[0];group.inputs={{1,0,"s1",schema}};group.joins={{1,0,0,NativeJoinKind::Inner,{}}};group.join_root=1;
+    const auto key=observe(1,bind_column(1,"s1",schema,"k"));group.aggregation=true;group.groups={key};group.projections={{"value",key}};group.output_schema={{1,"value",{},true}};
+    source.query.relational->output_schema=group.output_schema;
+    const TableCatalog fixed{{"missing-source",TableDefinition({"/this/path/intentionally/does/not/exist.parquet"},schema)}};
+    require(analyze_native_query(source,fixed).expressions.size()==1,"GROUP expression structural identity was not observed");
+    group.groups.clear();group.aggregates={{"sum",{}, {bind_column(1,"s1",schema,"k")},false,{}}};
+    BoundExpression aggregate{ExpressionKind::Scalar,{},true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    const auto sum=std::make_shared<const BoundExpression>(aggregate);group.projections={{"value",observe(2,sum)}};
+    const auto opaque=analyze_native_query(source,fixed);
+    require(opaque.fields[0].type.kernel_type=="HUGEINT" && !opaque.fields[0].type.public_type,"opaque HUGEINT was silently mapped to a public type");
+    group.projections.push_back({"other",observe(2,sum)});group.output_schema.push_back({2,"other",{},true});source.query.relational->output_schema=group.output_schema;
+    require(analyze_native_query(source,fixed).expressions.size()==1,"duplicate aggregates lost observer identities");
+    auto average=source;auto &average_block=average.query.native_blocks[0];
+    average_block.projections.resize(1);average_block.output_schema.resize(1);average.query.relational->output_schema=average_block.output_schema;
+    average_block.aggregates[0].function="avg";average_block.aggregates[0].type={};
+    require(analyze_native_query(average,fixed).fields[0].type.kernel_type=="DOUBLE","aggregate descriptor nominal type replaced native AVG result");
+    auto window=source;auto &window_block=window.query.native_blocks[0];window_block.aggregation=false;window_block.aggregates.clear();
+    NativeQueryWindow average_window;average_window.function="avg";average_window.type={TypeKind::Decimal,38,0};
+    average_window.arguments={bind_column(1,"s1",schema,"k")};window_block.windows={average_window};
+    BoundExpression window_reference{ExpressionKind::Scalar,average_window.type,true};window_reference.name="__cspark_native_window";window_reference.integer=1;
+    window_block.projections={{"average",observe(7,std::make_shared<const BoundExpression>(window_reference))}};
+    window_block.output_schema={{1,"average",average_window.type,true}};window.query.relational->output_schema=window_block.output_schema;
+    require(analyze_native_query(window,fixed).fields[0].type.kernel_type=="DOUBLE","window descriptor nominal type replaced native AVG result");
+    auto missing=source;auto &unused=missing.query.native_blocks[0];unused.projections={{"value",integer_expression(1)}};
+    unused.output_schema={{1,"value",{},false}};missing.query.relational->output_schema=unused.output_schema;
+    unused.aggregates[0].arguments={observe(99,bind_column(1,"s1",schema,"k"))};
+    fails([&]{(void)analyze_native_query(missing,fixed);},"missing observed type id=99");
+    auto distinct=scalar(integer_expression(7));distinct.query.native_query_version=19;
+    distinct.query.native_blocks[0].distinct_on={integer_expression(2)};
+    const auto distinct_wire=encode_native_analysis(distinct);
+    require(decode_native_analysis(distinct_wire).query.native_blocks[0].distinct_on.size()==1,"DISTINCT ON codec lost key");
+    require(analyze_native_query(distinct,{}).fields[0].type.kernel_type=="BIGINT","DISTINCT ON constant was treated as output ordinal");
+    auto old_distinct=distinct;old_distinct.query.native_query_version=18;
+    fails([&]{(void)encode_native_analysis(old_distinct);},"DISTINCT ON");
+    auto no_generator=distinct;no_generator.query.native_query_version=22;
+    fails([&]{(void)encode_native_analysis(no_generator);},"native generator version mismatch");
+    auto future=distinct;future.query.native_query_version=24;
+    fails([&]{(void)encode_native_analysis(future);},"analysis-only");
+    auto generator=scalar(observe(9,integer_expression(1)));generator.query.native_query_version=22;
+    NativeQueryInput series;series.kind=NativeQueryInputKind::IntegerSeries;series.alias="s1";series.schema={{1,"v",{},false}};series.generator=NativeQueryGenerator{{},integer_expression(1),integer_expression(3),integer_expression(1),false};
+    auto &series_block=generator.query.native_blocks[0];series_block.inputs={series};series_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};series_block.join_root=1;series_block.projections={{"value",observe(9,bind_column(1,"s1",series.schema,"v"))}};
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis(generator)),{}).fields[0].type.kernel_type=="BIGINT","Query22 generator analysis was not admitted");
+    auto subquery=scalar(integer_expression(1));subquery.query.native_query_version=20;
+    auto rhs=subquery.query.native_blocks[0];rhs.parent=2;
+    BoundExpression subquery_reference{ExpressionKind::Scalar,{},true};subquery_reference.name="__cspark_native_subquery";subquery_reference.integer=1;
+    auto owner=scalar(observe(5,std::make_shared<const BoundExpression>(subquery_reference))).query.native_blocks[0];
+    owner.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};subquery.query.native_blocks={rhs,owner};subquery.query.native_root=2;subquery.query.relational->output_schema=owner.output_schema;
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis(subquery)),{}).expressions[0].kernel_type=="BIGINT","native scalar subquery Binder type lost");
+    owner.subqueries[0].kind=NativeQuerySubqueryKind::Exists;
+    subquery_reference.type={TypeKind::Boolean};owner.projections={{"value",observe(5,std::make_shared<const BoundExpression>(subquery_reference))}};
+    owner.output_schema={{1,"value",{TypeKind::Boolean},true}};subquery.query.native_blocks[1]=owner;subquery.query.relational->output_schema=owner.output_schema;
+    require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native EXISTS Binder type lost");
+    BoundExpression rhs_reference{ExpressionKind::Scalar,{},true};rhs_reference.name="__cspark_native_subquery_column";rhs_reference.integer=1;
+    BoundExpression predicate{ExpressionKind::Compare,{TypeKind::Boolean},true};predicate.name="=";predicate.children={integer_expression(1),std::make_shared<const BoundExpression>(rhs_reference)};
+    owner.subqueries[0]={NativeQuerySubqueryKind::Any,1,std::make_shared<const BoundExpression>(predicate)};
+    subquery.query.native_blocks[1]=owner;
+    require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native quantified predicate Binder type lost");
+    owner.subqueries[0].kind=NativeQuerySubqueryKind::All;subquery.query.native_blocks[1]=owner;
+    require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native ALL predicate Binder type lost");
+    Schema outer_schema{{1,"k",{},true}};NativeQueryInput outer_input;outer_input.kind=NativeQueryInputKind::Values;outer_input.alias="outer";outer_input.schema=outer_schema;outer_input.rows={{integer_expression(1)},{integer_expression(2)}};
+    owner.inputs={outer_input};owner.joins={{1,0,0,NativeJoinKind::Inner,{}}};owner.join_root=1;
+    BoundExpression outer_reference{ExpressionKind::Scalar,{},true};outer_reference.name="__cspark_native_outer_ref";outer_reference.integer=1;outer_reference.children={bind_column(1,"s1",outer_schema,"k")};
+    predicate.children={std::make_shared<const BoundExpression>(outer_reference),integer_expression(1)};
+    rhs.filter=std::make_shared<const BoundExpression>(predicate);owner.subqueries[0]={NativeQuerySubqueryKind::Exists,1,{}};
+    subquery.query.native_blocks={rhs,owner};
+    require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native lexical outer reference did not bind");
+    auto invalid_depth=subquery;outer_reference.integer=2;predicate.children[0]=std::make_shared<const BoundExpression>(outer_reference);invalid_depth.query.native_blocks[0].filter=std::make_shared<const BoundExpression>(predicate);
+    fails([&]{(void)encode_native_analysis(invalid_depth);},"outer reference depth");
+    struct TruthCase {const char *relation;int any,all;};
+    for(const auto &truth:std::vector<TruthCase>{{"SELECT TRUE AS p WHERE FALSE",0,1},{"VALUES (NULL::BOOLEAN)",-1,-1},{"VALUES (TRUE),(NULL::BOOLEAN)",1,-1},{"VALUES (FALSE),(NULL::BOOLEAN)",-1,0},{"VALUES (TRUE),(FALSE)",1,0},{"VALUES (TRUE)",1,1},{"VALUES (FALSE)",0,0}}) {
+        const std::string rows=truth.relation;
+        auto values=oracle.Query("SELECT TRUE=ANY("+rows+"),TRUE=ALL("+rows+"),NOT(TRUE<>ANY("+rows+"))");
+        require(!values->HasError(),values->GetError());auto chunk=values->Fetch();require(chunk && chunk->size()==1,"quantified truth oracle has no row");
+        const auto matches=[](const duckdb::Value &value,int expected){return expected<0?value.IsNull():!value.IsNull() && value.GetValue<bool>()==bool(expected);};
+        require(matches(chunk->GetValue(0,0),truth.any) && matches(chunk->GetValue(1,0),truth.all) && matches(chunk->GetValue(2,0),truth.all),"Boolean predicate ANY/ALL mapping changed NULL or empty semantics");
+    }
+    BoundExpression misplaced_aggregate{ExpressionKind::Scalar,{},true};misplaced_aggregate.name="__cspark_native_aggregate";misplaced_aggregate.integer=1;
+    auto direct_aggregate=subquery;direct_aggregate.query.native_blocks[0].filter={};auto &direct_owner=direct_aggregate.query.native_blocks[1];
+    direct_owner.aggregation=true;NativeQueryAggregate count_owner;count_owner.function="count_star";count_owner.type={};direct_owner.aggregates={count_owner};
+    predicate.children={std::make_shared<const BoundExpression>(misplaced_aggregate),std::make_shared<const BoundExpression>(rhs_reference)};
+    direct_owner.subqueries[0]={NativeQuerySubqueryKind::Any,1,std::make_shared<const BoundExpression>(predicate)};
+    require(analyze_native_query(direct_aggregate,{}).fields[0].type.kernel_type=="BOOLEAN","owned direct ANY did not bind aggregate in its owner");
+    direct_owner.subqueries[0].kind=NativeQuerySubqueryKind::All;
+    require(analyze_native_query(direct_aggregate,{}).fields[0].type.kernel_type=="BOOLEAN","owned direct ALL did not bind aggregate in its owner");
+    auto observed_direct=direct_aggregate;
+    auto observed_predicate=predicate;observed_predicate.children[0]=observe(7,observed_predicate.children[0]);
+    observed_predicate.children[1]=observe(8,observe(8,observed_predicate.children[1]));
+    observed_direct.query.native_blocks[1].subqueries[0].test=observe(6,std::make_shared<const BoundExpression>(observed_predicate));
+    const auto direct_observations=analyze_native_query(observed_direct,{});
+    require(direct_observations.expressions.size()==4 && direct_observations.expressions[0].id==5 && direct_observations.expressions[1].id==6 && direct_observations.expressions[1].kernel_type=="BOOLEAN" && direct_observations.expressions[2].id==7 && direct_observations.expressions[2].kernel_type=="BIGINT" && direct_observations.expressions[3].id==8 && direct_observations.expressions[3].kernel_type=="BIGINT","direct quantified predicate lost root, owner or RHS observer identity");
+    auto production_direct=direct_aggregate.query;production_direct.native_analysis_only=false;
+    production_direct.native_blocks[1].projections[0].expression=std::make_shared<const BoundExpression>(subquery_reference);
+    const auto production_plan=compile_native_query(production_direct,{},2);
+    require(!production_plan.stages.empty(),"production direct quantified plan has no Stage");
+    for(const auto &stage:production_plan.stages)if(stage.native_fragment)
+        require(stage.native_fragment->payload.find("__cspark_observe_type")==std::string::npos,"analysis observer leaked into production quantified graph");
+    auto direct_window=direct_aggregate;auto &window_owner=direct_window.query.native_blocks[1];window_owner.aggregation=false;window_owner.aggregates.clear();
+    NativeQueryWindow row_owner;row_owner.function="row_number";row_owner.type={};window_owner.windows={row_owner};
+    auto owner_window=misplaced_aggregate;owner_window.name="__cspark_native_window";predicate.children[0]=std::make_shared<const BoundExpression>(owner_window);
+    window_owner.subqueries[0]={NativeQuerySubqueryKind::Any,1,std::make_shared<const BoundExpression>(predicate)};
+    require(analyze_native_query(direct_window,{}).fields[0].type.kernel_type=="BOOLEAN","owned direct ANY did not bind window in its owner");
+    window_owner.subqueries[0].kind=NativeQuerySubqueryKind::All;
+    require(analyze_native_query(direct_window,{}).fields[0].type.kernel_type=="BOOLEAN","owned direct ALL did not bind window in its owner");
+    const auto private_value=[](const std::string &name,int64_t slot,DataType type=DataType{}){BoundExpression value{ExpressionKind::Scalar,type,true};value.name=name;value.integer=slot;return std::make_shared<const BoundExpression>(std::move(value));};
+    const auto comparison=[](const std::string &name,Expression left,Expression right){BoundExpression value{ExpressionKind::Compare,{TypeKind::Boolean},true};value.name=name;value.children={std::move(left),std::move(right)};return std::make_shared<const BoundExpression>(std::move(value));};
+    const auto boolean=[](ExpressionKind kind,std::vector<Expression> children){BoundExpression value{kind,{TypeKind::Boolean},true};value.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(value));};
+    const auto execute_owned=[&](BoundPlan request){
+        request.native_analysis_only=false;
+        const auto compiled=compile_native_query(request,{},2);require(compiled.stages.size()==1 && compiled.stages[0].native_fragment,"owner carrier escaped complete native domain");
+        duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
+        auto logical=restore_native_task(receiver,*compiled.stages[0].native_fragment,{});
+        auto result=receiver.Query(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(logical)));require(!result->HasError(),result->GetError());
+        std::vector<std::string> rows;while(auto chunk=result->Fetch())for(duckdb::idx_t row=0;row<chunk->size();++row){std::string text;for(duckdb::idx_t col=0;col<chunk->ColumnCount();++col){if(col)text+='|';const auto value=chunk->GetValue(col,row);text+=value.IsNull()?"NULL":value.ToString();}rows.push_back(std::move(text));}std::sort(rows.begin(),rows.end());return rows;
+    };
+    { // Keep native SUM's HUGEINT intermediate; adapt only the public boundary.
+        auto sum_request=scalar(null_expression({TypeKind::Decimal,38,0}));auto &sum_query=sum_request.query;sum_query.native_query_version=21;
+        auto &sum_block=sum_query.native_blocks[0];Schema input_schema{{1,"v",{},true}};
+        NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema=input_schema;input.rows={{integer_expression(INT64_MAX)},{integer_expression(INT64_MAX)}};
+        sum_block.inputs={input};sum_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};sum_block.join_root=1;sum_block.aggregation=true;
+        NativeQueryAggregate sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};sum.arguments={bind_column(1,"s1",input_schema,"v")};sum_block.aggregates={sum};
+        auto value=private_value("__cspark_native_aggregate",1,{TypeKind::Decimal,38,0});sum_block.projections={{"value",value}};
+        const auto opaque=analyze_native_query(sum_request,{});require(opaque.fields[0].type.kernel_type=="HUGEINT" && !opaque.fields[0].type.public_type,"SUM HUGEINT was falsely mapped to a public Decimal");
+        BoundExpression boundary{ExpressionKind::Cast,{TypeKind::Decimal,38,0},true};boundary.children={value};auto checked=std::make_shared<const BoundExpression>(boundary);sum_block.projections[0].expression=checked;
+        const auto described=analyze_native_query(sum_request,{});require(described.fields[0].type.public_type && *described.fields[0].type.public_type==DataType{TypeKind::Decimal,38,0},"checked SUM boundary did not describe Decimal38");
+        require(execute_owned(sum_query)==std::vector<std::string>{"18446744073709551614"},"bounded SUM narrowed to BIGINT");
+        sum_block.filter=boolean(ExpressionKind::BooleanLiteral,{});require(execute_owned(sum_query)==std::vector<std::string>{"NULL"},"empty SUM public boundary changed NULL");sum_block.filter={};
+        sum_block.inputs[0].rows={{null_expression({})}};require(execute_owned(sum_query)==std::vector<std::string>{"NULL"},"NULL SUM public boundary changed NULL");
+        sum_block.inputs[0].rows=input.rows;BoundExpression product{ExpressionKind::Multiply,{},true};product.children={value,integer_expression(9000000000000000000LL)};boundary.children={std::make_shared<const BoundExpression>(product)};sum_block.projections[0].expression=std::make_shared<const BoundExpression>(boundary);
+        fails([&]{(void)execute_owned(sum_query);},"DECIMAL(38,0)");
+    }
+    auto complex_owner=direct_aggregate.query;auto &complex_rhs=complex_owner.native_blocks[0];auto &complex_scope=complex_owner.native_blocks[1];
+    Schema pair_schema{{1,"x",{},true},{2,"y",{},true}};NativeQueryInput pair_input;pair_input.kind=NativeQueryInputKind::Values;pair_input.alias="r";pair_input.schema=pair_schema;
+    pair_input.rows={{integer_expression(2),null_expression()},{integer_expression(3),integer_expression(2)}};
+    complex_rhs.inputs={pair_input};complex_rhs.joins={{1,0,0,NativeJoinKind::Inner,{}}};complex_rhs.join_root=1;
+    complex_rhs.projections={{"x",bind_column(1,"s1",pair_schema,"x")},{"y",bind_column(1,"s1",pair_schema,"y")}};complex_rhs.output_schema=pair_schema;
+    NativeQueryAggregate maximum;maximum.function="max";maximum.type={};maximum.arguments={bind_column(1,"s1",outer_schema,"k")};complex_scope.aggregates.push_back(maximum);
+    const auto pair_test=boolean(ExpressionKind::And,{comparison("=",private_value("__cspark_native_aggregate",1),private_value("__cspark_native_subquery_column",1)),comparison("=",private_value("__cspark_native_aggregate",2),private_value("__cspark_native_subquery_column",2))});
+    complex_scope.subqueries[0]={NativeQuerySubqueryKind::Any,1,pair_test};complex_scope.projections[0].expression=private_value("__cspark_native_subquery",1,{TypeKind::Boolean});
+    require(analyze_native_query({complex_owner},{}).fields[0].type.kernel_type=="BOOLEAN","complex aggregate carrier did not bind");
+    auto observed_complex=complex_owner;
+    observed_complex.native_blocks[1].subqueries[0].test=observe(6,boolean(ExpressionKind::And,{comparison("=",observe(7,private_value("__cspark_native_aggregate",1)),observe(8,private_value("__cspark_native_subquery_column",1))),comparison("=",private_value("__cspark_native_aggregate",2),observe(9,private_value("__cspark_native_subquery_column",2)))}));
+    require(analyze_native_query({observed_complex},{}).expressions.size()==4,"complex owner carrier lost analysis observer identities");
+    require(execute_owned(complex_owner)==std::vector<std::string>{"NULL"},"complex COUNT/MAX ANY changed NULL refinement");
+    complex_scope.subqueries[0].kind=NativeQuerySubqueryKind::All;
+    require(execute_owned(complex_owner)==std::vector<std::string>{"false"},"complex COUNT/MAX ALL changed false/NULL precedence");
+    complex_rhs.filter=boolean(ExpressionKind::BooleanLiteral,{}); // FALSE literal: preserve the native empty RHS path.
+    require(execute_owned(complex_owner)==std::vector<std::string>{"true"},"complex aggregate ALL lost empty-domain identity");complex_rhs.filter={};
+    auto grouped_owner=complex_owner;auto &grouped=grouped_owner.native_blocks[1];grouped.inputs[0].rows={{integer_expression(1)},{integer_expression(1)},{integer_expression(2)}};
+    const auto group_key=bind_column(1,"s1",outer_schema,"k");grouped.groups={group_key};
+    grouped_owner.native_blocks[0].inputs[0].rows={{integer_expression(2),integer_expression(1)},{integer_expression(1),null_expression()}};
+    grouped.subqueries[0].kind=NativeQuerySubqueryKind::Any;grouped.having=private_value("__cspark_native_subquery",1,{TypeKind::Boolean});
+    // COUNT OVER () covers the full partition. The owned default is explicit
+    // ROWS through CURRENT ROW, which would instead produce cumulative counts.
+    NativeQueryWindow group_count;group_count.function="count_star";group_count.type={};group_count.end=NativeWindowBoundary::UnboundedFollowing;grouped.windows={group_count};grouped.projections={{"value",private_value("__cspark_native_window",1)}};grouped.output_schema={{1,"value",{},true}};grouped_owner.relational->output_schema=grouped.output_schema;
+    require(execute_owned(grouped_owner)==std::vector<std::string>{"1"},"HAVING carrier ran after window evaluation");
+    auto grouping_owner=grouped_owner;auto &grouping_scope=grouping_owner.native_blocks[1];grouping_scope.windows.clear();grouping_scope.grouping_sets={{0},{}};
+    BoundExpression grouping_value{ExpressionKind::Scalar,{TypeKind::Integer},true};grouping_value.name="__cspark_native_grouping";grouping_value.children={group_key};
+    grouping_scope.subqueries[0].test=boolean(ExpressionKind::And,{comparison("=",std::make_shared<const BoundExpression>(grouping_value),private_value("__cspark_native_subquery_column",1)),comparison("=",private_value("__cspark_native_aggregate",1),private_value("__cspark_native_subquery_column",2))});
+    grouping_owner.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(3)}};grouping_scope.projections[0].expression=private_value("__cspark_native_aggregate",1);
+    require(execute_owned(grouping_owner)==std::vector<std::string>{"3"},"GROUPING carrier lost grouping-set identity");
+    auto window_pair=complex_owner;auto &window_pair_scope=window_pair.native_blocks[1];window_pair_scope.aggregation=false;window_pair_scope.aggregates.clear();
+    NativeQueryWindow row_number;row_number.function="row_number";row_number.type={};window_pair_scope.windows={row_number,group_count};
+    window_pair.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(2)},{null_expression(),integer_expression(3)}};
+    window_pair_scope.subqueries[0]={NativeQuerySubqueryKind::Any,1,boolean(ExpressionKind::And,{comparison("=",private_value("__cspark_native_window",1),private_value("__cspark_native_subquery_column",1)),comparison("=",private_value("__cspark_native_window",2),private_value("__cspark_native_subquery_column",2))})};
+    const auto window_pair_rows=execute_owned(window_pair);std::string actual_window_pair;for(const auto &row:window_pair_rows)actual_window_pair+='['+row+']';
+    require(window_pair_rows==std::vector<std::string>({"false","true"}),"window pair carrier changed row domains or NULL refinement: actual="+actual_window_pair);
+    auto having_domain=window_pair;auto &global_having=having_domain.native_blocks[1];global_having.aggregation=true;
+    BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;global_having.having=std::make_shared<const BoundExpression>(truth);
+    having_domain.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(1)}};
+    require(execute_owned(having_domain)==std::vector<std::string>{"true"},"window-only HAVING lost global aggregate cardinality");
+    global_having.filter=boolean(ExpressionKind::BooleanLiteral,{});
+    require(execute_owned(having_domain)==std::vector<std::string>{"true"},"empty-input HAVING lost global aggregate row");
+    auto short_circuit=complex_owner;auto &short_owner=short_circuit.native_blocks[1];short_owner.inputs[0].rows={{integer_expression(0)},{integer_expression(0)}};short_owner.aggregates[1].function="min";
+    short_circuit.native_blocks[0].inputs[0].rows={{integer_expression(2),integer_expression(0)}};short_owner.subqueries[0].kind=NativeQuerySubqueryKind::Any;
+    BoundExpression add_min{ExpressionKind::Add,{},true};add_min.children={integer_expression(INT64_MIN),private_value("__cspark_native_aggregate",2)};
+    BoundExpression absolute_min{ExpressionKind::Scalar,{},true};absolute_min.name="abs";absolute_min.children={std::make_shared<const BoundExpression>(add_min)};
+    BoundExpression conditional{ExpressionKind::Case,{},true};conditional.children={std::make_shared<const BoundExpression>(truth),integer_expression(0),std::make_shared<const BoundExpression>(absolute_min)};
+    short_owner.projections.insert(short_owner.projections.begin(),{"safe",std::make_shared<const BoundExpression>(conditional)});short_owner.output_schema={{1,"safe",{},true},{2,"value",{TypeKind::Boolean},true}};short_circuit.relational->output_schema=short_owner.output_schema;
+    require(execute_owned(short_circuit)==std::vector<std::string>{"0|true"},"owner carrier evaluated an unselected CASE scalar branch");
+    auto native_owner_aggregate=oracle.Query("SELECT count(*)=ANY(SELECT n FROM (VALUES (2),(NULL::BIGINT)) r(n)) FROM (VALUES (1),(2)) l(n)");
+    require(!native_owner_aggregate->HasError(),native_owner_aggregate->GetError());auto aggregate_truth=native_owner_aggregate->Fetch();
+    require(aggregate_truth && aggregate_truth->size()==1 && aggregate_truth->GetValue(0,0).GetValue<bool>(),"native direct ANY did not bind aggregate in its owner");
+    auto native_owner_window=oracle.Query("SELECT row_number() OVER ()=ANY(SELECT n FROM (VALUES (1),(2)) r(n)) FROM (VALUES (1),(2)) l(n)");
+    require(!native_owner_window->HasError(),native_owner_window->GetError());auto window_truth=native_owner_window->Fetch();
+    require(window_truth && window_truth->size()==2 && window_truth->GetValue(0,0).GetValue<bool>() && window_truth->GetValue(0,1).GetValue<bool>(),"native direct ANY did not bind window in its owner");
+    // The native multi-column path must retain SQL's decisive mismatch and
+    // UNKNOWN rules. A tuple-valued single RHS column is not this contract.
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT row(1,2) <> ANY(SELECT * FROM (VALUES (1,NULL::BIGINT)) r(x,y)) IS NULL",
+        "SELECT row(NULL::BIGINT,3) <> ANY(SELECT * FROM (VALUES (1,2)) r(x,y))",
+        "SELECT row(NULL::BIGINT,2) <> ANY(SELECT * FROM (VALUES (1,2)) r(x,y)) IS NULL",
+        "SELECT row(1,2) = ALL(SELECT * FROM (VALUES (1,2)) r(x,y) WHERE FALSE)",
+        "SELECT row(count(*),count(*)) = ANY(SELECT * FROM (VALUES (2,2),(NULL::BIGINT,3)) r(x,y)) FROM (VALUES (1),(2)) l(n)",
+        "SELECT TRUE=ANY(SELECT c=x AND c=y FROM (VALUES (2,2),(NULL::BIGINT,3)) r(x,y)) FROM (SELECT count(*) c FROM (VALUES (1),(2)) l(n)) owner"
+    }) {
+        auto value=oracle.Query(sql);require(!value->HasError(),value->GetError());auto chunk=value->Fetch();
+        require(chunk && chunk->size()==1 && !chunk->GetValue(0,0).IsNull() && chunk->GetValue(0,0).GetValue<bool>(),"native ROW/owner-carrier quantified semantic evidence changed");
+    }
+    auto correlated_row=oracle.Query("SELECT row(a,b)<>ANY(SELECT x,y FROM (VALUES (1,NULL::BIGINT),(2,20)) r(x,y) WHERE x=a) FROM (VALUES (1,10)) owner(a,b)");
+    require(correlated_row->HasError() && correlated_row->GetError().find("not yet supported")!=std::string::npos,"pinned native correlated multi-column boundary changed");
+    auto binder_values=scalar(integer_expression(1));binder_values.query.native_query_version=21;
+    NativeQueryInput value_input;value_input.kind=NativeQueryInputKind::Values;value_input.alias="v";value_input.schema={{1,"n",{},true}};
+    BoundExpression fraction{ExpressionKind::Divide,{},true};fraction.children={integer_expression(3),integer_expression(2)};value_input.rows={{std::make_shared<const BoundExpression>(fraction)}};
+    auto &values_owner=binder_values.query.native_blocks[0];values_owner.inputs={value_input};values_owner.joins={{1,0,0,NativeJoinKind::Inner,{}}};values_owner.join_root=1;
+    values_owner.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};
+    const auto native_values=analyze_native_query(decode_native_analysis(encode_native_analysis(binder_values)),{});
+    require(native_values.fields[0].type.kernel_type=="DOUBLE","Query21 VALUES nominal schema narrowed native arithmetic");
+    auto legacy_values=binder_values;legacy_values.query.native_query_version=20;
+    require(analyze_native_query(legacy_values,{}).fields[0].type.kernel_type=="BIGINT","Query20 saved VALUES schema meaning changed");
+    value_input.schema[0].type={TypeKind::Decimal,8,3};value_input.rows={{null_expression(value_input.schema[0].type)}};
+    values_owner.inputs={value_input};values_owner.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};values_owner.output_schema[0].type=value_input.schema[0].type;binder_values.query.relational->output_schema=values_owner.output_schema;
+    require(analyze_native_query(binder_values,{}).fields[0].type.kernel_type=="DECIMAL(8,3)","Query21 all-NULL VALUES lost explicit numeric declaration");
+    auto value_subquery=subquery;value_subquery.query.native_query_version=21;value_subquery.query.native_blocks[0].filter={};
+    auto &value_scope=value_subquery.query.native_blocks[1];value_scope.subqueries[0]={NativeQuerySubqueryKind::Scalar,1,{}};subquery_reference.type={};
+    value_input.schema={{1,"n",{},true}};value_input.rows={{std::make_shared<const BoundExpression>(subquery_reference)}};value_scope.inputs={value_input};
+    value_scope.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};value_scope.output_schema={{1,"value",{},true}};value_subquery.query.relational->output_schema=value_scope.output_schema;
+    require(analyze_native_query(value_subquery,{}).fields[0].type.kernel_type=="BIGINT","native subquery in VALUES did not bind in full root");
+    auto invalid_scope=subquery;invalid_scope.query.native_blocks[0].parent=1;
+    fails([&]{(void)encode_native_analysis(invalid_scope);},"scope");
+    auto invalid=basic;invalid.query.native_analysis_only=false;
+    fails([&]{(void)analyze_native_query(invalid,{});},"analysis");
+    fails([&]{(void)compile_native_query(basic.query,{},2);},"analysis template cannot execute");
+    auto conflict=scalar(observe(1,integer_expression(7)));conflict.query.native_blocks[0].projections.push_back({"second",observe(1,numeric("1.25"))});
+    conflict.query.native_blocks[0].output_schema.push_back({2,"second",{TypeKind::Decimal,38,0},true});conflict.query.relational->output_schema=conflict.query.native_blocks[0].output_schema;
+    fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
+}
+}
+int main() {try {contracts();ties_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

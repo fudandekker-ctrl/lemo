@@ -134,16 +134,16 @@ constexpr uint64_t adaptive_total_limit = 64ULL*1024*1024;
 std::string adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary,
     std::string *plan_wire = nullptr, AqeTelemetry *telemetry = nullptr, ExecutionPlan *validated = nullptr,
-    const std::string *memory_original_sha256 = nullptr) {
+    const std::string *memory_original_sha256 = nullptr, const NativeAdaptiveInspector &inspector = {}) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
     AqeTelemetry::Scope candidate_timer(telemetry, AqeTelemetry::RecordCandidate);
-    const auto candidate = decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
-        decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
-        decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
-        decision.broadcast_right ? broadcast_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
-        secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+    const auto candidate = decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+        decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+        decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+        decision.broadcast_right ? broadcast_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+        secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
     require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
@@ -199,7 +199,7 @@ std::string read_adaptive_text(const std::filesystem::path &path) {
     return text;
 }
 ExecutionPlan replay_adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
-    const std::string &query, const std::vector<AttemptCheckpoint> &attempts, const std::string &text) {
+    const std::string &query, const std::vector<AttemptCheckpoint> &attempts, const std::string &text, const NativeAdaptiveInspector &inspector) {
     std::map<std::string,const AttemptCheckpoint *> receipts;
     for (const auto &attempt : attempts)
         require(receipts.emplace(remote_task_key(attempt.identity),&attempt).second,"duplicate adaptive proof receipt");
@@ -243,11 +243,11 @@ ExecutionPlan replay_adaptive_text(const std::filesystem::path &directory, const
             secondary->blocks.push_back({manifest.identity, output});
     }
     const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
-    const auto replay = consumers ? split_skew_join_with_consumers(original, consumer, source, *secondary, target) :
-        paired ? split_paired_skew_join_partitions(original, consumer, source, *secondary, target) :
-        skew ? split_skew_join_partitions(original, consumer, source, *secondary, target) :
-        broadcast ? broadcast_join_partitions(original, consumer, source, *secondary, target) :
-        secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target) :
+    const auto replay = consumers ? split_skew_join_with_consumers(original, consumer, source, *secondary, target, inspector) :
+        paired ? split_paired_skew_join_partitions(original, consumer, source, *secondary, target, inspector) :
+        skew ? split_skew_join_partitions(original, consumer, source, *secondary, target, inspector) :
+        broadcast ? broadcast_join_partitions(original, consumer, source, *secondary, target, inspector) :
+        secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target, inspector) :
         coalesce_stage_partitions(original, consumer, source, target);
     require(replay.has_value() && encode_plan(replay->plan, query) == encoded, "adaptive mapping cannot be replayed");
     return replay->plan;
@@ -296,52 +296,52 @@ void sync_revision_parent(const std::filesystem::path &directory) {
 }
 } // namespace
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
-    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
+    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary, const NativeAdaptiveInspector &inspector) {
     require(encode_plan(load_plan(directory / "execution.plan", decision.query_id), decision.query_id) == encode_plan(original, decision.query_id),
         "adaptive original plan differs from checkpoint");
-    const auto text = adaptive_text(directory,original,source,decision,secondary);
+    const auto text = adaptive_text(directory,original,source,decision,secondary,nullptr,nullptr,nullptr,nullptr,inspector);
     const auto path = directory / "result-coalescing.plan", temporary = directory / "result-coalescing.plan.tmp";
     require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary),"adaptive record already exists");
     { std::ofstream file(temporary,std::ios::binary); file << text; file.close(); require(bool(file),"adaptive record write failed"); }
     publish_local_file(temporary,path); std::filesystem::remove(temporary);
 }
 std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
-    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts) {
+    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts, const NativeAdaptiveInspector &inspector) {
     const auto paths = adaptive_paths(directory);
     const auto first = directory / "result-coalescing.plan";
     if (!std::filesystem::exists(first)) { require(paths.empty(),"adaptive revisions lack initial decision"); return {}; }
     require(encode_plan(load_plan(directory/"execution.plan",query),query) == encode_plan(original,query),"adaptive original plan differs from checkpoint");
     auto text = read_adaptive_text(first); uint64_t bytes = text.size();
-    auto effective = replay_adaptive_text(directory,original,query,attempts,text);
+    auto effective = replay_adaptive_text(directory,original,query,attempts,text,inspector);
     auto previous = fingerprint_bytes(text).sha256;
     const auto root = fingerprint_local_file(directory/"execution.plan").sha256;
     for (const auto &path : paths) {
         text = read_adaptive_text(path);
         require(text.size() <= adaptive_total_limit-bytes,"adaptive revision total size exceeds limit"); bytes += text.size();
         const auto payload = revision_payload(text,query,root,previous,effective);
-        effective = replay_adaptive_text(directory,effective,query,attempts,payload);
+        effective = replay_adaptive_text(directory,effective,query,attempts,payload,inspector);
         previous = fingerprint_bytes(text).sha256;
     }
     return effective;
 }
 bool save_adaptive_result_plan(const std::filesystem::path &directory, const ExecutionPlan &current,
     const Materialization &source, const CoalescedResultPlan &decision, const std::vector<AttemptCheckpoint> &attempts,
-    const Materialization *secondary) {
+    const Materialization *secondary, const NativeAdaptiveInspector &inspector) {
     if (!std::filesystem::exists(directory/"result-coalescing.plan")) {
         require(adaptive_paths(directory).empty(),"orphan adaptive revision chain");
-        save_coalesced_result_plan(directory,current,source,decision,secondary); return true;
+        save_coalesced_result_plan(directory,current,source,decision,secondary,inspector); return true;
     }
     const auto paths = adaptive_paths(directory);
     if (paths.size() >= 63) return false;
     const auto original = load_plan(directory/"execution.plan",decision.query_id);
-    const auto effective = load_coalesced_result_plan(directory,original,decision.query_id,attempts);
+    const auto effective = load_coalesced_result_plan(directory,original,decision.query_id,attempts,inspector);
     require(effective && encode_plan(*effective,decision.query_id) == encode_plan(current,decision.query_id),"adaptive current plan differs from committed chain");
     const auto previous_path = paths.empty() ? directory/"result-coalescing.plan" : paths.back();
     std::ostringstream out;
     out << "CSPARK_ADAPTIVE_REVISION 1\n" << std::quoted(decision.query_id) << ' '
         << std::quoted(decision.original_plan_sha256) << ' ' << std::quoted(fingerprint_local_file(previous_path).sha256) << ' '
         << std::quoted(fingerprint_bytes(encode_plan(current,decision.query_id)).sha256) << '\n'
-        << std::quoted(adaptive_text(directory,current,source,decision,secondary)) << '\n';
+        << std::quoted(adaptive_text(directory,current,source,decision,secondary,nullptr,nullptr,nullptr,nullptr,inspector)) << '\n';
     const auto text = out.str();
     uint64_t bytes = std::filesystem::file_size(directory/"result-coalescing.plan");
     for (const auto &path : paths) bytes += std::filesystem::file_size(path);
@@ -355,9 +355,9 @@ bool save_adaptive_result_plan(const std::filesystem::path &directory, const Exe
 }
 
 AdaptivePlanWriter::AdaptivePlanWriter(std::filesystem::path directory,
-    const ExecutionPlan &original, std::string query)
+    const ExecutionPlan &original, std::string query, NativeAdaptiveInspector inspector)
     : directory_(std::move(directory)), query_(std::move(query)), current_plan_(encode_plan(original, query_)),
-      current_state_(decode_plan(current_plan_, query_)) {
+      current_state_(decode_plan(current_plan_, query_)), native_inspector_(std::move(inspector)) {
     require(!std::filesystem::exists(directory_/"result-coalescing.plan") && adaptive_paths(directory_).empty(),
         "incremental adaptive writer requires a fresh execution");
     require(fingerprint_local_file(directory_/"execution.plan").sha256 == fingerprint_bytes(current_plan_).sha256,
@@ -377,7 +377,7 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     std::string next_plan;
     ExecutionPlan next_state;
     AdaptiveDiagnostics::Scope candidate_scope(diagnostics,AdaptivePhase::CandidateValidation);
-    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan, telemetry, &next_state);
+    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan, telemetry, &next_state,nullptr,native_inspector_);
     candidate_scope.complete();
     std::string text = payload;
     AdaptiveDiagnostics::Scope chain_scope(diagnostics,AdaptivePhase::ChainValidation);
@@ -428,8 +428,8 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     return true;
 }
 
-AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string query)
-    : query_(std::move(query)) {
+AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string query, NativeAdaptiveInspector inspector)
+    : query_(std::move(query)), native_inspector_(std::move(inspector)) {
     const auto bytes = encode_plan(original, query_);
     original_sha256_ = fingerprint_bytes(bytes).sha256;
     current_state_ = decode_plan(bytes, query_);
@@ -440,7 +440,7 @@ bool AdaptivePlanState::append(const ExecutionPlan &current, const Materializati
     if (revisions_ >= 64) return false;
     require(decision.query_id == query_ && same_adaptive_plan(current, current_state_), "adaptive current plan differs from live state");
     ExecutionPlan next;
-    const auto payload = adaptive_text({}, current, source, decision, secondary, nullptr, telemetry, &next, &original_sha256_);
+    const auto payload = adaptive_text({}, current, source, decision, secondary, nullptr, telemetry, &next, &original_sha256_,native_inspector_);
     if (payload.size() > adaptive_file_limit || payload.size() > adaptive_total_limit - bytes_) return false;
     current_state_ = std::move(next);
     bytes_ += payload.size(); ++revisions_;

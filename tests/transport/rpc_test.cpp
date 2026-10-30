@@ -8,13 +8,21 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <set>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <sstream>
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <thread>
 #include <vector>
 #include <unistd.h>
 
+extern char **environ;
 using namespace cspark;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -27,11 +35,183 @@ void wait_for(const std::function<bool()> &predicate) {
         std::this_thread::sleep_for(1ms);
     }
 }
+class HeldService : public wire::Worker::CallbackService {
+    struct Pending { grpc::ServerUnaryReactor *reactor; wire::ProfileResponse *response; };
+    std::mutex mutex_;
+    std::vector<Pending> pending_;
+public:
+    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *, wire::ProfileResponse *response) override {
+        auto *reactor = context->DefaultReactor();
+        std::lock_guard<std::mutex> lock(mutex_); pending_.push_back({reactor, response}); return reactor;
+    }
+    grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *context,
+        const wire::TaskRequest *, wire::Ack *response) override {
+        auto *reactor = context->DefaultReactor(); response->set_state("accepted"); reactor->Finish(grpc::Status::OK); return reactor;
+    }
+    size_t pending() { std::lock_guard<std::mutex> lock(mutex_); return pending_.size(); }
+    void release() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto &call : pending_) { call.response->set_json("done"); call.reactor->Finish(grpc::Status::OK); }
+        pending_.clear();
+    }
+};
+std::future<std::string> async_profile(const Endpoint &endpoint, int timeout = 10000) {
+    auto reply = std::make_shared<std::promise<std::string>>();
+    auto result = reply->get_future();
+    invoke_rpc_async<wire::ProfileResponse, wire::Worker::Stub>(endpoint, timeout, wire::TaskRequest{},
+        [](auto &stub, auto *context, auto *request, auto *response, auto done) {
+            stub.async()->Profile(context, request, response, std::move(done));
+        }, [reply](wire::ProfileResponse response, std::exception_ptr error) {
+            if (error) reply->set_exception(error); else reply->set_value(response.json());
+        });
+    return result;
 }
-int main() {
+void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
+    HeldService held;
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "async");
+    server.add_service(&held); server.start();
+    std::vector<std::future<std::string>> pending;
+    try {
+        for (unsigned i = 0; i < 128; ++i) pending.push_back(async_profile(server.endpoint()));
+        wait_for([&] { return held.pending() == 128; });
+        bool busy = false;
+        try { (void)async_profile(server.endpoint()); } catch (const WorkerBusy &) { busy = true; }
+        check(busy, "per-peer admission did not reject before send");
+        check(RpcClient(healthy).health().size() > 0, "slow peer exhausted unrelated peer admission");
+        auto reply = std::make_shared<std::promise<std::string>>(); auto result = reply->get_future();
+        invoke_rpc_async<wire::Ack, wire::Worker::Stub>(server.endpoint(), 1000, wire::TaskRequest{},
+            [](auto &stub, auto *context, auto *request, auto *response, auto done) {
+                stub.async()->CancelTask(context, request, response, std::move(done));
+            }, [reply](wire::Ack response, std::exception_ptr error) {
+                if (error) reply->set_exception(error); else reply->set_value(response.state());
+            }, transport_detail::RpcClass::Lifecycle);
+        check(result.get() == "accepted", "ordinary calls blocked lifecycle stream/admission");
+        check((invoke_rpc<wire::Ack, wire::Worker::Stub>(server.endpoint(), 1000, wire::TaskRequest{},
+            &wire::Worker::Stub::CancelTask, transport_detail::RpcClass::Lifecycle).state() == "accepted"),
+            "synchronous lifecycle adapter used ordinary admission");
+        held.release();
+        for (auto &reply : pending) check(reply.get() == "done", "async responses changed");
+        auto expired = async_profile(server.endpoint(), 50);
+        wait_for([&] { return held.pending() == 1; });
+        bool timeout = false;
+        try { expired.get(); } catch (const NetworkError &) { timeout = true; }
+        check(timeout, "async deadline did not complete");
+        held.release();
+        auto next = async_profile(server.endpoint());
+        wait_for([&] { return held.pending() == 1; }); held.release();
+        check(next.get() == "done", "deadline leaked admission");
+    } catch (...) { held.release(); server.stop(); server.join(); throw; }
+    server.stop(); server.join();
+    std::vector<std::shared_ptr<void>> permits;
+    for (uint16_t peer = 1; peer <= 32; ++peer)
+        for (unsigned i = 0; i < 128; ++i)
+            permits.push_back(transport_detail::admit_rpc({"budget-fixture", peer}, transport_detail::RpcClass::Control));
+    bool full = false;
+    try { (void)transport_detail::admit_rpc({"budget-fixture", 33}, transport_detail::RpcClass::Control); }
+    catch (const WorkerBusy &) { full = true; }
+    check(full, "process-wide admission did not bound cross-peer calls");
+    auto lifecycle = transport_detail::admit_rpc({"budget-fixture", 33}, transport_detail::RpcClass::Lifecycle);
+    permits.clear();
+    check(bool(transport_detail::admit_rpc({"budget-fixture", 33}, transport_detail::RpcClass::Control)),
+        "released cross-peer permits were not reusable");
+}
+}
+int main(int argc,char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-grpc-" + std::to_string(getpid()));
     try {
+        if(argc==4 && std::string(argv[1])=="--depot-server-child") {
+            const fs::path directory=argv[2];const auto port=std::stoul(argv[3]);check(port<=65535,"invalid child port");
+            NetworkServer depot({"127.0.0.1",static_cast<uint16_t>(port)},"127.0.0.1",directory);depot.start();depot.publish("source",directory/"source.bin");
+            {std::ofstream ready(directory/"ready.tmp");ready<<depot.endpoint().str()<<' '<<depot.incarnation()<<'\n';}fs::rename(directory/"ready.tmp",directory/"ready");
+            const auto deadline=std::chrono::steady_clock::now()+30s;
+            while(!fs::exists(directory/"stop")){check(std::chrono::steady_clock::now()<deadline,"child stop IPC expired");std::this_thread::sleep_for(1ms);}
+            depot.stop();depot.join();return 0;
+        }
         fs::create_directories(root);
+        if(argc==2 && std::string(argv[1])=="--depot-cross-process-only") {
+            Endpoint fixed;std::set<std::string> incarnations;
+            const auto contents=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
+            for(unsigned ordinal=0;ordinal<16;++ordinal){
+                const auto directory=root/("process-"+std::to_string(ordinal));fs::create_directories(directory);
+                const std::string payload(1329,static_cast<char>('A'+ordinal));{std::ofstream out(directory/"source.bin",std::ios::binary);out.write(payload.data(),payload.size());}
+                const auto executable=fs::absolute(argv[0]).string();std::vector<std::string> args{executable,"--depot-server-child",directory.string(),std::to_string(ordinal?fixed.port:0)};
+                std::vector<char *> arguments;for(auto &arg:args)arguments.push_back(arg.data());arguments.push_back(nullptr);
+                posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
+                const auto log=directory/"child.log";posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,log.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);posix_spawn_file_actions_adddup2(&actions,STDOUT_FILENO,STDERR_FILENO);
+                pid_t pid=-1;const int status=posix_spawn(&pid,executable.c_str(),&actions,nullptr,arguments.data(),environ);posix_spawn_file_actions_destroy(&actions);check(status==0,"cannot spawn depot child");
+                struct Child {pid_t pid;~Child(){if(pid>0){kill(pid,SIGKILL);int status;waitpid(pid,&status,0);}}} child{pid};
+                const char *phase="readiness";
+                try {
+                    wait_for([&]{return fs::exists(directory/"ready");});std::ifstream ready(directory/"ready");std::string endpoint,incarnation;check(bool(ready>>endpoint>>incarnation),"invalid child readiness IPC");
+                    const auto address=Endpoint::parse(endpoint);if(!ordinal)fixed=address;check(address.str()==fixed.str(),"cross-process endpoint changed");check(incarnations.insert(incarnation).second,"child incarnation repeated");
+                    // Readiness is file IPC; no health/metadata RPC primes the cached data channel.
+                    phase="download";RpcClient client(address,3000);client.download("source",payload.size(),directory/"download.bin");check(contents(directory/"download.bin")==payload,"cross-process download reached retired incarnation");
+                    phase="health_after_download";check(client.health()==incarnation,"cross-process control identity differs");
+                    {std::ofstream stop(directory/"stop");stop<<"stop\n";}
+                    phase="stop_join";int exit_status=0;wait_for([&]{const auto result=waitpid(child.pid,&exit_status,WNOHANG);if(result==child.pid){child.pid=-1;return true;}check(result==0,"child wait failed");return false;});
+                    check(WIFEXITED(exit_status) && WEXITSTATUS(exit_status)==0,"depot child failed");
+                } catch(const std::exception &error){throw std::runtime_error("cross-process depot phase="+std::string(phase)+" ordinal="+std::to_string(ordinal)+" endpoint="+fixed.str()+" child_log="+log.string()+" "+error.what());}
+            }
+            check(incarnations.size()==16,"cross-process incarnation coverage differs");
+            std::cout<<"PASS cross-process depot fixed_endpoint="<<fixed.str()<<" incarnations=16 bytes=1329 timeout_ms=3000 download_first=1\n";fs::remove_all(root);return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--depot-churn-only") {
+            std::set<std::string> endpoints;Endpoint reused;unsigned iterations=0;
+            const auto contents=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
+            while(endpoints.size()<160 && iterations<512){
+                const auto ordinal=iterations++;const auto directory=root/("depot-"+std::to_string(ordinal));
+                NetworkServer depot({"127.0.0.1",0},"127.0.0.1",directory);depot.start();
+                if(!ordinal)reused=depot.endpoint();endpoints.insert(depot.endpoint().str());
+                std::string payload(1329,static_cast<char>('a'+ordinal%26));payload.replace(0,std::to_string(ordinal).size(),std::to_string(ordinal));
+                const auto source=root/("source-"+std::to_string(ordinal)),download=root/("download-"+std::to_string(ordinal));
+                {std::ofstream out(source,std::ios::binary);out.write(payload.data(),payload.size());}
+                depot.publish("source",source);RpcClient client(depot.endpoint(),3000);
+                try{client.download("source",payload.size(),download);check(contents(download)==payload,"churn artifact content differs");check(client.health()==depot.incarnation(),"churn incarnation differs");}
+                catch(const std::exception &error){throw std::runtime_error("depot churn ordinal="+std::to_string(ordinal)+" unique="+std::to_string(endpoints.size())+" endpoint="+depot.endpoint().str()+" "+error.what());}
+                depot.stop();depot.join();
+            }
+            check(endpoints.size()==160,"churn did not cross distinct endpoint cache threshold");
+            RpcClient cached(reused,3000);
+            for(unsigned incarnation=0;incarnation<16;++incarnation){
+                NetworkServer depot(reused,reused.host,root/("fixed-"+std::to_string(incarnation)));depot.start();
+                const auto source=root/("fixed-source-"+std::to_string(incarnation)),download=root/("fixed-download-"+std::to_string(incarnation));
+                const std::string payload(1329,static_cast<char>('A'+incarnation));{std::ofstream out(source,std::ios::binary);out.write(payload.data(),payload.size());}
+                depot.publish("source",source);
+                try{cached.download("source",payload.size(),download);check(contents(download)==payload,"fixed-port artifact reached retired incarnation");check(cached.health()==depot.incarnation(),"fixed-port control reached retired incarnation");}
+                catch(const std::exception &error){throw std::runtime_error("fixed depot incarnation="+std::to_string(incarnation)+" endpoint="+reused.str()+" "+error.what());}
+                depot.stop();depot.join();
+            }
+            std::cout<<"PASS depot churn unique="<<endpoints.size()<<" iterations="<<iterations<<" fixed_incarnations=16 timeout_ms=3000\n";
+            fs::remove_all(root);return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--endpoint-reuse-only") {
+            NetworkServer first({"127.0.0.1",0},"127.0.0.1",root/"first");first.start();
+            const auto endpoint=first.endpoint();
+            check(RpcClient(endpoint,3000).health()==first.incarnation(),"first endpoint identity differs");
+            const auto original=root/"original.bin",updated=root/"replacement.bin";
+            {std::ofstream out(original);out<<"first";}
+            {std::ofstream out(updated);out<<"second";}
+            first.publish("identity",original);
+            RpcClient client(endpoint,3000);
+            client.download("identity",5,root/"before.bin");
+            bool rejected=false;
+            try{NetworkServer second(endpoint,endpoint.host,root/"second");second.start();}
+            catch(const std::exception &){rejected=true;}
+            check(rejected,"two live server incarnations accepted the same endpoint");
+            check(client.health()==first.incarnation(),"failed duplicate bind changed original control route");
+            client.download("identity",5,root/"after.bin");
+            const auto contents=[](const fs::path &path){std::ifstream in(path);return std::string(std::istreambuf_iterator<char>(in),{});};
+            check(contents(root/"before.bin")=="first" && contents(root/"after.bin")=="first",
+                "failed duplicate bind changed original artifact route");
+            first.stop();first.join();
+            NetworkServer replacement(endpoint,endpoint.host,root/"replacement");replacement.publish("identity",updated);replacement.start();
+            check(client.health()==replacement.incarnation(),"cached control channel routed to retired incarnation");
+            client.download("identity",6,root/"new.bin");
+            check(contents(root/"new.bin")=="second","cached data channel routed to retired incarnation");
+            replacement.stop();replacement.join();fs::remove_all(root);return 0;
+        }
+        check(argc==1,"unknown transport test arguments");
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
         auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server");
@@ -67,6 +247,7 @@ int main() {
         check(server->connection_stats().requests == 60001, "serial calls lost");
         std::cerr << "PASS 60000 serial RPCs ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - serial_started).count() << '\n';
+        asynchronous_isolation(root, endpoint);
         std::vector<std::future<void>> callers;
         for (unsigned i = 0; i < 16; ++i) callers.push_back(std::async(std::launch::async, [&, i] {
             for (unsigned j = 0; j < 100; ++j) {
@@ -105,7 +286,17 @@ int main() {
         const auto unavailable = [&](const std::string &key) {
             bool rejected=false;
             try {FixtureClient(endpoint).download(key,200000,root/(key+"-download"));}
-            catch (const NetworkError &error) {rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
+            catch (const NetworkError &error) {
+                const std::string detail=error.what();
+                rejected=detail.find("unknown or retired artifact")!=std::string::npos;
+                check(detail.find("endpoint=\""+endpoint.str()+"\"")!=std::string::npos &&
+                    detail.find("key=\""+key+"\"")!=std::string::npos &&
+                    detail.find("expected=200000 received=0 statuscode=5 watchdog_expired=0")!=std::string::npos &&
+                    detail.find("elapsed_ms=")!=std::string::npos && detail.find("peer=")!=std::string::npos &&
+                    detail.find("debug=")!=std::string::npos,"artifact failure lost route/status/progress context");
+            }
+            check(!fs::exists(root/(key+"-download")) && !fs::exists(root/(key+"-download.download")),
+                "failed contextual download leaked a temporary file");
             check(rejected,"failed publication exposed an artifact");
         };
         bool rejected=false;

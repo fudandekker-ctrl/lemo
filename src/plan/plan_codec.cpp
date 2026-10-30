@@ -117,10 +117,11 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         grouped|=port.read_group.has_value();
     const bool table_intent = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){ return s.table_output.has_value(); });
     bool range_shuffle=false;for(const auto &s:plan.stages)for(const auto &e:s.exchanges)range_shuffle|=e.kind==ExchangeKind::Range;
-    const bool table_headers=table_intent || range_shuffle;
+    const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
+    const bool table_headers=table_intent || range_shuffle || native;
     bool task_fragments=table_headers;
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)task_fragments|=task.local_plan.has_value();
-    out << "CSPARK_EXECUTION_PLAN " << (range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1)))))))))) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1))))))))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -139,6 +140,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         }
         schema(out, s.legacy.input_schema); schema(out, s.legacy.output_schema); schema(out, s.legacy.right_input_schema);
         if (typed) {
+            if (native) out << "native_plan " << std::quoted(s.native_fragment ? encode_native_task_fragment(*s.native_fragment) : std::string{}) << '\n';
             out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
                 << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field << '\n';
@@ -183,7 +185,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(12); require(version >= 1, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(13); require(version >= 1, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -207,8 +209,11 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         }
         s.legacy.input_schema = r.schema(); s.legacy.output_schema = r.schema(); s.legacy.right_input_schema = r.schema();
         if (version >= 3) {
+            if (version >= 13) { r.field("native_plan"); const auto payload = r.quoted();
+                if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload); }
             r.field("local_plan"); const auto fragment = r.quoted();
-            if(version>=4 && s.operation==TaskOperation::WriteTable)require(fragment.empty(),"table sink cannot carry a local fragment");
+            if (s.native_fragment) require(fragment.empty(), "mixed native/local Stage");
+            else if(version>=4 && s.operation==TaskOperation::WriteTable)require(fragment.empty(),"table sink cannot carry a local fragment");
             else s.local_plan = decode_local_plan(fragment);
             r.field("exchanges"); auto count = r.count();
             for (uint64_t j = 0; j < count; ++j) {

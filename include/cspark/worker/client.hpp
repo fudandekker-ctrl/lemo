@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/transport/client.hpp"
 #include "cspark/protocol/remote_task.hpp"
+#include <future>
+#include <memory>
 
 namespace cspark {
 class WorkerCapabilityError : public std::runtime_error {
@@ -21,6 +23,12 @@ public:
     WorkerResourceStatus configure_resources(const std::string &incarnation, uint64_t expected_revision,
         const std::string &request_id, const WorkerResourceConfig &config);
     void submit(const std::string &incarnation, const RemoteTask &task);
+    std::future<int> submit_async(const std::string &incarnation, const RemoteTask &task,
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed);
+    std::future<RemoteStatus> status_async(const std::string &incarnation, const TaskIdentity &id,
+        std::function<void()> completed);
+    std::future<RemoteStatus> retire_async(const std::string &incarnation, const TaskIdentity &id,
+        bool fetch_status, std::function<void()> completed);
     bool cancel(const std::string &incarnation, const TaskIdentity &id);
     // Requires closed/drained query and a server-verified durable publication.
     void release_publication(const std::string &incarnation, const TaskIdentity &id);

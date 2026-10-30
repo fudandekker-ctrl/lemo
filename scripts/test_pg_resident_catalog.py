@@ -32,7 +32,7 @@ class Proxy:
         assert len(body)<=1024*1024
         response=forward(upstream,request,timeout=5)
         if request.service=='Transport':return response
-        kinds={'ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
+        kinds={'DescribeNative':'describe_native','ExplainPlan':'explain_plan','ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
         kind=kinds[request.method]
         pending=kind=='fetch_batch' and response.HasField('pending')
         payload=b'CSPARK_RESULT_PENDING ' if pending else response.SerializeToString(deterministic=True)

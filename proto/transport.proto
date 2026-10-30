@@ -55,6 +55,11 @@ message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string
 message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; BoundPlan query = 4; BoundPlan target = 5; }
 message SubmitSqlRequest { string request_id = 1; uint32 partitions = 2; string sql = 3; }
 message QueryId { string request_id = 1; }
+// Independent saved/analysis codecs remain bounded values, never command dispatch.
+message NativeDescribeRequest { string principal = 1; bytes analysis = 2; }
+message NativeDescribeResponse { bytes result = 1; ResultError error = 2; }
+message PlanExplanationRequest { string principal = 1; uint32 partitions = 2; bytes plan = 3; }
+message PlanExplanationResponse { string description = 1; ResultError error = 2; }
 message ReadContextRequest { string principal = 1; repeated string sources = 2; }
 message ReadContextResponse { repeated BoundPlan bindings = 1; }
 message QueryStatus { string id = 1; string state = 2; string phase = 3; string sqlstate = 4; string message = 5; }
@@ -84,6 +89,8 @@ message DrainWorkerRequest { string worker_id = 1; bool enabled = 2; }
 message ClusterMember { string worker_id = 1; string incarnation = 2; string registration = 3; Endpoint endpoint = 4; string state = 5; uint32 slots = 6; uint64 threads = 7; uint64 memory_bytes = 8; uint32 reserved = 9; uint32 occupied = 10; }
 message MembersResponse { repeated ClusterMember members = 1; }
 service Cluster {
+  rpc DescribeNative(.cspark.wire.NativeDescribeRequest) returns (.cspark.wire.NativeDescribeResponse);
+  rpc ExplainPlan(.cspark.wire.PlanExplanationRequest) returns (.cspark.wire.PlanExplanationResponse);
   rpc SubmitPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.Ack);
   rpc SubmitCursorPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.Ack);
   rpc SubmitWritePlan(.cspark.wire.SubmitWritePlanRequest) returns (.cspark.wire.Ack);

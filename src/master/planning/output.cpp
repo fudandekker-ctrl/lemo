@@ -8,6 +8,13 @@ namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::invalid_argument(std::string("table output planning: ") + message);
 }
+void native_target(const NativeTaskFragment &fragment,uint32_t port,const Schema &target) {
+    validate_native_task_fragment(fragment);
+    require(port==0,"native output port must be zero");
+    require(fragment.output_schema.size()==target.size(),"native output width mismatch");
+    for(size_t i=0;i<target.size();++i)
+        require(fragment.output_schema[i].type==target[i].type && target[i].id<=INT32_MAX,"native target type/field ID mismatch");
+}
 void project_target(LocalPlan &plan, uint32_t port, const Schema &target) {
     auto output = std::find_if(plan.outputs.begin(),plan.outputs.end(),[&](const auto &o){ return o.id == port; });
     require(output != plan.outputs.end(), "missing result port");
@@ -42,7 +49,15 @@ void plan_table_output(ExecutionPlan &plan, const Schema &target) {
     auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),[&](const auto &s){ return s.id == candidate.result_stage; });
     require(stage != candidate.stages.end() && stage->operation == TaskOperation::LocalPlan && stage->exchanges.empty(),
         "result is not a terminal fragment stage");
-    project_target(*stage->local_plan,candidate.result_port,target);
+    if(stage->native_fragment) {
+        require(!stage->local_plan,"mixed native/local output");
+        // Field identity and NOT NULL belong to the writer acceptance contract.
+        // Keep the compiled native payload and its real result signature intact.
+        native_target(*stage->native_fragment,candidate.result_port,target);
+    } else {
+        require(stage->local_plan.has_value(),"missing terminal computation");
+        project_target(*stage->local_plan,candidate.result_port,target);
+    }
     stage->table_output = TableOutput{candidate.result_port,target};
     for (auto &task : stage->tasks) {
         if (task.local_plan) project_target(*task.local_plan,candidate.result_port,target);

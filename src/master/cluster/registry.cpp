@@ -8,10 +8,12 @@ using namespace cluster_protocol;
 namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
-    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol==5 && inventory.remote_protocol==8 &&
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=28 && inventory.remote_protocol==8 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
+    require(old.task_protocol==next.task_protocol && old.remote_protocol==next.remote_protocol,
+        "Worker computation capability changed within incarnation");
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
     require(old.task_status_protocol==next.task_status_protocol,"Worker task status capability changed within incarnation");
     const bool same = old.slots==next.slots && old.threads==next.threads && old.memory_bytes==next.memory_bytes &&
@@ -215,6 +217,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     }
     record.member.worker.slots=inventory.slots;
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
+    record.member.worker.task_protocol=inventory.task_protocol;
     record.member.worker_id=id; update_inventory(record, inventory);
     record.member.state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; ++membership_revision_;

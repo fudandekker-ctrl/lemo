@@ -46,6 +46,7 @@
 #include <utils/wait_event.h>
 
 extern char *cspark_master_endpoint;
+extern bool cspark_native_planning;
 extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
 void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
 void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
@@ -66,5 +67,6 @@ char *cspark_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
 /* Caller frees the C++ handle with cspark_pg_plan_free, including PG errors. */
 void *cspark_pg_adapt_owned_plan(PlannedStmt *plan, ParamListInfo params);
 void cspark_pg_register_runtime(void);
-void cspark_pg_convert_query(ParseState *pstate,Query *query);
+void cspark_pg_prepare_native_query(ParseState *pstate,Query *query);
+void *cspark_pg_describe_native(const CsparkPgQuery *query);
 #endif

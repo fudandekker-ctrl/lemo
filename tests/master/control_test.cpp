@@ -8,6 +8,7 @@
 #include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/transport/server.hpp"
+#include "cspark/worker/client.hpp"
 #include <filesystem>
 #include <atomic>
 #include <future>
@@ -61,6 +62,33 @@ void offer_batch_contract() {
     SchedulingHooks legacy;
     legacy.place = [](const auto &, size_t, const auto &) { return std::optional<size_t>(1); };
     check(reserve_worker(offers, 0, task, legacy) == 1, "legacy placement hook bypassed");
+    auto old_worker = worker, new_worker = worker;
+    old_worker.task_protocol = 25; new_worker.task_protocol = 26;
+    SchedulingOfferBatch mixed({{old_worker, true, 0}, {new_worker, true, 0}});
+    size_t reserved = 0;
+    SchedulingHooks compatible_hooks;
+    compatible_hooks.reserve = [&](const auto &candidate, const auto &) {
+        ++reserved; check(candidate.task_protocol == 26, "incompatible Worker reached reservation"); return true;
+    };
+    const WorkerEligibility needs_26 = [](const auto &candidate) { return candidate.task_protocol >= 26; };
+    check(reserve_worker(mixed, 0, task, compatible_hooks, needs_26) == 1 && reserved == 1,
+        "mixed protocol placement did not preserve compatible rotation");
+    check(reserve_worker(mixed, 0, task, {}) == 0, "eligibility leaked into following Task");
+    SchedulingHooks fifo_style;
+    fifo_style.place_offers = [&](auto &batch, size_t start, const auto &identity) {
+        return batch.reserve(start, identity, compatible_hooks.reserve);
+    };
+    check(reserve_worker(mixed, 0, task, fifo_style, needs_26) == 1,
+        "FIFO placement bypassed Task eligibility");
+    SchedulingHooks bad_placement;
+    bad_placement.place = [](const auto &, size_t, const auto &) { return std::optional<size_t>(0); };
+    rejects([&] { reserve_worker(mixed, 0, task, bad_placement, needs_26); });
+    SchedulingOfferBatch unknown({{worker, true, 0}});
+    check(!reserve_worker(unknown, 0, task, {}, needs_26), "unknown capability admitted native Task");
+    SchedulingHooks throwing;
+    throwing.place_offers = [](auto &, size_t, const auto &) -> std::optional<size_t> { throw std::runtime_error("expected placement failure"); };
+    rejects([&] { reserve_worker(mixed, 0, task, throwing, needs_26); });
+    check(reserve_worker(mixed, 0, task, {}) == 0, "exception leaked Task eligibility");
     SchedulingOfferBatch empty(std::vector<SchedulingCandidate>{});
     check(!reserve_worker(empty, 0, task, {}), "empty batch admitted task");
 }
@@ -533,6 +561,7 @@ void selected_worker_loss(const fs::path &root) {
 void membership_loss_classification() {
     SchedulingWorker old{{"127.0.0.1",1},"old","r1",2};
     SchedulingWorker replacement{{"127.0.0.1",1},"new","r2",2};
+    old.task_protocol = 25; replacement.task_protocol = 26;
     std::vector<SchedulingWorker> discovered{old};
     bool valid = true;
     SchedulingHooks hooks;
@@ -540,12 +569,16 @@ void membership_loss_classification() {
     hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" || valid; };
     NetworkSchedulerBackend backend(500,hooks);
     backend.initialize({},false);
+    check(backend.workers().at(0).task_protocol == 25 && backend.workers().at(0).descriptor().task_protocol == 25,
+        "discover lost Worker capability");
     discovered.clear(); // Drain: no offers, but registration remains valid.
     backend.refresh();
     check(!backend.workers()[0].schedulable && !backend.workers()[0].outputs_lost, "drain revoked outputs");
     valid = false; discovered = {replacement}; backend.refresh();
     check(backend.workers().size() == 2 && backend.workers()[0].outputs_lost &&
-        !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable, "membership replacement lost session fencing");
+        !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable &&
+        backend.workers()[0].task_protocol == 25 && backend.workers()[1].task_protocol == 26,
+        "membership replacement lost session fencing/capability");
 }
 // Blocking gates live only in the test backend/callbacks. A third query must
 // complete while both gates remain closed; no elapsed-time performance claim.
@@ -579,9 +612,107 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void capability_snapshot_query(const fs::path &root) {
+    auto backend = std::make_unique<AsyncBackend>();
+    auto *fixture = backend.get();
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
+    callbacks.event = [](const auto &) {};
+    TaskSchedulerQuery query("capability-snapshot",root,{}, {},callbacks,std::move(backend));
+    query.initialize({},false);
+    auto lock = query.lock_state();
+    TaskSpec native; native.native_fragment = NativeTaskFragment{};
+    native.native_fragment->format_version = 17;
+    check(!query.supports_task_locked(native), "unknown capability counted as native support");
+    fixture->nodes[0].task_protocol = 25;
+    check(!query.supports_task_locked(native), "Task25 counted as Task26 support");
+    fixture->nodes[0].task_protocol = 26;
+    check(query.supports_task_locked(native), "Task26 snapshot lost compatible Worker");
+    fixture->nodes[0].schedulable = false;
+    check(!query.supports_task_locked(native), "draining Worker counted as eligible");
+    fixture->nodes[0].schedulable = true; fixture->nodes[0].alive = false;
+    check(!query.supports_task_locked(native), "lost Worker counted as eligible");
+}
+class CallbackBackend final : public AsyncBackend {
+public:
+    std::promise<int> pending;
+    std::function<void()> completed;
+    std::shared_ptr<void> lease;
+    bool started = false;
+    bool asynchronous() const override { return true; }
+    std::future<int> submit_async(size_t, const RemoteTask &,
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> done) override {
+        lease = acquire(); completed = std::move(done); started = true;
+        return pending.get_future();
+    }
+    std::future<RemoteStatus> status_async(size_t worker, const TaskIdentity &id,
+        std::function<void()> done) override {
+        std::promise<RemoteStatus> reply; auto result = reply.get_future();
+        reply.set_value(AsyncBackend::status(worker, id)); done(); return result;
+    }
+    void submit(size_t, const RemoteTask &) override { throw std::runtime_error("async scheduler used synchronous submit"); }
+    void release() { lease.reset(); pending.set_value(0); completed(); }
+};
+void callback_scheduler(const fs::path &root) {
+    TaskSchedulerImpl owner;
+    std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
+    std::vector<CallbackBackend *> backends;
+    std::atomic<unsigned> selected{0};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &) { throw std::runtime_error("async scheduler used blocking fence"); };
+    callbacks.acquire_dispatch = [] { return std::make_shared<int>(1); };
+    callbacks.select_fenced = [](const auto &action) { action(); return true; };
+    callbacks.event = [](const auto &) {};
+    callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+    };
+    // More pending sends than the eight preparation/I/O workers; no send owns one.
+    for (unsigned i = 0; i < 12; ++i) {
+        const auto id = "callback-" + std::to_string(i);
+        auto backend = std::make_unique<CallbackBackend>(); backends.push_back(backend.get());
+        auto query = owner.create_query(id, root / id, {}, {}, callbacks, std::move(backend));
+        query->initialize({}, false); query->submit_tasks({1, 1}, {simulated_task(id, 1, 0)});
+        queries.push_back(std::move(query));
+    }
+    bool released = false;
+    try {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (true) {
+            size_t started = 0;
+            for (size_t i = 0; i < queries.size(); ++i) {
+                auto lock = queries[i]->lock_state(); started += backends[i]->started;
+            }
+            if (started == queries.size()) break;
+            check(std::chrono::steady_clock::now() < deadline, "async sends exhausted I/O worker threads");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        for (size_t i = 0; i < queries.size(); ++i) { auto lock = queries[i]->lock_state(); backends[i]->release(); }
+        released = true;
+        while (selected != queries.size()) {
+            for (auto &query : queries) query->poll();
+            check(std::chrono::steady_clock::now() < deadline, "async scheduler completion did not converge");
+        }
+    } catch (...) {
+        if (!released) for (size_t i = 0; i < queries.size(); ++i) {
+            auto lock = queries[i]->lock_state(); if (backends[i]->started) backends[i]->release();
+        }
+        throw;
+    }
+    for (auto &query : queries) query->detach();
+}
 void dispatch_fence_contract() {
     std::mutex terminal;
     DispatchFence fence(terminal);
+    {
+        std::unique_lock<std::mutex> lock(terminal);
+        auto attempt = std::async(std::launch::async, [&] { return fence.try_acquire(); });
+        const auto ready = attempt.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready;
+        lock.unlock();
+        check(!attempt.get() && ready, "async admission waited for terminal lock");
+    }
     AsyncGate first, second;
     auto a = std::async(std::launch::async, [&] { fence.run([&] { first.wait(); }); });
     auto b = std::async(std::launch::async, [&] { fence.run([&] { second.wait(); }); });
@@ -623,6 +754,19 @@ void dispatch_fence_contract() {
     rejects([&] { exceptional.run([] { throw WorkerBusy("capacity"); }); });
     rejects([&] { exceptional.run([] { throw std::runtime_error("send failed"); }); });
     std::unique_lock<std::mutex> lock(other_terminal); exceptional.close_and_wait(lock);
+    std::mutex async_terminal;
+    DispatchFence asynchronous(async_terminal);
+    auto lease = asynchronous.acquire();
+    std::promise<void> async_closing;
+    auto cancelled = std::async(std::launch::async, [&] {
+        std::unique_lock<std::mutex> guard(async_terminal);
+        async_closing.set_value(); asynchronous.close_and_wait(guard);
+    });
+    async_closing.get_future().get();
+    { std::lock_guard<std::mutex> guard(async_terminal); }
+    check(!reply_ready(cancelled), "cancel returned before async callback released its lease");
+    rejects([&] { asynchronous.acquire(); });
+    lease.reset(); cancelled.get();
 }
 class RetrySubmitBackend final : public AsyncBackend {
 public:
@@ -689,6 +833,43 @@ void dispatch_retry(const fs::path &root, bool cancel) {
             remote->identities[0] == remote->identities[1] && released == 1,
             "lost reply did not retry the same Attempt exactly once");
     }
+}
+void asynchronous_worker_client(const fs::path &root) {
+    NetworkServer worker({"127.0.0.1", 0}, "127.0.0.1", root);
+    std::atomic<unsigned> sends{0};
+    std::atomic<unsigned> mode{0};
+    std::vector<std::string> requests;
+    WorkerFixture service(worker, [&](uint8_t command, const std::string &payload) -> RpcResponse {
+        if (command == worker_rpc::submit_command) {
+            requests.push_back(payload); ++sends;
+            if (mode == 1) return {3, "busy"};
+            if (mode == 2) return {0, "invalid"};
+            if (sends == 1) return {2, "lost reply"};
+            return {0, "accepted"};
+        }
+        if (command == worker_rpc::cancel_command) return {0, "accepted"};
+        if (command == worker_rpc::status_command) return {0, "cancelled 1 \"\" \"\""};
+        return {1, "unexpected method"};
+    });
+    worker.start();
+    NetworkClient client(worker.endpoint(), 1000);
+    auto task = simulated_task("async-client", 1, 0);
+    std::mutex terminal; DispatchFence fence(terminal);
+    auto acquire = [&] { return fence.acquire(); };
+    check(client.submit_async(worker.incarnation(), task, acquire, {}).get() == 0,
+        "async retry did not accept submission");
+    check(sends == 2 && requests[0] == requests[1], "async retry changed Attempt or request");
+    mode = 1;
+    check(client.submit_async(worker.incarnation(), task, acquire, {}).get() == 1 && sends == 3,
+        "async busy response retried or changed classification");
+    mode = 2;
+    rejects([&] { client.submit_async(worker.incarnation(), task, acquire, {}).get(); });
+    check(sends == 4, "invalid acknowledgement retried");
+    check(client.retire_async(worker.incarnation(), task.spec.identity, true, {}).get().state == "cancelled",
+        "async cancellation/status chain changed termination");
+    { std::unique_lock<std::mutex> lock(terminal); fence.close_and_wait(lock); }
+    rejects([&] { client.submit_async(worker.incarnation(), task, acquire, {}).get(); });
+    check(sends == 4, "closed fence started an async send");
 }
 void coordinator_dispatch(const fs::path &root) {
     fs::create_directories(root);
@@ -1523,9 +1704,11 @@ int main(int argc,char **argv) {
         pushed_task_status(root/"pushed-status");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS pushed status, duplicate/stale fences, retirement and loss\n";return 0;}
         async_completion_notification();
+        callback_scheduler(root / "callback-scheduler");
         dispatch_fence_contract();
         dispatch_retry(root / "dispatch-retry", false);
         dispatch_retry(root / "dispatch-cancel-retry", true);
+        asynchronous_worker_client(root / "async-client");
         coordinator_dispatch(root / "coordinator-dispatch");
         callback_concurrency(root / "callback-concurrency");
         serial_prepare_callbacks(root / "legacy-preparation", false);
@@ -1538,6 +1721,7 @@ int main(int argc,char **argv) {
         scheduling_cycle(root / "cycle");
         indexed_status_queries(root / "indexed-status");
         offer_batch_contract();
+        capability_snapshot_query(root / "capability-snapshot");
         taskset_offers(root / "taskset-offers");
         pending_offer_bound(root / "pending-offer-bound");
         detached_readiness(root / "detach-ready");

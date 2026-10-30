@@ -4,6 +4,7 @@
 #include "../../protocol/result_wire.hpp"
 #include "../../transport/grpc_detail.hpp"
 #include "cspark/common/wall_intervals.hpp"
+#include "cspark/plan/native_analysis.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning_error.hpp"
 #include "cspark/master/result_cursor.hpp"
@@ -103,6 +104,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     ClusterPlanResolver plan_resolver;
     ClusterReadContextResolver read_context;
     ClusterWriteResolver write_resolver;
+    ClusterNativeDescribeResolver native_describe;
     std::vector<ClusterCatalogSource> catalog_sources;
     NetworkOptions options;
     ClusterRegistry registry;
@@ -126,8 +128,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::thread dispatcher;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write)
-        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe)
+        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](const std::string &event) {
               scheduling_events << event << std::endl;
               require(bool(scheduling_events),"cannot write scheduling diagnostics");
@@ -601,6 +603,53 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto value=handle("submit",call);response->set_state(value.state);
         },false);
     }
+    template<class Reply,class Action>
+    static void metadata_reply(Reply *response,Action action) {
+        const auto fail=[&](const std::string &state,const std::string &message) {
+            response->Clear();response->mutable_error()->set_sqlstate(state);
+            response->mutable_error()->set_message(message.substr(0,4096));
+        };
+        try {action();}
+        catch(const ClusterQueryError &e){fail(e.sqlstate,e.what());}
+        catch(const ResultFetchError &e){fail(e.sqlstate,e.what());}
+        catch(const std::invalid_argument &e){fail("0A000",e.what());}
+        catch(const std::bad_alloc &){fail("53200","metadata allocation failed");}
+        catch(const std::exception &e){fail("XX000",e.what());}
+    }
+    // Metadata-only calls never create a Query, admission ticket or Worker task.
+    grpc::ServerUnaryReactor *DescribeNative(grpc::CallbackServerContext *context,
+        const wire::NativeDescribeRequest *request,wire::NativeDescribeResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            metadata_reply(response,[&] {
+                require(bool(native_describe),"native description unavailable");
+                require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
+                require(request->analysis().size()<=512*1024,"native analysis request too large");
+                auto analysis=decode_native_analysis(request->analysis());
+                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
+                auto result=encode_native_analysis_result(native_describe(analysis,request->principal()));
+                require(result.size()<=512*1024,"native analysis response too large");
+                response->set_result(std::move(result));
+            });
+        },false);
+    }
+    grpc::ServerUnaryReactor *ExplainPlan(grpc::CallbackServerContext *context,
+        const wire::PlanExplanationRequest *request,wire::PlanExplanationResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            metadata_reply(response,[&] {
+                require(bool(plan_resolver),"plan explanation unavailable");
+                require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
+                require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
+                require(request->plan().size()<=512*1024,"plan explanation request too large");
+                const auto plan=decode_bound_plan(request->plan());
+                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
+                const auto compiled=plan_resolver(plan,request->partitions(),request->principal());
+                const auto description=std::string("planning_path ")+(plan.native_query?"native":"legacy")+
+                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(compiled.plan);
+                require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
+                response->set_description(description);
+            });
+        },false);
+    }
     grpc::ServerUnaryReactor *ReadContext(grpc::CallbackServerContext *context,
         const wire::ReadContextRequest *request, wire::ReadContextResponse *response) override {
         return server->dispatch(context,[this,request,response] {
@@ -866,8 +915,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 } // namespace cspark

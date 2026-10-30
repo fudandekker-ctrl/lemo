@@ -1,11 +1,15 @@
 # SQL 基础转换与执行契约
 
-核对日期：2026-10-29，源码基线 `e326dd4`。本文按当前机制说明 SQL 的 owned 语义、降低和需求边界；具体签名与组合准入由[能力矩阵](../development/capabilities.md)维护。协议布局见[BoundPlan](protocols/bound-plan.md)与[LocalPlan](protocols/task.md)，类型采用与例外见[类型差异](type-semantics-differences.md)。
+核对日期：2026-10-29，源码基线 `e326dd4`。本文保留旧 owned 关系/LocalPlan 的语义、降低和需求边界，供明确历史计划读取/执行使用；具体签名与组合准入由[能力矩阵](../development/capabilities.md)维护。协议布局见[BoundPlan](protocols/bound-plan.md)与[LocalPlan](protocols/task.md)，类型采用与例外见[类型差异](type-semantics-differences.md)。
 
 核对方式为源码与已有交付记录对照，没有重新运行 SQL 或上游测试。当前任务内执行依赖 DuckDB 2.0.0、前端依赖 PostgreSQL 17.4；旧版本试验不定义当前支持范围；仅在解释仍保留的兼容行为时引用必要反例。
 
 
 ## 职责与降低顺序
+
+新业务默认由 PG Query 的薄 adapter 进入 DuckDB Binder/Planner/Optimizer，见[原生入口](../design/frontend.md#原生-query-入口)。
+以下 BoundPlan v7 必须降低与 LocalPlan 版本段落属于历史描述，不再是新业务 Analyzer/优化主链路；
+来源、权限、输出类型及已登记前端例外仍以相应现行契约为准。
 
 PG 拥有解析、绑定、权限、初始规划、参数与 Portal；adapter 导出已绑定的关系语义、字段身份、词法捕获、共享定义归属和 PG 已确定的需求证明，不选择分布式算法，也不生成通用去关联关系。
 

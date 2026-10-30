@@ -61,6 +61,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
+    'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
@@ -77,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-default','native-set-scope','native-analyzer','native-lifecycle','native-with-ties','native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -119,6 +120,13 @@ def main():
         raise RuntimeError('startup deadline '+str(path))
     try:
         file=root/'source.parquet';db=duckdb.connect();db.execute("CREATE MACRO cspark_c_lower(value) AS translate(value,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')");db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
+        native_files={}
+        if args.case=='native-query':
+            native_files={name:root/(name+'.parquet') for name in ['native_values','native_empty','native_hot','native_range_values']}
+            db.execute("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,11),(NULL,30),(2,NULL),(-1,70),(99999,80)) t(user_id,amount)) TO "+literal(native_files['native_values'])+" (FORMAT PARQUET)")
+            db.execute("COPY (SELECT * FROM read_parquet("+literal(file)+") WHERE false) TO "+literal(native_files['native_empty'])+" (FORMAT PARQUET)")
+            db.execute("COPY (SELECT 1::BIGINT user_id,i::BIGINT amount FROM range(10000) t(i)) TO "+literal(native_files['native_hot'])+" (FORMAT PARQUET)")
+            db.execute("COPY (SELECT id::BIGINT AS id,g::BIGINT AS g,n::DECIMAL(12,3) AS n,n::FLOAT AS r,d::DATE AS d,t::TIME AS t,ts::TIMESTAMP AS ts,tz::TIMESTAMPTZ AS tz FROM (VALUES (1,1,'0.125','2024-01-31','23:30:00','2024-01-31 23:30:00','2024-01-31 23:30:00+00'),(2,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(3,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(4,2,'3.125','2024-03-01','12:00:00','2024-03-01 12:00:00','2024-03-01 12:00:00+00'),(5,2,NULL,NULL,NULL,NULL,NULL),(6,NULL,'4.000','2024-03-31','23:59:59','2024-03-31 23:59:59','2024-03-31 23:59:59+00')) v(id,g,n,d,t,ts,tz)) TO "+literal(native_files['native_range_values'])+" (FORMAT PARQUET)")
         typed=root/'typed.parquet';db.execute("COPY (SELECT i::INTEGER AS id, (i*10)::BIGINT AS amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::VARCHAR AS label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::BOOLEAN AS active, DATE '2026-10-23' AS day FROM range(23) t(i)) TO "+literal(typed)+" (FORMAT PARQUET)")
         money=root/'money.parquet'
         db.execute('CREATE TABLE money(id BIGINT,price DECIMAL(18,2),wide DECIMAL(38,0),fraction DECIMAL(38,38))')
@@ -294,7 +302,7 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
+        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--frontend-role','cspark_generator_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--table',name+'='+str(path)])
@@ -311,6 +319,7 @@ def main():
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
         if args.case=='optimizer':master_args.extend(['--optimizer-rule','cost-based-join=on','--optimizer-rule','redundant-sort=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
         if args.case=='optimizer-next':master_args.extend(['--optimizer-rule','cost-based-reorder=on'])
+        for name,path in native_files.items():master_args.extend(['--table',name+'='+str(path)])
         # The full lifecycle fixture observes Shuffle -> AQE broadcast below.
         # Initial Auto MapJoin would remove that transition before execution.
         if args.case is None:master_args.extend(['--optimizer-rule','auto-mapjoin=off'])
@@ -324,6 +333,7 @@ def main():
         master_process=children[-1]
         timing_phase('worker_start')
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
+        if args.case in ('native-query','native-values','native-relations','native-subqueries'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
@@ -350,9 +360,1795 @@ def main():
             for name in temporal_files:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         if args.case=='timestamp':bind_test_source(sockets/'.s.PGSQL.55439', 'timestamp_values', 'timestamp_values')
         if args.case=='blob':bind_test_source(sockets/'.s.PGSQL.55439', 'blob_values', 'blob_values')
+        for name in native_files:bind_test_source(sockets/'.s.PGSQL.55439',name,name)
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='native-default':
+            assert query('SHOW cspark.native_planning')==[['on']]
+            assert query('SELECT 1')==[['1']]
+            query('SET plan_cache_mode=force_generic_plan')
+            query('PREPARE native_default_cached(bigint) AS SELECT count(*) FROM business.orders WHERE user_id>$1')
+            assert query('EXECUTE native_default_cached(997)')==[['2']]
+            before=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
+            assert before['Planning Path']=='native' and before['Fallback'].startswith('disabled'),before
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_default_cached(998)')==[['1']]
+            after=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
+            assert after['Planning Path']=='native' and after['Distributed Plan']==before['Distributed Plan'],after
+            for sql in ['SELECT count(*) FROM business.orders','PREPARE native_default_denied AS SELECT count(*) FROM business.orders']:
+                failed(sql,'0A000')
+            assert query('SELECT 1')==[['1']]
+            query('SET cspark.native_planning=on; DEALLOCATE native_default_cached; SET plan_cache_mode=auto')
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+            (root/'native-default.json').write_text(json.dumps({'default':'on','off_new_business_refused':True,'cached_generic_native_preserved':True,'system_sql_preserved':True},indent=2)+'\n')
+            print('PASS default native planning/new preparation fence/cached native Portal',root)
+            return
+        if args.case=='native-set-scope':
+            query('SET cspark.native_planning=on')
+            prefix='WITH x AS MATERIALIZED (SELECT user_id AS k FROM business.orders WHERE user_id<$1) '
+            bodies=[
+                prefix+'SELECT u.k,u.v FROM (SELECT a.k,(SELECT AVG(b.k) FROM x b WHERE b.k<=a.k) AS v FROM x a UNION ALL SELECT a.k,CAST(NULL AS double precision) FROM x a) u ORDER BY 1,2 NULLS LAST',
+                prefix+'SELECT count(*) FROM (SELECT a.k,EXISTS(SELECT 1 FROM x b WHERE b.k=a.k) AS v FROM x a INTERSECT SELECT a.k,EXISTS(SELECT 1 FROM x b WHERE b.k<=a.k) FROM x a) u',
+                prefix+'SELECT DISTINCT u.k FROM (SELECT a.k,(SELECT max(b.k) FROM x b WHERE b.k=a.k) AS v FROM x a UNION SELECT a.k,(SELECT max(b.k) FROM x b WHERE b.k<a.k) FROM x a) u ORDER BY 1',
+                'WITH x AS MATERIALIZED (SELECT user_id AS k,CAST(user_id AS double precision) AS v FROM business.orders WHERE user_id<$1 UNION ALL SELECT a.user_id,(SELECT AVG(b.user_id) FROM business.orders b WHERE b.user_id<=a.user_id) FROM business.orders a WHERE a.user_id<$1) SELECT count(*) FROM x a JOIN x b ON a.k=b.k',
+            ]
+            evidence=[]
+            for mode in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+mode)
+                for index,body in enumerate(bodies):
+                    name='native_set_scope_'+str(index)
+                    query('PREPARE '+name+'(bigint) AS '+body)
+                    statement=name.encode();client.socket.sendall(packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                    _,errors,description,_=client.read_until(b'Z');assert not errors and description,(mode,body,errors)
+                    at=2;oids=[]
+                    for _ in range(struct.unpack_from('!H',description)[0]):
+                        at=description.index(b'\0',at)+1;oids.append(struct.unpack_from('!I',description,at+6)[0]);at+=18
+                    assert oids==([20,701] if index==0 else [20]),(index,oids)
+
+                    for value in [4,0,None,2]:
+                        argument='NULL' if value is None else str(value)
+                        rows,errors,executed_desc,_=client.query('EXECUTE '+name+'('+argument+')')
+                        assert not errors and executed_desc==description,(mode,index,value,errors,executed_desc,description)
+                        oracle=body.replace('business.orders','read_parquet('+literal(file)+')')
+                        expected=db.execute(oracle,[value]).fetchall()
+                        def normalized(items):return Counter(tuple(None if v is None else 't' if v is True else 'f' if v is False else Decimal(str(v)) for v in row) for row in items)
+                        assert normalized(rows)==normalized(expected),(mode,body,value,rows,expected)
+                        evidence.append({'mode':mode,'query':index,'value':value,'rows':len(rows)})
+                    query('DEALLOCATE '+name)
+            query('SET plan_cache_mode=auto')
+            (root/'native-set-scope.json').write_text(json.dumps({'queries':evidence,'materialized_cte':True,'full_lexical_root':True},indent=2)+'\n')
+            print('PASS native set probe lexical CTE/SubLinks/generic/custom scopes',root)
+            return
+        if args.case=='native-analyzer':
+            query('SET cspark.native_planning=on')
+            evidence=[]
+            for sql,expected,oid in [
+                ('SELECT id/2 AS value FROM business.items WHERE id=3',[['1.5']],701),
+                ('SELECT id+1 AS value FROM business.items WHERE id=3',[['4']],23),
+                ('SELECT AVG(amount) AS value FROM business.orders',[[str(db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]],701),
+                ('SELECT AVG(amount) AS value FROM business.orders WHERE user_id<0',[[None]],701),
+                ('SELECT SUM(amount) AS value FROM business.orders',[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]],1700),
+            ]:
+                rows,errors,description,_=client.query(sql);assert not errors and rows==expected,(sql,rows,errors,expected)
+                at=description.index(b'\0',2)+1;assert struct.unpack_from('!I',description,at+6)[0]==oid,(sql,description)
+                evidence.append({'sql':sql,'rows':rows,'oid':oid})
+            for mode in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+mode)
+                for projection in ['$1::numeric','COALESCE($1::numeric,0)']:
+                    rows,errors,_,_=client.query('PREPARE denied_numeric(numeric) AS SELECT '+projection+' FROM business.orders WHERE user_id=1')
+                    assert not rows and errors and errors[0]['C']=='0A000',(mode,projection,rows,errors)
+                query('PREPARE fixed_numeric(numeric) AS SELECT CAST($1 AS numeric(18,2)) FROM business.orders WHERE user_id=1')
+                assert query('EXECUTE fixed_numeric(1.25)')==[['1.25']]
+                assert query('EXECUTE fixed_numeric(NULL)')==[[None]]
+                query('DEALLOCATE fixed_numeric')
+            query('SET plan_cache_mode=auto')
+            environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
+            cli=subprocess.run(list(map(str,[binary,'explain','--sql','SELECT id/2 AS quotient FROM business.items WHERE id=3','--table','items='+str(typed)])),env=environment,capture_output=True,text=True,timeout=30)
+            assert cli.returncode==0 and 'CSPARK_NATIVE_QUERY 19 ' in cli.stdout and 'native_fragment' in cli.stdout and 'planning_path legacy' not in cli.stdout,(cli.returncode,cli.stdout,cli.stderr)
+            (root/'native-cli-sql-explain.log').write_text(cli.stdout+cli.stderr)
+            (root/'native-analyzer.json').write_text(json.dumps({'queries':evidence,'unbounded_numeric_output_rejected':True,'fixed_numeric_parameter_supported':True},indent=2)+'\n')
+            print('PASS unified native Analyzer arithmetic/aggregate/public parameter provenance',root)
+            return
+        if args.case=='native-lifecycle':
+            query('SET cspark.native_planning=on; SET cspark.batch_rows=4')
+            rows,errors,average_desc,_=client.query('SELECT AVG(amount) AS mean FROM business.orders')
+            assert not errors and math.isclose(float(rows[0][0]),db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0],rel_tol=1e-12),(rows,errors)
+            at=average_desc.index(b'\0',2)+1;assert struct.unpack_from('!I',average_desc,at+6)[0]==701,average_desc
+            assert query('SELECT AVG(amount) FROM business.orders WHERE user_id<0')==[[None]]
+
+            def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
+            def empty_registry(timeout=6):
+                deadline=time.monotonic()+timeout
+                while 'CSPARK_QUERIES 1 0' not in diagnostics():
+                    assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
+            def engine_stats():return {k:int(v) for k,v in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
+            query('BEGIN');failed('SELECT COUNT(*) FROM business.orders','25006');query('ROLLBACK')
+            query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
+            from test_pg_parameters import check_parameters
+            parameters=check_parameters(client,query,failed,engine_stats,empty_registry,native=True)
+            query('BEGIN READ ONLY; DECLARE native_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')
+            assert len(query('FETCH FORWARD 2 FROM native_cursor'))==2
+            assert len(query('FETCH FORWARD ALL FROM native_cursor'))==21
+            query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM native_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch; CLOSE native_cursor; COMMIT')
+            # Independent native clients use a per-connection option, never a server default.
+            options='-c cspark.native_planning=on'
+            environment=dict(os.environ,PGOPTIONS=options)
+            result=subprocess.run(list(map(str,[install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders'])),env=environment,capture_output=True,text=True,timeout=30)
+            assert result.returncode==0 and result.stdout.strip()=='1000',(result.stdout,result.stderr)
+            libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
+            pq=ctypes.CDLL(str(libraries[0]));pq.PQconnectdb.argtypes=[ctypes.c_char_p];pq.PQconnectdb.restype=ctypes.c_void_p
+            pq.PQstatus.argtypes=[ctypes.c_void_p];pq.PQstatus.restype=ctypes.c_int
+            pq.PQexec.argtypes=[ctypes.c_void_p,ctypes.c_char_p];pq.PQexec.restype=ctypes.c_void_p
+            pq.PQresultStatus.argtypes=[ctypes.c_void_p];pq.PQresultStatus.restype=ctypes.c_int
+            pq.PQgetvalue.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int];pq.PQgetvalue.restype=ctypes.c_char_p
+            pq.PQclear.argtypes=[ctypes.c_void_p];pq.PQfinish.argtypes=[ctypes.c_void_p]
+            connection=pq.PQconnectdb(('host='+str(sockets)+" port=55439 dbname=postgres user="+getpass.getuser()+" options='"+options+"'").encode())
+            assert pq.PQstatus(connection)==0
+            try:
+                result=pq.PQexec(connection,b'SELECT COUNT(*) FROM business.orders')
+                try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
+                finally:pq.PQclear(result)
+            finally:pq.PQfinish(connection)
+            empty_registry()
+            # Real native cancellation and timeout while an owned test Worker is
+            # stopped. No production fault-injection switches are installed.
+            query('PREPARE cancel_bound AS SELECT COUNT(*) FROM business.orders WHERE user_id >= $1')
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            try:
+                client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'))
+                deadline=time.monotonic()+3
+                while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+                client.cancel();time.sleep(.05)
+            finally:os.kill(worker_process.pid,signal.SIGCONT)
+            _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+            assert query('SELECT 1')==[['1']];empty_registry()
+            query("SET statement_timeout='150ms'; BEGIN READ ONLY; SAVEPOINT cancellation")
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            try:
+                client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'));time.sleep(.25)
+            finally:os.kill(worker_process.pid,signal.SIGCONT)
+            _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+            # Subtransaction abort must close remote state before ROLLBACK TO is sent.
+            empty_registry();query('ROLLBACK TO SAVEPOINT cancellation; COMMIT; SET statement_timeout=0')
+            assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            cancel_path=engine_stats();assert cancel_path['executor_entries']==0 and cancel_path['custom_scan_plans']==0,cancel_path
+            (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
+            # An actual killed Worker is replaced while the same native PG query waits.
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders\0'))
+            deadline=time.monotonic()+3
+            while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+            worker_process.kill();worker_process.wait(timeout=3)
+            start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
+            rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0]
+            assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
+            # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
+            def suspended():
+                c=Client(sockets/'.s.PGSQL.55439');clients.append(c)
+                assert not c.query('SET cspark.native_planning=on; SET cspark.batch_rows=4')[1]
+                parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
+                c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
+                rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
+            disconnected=suspended();disconnected.close();empty_registry(timeout=2)
+            killed=suspended();os.kill(killed.key[0],signal.SIGKILL);killed.socket.close();empty_registry(timeout=6)
+            deadline=time.monotonic()+10
+            while True:
+                try:replacement=Client(sockets/'.s.PGSQL.55439');break
+                except (OSError,RuntimeError):assert time.monotonic()<deadline;time.sleep(.05)
+            client=replacement;clients.append(client);query('SET cspark.native_planning=on');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            held=suspended()
+            master_process.kill();master_process.wait(timeout=5)
+            held.socket.sendall(packet(b'E',b'held_portal\0'+struct.pack('!I',0))+packet(b'H'))
+            _,errors,_,_=held.read_until(b's');assert errors and errors[0]['C']=='08006',errors
+            held.socket.sendall(packet(b'S'));held.read_until(b'Z')
+            assert query('SELECT 1')==[['1']]
+            assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
+            path=engine_stats();assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
+            (root/'native-lifecycle.json').write_text(json.dumps({'parameters':parameters,'path':path,'master_loss_sqlstate':'08006','all_connections_native':True},indent=2)+'\n')
+            print('PASS native resident Portal/parameters/cancel/lease/Worker replacement/master loss',root)
+            return
+        if args.case=='native-with-ties':
+            query('SET cspark.native_planning=on')
+            peers="(VALUES (1,10),(1,11),(1,12),(2,20),(2,21),(NULL::integer,30)) v(k,n)"
+            evidence=[]
+            def ties_check(sql,wanted):
+                rows=query(sql);assert Counter(map(tuple,rows))==Counter(map(tuple,wanted)),(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':rows})
+            ties_check('SELECT n FROM '+peers+' ORDER BY k FETCH FIRST 2 ROWS WITH TIES', [['10'],['11'],['12']])
+            ties_check('SELECT k FROM '+peers+' ORDER BY k OFFSET 1 ROW FETCH FIRST 1 ROW WITH TIES', [['1'],['1']])
+            ties_check('SELECT n FROM '+peers+' ORDER BY k DESC NULLS FIRST FETCH FIRST 1 ROW WITH TIES', [['30']])
+            ties_check('SELECT n FROM '+peers+' ORDER BY k OFFSET 9223372036854775807 ROWS FETCH FIRST 9223372036854775807 ROWS WITH TIES', [])
+            ties_check("SELECT CAST(s AS integer) FROM (VALUES ('bad')) v(s) ORDER BY s FETCH FIRST 0 ROWS WITH TIES", [])
+            ties_check("SELECT CAST(s AS integer) FROM (VALUES (1,'7'),(2,'bad')) v(k,s) ORDER BY k FETCH FIRST 1 ROW WITH TIES", [['7']])
+            rhs='(VALUES (1,7,1),(1,8,1),(1,9,2),(2,9,1)) b(k,v,s)'
+            ties_check('SELECT a.k,8 IN(SELECT b.v FROM '+rhs+' WHERE b.k=a.k ORDER BY b.s FETCH FIRST 1 ROW WITH TIES) FROM (VALUES (1),(2),(3)) a(k) ORDER BY a.k', [['1','t'],['2','f'],['3','f']])
+            ties_check('SELECT a.k,EXISTS(SELECT b.v FROM '+rhs+' WHERE b.k=a.k ORDER BY b.s FETCH FIRST 0 ROWS WITH TIES) FROM (VALUES (1),(2),(3)) a(k)', [['1','f'],['2','f'],['3','f']])
+            ties_check('SELECT a.k,(SELECT max(b.v) FROM '+rhs+' WHERE b.k=a.k ORDER BY max(b.v) FETCH FIRST 1 ROW WITH TIES) FROM (VALUES (1),(2),(3)) a(k)', [['1','9'],['2','9'],['3',None]])
+            for mode in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+mode)
+                query('PREPARE native_ties(bigint,bigint) AS SELECT k FROM '+peers+' ORDER BY k OFFSET $1 ROWS FETCH FIRST $2 ROWS WITH TIES')
+                for args,wanted in [('0,1',[['1'],['1'],['1']]),('1,1',[['1'],['1']]),('NULL,NULL',[['1'],['1'],['1'],['2'],['2'],[None]]),('0,0',[])]:
+                    ties_check('EXECUTE native_ties('+args+')',wanted)
+                for args,state in [('-1,-1','2201X'),('0,-1','2201W')]:
+                    rows,errors,_,_=client.query('EXECUTE native_ties('+args+')');assert not rows and errors and errors[0]['C']==state,(mode,args,rows,errors)
+                query('DEALLOCATE native_ties')
+            query('SET plan_cache_mode=auto')
+            statement=b'native_ties_describe'
+            client.socket.sendall(packet(b'P',statement+b'\0SELECT id FROM business.items ORDER BY amount FETCH FIRST $1 ROWS WITH TIES\0'+struct.pack('!H',1)+struct.pack('!I',20))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,description,_=client.read_until(b'Z');assert not errors and description,(errors,description)
+            query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            rows,errors,_,_=client.query('SELECT id FROM business.items ORDER BY amount FETCH FIRST 0 ROWS WITH TIES');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+            query('RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            (root/'native-with-ties.json').write_text(json.dumps({'queries':evidence,'generic_custom':True,'describe':True,'hidden_order_acl':True},indent=2)+'\n')
+            print('PASS native WITH TIES peers/offset/parameters/correlation/Describe/ACL',root)
+            return
+        if args.case=='native-generators':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            evidence=[]
+            def generator_check(sql,reference=None,expected=None):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                if expected is None:expected=db.execute((reference or sql).replace('business.orders','read_parquet('+literal(file)+')')).fetchall()
+                wanted=[[None if value is None else 't' if value is True else 'f' if value is False else str(value) for value in row] for row in expected]
+                assert rows==wanted,(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':len(rows)})
+                return desc
+            for sql in [
+                'SELECT * FROM generate_series(1,3)',
+                'SELECT * FROM generate_series(3,1,-1)',
+                'SELECT * FROM generate_series(3,1)',
+                'SELECT * FROM generate_series(5,-5,-2) WITH ORDINALITY t(v,n) ORDER BY n',
+                'SELECT v FROM generate_series(-3000,3000) t(v) WHERE v%997=0 ORDER BY v',
+                'SELECT count(*),min(v),max(v) FROM generate_series(-3,3) t(v)',
+                'SELECT v,row_number() OVER(ORDER BY v),count(*) OVER(ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM generate_series(-3,3) t(v) ORDER BY v',
+                'SELECT o.user_id,s.v FROM business.orders o CROSS JOIN generate_series(1,3) s(v) WHERE o.user_id<2 ORDER BY 1,2',
+                'SELECT v FROM generate_series(1,7,2) t(v) ORDER BY v DESC LIMIT 2 OFFSET 1',
+                'WITH x AS MATERIALIZED(SELECT v FROM generate_series(1,3) t(v)) SELECT v FROM x UNION ALL SELECT v FROM x ORDER BY v',
+                "SELECT * FROM generate_series('9223372036854775806'::bigint,'9223372036854775807'::bigint)",
+                "SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775807'::bigint)",
+            ]:generator_check(sql)
+            for sql in [
+                'SELECT * FROM generate_series(NULL::integer,3,0)',
+                'SELECT * FROM generate_series(1,NULL::bigint,0)',
+                'SELECT * FROM generate_series(1,3,NULL::integer)',
+                'SELECT * FROM generate_series(1,3,0) LIMIT 0',
+                'SELECT * FROM generate_series(1,3,0) WHERE false',
+                'SELECT generate_series(1,3,0) FROM business.orders WHERE user_id<0',
+                'SELECT generate_series(1,3,0) FROM business.orders LIMIT 0',
+            ]:generator_check(sql,expected=[])
+            generator_check('SELECT generate_series(1,3)',expected=[(1,),(2,),(3,)])
+            generator_check('SELECT generate_series(1,3)+1 AS v ORDER BY v',expected=[(2,),(3,),(4,)])
+            generator_check('SELECT CAST(generate_series(1,3) AS bigint) AS v ORDER BY v',expected=[(1,),(2,),(3,)])
+            generator_check('SELECT generate_series(1,3) AS a,generate_series(1,3) AS b ORDER BY a',expected=[(1,1),(2,2),(3,3)])
+            rows,errors,_,_=client.query('SELECT DISTINCT ON(user_id) user_id,generate_series(1,3) AS v FROM business.orders WHERE user_id<2')
+            assert not errors and len(rows)==2 and {row[0] for row in rows}=={'0','1'} and all(row[1] in ('1','2','3') for row in rows),(rows,errors)
+            evidence.append({'sql':'DISTINCT ON(user_id) without explicit ORDER BY','rows':len(rows),'comparison':'one expanded row per key; unspecified tie winner'})
+
+            generator_check('SELECT count(*),generate_series(1,2) AS v FROM business.orders WHERE user_id<3 ORDER BY v',expected=[(3,1),(3,2)])
+            generator_check('SELECT generate_series(1,2) AS v,count(*) FROM business.orders WHERE user_id<3 GROUP BY v ORDER BY v',expected=[(1,3),(2,3)])
+            generator_check('SELECT generate_series(1,2) AS v,row_number() OVER(ORDER BY user_id) FROM business.orders WHERE user_id<2 ORDER BY user_id,v',expected=[(1,1),(2,1),(1,2),(2,2)])
+            generator_check('SELECT generate_series(1,2) AS v,row_number() OVER(ORDER BY generate_series(1,2)) FROM business.orders WHERE user_id=0 ORDER BY v',expected=[(1,1),(2,2)])
+            generator_check('SELECT DISTINCT generate_series(1,2) AS v FROM business.orders WHERE user_id<3 ORDER BY v',expected=[(1,),(2,)])
+            generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id',expected=[(0,1),(0,2),(1,1),(1,2)])
+            generator_check('SELECT generate_series(1,1000000000) FROM business.orders WHERE user_id=0 LIMIT 1',expected=[(1,)])
+            for mode in ['force_custom_plan','force_generic_plan']:
+                query('SET plan_cache_mode='+mode)
+                query('PREPARE native_series(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
+                for arguments,expected in [('1,5,2',[(1,1),(3,2),(5,3)]),('5,1,-2',[(5,1),(3,2),(1,3)]),('NULL,3,0',[]),('3,1,1',[])]:
+                    generator_check('EXECUTE native_series('+arguments+')',expected=expected)
+                rows,errors,_,_=client.query('EXECUTE native_series(1,3,0)')
+                assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)
+                generator_check('EXECUTE native_series(1,1,1)',expected=[(1,1)])
+                query('DEALLOCATE native_series')
+            for arguments,oids in [('1,3',[23,20]),('1::bigint,3::bigint',[20,20])]:
+                desc=generator_check('SELECT * FROM generate_series('+arguments+') WITH ORDINALITY t(v,n) ORDER BY n')
+                offset=2;actual_oids=[]
+                for _ in range(struct.unpack('!H',desc[:2])[0]):
+                    offset=desc.index(b'\0',offset)+1
+                    _,_,oid,_,_,_=struct.unpack('!IhIhiH',desc[offset:offset+18]);offset+=18;actual_oids.append(oid)
+                assert actual_oids==oids,(actual_oids,oids)
+            generator_check('SELECT count(*) FROM (SELECT generate_series(1,3) FROM business.orders WHERE user_id<2) s',expected=[(6,)])
+            generator_check('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id<0) s',expected=[(0,)])
+            generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v DESC',expected=[(0,2),(1,2)])
+            generator_check('SELECT user_id,generate_series(1,3) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id,v LIMIT 2 OFFSET 1',expected=[(0,2),(0,3)])
+            query('CREATE ROLE cspark_generator_reader; SET ROLE cspark_generator_reader; PREPARE native_series_acl AS SELECT * FROM generate_series(1,3)')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE cspark_generator_reader')
+            failed('EXECUTE native_series_acl','42501');failed('SELECT * FROM generate_series(1,3) LIMIT 0','42501')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE cspark_generator_reader')
+            generator_check('EXECUTE native_series_acl',expected=[(1,),(2,),(3,)])
+            query('DEALLOCATE native_series_acl; RESET ROLE; DROP ROLE cspark_generator_reader')
+            rows,errors,_,_=client.query('SELECT count(*) FROM (SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0) s')
+            assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)
+            for sql in ['SELECT * FROM generate_series(1,3,0)','SELECT generate_series(1,3,0) FROM business.orders WHERE user_id=0']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(sql,rows,errors)
+            rows,errors,_,_=client.query('SELECT generate_series(1,3,0) FROM (SELECT CAST(user_id+2147483647 AS integer) AS x FROM business.orders WHERE user_id=1) s WHERE x>0')
+            assert not rows and errors and 'out of range' in errors[0]['M'].lower() and 'interval cannot be 0' not in errors[0]['M'],(rows,errors)
+            generator_check('SELECT 7',expected=[(7,)])
+            for sql in ['SELECT generate_series(1,2),generate_series(1,3)','SELECT generate_series(1,user_id) FROM business.orders','SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(a,b)']:
+                failed(sql,'0A000')
+            (root/'native-generators-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'native streaming integer series; retained single-SRF frontend scope'},indent=2)+'\n')
+            print('PASS native streaming integer series and ProjectSet phases',flush=True);return
+        if args.case=='native-subqueries':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            evidence=[]
+            def subquery_check(sql,reference=None):
+                rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
+                oracle=(reference or sql).replace('business.orders','read_parquet('+literal(file)+')')
+                expected=db.execute(oracle).fetchall();assert len(rows)==len(expected),(sql,rows,expected)
+                for actual,wanted in zip(rows,expected):
+                    assert len(actual)==len(wanted),(sql,actual,wanted)
+                    for a,b in zip(actual,wanted):
+                        if a is None or b is None:assert a is None and b is None,(sql,actual,wanted)
+                        elif isinstance(b,bool):assert a==('t' if b else 'f'),(sql,actual,wanted)
+                        elif isinstance(b,(int,float,Decimal)):assert Decimal(a)==Decimal(str(b)),(sql,actual,wanted)
+                        else:assert a==str(b),(sql,actual,wanted)
+                evidence.append({'sql':sql,'rows':len(rows)})
+                return description
+            for sql in [
+                'SELECT (count(*),max(user_id))=ANY(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)),(count(*),max(user_id))<>ALL(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)) FROM business.orders WHERE user_id<4',
+                'SELECT (sum(user_id),count(*))=ANY(SELECT s,n FROM (VALUES (6::bigint,4::bigint),(NULL::bigint,4::bigint)) v(s,n)) FROM business.orders WHERE user_id<4',
+                'SELECT user_id,(row_number() OVER(ORDER BY user_id),count(*) OVER())=ANY(SELECT n,c FROM (VALUES (1::bigint,3::bigint),(3::bigint,NULL::bigint)) v(n,c)) FROM business.orders WHERE user_id<3 ORDER BY user_id',
+                'SELECT amount IS NULL AS g,count(*) FROM business.orders GROUP BY amount IS NULL HAVING (count(*),max(user_id))=ANY(SELECT count(*),max(user_id) FROM business.orders GROUP BY amount IS NULL) ORDER BY 1',
+                "SELECT CASE WHEN user_id<0 THEN abs('-9223372036854775808'::bigint+user_id) ELSE user_id END,(row_number() OVER(ORDER BY user_id),user_id)=ANY(SELECT n,k FROM (VALUES (1::bigint,0::bigint),(3::bigint,2::bigint)) v(n,k)) FROM business.orders WHERE user_id<3 ORDER BY user_id",
+                'SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id) AS value FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
+                'VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<4)),((SELECT amount FROM business.orders WHERE user_id<0)),(NULL::bigint) ORDER BY 1 NULLS LAST',
+                'SELECT n,COALESCE(n,0) FROM (VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<4)),(NULL::bigint)) v(n) ORDER BY 1 NULLS LAST',
+                'WITH x(n) AS MATERIALIZED(VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<4)),(NULL::bigint)) SELECT n FROM x ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT count(*) FROM business.orders WHERE user_id<3),EXISTS(SELECT 1 FROM business.orders WHERE user_id=1)),(NULL::bigint,false) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT 3/2)),(2) ORDER BY 1',
+                'VALUES (3/2),(2) ORDER BY 1',
+                'VALUES ((SELECT NULL::numeric(8,3))),(NULL::numeric(8,3))',
+                'SELECT count(*)=ANY(SELECT n FROM (VALUES (4::bigint),(NULL::bigint)) v(n)),count(*)<ALL(SELECT n FROM (VALUES (5::bigint),(NULL::bigint)) v(n)) FROM business.orders WHERE user_id<4',
+                'SELECT user_id,row_number() OVER(ORDER BY user_id)=ANY(SELECT n FROM (VALUES (1::bigint),(3::bigint)) v(n)) FROM business.orders WHERE user_id<3 ORDER BY user_id',
+                'SELECT amount IS NULL AS g,count(*) FROM business.orders GROUP BY amount IS NULL HAVING count(*)>ANY(SELECT n FROM (VALUES (2::bigint),(NULL::bigint)) v(n)) ORDER BY 1',
+                'SELECT o.user_id,(SELECT count(*) FROM business.orders i WHERE i.user_id<0 AND i.user_id=o.user_id) AS value FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
+                'SELECT o.user_id,(SELECT count(*) FROM business.orders i WHERE i.amount IS NOT DISTINCT FROM o.amount) AS value FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
+                'SELECT o.user_id,(SELECT amount FROM business.orders i WHERE i.user_id<0) AS value FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
+                'SELECT o.user_id,EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id AND i.amount IS NOT NULL),NOT EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id<0) FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
+                'SELECT o.user_id FROM business.orders o WHERE o.user_id<4 AND o.user_id IN(SELECT i.user_id FROM business.orders i WHERE i.amount IS NOT NULL) ORDER BY 1',
+                'SELECT o.user_id,o.amount IN(SELECT n FROM (VALUES (NULL::bigint),(1::bigint)) v(n)),o.amount NOT IN(SELECT i.amount FROM business.orders i WHERE i.user_id<0),o.amount<ALL(SELECT i.amount FROM business.orders i WHERE i.user_id<0),o.amount>ANY(SELECT n FROM (VALUES (NULL::bigint)) v(n)) FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
+                'SELECT o.user_id,o.amount<=ALL(SELECT i.amount FROM business.orders i WHERE i.user_id<=o.user_id),o.amount<>ANY(SELECT i.amount FROM business.orders i WHERE i.user_id<=o.user_id) FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
+                'SELECT o.user_id,(o.user_id,o.amount) IN(SELECT k,a FROM (VALUES (0::bigint,NULL::bigint),(1::bigint,1::bigint),(NULL::bigint,2::bigint)) v(k,a)) FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
+                'SELECT a.user_id,(SELECT max(b.amount) FROM business.orders b WHERE b.user_id=(SELECT max(c.user_id) FROM business.orders c WHERE c.user_id<=a.user_id)) FROM business.orders a WHERE a.user_id<4 ORDER BY 1',
+                'SELECT o.user_id,EXISTS(SELECT 1 FROM business.orders o WHERE o.user_id<2 AND EXISTS(SELECT 1 FROM business.orders z WHERE z.user_id=o.user_id)) FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
+                'WITH x AS MATERIALIZED(SELECT user_id,amount FROM business.orders WHERE user_id<3) SELECT x.user_id,(SELECT count(*) FROM business.orders i WHERE i.user_id=x.user_id) FROM x ORDER BY 1',
+                'SELECT o.user_id,(SELECT max(n) FROM (VALUES (1::bigint),(2::bigint),(NULL::bigint)) v(n) WHERE n<=o.user_id) FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
+            ]:subquery_check(sql)
+            query('PREPARE native_subquery_cached(bigint) AS SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<=$1) FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
+            for value in ('1','2'):
+                subquery_check('EXECUTE native_subquery_cached('+value+')','SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<='+value+') FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
+            query('PREPARE native_values_subquery_cached(bigint) AS VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<=$1)),(NULL::bigint) ORDER BY 1 NULLS LAST')
+            for value in ('1','2','NULL'):
+                subquery_check('EXECUTE native_values_subquery_cached('+value+')','VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<='+value+')),(NULL::bigint) ORDER BY 1 NULLS LAST')
+            outcomes=[]
+            for sql in [
+                'VALUES (CASE WHEN true THEN 7::bigint ELSE (SELECT amount FROM business.orders WHERE user_id<2) END)',
+                'VALUES (COALESCE(7::bigint,(SELECT amount FROM business.orders WHERE user_id<2)))',
+                'SELECT n FROM (VALUES (7::bigint),((SELECT amount FROM business.orders WHERE user_id<2))) v(n) LIMIT 0',
+                'SELECT n FROM (VALUES (7::bigint),((SELECT amount FROM business.orders WHERE user_id<2))) v(n) LIMIT 1',
+            ]:
+                oracle=sql.replace('business.orders','read_parquet('+literal(file)+')')
+                try:db.execute(oracle).fetchall();oracle_error=None
+                except duckdb.Error as failure:oracle_error=str(failure)
+                if oracle_error is None:subquery_check(sql);outcomes.append({'sql':sql,'outcome':'rows'})
+                else:
+                    _,errors,_,_=client.query(sql);assert errors and errors[0]['C']!='0A000' and 'more than one row' in errors[0]['M'].lower(),(sql,oracle_error,errors)
+                    outcomes.append({'sql':sql,'outcome':'native scalar cardinality error'})
+            body='SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id) AS scalar_value,EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id) AS present FROM business.orders o WHERE o.user_id<3 ORDER BY 1'
+            statement=b'native_subquery_describe'
+            client.socket.sendall(packet(b'P',statement+b'\0'+body.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,statement_desc,_=client.read_until(b'Z');assert not errors and statement_desc,(errors,statement_desc)
+            for mode in ('force_generic_plan','force_custom_plan'):
+                query('SET plan_cache_mode='+mode);portal=('subqueries_'+mode).encode()
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                rows,errors,portal_desc,_=client.read_until(b'Z');assert not errors and portal_desc==statement_desc and len(rows)==3,(mode,errors,rows,portal_desc,statement_desc)
+            query('SET plan_cache_mode=auto')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(user_id) ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+            assert query('SELECT o.user_id,EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id) FROM business.orders o WHERE o.user_id=1')==[['1','t']]
+            _,errors,_,_=client.query('SELECT (SELECT max(i.amount) FROM business.orders i) FROM business.orders o WHERE o.user_id=1');assert errors and errors[0]['C']=='42501',errors
+            query('RESET ROLE; GRANT SELECT(amount) ON business.orders TO cspark_reader; SET ROLE cspark_reader; PREPARE nested_acl AS SELECT (SELECT max(i.amount) FROM business.orders i) FROM business.orders o WHERE o.user_id=1')
+            query('RESET ROLE; REVOKE SELECT(amount) ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+            _,errors,_,_=client.query('EXECUTE nested_acl');assert errors and errors[0]['C']=='42501',errors
+            query('RESET ROLE; DEALLOCATE nested_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            _,errors,_,_=client.query('SELECT (SELECT amount FROM business.orders WHERE user_id<2) FROM business.orders o WHERE user_id=1')
+            assert errors and errors[0]['C']!='0A000' and 'more than one row' in errors[0]['M'].lower(),errors
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+            physical=json.loads(query('EXPLAIN (FORMAT JSON) '+body)[0][0])[0]
+            assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
+            (root/'native-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'outcomes':outcomes,'stats':stats},indent=2)+'\n')
+            print('PASS native subqueries, lexical correlation, NULL/empty and cardinality',flush=True)
+            return
+        if args.case=='native-relations':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            evidence=[]
+            def relation_check(sql):
+                rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
+                oracle=sql.replace('business.orders','read_parquet('+literal(file)+')').replace('business.money','read_parquet('+literal(money)+')')
+                expected=db.execute(oracle).fetchall();assert len(rows)==len(expected),(sql,rows,expected)
+                def canonical(row):
+                    return tuple(None if value is None else Decimal(str(value)) for value in row)
+                assert [canonical(row) for row in rows]==[canonical(row) for row in expected],(sql,rows,expected)
+                evidence.append({'sql':sql,'rows':len(rows)})
+                return description
+            for sql in [
+                'SELECT a.n,b.m FROM (VALUES (1),(2)) a(n) CROSS JOIN (VALUES (10),(20)) b(m) ORDER BY 1,2',
+                'SELECT a.n,b.m FROM (VALUES (1),(1),(NULL::integer)) a(n) CROSS JOIN (VALUES (10),(NULL::integer)) b(m) ORDER BY 1 NULLS LAST,2 NULLS LAST',
+                'SELECT a.n,b.m FROM (VALUES (1),(2)) a(n) CROSS JOIN (SELECT m FROM (VALUES (10)) v(m) WHERE false) b ORDER BY 1,2',
+                'SELECT a.user_id,b.user_id FROM business.orders a,business.orders b WHERE a.user_id<2 AND b.user_id<2 ORDER BY 1,2',
+                'SELECT * FROM (VALUES (1::bigint,10),(1,11),(NULL,30)) l(n,a) FULL JOIN (VALUES (1::bigint,50),(2,60),(NULL,70)) r(n,b) USING(n) ORDER BY n NULLS LAST,a NULLS LAST,b NULLS LAST',
+                'SELECT l.user_id,r.amount FROM business.orders l LEFT JOIN business.orders r USING(user_id) WHERE l.user_id<3 ORDER BY 1,2 NULLS LAST',
+                'SELECT user_id,amount FROM business.orders l NATURAL JOIN business.orders r WHERE user_id<4 ORDER BY 1',
+                'SELECT j.user_id FROM (business.orders l FULL JOIN business.orders r USING(user_id)) j WHERE j.user_id<3 ORDER BY 1',
+                'SELECT n FROM (VALUES (1::integer),(2),(2147483647)) l(n) FULL JOIN (VALUES (1.25::numeric(8,2)),(2.00::numeric(8,2))) r(n) USING(n) ORDER BY 1',
+                'SELECT DISTINCT ON (n) n,v FROM (VALUES (1,10),(1,20),(2,30),(NULL,1),(NULL,2)) t(n,v) ORDER BY n NULLS LAST,v DESC',
+                'SELECT DISTINCT ON (user_id%3) user_id%3 AS k,amount FROM business.orders WHERE user_id<12 ORDER BY user_id%3,amount DESC NULLS LAST,user_id',
+                'SELECT DISTINCT ON (user_id%3) amount FROM business.orders WHERE user_id<12 ORDER BY user_id%3,amount DESC NULLS LAST,user_id LIMIT 2 OFFSET 1',
+                'SELECT DISTINCT ON (k,n) k,n,v FROM (VALUES (1,1,10),(1,1,20),(1,2,30),(2,NULL,40),(2,NULL,50)) t(k,n,v) ORDER BY k,n NULLS LAST,v DESC',
+            ]:relation_check(sql)
+            body='SELECT DISTINCT ON (n) n,v FROM (VALUES (1.250,10),(1.250,20),(2.500,30)) t(n,v) ORDER BY n,v DESC'
+            statement=b'native_relations_describe'
+            client.socket.sendall(packet(b'P',statement+b'\0'+body.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,statement_desc,_=client.read_until(b'Z');assert not errors and statement_desc,(errors,statement_desc)
+            for mode in ('force_generic_plan','force_custom_plan'):
+                query('SET plan_cache_mode='+mode);portal=('relations_'+mode).encode()
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                rows,errors,portal_desc,_=client.read_until(b'Z');assert not errors and portal_desc==statement_desc and rows==[['1.250','20'],['2.500','30']],(mode,errors,rows,portal_desc,statement_desc)
+            query('SET plan_cache_mode=auto')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(user_id) ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+            assert query('SELECT user_id FROM business.orders l JOIN business.orders r USING(user_id) WHERE user_id=1')==[['1']]
+            _,errors,_,_=client.query('SELECT amount FROM business.orders l NATURAL JOIN business.orders r WHERE user_id=1')
+            assert errors and errors[0]['C']=='42501',errors
+            query('PREPARE relation_acl AS SELECT user_id FROM business.orders l JOIN business.orders r USING(user_id) WHERE user_id=1')
+            query('RESET ROLE; REVOKE SELECT(user_id) ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+            _,errors,_,_=client.query('EXECUTE relation_acl');assert errors and errors[0]['C']=='42501',errors
+            query('RESET ROLE; DEALLOCATE relation_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            _,errors,_,_=client.query('SELECT DISTINCT ON (user_id) user_id,amount FROM business.orders ORDER BY amount')
+            assert errors and errors[0]['C']=='42P10',errors
+            physical=json.loads(query('EXPLAIN (FORMAT JSON) '+body)[0][0])[0]
+            assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
+            (root/'native-relations-acceptance.json').write_text(json.dumps({'queries':evidence,'stats':stats},indent=2)+'\n')
+            print('PASS native CROSS/USING/NATURAL/DISTINCT ON and Describe/cache',flush=True)
+            return
+        if args.case=='native-values':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            evidence=[]
+            def native_values_check(sql,reference=None):
+                rows,errors,description,_=client.query(sql)
+                assert not errors,(sql,errors)
+                expected=db.execute(reference or sql.replace('business.orders','read_parquet('+literal(file)+')')).fetchall()
+                assert len(rows)==len(expected),(sql,rows,expected)
+                for actual,wanted in zip(rows,expected):
+                    assert len(actual)==len(wanted),(sql,actual,wanted)
+                    for a,b in zip(actual,wanted):
+                        if a is None or b is None:assert a is None and b is None,(sql,actual,wanted)
+                        elif isinstance(b,(int,float,Decimal)):assert Decimal(a)==Decimal(str(b)),(sql,actual,wanted)
+                        else:assert a==str(b),(sql,actual,wanted)
+                offset=2;types=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    offset=description.index(b'\0',offset)+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;types.append((oid,typmod))
+                evidence.append({'sql':sql,'rows':len(rows),'fields':types})
+                return rows,types
+            for sql in [
+                'VALUES (NULL::numeric),(1.25),(-3000.125) ORDER BY 1 NULLS LAST',
+                'SELECT n+0.125 AS computed FROM (VALUES (1.25),(2.500),(NULL::numeric)) v(n) ORDER BY 1 NULLS LAST',
+                'SELECT n/2 AS quotient FROM (VALUES (1),(2),(NULL::integer)) v(n) ORDER BY 1 NULLS LAST',
+                'WITH x(n) AS (VALUES (1.250),(2.500),(NULL::numeric)) SELECT n*2 FROM x ORDER BY 1 NULLS LAST',
+                'SELECT count(*),avg(n),sum(n),min(n),max(n) FROM (VALUES (1.250),(2.500),(NULL::numeric)) v(n)',
+                'SELECT n,row_number() OVER(ORDER BY n) FROM (VALUES (1.250),(2.500)) v(n) ORDER BY n',
+                'SELECT n FROM (VALUES (1.250),(2.500)) v(n) WHERE false',
+                'SELECT n FROM (VALUES (NULL::numeric),(NULL::numeric)) v(n)',
+                'SELECT v.n,o.amount FROM (VALUES (1::bigint),(2),(NULL::bigint)) v(n) LEFT JOIN business.orders o ON v.n=o.user_id ORDER BY v.n NULLS LAST',
+                'SELECT n FROM (VALUES (1.250),(2.500)) v(n) UNION ALL SELECT n FROM (VALUES (3.125)) w(n) ORDER BY 1',
+            ]:native_values_check(sql)
+            _,types=native_values_check('SELECT n/2 AS quotient FROM (VALUES (1),(2)) v(n) ORDER BY 1')
+            assert types[0][0]==701,types
+            query('PREPARE native_values_cached(numeric) AS SELECT n+0.125 FROM (VALUES ($1::numeric(8,3)),(NULL::numeric(8,3))) v(n) ORDER BY 1 NULLS LAST')
+            for value in ('1.250','-2.125'):
+                native_values_check('EXECUTE native_values_cached('+value+')','SELECT n+0.125 FROM (VALUES ('+value+'::DECIMAL(8,3)),(NULL::DECIMAL(8,3))) v(n) ORDER BY 1 NULLS LAST')
+            statement=b'native_values_describe';body='SELECT n+0.125 AS computed,n/2 AS quotient FROM (VALUES (1.250),(2.500),(NULL::numeric)) v(n) ORDER BY 1 NULLS LAST'
+            client.socket.sendall(packet(b'P',statement+b'\0'+body.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,statement_desc,_=client.read_until(b'Z');assert not errors and statement_desc,(errors,statement_desc)
+            for mode in ('force_generic_plan','force_custom_plan'):
+                query('SET plan_cache_mode='+mode)
+                portal=('native_values_'+mode).encode()
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                rows,errors,portal_desc,_=client.read_until(b'Z')
+                assert not errors and portal_desc==statement_desc and len(rows)==3,(mode,errors,portal_desc,statement_desc,rows)
+            query('SET plan_cache_mode=auto')
+            physical=json.loads(query('EXPLAIN (FORMAT JSON) SELECT n FROM (VALUES (1),(2)) v(n)')[0][0])[0]
+            assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
+            stats={key:int(value) for key,value in (x.split('=') for x in query('SELECT cspark_execution_stats()')[0][0].split())}
+            assert stats['executor_entries']==0 and stats['custom_scan_plans']==0,stats
+            (root/'native-values-acceptance.json').write_text(json.dumps({'queries':evidence,'stats':stats},indent=2)+'\n')
+            print('PASS native VALUES Binder types, Describe/cache and Worker execution',flush=True)
+            return
+        if args.case=='native-query':
+            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            sql='SELECT l.user_id AS "Key",r.amount AS "value" FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<100 AND (r.amount IS NOT NULL OR l.amount IS NULL)'
+            expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders',"read_parquet("+literal(file)+")")).fetchall()]
+            rows,errors,desc,_=client.query(sql)
+            assert not errors and Counter(map(tuple,rows))==Counter(map(tuple,expected)),(errors,rows[:4])
+            assert desc and struct.unpack('!H',desc[:2])[0]==2 and b'Key\0' in desc and b'value\0' in desc,desc
+            def assert_composition(wire):
+                envelope=shlex.split(wire);assert len(envelope)==3 and envelope[:2]==['CSPARK_NATIVE_QUERY','19'],wire[:100]
+                lines=envelope[2].splitlines();assert lines[0]=='CSPARK_NATIVE_COMPOSITION 11' and lines[-1]=='end',lines[:2]
+                relations=[line for line in lines if line.startswith('relation ')]
+                count=int(next(line.split()[1] for line in lines if line.startswith('relations ')))
+                assert count==len(relations) and len({int(shlex.split(line)[1]) for line in relations})==count,relations
+                blocks=[line for line in lines if line.startswith('block ')]
+                tag=next(line.split() for line in lines if line.startswith('blocks '))
+                assert int(tag[1])==len(blocks) and int(tag[2])==len(blocks) and blocks,(tag,blocks)
+                assert len([line for line in lines if line.startswith('inputs ')])==len(blocks),blocks
+                assert len([line for line in lines if line.startswith('projections ')])==len(blocks),blocks
+                return lines
+            wire=query("SELECT cspark_compile("+literal(sql)+")")[0][0]
+            join_shape=assert_composition(wire)
+            assert 'blocks 1 1' in join_shape and 'inputs 2' in join_shape and 'joins 3 3' in join_shape and 'projections 2' in join_shape,join_shape
+            def native_stats():
+                return {key:int(value) for key,value in (item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())}
+            def distributed_explain(body,analyze=False,join_strategy=None):
+                if join_strategy is not None:
+                    assert not analyze and join_strategy=='shuffle'
+                    bound=root/'native-explicit-strategy.bound'
+                    bound.write_text(query('SELECT cspark_compile('+literal(body)+')')[0][0])
+                    command=[binary,'explain','--bound-plan',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
+                    for name,path in native_files.items():command.extend(['--table',name+'='+str(path)])
+                    return run(command)
+                before=native_stats()
+                document=json.loads(query('EXPLAIN (FORMAT JSON'+(', ANALYZE' if analyze else '')+') '+body)[0][0])
+                properties=document[0]
+                assert properties['Planning Path']=='native' and properties['Fallback'].startswith('disabled'),document
+                physical=properties['Distributed Plan']
+                assert physical.startswith('planning_path native\nfallback disabled') and 'worker_capabilities not_checked' in physical,physical
+                after=native_stats()
+                assert after['portal_starts']==before['portal_starts']+(1 if analyze else 0),(before,after)
+                assert after['executor_entries']==0 and after['custom_scan_plans']==0,after
+                if analyze:assert properties['Actual Rows']==len(expected),document
+                return physical
+            join_explain=distributed_explain(sql)
+            assert join_explain.count(' native_fragment\n')==3 and 'native two-sided Hash Exchange' in join_explain,join_explain
+            assert 'required_task_protocol 7' in join_explain,join_explain
+            assert distributed_explain(sql,True)==join_explain
+            textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
+            assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual and 'stage 3 native_fragment' in textual,textual
+            cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
+            cli_plan=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            assert 'stage 3 native_fragment' in cli_plan and 'native two-sided Hash Exchange' in cli_plan,cli_plan
+            for relation in ['native_values','native_empty']:
+                extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
+                native_rows=query(extra)
+                expected_rows=db.execute(extra.replace('business.orders',"read_parquet("+literal(file)+")").replace('business.'+relation,"read_parquet("+literal(native_files[relation])+")")).fetchall()
+                assert Counter(map(tuple,native_rows))==Counter(tuple(None if value is None else str(value) for value in row) for row in expected_rows),(extra,native_rows)
+            duplicate='SELECT l.user_id AS same,r.user_id AS same FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id=1'
+            duplicate_rows,errors,description,_=client.query(duplicate)
+            assert not errors and duplicate_rows==[['1','1']] and description.count(b'same\0')==2,(errors,description)
+            query('PREPARE native_cached AS '+sql)
+            assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
+            query('SET cspark.native_planning=off')
+            assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
+            assert distributed_explain('EXECUTE native_cached')==join_explain
+            query('SET cspark.native_planning=on')
+            # CROSS is now admitted. Exercise this former negative through
+            # read-only planning; execution/bag semantics belong to native-relations.
+            cross_plan=distributed_explain('SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r')
+            assert 'complete Gather' in cross_plan,cross_plan
+            range_join='SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id<r.user_id'
+            range_join_plan=distributed_explain(range_join)
+            assert 'scope 0' in range_join_plan and 'complete Gather' in range_join_plan,range_join_plan
+            query('PREPARE native_parameter(bigint) AS SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.amount>$1')
+            assert query('EXECUTE native_parameter(998)')==[['999']]
+            assert query('EXECUTE native_parameter(NULL)')==[]
+            assert Counter(map(tuple,query('EXECUTE native_parameter(997)')))==Counter([('998',),('999',)])
+            expression_sql='SELECT l.user_id,l.amount+2::BIGINT AS plus,r.amount-3::BIGINT AS minus,abs(l.amount-11::BIGINT) AS magnitude,COALESCE(l.amount,99::BIGINT) AS chosen,CASE WHEN l.amount IS NULL THEN 77::BIGINT ELSE CAST(l.amount AS INTEGER) END AS branch,CAST(l.amount AS NUMERIC(18,2)) AS fixed FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<30'
+            def native_expected(body,values=None):
+                oracle_body=body.replace('business.orders',"read_parquet("+literal(file)+")")
+                for name,path in native_files.items():oracle_body=oracle_body.replace('business.'+name,"read_parquet("+literal(path)+")")
+                rows=db.execute(oracle_body,values or []).fetchall()
+                return Counter(tuple(None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row) for row in rows)
+            assert Counter(map(tuple,query(expression_sql)))==native_expected(expression_sql)
+            # Exercise public scalar families through the owned native builder.
+            # The oracle uses native DuckDB division and the same fixed inputs;
+            # only its DOUBLE quotient permits floating-point comparison tolerance.
+            scalar_text="CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' AbCxy '::TEXT END"
+            scalar_date="CASE WHEN amount IS NULL THEN NULL::DATE ELSE DATE '2024-02-29' END"
+            scalar_decimal="CAST(amount AS NUMERIC(18,2)) / 4::NUMERIC(18,2)"
+            scalar_from=' FROM business.native_values'
+            native_scalar_cases=[
+                ('SELECT user_id,amount*3::BIGINT AS product,(amount-10::BIGINT) / 3::BIGINT AS quotient,amount%3::BIGINT AS remainder'+scalar_from,'integer'),
+                ('SELECT user_id,CAST(CAST(amount AS DOUBLE PRECISION)/4::DOUBLE PRECISION AS NUMERIC(18,4)) AS quotient'+scalar_from,'numeric'),
+                ('SELECT user_id,lower('+scalar_text+') AS lo,upper('+scalar_text+') AS hi'+scalar_from,'text'),
+                ('SELECT user_id,substring('+scalar_text+' FROM 2 FOR 3) AS sub,substring('+scalar_text+' FROM 3) AS tail'+scalar_from,'text'),
+                ('SELECT user_id,CAST(length('+scalar_text+') AS BIGINT) AS n,CAST(char_length('+scalar_text+') AS BIGINT) AS chars,CAST(octet_length('+scalar_text+') AS BIGINT) AS bytes'+scalar_from,'numeric'),
+                ('SELECT user_id,btrim('+scalar_text+') AS trimmed,ltrim('+scalar_text+',\' A\') AS leading,rtrim('+scalar_text+',\' y\') AS trailing'+scalar_from,'text'),
+                ('SELECT user_id,replace('+scalar_text+",'bC','-') AS changed,CAST(strpos("+scalar_text+",'C') AS BIGINT) AS position,reverse("+scalar_text+') AS reversed'+scalar_from,'text'),
+                ('SELECT user_id,left('+scalar_text+',3) AS prefix,right('+scalar_text+',-2) AS suffix'+scalar_from,'text'),
+                ('SELECT user_id,concat('+scalar_text+",NULL::TEXT,'!') AS joined,concat_ws('|',"+scalar_text+",NULL::TEXT,'!') AS separated"+scalar_from,'text'),
+                ('SELECT user_id,lpad('+scalar_text+",10,'xy') AS left_pad,rpad("+scalar_text+",10,'xy') AS right_pad,repeat("+scalar_text+',2) AS repeated'+scalar_from,'text'),
+                ('SELECT user_id,CAST(round('+scalar_decimal+',1) AS NUMERIC(18,2)) AS rounded,CAST(floor('+scalar_decimal+') AS NUMERIC(18,2)) AS down,CAST(ceil('+scalar_decimal+') AS NUMERIC(18,2)) AS up,CAST(trunc('+scalar_decimal+',1) AS NUMERIC(18,2)) AS truncated,CAST(sign('+scalar_decimal+') AS BIGINT) AS signum'+scalar_from,'numeric'),
+                ('SELECT user_id,amount IN (1::BIGINT,2::BIGINT,NULL::BIGINT) AS member,amount NOT IN (1::BIGINT,2::BIGINT,NULL::BIGINT) AS absent,amount IS DISTINCT FROM 1::BIGINT AS distinct_value'+scalar_from,'text'),
+                ('SELECT user_id,NULLIF(amount,1::BIGINT) AS nullable,greatest(amount,2::BIGINT,NULL::BIGINT) AS biggest,least(amount,2::BIGINT,NULL::BIGINT) AS smallest'+scalar_from,'numeric'),
+                ('SELECT user_id,CAST(EXTRACT(DAY FROM '+scalar_date+') AS BIGINT) AS day,CAST(EXTRACT(YEAR FROM '+scalar_date+') AS BIGINT) AS year'+scalar_from,'numeric'),
+                ('SELECT user_id,CASE WHEN amount IN (1::BIGINT,2::BIGINT) THEN upper(COALESCE('+scalar_text+",'empty')) ELSE lower(COALESCE("+scalar_text+",'fallback')) END AS chosen"+scalar_from,'text'),
+                ('SELECT user_id,('+scalar_text+" LIKE '%bC%') AS matched,("+scalar_text+" NOT LIKE '%z%') AS unmatched"+scalar_from,'text')]
+            def native_scalar_numeric_bag(rows):
+                return Counter(tuple(None if value is None else Decimal(value) for value in row) for row in rows)
+            for native_scalar_sql,native_scalar_mode in native_scalar_cases:
+                native_scalar_oracle=native_scalar_sql
+                native_scalar_oracle=native_scalar_oracle.replace('octet_length(', 'strlen(').replace('btrim(', 'trim(')
+                native_scalar_actual,native_scalar_errors,native_scalar_desc,_=client.query(native_scalar_sql)
+                assert not native_scalar_errors,(native_scalar_sql,native_scalar_errors)
+                native_scalar_expected=native_expected(native_scalar_oracle)
+                if native_scalar_mode=='integer':
+                    unmatched=list(native_scalar_expected.elements())
+                    for row in native_scalar_actual:
+                        match=next((i for i,wanted in enumerate(unmatched) if all(a==b if column!=2 else (a is None and b is None) or (a is not None and b is not None and math.isclose(float(a),float(b),rel_tol=1e-12,abs_tol=1e-12)) for column,(a,b) in enumerate(zip(row,wanted)))),None)
+                        assert match is not None,(native_scalar_sql,row,unmatched);unmatched.pop(match)
+                    assert not unmatched,unmatched
+                    at=2;oids=[]
+                    for _ in range(struct.unpack_from('!H',native_scalar_desc)[0]):
+                        at=native_scalar_desc.index(b'\0',at)+1;oids.append(struct.unpack_from('!I',native_scalar_desc,at+6)[0]);at+=18
+                    assert oids[2]==701,oids
+                elif native_scalar_mode=='numeric':
+                    assert native_scalar_numeric_bag(native_scalar_actual)==native_scalar_numeric_bag(native_scalar_expected.elements()),(native_scalar_sql,native_scalar_actual,native_scalar_expected)
+                else:
+                    assert Counter(map(tuple,native_scalar_actual))==native_scalar_expected,(native_scalar_sql,native_scalar_actual,native_scalar_expected)
+            native_scalar_parameter="SELECT upper($1) AS upper_value,substring($1 FROM $2 FOR 2) AS sub,repeat($1,$3) AS repeated,amount*$2::BIGINT AS product,amount / NULLIF($3::BIGINT,0::BIGINT) AS quotient,NULLIF($1,'') AS nullable FROM business.native_values WHERE user_id=1"
+            for native_scalar_cache in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+native_scalar_cache)
+                native_scalar_name='native_scalar_'+native_scalar_cache
+                query('PREPARE '+native_scalar_name+'(text,integer,integer) AS '+native_scalar_parameter)
+                for native_scalar_values in [('AbC',1,2),('',2,0),(None,None,None),('xy',-1,1)]:
+                    native_scalar_args=','.join('NULL' if value is None else literal(value) if isinstance(value,str) else str(value) for value in native_scalar_values)
+                    native_scalar_actual=query('EXECUTE '+native_scalar_name+'('+native_scalar_args+')')
+                    native_scalar_expected=native_expected(native_scalar_parameter,list(native_scalar_values))
+                    unmatched=list(native_scalar_expected.elements())
+                    for actual in native_scalar_actual:
+                        match=next((i for i,wanted in enumerate(unmatched) if actual[:4]==list(wanted[:4]) and actual[5]==wanted[5] and ((actual[4] is None and wanted[4] is None) or (actual[4] is not None and wanted[4] is not None and math.isclose(float(actual[4]),float(wanted[4]),rel_tol=1e-12,abs_tol=1e-12)))),None)
+                        assert match is not None,(native_scalar_cache,native_scalar_values,actual,unmatched);unmatched.pop(match)
+                    assert not unmatched,unmatched
+            query('SET plan_cache_mode=auto')
+            _,native_scalar_errors,_,_=client.query('SELECT amount*9223372036854775807::BIGINT FROM business.native_values WHERE amount>1')
+            assert native_scalar_errors,native_scalar_errors
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+            print('PASS native public scalar families: 16 composed queries, NULL/three-valued membership, integer division, generic/custom parameter rebinding and overflow recovery',flush=True)
+            single_scan='SELECT o.user_id AS "Key",COALESCE(o.amount,99::BIGINT) AS amount FROM business.orders o WHERE o.user_id<20'
+            single_group='SELECT o.user_id,count(*),count(o.amount),CAST(sum(o.amount) AS NUMERIC(38,0)),CAST(avg(o.amount) AS DOUBLE PRECISION) FROM business.native_values o GROUP BY o.user_id HAVING count(*)>0'
+            single_global='SELECT count(*),count(o.amount),CAST(sum(o.amount) AS NUMERIC(38,0)),min(o.amount),max(o.amount),CAST(avg(o.amount) AS DOUBLE PRECISION) FROM business.native_values o'
+            single_cases=[single_scan,single_group,single_global,
+                'SELECT o.user_id FROM business.native_values o GROUP BY o.user_id',
+                'SELECT count(*) FROM business.native_values o GROUP BY o.user_id',
+                'SELECT CASE WHEN o.user_id>0 THEN 1::BIGINT ELSE 0::BIGINT END AS g,count(*) FROM business.native_values o GROUP BY CASE WHEN o.user_id>0 THEN 1::BIGINT ELSE 0::BIGINT END HAVING count(*)>1',
+                'SELECT count(*),count(o.amount),CAST(sum(o.amount) AS NUMERIC(38,0)),CAST(avg(o.amount) AS DOUBLE PRECISION) FROM business.native_empty o',
+                'SELECT o.user_id,count(*) FROM business.native_empty o GROUP BY o.user_id',
+                'SELECT o.user_id,o.amount FROM business.native_empty o',
+                'SELECT count(*) FROM business.orders o WHERE false',
+                'SELECT o.user_id,count(*) FROM business.orders o WHERE false GROUP BY o.user_id',
+                'SELECT 7::BIGINT FROM business.native_values',
+                'SELECT count(*) FROM business.orders o HAVING count(*)>10000']
+            # PG float output may render 30.0 as 30. Compare numeric values for
+            # these all-numeric cases while retaining NULL and bag multiplicity.
+            def numeric_bag(rows):
+                return Counter(tuple(None if value is None else Decimal(value) for value in row) for row in rows)
+            for body in single_cases:
+                actual_rows=query(body);expected_rows=native_expected(body)
+                assert numeric_bag(actual_rows)==numeric_bag(expected_rows.elements()),(body,actual_rows,expected_rows)
+            single_wire=query('SELECT cspark_compile('+literal(single_scan)+')')[0][0]
+            single_shape=assert_composition(single_wire)
+            assert 'blocks 1 1' in single_shape and 'inputs 1' in single_shape and 'joins 1 1' in single_shape,single_shape
+            for body,stages,strategy in [(single_scan,1,'single-source'),(single_group,2,'Hash Exchange / final state merge'),(single_global,2,'Gather / final state merge')]:
+                physical=distributed_explain(body)
+                assert physical.count(' native_fragment\n')==stages and strategy in physical,(body,physical)
+            cli_wire.write_text(single_wire)
+            single_cli=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            assert single_cli.count(' native_fragment\n')==1 and 'single-source' in single_cli,single_cli
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
+            assert query('EXECUTE native_single(998)')==[['999']]
+            assert query('EXECUTE native_single(NULL)')==[]
+            single_cached_explain=distributed_explain('EXECUTE native_single(998)')
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_single(998)')==[['999']]
+            assert distributed_explain('EXECUTE native_single(998)')==single_cached_explain
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            native_distinct_count='SELECT count(DISTINCT user_id) FROM business.orders'
+            assert Counter(map(tuple,query(native_distinct_count)))==native_expected(native_distinct_count)
+            assert_composition(query('SELECT cspark_compile('+literal(native_distinct_count)+')')[0][0])
+            native_distinct_physical=distributed_explain(native_distinct_count)
+            assert 'scope 3' in native_distinct_physical and 'kind 2 exchange' in native_distinct_physical,(native_distinct_count,native_distinct_physical)
+            def native_ordered_expected(body,values=None):
+                oracle_body=body.replace('business.orders',"read_parquet("+literal(file)+")")
+                for name,path in native_files.items():oracle_body=oracle_body.replace('business.'+name,"read_parquet("+literal(path)+")")
+                return [tuple(None if value is None else Decimal(str(value)) for value in row) for row in db.execute(oracle_body,values or []).fetchall()]
+            order_cases=[
+                'SELECT o.user_id,o.amount FROM business.native_values o ORDER BY o.user_id ASC NULLS LAST,o.amount DESC NULLS FIRST',
+                'SELECT o.amount FROM business.native_values o ORDER BY o.user_id DESC NULLS FIRST,o.amount ASC NULLS LAST LIMIT 4 OFFSET 1',
+                'SELECT o.user_id,o.amount FROM business.orders o ORDER BY o.user_id DESC LIMIT 7 OFFSET 3',
+                sql+' ORDER BY 1 DESC LIMIT 5 OFFSET 2',
+                'SELECT o.user_id,count(*) AS n FROM business.native_values o GROUP BY o.user_id ORDER BY n DESC,o.user_id NULLS LAST LIMIT 3 OFFSET 1',
+                'SELECT count(*) FROM business.native_values o GROUP BY o.user_id ORDER BY o.user_id NULLS FIRST LIMIT 4',
+                'SELECT o.user_id FROM business.native_values o ORDER BY o.user_id NULLS LAST LIMIT 0',
+                'SELECT o.user_id FROM business.native_values o ORDER BY o.user_id NULLS LAST LIMIT 3 OFFSET 10000',
+                'SELECT o.user_id FROM business.native_empty o ORDER BY o.user_id LIMIT 3',
+                'SELECT o.user_id FROM business.native_values o ORDER BY o.user_id NULLS LAST LIMIT NULL OFFSET NULL']
+            for body in order_cases:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            assert len(query('SELECT user_id FROM business.native_values LIMIT 3 OFFSET 2'))==3
+            assert len(query('SELECT user_id FROM business.native_values OFFSET 4'))==2
+            order_wire=query('SELECT cspark_compile('+literal(order_cases[2])+')')[0][0]
+            order_shape=assert_composition(order_wire)
+            assert any(line.startswith('orders ') and int(line.split()[1])>0 for line in order_shape) and any(line.startswith('slice 1 ') for line in order_shape),order_shape
+            order_explain=distributed_explain(order_cases[2])
+            assert 'Gather' in order_explain and order_explain.count(' native_fragment\n')==2,order_explain
+            local_topn_explain=distributed_explain(sql+' ORDER BY 1 DESC LIMIT 5 OFFSET 2')
+            assert 'partition-local Top-N candidates 7' in local_topn_explain and 'required_task_protocol 11' in local_topn_explain,local_topn_explain
+            grouped_topn_explain=distributed_explain(order_cases[4])
+            assert 'partition-local Top-N candidates 4' in grouped_topn_explain and 'required_task_protocol 11' in grouped_topn_explain,grouped_topn_explain
+
+            cli_wire.write_text(order_wire)
+            order_cli=run([binary,'explain','--bound-plan',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            assert order_cli.count(' native_fragment\n')==2 and 'Gather' in order_cli,order_cli
+            parameter_order='SELECT o.user_id FROM business.orders o ORDER BY o.user_id DESC LIMIT $1 OFFSET $2'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_order(bigint,bigint) AS '+parameter_order)
+            for limit,offset in [(3,2),(0,0),(None,998),(2,None),(3,10000)]:
+                args_text=','.join('NULL' if value is None else str(value) for value in [limit,offset])
+                actual=query('EXECUTE native_order('+args_text+')')
+                assert [tuple(Decimal(value) for value in row) for row in actual]==native_ordered_expected(parameter_order,[limit,offset]),(limit,offset,actual)
+            query('PREPARE native_order_constant(bigint) AS SELECT user_id FROM business.orders ORDER BY $1,user_id DESC LIMIT 2')
+            for argument in ['0','1','NULL']:
+                assert query('EXECUTE native_order_constant('+argument+')')==[['999'],['998']]
+            failed('EXECUTE native_order(-1,0)','2201W')
+            failed('EXECUTE native_order(1,-1)','2201X')
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_order(2,1)')==[['998'],['997']]
+            assert 'Gather' in distributed_explain('EXECUTE native_order(2,1)')
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            assert query('SELECT user_id FROM business.orders ORDER BY user_id FETCH FIRST 1 ROW WITH TIES')==[['0']]
+            left_from=' FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id'
+            left_cases=[
+                'SELECT l.user_id,l.amount,r.user_id,r.amount'+left_from,
+                'SELECT l.user_id,r.amount'+left_from+' AND r.amount>10',
+                'SELECT l.user_id,r.amount'+left_from+' WHERE r.amount>10',
+                'SELECT l.user_id,r.amount'+left_from+' WHERE r.user_id IS NULL',
+                'SELECT l.user_id,r.amount'+left_from+' AND l.amount>10 AND l.amount>r.amount',
+                'SELECT r.user_id,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS DOUBLE PRECISION)'+left_from+' GROUP BY r.user_id HAVING count(*)>0',
+                'SELECT l.user_id,count(*),count(r.amount)'+left_from+' GROUP BY l.user_id',
+                'SELECT l.user_id,r.amount FROM business.native_values l LEFT JOIN business.native_empty r ON l.user_id=r.user_id',
+                'SELECT l.user_id,r.amount FROM business.native_empty l LEFT JOIN business.orders r ON l.user_id=r.user_id',
+                'SELECT count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)) FROM business.native_empty l LEFT JOIN business.orders r ON l.user_id=r.user_id',
+                'SELECT l.user_id,r.amount'+left_from+' AND false',
+                'SELECT count(*),count(r.amount)'+left_from+' AND false',
+                'SELECT l.user_id,r.amount'+left_from+' AND r.amount>10000']
+            for body in left_cases:
+                actual=query(body);expected_left=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_left.elements()),(body,actual,expected_left)
+            left_wire=query('SELECT cspark_compile('+literal(left_cases[0])+')')[0][0]
+            assert_composition(left_wire)
+            assert distributed_explain(left_cases[0]).count(' native_fragment\n')==3
+            left_group_explain=distributed_explain(left_cases[5])
+            assert left_group_explain.count(' native_fragment\n')==4 and 'no second Exchange' not in left_group_explain,left_group_explain
+            eliminated_explain=distributed_explain(left_cases[10])
+            def assert_eliminated_outer(physical,ordered=False):
+                lines=physical.splitlines();stage_count=2 if ordered else 1
+                assert [line for line in lines if line.startswith('stage ')]==['stage '+str(i)+' native_fragment' for i in range(1,stage_count+1)],physical
+                assert len([line for line in lines if line.startswith('task ')])==stage_count and lines.count('task 0')==stage_count,physical
+                assert lines.count('format 2 scope 0')==stage_count and lines.count('output_port 0 layout 0 buckets 1 partition 0 key_field 0')==stage_count,physical
+                assert 'native optimized outer Join child / complete-source single Task' in physical,physical
+                assert [shlex.split(line)[1] for line in lines if line.startswith('source ')]==[str(native_files['native_values'])],physical
+                if ordered:
+                    first=lines.index('stage 1 native_fragment');second=lines.index('stage 2 native_fragment');base=lines[first:second];consumer=lines[second:]
+                    assert 'global Gather / ORDER BY' in physical and 'exchange 1 output_port 0 kind 2 buckets 1 key_field 0' in base,physical
+                    assert [line for line in consumer if line.startswith('read_port ')]==['read_port 2 kind 4 exchange 1'],physical
+                    assert [line for line in consumer if line.startswith('producer ')]==['producer 1 0 0 0'],physical
+                    assert not any(line.startswith(('source ','exchange ')) for line in consumer),physical
+                else:assert not any(line.startswith(('exchange ','producer ')) for line in lines),physical
+            assert_eliminated_outer(eliminated_explain)
+            for body in [left_cases[0]+' ORDER BY l.user_id NULLS LAST,l.amount,r.amount LIMIT 5 OFFSET 1',
+                         'SELECT r.user_id,count(*) AS n'+left_from+' GROUP BY r.user_id ORDER BY n DESC,r.user_id NULLS LAST LIMIT 3']:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            left_parameter='SELECT l.user_id,r.amount FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id AND $1 ORDER BY l.user_id NULLS LAST,l.amount,r.amount'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_left(boolean) AS '+left_parameter)
+            for value in ['TRUE','FALSE','NULL']:
+                actual=query('EXECUTE native_left('+value+')')
+                expected_left=native_ordered_expected(left_parameter,[None if value=='NULL' else value=='TRUE'])
+                assert [tuple(None if cell is None else Decimal(cell) for cell in row) for row in actual]==expected_left,(value,actual)
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_left(FALSE)')
+            assert_eliminated_outer(distributed_explain('EXECUTE native_left(FALSE)'),ordered=True)
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for outer_kind in ['RIGHT','FULL']:
+                outer_from=' FROM business.orders l '+outer_kind+' JOIN business.native_values r ON l.user_id=r.user_id'
+                outer_cases=[
+                    'SELECT l.user_id,l.amount,r.user_id,r.amount'+outer_from,
+                    'SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND l.amount>10',
+                    'SELECT l.user_id,r.user_id,r.amount'+outer_from+' WHERE l.amount>10',
+                    'SELECT l.user_id,r.user_id'+outer_from+' WHERE l.user_id IS NULL',
+                    'SELECT l.user_id,r.user_id'+outer_from+' WHERE r.user_id IS NULL',
+                    'SELECT l.user_id,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS DOUBLE PRECISION)'+outer_from+' GROUP BY l.user_id',
+                    'SELECT r.user_id,count(*),count(l.amount)'+outer_from+' GROUP BY r.user_id',
+                    'SELECT l.user_id,r.amount FROM business.orders l '+outer_kind+' JOIN business.native_empty r ON l.user_id=r.user_id',
+                    'SELECT l.user_id,r.amount FROM business.native_empty l '+outer_kind+' JOIN business.native_values r ON l.user_id=r.user_id',
+                    'SELECT count(*),count(l.amount),CAST(sum(r.amount) AS NUMERIC(38,0)) FROM business.native_empty l '+outer_kind+' JOIN business.native_empty r ON l.user_id=r.user_id',
+                    'SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND false']
+                for body in outer_cases:
+                    actual=query(body);expected_outer=native_expected(body)
+                    assert numeric_bag(actual)==numeric_bag(expected_outer.elements()),(body,actual,expected_outer)
+                outer_wire=query('SELECT cspark_compile('+literal(outer_cases[0])+')')[0][0]
+                assert_composition(outer_wire)
+                assert distributed_explain(outer_cases[0]).count(' native_fragment\n')==3
+                outer_group_explain=distributed_explain(outer_cases[6])
+                assert outer_group_explain.count(' native_fragment\n')==4 and 'no second Exchange' not in outer_group_explain,outer_group_explain
+                if outer_kind=='RIGHT':
+                    assert_eliminated_outer(distributed_explain(outer_cases[10]))
+                for body in [outer_cases[0]+' ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount LIMIT 9 OFFSET 2',
+                             'SELECT r.user_id,count(*) AS n'+outer_from+' GROUP BY r.user_id ORDER BY n DESC,r.user_id NULLS LAST LIMIT 4']:
+                    actual=query(body)
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+                prepared_name='native_'+outer_kind.lower()
+                prepared_outer='SELECT l.user_id,r.user_id,r.amount'+outer_from+' AND $1 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount LIMIT 9 OFFSET 2'
+                query('SET plan_cache_mode=force_generic_plan; PREPARE '+prepared_name+'(boolean) AS '+prepared_outer)
+                for argument in ['TRUE','FALSE','NULL']:
+                    actual=query('EXECUTE '+prepared_name+'('+argument+')')
+                    expected_outer=native_ordered_expected(prepared_outer,[None if argument=='NULL' else argument=='TRUE'])
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==expected_outer,(outer_kind,argument,actual)
+                query('SET cspark.native_planning=off')
+                assert query('EXECUTE '+prepared_name+'(TRUE)')
+                assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
+                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            # Non-Hash Join domains are complete native regions, never a
+            # per-file approximation or an automatic retry through the old route.
+            complete_join_from=' FROM business.native_values l {kind} JOIN business.native_values r ON '
+            complete_join_cases=[]
+            for complete_join_kind in ['INNER','LEFT','RIGHT','FULL']:
+                complete_join_base=complete_join_from.format(kind=complete_join_kind)
+                complete_join_cases.extend([
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id<r.user_id',True),
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'l.user_id+1::BIGINT=r.user_id',False),
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'CAST(l.user_id AS NUMERIC(18,2))=CAST(r.user_id AS NUMERIC(18,2))',False),
+                    ('SELECT l.user_id,l.amount,r.user_id,r.amount'+complete_join_base+'CAST(l.user_id AS DOUBLE PRECISION)=CAST(r.user_id AS DOUBLE PRECISION)',False),
+                    ("SELECT l.user_id,l.amount,r.user_id,r.amount"+complete_join_base+
+                     "CASE WHEN l.user_id<2 THEN 'low'::TEXT ELSE 'high'::TEXT END=CASE WHEN r.user_id<2 THEN 'low'::TEXT ELSE 'high'::TEXT END",'computed_hash')])
+            complete_join_cases.extend([
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON FALSE',True),
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON NULL::BOOLEAN',True),
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l LEFT JOIN business.native_values r ON l.user_id<=r.user_id AND l.amount>10',True),
+                ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l LEFT JOIN business.native_values r ON l.user_id<=r.user_id WHERE l.amount>10',True),
+                ('SELECT l.user_id,r.amount FROM business.native_values l FULL JOIN business.native_empty r ON l.user_id<r.user_id',False),
+                ('SELECT l.user_id,r.amount FROM business.native_empty l RIGHT JOIN business.native_values r ON l.user_id<r.user_id',False),
+                ('SELECT count(*),count(l.amount),count(r.amount) FROM business.native_empty l FULL JOIN business.native_empty r ON l.user_id<r.user_id',False),
+                ('SELECT a.user_id,b.amount,c.amount FROM business.native_values a JOIN business.native_values b ON a.user_id=b.user_id LEFT JOIN business.native_values c ON b.amount<c.amount',True),
+                ('SELECT l.user_id,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)) FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id GROUP BY l.user_id',False)])
+            for complete_join_body,complete_join_needs_gather in complete_join_cases:
+                complete_join_actual=query(complete_join_body)
+                complete_join_expected=native_expected(complete_join_body)
+                assert numeric_bag(complete_join_actual)==numeric_bag(complete_join_expected.elements()),(complete_join_body,complete_join_actual,complete_join_expected)
+                if complete_join_needs_gather=='computed_hash':
+                    # This structural contract selects Shuffle explicitly;
+                    # the same query's default Auto result was checked above.
+                    complete_join_physical=distributed_explain(complete_join_body,join_strategy='shuffle')
+                    assert complete_join_physical.count(' native_fragment\n')==3 and 'format 17 scope 2' in complete_join_physical and 'required_task_protocol 26' in complete_join_physical,(complete_join_body,complete_join_physical)
+                    exchanges=[line.split() for line in complete_join_physical.splitlines() if line.startswith('exchange ')]
+                    assert len(exchanges)==2 and all(line[line.index('kind')+1]=='0' and line[line.index('buckets')+1]=='5' for line in exchanges),(complete_join_body,complete_join_physical)
+                    assert 'scope 8' not in complete_join_physical,(complete_join_body,complete_join_physical)
+                else:
+                    complete_join_physical=distributed_explain(complete_join_body)
+                    if complete_join_needs_gather:
+                        assert 'scope 0' in complete_join_physical and 'kind 4 exchange' in complete_join_physical,(complete_join_body,complete_join_physical)
+            complete_join_ordered='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST LIMIT 7 OFFSET 2'
+            complete_join_actual=query(complete_join_ordered)
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_ordered),(complete_join_ordered,complete_join_actual)
+            complete_join_parameter='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id+$1 AND $2 ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST'
+            for complete_join_cache in ['force_generic_plan','force_custom_plan']:
+                complete_join_name='native_complete_'+complete_join_cache
+                query('SET plan_cache_mode='+complete_join_cache+'; PREPARE '+complete_join_name+'(bigint,boolean) AS '+complete_join_parameter)
+                for complete_join_offset,complete_join_enabled in [(0,True),(2,True),(None,True),(0,False),(0,None)]:
+                    complete_join_arguments=('NULL' if complete_join_offset is None else str(complete_join_offset))+','+('NULL' if complete_join_enabled is None else 'TRUE' if complete_join_enabled else 'FALSE')
+                    complete_join_actual=query('EXECUTE '+complete_join_name+'('+complete_join_arguments+')')
+                    complete_join_expected=native_ordered_expected(complete_join_parameter,[complete_join_offset,complete_join_enabled])
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==complete_join_expected,(complete_join_cache,complete_join_arguments,complete_join_actual,complete_join_expected)
+                # A forced custom plan is rebuilt on every Execute; only the
+                # cached generic PlannedStmt has a retained native payload.
+                if complete_join_cache=='force_generic_plan':
+                    query('SET cspark.native_planning=off')
+                    complete_join_actual=query('EXECUTE '+complete_join_name+'(0,TRUE)')
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_parameter,[0,True]),(complete_join_cache,complete_join_actual)
+                    complete_join_cached_physical=distributed_explain('EXECUTE '+complete_join_name+'(0,TRUE)')
+                    assert 'scope 0' in complete_join_cached_physical and ('Gather' in complete_join_cached_physical or 'kind 2 buckets 1' in complete_join_cached_physical),complete_join_cached_physical
+                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            print('PASS native complete Join regions: non-equi/computed/non-integer domains, outer NULL/duplicates/empty, ON/WHERE, aggregate/Top-N and generic/custom parameter rebinding',flush=True)
+            # Each FROM leaf has its own identity, including repeated base mappings.
+            multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
+            multi_right_deep=' FROM business.native_values a JOIN (business.orders b JOIN business.native_values c ON b.user_id=c.user_id) ON a.user_id=b.user_id'
+            multi_outer=' FROM (business.native_values a FULL JOIN business.orders b ON a.user_id=b.user_id) LEFT JOIN business.native_values c ON b.user_id=c.user_id'
+            multi_right=' FROM business.native_values a RIGHT JOIN (business.orders b LEFT JOIN business.native_values c ON b.user_id=c.user_id AND c.amount>10) ON a.user_id=b.user_id'
+            multi_bushy=' FROM (business.native_values a JOIN business.orders b ON a.user_id=b.user_id) JOIN (business.native_values c JOIN business.orders d ON c.user_id=d.user_id) ON b.user_id=c.user_id'
+            multi_projection='SELECT a.user_id,a.amount,b.user_id,b.amount,c.user_id,c.amount'
+            multi_group='SELECT c.user_id,count(*) AS n,count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0)),CAST(avg(c.amount) AS DOUBLE PRECISION)'
+            multi_cases=[
+                multi_projection+multi_inner,multi_projection+multi_right_deep,
+                multi_projection+multi_inner+' AND a.amount<c.amount WHERE b.amount>0',
+                multi_projection+multi_outer,multi_projection+multi_right,
+                multi_projection+multi_outer+' WHERE c.user_id IS NULL',
+                multi_projection+multi_outer+' WHERE a.user_id IS NULL',
+                multi_group+multi_inner+' GROUP BY c.user_id HAVING count(*)>1',
+                multi_group+multi_outer+' GROUP BY c.user_id HAVING count(*)>0',
+                multi_group+multi_right+' GROUP BY c.user_id',
+                multi_projection+multi_inner.replace('business.orders b','business.native_empty b'),
+                multi_projection+multi_outer.replace('business.orders b','business.native_empty b'),
+                multi_projection+multi_right.replace('business.native_values a','business.native_empty a'),
+                'SELECT count(*),count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0))'+multi_outer.replace('business.native_values c','business.native_empty c'),
+                multi_projection+multi_bushy,
+                multi_projection+multi_outer+' AND false',
+                multi_group+multi_outer+' AND false GROUP BY c.user_id',
+                multi_projection+multi_outer+' WHERE false']
+            for body in multi_cases:
+                actual=query(body);expected_multi=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_multi.elements()),(body,actual,expected_multi)
+            for body in [multi_projection+multi_inner,multi_projection+multi_bushy,multi_projection+multi_outer]:
+                multi_wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                assert_composition(multi_wire)
+                multi_explain=distributed_explain(body)
+                assert multi_explain.count(' native_fragment\n')>=5 and 'Hash' in multi_explain,(body,multi_explain)
+            multi_ordered=[
+                multi_projection+multi_inner+' ORDER BY a.user_id NULLS LAST,a.amount,b.amount,c.amount LIMIT 5 OFFSET 2',
+                multi_group+multi_outer+' GROUP BY c.user_id ORDER BY n DESC,c.user_id NULLS LAST LIMIT 4 OFFSET 1',
+                multi_projection+multi_bushy+' ORDER BY a.user_id,a.amount,b.amount,c.amount LIMIT 5']
+            for body in multi_ordered:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            multi_parameter=multi_projection+multi_outer+' AND $1 ORDER BY COALESCE(a.user_id,b.user_id,c.user_id) NULLS LAST,a.user_id NULLS FIRST,b.user_id NULLS FIRST,a.amount,b.amount,c.amount LIMIT $2 OFFSET $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_multi(boolean,bigint,bigint) AS '+multi_parameter)
+            for values in [(True,5,2),(False,7,0),(None,7,1),(True,None,999),(True,0,0)]:
+                args_text=','.join('NULL' if value is None else ('TRUE' if value else 'FALSE') if isinstance(value,bool) else str(value) for value in values)
+                actual=query('EXECUTE native_multi('+args_text+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(multi_parameter,list(values)),(values,actual)
+            multi_cache=distributed_explain('EXECUTE native_multi(TRUE,5,2)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_multi(TRUE,5,2)')==multi_cache
+            assert query('EXECUTE native_multi(TRUE,5,2)')
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            # Native query scopes retain bag, dedup and local ordering boundaries.
+            composition_cases=[
+                'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',
+                'SELECT d.user_id,d.safe_value FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS safe_value FROM business.native_values) d WHERE d.user_id>1',
+                'SELECT d.x,d.y FROM (SELECT user_id AS x,amount AS y FROM business.native_values WHERE amount>0 OR amount IS NULL) d WHERE d.x<10 OR d.x IS NULL',
+                'SELECT d.x,d.n,o.amount FROM (SELECT user_id AS x,count(*) AS n FROM business.native_values GROUP BY user_id HAVING count(*)>1) d LEFT JOIN business.orders o ON d.x=o.user_id',
+                'SELECT d.user_id,o.amount FROM (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 4 OFFSET 1) d JOIN business.orders o ON d.user_id=o.user_id',
+                'SELECT DISTINCT user_id FROM business.native_values',
+                'SELECT DISTINCT user_id,amount FROM business.native_values',
+                'SELECT DISTINCT a.user_id,b.amount FROM business.native_values a LEFT JOIN business.orders b ON a.user_id=b.user_id',
+                'SELECT DISTINCT d.user_id FROM (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 5 OFFSET 1) d',
+                'SELECT user_id AS x FROM business.native_values UNION ALL SELECT user_id AS y FROM business.native_values',
+                'SELECT user_id FROM business.native_values UNION ALL SELECT NULL::BIGINT',
+                'SELECT user_id FROM business.native_values UNION SELECT 1::BIGINT UNION SELECT NULL::BIGINT',
+                'SELECT user_id AS x FROM business.native_values UNION SELECT user_id AS y FROM business.native_values',
+                'SELECT user_id FROM business.native_empty UNION ALL SELECT user_id FROM business.native_values',
+                'SELECT user_id FROM business.native_values UNION SELECT user_id FROM business.native_empty',
+                'SELECT user_id FROM business.native_empty UNION SELECT user_id FROM business.native_empty',
+                'SELECT CAST(user_id AS BIGINT) AS x FROM business.native_values UNION ALL SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id<3',
+                'SELECT u.x,count(*),CAST(sum(u.y) AS NUMERIC(38,0)) FROM (SELECT user_id AS x,amount AS y FROM business.native_values UNION ALL SELECT user_id,amount FROM business.native_values) u GROUP BY u.x HAVING count(*)>1',
+                'SELECT u.x,o.amount FROM (SELECT user_id AS x FROM business.native_values UNION SELECT user_id FROM business.native_empty) u LEFT JOIN business.orders o ON u.x=o.user_id',
+                '(SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3) UNION ALL (SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 2)',
+                'WITH x AS (SELECT user_id,amount FROM business.native_values) SELECT x.user_id,x.amount FROM x WHERE x.amount IS NULL OR x.amount>0',
+                'WITH x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+                'WITH x AS MATERIALIZED (SELECT user_id,amount FROM business.native_values) SELECT a.user_id,a.amount,b.amount FROM x a LEFT JOIN x b ON a.user_id=b.user_id',
+                'WITH x AS MATERIALIZED (SELECT DISTINCT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+                'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3), y AS (SELECT user_id FROM x) SELECT user_id FROM y UNION SELECT user_id FROM x',
+                'WITH x AS (SELECT user_id FROM business.native_values) SELECT d.user_id FROM (WITH x AS (SELECT user_id FROM business.orders WHERE user_id<3) SELECT user_id FROM x) d UNION ALL SELECT user_id FROM x']
+            for body in composition_cases:
+                actual=query(body);expected_composition=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_composition.elements()),(body,actual,expected_composition)
+                composition_wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                assert_composition(composition_wire)
+            composition_ordered=[
+                'SELECT DISTINCT user_id,amount FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 6 OFFSET 1',
+                'SELECT user_id AS x FROM business.native_values UNION SELECT user_id FROM business.orders WHERE user_id<4 ORDER BY x NULLS LAST LIMIT 5 OFFSET 1',
+                'SELECT u.x FROM ((SELECT user_id AS x FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3) UNION ALL (SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 2)) u ORDER BY u.x NULLS LAST',
+                'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 4) SELECT user_id FROM x UNION ALL SELECT user_id FROM x ORDER BY user_id NULLS LAST LIMIT 5 OFFSET 1']
+            for body in composition_ordered:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+                assert 'planning_path native' in distributed_explain(body)
+            # Non-UNION set operators own complete tuple/bag domains. The
+            # native engine retains NULL-safe equality and ALL multiplicities.
+            native_set_cases=[]
+            for native_set_op in ['INTERSECT','INTERSECT ALL','EXCEPT','EXCEPT ALL']:
+                native_set_cases.extend([
+                    ('SELECT user_id,amount FROM business.native_values '+native_set_op+' SELECT user_id,amount FROM business.orders WHERE user_id<4',True),
+                    ('SELECT user_id,amount FROM business.native_empty '+native_set_op+' SELECT user_id,amount FROM business.native_values',False),
+                    ('SELECT user_id,amount FROM business.native_values '+native_set_op+' SELECT user_id,amount FROM business.native_empty',False),
+                    ('SELECT user_id,amount FROM business.native_empty '+native_set_op+' SELECT user_id,amount FROM business.native_empty',False)])
+            native_set_cases.extend([
+                ('(SELECT user_id FROM business.native_values INTERSECT ALL SELECT user_id FROM business.orders WHERE user_id<4) UNION ALL SELECT NULL::BIGINT',True),
+                ('WITH x AS MATERIALIZED (SELECT user_id,amount FROM business.native_values) SELECT user_id,amount FROM x EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE user_id<4',True),
+                ('SELECT d.user_id,count(*),CAST(sum(d.amount) AS NUMERIC(38,0)) FROM (SELECT user_id,amount FROM business.native_values EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE user_id<4) d GROUP BY d.user_id',True),
+                ('SELECT d.user_id,o.amount FROM (SELECT user_id FROM business.native_values INTERSECT SELECT user_id FROM business.orders WHERE user_id<4) d LEFT JOIN business.orders o ON d.user_id=o.user_id',True),
+                ('SELECT CAST(user_id AS BIGINT) AS x FROM business.native_values EXCEPT ALL SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id<3',True)])
+            for native_set_sql,native_set_expected_graph in native_set_cases:
+                native_set_rows=query(native_set_sql)
+                native_set_expected=native_expected(native_set_sql)
+                assert numeric_bag(native_set_rows)==numeric_bag(native_set_expected.elements()),(native_set_sql,native_set_rows,native_set_expected)
+                native_set_wire=query('SELECT cspark_compile('+literal(native_set_sql)+')')[0][0]
+                assert_composition(native_set_wire)
+                native_set_plan=distributed_explain(native_set_sql)
+                if native_set_expected_graph:
+                    assert 'required_task_protocol 18' in native_set_plan and 'scope 0' in native_set_plan,(native_set_sql,native_set_plan)
+            native_set_ordered='SELECT user_id,amount FROM business.native_values EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE user_id<4 ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 5 OFFSET 1'
+            native_set_ordered_rows=query(native_set_ordered)
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in native_set_ordered_rows]==native_ordered_expected(native_set_ordered),(native_set_ordered,native_set_ordered_rows)
+            native_set_parameter='SELECT user_id,amount FROM business.native_values WHERE user_id<=$1 OR user_id IS NULL EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE user_id<4 AND $2 ORDER BY user_id NULLS LAST,amount NULLS FIRST'
+            for native_set_cache in ['force_generic_plan','force_custom_plan']:
+                native_set_name='native_set_'+native_set_cache
+                query('SET cspark.native_planning=on; SET plan_cache_mode='+native_set_cache+'; PREPARE '+native_set_name+'(bigint,boolean) AS '+native_set_parameter)
+                for native_set_limit,native_set_enabled in [(2,True),(4,True),(None,True),(2,False),(2,None)]:
+                    native_set_args=('NULL' if native_set_limit is None else str(native_set_limit))+','+('NULL' if native_set_enabled is None else 'TRUE' if native_set_enabled else 'FALSE')
+                    native_set_rows=query('EXECUTE '+native_set_name+'('+native_set_args+')')
+                    native_set_expected=native_ordered_expected(native_set_parameter,[native_set_limit,native_set_enabled])
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in native_set_rows]==native_set_expected,(native_set_cache,native_set_args,native_set_rows,native_set_expected)
+                if native_set_cache=='force_generic_plan':
+                    query('SET cspark.native_planning=off')
+                    native_set_rows=query('EXECUTE '+native_set_name+'(2,TRUE)')
+                    assert [tuple(None if value is None else Decimal(value) for value in row) for row in native_set_rows]==native_ordered_expected(native_set_parameter,[2,True]),native_set_rows
+                    assert 'planning_path native' in distributed_explain('EXECUTE '+native_set_name+'(2,TRUE)')
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            print('PASS native INTERSECT/EXCEPT DISTINCT/ALL: complete tuples, duplicate counts, NULL/empty domains, nested consumers and cached parameter rebinding',flush=True)
+            # Distributed set operations retain complete key groups without a central merge.
+            distributed_sets=[
+                ('SELECT DISTINCT user_id FROM business.native_values',True),
+                ('SELECT DISTINCT user_id,amount FROM business.native_values',True),
+                ("SELECT DISTINCT CASE WHEN user_id IS NULL THEN NULL::TEXT WHEN user_id<3 THEN 'a'::TEXT ELSE '你好'::TEXT END AS k FROM business.native_values",False),
+                ('SELECT DISTINCT CAST(amount AS NUMERIC(18,2)) AS k FROM business.native_values',True),
+                ('SELECT DISTINCT CAST(user_id AS DOUBLE PRECISION) AS k FROM business.native_values',True),
+                ('SELECT user_id,amount FROM business.native_values UNION SELECT user_id,amount FROM business.orders WHERE user_id<4',True),
+                ('SELECT DISTINCT u.user_id,u.amount FROM (SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4) u',True)]
+            for body,numeric in distributed_sets:
+                actual=query(body);expected_sets=native_expected(body)
+                assert (numeric_bag(actual)==numeric_bag(expected_sets.elements()) if numeric else Counter(map(tuple,actual))==expected_sets),(body,actual)
+                distributed=distributed_explain(body)
+                assert 'bucket-local complete tuple deduplication' in distributed and 'required_task_protocol 13' in distributed,(body,distributed)
+                assert all(line.split()[line.split().index('kind')+1]!='2' for line in distributed.splitlines() if line.startswith('exchange ')),(body,distributed)
+            distributed_union='SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4'
+            assert numeric_bag(query(distributed_union))==numeric_bag(native_expected(distributed_union).elements())
+            union_plan=distributed_explain(distributed_union)
+            assert 'narrow branch partitions / no Gather' in union_plan and 'dependency_group ' in union_plan,union_plan
+            assert all(line.split()[line.split().index('kind')+1]!='2' for line in union_plan.splitlines() if line.startswith('exchange ')),union_plan
+            distributed_shared='WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x WHERE user_id<3 UNION ALL SELECT user_id FROM x WHERE user_id>=2 OR user_id IS NULL'
+            assert numeric_bag(query(distributed_shared))==numeric_bag(native_expected(distributed_shared).elements())
+            shared_plan=distributed_explain(distributed_shared);shared_users={};consumer_stage=None
+            for line in shared_plan.splitlines():
+                if line.startswith('stage '):consumer_stage=int(line.split()[1])
+                if line.startswith('producer '):shared_users.setdefault(int(line.split()[1]),set()).add(consumer_stage)
+            assert any(len(users)>=2 for users in shared_users.values()),shared_plan
+            assert 'native materialized CTE region / complete Gather' not in shared_plan,shared_plan
+            fallible_shared='WITH x AS MATERIALIZED (SELECT CASE WHEN amount>8192 THEN abs(0::BIGINT-amount-9223372036854767615::BIGINT) ELSE amount END AS v FROM business.native_hot) (SELECT v FROM x LIMIT 1) UNION ALL (SELECT v FROM x LIMIT 1)'
+            # Direct CTE producer prefetch can race LIMIT cancellation. Retain
+            # the exact LIMIT graph as an Explain-only boundary check; require
+            # deterministic runtime failure only when all producer rows are demanded.
+            fallible_plan=distributed_explain(fallible_shared)
+            assert 'materialized CTE region / complete Gather' in fallible_plan,fallible_plan
+            demanded_shared=fallible_shared.replace(' LIMIT 1','')
+            demanded_rows,demanded_errors,_,_=client.query(demanded_shared)
+            assert demanded_errors and not demanded_rows and 'Overflow' in demanded_errors[0]['M'],(demanded_rows,demanded_errors)
+            demanded_oracle_error=None
+            try:native_expected(demanded_shared)
+            except duckdb.OutOfRangeException as error:demanded_oracle_error=str(error)
+            assert demanded_oracle_error and 'Overflow' in demanded_oracle_error,demanded_oracle_error
+            pruned_shared='WITH x AS MATERIALIZED (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'
+            assert numeric_bag(query(pruned_shared))==numeric_bag(native_expected(pruned_shared).elements())
+            composition_parameter='WITH x AS MATERIALIZED (SELECT user_id FROM business.orders WHERE user_id<$1) SELECT DISTINCT u.user_id FROM (SELECT user_id FROM x UNION ALL SELECT user_id FROM x) u ORDER BY u.user_id NULLS LAST LIMIT $2 OFFSET $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_composition(bigint,bigint,bigint) AS '+composition_parameter)
+            for values in [(6,3,1),(0,5,0),(None,3,0),(6,None,999),(6,0,0)]:
+                args_text=','.join('NULL' if value is None else str(value) for value in values)
+                actual=query('EXECUTE native_composition('+args_text+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(composition_parameter,list(values)),(values,actual)
+            composition_cache=distributed_explain('EXECUTE native_composition(6,3,1)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
+            assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            # Ranking peers use an exact peer key. ROW_NUMBER and ROWS frames
+            # add a unique tie-breaker so distribution cannot change row identity.
+            window_order=' ORDER BY user_id NULLS LAST,amount NULLS FIRST'
+            window_rows='(PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)'
+            window_cases=[
+                ('SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',False),
+                ('SELECT user_id,amount,dense_rank() OVER (ORDER BY user_id DESC NULLS LAST) AS n FROM business.native_values',False),
+                ('SELECT user_id,amount,rank() OVER (PARTITION BY user_id ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,count(*) OVER (PARTITION BY user_id) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,count(amount) OVER '+window_rows+' AS n,min(amount) OVER '+window_rows+' AS lo,max(amount) OVER '+window_rows+' AS hi,CAST(sum(amount) OVER '+window_rows+' AS NUMERIC(38,0)) AS total,CAST(avg(amount) OVER '+window_rows+' AS DOUBLE PRECISION) AS mean FROM business.native_values',True),
+                ('SELECT user_id,amount,CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) AS total FROM business.native_values',True),
+                ('SELECT user_id,amount,CAST(sum(amount) OVER (PARTITION BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS NUMERIC(38,0)) AS total FROM business.native_values',True),
+                ('SELECT user_id,amount,count(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,min(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,max(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS n FROM business.native_values',True),
+                ('SELECT user_id,amount,row_number() OVER (ORDER BY user_id NULLS LAST,amount NULLS FIRST) AS n FROM business.native_values',False),
+                ('SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n,dense_rank() OVER (PARTITION BY amount ORDER BY user_id NULLS FIRST) AS r FROM business.native_values',True),
+                ('SELECT l.user_id,r.amount,row_number() OVER (PARTITION BY r.user_id ORDER BY l.user_id,r.amount NULLS FIRST) AS n FROM business.orders l JOIN business.native_values r ON l.user_id=r.user_id WHERE l.user_id<3',True),
+                ('SELECT d.user_id,d.n,row_number() OVER (ORDER BY d.n DESC,d.user_id NULLS LAST) AS r FROM (SELECT user_id,count(*) AS n FROM business.native_values GROUP BY user_id) d',False),
+                ('WITH x AS MATERIALIZED (SELECT user_id,amount FROM business.native_values) SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM x UNION ALL SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM x',True),
+                ('WITH x AS MATERIALIZED (SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values) SELECT user_id,amount,n FROM x UNION ALL SELECT user_id,amount,n FROM x',False),
+                ('SELECT user_id,amount,row_number() OVER w AS n FROM business.native_values WINDOW w AS (PARTITION BY user_id ORDER BY amount NULLS FIRST)',True),
+                ('SELECT user_id,row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_empty',True),
+                ('SELECT min(n),max(n),count(*) FROM (SELECT row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_hot WHERE amount<3000) d',False)]
+            for body,partitioned in window_cases:
+                actual=query(body);expected_window=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_window.elements()),(body,actual,expected_window)
+                wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                assert_composition(wire)
+                planned=distributed_explain(body)
+                assert 'required_task_protocol 14' in planned,(body,planned)
+                if partitioned:assert 'format 8 scope 7' in planned,(body,planned)
+            frame_cases=[
+                'SELECT user_id,amount,count(*) OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',
+                'SELECT user_id,amount,min(amount) OVER (ORDER BY user_id DESC NULLS LAST RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS n FROM business.native_values',
+                'SELECT user_id,amount,count(*) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS n FROM business.native_values',
+                'SELECT user_id,amount,count(*) OVER (ORDER BY user_id GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS n,min(amount) OVER (ORDER BY user_id GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING) AS lo FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER (ORDER BY user_id NULLS FIRST) AS p,cume_dist() OVER (ORDER BY user_id NULLS FIRST) AS c FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS p,cume_dist() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS c FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER () AS p,cume_dist() OVER () AS c FROM business.native_values',
+                'SELECT user_id,amount,percent_rank() OVER (ORDER BY user_id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS p,cume_dist() OVER (ORDER BY user_id ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE CURRENT ROW) AS c FROM business.native_values',
+                'SELECT user_id,n FROM (SELECT user_id,count(*) OVER (ORDER BY user_id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n FROM business.native_values) d WHERE n>1 ORDER BY n,user_id NULLS LAST LIMIT 4']
+            for unit in ['ROWS','RANGE','GROUPS']:
+                for exclusion in ['CURRENT ROW','GROUP','TIES','NO OTHERS']:
+                    frame='(ORDER BY user_id NULLS FIRST '+unit+' BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE '+exclusion+')'
+                    frame_cases.append('SELECT user_id,amount,count(*) OVER '+frame+' AS n,min(amount) OVER '+frame+' AS lo FROM business.native_values')
+            for body in frame_cases:
+                actual=query(body);expected_frame=native_expected(body)
+                assert numeric_bag(actual)==numeric_bag(expected_frame.elements()),(body,actual,expected_frame)
+                wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+                planned=distributed_explain(body)
+                if 'ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE NO OTHERS' in body:
+                    assert_composition(wire)
+                    assert 'required_task_protocol 14' in planned,(body,planned)
+                else:
+                    assert_composition(wire)
+                    assert 'required_task_protocol 15' in planned,(body,planned)
+            groups_parameter='SELECT user_id,amount,count(*) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN $1 PRECEDING AND $2 FOLLOWING EXCLUDE TIES) AS n FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_groups(bigint,bigint,bigint) AS '+groups_parameter)
+            for values in [(0,0,5),(1,2,99),(2,1,3)]:
+                arguments=','.join(str(value) for value in values)
+                actual=query('EXECUTE native_groups('+arguments+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(groups_parameter,list(values)),(values,actual)
+            groups_cached=distributed_explain('EXECUTE native_groups(1,2,5)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_groups(1,2,5)')==groups_cached
+            assert numeric_bag(query('EXECUTE native_groups(1,2,5)'))==numeric_bag(native_expected(groups_parameter,[1,2,5]).elements())
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for arguments,code in [('NULL,1,5','22004'),('1,NULL,5','22004'),('-1,1,5','22013'),('1,-1,5','22013')]:
+                _,errors,_,_=client.query('EXECUTE native_groups('+arguments+')')
+                assert errors and errors[0]['C']==code,(arguments,errors)
+            window_filter='SELECT user_id,amount,n FROM (SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values) d WHERE n<=1 ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 4'
+            window_rank_order='SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values ORDER BY n,amount NULLS FIRST LIMIT 4 OFFSET 1'
+            for body in [window_filter,window_rank_order]:
+                actual=query(body)
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            window_parameter='SELECT user_id,amount,CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) AS NUMERIC(38,0)) AS total FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT $3'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_window(bigint,bigint,bigint) AS '+window_parameter)
+            for values in [(1,2,5),(0,0,None),(999,999,3),(1,0,0)]:
+                arguments=','.join('NULL' if value is None else str(value) for value in values)
+                actual=query('EXECUTE native_window('+arguments+')')
+                assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(window_parameter,list(values)),(values,actual)
+            window_cached=distributed_explain('EXECUTE native_window(1,2,5)')
+            query('SET cspark.native_planning=off')
+            assert distributed_explain('EXECUTE native_window(1,2,5)')==window_cached
+            assert numeric_bag(query('EXECUTE native_window(1,2,5)'))==numeric_bag(native_expected(window_parameter,[1,2,5]).elements())
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            for arguments,code in [('NULL,1,5','22004'),('1,NULL,5','22004'),('-1,1,5','22013'),('1,-1,5','22013')]:
+                _,errors,_,_=client.query('EXECUTE native_window('+arguments+')')
+                assert errors and errors[0]['C']==code,(arguments,errors)
+            for body in [
+                'SELECT count(DISTINCT user_id,amount) OVER (PARTITION BY user_id) FROM business.native_values']:
+                _,errors,_,_=client.query('EXPLAIN '+body)
+                assert errors and errors[0]['C']=='0A000',(body,errors)
+            window_acl='SELECT user_id,row_number() OVER (PARTITION BY user_id ORDER BY amount) AS n FROM business.native_values'
+            query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader; GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_acl AS '+window_acl)
+            assert query('EXECUTE native_window_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,window_permission,_,_=client.query('EXECUTE native_window_acl')
+            assert window_permission and window_permission[0]['C']=='42501',window_permission
+            query('RESET ROLE')
+            # Public aggregate descriptors retain DISTINCT/FILTER separately;
+            # compare numerical kernels with tolerance, never rounded strings.
+            def native_advanced_rows(rows):
+                def value(item):
+                    if item is None:return None
+                    if item in ('t','f'):return item=='t'
+                    return float(item)
+                parsed=[tuple(value(item) for item in row) for row in rows]
+                return sorted(parsed,key=lambda row:tuple((item is not None,0 if item is None else item) for item in row))
+            def native_advanced_check(body,values=None,actual=None):
+                observed=native_advanced_rows(query(body) if actual is None else actual)
+                reference=native_advanced_rows(native_expected(body,values).elements())
+                assert len(observed)==len(reference),(body,observed,reference)
+                for left_row,right_row in zip(observed,reference):
+                    assert len(left_row)==len(right_row),(body,left_row,right_row)
+                    for left_value,right_value in zip(left_row,right_row):
+                        if left_value is None or right_value is None:assert left_value is right_value,(body,left_row,right_row)
+                        elif isinstance(left_value,bool) or isinstance(right_value,bool):assert left_value==right_value,(body,left_row,right_row)
+                        else:assert (math.isnan(left_value) and math.isnan(right_value)) or math.isclose(left_value,right_value,rel_tol=1e-9,abs_tol=1e-10),(body,left_row,right_row)
+            native_advanced_from=' FROM business.native_values'
+            native_advanced_distinct='count(DISTINCT amount) AS n,CAST(sum(DISTINCT amount) AS BIGINT) AS total,CAST(avg(DISTINCT amount) AS DOUBLE PRECISION) AS mean'
+            native_advanced_stats='stddev_pop(amount::DOUBLE PRECISION) AS sd_pop,stddev_samp(amount::DOUBLE PRECISION) AS sd_samp,var_pop(amount::DOUBLE PRECISION) AS v_pop,var_samp(amount::DOUBLE PRECISION) AS v_samp,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c_pop,covar_samp(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c_samp,corr(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS correlation,regr_avgx(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS mx,regr_avgy(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS my'
+            native_advanced_cases=[
+                ('SELECT '+native_advanced_distinct+native_advanced_from,True),
+                ('SELECT user_id,'+native_advanced_distinct+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT '+native_advanced_stats+native_advanced_from,True),
+                ('SELECT var_samp(DISTINCT amount::DOUBLE PRECISION) AS v,covar_pop(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c,corr(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS r,regr_avgx(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS mx'+native_advanced_from,True),
+                ('SELECT user_id,'+native_advanced_stats+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT '+native_advanced_stats+' FROM business.native_empty',True),
+                ('SELECT user_id,count(*) FILTER (WHERE amount>10) AS n,CAST(sum(amount) FILTER (WHERE amount>10) AS BIGINT) AS total'+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT user_id,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total'+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT min(DISTINCT amount) AS lo,max(DISTINCT amount) AS hi'+native_advanced_from,False),
+                ('SELECT stddev_pop(amount::DOUBLE PRECISION) FILTER (WHERE user_id>0) AS spread,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) FILTER (WHERE amount>10) AS paired'+native_advanced_from,True),
+                ('SELECT user_id,bool_and(amount>10) AS a,bool_or(amount>10) AS o'+native_advanced_from+' GROUP BY user_id',False),
+                ('SELECT user_id,bool_and(amount>10) FILTER (WHERE user_id>0) AS a,bool_or(amount>10) FILTER (WHERE user_id>0) AS o'+native_advanced_from+' GROUP BY user_id',False),
+                ('SELECT user_id,CAST(stddev(amount::DOUBLE PRECISION) AS DOUBLE PRECISION) AS spread,CAST(variance(amount::DOUBLE PRECISION) AS DOUBLE PRECISION) AS variance'+native_advanced_from+' GROUP BY user_id',True),
+                ('SELECT l.user_id,count(DISTINCT r.amount) AS n,CAST(avg(DISTINCT r.amount) AS DOUBLE PRECISION) AS mean FROM business.native_values l JOIN business.native_values r ON l.user_id=r.user_id GROUP BY l.user_id',True),
+                ('WITH a AS MATERIALIZED (SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id) SELECT user_id,n FROM a',True),
+                ('SELECT count(DISTINCT amount) AS n'+native_advanced_from+' EXCEPT ALL SELECT count(DISTINCT amount) AS n FROM business.native_empty',True),
+                ('SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id ORDER BY n DESC,user_id NULLS LAST LIMIT 3',True)]
+            for native_advanced_body,native_advanced_sensitive in native_advanced_cases:
+                native_advanced_check(native_advanced_body)
+                native_advanced_wire=query('SELECT cspark_compile('+literal(native_advanced_body)+')')[0][0]
+                assert_composition(native_advanced_wire)
+                native_advanced_physical=distributed_explain(native_advanced_body)
+                # A complete deduplication/filtered relational rewrite may feed
+                # a legal plain partial aggregate; network tests restore and
+                # audit each actual exported call rather than SQL spelling.
+                assert ' native_fragment\n' in native_advanced_physical,(native_advanced_body,native_advanced_physical)
+            native_advanced_parameter='SELECT user_id,count(DISTINCT amount) FILTER (WHERE amount>$1 AND $2) AS n,CAST(avg(amount) FILTER (WHERE amount>$1 AND $2) AS DOUBLE PRECISION) AS mean'+native_advanced_from+' GROUP BY user_id'
+            for native_advanced_cache in ['force_generic_plan','force_custom_plan']:
+                native_advanced_name='native_advanced_'+native_advanced_cache
+                query('SET plan_cache_mode='+native_advanced_cache+'; PREPARE '+native_advanced_name+'(bigint,boolean) AS '+native_advanced_parameter)
+                for native_advanced_limit,native_advanced_flag in [(0,True),(10,True),(None,True),(0,False),(0,None)]:
+                    native_advanced_arguments=('NULL' if native_advanced_limit is None else str(native_advanced_limit))+','+('NULL' if native_advanced_flag is None else 'TRUE' if native_advanced_flag else 'FALSE')
+                    native_advanced_actual=query('EXECUTE '+native_advanced_name+'('+native_advanced_arguments+')')
+                    native_advanced_check(native_advanced_parameter,[native_advanced_limit,native_advanced_flag],native_advanced_actual)
+                if native_advanced_cache=='force_generic_plan':
+                    query('SET cspark.native_planning=off')
+                    native_advanced_check(native_advanced_parameter,[10,True],query('EXECUTE '+native_advanced_name+'(10,TRUE)'))
+                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            # Permission checks use the original aggregate OID, including its
+            # cached plan dependency, rather than only the exported descriptor.
+            query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_advanced_acl AS SELECT stddev_pop(amount::DOUBLE PRECISION) FROM business.native_values')
+            assert query('EXECUTE native_advanced_acl')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) FROM PUBLIC; SET ROLE native_window_reader')
+            _,native_advanced_permission,_,_=client.query('EXECUTE native_advanced_acl')
+            assert native_advanced_permission and native_advanced_permission[0]['C']=='42501',native_advanced_permission
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+            print('PASS native aggregate descriptors: DISTINCT/FILTER/statistics, paired NULLs, empty/global/group/Join/set consumers, parameter rebinding and original aggregate ACL',flush=True)
+            # Preserve grouping-set multiplicity and distinguish actual NULL
+            # keys from synthetic subtotal NULLs by the public int4 bitmap.
+            native_grouping_from=' FROM business.native_values'
+            native_grouping_projection='user_id,GROUPING(user_id) AS mask,count(*) AS n'
+            native_grouping_cases=[
+                'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)',
+                'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(user_id),(),())',
+                'SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
+                'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((),())',
+                'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total FROM business.native_empty GROUP BY GROUPING SETS ((),())',
+                'SELECT count(*) AS n FROM business.native_empty GROUP BY ()',
+                'SELECT user_id,amount,GROUPING(user_id,amount) AS forward,GROUPING(amount,user_id) AS reverse,count(*) AS n'+native_grouping_from+' GROUP BY CUBE(user_id,amount)',
+                'SELECT user_id,GROUPING(user_id) AS mask,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total,stddev_pop(amount::DOUBLE PRECISION) AS spread'+native_grouping_from+' GROUP BY ROLLUP(user_id) HAVING count(*)>0 ORDER BY mask,user_id NULLS LAST LIMIT 3',
+                'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY user_id',
+                'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id))',
+                'WITH a AS MATERIALIZED (SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)) SELECT user_id,mask,n FROM a',
+                'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id) EXCEPT ALL SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
+                'SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n,row_number() OVER (ORDER BY GROUPING(user_id),user_id NULLS LAST) AS pos'+native_grouping_from+' GROUP BY ROLLUP(user_id)']
+            for native_grouping_body in native_grouping_cases:
+                native_advanced_check(native_grouping_body)
+                native_grouping_wire=query('SELECT cspark_compile('+literal(native_grouping_body)+')')[0][0]
+                assert_composition(native_grouping_wire)
+                assert ' native_fragment\n' in distributed_explain(native_grouping_body),native_grouping_body
+            native_grouping_parameter='SELECT user_id,GROUPING(user_id) AS mask,count(*) FILTER (WHERE amount>$1 AND $2) AS n'+native_grouping_from+' GROUP BY ROLLUP(user_id)'
+            for native_grouping_cache in ['force_generic_plan','force_custom_plan']:
+                native_grouping_name='native_grouping_'+native_grouping_cache
+                query('SET plan_cache_mode='+native_grouping_cache+'; PREPARE '+native_grouping_name+'(bigint,boolean) AS '+native_grouping_parameter)
+                for native_grouping_limit,native_grouping_flag in [(0,True),(10,True),(None,True),(0,False),(0,None)]:
+                    native_grouping_arguments=('NULL' if native_grouping_limit is None else str(native_grouping_limit))+','+('NULL' if native_grouping_flag is None else 'TRUE' if native_grouping_flag else 'FALSE')
+                    native_advanced_check(native_grouping_parameter,[native_grouping_limit,native_grouping_flag],query('EXECUTE '+native_grouping_name+'('+native_grouping_arguments+')'))
+                query('SET plan_cache_mode=auto')
+            native_grouping_statement=b'native_grouping_describe'
+            native_grouping_sql='SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)'
+            client.socket.sendall(packet(b'P',native_grouping_statement+b'\0'+native_grouping_sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+native_grouping_statement+b'\0')+packet(b'S'))
+            _,native_grouping_errors,native_grouping_desc,_=client.read_until(b'Z')
+            assert not native_grouping_errors and native_grouping_desc,native_grouping_errors
+            native_grouping_oids=[];native_grouping_at=2
+            for _ in range(struct.unpack_from('!H',native_grouping_desc)[0]):
+                native_grouping_at=native_grouping_desc.index(b'\0',native_grouping_at)+1
+                native_grouping_oids.append(struct.unpack_from('!I',native_grouping_desc,native_grouping_at+6)[0]);native_grouping_at+=18
+            assert native_grouping_oids==[20,23,20],native_grouping_oids
+            for native_grouping_number in range(2):
+                native_grouping_portal=('native_grouping_portal_'+str(native_grouping_number)).encode()
+                client.socket.sendall(packet(b'B',native_grouping_portal+b'\0'+native_grouping_statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+native_grouping_portal+b'\0')+packet(b'E',native_grouping_portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                native_grouping_rows,native_grouping_errors,native_grouping_portal_desc,_=client.read_until(b'Z')
+                assert not native_grouping_errors and native_grouping_portal_desc==native_grouping_desc,(native_grouping_errors,native_grouping_portal_desc)
+                native_advanced_check(native_grouping_sql,actual=native_grouping_rows)
+                client.socket.sendall(packet(b'C',b'P'+native_grouping_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_grouping_acl AS '+native_grouping_sql)
+            assert query('EXECUTE native_grouping_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,native_grouping_permission,_,_=client.query('EXECUTE native_grouping_acl')
+            assert native_grouping_permission and native_grouping_permission[0]['C']=='42501',native_grouping_permission
+            query('RESET ROLE')
+            print('PASS native GROUPING SETS/ROLLUP/CUBE: NULL provenance, duplicate/empty sets, bitmap order, aggregate consumers, parameters, INTEGER Describe and cached ACL',flush=True)
+            # Native window values follow pinned DuckDB evaluation, including
+            # per-row NTILE arguments; historical PG demand guards are separate.
+            native_values_over='(PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)'
+            native_values_frame='(PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)'
+            native_values_from=' FROM business.native_values'
+            native_values_cases=[
+                'SELECT user_id,amount,lag(amount) OVER '+native_values_over+' AS a,lead(amount,2) OVER '+native_values_over+' AS b,lag(amount,9,99::BIGINT) OVER '+native_values_over+' AS c'+native_values_from,
+                'SELECT user_id,amount,lag(amount,-1,99::BIGINT) OVER '+native_values_over+' AS a,lead(amount,-2,NULL::BIGINT) OVER '+native_values_over+' AS b'+native_values_from,
+                'SELECT user_id,amount,first_value(amount) OVER '+native_values_frame+' AS a,last_value(amount) OVER '+native_values_frame+' AS b,nth_value(amount,2) OVER '+native_values_frame+' AS c'+native_values_from,
+                'SELECT user_id,amount,nth_value(amount,CASE WHEN amount IS NULL THEN NULL ELSE 2 END) OVER '+native_values_over+' AS n'+native_values_from,
+                'SELECT user_id,amount,ntile(CASE WHEN amount IS NULL THEN NULL ELSE CAST(amount%3+1 AS INTEGER) END) OVER '+native_values_over+' AS n'+native_values_from,
+                'SELECT user_id,amount,ntile(99) OVER (ORDER BY user_id NULLS LAST,amount NULLS FIRST) AS n'+native_values_from,
+                'SELECT user_id,amount,first_value(amount) OVER (ORDER BY user_id NULLS FIRST RANGE BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP) AS a,last_value(amount) OVER (ORDER BY user_id NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE TIES) AS b'+native_values_from,
+                'SELECT user_id,amount,lag(amount,1,99::BIGINT) OVER '+native_values_over+' AS n FROM business.native_empty',
+                'SELECT user_id,amount,count(*) FILTER (WHERE amount>10) OVER '+native_values_frame+' AS n,CAST(sum(amount) FILTER (WHERE amount>10) OVER '+native_values_frame+' AS BIGINT) AS total'+native_values_from,
+                'SELECT user_id,amount,stddev_pop(amount::DOUBLE PRECISION) FILTER (WHERE amount>10) OVER '+native_values_over+' AS spread,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_values_over+' AS paired'+native_values_from,
+                'SELECT user_id,amount,stddev_samp(amount::DOUBLE PRECISION) OVER '+native_values_over+' AS s,var_pop(amount::DOUBLE PRECISION) OVER '+native_values_over+' AS p,var_samp(amount::DOUBLE PRECISION) OVER '+native_values_over+' AS v,covar_samp(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_values_over+' AS c,corr(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_values_over+' AS r,regr_avgx(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_values_over+' AS mx,regr_avgy(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_values_over+' AS my'+native_values_from,
+                'SELECT user_id,amount,bool_and(amount>10) FILTER (WHERE user_id>0) OVER '+native_values_over+' AS a,bool_or(amount>10) OVER '+native_values_over+' AS b'+native_values_from,
+                'WITH q AS MATERIALIZED (SELECT user_id,amount'+native_values_from+') SELECT user_id,lag(amount,1,99::BIGINT) OVER '+native_values_over+' AS n FROM q',
+                'SELECT user_id,first_value(amount) OVER '+native_values_over+' AS n'+native_values_from+' EXCEPT ALL SELECT user_id,first_value(amount) OVER '+native_values_over+' AS n FROM business.native_empty',
+                'SELECT l.user_id,r.amount,lead(r.amount,1,99::BIGINT) OVER (PARTITION BY l.user_id ORDER BY l.amount,r.amount NULLS FIRST) AS n FROM business.orders l JOIN business.native_values r ON l.user_id=r.user_id WHERE l.user_id<3',
+                'SELECT user_id,n,last_value(n) OVER (ORDER BY user_id NULLS LAST,n ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_n FROM (SELECT user_id,count(*) AS n'+native_values_from+' GROUP BY ROLLUP(user_id)) q']
+            for native_values_body in native_values_cases:
+                native_advanced_check(native_values_body)
+                native_values_wire=query('SELECT cspark_compile('+literal(native_values_body)+')')[0][0]
+                assert_composition(native_values_wire)
+                # Optimizer-eliminated empty windows need no Task 19 feature.
+                native_values_physical=distributed_explain(native_values_body)
+                assert ' native_fragment\n' in native_values_physical,native_values_body
+            native_values_parameter='SELECT user_id,amount,lag(amount,$1,$2) OVER '+native_values_over+' AS previous,nth_value(amount,$3) OVER '+native_values_frame+' AS nth,ntile($4) OVER '+native_values_over+' AS bucket,count(*) FILTER (WHERE $5) OVER '+native_values_frame+' AS selected'+native_values_from
+            for native_values_cache in ['force_generic_plan','force_custom_plan']:
+                native_values_name='native_values_'+native_values_cache
+                query('SET plan_cache_mode='+native_values_cache+'; PREPARE '+native_values_name+'(integer,bigint,integer,integer,boolean) AS '+native_values_parameter)
+                for native_values_args in [(1,99,1,2,True),(-1,None,2,99,False),(None,7,None,None,None),(0,-7,9,1,True)]:
+                    native_values_arguments=','.join('NULL' if value is None else 'TRUE' if value is True else 'FALSE' if value is False else str(value) for value in native_values_args)
+                    native_advanced_check(native_values_parameter,list(native_values_args),query('EXECUTE '+native_values_name+'('+native_values_arguments+')'))
+                query('SET plan_cache_mode=auto')
+            native_values_statement=b'native_window_values_describe'
+            native_values_sql='SELECT user_id,ntile(2) OVER '+native_values_over+' AS bucket,lag(amount) OVER '+native_values_over+' AS previous'+native_values_from
+            client.socket.sendall(packet(b'P',native_values_statement+b'\0'+native_values_sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+native_values_statement+b'\0')+packet(b'S'))
+            _,native_values_errors,native_values_desc,_=client.read_until(b'Z')
+            assert not native_values_errors and native_values_desc,native_values_errors
+            native_values_oids=[];native_values_at=2
+            for _ in range(struct.unpack_from('!H',native_values_desc)[0]):
+                native_values_at=native_values_desc.index(b'\0',native_values_at)+1
+                native_values_oids.append(struct.unpack_from('!I',native_values_desc,native_values_at+6)[0]);native_values_at+=18
+            assert native_values_oids==[20,23,20],native_values_oids
+            for native_values_number in range(2):
+                native_values_portal=('native_window_values_'+str(native_values_number)).encode()
+                client.socket.sendall(packet(b'B',native_values_portal+b'\0'+native_values_statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+native_values_portal+b'\0')+packet(b'E',native_values_portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                native_values_rows,native_values_errors,native_values_portal_desc,_=client.read_until(b'Z')
+                assert not native_values_errors and native_values_portal_desc==native_values_desc,(native_values_errors,native_values_portal_desc)
+                native_advanced_check(native_values_sql,actual=native_values_rows)
+                client.socket.sendall(packet(b'C',b'P'+native_values_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            native_values_acl='SELECT lag(amount) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) FROM business.native_values'
+            query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_window_values_acl AS '+native_values_acl)
+            assert query('EXECUTE native_window_values_acl')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE native_window_reader')
+            _,native_values_permission,_,_=client.query('EXECUTE native_window_values_acl')
+            assert native_values_permission and native_values_permission[0]['C']=='42501',native_values_permission
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+            print('PASS native window values/FILTER/statistics: DuckDB defaults and dynamic controls, peer/empty frames, consumers, cached parameters, NTILE INTEGER Describe and function ACL',flush=True)
+            # Multi-COUNT is a PG compatibility signature. Its DuckDB oracle
+            # uses explicit NULL exclusion plus an internal tuple for DISTINCT.
+            native_count_from=' FROM business.native_values'
+            native_count_valid='user_id IS NOT NULL AND amount IS NOT NULL'
+            native_count_public='count(user_id,amount) AS n,count(DISTINCT user_id,amount) AS d,count(DISTINCT amount,user_id) AS reverse'
+            native_count_oracle='count(*) FILTER (WHERE '+native_count_valid+') AS n,count(DISTINCT struct_pack(a:=user_id,b:=amount)) FILTER (WHERE '+native_count_valid+') AS d,count(DISTINCT struct_pack(a:=amount,b:=user_id)) FILTER (WHERE '+native_count_valid+') AS reverse'
+            native_count_third='CASE WHEN amount=11 THEN NULL::BOOLEAN ELSE amount>10 END'
+            native_count_triple='count(user_id,amount,'+native_count_third+') AS n,count(DISTINCT user_id,amount,'+native_count_third+') FILTER (WHERE amount>10) AS d'
+            native_count_triple_oracle='count(*) FILTER (WHERE '+native_count_valid+' AND ('+native_count_third+') IS NOT NULL) AS n,count(DISTINCT struct_pack(a:=user_id,b:=amount,c:='+native_count_third+')) FILTER (WHERE amount>10 AND '+native_count_valid+' AND ('+native_count_third+') IS NOT NULL) AS d'
+            native_count_regr='regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS n,regr_count(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS d,regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) FILTER (WHERE amount>10) AS selected'
+            native_count_regr_oracle='count(*) FILTER (WHERE '+native_count_valid+') AS n,count(DISTINCT struct_pack(a:=amount::DOUBLE PRECISION,b:=user_id::DOUBLE PRECISION)) FILTER (WHERE '+native_count_valid+') AS d,count(*) FILTER (WHERE amount>10 AND '+native_count_valid+') AS selected'
+            native_count_cases=[]
+            for native_count_fields,native_count_expected in [(native_count_public,native_count_oracle),(native_count_triple,native_count_triple_oracle),(native_count_regr,native_count_regr_oracle)]:
+                for native_count_suffix in ['', ' GROUP BY user_id',' GROUP BY ROLLUP(user_id)']:
+                    native_count_prefix='SELECT '+('user_id,' if native_count_suffix else '')
+                    native_count_cases.append((native_count_prefix+native_count_fields+native_count_from+native_count_suffix,native_count_prefix+native_count_expected+native_count_from+native_count_suffix))
+                native_count_cases.append(('SELECT '+native_count_fields+' FROM business.native_empty','SELECT '+native_count_expected+' FROM business.native_empty'))
+            native_count_cases.extend([
+                ('SELECT user_id,count(user_id,amount) FILTER (WHERE false) AS n,count(user_id,amount) FILTER (WHERE NULL::BOOLEAN) AS z'+native_count_from+' GROUP BY user_id','SELECT user_id,count(*) FILTER (WHERE false) AS n,count(*) FILTER (WHERE NULL::BOOLEAN) AS z'+native_count_from+' GROUP BY user_id'),
+                ('WITH q AS MATERIALIZED (SELECT user_id,'+native_count_public+native_count_from+' GROUP BY user_id) SELECT * FROM q','WITH q AS MATERIALIZED (SELECT user_id,'+native_count_oracle+native_count_from+' GROUP BY user_id) SELECT * FROM q'),
+                ('SELECT user_id,'+native_count_public+native_count_from+' GROUP BY user_id ORDER BY d DESC,user_id NULLS LAST LIMIT 3','SELECT user_id,'+native_count_oracle+native_count_from+' GROUP BY user_id ORDER BY d DESC,user_id NULLS LAST LIMIT 3'),
+                ('SELECT '+native_count_public+native_count_from+' EXCEPT ALL SELECT '+native_count_public+' FROM business.native_empty','SELECT '+native_count_oracle+native_count_from+' EXCEPT ALL SELECT '+native_count_oracle+' FROM business.native_empty'),
+                ('SELECT l.user_id,count(l.amount,r.amount) AS n,count(DISTINCT l.amount,r.amount) AS d FROM business.native_values l JOIN business.native_values r ON l.user_id=r.user_id GROUP BY l.user_id','SELECT l.user_id,count(*) FILTER (WHERE l.amount IS NOT NULL AND r.amount IS NOT NULL) AS n,count(DISTINCT struct_pack(a:=l.amount,b:=r.amount)) FILTER (WHERE l.amount IS NOT NULL AND r.amount IS NOT NULL) AS d FROM business.native_values l JOIN business.native_values r ON l.user_id=r.user_id GROUP BY l.user_id')])
+            for native_count_frame in ['(PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)','(ORDER BY user_id NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP)']:
+                native_count_cases.append(('SELECT user_id,amount,count(user_id,amount) FILTER (WHERE amount>10) OVER '+native_count_frame+' AS n,regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_count_frame+' AS r'+native_count_from,'SELECT user_id,amount,count(*) FILTER (WHERE amount>10 AND '+native_count_valid+') OVER '+native_count_frame+' AS n,count(*) FILTER (WHERE '+native_count_valid+') OVER '+native_count_frame+' AS r'+native_count_from))
+            native_count_many=','.join(['user_id','amount']*50)
+            native_count_cases.append(('SELECT count('+native_count_many+') AS n,count(DISTINCT '+native_count_many+') AS d'+native_count_from,'SELECT count(*) FILTER (WHERE '+native_count_valid+') AS n,count(DISTINCT struct_pack(a:=user_id,b:=amount)) FILTER (WHERE '+native_count_valid+') AS d'+native_count_from))
+            for native_count_body,native_count_expected in native_count_cases:
+                native_advanced_check(native_count_expected,actual=query(native_count_body))
+                native_count_wire=query('SELECT cspark_compile('+literal(native_count_body)+')')[0][0]
+                assert_composition(native_count_wire)
+                # Query version identifies the owned compatibility signature;
+                # actual graph features decide existing Task capabilities.
+                assert ' native_fragment\n' in distributed_explain(native_count_body),native_count_body
+            _,native_count_arity_error,_,_=client.query('SELECT count('+native_count_many+',user_id)'+native_count_from)
+            assert native_count_arity_error and native_count_arity_error[0]['C']=='54023',native_count_arity_error
+            native_count_parameter='SELECT user_id,count(user_id,amount,$1::BOOLEAN) FILTER (WHERE amount>$2) AS n,regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) FILTER (WHERE $1) AS r'+native_count_from+' GROUP BY user_id'
+            native_count_parameter_oracle='SELECT user_id,count(*) FILTER (WHERE '+native_count_valid+' AND $1::BOOLEAN IS NOT NULL AND amount>$2) AS n,count(*) FILTER (WHERE $1 AND '+native_count_valid+') AS r'+native_count_from+' GROUP BY user_id'
+            for native_count_cache in ['force_generic_plan','force_custom_plan']:
+                native_count_name='native_count_'+native_count_cache
+                query('SET plan_cache_mode='+native_count_cache+'; PREPARE '+native_count_name+'(boolean,bigint) AS '+native_count_parameter)
+                for native_count_flag,native_count_limit in [(True,0),(False,10),(None,0),(True,None)]:
+                    native_count_args=('NULL' if native_count_flag is None else 'TRUE' if native_count_flag else 'FALSE')+','+('NULL' if native_count_limit is None else str(native_count_limit))
+                    native_advanced_check(native_count_parameter_oracle,[native_count_flag,native_count_limit],query('EXECUTE '+native_count_name+'('+native_count_args+')'))
+                query('SET plan_cache_mode=auto')
+            native_count_statement=b'native_count_describe'
+            native_count_sql='SELECT count(user_id,amount) AS n,regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS r'+native_count_from
+            client.socket.sendall(packet(b'P',native_count_statement+b'\0'+native_count_sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+native_count_statement+b'\0')+packet(b'S'))
+            _,native_count_errors,native_count_desc,_=client.read_until(b'Z')
+            assert not native_count_errors and native_count_desc,native_count_errors
+            native_count_oids=[];native_count_at=2
+            for _ in range(struct.unpack_from('!H',native_count_desc)[0]):
+                native_count_at=native_count_desc.index(b'\0',native_count_at)+1
+                native_count_oids.append(struct.unpack_from('!I',native_count_desc,native_count_at+6)[0]);native_count_at+=18
+            assert native_count_oids==[20,20],native_count_oids
+            native_count_portal=b'native_count_portal'
+            client.socket.sendall(packet(b'B',native_count_portal+b'\0'+native_count_statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+native_count_portal+b'\0')+packet(b'E',native_count_portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+            native_count_rows,native_count_errors,native_count_portal_desc,_=client.read_until(b'Z')
+            assert not native_count_errors and native_count_portal_desc==native_count_desc,(native_count_errors,native_count_portal_desc)
+            native_advanced_check('SELECT count(*) FILTER (WHERE '+native_count_valid+') AS n,count(*) FILTER (WHERE '+native_count_valid+') AS r'+native_count_from,actual=native_count_rows)
+            client.socket.sendall(packet(b'C',b'P'+native_count_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            for native_count_kind,native_count_signature,native_count_acl in [('multi','count("any",VARIADIC "any")','SELECT count(user_id,amount)'+native_count_from),('regr','regr_count(double precision,double precision)','SELECT regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION)'+native_count_from)]:
+                native_count_acl_name='native_count_acl_'+native_count_kind
+                query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE '+native_count_acl_name+' AS '+native_count_acl)
+                assert query('EXECUTE '+native_count_acl_name)
+                query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' FROM PUBLIC; SET ROLE native_window_reader')
+                _,native_count_permission,_,_=client.query('EXECUTE '+native_count_acl_name)
+                assert native_count_permission and native_count_permission[0]['C']=='42501',native_count_permission
+                query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.'+native_count_signature+' TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+            print('PASS native multi-COUNT 2..100 and REGR_COUNT BIGINT mapping: NULL tuples, DISTINCT/FILTER, window frames, consumers, parameters, Describe and original ACL; no billion-row capacity claim',flush=True)
+            native_range_from=' FROM business.native_range_values'
+            native_range_cases=[]
+            for native_range_order,native_range_offset in [('id','1::BIGINT'),('r','0.5::REAL'),('n','0.125::NUMERIC'),('n','0::NUMERIC'),('n','NULL::NUMERIC')]:
+                for native_range_direction in ['ASC','DESC']:
+                    native_range_cases.append('SELECT id,count(*) OVER (PARTITION BY g ORDER BY '+native_range_order+' '+native_range_direction+' NULLS FIRST RANGE BETWEEN '+native_range_offset+' PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from)
+            for native_range_key,native_range_interval in [('d',"INTERVAL '1 month'"),('t',"INTERVAL '2 hours'"),('ts',"INTERVAL '1 month 1 day'"),('tz',"INTERVAL '1 day'")]:
+                for native_range_direction in ['ASC','DESC']:
+                    native_range_cases.append('SELECT id,count(*) OVER (PARTITION BY g ORDER BY '+native_range_key+' '+native_range_direction+' NULLS LAST RANGE BETWEEN '+native_range_interval+' PRECEDING AND '+native_range_interval+' FOLLOWING EXCLUDE CURRENT ROW) AS n'+native_range_from)
+            native_range_cases.extend([
+                'SELECT user_id,CAST(sum(amount) OVER (PARTITION BY user_id ORDER BY amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS NUMERIC(38,0)) AS total FROM business.native_values',
+                "SELECT id,count(*) OVER (ORDER BY ts RANGE BETWEEN (INTERVAL '1 month'+INTERVAL '2 days') PRECEDING AND CURRENT ROW) AS n"+native_range_from,
+                'SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n,rank() OVER (PARTITION BY n ORDER BY id) AS r'+native_range_from,
+                'SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN 2::NUMERIC FOLLOWING AND 1::NUMERIC FOLLOWING) AS n'+native_range_from,
+                'WITH q AS MATERIALIZED (SELECT id,g,n'+native_range_from+') SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n FROM q',
+                'SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n'+native_range_from+' EXCEPT ALL SELECT user_id,count(*) OVER (ORDER BY amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.native_empty',
+                'SELECT l.id,r.id AS rid,count(*) OVER (PARTITION BY l.g ORDER BY r.n RANGE BETWEEN 1::NUMERIC PRECEDING AND CURRENT ROW) AS n FROM business.native_range_values l JOIN business.native_range_values r ON l.g=r.g',
+                'SELECT g,n,count(*) OVER (ORDER BY n RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS peers FROM (SELECT g,count(*) AS n'+native_range_from+' GROUP BY g) q',
+                "SELECT user_id,count(*) OVER (ORDER BY amount RANGE BETWEEN NULL::BIGINT PRECEDING AND CURRENT ROW) AS n FROM business.native_empty"])
+            for native_range_body in native_range_cases:
+                native_advanced_check(native_range_body)
+                native_range_wire=query('SELECT cspark_compile('+literal(native_range_body)+')')[0][0]
+                assert_composition(native_range_wire)
+                # Bound offset zero or optimized-away windows may downgrade.
+                assert ' native_fragment\n' in distributed_explain(native_range_body),native_range_body
+            native_range_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN $1::NUMERIC PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from
+            native_range_interval_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY ts RANGE BETWEEN $1::INTERVAL PRECEDING AND $1::INTERVAL FOLLOWING) AS n'+native_range_from
+            for native_range_cache in ['force_generic_plan','force_custom_plan']:
+                native_range_name='native_range_'+native_range_cache
+                query('SET plan_cache_mode='+native_range_cache+'; PREPARE '+native_range_name+'(numeric) AS '+native_range_parameter)
+                for native_range_value in [None,Decimal('1.5'),Decimal('0.125'),Decimal('0')]:
+                    native_range_arg='NULL' if native_range_value is None else str(native_range_value)
+                    native_advanced_check(native_range_parameter,[native_range_value],query('EXECUTE '+native_range_name+'('+native_range_arg+')'))
+                native_range_interval_name='native_range_interval_'+native_range_cache
+                query('PREPARE '+native_range_interval_name+'(interval) AS '+native_range_interval_parameter)
+                for native_range_value in [None,'1 month','2 days 03:00:00','0 seconds']:
+                    native_range_arg='NULL' if native_range_value is None else literal(native_range_value)
+                    native_advanced_check(native_range_interval_parameter,[native_range_value],query('EXECUTE '+native_range_interval_name+'('+native_range_arg+')'))
+                query('SET plan_cache_mode=auto')
+            # Check actual native consumption of negative offsets, including
+            # empty/LIMIT-zero domains, instead of PG's historical frame guard.
+            for native_range_suffix in ['', ' WHERE false',' LIMIT 0']:
+                native_range_body='SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN -1::NUMERIC PRECEDING AND CURRENT ROW) AS n'+native_range_from+native_range_suffix
+                native_range_reference_error=None
+                try:native_range_expected=native_expected(native_range_body)
+                except Exception as native_range_error:native_range_reference_error=str(native_range_error)
+                native_range_actual,native_range_errors,_,_=client.query(native_range_body)
+                if native_range_reference_error:
+                    assert native_range_errors and native_range_errors[0]['C']!='0A000',(native_range_body,native_range_reference_error,native_range_errors,native_range_actual)
+                else:
+                    assert not native_range_errors and native_advanced_rows(native_range_actual)==native_advanced_rows(native_range_expected.elements()),(native_range_body,native_range_errors,native_range_actual)
+            for native_range_infinity in ['infinity','-infinity']:
+                _,native_range_errors,_,_=client.query('EXECUTE native_range_interval_force_generic_plan('+literal(native_range_infinity)+')')
+                assert native_range_errors and native_range_errors[0]['C']=='0A000',native_range_errors
+            native_range_statement=b'native_range_describe'
+            native_range_sql='SELECT id,count(*) OVER (ORDER BY n RANGE BETWEEN $1::NUMERIC PRECEDING AND CURRENT ROW) AS n'+native_range_from
+            client.socket.sendall(packet(b'P',native_range_statement+b'\0'+native_range_sql.encode()+b'\0'+struct.pack('!HI',1,1700))+packet(b'D',b'S'+native_range_statement+b'\0')+packet(b'S'))
+            _,native_range_errors,native_range_desc,_=client.read_until(b'Z')
+            assert not native_range_errors and native_range_desc,native_range_errors
+            native_range_oids=[];native_range_at=2
+            for _ in range(struct.unpack_from('!H',native_range_desc)[0]):
+                native_range_at=native_range_desc.index(b'\0',native_range_at)+1
+                native_range_oids.append(struct.unpack_from('!I',native_range_desc,native_range_at+6)[0]);native_range_at+=18
+            assert native_range_oids==[20,20],native_range_oids
+            for native_range_number,native_range_value in enumerate([None,'1.5','0.125']):
+                native_range_portal=('native_range_portal_'+str(native_range_number)).encode();native_range_raw=None if native_range_value is None else native_range_value.encode()
+                native_range_bind=native_range_portal+b'\0'+native_range_statement+b'\0'+struct.pack('!HH',0,1)+struct.pack('!i',-1 if native_range_raw is None else len(native_range_raw))+(native_range_raw or b'')+struct.pack('!H',0)
+                client.socket.sendall(packet(b'B',native_range_bind)+packet(b'D',b'P'+native_range_portal+b'\0')+packet(b'E',native_range_portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                native_range_rows,native_range_errors,native_range_portal_desc,_=client.read_until(b'Z')
+                assert not native_range_errors and native_range_portal_desc==native_range_desc,(native_range_errors,native_range_portal_desc)
+                native_advanced_check(native_range_sql,[None if native_range_value is None else Decimal(native_range_value)],native_range_rows)
+                client.socket.sendall(packet(b'C',b'P'+native_range_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            query('GRANT SELECT ON business.native_range_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_range_acl AS SELECT count(*) OVER (ORDER BY n RANGE BETWEEN 0.125::NUMERIC PRECEDING AND CURRENT ROW) FROM business.native_range_values')
+            assert query('EXECUTE native_range_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.native_range_values FROM native_window_reader; SET ROLE native_window_reader')
+            _,native_range_permission,_,_=client.query('EXECUTE native_range_acl')
+            assert native_range_permission and native_range_permission[0]['C']=='42501',native_range_permission
+            query('RESET ROLE')
+            print('PASS native typed RANGE numeric/calendar offsets: NULL peers, native negative demand, scale/interval rebinding, consumers, stable Describe and ACL',flush=True)
+            single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
+            single_before=native_stats()
+            _,errors,_,_=client.query(single_overflow)
+            assert errors and native_stats()['portal_starts']==single_before['portal_starts']+1,errors
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+
+            aggregate_from=' FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'
+            aggregate_cases=[
+                'SELECT count(*),count(l.amount),min(l.amount),max(r.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from,
+                'SELECT l.amount,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS NUMERIC(18,2))'+aggregate_from+' GROUP BY l.amount HAVING count(*)>0',
+                'SELECT l.amount,r.amount,count(*)'+aggregate_from+' GROUP BY l.amount,r.amount HAVING count(*)>=1',
+                'SELECT count(*)'+aggregate_from+' GROUP BY l.amount',
+                'SELECT CASE WHEN l.user_id<500 THEN NULL::BIGINT ELSE 1::BIGINT END AS g,count(*),CAST(sum(r.amount) AS NUMERIC(38,0))'+aggregate_from+' GROUP BY CASE WHEN l.user_id<500 THEN NULL::BIGINT ELSE 1::BIGINT END HAVING count(*)>1',
+                'SELECT CASE WHEN l.user_id<500 THEN 0::BIGINT ELSE 1::BIGINT END AS g,l.amount IS NULL AS missing,count(*)'+aggregate_from+' GROUP BY CASE WHEN l.user_id<500 THEN 0::BIGINT ELSE 1::BIGINT END,l.amount IS NULL HAVING count(*)>10',
+                'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY l.amount HAVING count(*)>10000',
+
+                'SELECT count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),min(l.amount),max(l.amount),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from+' WHERE false',
+                'SELECT l.amount,count(*)'+aggregate_from+' WHERE false GROUP BY l.amount',
+                'SELECT count(*)'+aggregate_from+' HAVING count(*)>10000',
+                'SELECT count(*),count(l.amount),min(l.amount),max(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from+' WHERE l.amount IS NULL',
+                'SELECT count(*)'+aggregate_from,
+                'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY l.amount HAVING min(l.user_id)<20',
+            ]
+            for aggregate_sql in aggregate_cases:
+                assert Counter(map(tuple,query(aggregate_sql)))==native_expected(aggregate_sql),aggregate_sql
+            reuse_sql='SELECT l.user_id,count(*)'+aggregate_from+' GROUP BY l.user_id HAVING count(*)>0'
+            reused=distributed_explain(reuse_sql,join_strategy='shuffle')
+            assert reused.count(' native_fragment\n')==3 and 'no second Exchange' in reused and 'required_task_protocol 10' in reused,reused
+            for body,strategy in [(aggregate_cases[1],'Hash Exchange / final state merge'),(aggregate_cases[0],'Gather / final state merge')]:
+                physical=distributed_explain(body,join_strategy='shuffle')
+                assert physical.count(' native_fragment\n')==4 and strategy in physical and 'required_task_protocol 9' in physical,physical
+            source_free=distributed_explain(aggregate_cases[7])
+            assert source_free.count(' native_fragment\n')==1 and 'native source-free plan / complete result' in source_free,source_free
+            aggregate_wire=query('SELECT cspark_compile('+literal(aggregate_cases[0])+')')[0][0]
+            aggregate_shape=assert_composition(aggregate_wire)
+            assert any(line.startswith('block ') and line.split()[5]=='1' for line in aggregate_shape) and any(line.startswith('aggregates ') and int(line.split()[1])>0 for line in aggregate_shape),aggregate_shape
+            for extended_join_aggregate in ['SELECT count(DISTINCT l.amount)'+aggregate_from,
+                                             'SELECT count(*) FILTER (WHERE l.amount>0)'+aggregate_from]:
+                assert Counter(map(tuple,query(extended_join_aggregate)))==native_expected(extended_join_aggregate),extended_join_aggregate
+            native_grouping_join='SELECT l.amount,count(*)'+aggregate_from+' GROUP BY ROLLUP(l.amount)'
+            assert Counter(map(tuple,query(native_grouping_join)))==native_expected(native_grouping_join),native_grouping_join
+            native_plain_sum='SELECT sum(l.amount)'+aggregate_from
+            sum_rows,sum_errors,sum_desc,_=client.query(native_plain_sum)
+            assert not sum_errors and Counter(map(tuple,sum_rows))==native_expected(native_plain_sum),(sum_rows,sum_errors)
+            at=sum_desc.index(b'\0',2)+1
+            assert struct.unpack_from('!I',sum_desc,at+6)[0]==1700 and struct.unpack_from('!i',sum_desc,at+12)[0]==(38<<16)+4,sum_desc
+            query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')
+            for value in [0,998,None,2]:
+                sql_value='NULL' if value is None else str(value)
+                expected_aggregate=native_expected('SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1',[value])
+                assert Counter(map(tuple,query('EXECUTE native_aggregate_parameter('+sql_value+')')))==expected_aggregate
+            grouped_parameter='SELECT CASE WHEN l.user_id<$1 THEN NULL::BIGINT ELSE 1::BIGINT END AS g,count(*)'+aggregate_from+' GROUP BY CASE WHEN l.user_id<$1 THEN NULL::BIGINT ELSE 1::BIGINT END'
+            query('SET plan_cache_mode=force_generic_plan; PREPARE native_group_parameter(bigint) AS '+grouped_parameter)
+            for value in [None,500,0,1000]:
+                argument='NULL' if value is None else str(value)
+                assert Counter(map(tuple,query('EXECUTE native_group_parameter('+argument+')')))==native_expected(grouped_parameter,[value])
+            query('SET cspark.native_planning=off')
+            assert Counter(map(tuple,query('EXECUTE native_group_parameter(500)')))==native_expected(grouped_parameter,[500])
+            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            overflow_sql='SELECT CAST(sum(l.amount) AS SMALLINT)'+aggregate_from
+            overflow_before=native_stats()
+            _,overflow_errors,_,_=client.query(overflow_sql);assert overflow_errors,overflow_sql
+            assert native_stats()['portal_starts']==overflow_before['portal_starts']+1
+            assert query('SELECT count(*)'+aggregate_from)==[['1000']]
+            for relation in ['native_values','native_empty']:
+                extra='SELECT r.amount,count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS NUMERIC(18,2)) FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id GROUP BY r.amount'
+                expected_rows=db.execute(extra.replace('business.orders',"read_parquet("+literal(file)+")").replace('business.'+relation,"read_parquet("+literal(native_files[relation])+")")).fetchall()
+                assert Counter(map(tuple,query(extra)))==Counter(tuple(None if value is None else str(value) for value in row) for row in expected_rows),extra
+            print('PASS native grouped Hash Exchange and global Gather: groups, HAVING, NULL, empty and parameter rebinding',flush=True)
+            parameter_sql="SELECT $1::BIGINT AS p,CAST($4 AS INTEGER) AS i,COALESCE($3,'fallback') AS txt,CASE WHEN $2 THEN l.amount+$1 ELSE COALESCE(l.amount,0)-$1 END AS computed,NOT $2 AS inverted FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<3 AND ($1 IS NULL OR l.amount>$1)"
+            parameter_cases=[(0,True,'one',7),(1,False,None,8),(None,True,"空'\\value",None),(-2,None,'two',-7),(100,False,'none',9)]
+            for mode in ['force_generic_plan','force_custom_plan']:
+                query('SET plan_cache_mode='+mode)
+                name='native_'+mode
+                query('PREPARE '+name+'(bigint,boolean,text,integer) AS '+parameter_sql)
+                for values in parameter_cases:
+                    arguments=','.join('NULL' if value is None else 'true' if value is True else 'false' if value is False else literal(value) if isinstance(value,str) else str(value) for value in values)
+                    assert Counter(map(tuple,query('EXECUTE '+name+'('+arguments+')')))==native_expected(parameter_sql,list(values)),(mode,values)
+                failed("EXECUTE "+name+"('bad',true,'x',1)",'22P02')
+                assert Counter(map(tuple,query('EXECUTE '+name+"(0,true,'one',7)")))==native_expected(parameter_sql,list(parameter_cases[0]))
+            query('SET plan_cache_mode=auto')
+            query('PREPARE native_lazy(boolean,bigint) AS SELECT CASE WHEN $1 THEN l.user_id ELSE abs($2) END AS chosen,COALESCE(l.amount,abs($2)) AS fallback FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id=1')
+            assert query('EXECUTE native_lazy(true,-9223372036854775808)')==[['1','1']]
+            _,errors,_,_=client.query('EXECUTE native_lazy(false,-9223372036854775808)');assert errors,errors
+            assert query('EXECUTE native_lazy(false,9)')==[['9','1']]
+            statement=b'native_typed'
+            parse=statement+b'\0'+parameter_sql.encode()+b'\0'+struct.pack('!HIIII',4,20,16,25,23)
+            client.socket.sendall(packet(b'P',parse)+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,statement_desc,_=client.read_until(b'Z');assert not errors and statement_desc,errors
+            for number,values in enumerate(parameter_cases):
+                for binary_input in [False,True]:
+                    portal=('native_values_'+str(number)+'_'+str(binary_input)).encode()
+                    bind=portal+b'\0'+statement+b'\0'+struct.pack('!HHH',1,int(binary_input),4)
+                    for index,value in enumerate(values):
+                        raw=None
+                        if value is not None:
+                            if binary_input:raw=struct.pack('!q',value) if index==0 else bytes([int(value)]) if index==1 else value.encode() if index==2 else struct.pack('!i',value)
+                            else:raw=('true' if value is True else 'false' if value is False else str(value)).encode()
+                        bind+=struct.pack('!i',-1 if raw is None else len(raw))+(raw or b'')
+                    bind+=struct.pack('!H',0)
+                    client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                    values_rows,errors,portal_desc,_=client.read_until(b'Z')
+                    assert not errors and portal_desc==statement_desc and Counter(map(tuple,values_rows))==native_expected(parameter_sql,list(values)),(number,binary_input,errors,values_rows)
+                    client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            print('PASS native expressions and typed text/binary/NULL parameters; stable Describe and cache rebinding',flush=True)
+            # Public PG values retain their declared result types across both wire
+            # input formats; bound values belong to each Portal, not the template.
+            import datetime as native_datetime
+            import uuid as native_uuid
+            native_type_oids=[1082,2950,17,1083,1114,1184,700,701,1700,20]
+            native_types_sql='SELECT $1::DATE AS d,$2::UUID AS u,$3::BYTEA AS b,$4::TIME AS t,$5::TIMESTAMP AS ts,$6::TIMESTAMPTZ AS tz,$7::REAL AS f,$8::DOUBLE PRECISION AS x,CAST($9 AS NUMERIC(18,4)) AS n FROM business.orders WHERE user_id=1 AND user_id=$10'
+            native_type_cases=[
+                (native_datetime.date(2024,2,29),native_uuid.UUID('00112233-4455-6677-8899-aabbccddeeff'),b'\x00\xff\\A',native_datetime.time(23,59,59,123456),native_datetime.datetime(2024,2,29,12,34,56,123456),native_datetime.datetime.fromisoformat('2024-02-29T18:04:56.123456+05:30'),1.25,-2.5,Decimal('12345.6789'),1),
+                (native_datetime.date(1999,12,31),native_uuid.UUID('ffffffff-0000-1111-2222-333333333333'),b'',native_datetime.time(0,0,0,1),native_datetime.datetime(1999,12,31,23,59,59,999999),native_datetime.datetime.fromisoformat('1999-12-31T18:59:59.999999-05:00'),-0.5,0.125,Decimal('-0.0100'),1),
+                (None,None,None,None,None,None,None,None,None,1),
+                (native_datetime.date(2000,1,1),native_uuid.UUID(int=0),b'not-returned',native_datetime.time(),native_datetime.datetime(2000,1,1),native_datetime.datetime(2000,1,1,tzinfo=native_datetime.timezone.utc),0.0,0.0,Decimal('0.0000'),0)]
+            def native_numeric_binary(value):
+                spelling=format(abs(value),'f');whole,_,fraction=spelling.partition('.')
+                scale=len(fraction);whole=whole.zfill((len(whole)+3)//4*4);fraction=fraction.ljust((len(fraction)+3)//4*4,'0')
+                digits=[int(whole[i:i+4]) for i in range(0,len(whole),4)]+[int(fraction[i:i+4]) for i in range(0,len(fraction),4)]
+                weight=len(whole)//4-1
+                while digits and digits[0]==0:digits.pop(0);weight-=1
+                while digits and digits[-1]==0:digits.pop()
+                if not digits:weight=0
+                return struct.pack('!hhhh',len(digits),weight,0x4000 if value<0 else 0,scale)+b''.join(struct.pack('!h',digit) for digit in digits)
+            def native_type_input(value,oid,binary_input):
+                if value is None:return None
+                if not binary_input:
+                    return ('\\x'+value.hex() if oid==17 else str(value)).encode()
+                if oid==1082:return struct.pack('!i',(value-native_datetime.date(2000,1,1)).days)
+                if oid==2950:return value.bytes
+                if oid==17:return value
+                if oid==1083:return struct.pack('!q',((value.hour*60+value.minute)*60+value.second)*1000000+value.microsecond)
+                if oid in [1114,1184]:
+                    if oid==1184:value=value.astimezone(native_datetime.timezone.utc).replace(tzinfo=None)
+                    delta=value-native_datetime.datetime(2000,1,1)
+                    return struct.pack('!q',(delta.days*86400+delta.seconds)*1000000+delta.microseconds)
+                if oid==700:return struct.pack('!f',value)
+                if oid==701:return struct.pack('!d',value)
+                if oid==1700:return native_numeric_binary(value)
+                return struct.pack('!q',value)
+            def native_type_row(row,oracle=False):
+                result=[]
+                for value,oid in zip(row,native_type_oids):
+                    if value is None:result.append(None);continue
+                    if oid==1082:value=native_datetime.date.fromisoformat(str(value))
+                    elif oid==2950:value=native_uuid.UUID(str(value))
+                    elif oid==17:value=bytes.fromhex(value[2:]) if isinstance(value,str) else bytes(value)
+                    elif oid==1083:value=native_datetime.time.fromisoformat(str(value))
+                    elif oid in [1114,1184]:
+                        value=native_datetime.datetime.fromisoformat(str(value))
+                        if oid==1184:
+                            if oracle:
+                                assert value.tzinfo is None,('oracle UTC projection is not naive',value)
+                                value=value.replace(tzinfo=native_datetime.timezone.utc)
+                            else:
+                                assert value.tzinfo is not None,('PG TIMESTAMPTZ lost its UTC offset',value)
+                                value=value.astimezone(native_datetime.timezone.utc)
+                    elif oid in [700,701]:value=float(value)
+                    elif oid==1700:value=Decimal(str(value))
+                    result.append(value)
+                return tuple(result)
+            # Avoid Python-wrapper timezone dependencies: SQL resolves the instant,
+            # then returns its UTC wall time as TIMESTAMP. PG remains TIMESTAMPTZ.
+            native_types_oracle=native_types_sql.replace('business.orders',"read_parquet("+literal(file)+")").replace("$6::TIMESTAMPTZ AS tz","($6::TIMESTAMPTZ AT TIME ZONE 'UTC') AS tz")
+            def native_type_expected(values):
+                parameters=list(values)
+                if parameters[5] is not None:parameters[5]=parameters[5].isoformat()
+                return [native_type_row(row,oracle=True) for row in db.execute(native_types_oracle,parameters).fetchall()]
+            native_types_statement=b'native_public_types'
+            parse=native_types_statement+b'\0'+native_types_sql.encode()+b'\0'+struct.pack('!H',len(native_type_oids))+b''.join(struct.pack('!I',oid) for oid in native_type_oids)
+            client.socket.sendall(packet(b'P',parse)+packet(b'D',b'S'+native_types_statement+b'\0')+packet(b'S'))
+            _,errors,native_types_desc,_=client.read_until(b'Z');assert not errors and native_types_desc,errors
+            descriptor_oids=[];at=2
+            for _ in range(struct.unpack_from('!H',native_types_desc)[0]):
+                at=native_types_desc.index(b'\0',at)+1;descriptor_oids.append(struct.unpack_from('!I',native_types_desc,at+6)[0]);at+=18
+            assert descriptor_oids==native_type_oids[:-1],descriptor_oids
+            for zone,cache_mode in [('UTC','force_generic_plan'),('Asia/Kolkata','force_custom_plan')]:
+                query('SET plan_cache_mode='+cache_mode+'; SET TIME ZONE '+literal(zone))
+                for number,values in enumerate(native_type_cases):
+                    native_types_expected=native_type_expected(values)
+                    for binary_input in [False,True]:
+                        portal=('native_public_'+zone.replace('/','_')+'_'+str(number)+'_'+str(binary_input)).encode()
+                        bind=portal+b'\0'+native_types_statement+b'\0'+struct.pack('!HHH',1,int(binary_input),len(values))
+                        for value,oid in zip(values,native_type_oids):
+                            raw=native_type_input(value,oid,binary_input);bind+=struct.pack('!i',-1 if raw is None else len(raw))+(raw or b'')
+                        bind+=struct.pack('!H',0)
+                        client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                        actual,errors,portal_desc,_=client.read_until(b'Z')
+                        assert not errors and portal_desc==native_types_desc and [native_type_row(row) for row in actual]==native_types_expected,(zone,number,binary_input,errors,actual,native_types_expected)
+                        client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+            query("SET plan_cache_mode=auto; SET TIME ZONE 'UTC'")
+            for number,values in enumerate(native_type_cases[:3]):
+                body=native_types_sql
+                for index in range(len(values),0,-1):
+                    value=values[index-1];oid=native_type_oids[index-1]
+                    spelling='NULL' if value is None else literal('\\x'+value.hex() if oid==17 else str(value))
+                    body=body.replace('$'+str(index),spelling)
+                rows=query(body)
+                native_types_expected=native_type_expected(values)
+                assert [native_type_row(row) for row in rows]==native_types_expected,(number,rows,native_types_expected)
+            print('PASS native public DATE/UUID/BYTEA/TIME/TIMESTAMP/TIMESTAMPTZ/FLOAT/DOUBLE/DECIMAL literals and 16 typed text/binary/NULL Portal bindings with stable Describe and time-zone rebinding',flush=True)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.orders TO cspark_reader')
+            query('SET ROLE cspark_reader; PREPARE native_acl AS '+sql)
+            assert query('EXECUTE native_acl')
+            query('RESET ROLE; REVOKE SELECT ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+            failed('EXECUTE native_acl','42501')
+            failed('EXPLAIN EXECUTE native_acl','42501')
+            failed('EXECUTE native_single(998)','42501')
+            failed('EXPLAIN EXECUTE native_single(998)','42501')
+            failed('EXECUTE native_left(TRUE)','42501')
+            failed('EXPLAIN EXECUTE native_left(TRUE)','42501')
+            failed('EXECUTE native_right(TRUE)','42501')
+            failed('EXPLAIN EXECUTE native_full(TRUE)','42501')
+            failed('EXECUTE native_multi(TRUE,5,2)','42501')
+            failed('EXPLAIN EXECUTE native_multi(TRUE,5,2)','42501')
+            failed('EXECUTE native_composition(6,3,1)','42501')
+            failed('EXPLAIN EXECUTE native_composition(6,3,1)','42501')
+            query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader; SET ROLE cspark_reader')
+            assert query('EXECUTE native_acl')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')
+            failed('EXECUTE native_acl','42501')
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) TO PUBLIC')
+            query('BEGIN READ ONLY')
+            parse=b'native_stmt\0'+sql.encode()+b'\0'+struct.pack('!H',0)
+            bind=b'native_portal\0native_stmt\0'+struct.pack('!HHH',0,0,0)
+            execute=lambda n:packet(b'E',b'native_portal\0'+struct.pack('!I',n))
+            client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'D',b'Pnative_portal\0')+execute(2)+packet(b'H'))
+            first,errors,_,terminal=client.read_until(b's');assert not errors and terminal==b's' and len(first)==2,(errors,terminal)
+            client.socket.sendall(execute(0)+packet(b'H'));rest,errors,_,terminal=client.read_until(b's');assert not errors and terminal==b'C',(errors,terminal)
+            client.socket.sendall(packet(b'S'));client.read_until(b'Z');query('ROLLBACK')
+            assert Counter(map(tuple,first+rest))==Counter(map(tuple,expected))
+            hot='SELECT l.amount,r.amount FROM business.native_hot l JOIN business.native_hot r ON l.user_id=r.user_id'
+            hot_physical=distributed_explain(hot)
+            assert hot_physical.count(' native_fragment')==3 and 'format 17 scope 8' in hot_physical and 'required_task_protocol 26' in hot_physical,hot_physical
+            native_hot_stage=int(hot_physical.split('\nresult_stage ',1)[1].splitlines()[0])
+            # The fixed small build selects Broadcast. Its one complete probe
+            # partition is task zero, independent of the old hash(1) bucket.
+            native_hot_bucket=0
+            native_dispatch_offsets={path:path.stat().st_size for path in (root/'master').rglob('scheduling.log')}
+            client.socket.sendall(packet(b'Q',hot.encode()+b'\0'))
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                fresh=''.join(path.read_text()[native_dispatch_offsets.get(path,0):] for path in (root/'master').rglob('scheduling.log'))
+                if '-stage-'+str(native_hot_stage)+'-task-'+str(native_hot_bucket)+'-' in fresh:break
+                time.sleep(.005)
+            else:raise AssertionError('native Join consumer was not dispatched before cancellation')
+            client.cancel();_,errors,_,_=client.read_until(b'Z')
+            assert errors and errors[0]['C']=='57014',errors
+            assert query('SELECT 42')==[['42']]
+            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected))
+            stats=dict(item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())
+            assert stats['executor_entries']=='0' and stats['custom_scan_plans']=='0',stats
+            query('SET cspark.native_planning=off')
+            for denied in ['SELECT COUNT(*) FROM business.orders','EXPLAIN SELECT COUNT(*) FROM business.orders','EXPLAIN (FORMAT JSON, ANALYZE) SELECT COUNT(*) FROM business.orders']:
+                failed(denied,'0A000')
+            assert query('SELECT 1')==[['1']]
+            query('SET cspark.native_planning=on')
+            assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            print('PASS native PG Query -> DuckDB nodes -> automatic Hash Stages; ACL/cache/Describe/Portal',flush=True)
+            return
         if args.case=='network-frontend-boundaries':
             assert query('/* PG comment */ SELECT o."user_id" AS "Key",o.amount AS "a""b" FROM business.orders o WHERE ((o.amount>=10)) ORDER BY o.user_id LIMIT 3')==[['10','10'],['11','11'],['12','12']]
             assert query('SELECT o.user_id,COUNT(*) AS n FROM business.orders o -- line comment\n GROUP BY o.user_id ORDER BY o.user_id LIMIT 2')==[['0','1'],['1','1']]
@@ -6333,7 +8129,8 @@ def main():
             (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_supported':duplicate_sql,'status':'single ROW remains rejected; multi-argument COUNT covered by multi-count acceptance'},indent=2)+'\n')
             print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
-        if args.case in ('sql-udf-contract','extension-assessment'):
+        if args.case in ('native-sql-udf','sql-udf-contract','extension-assessment'):
+            if args.case=='native-sql-udf':query('SET cspark.native_planning=on')
             query('CREATE SEQUENCE public.udf_calls')
             definitions=[
                 "CREATE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+1'",
@@ -6367,6 +8164,25 @@ def main():
             query("CREATE OR REPLACE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+5'")
             assert query('EXECUTE udf_cached')==[['7']]
             query('DEALLOCATE udf_cached')
+            if args.case=='native-sql-udf':
+                for mode in ['force_generic_plan','force_custom_plan']:
+                    query('SET plan_cache_mode='+mode)
+                    statement=('native_udf_'+mode).encode()
+                    client.socket.sendall(packet(b'P',statement+b'\0SELECT public.udf_nested($1::integer),public.udf_args(b=>5,a=>$1::integer) FROM business.items WHERE id=0\0'+struct.pack('!H',1)+struct.pack('!I',23))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                    _,errors,description,_=client.read_until(b'Z');assert not errors and description,(mode,errors,description)
+                    offset=2;oids=[]
+                    for _ in range(struct.unpack('!H',description[:2])[0]):
+                        offset=description.index(b'\0',offset)+1;oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
+                    assert oids==[23,23],(mode,oids,description)
+                    for value,wanted in [(b'1',[['8','6']]),(None,[[None,None]])]:
+                        portal=(mode+('_null' if value is None else '_one')).encode()
+                        encoded=struct.pack('!i',-1) if value is None else struct.pack('!I',len(value))+value
+                        client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HH',0,1)+encoded+struct.pack('!H',0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                        rows,errors,actual_description,_=client.read_until(b'Z');assert not errors and rows==wanted and actual_description==description,(mode,value,rows,errors,actual_description,description)
+                        client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+                    query('DEALLOCATE '+statement.decode())
+                query('SET plan_cache_mode=auto')
+
             query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
             query('PREPARE udf_acl AS SELECT public.udf_nested(id) FROM business.items WHERE id=0');assert query('EXECUTE udf_acl')==[['7']]
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION public.udf_strict(integer) FROM PUBLIC; SET ROLE cspark_reader')
@@ -6378,6 +8194,9 @@ def main():
                 assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
             (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'argument_results':argument_results,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions including default/named arguments; extended argument demand not checked'},indent=2)+'\n')
+            if args.case=='native-sql-udf':
+                print('PASS native immutable SQL UDF strict/default/named/nested/cache/ACL/Describe',root)
+                return
             udf_supported=supported
             if args.case=='extension-assessment':
                 probes=[

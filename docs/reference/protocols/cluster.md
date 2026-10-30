@@ -20,7 +20,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Task 5、Remote 8、duckdb_hash_2_0_0 精确匹配；并非大于等于比较 |
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..28；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
@@ -45,11 +45,15 @@ TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，�
 
 Worker 在生成 inventory 的同一锁内分配 incarnation 内单调的 `snapshot_sequence`；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，文本诊断格式为 v5（仍接受 v1–v4）。Registry 忽略已安装序号及更早的活动/预算快照。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有更新快照已不含它时才删除屏蔽记录，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。序号为 0 的旧 inventory 保留原心跳核对占用的保守行为。
 
-WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 5 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
+WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 28 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
+
+Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。
 
 资源配置 mode 为 shared/fixed，slots 1..64，threads/memory 正数；fixed 要求明确 spill 额度。在线更新保持 incarnation/registration，不清空未知预留；版本必须单调，更新中停止新预留，缩容可暂时保留超额真实占用。配置回执和恢复仍由 Worker 资源所有者管理。
 
 ## 大规模成员生命周期
+
+本节维护成员生命周期接口与数值限制；组件分工、扩展机制及已知问题见[大规模组群架构](../../design/master.md#large-cluster-architecture)。
 
 成员总记录上限 65536，包含尚未回收或显式排空的失联身份。到期索引每身份一项，普通续租不积累历史项；失联立即围栏旧代、撤销地址/注册索引并清除该代账本。普通 lost 再保留 max(2×lease_ms,60000ms) 后回收；draining 策略保留至 resume。新身份可复用失联 endpoint，但旧 token 不复活；满时拒绝，不驱逐活跃或排空身份。
 
@@ -58,6 +62,8 @@ WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/
 调度版本快照仅表达身份、容量和可调度状态；draining/updating 仍可能拥有有效输出。普通心跳不改变视图版本。输出选择、未知终止及预留权威不变。
 
 ## Worker 输入下载准入
+
+Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execution.md#shuffle-functional-contract)，选中块绑定、存储、传输及代码风险见[Shuffle 架构](../../design/distributed-execution.md#shuffle-architecture)；本节维护具体输入准入配置。
 
 带独立广播缓存资格的输入另走 Worker 临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
 
@@ -83,11 +89,11 @@ Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-querie
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 
-Worker RPC command 21 提供 incarnation 范围的结果保留：`hold <lease_ms> <output_index> "<sha256>" "<完整 ResultManifest>"` 返回确定性 artifact key，`renew <lease_ms> "<key>"` 续租，`release "<key>"` 返回 released/draining。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费；合并 Shuffle 输出按每个租约固定的整个容器文件字节保守计费，同容器的多个租约不去重。硬链接不额外复制内容，下载仍只返回被保留块的区间。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
+Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费；合并 Shuffle 输出按每个租约固定的整个容器文件字节保守计费，同容器的多个租约不去重。硬链接不额外复制内容，下载仍只返回被保留块的区间。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
-Master 执行 API 新增 execute_remote_partitioned：身份投影查询保留选中的 Worker 结果后发布 result-remote.txt，不下载最终 payload，也不创建 result-data。execution.context 使用 remote_partitioned_query，清单 CSPARK_REMOTE_RESULT 1 最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布和取消沿用原 Publishing fence/receipt；发布不确定时保留远端引用与暂存清单，发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底。
+Master 执行 API execute_remote_partitioned：身份投影查询保留选中的 Worker 结果后发布 result-remote.txt，不下载最终 payload，也不创建 result-data。当前执行不写 execution.context，也不据旧查询目录接续计算；清单 CSPARK_REMOTE_RESULT 1 最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布和取消沿用原 Publishing fence/receipt；发布不确定时保留远端引用与暂存清单，发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
@@ -102,6 +108,6 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 ## 显式延长正确性验证期限
 
-`coordinator-serve`接受`--task-timeout-ms`及`--admission-timeout-ms`，均为1..3600000毫秒，分别传入既有NetworkOptions任务/容量等待期限；省略时保留60000毫秒默认值。不修改RPC期限、max_attempts、调度顺序或消费租约，期限仍写入原执行上下文以供恢复。该入口用于用户授权的长查询正确性验证，不能将延长时限结果计作默认时限通过。
+`coordinator-serve`接受`--task-timeout-ms`及`--admission-timeout-ms`，均为1..3600000毫秒，分别传入既有NetworkOptions任务/容量等待期限；省略时保留60000毫秒默认值。不修改RPC期限、max_attempts、调度顺序或消费租约；期限用于本次服务的执行配置，不提供 master 重启后的查询恢复。该入口用于用户授权的长查询正确性验证，不能将延长时限结果计作默认时限通过。
 
 原始TPC-DS runner可显式传`--timeout 1800 --coordinator-timeout-ms 1800000`，同时对齐语句期限与两个Coordinator期限，并在报告中分别记录。省略新参数时不改变历史默认环境；SQL、来源类型、oracle和精确比较器不变。范围与历史实测结果见[开发状态](../../development/README.md)。

@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/protocol/task.hpp"
 #include "cspark/master/relational_planning.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
@@ -550,6 +551,142 @@ void adaptive_coalescing() {
     check(guarded_outputs.missing(consumer->id)==original_missing);
     rejects([&] { lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
 }
+void native_range_contracts() {
+    const Schema data{{1,"k",{},true}},bounds{{1,"lo",{},true},{2,"hi",{},true}},routed{{1,"k",{},true},{2,"bucket",{},false}};
+    const auto fragment=[](Schema output,std::vector<NativeTaskSource> sources){NativeTaskFragment f;f.format_version=2;f.engine_version="v2.0.0";f.build_id=native_fragment_build_id;f.payload="range-master-contract";f.sources=std::move(sources);f.output_schema=std::move(output);f.partitioning={NativePartitionScope::RowLocal,{}};return f;};
+    ExecutionPlan plan;plan.partition_count=2;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=4;plan.result_sql="SELECT * FROM input";
+    PlanStage evaluated;evaluated.id=1;evaluated.native_fragment=fragment(data,{{1,"evaluated",data}});evaluated.exchanges={{1,0,ExchangeKind::Gather,1,0}};
+    for(uint32_t id=0;id<2;++id){PlanTask task;task.id=id;PlanInput input;input.file="/tmp/native-range-"+std::to_string(id);task.inputs={input};task.input_ports={{1,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};evaluated.tasks.push_back(task);}plan.stages.push_back(evaluated);
+    PlanStage bound;bound.id=2;bound.native_fragment=fragment(bounds,{{2,"bounds-data",data}});bound.native_fragment->format_version=19;bound.native_fragment->partitioning={NativePartitionScope::Single,{}};
+    bound.native_fragment->range=NativeRangeContract{NativeRangeRole::Bounds,2,2,0,0,{{0,false,false}}};bound.exchanges={{2,0,ExchangeKind::Broadcast,1,0}};
+    PlanTask bt;bt.id=0;for(uint32_t id=0;id<2;++id){PlanInput input;input.producer=ProducerPartition{1,id,0,0};bt.inputs.push_back(input);}bt.input_ports={{2,{0,1},PartitionReadKind::Gather,1}};bt.output_ports={{0,OutputLayout::Single,1,0,0}};bound.tasks={bt};plan.stages.push_back(bound);
+    PlanStage route;route.id=3;route.native_fragment=fragment(routed,{{3,"route-data",data},{4,"route-bounds",bounds}});route.native_fragment->format_version=19;route.native_fragment->partitioning={NativePartitionScope::RangeRoute,{}};
+    route.native_fragment->range=NativeRangeContract{NativeRangeRole::Route,2,3,4,1,{{0,false,false}}};route.exchanges={{3,0,ExchangeKind::Range,2,2}};
+    for(uint32_t id=0;id<2;++id){PlanTask task;task.id=id;PlanInput a,b;a.producer=ProducerPartition{1,id,0,0};b.producer=ProducerPartition{2,0,0,0};task.inputs={a,b};task.input_ports={{3,{0},PartitionReadKind::Narrow,0},{4,{1},PartitionReadKind::Broadcast,2}};task.output_ports={{0,OutputLayout::Range,2,0,2}};route.tasks.push_back(task);}plan.stages.push_back(route);
+    PlanStage sort;sort.id=4;sort.native_fragment=fragment(data,{{5,"sort-data",routed}});sort.native_fragment->format_version=19;sort.native_fragment->partitioning={NativePartitionScope::RangeSort,{}};
+    sort.native_fragment->range=NativeRangeContract{NativeRangeRole::Sort,2,5,0,1,{{0,false,false}}};
+    for(uint32_t bucket=0;bucket<2;++bucket){PlanTask task;task.id=bucket;for(uint32_t id=0;id<2;++id){PlanInput input;input.producer=ProducerPartition{3,id,bucket,0};task.inputs.push_back(input);}task.input_ports={{5,{0,1},PartitionReadKind::Shuffle,3}};task.output_ports={{0,OutputLayout::Single,1,0,0}};sort.tasks.push_back(task);}plan.stages.push_back(sort);
+    validate_plan(plan);
+    const auto native_bytes=encode_native_task_fragment(*plan.stages.back().native_fragment);
+    auto table_plan=plan;const Schema target{{107,"renamed",{},false}};plan_table_output(table_plan,target);
+    check(table_plan.stages.back().table_output.has_value() && table_plan.stages.back().table_output->schema==target);
+    check(encode_native_task_fragment(*table_plan.stages.back().native_fragment)==native_bytes);
+    for(const auto &task:table_plan.stages.back().tasks){const auto spec=plan_task_spec(table_plan,table_plan.stages.back(),task,{"native-range-table",4,task.id,0},"/tmp/native-range-table");check(required_task_protocol(spec)==28 && spec.table_output && spec.table_output->schema==target);}
+    auto wrong_target=target;wrong_target[0].type={TypeKind::Varchar};rejects([&]{auto candidate=plan;plan_table_output(candidate,wrong_target);});
+    auto bad=plan;bad.stages[3].tasks[0].inputs.pop_back();bad.stages[3].tasks[0].input_ports[0].inputs={0};rejects([&]{validate_plan(bad);});
+    bad=plan;bad.stages[3].tasks[0].inputs[0].producer->partition=1;rejects([&]{validate_plan(bad);});
+    bad=plan;std::swap(bad.stages[3].tasks[0],bad.stages[3].tasks[1]);rejects([&]{validate_plan(bad);});
+    bad=plan;bad.stages[3].native_fragment->range->keys[0].descending=true;rejects([&]{validate_plan(bad);});
+    bad=plan;bad.stages[1].native_fragment->range.reset();bad.stages[1].native_fragment->format_version=2;rejects([&]{validate_plan(bad);});
+    bad=plan;auto second_bag=evaluated;second_bag.id=5;second_bag.exchanges={{5,0,ExchangeKind::Gather,1,0}};bad.stages.insert(bad.stages.begin()+1,second_bag);
+    for(auto &input:bad.stages[2].tasks[0].inputs)input.producer->stage_id=5;bad.stages[2].tasks[0].input_ports[0].exchange=5;rejects([&]{validate_plan(bad);});
+}
+void native_adaptive_contracts() {
+    const Schema schema{{1,"k",{},true},{2,"v",{},true}};
+    ExecutionPlan plan;plan.partition_count=4;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=3;plan.result_sql="SELECT * FROM input";
+    for(uint32_t side=1;side<=2;++side) {
+        NativeTaskFragment fragment;fragment.format_version=2;fragment.engine_version="v2.0.0";fragment.build_id=native_fragment_build_id;
+        fragment.payload="master-value-fixture";fragment.sources={{side,"source-"+std::to_string(side),schema}};fragment.output_schema=schema;
+        fragment.partitioning={NativePartitionScope::RowLocal,{}};
+        PlanStage stage;stage.id=side;stage.native_fragment=fragment;stage.exchanges={{side,0,ExchangeKind::Hash,4,1}};
+        for(uint32_t id=0;id<2;++id) {
+            PlanTask task;task.id=id;PlanInput input;input.file="/tmp/native-adaptive-"+std::to_string(side)+"-"+std::to_string(id);task.inputs={input};
+            task.input_ports={{side,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Hash,4,0,1}};stage.tasks.push_back(std::move(task));
+        }plan.stages.push_back(std::move(stage));
+    }
+    auto fragment=*plan.stages[0].native_fragment;fragment.sources.push_back(plan.stages[1].native_fragment->sources[0]);
+    fragment.partitioning={NativePartitionScope::HashJoin,{{1,1},{2,1}}};PlanStage join;join.id=3;join.native_fragment=fragment;
+    for(uint32_t bucket=0;bucket<4;++bucket) {
+        PlanTask task;task.id=bucket;
+        for(uint32_t side=1;side<=2;++side) {
+            PlanInputPort port;port.port=side;port.kind=PartitionReadKind::Shuffle;port.exchange=side;
+            for(uint32_t id=0;id<2;++id){PlanInput input;input.producer=ProducerPartition{side,id,bucket,0};port.inputs.push_back(task.inputs.size());task.inputs.push_back(input);}
+            task.input_ports.push_back(std::move(port));
+        }task.output_ports={{0,OutputLayout::Single,1,0,0}};join.tasks.push_back(std::move(task));
+    }plan.stages.push_back(std::move(join));validate_plan(plan);
+    // This unit supplies trusted graph facts; fixed-kernel inspection is independently tested.
+    NativeAdaptiveInspector inspector=[](const NativeTaskFragment &input)->std::optional<NativeAdaptiveJoinProof>{
+        NativeAdaptiveJoinProof proof;proof.probe_port=1;proof.build_port=2;proof.probe_key={1,1};proof.build_key={2,1};
+        proof.broadcast_fragment=input;proof.broadcast_fragment.format_version=17;proof.broadcast_fragment.join_keys=true;
+        proof.broadcast_fragment.partitioning={NativePartitionScope::BroadcastJoin,input.partitioning.keys,NativeBroadcastJoin{2,1}};
+        proof.skew_fragment=input;proof.skew_fragment.format_version=18;proof.skew_fragment.join_keys=true;
+        proof.skew_fragment.partitioning={NativePartitionScope::SkewJoin,input.partitioning.keys,{}};return proof;
+    };
+    namespace fs=std::filesystem;const auto dir=fs::temp_directory_path()/("cspark-native-aqe-unit-"+std::to_string(getpid()));fs::create_directories(dir);
+    struct Cleanup{fs::path path;~Cleanup(){std::error_code error;fs::remove_all(path,error);}} cleanup{dir};
+    save_plan(dir/"execution.plan",plan,"native-aqe");const auto digest=fingerprint_local_file(dir/"execution.plan").sha256;
+    std::vector<Materialization> views;std::vector<AttemptCheckpoint> receipts;
+    for(uint32_t side=1;side<=2;++side) {
+        std::vector<ResultManifest> manifests;
+        for(const auto &task:plan.stages[side-1].tasks) {
+            ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
+            for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-aqe-block-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,10,0});
+            manifests.push_back(manifest);AttemptCheckpoint receipt;receipt.identity=manifest.identity;receipt.selected=manifest;receipts.push_back(receipt);
+        }MaterializationState state(plan,"native-aqe",digest);views.push_back(state.commit(side,manifests));
+    }
+    check(!coalesce_join_partitions(plan,3,views[0],views[1]));
+    check(!coalesce_stage_partitions(plan,3,views[0]));
+    const auto coalesced=coalesce_join_partitions(plan,3,views[0],views[1],1000,inspector);
+    check(coalesced && coalesced->plan.stages.back().tasks.size()==1);
+    check(encode_native_task_fragment(*coalesced->plan.stages.back().native_fragment)==encode_native_task_fragment(fragment));
+    const auto broadcast=broadcast_join_partitions(plan,3,views[0],views[1],1000,inspector);check(broadcast && broadcast->broadcast_right);
+    check(broadcast->plan.stages[0].exchanges[0].kind==ExchangeKind::Hash && broadcast->plan.stages[1].exchanges[0].kind==ExchangeKind::Hash);
+    AdaptiveOptimizationOptions options;check(select_adaptive_plan(plan,3,views[0],&views[1],options,nullptr,inspector).has_value()); // Default policy can inspect native skew and keep its existing thresholds.
+    auto bad_inspector=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->broadcast_fragment.payload="changed";return proof;};
+    rejects([&]{coalesce_join_partitions(plan,3,views[0],views[1],1000,bad_inspector);});
+    AdaptivePlanState live(plan,"native-aqe",inspector);check(live.append(plan,views[0],*broadcast,&views[1]));
+    AdaptivePlanWriter writer(dir,plan,"native-aqe",inspector);check(writer.append(plan,views[0],*broadcast,&views[1]));
+    const auto restored=load_coalesced_result_plan(dir,plan,"native-aqe",receipts,inspector);
+    check(restored && encode_plan(*restored,"native-aqe")==encode_plan(broadcast->plan,"native-aqe"));
+    rejects([&]{load_coalesced_result_plan(dir,plan,"native-aqe",receipts);});
+    auto stale=views[0];stale.generation=0;rejects([&]{coalesce_join_partitions(plan,3,stale,views[1],1000,inspector);});
+    std::vector<Materialization> skew_views;std::vector<AttemptCheckpoint> skew_receipts;
+    for(uint32_t side=1;side<=2;++side) {
+        std::vector<ResultManifest> manifests;
+        for(const auto &task:plan.stages[side-1].tasks) {
+            ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
+            for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-skew-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,bucket?10ULL:1000ULL,0});
+            manifests.push_back(manifest);AttemptCheckpoint receipt;receipt.identity=manifest.identity;receipt.selected=manifest;skew_receipts.push_back(receipt);
+        }
+        MaterializationState state(plan,"native-aqe",digest);skew_views.push_back(state.commit(side,manifests));
+    }
+    check(!split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10));
+    const auto skew=split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,inspector);
+    check(skew && skew->skew_pair && skew->plan.stages.back().tasks.size()==7);
+    check(skew->plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::SkewJoin);
+    auto missing_pair=skew->plan;
+    missing_pair.stages.back().tasks.erase(missing_pair.stages.back().tasks.begin()+1);
+    rejects([&]{validate_plan(missing_pair);}); // Both port unions remain complete; one Cartesian pair is absent.
+    auto overlapping=skew->plan;
+    auto &overlap_task=overlapping.stages.back().tasks[1];
+    const auto &first_pair=overlapping.stages.back().tasks[0];
+    overlap_task.inputs[overlap_task.input_ports[1].inputs[0]]=first_pair.inputs[first_pair.input_ports[1].inputs[0]];
+    rejects([&]{validate_plan(overlapping);});
+    auto left_overlap=skew->plan;
+    auto &left_task=left_overlap.stages.back().tasks[2];
+    left_task.inputs[left_task.input_ports[0].inputs[0]]=first_pair.inputs[first_pair.input_ports[0].inputs[0]];
+    rejects([&]{validate_plan(left_overlap);});
+
+    auto mixed_bucket=skew->plan;
+    mixed_bucket.stages.back().tasks[0].inputs[0].producer->partition=1;
+    rejects([&]{validate_plan(mixed_bucket);});
+    auto ordinary_scope=skew->plan;
+    ordinary_scope.stages.back().native_fragment->partitioning.scope=NativePartitionScope::HashJoin;
+    rejects([&]{validate_plan(ordinary_scope);});
+
+    const auto one_side=split_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,inspector);
+    check(one_side && one_side->skew_left && one_side->plan.stages.back().tasks.size()==5);
+    check(split_skew_join_with_consumers(plan,3,skew_views[0],skew_views[1],10,inspector).has_value());
+    auto bad_skew=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->skew_fragment.output_schema[0].name="changed";return proof;};
+    rejects([&]{split_paired_skew_join_partitions(plan,3,skew_views[0],skew_views[1],10,bad_skew);});
+    const auto skew_dir=dir/"skew";fs::create_directories(skew_dir);save_plan(skew_dir/"execution.plan",plan,"native-aqe");
+    AdaptivePlanState skew_live(plan,"native-aqe",inspector);check(skew_live.append(plan,skew_views[0],*skew,&skew_views[1]));
+    AdaptivePlanWriter skew_writer(skew_dir,plan,"native-aqe",inspector);check(skew_writer.append(plan,skew_views[0],*skew,&skew_views[1]));
+    const auto skew_restored=load_coalesced_result_plan(skew_dir,plan,"native-aqe",skew_receipts,inspector);
+    check(skew_restored && encode_plan(*skew_restored,"native-aqe")==encode_plan(skew->plan,"native-aqe"));
+    rejects([&]{load_coalesced_result_plan(skew_dir,plan,"native-aqe",skew_receipts);});
+
+}
 void adaptive_join_coalescing() {
     const auto plan = inner_join_plan({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
         {"/tmp/join-right-a.parquet", "/tmp/join-right-b.parquet"}, 4);
@@ -982,6 +1119,32 @@ void adaptive_join_coalescing() {
 int main() {
     try {
         {
+            const auto path=std::filesystem::temp_directory_path()/("cspark-scan-policy-"+std::to_string(getpid())+".parquet");
+            TableDefinition source({path,path},{{1,"k",{},true}});
+            source.file_statistics[path.string()]=TableStatistics{8,160};
+            source.file_row_groups[path.string()]={{0,4,80},{4,4,80}};
+            ScanPlanningOptions scan;scan.max_partition_bytes=100;scan.open_cost_bytes=0;
+            const auto ranges=plan_source_partitions(source,scan);
+            check(ranges.target_bytes==100 && ranges.groups.size()==4 && !ranges.reason.empty());
+            unsigned lower=0,upper=0;
+            for(const auto &group:ranges.groups) {
+                check(group.size()==1 && group[0].range && group[0].file==path);
+                lower+=*group[0].range==ParquetReadRange{0,4};upper+=*group[0].range==ParquetReadRange{4,8};
+            }
+            check(lower==2 && upper==2); // Preserve repeated physical-file occurrences.
+            auto collision=source;collision.schema[0].name="FILE_ROW_NUMBER";
+            const auto whole=plan_source_partitions(collision,scan);
+            check(whole.groups.size()==2 && !whole.groups[0][0].range && !whole.groups[1][0].range);
+            auto unknown=source;unknown.file_statistics.clear();unknown.file_row_groups.clear();
+            const auto unknown_plan=plan_source_partitions(unknown,scan);
+            check(unknown_plan.groups.size()==2 && !unknown_plan.groups[0][0].range);
+            auto invalid=source;invalid.file_row_groups[path.string()][1].row_start=5;
+            rejects([&]{(void)plan_source_partitions(invalid,scan);});
+            TableDefinition empty({},source.schema);empty.empty_source=true;
+            const auto empty_plan=plan_source_partitions(empty,scan);
+            check(empty_plan.groups.size()==1 && empty_plan.groups[0].size()==1 && empty_plan.groups[0][0].empty);
+        }
+        {
             BoundPlan plan;plan.format_version=5;plan.graph=BoundOperatorGraph{};auto &local=plan.graph->operators;local.version=63;
             LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;series.schema={{1,"v",{},false}};series.expressions={integer_expression(1),integer_expression(3),integer_expression(0)};
             LocalPlanNode limit;limit.id=2;limit.kind=LocalNodeKind::Limit;limit.schema=series.schema;limit.children={1};limit.limit=0;
@@ -1019,6 +1182,8 @@ int main() {
         tracker_ports();
         adaptive_diagnostic_contract();
         adaptive_coalescing();
+        native_adaptive_contracts();
+        native_range_contracts();
         adaptive_join_coalescing();
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};

@@ -6,7 +6,10 @@
 
 正常类型化规划现按存储字节及打开开销组织完整文件，默认目标 128 MiB、每文件开销 4 MiB；固定来源逐文件统计优先，缺失的本地大小才探测文件系统，未知远端对象单独一组。达到目标的大文件由来源适配查询 footer 行组；master 把连续行组按压缩字节目标组成独立范围任务，范围为原文件半开行号区间。单个大行组不做任意行内拆分；不足两个有效范围、同名 `file_row_number` 列或元数据预算不足时保留完整文件。重复文件输入保留袋重数。
 
-范围进入 ExecutionPlan v5、Task v3 的编码与校验契约，Worker 按单文件过滤并移除辅助列。扫描任务数与 Exchange 桶数独立，运行期间重试沿用固定范围。本地来源仍按原完整文件 RPC 下载，范围减少计算扫描但尚未减少对应网络文件传输；S3/HDFS URI 由 Worker 使用原读取适配。固定 DuckDB 统计可能保守多读边界行组，不能宣称每范围只产生精确字节 I/O。该项的原记录未提供运行验收；本次文档整理没有补充运行结论。
+范围进入 ExecutionPlan v5；旧LocalPlan沿Task v3，原生片段沿[Task25](protocols/task.md#task-v25-原生文件行范围)的编码与校验契约，Worker 按单文件过滤并移除辅助列。扫描任务数与 Exchange 桶数独立，运行期间重试沿用固定范围。本地来源仍按原完整文件 RPC 下载，范围减少计算扫描但尚未减少对应网络文件传输；S3/HDFS URI 由 Worker 使用原读取适配。固定 DuckDB 统计可能保守多读边界行组，不能宣称每范围只产生精确字节 I/O。原生入口配置/helper共用、完整文件打包与row-group行范围已完成本批所选验收，分项证据见[工作项](../work-items/native-source-scans.md)；不据此宣称带宽收益或生产多机验证。
+
+扫描策略唯一由master的 `plan_source_partitions` 计算；旧RDD及原生编译入口共用。
+原生编译以纯值callback接收固定来源分区，metadata Analyzer默认不调用，不改变plan模块值/validator职责。
 
 `ScanPlanner::pin(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者通过固定 DuckDB 的匹配扩展读取 Iceberg v2 JSON、Avro manifest list 和 manifest。当前内核为 2.0.0；扩展版本与摘要以 bootstrap 清单为准，旧 `1c0c4c60` 只属于 1.4.3 的历史取证，不作为当前安装标识。
 

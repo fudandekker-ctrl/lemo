@@ -9,6 +9,7 @@ void require(bool ok, const char *message) {
 }
 Schema statement_query_schema(const BoundPlan &p) {
     validate_bound_plan(p);
+    if(p.native_query && !p.native_blocks.empty())return p.native_blocks.at(p.native_root-1).output_schema;
     if(p.graph){const auto id=p.graph->operators.outputs.front().node;for(const auto &n:p.graph->operators.nodes)if(n.id==id)return n.schema;}
     if (p.relational) return p.relational->output_schema;
     Schema schema;

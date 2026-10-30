@@ -1,6 +1,7 @@
 #include <limits>
 #include <cmath>
 #include "cspark/worker/local_plan.hpp"
+#include "cspark/native_planning/range.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include <set>
 #include <functional>
@@ -776,52 +777,9 @@ private:
                 return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function), std::move(args), nullptr);
             }
             if(contract.family==ScalarFamily::RangeBucket){
-                const auto buckets=e->children[3]->integer;
-                const bool descending=e->children[4]->integer,nulls_first=e->children[5]->integer;
-                d::vector<d::LogicalType> types;for(const auto &arg:args)types.push_back(arg->GetReturnType());
-                d::ScalarFunction function("cspark_range_bucket",types,d::LogicalType::BIGINT,
-                    [buckets,descending,nulls_first](d::DataChunk &input,d::ExpressionState &,d::Vector &result){
-                        result.SetVectorType(d::VectorType::FLAT_VECTOR);auto output=d::FlatVector::GetDataMutable<int64_t>(result);
-                        auto &validity=d::FlatVector::ValidityMutable(result);validity.SetAllValid(input.size());
-                        for(d::idx_t row=0;row<input.size();++row){
-                            const auto value=input.GetValue(0,row),low=input.GetValue(1,row),high=input.GetValue(2,row);
-                            if(buckets==1){output[row]=0;continue;}
-                            if(value.IsNull()){output[row]=nulls_first?0:buckets-1;continue;}
-                            long double fraction=0;
-                            if(!low.IsNull() && !high.IsNull()){
-                                if(value.type()==d::LogicalType::VARCHAR || value.type()==d::LogicalType::UUID || value.type()==d::LogicalType::BLOB){
-                                    // Pinned UUID canonical text has the same order as native UUID comparison.
-                                    auto text=[](const d::Value &v){return v.type()==d::LogicalType::UUID?v.ToString():d::StringValue::Get(v);};
-                                    const auto a=text(low),b=text(high),v=text(value);
-                                    size_t prefix=0;while(prefix<a.size() && prefix<b.size() && a[prefix]==b[prefix])++prefix;
-                                    auto ordinal=[&](const std::string &text){long double n=0;for(size_t i=0;i<8;++i)n=n*257+(prefix+i<text.size()?static_cast<unsigned char>(text[prefix+i])+1:0);return n;};
-                                    auto l=ordinal(a),h=ordinal(b);if(h>l)fraction=(ordinal(v)-l)/(h-l);
-                                }else{
-                                    auto number=[](const d::Value &v)->long double{
-                                        if(v.type()==d::LogicalType::TIME)return v.GetValue<d::dtime_t>().value;
-                                        if(v.type()==d::LogicalType::TIMESTAMP_TZ)return d::TimestampTZValue::Get(v).value;
-                                        if(v.type()==d::LogicalType::TIMESTAMP)return v.GetValue<d::timestamp_t>().value;
-                                        if(v.type()==d::LogicalType::DATE)return v.GetValue<d::date_t>().days;
-                                        return v.DefaultCastAs(d::LogicalType::DOUBLE).GetValue<double>();
-                                    };
-                                    const auto l=number(low),h=number(high),v=number(value);
-                                    if(std::isfinite(l) && std::isfinite(h) && h>l)fraction=(v-l)/(h-l);
-                                    else if(h!=l){
-                                        if(std::isnan(v))fraction=1;
-                                        else fraction=(std::atan(v)+std::acos(-1.0L)/2)/std::acos(-1.0L);
-                                    }
-                                }
-                            }
-                            if(std::isnan(fraction))fraction=1;
-                            fraction=std::max(0.0L,std::min(1.0L,fraction));if(descending)fraction=1-fraction;
-                            const auto slot=std::min<int64_t>(buckets-1,static_cast<int64_t>(fraction*buckets));
-                            output[row]=slot;
-                        }
-                    });
-                function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
-                return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(std::move(function)), std::move(args), nullptr);
+                auto function=native_range_bucket_function(args[0]->GetReturnType());
+                return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(std::move(function)),std::move(args),nullptr);
             }
-            if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)));
             if(contract.family==ScalarFamily::NullIf){
                 auto compared=comparison_expression("=",e->children[0],e->children[1]);
                 const auto common=type(compared->children[0]->type);
@@ -856,9 +814,13 @@ private:
                 result->GetChildrenMutable()=std::move(args);return std::move(result);
             }
             auto bind=[&](const std::string &name,d::vector<d::unique_ptr<d::Expression>> arguments){
-                d::ErrorData error;auto value=d::FunctionBinder(*connection_.context).BindScalarFunction("main",d::Identifier(name),std::move(arguments),error,true);
-                require(bool(value),"registered scalar function binding failed");return value;
+                return d::FunctionBinder(*connection_.context).BindScalarFunction(
+                    "main",d::Identifier(name),std::move(arguments),true);
             };
+            // Keep the separator-only compatibility call aligned with expression_sql:
+            // DuckDB requires one value, and ignores this typed NULL value.
+            if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)));
             // 2.0 binds DECIMAL precision as a non-NULL constant. Preserve
             // the adopted strict NULL result while still evaluating arguments.
             if(e->name=="trunc" && args.size()==2 && args[1]->IsFoldable() &&

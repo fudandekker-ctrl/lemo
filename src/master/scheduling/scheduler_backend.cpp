@@ -12,7 +12,10 @@ void NetworkSchedulerBackend::initialize(const std::vector<Endpoint> &workers, b
         try {
             NetworkClient client(endpoint, timeout_ms_);
             const auto incarnation = client.health();
-            nodes_.push_back({endpoint, incarnation, true, client.capacity(incarnation).slots});
+            const auto capacity = client.capacity(incarnation);
+            const auto inventory = client.inventory(incarnation);
+            nodes_.push_back({endpoint, incarnation, true, capacity.slots});
+            nodes_.back().task_protocol = inventory.task_protocol;
         } catch (const NetworkError &) { nodes_.push_back({endpoint, {}, false}); }
     }
     refresh();
@@ -44,7 +47,9 @@ void NetworkSchedulerBackend::refresh() {
                         return node.endpoint.str() == nodes_[i].endpoint.str() && node.incarnation == incarnation;
                     })) continue;
                 const auto capacity = client.capacity(incarnation);
+                const auto inventory = client.inventory(incarnation);
                 nodes_.push_back({nodes_[i].endpoint, incarnation, true, capacity.slots});
+                nodes_.back().task_protocol = inventory.task_protocol;
             } catch (const NetworkError &) {
                 // Direct endpoints have no Registry lease. Declare loss only
                 // after three consecutive periodic health failures, never from
@@ -69,12 +74,13 @@ void NetworkSchedulerBackend::refresh() {
             if (found==current.end()) {node.schedulable=false;node.outputs_lost=true;node.alive=false;continue;}
             node.schedulable=found->second->available;node.slots=found->second->worker.slots;
             node.task_status_updates=found->second->worker.task_status_updates;
+            node.task_protocol=found->second->worker.task_protocol;
             current.erase(found);
         }
         // Preserve deterministic member order and stable existing node indices.
         for (const auto &candidate:*snapshot) if (current.count(key(candidate.worker))) {
             const auto &worker=candidate.worker;
-            nodes_.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,candidate.available,false,worker.task_status_updates});
+            nodes_.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,candidate.available,false,worker.task_status_updates,worker.task_protocol});
         }
         return;
     }
@@ -94,8 +100,9 @@ void NetworkSchedulerBackend::refresh() {
         if (found == indexed.end()) {
             nodes_.push_back({worker.endpoint, worker.incarnation, true, worker.slots, worker.registration, true});
             nodes_.back().task_status_updates=worker.task_status_updates;
+            nodes_.back().task_protocol=worker.task_protocol;
             indexed.emplace(key(worker),nodes_.size()-1);
-        } else { auto &node=nodes_[found->second];node.schedulable=true;node.slots=worker.slots;node.task_status_updates=worker.task_status_updates; }
+        } else { auto &node=nodes_[found->second];node.schedulable=true;node.slots=worker.slots;node.task_status_updates=worker.task_status_updates;node.task_protocol=worker.task_protocol; }
     }
 }
 void NetworkSchedulerBackend::submit(size_t index, const RemoteTask &task) {
@@ -125,5 +132,20 @@ std::function<RemoteStatus()> NetworkSchedulerBackend::fetch_status(size_t index
 std::function<void()> NetworkSchedulerBackend::send_cancel(size_t index, TaskIdentity identity) {
     const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
     return [node, timeout, identity = std::move(identity)] { NetworkClient(node.endpoint, timeout).cancel(node.incarnation, identity); };
+}
+std::future<int> NetworkSchedulerBackend::submit_async(size_t index, const RemoteTask &task,
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
+    const auto node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).submit_async(node.incarnation, task, std::move(acquire), std::move(completed));
+}
+std::future<RemoteStatus> NetworkSchedulerBackend::status_async(size_t index, const TaskIdentity &identity,
+    std::function<void()> completed) {
+    const auto node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).status_async(node.incarnation, identity, std::move(completed));
+}
+std::future<RemoteStatus> NetworkSchedulerBackend::retire_async(size_t index, const TaskIdentity &identity,
+    bool fetch_status, std::function<void()> completed) {
+    const auto node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).retire_async(node.incarnation, identity, fetch_status, std::move(completed));
 }
 } // namespace cspark

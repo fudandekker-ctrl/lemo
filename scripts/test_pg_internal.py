@@ -61,6 +61,7 @@ def main():
     p.add_argument('binary', type=Path)
     p.add_argument('deps', type=Path)
     p.add_argument('module', type=Path)
+    p.add_argument('--native-planning', action='store_true')
     a = p.parse_args()
     assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
     binary, deps, module = a.binary.resolve(), a.deps.resolve(), a.module.resolve()
@@ -72,6 +73,18 @@ def main():
     client = None
     master_proxy = None
     pg_started = False
+
+    def connect_client():
+        connected = TaggedClient(sockets / '.s.PGSQL.55441')
+        try:
+            connected.socket.settimeout(15)
+            if a.native_planning:
+                _, errors, _, _ = connected.query('SET cspark.native_planning=on')
+                assert not errors, ('enable native planning', errors)
+            return connected
+        except BaseException:
+            connected.socket.close()
+            raise
 
     def run(command):
         result = subprocess.run(list(map(str, command)), text=True, capture_output=True, timeout=40)
@@ -191,8 +204,7 @@ def main():
             for name in ['orders', 'input', 'other']:
                 run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
                      '--schema', 'business', '--relation', name, '--source', name])
-            client = TaggedClient(sockets / '.s.PGSQL.55441')
-            client.socket.settimeout(15)
+            client = connect_client()
 
             def query(sql):
                 rows, errors, _, _ = client.query(sql)
@@ -216,6 +228,19 @@ def main():
             assert Counter(map(tuple, query('SELECT l.user_id,COUNT(*) FROM business.input l '
                                            'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id'))) == Counter([
                 ('1', '1'), ('2', '1')])
+            if a.native_planning:
+                for sql, expected_rows in [
+                    ('SELECT SUM(amount)+1 FROM business.input', [['41']]),
+                    ('SELECT SUM(amount) FROM business.input WHERE false', [[None]]),
+                    ('SELECT SUM(amount) FROM business.input WHERE user_id=2', [[None]]),
+                    ('SELECT s+1 FROM (SELECT SUM(amount) AS s FROM business.input) q', [['41']]),
+                    ('SELECT (SELECT SUM(amount) FROM business.input)', [['40']]),
+                    ('SELECT SUM(amount) OVER()+1 FROM business.input', [['41'], ['41'], ['41']]),
+                ]:
+                    assert query(sql) == expected_rows, sql
+                assert Counter(map(tuple, query('SELECT user_id,SUM(amount)+1 FROM business.input '
+                                                'GROUP BY user_id HAVING SUM(amount)>0'))) == Counter([
+                    ('1', '11'), (None, '31')])
             insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
             probe = root / 'portal-probe'
             probe.mkdir()
@@ -337,11 +362,21 @@ def main():
             for ep, counters in worker_stats.items():
                 assert all(counters[key] > 0 for key in
                            ('completed_attempts', 'source_bytes', 'exchange_bytes', 'bytes_sent')), (ep, counters)
-            for row in run([binary, 'cluster-members', endpoint]).splitlines()[1:]:
-                fields = shlex.split(row)
-                assert fields[8:10] == ['0', '0'], fields
+            # Query cleanup and the latest heartbeat inventory are independent.
+            # Require both Workers to converge, rather than treating a stale
+            # activity snapshot as an immediate resource leak.
+            for _ in range(350):
+                members = [shlex.split(row) for row in
+                           run([binary, 'cluster-members', endpoint]).splitlines()[1:]]
+                if len(members) == 2 and all(fields[4] == 'alive' and fields[8:10] == ['0', '0']
+                                             for fields in members):
+                    break
+                time.sleep(.02)
+            else:
+                raise AssertionError(('Worker occupancy did not drain', members))
             (root / 'multiprocess.json').write_text(json.dumps({
                 'topology': 'single_host_loopback', 'physical_multi_host': False,
+                'native_planning': a.native_planning,
                 'worker_pids': [worker.pid, second_worker.pid],
                 'worker_directories': [str(root / 'worker'), str(root / 'worker-second')],
                 'worker_stats': worker_stats,
@@ -413,8 +448,7 @@ def main():
             deadline = time.monotonic() + 15
             while client is None:
                 try:
-                    client = TaggedClient(sockets / '.s.PGSQL.55441')
-                    client.socket.settimeout(15)
+                    client = connect_client()
                 except (OSError, RuntimeError):
                     assert time.monotonic() < deadline, 'PG did not recover after backend SIGKILL'
                     time.sleep(.05)

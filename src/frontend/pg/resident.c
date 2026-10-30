@@ -31,6 +31,7 @@ static planner_hook_type old_planner;
 static post_parse_analyze_hook_type old_analyze;
 static ProcessUtility_hook_type old_utility;
 char *cspark_master_endpoint=NULL;
+bool cspark_native_planning=true;
 static char *last_write_operation=NULL;
 int cspark_partition_count=2,cspark_batch_rows=256,cspark_batch_bytes=262144;
 void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("cspark: %s",message)));}
@@ -86,7 +87,9 @@ static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
     if(!cspark_pg_business(q)){
         if(q->commandType!=CMD_UTILITY)cspark_pg_local_guard((Node *)q,NULL);return;
     }
-    cspark_pg_check_parameters(q);cspark_pg_convert_query(pstate,q);
+    cspark_pg_check_parameters(q);
+    if(!cspark_native_planning)cspark_pg_unsupported("new business preparation requires native planning; legacy planning is retired");
+    cspark_pg_prepare_native_query(pstate,q);
 }
 /* Acquire metadata without a PG API call on a C++ stack. */
 void *cspark_pg_read_sources(const char **names,uint32_t count) {
@@ -102,6 +105,25 @@ void *cspark_pg_read_sources(const char **names,uint32_t count) {
         if(state<0)cspark_pg_abi_error(&error);
         context=cspark_pg_context(response,&error);if(!context)cspark_pg_abi_error(&error);
     }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();return context;
+}
+/* Request and RPC ownership remain on the PG side across interrupt/error
+ * longjmps. The C++ helper thread never calls PostgreSQL APIs. */
+void *cspark_pg_describe_native(const CsparkPgQuery *query) {
+    void *volatile request=NULL;void *volatile rpc=NULL;void *volatile result=NULL;CsparkPgError error;
+    if(!cspark_master_endpoint || !*cspark_master_endpoint)cspark_pg_unsupported("cspark.master_endpoint is not configured");
+    PG_TRY();{
+        int state;const char *response=NULL;
+        request=cspark_pg_adapt_native_analysis(query,&error);if(!request)cspark_pg_abi_error(&error);
+        rpc=cspark_pg_describe_native_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),cspark_pg_plan_wire(request),&error);
+        if(!rpc)cspark_pg_abi_error(&error);
+        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){uint64 wait_started=cspark_pg_phase_clock();
+            wait_source_rpc(rpc);cspark_pg_phase_record("native_describe_rpc_wait",wait_started);}
+        if(state<0)cspark_pg_abi_error(&error);
+        result=cspark_pg_native_analysis_result(response,&error);if(!result)cspark_pg_abi_error(&error);
+    }PG_FINALLY();{
+        if(rpc)cspark_pg_rpc_free(rpc);
+        if(request)cspark_pg_plan_free(request);
+    }PG_END_TRY();return result;
 }
 /* Local compatibility is limited to system metadata and built-in session
  * expressions. Inspect nested queries before PG can inline user functions. */
@@ -188,6 +210,7 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
     return cspark_pg_plan_business(query,text,options,params,old_planner);
 }
 void _PG_init(void){
+    DefineCustomBoolVariable("cspark.native_planning","Require native planning for new business queries",NULL,&cspark_native_planning,true,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.partitions","Business query partitions",NULL,&cspark_partition_count,2,1,10000,PGC_USERSET,0,NULL,NULL,NULL);

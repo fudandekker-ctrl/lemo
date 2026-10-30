@@ -12,20 +12,20 @@ struct Materialization;
 // Original execution.plan is retained. The first immutable task revision keeps
 // its historical format; later revisions form a bounded, replayed proof chain.
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
-    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary = nullptr);
+    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary = nullptr, const NativeAdaptiveInspector &inspector = {});
 // Append a fenced decision to the committed effective plan. False means the
 // bounded revision budget is full; no changed tasks may be activated then.
 bool save_adaptive_result_plan(const std::filesystem::path &directory, const ExecutionPlan &current,
     const Materialization &source, const CoalescedResultPlan &decision, const std::vector<AttemptCheckpoint> &attempts,
-    const Materialization *secondary = nullptr);
+    const Materialization *secondary = nullptr, const NativeAdaptiveInspector &inspector = {});
 std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
-    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts);
+    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts, const NativeAdaptiveInspector &inspector = {});
 // Query-local append authority for a fresh, exclusively owned execution. Checks
 // each new decision against the current plan without replaying prior decisions.
 // Recovery continues to use load_coalesced_result_plan and its complete proofs.
 class AdaptivePlanWriter {
 public:
-    AdaptivePlanWriter(std::filesystem::path directory, const ExecutionPlan &original, std::string query);
+    AdaptivePlanWriter(std::filesystem::path directory, const ExecutionPlan &original, std::string query, NativeAdaptiveInspector inspector = {});
     AdaptivePlanWriter(const AdaptivePlanWriter &) = delete;
     AdaptivePlanWriter &operator=(const AdaptivePlanWriter &) = delete;
     ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
@@ -38,13 +38,14 @@ private:
     // Decoded committed bytes own an independent expression graph, so even a
     // caller retaining a mutable expression alias cannot change this snapshot.
     ExecutionPlan current_state_;
+    NativeAdaptiveInspector native_inspector_;
     uint64_t bytes_ = 0;
     uint32_t records_ = 0;
 };
 // Live query authority: validates adaptive revisions without recovery records.
 class AdaptivePlanState {
 public:
-    AdaptivePlanState(const ExecutionPlan &original, std::string query);
+    AdaptivePlanState(const ExecutionPlan &original, std::string query, NativeAdaptiveInspector inspector = {});
     ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
     bool append(const ExecutionPlan &current, const Materialization &source,
         const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
@@ -52,6 +53,7 @@ public:
 private:
     std::string query_, original_sha256_;
     ExecutionPlan current_state_;
+    NativeAdaptiveInspector native_inspector_;
     uint64_t bytes_ = 0;
     uint32_t revisions_ = 0;
 };

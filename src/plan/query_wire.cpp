@@ -346,7 +346,13 @@ BoundOperatorGraph from_wire(const wire::BoundOperatorGraph &value) {
     return decoded;
 }
 wire::BoundPlan to_wire(const BoundPlan &value) {
+    validate_bound_plan(value);
     wire::BoundPlan result;
+    if(value.native_query) {
+        auto payload=encode_bound_plan(value);
+        if(payload.size()>512*1024)throw std::invalid_argument("native plan exceeds RPC budget");
+        result.set_native_plan(std::move(payload));return result;
+    }
     result.set_format_version(value.format_version);
     result.set_semantic_version(value.semantic_version);
     result.set_source_name(value.source_name);
@@ -358,6 +364,15 @@ wire::BoundPlan to_wire(const BoundPlan &value) {
     return result;
 }
 BoundPlan from_wire(const wire::BoundPlan &value) {
+    if(!value.native_plan().empty()) {
+        if(value.native_plan().size()>512*1024 || value.format_version() || value.semantic_version() ||
+           !value.source_name().empty() || value.has_snapshot() || value.source_schema_size() ||
+           value.nodes_size() || value.has_relational() || value.has_graph())
+            throw std::invalid_argument("invalid mixed native plan RPC envelope");
+        auto decoded=decode_bound_plan(value.native_plan());
+        if(!decoded.native_query)throw std::invalid_argument("native RPC payload contains historical plan");
+        return decoded;
+    }
     BoundPlan decoded{};
     decoded.format_version = value.format_version();
     decoded.semantic_version = value.semantic_version();

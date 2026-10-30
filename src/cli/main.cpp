@@ -13,7 +13,13 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/frontend/sql.hpp"
+#include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/historical_execution.hpp"
 #include "cspark/plan/bound_plan.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/optimizer.hpp"
+#include <set>
+#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/table/scan.hpp"
@@ -251,6 +257,7 @@ void run_sql_cli(int argc, char **argv) {
     cspark::NetworkOptions options;
     std::string sql, request_id, s3_prefix;
     fs::path write_directory, bound_plan_path;
+    bool historical_plan=false;
     int64_t snapshot_id = 0, timestamp_ms = 0;
     const auto positive = [](const std::string &value) {
         int64_t number = 0;
@@ -263,6 +270,8 @@ void run_sql_cli(int argc, char **argv) {
     cspark::JoinStrategy strategy = cspark::JoinStrategy::Auto;
     cspark::ScanPlanningOptions scan;
     cspark::RelationalOptimizerOptions optimizer;
+    cspark::NativeOptimizerOptions native_optimizer;
+    std::set<std::string> explicit_legacy_optimizer;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");
@@ -279,10 +288,17 @@ void run_sql_cli(int argc, char **argv) {
             const auto equal=value.find('=');
             if(equal==std::string::npos || (value.substr(equal+1)!="on" && value.substr(equal+1)!="off"))throw std::invalid_argument("--optimizer-rule requires NAME=on|off");
             cspark::set_optimizer_rule(optimizer,value.substr(0,equal),value.substr(equal+1)=="on");
+            explicit_legacy_optimizer.insert(value.substr(0,equal));
+        }
+        else if (key == "--native-optimizer-rule") {
+            const auto equal=value.find('=');
+            if(equal==std::string::npos || (value.substr(equal+1)!="on" && value.substr(equal+1)!="off"))throw std::invalid_argument("--native-optimizer-rule requires NAME=on|off");
+            cspark::set_native_optimizer_rule(native_optimizer,value.substr(0,equal),value.substr(equal+1)=="on");
         }
         else if (key == "--projection-normalization") {
             if(value!="on" && value!="off")throw std::invalid_argument("--projection-normalization requires on or off");
             optimizer.projection_normalization=value=="on";
+            explicit_legacy_optimizer.insert("projection-normalization");
         }
         else if (key == "--aqe-rule") {
             const auto equal = value.find('=');
@@ -313,7 +329,7 @@ void run_sql_cli(int argc, char **argv) {
             if (equal == std::string::npos || equal == 0 || equal + 1 == value.size())
                 throw std::invalid_argument("table registration requires name=file");
             tables[value.substr(0, equal)].files.push_back(value.substr(equal + 1));
-        } else if (!insert && key == "--bound-plan" && bound_plan_path.empty() && !value.empty()) { bound_plan_path = value; }
+        } else if (!insert && (key == "--bound-plan" || key == "--historical-bound-plan") && bound_plan_path.empty() && !value.empty()) { bound_plan_path = value; historical_plan=key=="--historical-bound-plan"; }
         else if (key == "--sql" && !sql_set) { sql = value; sql_set = true; }
         else if (key == "--worker" && !explain) workers.push_back(cspark::Endpoint::parse(value));
         else if (key == "--advertise-host" && !explain && !host_set) { options.advertise_host = value; host_set = true; }
@@ -393,12 +409,25 @@ void run_sql_cli(int argc, char **argv) {
     const auto compiled = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            return cspark::compile_feedback_query(*public_plan, tables, count, strategy, scan, optimizer);
+            if(historical_plan) {
+                if(!native_optimizer.rules.empty())throw std::invalid_argument("--native-optimizer-rule requires native planning");
+                return cspark::compile_historical_saved_plan(*public_plan,tables,count,strategy,scan,optimizer);
+            }
+            if(public_plan->native_query){
+                if(!explicit_legacy_optimizer.empty())throw std::invalid_argument("legacy optimizer rule is not supported for native planning: "+*explicit_legacy_optimizer.begin()+"; use --native-optimizer-rule for fixed DuckDB rules");
+                const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                return cspark::CompiledQuery(cspark::compile_native_entry(*public_plan,tables,count,native_options));
+            }
+            if(!native_optimizer.rules.empty())throw std::invalid_argument("--native-optimizer-rule requires native planning");
+            throw std::invalid_argument("normal --bound-plan requires native query; use --historical-bound-plan for historical execution or bound-plan-show for display");
         }
+        if(!explicit_legacy_optimizer.empty())throw std::invalid_argument("legacy optimizer rules are not supported for native SQL; use --native-optimizer-rule");
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        return cspark::compile_feedback_query(logical, tables, count, strategy, scan, optimizer);
+        return cspark::CompiledQuery(cspark::compile_native_entry(logical,tables,count,cspark::native_entry_options(strategy,scan,native_optimizer)));
     }();
+    options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
+    if (strategy == cspark::JoinStrategy::Shuffle) options.aqe_rules.broadcast = false;
     const auto &plan = compiled.plan;
     std::cout << cspark::describe_plan(plan);
     if (!explain) {
@@ -440,6 +469,9 @@ void run_plan_cli(int argc, char **argv) {
 int main(int argc, char **argv) {
     try {
         const auto executable = fs::canonical(argv[0]);
+        if(argc==3 && std::string(argv[1])=="bound-plan-show") {
+            std::cout<<cspark::encode_bound_plan(cspark::read_bound_plan(argv[2]));return 0;
+        }
         if (cspark::run_open_table_cli(argc, argv)) return 0;
         if (cspark::run_metadata_cli(argc, argv)) return 0;
         if (cspark::run_internal_cli(argc, argv)) return 0;
@@ -688,7 +720,9 @@ int main(int argc, char **argv) {
                       << "  cspark self-test OUTPUT_DIRECTORY\n";
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
-                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
+                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--join-strategy auto|shuffle|broadcast-right] [--optimizer-rule NAME=on|off] [--native-optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
+                      << "  cspark bound-plan-show FILE\n"
+                      << "  cspark explain|sql [NEW_JOB_DIRECTORY] --historical-bound-plan FILE [SOURCE OPTIONS]\n"
                       << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME|--external-iceberg NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

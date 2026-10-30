@@ -116,6 +116,39 @@ LegacyTaskComputation from_wire(const wire::LegacyTaskComputation &value) {
     for (const auto &item : value.right_input_schema()) decoded.right_input_schema.push_back(from_wire(item));
     return decoded;
 }
+namespace {
+void native_key_to_wire(const NativeTopNKey &key,wire::NativeTopNKey &out) {
+    out.set_column_index(key.column_index);out.set_descending(key.descending);out.set_nulls_first(key.nulls_first);
+}
+NativeTopNKey native_key_from_wire(const wire::NativeTopNKey &key) {return {key.column_index(),key.descending(),key.nulls_first()};}
+wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value) {
+    validate_native_task_fragment(value);
+    wire::NativeTaskFragment out;
+    out.set_format_version(value.format_version);out.set_engine_version(value.engine_version);out.set_build_id(value.build_id);out.set_payload(value.payload);
+    for(const auto &source:value.sources){auto *item=out.add_sources();item->set_port(source.port);item->set_identity(source.identity);for(const auto &field:source.schema)*item->add_schema()=to_wire(field);}
+    for(const auto &field:value.output_schema)*out.add_output_schema()=to_wire(field);
+    auto *partition=out.mutable_partitioning();partition->set_scope(static_cast<wire::NativePartitionScopeValue>(value.partitioning.scope));
+    for(const auto &key:value.partitioning.keys){auto *item=partition->add_keys();item->set_port(key.port);item->set_field(key.field);}
+    if(value.partitioning.broadcast){auto *broadcast=partition->mutable_broadcast();broadcast->set_build_port(value.partitioning.broadcast->build_port);broadcast->set_probe_port(value.partitioning.broadcast->probe_port);}
+    out.set_state_codec(value.state_codec);out.set_composition(value.composition);out.set_window(value.window);out.set_window_frames(value.window_frames);out.set_any_join(value.any_join);out.set_set_operations(value.set_operations);out.set_window_values(value.window_values);out.set_subqueries(value.subqueries);out.set_values(value.values);out.set_window_ranges(value.window_ranges);out.set_generators(value.generators);out.set_join_keys(value.join_keys);
+    if(value.topn){auto *topn=out.mutable_topn();topn->set_role(static_cast<wire::NativeTopNRoleValue>(value.topn->role));topn->set_limit(value.topn->limit);topn->set_offset(value.topn->offset);for(const auto &key:value.topn->keys)native_key_to_wire(key,*topn->add_keys());}
+    if(value.range){auto *range=out.mutable_range();range->set_role(static_cast<wire::NativeRangeRoleValue>(value.range->role));range->set_buckets(value.range->buckets);range->set_data_port(value.range->data_port);range->set_bounds_port(value.range->bounds_port);range->set_bucket_column(value.range->bucket_column);for(const auto &key:value.range->keys)native_key_to_wire(key,*range->add_keys());}
+    return out;
+}
+NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
+    if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
+    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>128 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
+    NativeTaskFragment out;out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
+    for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
+    for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));
+    out.partitioning.scope=static_cast<NativePartitionScope>(value.partitioning().scope());for(const auto &key:value.partitioning().keys())out.partitioning.keys.push_back({key.port(),key.field()});
+    if(value.partitioning().has_broadcast())out.partitioning.broadcast=NativeBroadcastJoin{value.partitioning().broadcast().build_port(),value.partitioning().broadcast().probe_port()};
+    out.state_codec=value.state_codec();out.composition=value.composition();out.window=value.window();out.window_frames=value.window_frames();out.any_join=value.any_join();out.set_operations=value.set_operations();out.window_values=value.window_values();out.subqueries=value.subqueries();out.values=value.values();out.window_ranges=value.window_ranges();out.generators=value.generators();out.join_keys=value.join_keys();
+    if(value.has_topn()){const auto &item=value.topn();if(!wire::NativeTopNRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native TopN role");NativeTopNContract topn;topn.role=static_cast<NativeTopNRole>(item.role());topn.limit=item.limit();topn.offset=item.offset();for(const auto &key:item.keys())topn.keys.push_back(native_key_from_wire(key));out.topn=std::move(topn);}
+    if(value.has_range()){const auto &item=value.range();if(!wire::NativeRangeRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native Range role");NativeRangeContract range;range.role=static_cast<NativeRangeRole>(item.role());range.buckets=item.buckets();range.data_port=item.data_port();range.bounds_port=item.bounds_port();range.bucket_column=item.bucket_column();for(const auto &key:item.keys())range.keys.push_back(native_key_from_wire(key));out.range=std::move(range);}
+    validate_native_task_fragment(out);return out;
+}
+}
 wire::TaskSpec to_wire(const TaskSpec &value) {
     wire::TaskSpec result;
     *result.mutable_identity() = to_wire(value.identity);
@@ -127,6 +160,7 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     *result.mutable_legacy() = to_wire(value.legacy);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
+    if(value.native_fragment)*result.mutable_native_fragment()=native_to_wire(*value.native_fragment);
     return result;
 }
 TaskSpec from_wire(const wire::TaskSpec &value) {
@@ -141,6 +175,8 @@ TaskSpec from_wire(const wire::TaskSpec &value) {
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
     decoded.legacy = from_wire(value.legacy());
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());
+    if(value.has_native_fragment())decoded.native_fragment=native_from_wire(value.native_fragment());
+    validate_task_spec(decoded);
     return decoded;
 }
 wire::OutputFile to_wire(const OutputFile &value) {

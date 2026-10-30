@@ -1,0 +1,214 @@
+#include "cspark/native_planning/task.hpp"
+#include <duckdb/main/relation.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/tableref/emptytableref.hpp>
+#include <stdexcept>
+#include <algorithm>
+
+namespace cspark {
+namespace {
+namespace d = duckdb;
+d::LogicalType native_type(DataType type) {
+    switch (type.kind) {
+    case TypeKind::BigInt: return d::LogicalType::BIGINT;
+    case TypeKind::Decimal: return d::LogicalType::DECIMAL(type.precision, type.scale);
+    case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
+    case TypeKind::Varchar: return d::LogicalType::VARCHAR;
+    case TypeKind::Date: return d::LogicalType::DATE;
+    case TypeKind::Integer: return d::LogicalType::INTEGER;
+    case TypeKind::Double: return d::LogicalType::DOUBLE;
+    case TypeKind::SmallInt: return d::LogicalType::SMALLINT;
+    case TypeKind::Float: return d::LogicalType::FLOAT;
+    case TypeKind::Uuid: return d::LogicalType::UUID;
+    case TypeKind::Blob: return d::LogicalType::BLOB;
+    case TypeKind::Timestamp: return d::LogicalType::TIMESTAMP;
+    case TypeKind::Time: return d::LogicalType::TIME;
+    case TypeKind::TimestampTz: return d::LogicalType::TIMESTAMP_TZ;
+    case TypeKind::TinyInt: return d::LogicalType::TINYINT;
+    case TypeKind::UTinyInt: return d::LogicalType::UTINYINT;
+    case TypeKind::USmallInt: return d::LogicalType::USMALLINT;
+    case TypeKind::UInteger: return d::LogicalType::UINTEGER;
+    case TypeKind::UBigInt: return d::LogicalType::UBIGINT;
+    }
+    throw std::invalid_argument("unsupported native task type");
+}
+NativeFragmentSource native_source(const NativeTaskSource &source) {
+    NativeFragmentSource result; result.port = source.port; result.identity = source.identity;
+    for (const auto &field : source.schema) {
+        result.names.push_back(field.name); result.types.push_back(native_type(field.type));
+    }
+    return result;
+}
+NativeFragment native_fragment(const NativeTaskFragment &fragment) {
+    NativeFragment result; result.format_version = 1; result.engine_version = fragment.engine_version;
+    result.payload = fragment.payload;
+    for (const auto &field : fragment.output_schema) {
+        result.names.push_back(field.name); result.types.push_back(native_type(field.type));
+    }
+    if (fragment.format_version >= 2) {
+        result.partitioning = fragment.partitioning;
+        for (auto &key : result.partitioning->keys) {
+            const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(), [&](const auto &s) { return s.port == key.port; });
+            const auto field = std::find_if(source->schema.begin(), source->schema.end(), [&](const auto &f) { return f.id == key.field; });
+            key.field = static_cast<uint32_t>(field - source->schema.begin());
+        }
+    }
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==18) && fragment.state_codec);
+    result.topn=fragment.topn;result.range=fragment.range;
+    result.composition=fragment.composition;
+    result.window=fragment.window;
+    result.window_frames=fragment.window_frames;
+    result.window_values=fragment.window_values;
+    result.window_ranges=fragment.window_ranges;
+    result.values=fragment.values;
+    result.subqueries=fragment.subqueries;
+    result.generators=fragment.generators;
+    result.join_keys=fragment.join_keys;
+    result.any_join=fragment.any_join;
+    result.set_operations=fragment.set_operations;
+    return result;
+}
+} // namespace
+NativeFragmentSource native_source_definition(const NativeTaskSource &source) {
+    return native_source(source);
+}
+Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
+    Schema result;
+    for (const auto &type : types) {
+        std::optional<DataType> mapped;
+        if (type.id() == d::LogicalTypeId::DECIMAL) {
+            DataType decimal{TypeKind::Decimal, d::DecimalType::GetWidth(type), d::DecimalType::GetScale(type)};
+            if (native_type(decimal) == type) mapped = decimal;
+        } else for (unsigned kind = 0; kind <= unsigned(TypeKind::Last); ++kind) {
+            if (kind == unsigned(TypeKind::Decimal)) continue;
+            DataType candidate{static_cast<TypeKind>(kind), 0, 0};
+            if (native_type(candidate) == type) { mapped = candidate; break; }
+        }
+        if (!mapped) throw std::invalid_argument("unsupported native intermediate type: " + type.ToString());
+        const auto id = static_cast<uint32_t>(result.size() + 1);
+        result.push_back({id, "__cspark_col_" + std::to_string(id), *mapped, true});
+    }
+    validate_schema(result);
+    return result;
+}
+NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
+    std::vector<NativeTaskSource> sources, Schema output_schema) {
+    NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
+        fragment.payload, std::move(sources), std::move(output_schema), {}};
+    if (fragment.partitioning) {
+        result.format_version = fragment.partitioning->scope==NativePartitionScope::HashJoinAggregate?4:fragment.state_codec?3:2;
+        result.partitioning = *fragment.partitioning;
+        for (auto &key : result.partitioning.keys) {
+            const auto source = std::find_if(result.sources.begin(), result.sources.end(), [&](const auto &s) { return s.port == key.port; });
+            if (source == result.sources.end() || key.field >= source->schema.size())
+                throw std::invalid_argument("native partition source mismatch");
+            key.field = source->schema[key.field].id;
+        }
+    }
+    if(fragment.topn){result.format_version=5;result.topn=fragment.topn;result.state_codec=fragment.state_codec;}
+    if(fragment.composition){result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct?7:6;result.composition=true;result.state_codec=fragment.state_codec;}
+    if(fragment.window){result.format_version=fragment.window_frames?9:8;result.window_frames=fragment.window_frames;result.window=true;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.any_join){result.format_version=10;result.any_join=true;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.set_operations){result.format_version=11;result.set_operations=true;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.window_values){result.format_version=12;result.window_values=true;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.window_ranges){result.format_version=13;result.window_ranges=true;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.values){result.format_version=14;result.values=true;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.subqueries){result.format_version=15;result.subqueries=true;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.generators){result.format_version=16;result.generators=true;result.subqueries=fragment.subqueries;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.join_keys){result.format_version=17;result.join_keys=true;result.generators=fragment.generators;result.subqueries=fragment.subqueries;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
+    if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin)result.format_version=18;
+    if(fragment.range){result.format_version=19;result.range=fragment.range;}
+    validate_native_task_fragment(result);
+    const auto expected = native_fragment(result);
+    if (expected.names != fragment.names || expected.types != fragment.types)
+        throw std::invalid_argument("native task output schema differs from compiled signature");
+    return result;
+}
+NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
+    validate_native_task_fragment(fragment);std::vector<NativeFragmentInput> inputs;
+    for(const auto &source:fragment.sources) {
+        auto definition=native_source(source);register_native_fragment_source(connection,definition);
+        inputs.push_back({std::move(definition),connection.TableFunction(native_source_function(source.port))->GetQueryNode()});
+    }
+    NativeLogicalPlan result;
+    result.root=restore_native_fragment(connection,native_fragment(fragment),inputs);
+    for(const auto &field:fragment.output_schema){result.names.emplace_back(field.name);result.types.push_back(native_type(field.type));}
+    return result;
+}
+d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs) {
+    validate_native_task_fragment(fragment);
+    std::vector<NativeFragmentInput> bindings;
+    for (const auto &source : fragment.sources) {
+        auto definition = native_source(source);
+        register_native_fragment_source(connection, definition);
+        const NativeFileInput *input = nullptr;
+        for (const auto &candidate : inputs) if (candidate.port == source.port) {
+            if (input) throw std::invalid_argument("duplicate native file input");
+            input = &candidate;
+        }
+        if (!input || (input->empty ? !input->locations.empty() : input->locations.empty()))
+            throw std::invalid_argument("invalid native file input");
+        if(!input->ranges.empty() && input->ranges.size()!=input->locations.size())
+            throw std::invalid_argument("native range binding count mismatch");
+        for(const auto &range:input->ranges)if(range && (input->empty || range->begin>=range->end || range->end>uint64_t(INT64_MAX)))
+            throw std::invalid_argument("invalid native range binding");
+        d::unique_ptr<d::QueryNode> query;
+        if (input->empty) {
+            auto select = d::make_uniq<d::SelectNode>();
+            select->from_table = d::make_uniq<d::EmptyTableRef>();
+            select->where_clause = d::ConstantExpression::Boolean(false);
+            for (size_t i = 0; i < definition.types.size(); ++i) {
+                auto expression = d::ConstantExpression::FromValue(d::Value(definition.types[i]));
+                expression->SetAlias(d::Identifier(definition.names[i]));
+                select->select_list.push_back(std::move(expression));
+            }
+            query = std::move(select);
+        } else {
+            const bool ranged=std::any_of(input->ranges.begin(),input->ranges.end(),[](const auto &range){return bool(range);});
+            d::vector<d::Value> paths;
+            std::vector<d::shared_ptr<d::Relation>> parts;
+            for(size_t index=0;index<input->locations.size();++index) {
+                const auto &path=input->locations[index];
+                if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
+                const auto range=input->ranges.empty()?std::optional<ParquetReadRange>{}:input->ranges[index];
+                d::named_parameter_map_t options;
+                if(range) {
+                    for(const auto &name:definition.names) {
+                        auto folded=name;for(auto &c:folded)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+                        if(folded=="file_row_number")throw std::invalid_argument("native range ordinal name collision");
+                    }
+                    options["file_row_number"]=d::Value::BOOLEAN(true);
+                }
+                auto part=connection.TableFunction("read_parquet",{d::Value(path)},options);
+                const auto &columns=part->Columns();
+                if(columns.size()!=definition.types.size()+(range?1:0))throw std::invalid_argument("native file physical schema width mismatch");
+                for(size_t column=0;column<definition.types.size();++column)
+                    if(columns[column].Name()!=definition.names[column] || columns[column].Type()!=definition.types[column])
+                        throw std::invalid_argument("native file physical schema mismatch");
+                if(range) {
+                    part=part->Filter("file_row_number >= "+std::to_string(range->begin)+" AND file_row_number < "+std::to_string(range->end));
+                    std::string projection;
+                    for(const auto &name:definition.names){if(!projection.empty())projection+=", ";projection+=sql_identifier(name);}
+                    part=part->Project(projection);
+                }
+                if(ranged)parts.push_back(std::move(part));
+                paths.emplace_back(path);
+            }
+            if(ranged) {
+                while(parts.size()>1) {
+                    const auto count=parts.size();
+                    for(size_t index=0;index<count;index+=2)
+                        parts[index/2]=index+1<count?parts[index]->Union(parts[index+1]):std::move(parts[index]);
+                    parts.resize((count+1)/2);
+                }
+                query=parts.front()->GetQueryNode();
+            } else query=connection.TableFunction("read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(paths))})->GetQueryNode();
+        }
+        bindings.push_back({std::move(definition), std::move(query)});
+    }
+    if (bindings.size() != inputs.size()) throw std::invalid_argument("unused native file input");
+    return restore_native_fragment(connection, native_fragment(fragment), bindings);
+}
+} // namespace cspark

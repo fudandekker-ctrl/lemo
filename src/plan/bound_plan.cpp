@@ -1,6 +1,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/bound_semantics.hpp"
 #include "source_binding_validation.hpp"
+#include "cspark/common/wire_text.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -145,6 +146,20 @@ BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
     seed.nodes={scan,project};validate_bound_plan(seed);return seed;
 }
 void validate_bound_plan(const BoundPlan &p) {
+    require(!p.native_analysis_only,"native analysis template is not executable");
+    if(p.native_query && (p.native_query_version>=9 && p.native_query_version<=23)){validate_native_composition(p);return;}
+    require(p.native_blocks.empty() && !p.native_root,"composition metadata requires native v9");
+    require(p.native_query || (!p.native_aggregation && p.native_groups.empty() && !p.native_having && p.native_order.empty() && !p.native_has_slice && !p.native_limit && !p.native_offset && p.native_join_kind==NativeJoinKind::Inner && p.native_joins.empty() && !p.native_join_root),"native metadata on ordinary plan");
+    if (p.native_query) {
+        require(p.native_query_version == 1 || p.native_query_version == 2 || p.native_query_version == 3 || p.native_query_version == 4 || p.native_query_version == 5 || p.native_query_version == 6 || p.native_query_version == 7 || p.native_query_version == 8, "native Query version");
+        require(p.native_query_version==8 || (p.native_joins.empty() && !p.native_join_root),"Join tree requires native v8");
+        require(p.native_query_version>=5 || (p.native_order.empty() && !p.native_has_slice && !p.native_limit && !p.native_offset),"terminal fields require native v5");
+        require(p.native_query_version==7 ? (p.native_join_kind==NativeJoinKind::Right || p.native_join_kind==NativeJoinKind::Full) : p.native_query_version==6 ? p.native_join_kind==NativeJoinKind::Left : p.native_join_kind==NativeJoinKind::Inner,"native Join kind/version mismatch");
+        require(p.format_version == 3 && p.relational && !p.relational->group_key, "native Query requires a relational SELECT");
+        for (const auto &projection : p.relational->projections)
+            require(projection.aggregate == AggregateFunction::None, "native Query aggregate unsupported");
+        if(p.native_query_version>=2){validate_relational_bound_plan(p);return;}
+    }
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7){validate_graph_bound_plan(p);return;}
     require(!p.graph,"operator graph on legacy plan");
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
@@ -194,6 +209,13 @@ void validate_bound_plan(const BoundPlan &p) {
     }
 }
 std::string encode_bound_plan(const BoundPlan &p) {
+    require(!p.native_analysis_only,"native analysis template cannot be encoded as executable plan");
+    if (p.native_query) {
+        if(p.native_query_version>=2){validate_bound_plan(p);std::ostringstream out;
+            out<<"CSPARK_NATIVE_QUERY "<<p.native_query_version<<' '<<std::quoted((p.native_query_version>=9 && p.native_query_version<=23)?encode_native_composition(p):encode_relational_bound_plan(p));return out.str();}
+        validate_bound_plan(p); auto value = p; value.native_query = false;
+        std::ostringstream out; out << "CSPARK_NATIVE_QUERY 1 " << std::quoted(encode_bound_plan(value)); return out.str();
+    }
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7)return encode_graph_bound_plan(p);
     if(p.format_version==3)return encode_relational_bound_plan(p);
     validate_bound_plan(p); std::ostringstream out;
@@ -225,6 +247,19 @@ std::string encode_bound_plan(const BoundPlan &p) {
     out << "end\n"; return out.str();
 }
 BoundPlan decode_bound_plan(const std::string &text) {
+    if (text.rfind("CSPARK_NATIVE_QUERY", 0) == 0) {
+        require(text.size() <= 4 * 1024 * 1024 && text.find('\0') == std::string::npos, "native Query envelope limit/NUL");
+        std::istringstream in(text); std::string magic, version; in >> magic >> version;
+        require(magic == "CSPARK_NATIVE_QUERY" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "6" || version == "7" || version == "8" || version == "9" || version == "10" || version == "11" || version == "12" || version == "13" || version == "14" || version == "15" || version == "16" || version == "17" || version == "18" || version == "19" || version == "20" || version == "21" || version == "22" || version == "23"), "native Query envelope version");
+        const auto payload = wire_text::quoted(in); wire_text::finish(in);
+        if(version=="9" || version=="10" || version=="11" || version=="12" || version=="13" || version=="14" || version=="15" || version=="16" || version=="17" || version=="18" || version=="19" || version=="20" || version=="21" || version=="22" || version=="23"){auto result=decode_native_composition(payload);require(result.native_query_version==std::stoul(version),"native composition envelope version mismatch");return result;}
+        if(version=="2" || version=="3" || version=="4" || version=="5" || version=="6" || version=="7" || version=="8"){
+            require(payload.rfind(version=="8"?"CSPARK_NATIVE_VALUES 7":version=="7"?"CSPARK_NATIVE_VALUES 6":version=="6"?"CSPARK_NATIVE_VALUES 5":version=="5"?"CSPARK_NATIVE_VALUES 4":version=="4"?"CSPARK_NATIVE_VALUES 3":version=="2"?"CSPARK_NATIVE_VALUES 1":"CSPARK_NATIVE_VALUES 2",0)==0,"native Query v2 value format");
+            return decode_relational_bound_plan(payload);
+        }
+        require(payload.rfind("CSPARK_BOUND_PLAN 3", 0) == 0, "native Query requires flat value description");
+        auto result = decode_bound_plan(payload); result.native_query = true; validate_bound_plan(result); return result;
+    }
     require(text.size() <= 4 * 1024 * 1024, "protocol exceeds 4 MiB"); Reader r(text); BoundPlan p;
     r.tag("CSPARK_BOUND_PLAN"); p.format_version = r.number(); if(p.format_version==3)return decode_relational_bound_plan(text);
     if(p.format_version==4 || p.format_version==5 || p.format_version==6 || p.format_version==7)return decode_graph_bound_plan(text);

@@ -3,7 +3,7 @@ import struct
 from test_pg_custom_scan import packet
 
 
-def check_parameters(client,query,failed,stats,empty_registry):
+def check_parameters(client,query,failed,stats,empty_registry,native=False):
     def parse(name,sql,types=()):
         body=name.encode()+b'\0'+sql.encode()+b'\0'+struct.pack('!H',len(types))+b''.join(struct.pack('!I',t) for t in types)
         client.socket.sendall(packet(b'P',body)+packet(b'S'))
@@ -58,10 +58,27 @@ def check_parameters(client,query,failed,stats,empty_registry):
     # PG numeric wire: ndigits, weight, sign, dscale, base-10000 digits.
     bound('p_numeric',[struct.pack('!hhhhH',1,0,0,0,1)],[['428429']],(1,))
     bound('p_numeric',[None],[])
-    bind_error('p_numeric',[b'1.5'],'0A000');bind_error('p_numeric',[b'NaN'],'0A000')
-    parse('p_numeric_projection','SELECT $1 AS value FROM business.orders WHERE user_id=1',(1700,))
-    bound('p_numeric_projection',[b'1.0'],[['1']])
-    bind_error('p_numeric_projection',[b'1.5'],'0A000')
+    bind_error('p_numeric',[b'1.5'],'0A000');bind_error('p_numeric',[b'NaN'],'0A000');bind_error('p_numeric',[b'Infinity'],'0A000');bind_error('p_numeric',[b'-Infinity'],'0A000')
+    if native:
+        # Native public DECIMAL results have a fixed scale before any Bind.
+        # Unconstrained NUMERIC remains tested above as an integral predicate parameter.
+        parse('p_numeric_projection','SELECT CAST($1 AS numeric(18,2)) AS value FROM business.orders WHERE user_id=1',(1700,))
+        client.socket.sendall(packet(b'D',b'Sp_numeric_projection\0')+packet(b'S'))
+        _,errors,description,_=client.read_until(b'Z');assert not errors and description,(errors,description)
+        offset=description.index(b'\0',2)+1
+        assert struct.unpack_from('!I',description,offset+6)[0]==1700 and struct.unpack_from('!i',description,offset+12)[0]==((18<<16)|2)+4,description
+        bound('p_numeric_projection',[b'1.0'],[['1.00']])
+        bound('p_numeric_projection',[b'1.5'],[['1.50']])
+        bound('p_numeric_projection',[struct.pack('!hhhhH',1,0,0,0,1)],[['1.00']],(1,))
+        bound('p_numeric_projection',[None],[[None]])
+        for value in [b'NaN',b'Infinity',b'-Infinity']:bind_error('p_numeric_projection',[value],'0A000')
+        client.socket.sendall(bind('','p_numeric_projection',[b'10000000000000000.00'])+execute('')+packet(b'S'))
+        rows,errors,_,_=client.read_until(b'Z');assert not rows and errors,(rows,errors)
+        empty_registry()
+    else:
+        parse('p_numeric_projection','SELECT $1 AS value FROM business.orders WHERE user_id=1',(1700,))
+        bound('p_numeric_projection',[b'1.0'],[['1']])
+        bind_error('p_numeric_projection',[b'1.5'],'0A000')
 
     parse('p_null','SELECT COUNT(*) FROM business.orders WHERE $1 IS NULL',(20,))
     bound('p_null',[None],[['1000']]);bound('p_null',[b'1'],[['0']])
@@ -122,4 +139,4 @@ def check_parameters(client,query,failed,stats,empty_registry):
     assert fetch('text_b',0)[0]==[['0']] and fetch('text_a',0)[0]==[['18']]
     client.socket.sendall(packet(b'S'));client.read_until(b'Z');query('COMMIT');empty_registry()
     after=stats();assert after['executor_entries']==before['executor_entries']==0 and after['custom_scan_plans']==0,after
-    return {'before':before,'after':after,'external_parameters':True,'text_binary_null':True,'portal_isolation':True}
+    return {'before':before,'after':after,'external_parameters':True,'text_binary_null':True,'portal_isolation':True,'numeric_projection_contract':'fixed NUMERIC(18,2), stable Describe, fractional values admitted at explicit scale' if native else 'unconstrained integral NUMERIC projection'}

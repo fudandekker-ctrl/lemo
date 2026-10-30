@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import duckdb
+import grpc
 from grpc_transport import channel, call as typed_call, _messages
 
 binary=Path(sys.argv[1]).resolve()
@@ -124,9 +125,19 @@ try:
     cli('cluster-resume',address,initial[0]['id'])
     # The first two reservations must belong to the older query; inspect the
     # actual ledger and execution events, rather than terminal completion order.
-    wait(lambda: reserved(address,2))
+    reservation_snapshot=wait(lambda: reserved(address,2))
+    assert sum(member['reserved'] for member in reservation_snapshot)==2,reservation_snapshot
     diagnostics=cli('cluster-diagnostics',address)
-    assert 'CSPARK_RESOURCES 1' in diagnostics and 'reserved ' in diagnostics,diagnostics
+    assert 'CSPARK_RESOURCES 1' in diagnostics,diagnostics
+    # Diagnostics is a later RPC: reservations may already have completed while
+    # heartbeat-reported occupancy remains. Prove FIFO with the durable grants.
+    session=next((root/'fixture').glob('session-*'))
+    def initial_fifo_grants():
+        rows=[shlex.split(line) for line in (session/'scheduling.log').read_text().splitlines()]
+        grants=[row[3] for row in rows if len(row)>3 and row[0]=='dispatch' and row[3] in ('fifo-first','fifo-second')]
+        return grants if len(grants)>=2 else None
+    first_grants=wait(initial_fifo_grants)
+    assert first_grants[:2]==['fifo-first']*2,first_grants
     finish(address,'fifo-first'); finish(address,'fifo-second')
     first_job=next((root/'fixture').glob('session-*/fifo-first'))
     second_job=next((root/'fixture').glob('session-*/fifo-second'))
@@ -181,10 +192,22 @@ try:
     # Restarted Worker keeps ID; drain survives heartbeat and prevents new reservations.
     cli('cluster-drain',address,restarted['id'])
     wait(lambda: next(m for m in members(address) if m['id']==old['id'])['state']=='draining')
-    cli('cluster-submit',address,'cancel-running','--sql','slow')
-    during=wait(lambda: reserved(address,2))
-    assert next(m for m in during if m['id']==old['id'])['reserved']==0
-    cli('cluster-cancel',address,'cancel-running');finish(address,'cancel-running','cancelled')
+    # Keep admission, occupancy observation and cancellation on one connection:
+    # CLI startup must not consume the short pre-publication cancellation window.
+    # This is a Query cancellation check, not a CPU-execution barrier.
+    with channel(address) as live:
+        m=_messages()
+        submitted=typed_call(live,'Cluster','SubmitSql',m.SubmitSqlRequest(
+            request_id='cancel-running',partitions=2,sql='slow'))
+        assert submitted.state=='accepted',submitted
+        def cancel_capacity():
+            rows=typed_call(live,'Cluster','Members').members
+            return rows if sum(row.reserved for row in rows)==2 else None
+        during=wait(cancel_capacity)
+        assert next(row for row in during if row.worker_id==old['id']).reserved==0
+        cancelled=typed_call(live,'Cluster','CancelQuery',m.QueryId(request_id='cancel-running'))
+        assert cancelled.state=='accepted',cancelled
+    finish(address,'cancel-running','cancelled')
     cli('cluster-resume',address,restarted['id'])
     cli('cluster-submit',address,'healthy','--sql','fast');finish(address,'healthy')
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
@@ -214,9 +237,65 @@ try:
              "SELECT a.user_id,COUNT(*) AS n FROM orders a JOIN orders b ON a.user_id=b.user_id GROUP BY a.user_id"]
     source=root/'service-source.bound'
     subprocess.run([str(plan_fixture),'source',str(a),str(source)],check=True)
+    # Binding metadata stays readable even though it is not an executable query.
+    m=_messages()
+    with channel(address) as live:
+        context=typed_call(live,'Cluster','ReadContext',m.ReadContextRequest(principal='fixture',sources=['orders']))
+        assert len(context.bindings)==1 and not context.bindings[0].native_plan,context
+        malformed=typed_call(live,'Cluster','DescribeNative',m.NativeDescribeRequest(
+            principal='fixture',analysis=b'invalid-analysis'))
+        assert malformed.HasField('error') and malformed.error.sqlstate=='0A000',malformed
+        denied=typed_call(live,'Cluster','ExplainPlan',m.PlanExplanationRequest(
+            principal='fixture',partitions=3,plan=source.read_bytes()))
+        assert denied.HasField('error') and denied.error.sqlstate=='0A000',denied
+        # Submit the metadata-only historical binding directly, bypassing CLI
+        # admission. The service must reject it before any Worker task.
+        rejected=typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(
+            request_id='historical-refused',partitions=3,principal='fixture',plan=context.bindings[0]))
+        assert rejected.state=='accepted',rejected
+    finish(address,'historical-refused','failed')
+    assert 'native query' in cli('cluster-status',address,'historical-refused').lower()
+    sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
+    assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
+    failures=list((sessions[0]/'.failure-diagnostics'/'historical-refused').glob('events-tail.log'))
+    assert all(' pending ' not in path.read_text() and ' running ' not in path.read_text() for path in failures),failures
+    assert all(member['reserved']==0 for member in members(address))
     plans=[]
     for shape in ('service-group','service-global','service-join'):
-        path=root/(shape+'.bound');subprocess.run([str(plan_fixture),shape,str(source),str(path)],check=True);plans.append(path)
+        path=root/(shape+'.bound');subprocess.run([str(plan_fixture),shape,str(source),str(path),'--native'],check=True);plans.append(path)
+        with channel(address) as live:
+            described=typed_call(live,'Cluster','ExplainPlan',m.PlanExplanationRequest(
+                principal='fixture',partitions=3,plan=path.read_bytes()),timeout=6)
+            assert not described.HasField('error'),described
+            explanation=described.description
+        assert explanation.startswith('planning_path native'),(shape,explanation)
+        (root/(shape+'-explain.log')).write_text(explanation)
+    # Exercise the typed server decoder directly; CLI admission cannot hide a
+    # mixed envelope or historical value mislabeled as a native payload.
+    with channel(address) as live:
+        for identity,payload,mixed in (
+            ('native-mixed-envelope',plans[0].read_bytes(),True),
+            ('native-historical-payload',source.read_bytes(),False)):
+            request=m.SubmitPlanRequest(request_id=identity,partitions=3,principal='fixture')
+            request.plan.native_plan=payload
+            if mixed:
+                request.plan.format_version=3
+            try:
+                typed_call(live,'Cluster','SubmitPlan',request)
+            except grpc.RpcError as error:
+                assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,(identity,error)
+                expected='mixed native plan' if mixed else 'historical plan'
+                assert expected in error.details(),(identity,error.details())
+            else:
+                raise AssertionError((identity,'invalid typed native plan accepted'))
+            assert not (sessions[0]/identity).exists(),(identity,'created an execution job')
+            try:
+                typed_call(live,'Cluster','QueryStatus',m.QueryId(request_id=identity))
+            except grpc.RpcError as error:
+                assert error.code()==grpc.StatusCode.INVALID_ARGUMENT and 'unknown query' in error.details(),(identity,error)
+            else:
+                raise AssertionError((identity,'invalid plan created a query identity'))
+    assert all(member['reserved']==0 for member in members(address))
     def query(i):
         job=root/f'pg-query-{i}'
         cli('cluster-sql',address,job,'--bound-plan',plans[i],'--principal','fixture','--partitions','3')
@@ -225,6 +304,12 @@ try:
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()
         expected=local.execute(f'SELECT * FROM ({queries[i]}) ORDER BY ALL').fetchall()
         assert actual==expected,(actual,expected)
+        actual_types=[row[1] for row in local.execute(f"DESCRIBE SELECT * FROM read_parquet('{job/'result.parquet'}')").fetchall()]
+        # SUM's declared public boundary is DECIMAL(38,0); the unchanged
+        # DuckDB value oracle computes its integer SUM internally as HUGEINT.
+        public_types=[['BIGINT','BIGINT','DECIMAL(38,0)','BIGINT','BIGINT'],
+                      ['BIGINT','BIGINT','DECIMAL(38,0)'],['BIGINT','BIGINT']][i]
+        assert actual_types==public_types,(actual_types,public_types)
     with concurrent.futures.ThreadPoolExecutor(2) as executor:
         list(executor.map(query,range(len(queries))))
     # Graceful shutdown must stop query threads and release the root lock.

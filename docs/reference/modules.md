@@ -45,7 +45,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织完整文件扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；保留兼容及 BoundPlan lowering |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend、共享 FIFO 与本地子进程调度 |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | 内存 AQE 计划状态与诊断编码；旧查询恢复实现不作为当前能力 |
@@ -63,6 +63,106 @@
 预计/实际反馈仍归 master：`planning/optimizer_feedback.cpp` 固定编译绑定与覆盖证据，`query/optimizer_feedback.cpp` 核对最终选中输出并生成诊断。`CompiledQuery` 仅为编译器到查询服务的本地交接，不增加共享 plan/ 的运行状态或 wire 字段；契约见[优化器反馈](optimizer-framework.md#预计与实际反馈关联)。
 
 ## 公共基础
+
+2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
+纯值 `plan/native_adaptive.hpp` 及入口注入的 Inspector 交接实际原生 Join 图事实；master继续拥有物化、AQE策略和激活，bridge不依赖master。范围见[原生AQE](../work-items/native-adaptive-planning.md)。
+纯值 `plan/native_scan.hpp` 保存扫描分区结果；扫描算法唯一归master的 `plan_source_partitions`，
+入口以编译期callback注入native编译，bridge只核固定来源覆盖，不反向依赖master。metadata Analyzer默认无callback，
+范围和验收见[原生扫描配置](../work-items/native-source-scans.md)。
+公共入口为 `native_planning/fragment.hpp`。它直接依赖固定 DuckDB 的原生规划接口，
+其 `native_planning/distribution.hpp` 提供输入分布需求分析，范围见
+[实施记录](../work-items/duckdb-native-distribution.md)。该库
+负责 SELECT 绑定/优化、原生片段 codec、来源输入替换；另由 `native_planning/stage.hpp`
+将显式两侧 Join 降低到现有 Stage，见[实施记录](../work-items/duckdb-native-hash-stage.md)。
+`native_planning/split.cpp` 的 `lower_native_query` 自动切分单 Join 完整图，
+来源/字段核对、原生绑定替换与片段出口投影同属该桥接库，
+见[自动切分记录](../work-items/duckdb-native-auto-stage.md)。
+它依赖 `cspark_plan` 及值协议、基础辅助库，
+不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
+`native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
+供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。新原生范围合同与验证范围见
+[RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
+PG 的显式 native_planning 开关已由入口组合层接通 `native_planning/query.cpp`，
+Query 值描述转换为 DuckDB 原生查询节点，再调用自动切分；默认编译器仍走旧链路。
+基础库及 frontend 不得反向依赖桥接库；`cspark_entry` 负责组合调用。
+这是[规划复用方案](../design/duckdb-distributed-planning.md)的分步实现；
+同进程证据见[首片记录](../work-items/duckdb-native-fragment.md)，
+Task v6 与跨进程交接见[网络片段记录](../work-items/duckdb-native-network.md)。
+`split.cpp::lower_native_aggregate` 在单 Join 上方按可证明的分组键追加 Hash Exchange
+与完整组聚合；全局/未证明的形状使用 Gather 与单 Task 原生聚合，
+`native_planning/partial.cpp` 对具备状态合同的聚合融合局部状态生成并增加最终合并，
+`state.cpp` 负责固定 DuckDB 类型化状态值的 BLOB 编解码和实际图状态标记检查。
+`distribution.cpp::native_partitioned_group_key` 沿真实 ColumnBinding 证明普通分组
+继承 INNER Join Hash 键；`split.cpp` 优先把完整聚合融合进 Join 消费 Stage，
+`stage.cpp` 沿用成对 Shuffle 覆盖校验。此路径不新增输出分布事实或调度状态权威，
+见[Exchange 复用记录](../work-items/native-exchange-reuse.md)。
+`split.cpp::lower_native_query` 同时接受已证明 RowLocal 或显式 PartialAggregate 的单源图，
+每个固定文件独占一个源 Task（typed empty 保留一个），单源聚合沿原有末端 Hash/Gather 合并。
+`query.cpp` 按 owned 关系数量构造直接 FROM 或 Join；单源 Native Query v4 的值校验/codec
+仍归 plan，PG 直接 RangeTblRef 的绑定与缓存适配仍归 frontend，不新增 Worker 协议或状态权威。
+`split.cpp::lower_native_order` 保留顶部 Order/TopN/Limit 原生链，先降低下方来源/Join/聚合，
+再经现有完整 Gather 接回单 Task 全局执行；`query.cpp` 构造已绑定值语义对应的修饰节点。
+局部候选通过显式 Local/Global 元数据保留原 RowLocal/Join/分组域证明，
+`fragment.cpp` 在 Worker 重建时核对真实 TopN，`typed_execution.cpp` 校验唯一完整 Gather 配对。
+`task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
+格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
+`query.cpp` 将 Native Query v6 的 Left 与 v7 的 Right/Full kind 显式映射为 DuckDB JoinRef 类型，
+先校验所有原始固定来源。原生优化删除一侧时，在剩余来源的单 Task 完整域执行整个图，
+不放宽 `split.cpp` 的逐分区资格或 Worker 输入证明；正常 LEFT/RIGHT/FULL 与归一换边图复用已有 Hash Join 合同。
+FULL 保留两侧未匹配输出；无Hash资格Join使用原生完整域，LogicalAnyJoin用格式10/Task16独立能力，见[完整域记录](../work-items/native-complete-join.md)。
+多来源 Native Query v8 的树与版本校验仍归 plan，PG 递归导出绑定树与动态缓存归 frontend；
+`query.cpp` 构造原生 JoinRef 树，`split.cpp` 递归降低子树并统一 Stage/Exchange/生产引用身份。
+`partial.cpp` 与完整聚合追加边界时从已有图分配唯一 Exchange ID，避免多 Join 编号冲突。
+不新增 Worker、调度和恢复机制；当前中间结果按父 Join 需求重新 Hash，不宣称跨 Join 分区复用。
+见[多 Join 记录](../work-items/native-multi-join.md)。
+Native Query v9 的作用域块、codec 与权限/参数适配继续归 plan/frontend；桥接库从完整块 DAG
+构造原生查询图、递归切分集合/去重和嵌套全局边界。组合图能力格式 6/Task v12 归 protocol，
+Worker 仍经固定 DuckDB 原生片段恢复。后续分布式组合切分继续由桥接库拥有：
+UNION ALL 的 Narrow 分支、格式 7/Task13 HashDistinct 证明、共享 CTE 生产/引用绑定均沿既有图，
+plan 校验 read_group 来源和完整覆盖；不把派生表统一改为物化、不新增执行状态权威。
+求值需求未证明的 CTE 保留 Single 完整区域回退，见[分布式组合记录](../work-items/native-composition-distribution.md)。
+v10 窗口函数值、frame 边界及调用引用继续归 plan/frontend；桥接库从该描述构造原生 WindowExpression，
+拥有窗口分布需求、规格切分和字段恢复。protocol 的格式8/Task14/HashWindow 保存所需能力，
+Worker 根据实际窗口图复核分区证明，固定 DuckDB 执行局部窗口；没有新增角色依赖或运行状态权威。
+详见[窗口实施记录](../work-items/native-window.md)。
+`plan/native_analysis.hpp` 与 `src/plan/native_analysis.cpp` 归 `cspark_query_plan`，
+拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
+opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
+`native_planning/analysis.hpp` / `analysis.cpp` 归 `cspark_duckdb_planning`，
+复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；
+实例内观察器在绑定后移除，不形成 Stage、Worker 调用或执行状态。
+`master/query/query_service.cpp` 的 `describe_native` 仅分派到单独注入的 Describe resolver；
+CLI 组合层授权/固定来源后调用桥接库，未把 DuckDB 依赖引入 PG/frontend。
+`pg_adapter.cpp` 拥有分析模板与结果 C ABI handle，`pg_gateway.cpp` 只做有界异步 RPC。
+`pg/resident.c::cspark_pg_describe_native` 在 PG 侧持有请求/异步 RPC/结果生命周期，
+`plan_adapter.c::native_prepare_scope` 在含 VALUES、Query19 关系特征或 Query20 SubLinks 的 scope 树中消费结果，自底向上装配 PG
+OID/typmod/coercion、派生 Var 与缓存结果签名；不在 frontend 复制通用类型推导。
+Query18 分析与生产共用 builder 的 Binder 定型规则，内部 LogicalExpressionGet 跨 Worker
+能力用格式14/Task21 隔离，原有调度/输出权威不变。
+详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析-v1)和[VALUES 交接](protocols/frontend-master.md#原生-values-与-pg-类型交接)。
+Query19/Composition11 的 DISTINCT ON 键及版本校验归 plan，CROSS/comma 和 USING/NATURAL/alias
+适配归 frontend；桥接库构造既有 DistinctModifier/JoinRef，Worker 不新增算子/协议。
+完整域与普通 HashDistinct 资格保持分离，见[关系语法协议](protocols/frontend-master.md#原生关系语法与-distinct-on)。
+Query20/Composition12 的词法 parent、子查询槽和私有外引用值由 plan 编解码/校验，
+PG 导出及完整 root/current-scope 观察装配由 frontend 拥有；桥接库构造 SubqueryExpression，
+统一交 DuckDB Binder 去关联。实际特殊子查询闭合图由桥接切分器整体降低，格式15/Task22
+及 Worker 重验不引入新的 Apply 或相关域执行权威，普通已去关联图保留既有资格。
+详见[SubLinks 协议](protocols/frontend-master.md#原生-sublinks-与词法作用域)。
+`plan/native_subquery.hpp` 提供无 DuckDB 依赖的直接量化形态判别，owned 校验和桥接 builder 共用；
+PG adapter 保留相同单列/单比较/RHS 参数位置门槛，直接形态的构造路线不变。
+复杂 owner test 的分阶段 Parsed QueryNode 与隐列由桥接 `query.cpp` 拥有，
+只捕获 Column/精确 group/原生 aggregate/GROUPING 并分离 HAVING、window、最终消费；
+构造期 RAII 词法 resolver 处理 RHS 外引用，不给 plan/PG 增加另一套运行图或状态权威。
+透明分析观察器不改变业务形态，仍由分析实例记录与去除，不形成运行时算子。
+Query21/Composition13 的 cell-native VALUES 定型仍由同一桥接 builder 拥有，PG 的
+`native_binder_values` 按完整 DAG 中任意 VALUES 选择交接语义（含普通 VALUES/mini-analysis）；
+全 NULL 的显式 typed 值归既有 PG 值导出，列共同类型归 Binder。VALUES 列 probe 仅进入独立 analysis 请求，
+不增加生产输出或在 frontend 引入通用 common-type 推导，Task22 与运行状态归属不变。
+这些实现仍由桥接库拥有，不增加 frontend/基础库到 DuckDB 的反向依赖。
+见[聚合记录](../work-items/pg-native-aggregate-gather.md)、
+[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
+[分段聚合记录](../work-items/pg-native-partial-aggregate.md)。
+PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|
@@ -89,6 +189,7 @@
 cspark_pg → frontend_runtime → query_plan / query_protocol / transport / common
 frontend（compile-only/debug 工具）→ frontend_runtime / pinned libpq
 plan ──────────────────→ protocol → common / storage_base / transport
+duckdb_planning ────────→ plan / pinned DuckDB
 master_planning ───────→ plan
 worker_client ─────────→ protocol / transport
 master ────────────────→ master_planning / worker_client / executor
@@ -102,11 +203,11 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-现有 `compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend 并通过 libpq 连接常驻服务，`lower_bound_plan` 归 master。`cli/insert_execution.hpp` 封装现有执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
+`compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend，通过专用 libpq 连接选择原生 Query、检查固定来源，保留 PG 方言和权限。`native_entry_options` 集中注入 master 的 Auto Join 和 Scan 策略；`compile_native_entry` 只接原生 handoff，错误不重试旧编译器。表入口的 `compile_entry_plan` 只接受原生查询；旧保存值由 `cli/historical_execution.hpp` 的明确历史入口编译，正常入口拒绝旧计算计划，`lower_bound_plan` 仍归 master。`cli/insert_execution.hpp` 封装执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
 
 ## iceberg-cpp 独立构建
 
-`services/catalog/CMakeLists.txt` 单独拥有 `src/catalog/iceberg/{sqlite_store,catalog_manager}.cpp` 和 `src/transaction/iceberg/service.cpp`，构建 C++23 的 `cspark_iceberg_store`、`cspark_iceberg_service` 与常驻 `cspark-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
+`services/catalog/CMakeLists.txt` 分别拥有 `src/catalog/iceberg/sqlite_store.cpp`、`src/catalog/catalog_manager.cpp`、内部/外部目录提供者和 `src/transaction/iceberg/service.cpp`，构建 C++23 的 `cspark_iceberg_store`、`cspark_iceberg_service` 与常驻 `cspark-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
 
 主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/iceberg.md)。
 
@@ -139,7 +240,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 `master/stage_execution.hpp` 是 DAG 决策的内存生命周期守卫：按固定计划验证依赖与任务子集，分配并校验 Stage 执行轮次、ready/submitted/completed/invalidated/failed/cancelled 等状态；轮次只在当前查询内分配，master 退出后查询失败并重新提交；诊断日志不授权输出复用。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
 
-共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `stages.log` / `events.log`；终态查询可显式 `cluster-release`。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
+共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；终态查询可显式 `cluster-release`。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
 
 ## 当前保留的实现形态
 
@@ -226,11 +327,11 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 
 NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。已确认远端表发布不参与 Worker 输出撤销。该切片仅编译/静态检查，未运行测试，见[实现记录](../work-items/worker-output-loss.md)。
 
-当前组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 持久轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要 RPC 使用 20，避开通用 transport 进程信息 18 和资源管理 19。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
+当前组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 内存轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要、进程信息及资源管理分别使用类型化 Worker.OutputMetadata、Transport.ProcessInfo 和 Worker.Resources/ConfigureResources，不再分配通用命令号。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
 
 ## Dataset/RDD 框架收敛
 
-`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 的 `frontend/pg_operator_graph.cpp` 生成 BoundPlan v4，`plan/bound_graph.cpp` 负责公共编码/校验，`master/planning/bound_plan.cpp` 按算子分布要求降低；`protocol/local_plan.hpp` 集中声明算子元数和作用域。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
+`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 从 Query 导出 owned 原生语义，交 `native_planning` 的统一 Binder 和 Stage 切分。`frontend/pg_operator_graph.cpp`、`plan/bound_graph.cpp` 的旧值转换/编码校验与 `master/planning/bound_plan.cpp` 的旧 lowering 留在明确历史保存计划消费边界；`protocol/local_plan.hpp` 集中声明算子元数和作用域。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
@@ -254,7 +355,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。
 
-`cspark_cluster_client` 拥有无角色实现依赖的类型化查询/成员客户端；`plan/query_wire` / `protocol/local_plan_wire` / `protocol/worker_wire` / `transport/value_wire` 在原 owned 值与生成消息间转换。统一 gRPC channel 缓存 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
+`cspark_cluster_client` 拥有无角色实现依赖的类型化查询/成员客户端；`plan/query_wire` / `protocol/local_plan_wire` / `protocol/worker_wire` / `transport/value_wire` 在原 owned 值与生成消息间转换。统一 gRPC channel 缓存和按端点/类别准入 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
 
 adapter 关系语义的必须降低实现由 `cspark_master_planning` 拥有：
 `aggregate_semantics`、`window_semantics`、`series_semantics`、`slice_semantics`、
@@ -263,3 +364,22 @@ adapter 关系语义的必须降低实现由 `cspark_master_planning` 拥有：
 frontend 只导出原绑定语义，`cspark_query_plan` 拥有编译期表示、codec 与作用域校验。
 必须降低完成后清理已消费的需求证明并验证严格可执行图，再进入可选 RBO/CBO；
 Worker 的显式兼容错误函数只负责执行已降低的类型化守卫，不负责全局域改写。
+
+原生窗口帧扩展沿 frontend 的 v11 owned 值、plan codec、native_planning 原生 WindowExpression
+与完整分区域证明接入，格式9/Task15 由实际图推导；无新增库依赖，见[帧扩展](../work-items/native-window-frames.md)。
+
+`plan/native_scalar.hpp` 为原生owned值的公开scalar名字/元数门禁，依赖common已有合同；
+不含DuckDB类。native_planning按族构造原生表达式，私有语义占位符仍由拥有阶段控制，
+见[标量接入](../work-items/native-scalars.md)。
+
+原生集合扩展的v12查询块仍由plan/frontend拥有，native_planning将其构造为固定DuckDB
+SetOperationNode并保留INTERSECT/EXCEPT闭合区域，完整Gather复用现有source producer。
+format11/Task18与实际图set_operations能力归protocol，不新增角色依赖，见[集合记录](../work-items/native-set-operations.md)。
+
+`plan/native_aggregate.hpp`为聚合描述的公开名字/元数合同，无DuckDB依赖。
+v13描述与作用域引用归plan/frontend，native_planning仅构造固定FunctionExpression；
+既有Worker BoundAggregate codec/分布与partial证明保持，见[聚合记录](../work-items/native-aggregate-expressions.md)。
+
+原生v14 grouping_sets值与GROUPING引用继续归plan/frontend，native_planning构造原生GroupByNode
+及GROUPING_FUNCTION操作符，不重写本地Expand内核。现有LogicalAggregate codec和普通组资格门禁复用，
+见[分组集合记录](../work-items/native-grouping-sets.md)。

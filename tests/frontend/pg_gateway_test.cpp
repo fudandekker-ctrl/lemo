@@ -35,12 +35,48 @@ int main(){
         const auto plan=source_binding("orders",TableDefinition({file},raw_schema()));const auto wire=encode_bound_plan(plan);
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
         ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
-            [&](const BoundPlan &p,uint32_t partitions,const std::string &role){check(role=="reader","principal lost");++resolved;return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);},
+            [&](const BoundPlan &p,uint32_t partitions,const std::string &role){
+                if(role!="reader")throw ClusterQueryError("42501","frontend role not authorized");
+                ++resolved;return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
+            },
             {2500,20},[&](const std::vector<std::string> &names,const std::string &role){
                 check(names==std::vector<std::string>{"orders"} && role=="reader","context identity");auto binding=plan;
                 if(changed){auto schema=raw_schema();schema[0].type={TypeKind::Integer};binding=source_binding("orders",TableDefinition({file},schema));}
                 return std::vector<BoundPlan>{binding};
             });
+        // A real master with no registered Workers can explain without admitting
+        // any execution. Errors preserve authorization SQLSTATE across the C ABI.
+        {
+            const auto address=master.endpoint().str();CsparkPgError failure{};
+            const auto explain=[&](const char *role,std::string &text) {
+                std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> handle(
+                    cspark_pg_explain_start(address.c_str(),wire.c_str(),role,2,&failure),cspark_pg_rpc_free);
+                check(bool(handle),failure.message);pollfd ready{cspark_pg_rpc_wait_fd(handle.get()),POLLIN,0};
+                check(::poll(&ready,1,10000)==1 && (ready.revents&POLLIN),"explanation did not wake");
+                const char *value=nullptr;const auto status=cspark_pg_rpc_poll(handle.get(),&value,&failure);
+                if(value)text=value;return status;
+            };
+            std::string description;
+            check(explain("reader",description)==1,failure.message);
+            check(resolved==1 && description.find("planning_path legacy\n") == 0 &&
+                description.find("worker_capabilities not_checked")!=std::string::npos &&
+                description.find("CSPARK_PLAN 1\n")!=std::string::npos &&
+                description.find("stage ")!=std::string::npos,"explanation lost compiled plan");
+            std::string rejected;
+            check(explain("forbidden",rejected)==-1 && !strcmp(failure.sqlstate,"42501") && rejected.empty() &&
+                resolved==1,"explanation lost authorization error or retried planning");
+            ClusterClient inspect(master.endpoint(),1000);
+            check(inspect.diagnostics().find("CSPARK_QUERIES 1 0")!=std::string::npos,
+                "explanation admitted a Query");
+            for(const auto &entry:fs::directory_iterator(root/"master")) {
+                if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)
+                    check(fs::file_size(entry.path()/"scheduling.log")==0,"explanation admitted scheduling work");
+            }
+            std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> malformed(
+                cspark_pg_explain_start(address.c_str(),"malformed","reader",2,&failure),cspark_pg_rpc_free);
+            check(!malformed && !strcmp(failure.sqlstate,"0A000") && resolved==1,"malformed explanation reached compiler");
+            resolved=0;
+        }
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(master.endpoint(),worker,50);
         const auto endpoint=master.endpoint().str();CsparkPgError error{};
         setenv("CSPARK_PG_RPC_TIMEOUT_MS","bad",1);

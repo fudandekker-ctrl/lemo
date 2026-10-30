@@ -1,0 +1,22 @@
+#pragma once
+#include "cspark/native_planning/fragment.hpp"
+#include "cspark/protocol/native_fragment.hpp"
+#include "cspark/protocol/task.hpp"
+
+namespace cspark {
+NativeFragmentSource native_source_definition(const NativeTaskSource &source);
+// Intermediate fragment fields use fresh, positional IDs and names; nullable is conservative.
+Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &types);
+NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
+    std::vector<NativeTaskSource> sources, Schema output_schema);
+NativeLogicalPlan restore_native_task_plan(duckdb::Connection &connection, const NativeTaskFragment &fragment);
+struct NativeFileInput {
+    uint32_t port = 0;
+    std::vector<std::string> locations;
+    bool empty = false;
+    std::vector<std::optional<ParquetReadRange>> ranges = {}; // Empty means whole files.
+};
+// Staged file/empty inputs only; no SQL generation or resolution of latest sources.
+duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs);
+} // namespace cspark
