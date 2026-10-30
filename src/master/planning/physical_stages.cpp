@@ -25,6 +25,7 @@ struct StageContext : VisitContext {
     FragmentRequest request(const PhysicalNode &node) {
         FragmentRequest r; r.identity = result.identity; r.session = result.session;
         r.kind = node.kind(); r.node = node.description();
+        r.selected_node = node.with_inputs(node.inputs());
         r.output_schema = physical_wire_schema(node.outputs().front().columns);
         for (const auto &input : node.inputs()) {
             const auto &parent = prepared.plan().output(input.producer).columns;

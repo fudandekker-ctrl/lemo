@@ -163,6 +163,56 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
     }
 }
 
+bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
+    if (frozen.kind() != selected.kind()) return false;
+    const auto key_input = [](const PhysicalNode &node, const PhysicalValueRef &key) {
+        std::pair<uint32_t,const PhysicalColumn *> result{0,nullptr};
+        for (const auto &input : node.inputs()) {
+            if (!(input.producer == key.output)) continue;
+            for (const auto &binding : input.bindings) {
+                if (binding.source_ordinal != key.ordinal || binding.value != key.value ||
+                    binding.target_ordinal >= input.columns.size()) continue;
+                const auto &column = input.columns[binding.target_ordinal];
+                if (column.value == key.value) return std::make_pair(input.port,&column);
+            }
+        }
+        return result;
+    };
+    const auto same_key = [&](const PhysicalValueRef &left, const PhysicalValueRef &right) {
+        const auto a=key_input(frozen,left), b=key_input(selected,right);
+        return a.second && b.second && a.first == b.first && same_column(*a.second,*b.second);
+    };
+    const auto same_order = [&](const SortKeys &left, const SortKeys &right) {
+        if (left.size() != right.size()) return false;
+        for (size_t i=0;i<left.size();++i)
+            if (!same_key(left[i].value,right[i].value) || left[i].descending != right[i].descending ||
+                left[i].nulls_first != right[i].nulls_first || !same_comparison(left[i].comparison,right[i].comparison)) return false;
+        return true;
+    };
+    if (frozen.kind() == PhysicalNodeKind::Sort) {
+        const auto &a=dynamic_cast<const SortNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const SortNode &>(selected).parameters();
+        return a.scope == b.scope && same_order(a.keys,b.keys);
+    }
+    if (frozen.kind() == PhysicalNodeKind::Limit) {
+        const auto &a=dynamic_cast<const LimitNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const LimitNode &>(selected).parameters();
+        return a.limit == b.limit && a.offset == b.offset && a.role == b.role && same_order(a.required_order,b.required_order);
+    }
+    if (frozen.kind() == PhysicalNodeKind::Window) {
+        const auto &a=dynamic_cast<const WindowNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const WindowNode &>(selected).parameters();
+        if (!(a.functions == b.functions) || a.mode != b.mode || a.exclusion != b.exclusion ||
+            a.start.kind != b.start.kind || !(a.start.offset == b.start.offset) ||
+            a.end.kind != b.end.kind || !(a.end.offset == b.end.offset) ||
+            a.partition_keys.size() != b.partition_keys.size() || !same_order(a.order,b.order)) return false;
+        for (size_t i=0;i<a.partition_keys.size();++i)
+            if (!same_key(a.partition_keys[i],b.partition_keys[i])) return false;
+        return true;
+    }
+    return false;
+}
+
 namespace detail {
 [[noreturn]] void unavailable_contract(PhysicalNodeKind kind, const char *operation) {
     throw PhysicalCapabilityUnavailable(std::string(node_descriptor(kind).name) + ": " + operation);

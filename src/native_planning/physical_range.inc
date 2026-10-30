@@ -184,7 +184,9 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         sort_body = native_plan(std::move(projection),business_columns);
     });
     remember_range(sorted,std::move(sort_body),{sort_input},original_output_bindings,path);
-    draft.add_node(std::make_unique<p::SortNode>(sorted,sort_spec));
+    auto sorted_node = std::make_unique<p::SortNode>(sorted,sort_spec);
+    freeze_computation(*sorted_node);
+    draft.add_node(std::move(sorted_node));
     semantic_order[result] = remap_order({sort_key},result,business_columns);
     return result;
 }

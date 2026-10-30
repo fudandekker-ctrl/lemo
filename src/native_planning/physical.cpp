@@ -124,6 +124,7 @@ struct NativePlanningSession::Impl {
     struct Region {
         NativeRegionInfo info;
         NativeLogicalPlan plan;
+        p::PhysicalNodePtr frozen_node = {};
     };
     p::PlanIdentity identity{p::PlanId(compilation_identity()), 0};
     p::SessionId session{compilation_identity()};
@@ -253,6 +254,12 @@ struct NativePlanningSession::Impl {
         NativeRegionInfo info{ref, id, op.GetName(), path, description.outputs, {}, {}};
         remember(std::move(info), std::move(body), bindings);
         return {id, 0};
+    }
+    void freeze_computation(const p::PhysicalNode &node) {
+        if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit &&
+            node.kind() != p::PhysicalNodeKind::Window) return;
+        require(node.description().regions.size() == 1, "computation snapshot requires one region");
+        regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
     void cut_region(d::LogicalOperator &op, const p::NodeDescription &description,
                     const std::vector<uint32_t> &path) {
@@ -546,6 +553,7 @@ struct NativePlanningSession::Impl {
         } else unavailable("unconnected relational constructor");
         semantic_order[result] = remap_order(std::move(order), result, description.outputs.front().columns);
         cut_region(op, description, path);
+        freeze_computation(*node);
         if (node->kind() == p::PhysicalNodeKind::GroupingSetsAggregate)
             regions.at(description.regions.front().region).info.grouping_sets =
                 dynamic_cast<const p::GroupingSetsAggregateNode &>(*node).parameters();
@@ -704,7 +712,8 @@ struct NativePlanningSession::Impl {
             else { spec.type = physical_join_type(op.Cast<d::LogicalAnyJoin>().join_type); spec.predicate = ref; }
             node = std::make_unique<p::SingleJoinNode>(description, std::move(spec));
         }
-        cut_region(op, description, path); draft.add_node(std::move(node)); return result;
+        cut_region(op, description, path); freeze_computation(*node);
+        draft.add_node(std::move(node)); return result;
     }
     static bool same_window_spec(const d::BoundWindowExpression &left, const d::BoundWindowExpression &right) {
         return left.PartitionsAreEquivalent(right) && left.OrderBy().size() == right.OrderBy().size() &&
@@ -980,11 +989,24 @@ struct NativePlanningSession::Impl {
                 "fragment output slot/type/nullability differs");
             result_slots[target] = source;
         }
+        if (request.synthetic_order) {
+            require(request.selected_node && request.kind == p::PhysicalNodeKind::Sort &&
+                request.selected_node->id() == request.node.id, "synthetic Sort snapshot is missing");
+            p::SortNode actual(request.node,*request.synthetic_order);
+            require(p::same_region_computation(*request.selected_node,actual),
+                "synthetic Sort differs from selected physical computation");
+        }
         p::EncodedPhysicalFragment result;
         NativeLogicalPlan body;
         if (!request.node.regions.empty()) {
             require(request.node.regions.size() == 1, "only one native region per request is connected");
             const auto &region = get(request.node.regions.front());
+            if (region.frozen_node) {
+                require(request.selected_node && request.selected_node->id() == request.node.id &&
+                    request.selected_node->kind() == request.kind &&
+                    p::same_region_computation(*region.frozen_node,*request.selected_node),
+                    "physical computation differs from frozen native region");
+            }
             if (region.info.aggregate_phase)
                 require(*region.info.aggregate_phase == request.kind, "aggregate phase differs from native region");
             if (region.info.grouping_sets || request.grouping_sets) {

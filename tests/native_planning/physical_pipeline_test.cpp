@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <type_traits>
 #include <unistd.h>
@@ -178,6 +179,144 @@ void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &table
     }
     check(rejected, "changed GroupingSets occurrences accepted by native region encoding");
 }
+// Exercise the encoding boundary after prepare has established executable contracts.
+// Changed selected parameters must not silently reuse the frozen native computation.
+template <class Node, class Mutate>
+void reject_changed_computation(const NativeQuery &query, const TableCatalog &tables,
+                                physical::PhysicalNodeKind kind, Mutate mutate,
+                                const std::string &label, bool structural_rejection = false) {
+    namespace p = cspark::physical;
+    auto build = build_native_physical_query(query,tables);
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    auto partitioned = p::lower_physical_partitions(prepared);
+    bool rejected = false;
+    p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if (request.kind != kind) return encode_native_region(*build.session,request);
+        check(bool(request.selected_node),label + ": fixture has no selected snapshot");
+        const auto &node = dynamic_cast<const Node &>(*request.selected_node);
+        auto spec = node.parameters();
+        if constexpr (std::is_invocable_v<Mutate,decltype(spec) &,const p::NodeDescription &>)
+            mutate(spec,node.description());
+        else mutate(spec);
+        auto forged = request;
+        try { forged.selected_node = std::make_shared<const Node>(node.description(),std::move(spec)); }
+        catch (const p::InvalidPhysicalPlan &error) {
+            if (!structural_rejection || std::string(error.what()) !=
+                "invalid_physical_plan: typed parameter region is not declared by node") throw;
+            rejected = true;
+            return encode_native_region(*build.session,request);
+        }
+        check(!structural_rejection,label + ": undeclared region survived typed-node validation");
+        try { encode_native_region(*build.session,forged); }
+        catch (const p::InvalidPhysicalPlan &error) {
+            if (std::string(error.what()) !=
+                "invalid_physical_plan: physical computation differs from frozen native region") throw;
+            rejected = true;
+        }
+        check(rejected,label + ": changed physical computation reused frozen region");
+        return encode_native_region(*build.session,request);
+    });
+    check(rejected,label + ": fixture did not exercise selected operator");
+}
+void verify_frozen_computation_contracts(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto sort = test::scan_query_fixture("l",tables.at("l"));
+    sort.native_blocks[0].order = {{test::query_column(sort,1,"v"),false,false}};
+    reject_changed_computation<p::SortNode>(sort,tables,p::PhysicalNodeKind::Sort,
+        [](auto &spec) { spec.keys[0].descending = !spec.keys[0].descending; },"Sort direction");
+    reject_changed_computation<p::SortNode>(sort,tables,p::PhysicalNodeKind::Sort,
+        [](auto &spec) { spec.keys[0].nulls_first = !spec.keys[0].nulls_first; },"Sort null order");
+    reject_changed_computation<p::SortNode>(sort,tables,p::PhysicalNodeKind::Sort,
+        [](auto &spec) { spec.scope = spec.scope == p::OrderScope::Global ?
+            p::OrderScope::PartitionLocal : p::OrderScope::Global; },"Sort scope");
+    reject_changed_computation<p::SortNode>(sort,tables,p::PhysicalNodeKind::Sort,
+        [](auto &spec, const p::NodeDescription &description) {
+            const auto &input = description.inputs.front();
+            for (uint32_t i = 0; i < input.columns.size(); ++i) {
+                const auto &column = input.columns[i];
+                if (column.value == spec.keys[0].value.value) continue;
+                spec.keys[0].value = {input.producer,i,column.value};
+                spec.keys[0].comparison = column.comparison;
+                return;
+            }
+            throw std::runtime_error("Sort fixture has no alternate key");
+        },"Sort key");
+    auto limit = test::scan_query_fixture("l",tables.at("l"));
+    limit.native_blocks[0].has_slice = true;
+    limit.native_blocks[0].limit = 2;
+    limit.native_blocks[0].offset = 1;
+    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
+        [](auto &spec) { spec.limit = 3; },"Limit count");
+    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
+        [](auto &spec) { ++spec.offset; },"Limit offset");
+    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
+        [](auto &spec) { spec.role = p::SliceRole::LocalCandidate; },"Limit role");
+    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
+        [](auto &spec, const p::NodeDescription &description) {
+            const auto &input = description.inputs.front();
+            const auto &column = input.columns.front();
+            spec.required_order = {{{input.producer,0,column.value},false,false,column.comparison}};
+        },"Limit required ordering");
+    auto window = test::scan_query_fixture("l",tables.at("l"));
+    NativeQueryWindow call;
+    call.function = "count_star";
+    call.type = {TypeKind::BigInt};
+    call.partitions = {test::query_column(window,1,"k")};
+    call.order = {{test::query_column(window,1,"v"),false,false}};
+    call.start = NativeWindowBoundary::Preceding;
+    call.start_offset = 1;
+    window.native_blocks[0].windows = {call};
+    BoundExpression reference{ExpressionKind::Scalar,call.type,true};
+    reference.name = "__cspark_native_window"; reference.integer = 1;
+    test::query_outputs(window,{{"k",test::query_column(window,1,"k")},
+        {"n",std::make_shared<const BoundExpression>(reference)}});
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { spec.order[0].descending = true; },"Window ordering");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { spec.partition_keys.clear(); },"Window partition keys");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { spec.exclusion = p::FrameExclusion::CurrentRow; },"Window exclusion");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { spec.mode = p::WindowFrameMode::Groups; },"Window frame mode");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { spec.end.kind = p::FrameBoundary::UnboundedFollowing; },"Window frame bound");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { ++spec.functions.region.value; },"Window function region",true);
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { ++spec.start.offset->region.value; },"Window offset region",true);
+
+    for (const auto &query : {sort,limit,window}) {
+        auto build = build_native_physical_query(query,tables);
+        std::map<p::NodeId,p::OutputRef> original_inputs;
+        for (const auto &entry : build.plan.plan().nodes())
+            if (entry.second->kind() == p::PhysicalNodeKind::Sort ||
+                entry.second->kind() == p::PhysicalNodeKind::Limit ||
+                entry.second->kind() == p::PhysicalNodeKind::Window)
+                original_inputs.emplace(entry.first,entry.second->inputs().front().producer);
+        auto prepared = p::prepare_physical_plan(std::move(build.plan));
+        auto partitioned = p::lower_physical_partitions(prepared);
+        bool rebound = false, checked = false;
+        p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            const auto found = original_inputs.find(request.node.id);
+            if (found != original_inputs.end()) {
+                check(bool(request.selected_node),"prepared region has no immutable Spec snapshot");
+                rebound = rebound || !(found->second == request.selected_node->inputs().front().producer);
+                auto forged = request; forged.selected_node.reset();
+                bool rejected = false;
+                try { encode_native_region(*build.session,forged); }
+                catch (const p::InvalidPhysicalPlan &error) {
+                    if (std::string(error.what()) !=
+                        "invalid_physical_plan: physical computation differs from frozen native region") throw;
+                    rejected = true;
+                }
+                check(rejected,"native region accepted a missing selected Spec snapshot");
+                checked = true;
+            }
+            return encode_native_region(*build.session,request);
+        });
+        check(checked && rebound,"prepare producer rebinding was not accepted by frozen Spec contract");
+    }
+}
 } // namespace
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
@@ -288,6 +427,7 @@ int main() {
         zero.native_blocks[0].has_slice = true;
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
+        verify_frozen_computation_contracts(tables);
         reject_public_result_tampering(tables);
         reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
         reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);

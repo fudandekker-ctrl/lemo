@@ -28,6 +28,8 @@ UnionAll 重编号并拼接各分支分区域，不 Gather、不去重；Distinc
 
 排序所需内部字段现沿 Project/Filter/Limit 的行保持链保留，完整顺序由消费者明确重建，最终公共结果才裁列；Join/Aggregate/Window/集合和 CTE producer 是顺序停止边界，SharedRead 不继承文件顺序。15 个真实 PG/双 Worker 场景覆盖嵌套切片、后续关系运算、CTE 和求值边界；实现与证据见[字段需求与顺序传递](../design/physical-plan.md#内部字段需求与顺序传递)。这不等于任意计算键、最小列裁剪或所有闭合/Range 形态都已支持。
 
+Sort/Limit/Window 的所选物理规格在原生片段编码前与冻结快照核对，允许输入身份和槽位合法重绑，拒绝计算语义变化；合成 Sort 同样核对实际参数。此校验不扩展 SQL 准入范围，见[规格与片段一致性](../design/physical-plan.md#物理规格与原生片段的一致性)。
+
 保留缺口包括重复公开列名、动态/百分比切片、WITH TIES、未证明的公开 NOT NULL、复杂 GroupingSets 来源/表达式、递归/相关物化 CTE、一般 LATERAL/跨 Task Apply，以及未登记的中间类型。动态/存储侧过滤和非缺省扫描大小策略未恢复。自有优化器保持空接口，不恢复自动成本策略、AQE 或窄链融合。
 
 以下表格是表达式/转换/Worker 的语义与源码目录，须与上述新链准入条件共同解释，不能将某个转换器存在或历史验证记录视为其所有组合已通过新物理链。

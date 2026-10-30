@@ -29,6 +29,7 @@ struct FragmentRequest {
     SessionId session;
     PhysicalNodeKind kind;
     NodeDescription node;
+    std::shared_ptr<const PhysicalNode> selected_node; // Owned, immutable compile-time Spec snapshot.
     std::vector<FragmentInput> inputs;
     std::optional<SourceId> source;
     std::optional<OrderSpec> synthetic_order;

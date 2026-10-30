@@ -96,7 +96,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | P0 | 统一公共结果合同与内部计算证明 | `finish`、`PhysicalPlan::validate`、Stage 公共 Schema、encoder 输出签名和 gateway exact descriptor 必须协同。COUNT 内部 nullable=false、公共 nullable=true 的冲突已有源码定位及先前失败；安全 false→true 应只作用于明确结果边界，内部证明保留，禁止无证明 true→false。不是 COUNT 特判或简单改一个 nullable |
 | P1 | 闭合 producer→输入槽→原生 binding→结果槽映射 | 显式输入/结果子集与重排基础已实现：完整文件 Schema、消费者投影和公共结果分离，按 binding/ValueId 重绑。重复公共标签及受限闭合/Range/Union 变体仍未开放，不能误归因于 Join 内部身份 |
 | P1 | 统一后续列需求和顺序消费 | 排序相关需求已统一：行保持链保留完整键，`input_order` 明确消费要求，关系域/CTE producer 恢复原输入签名并停止继承顺序，公共输出最后裁列。消费者仍重建排序；Hash 属性传播省 Exchange 属另一项优化 |
-| P1 | 全族核对 typed Spec 与冻结 Region 语义 | 状态阶段/签名、GroupingSets 已有逐项核对，TopN 的编码合同也会在 Stage 与所选合同精确比对；Sort/Limit/Window 尚缺同等级冻结校验。可变 Draft 重新挂同一 RegionRef 后改变 Limit 的 limit/offset、Sort 方向或 Window frame，不能仅靠 operator kind 证明模板一致。正常 builder 尚未复现错结果；应加统一冻结/比对和合同负例，合法 prepare 只重绑 producer/槽位，不改变计算语义 |
+| P1 | 全族核对 typed Spec 与冻结 Region 语义 | 状态阶段/签名、GroupingSets 已有逐项核对，TopN 的编码合同也会在 Stage 与所选合同精确比对；Sort/Limit/Window 已保存只读 typed Spec 快照，并在编码前按输入端口、ValueId、类型及比较证明归一核对。合法 producer/槽位重绑可通过；排序键/方向/NULL/范围、切片值/角色/必要顺序及窗口分组/排序/函数/帧/排除变化均拒绝。其他族仍按各自现有检查，不能外推为全部 Spec 字段已统一冻结 |
 | P2 | 统一必要的表达式键物化 | `value_ref` 只接 depth=0 的 BoundColumnRef；Aggregate/Sort/Distinct/Window 共用。DuckDB 常已插投影，但不能据代表 SQL 假设所有 LP 形态都已物化；必要构造应保留求值次数、错误与 NULL 语义，不成为可选优化规则 |
 | P2 | 对齐 PP 输入要求与 Stage 读取适配 | Broadcast probe 在 PP 是 Any，Stage 又限 Narrow；其他形态也需统一检查。将合法输入形态/必要边界明示于 PP，Stage 只展开，不在末层新增隐含能力限制 |
 | P2 | 统一零列行域、typed empty、一次 seed | `cut_region`/fragment 要求非空 Schema，ClosedSubquery 无外部叶拒绝。必须区分零列但有行、有 Schema 的零行和一次求值；不能以任意空文件/DummyScan 替代 |
@@ -111,6 +111,14 @@ P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需
 审计实际另读固定 DuckDB v2.0.0 的 logical_get/empty/comparison_join、CTE bindings 与 materialized CTE 列裁剪，以及 count.cpp 和 `test/sql/aggregate/aggregates/test_count.test`，用于确认字段/COUNT 的原生语义；未运行上游测试，未重新核查全部 Spark 分布实现。后续机制实现仍须按对应任务核查固定上游源码与测试。
 
 上述审计是静态结论；后续按通用合同实施并验证，不按 SQL 新增实现分支。
+
+### 物理规格与原生片段的一致性
+
+Sort、Limit、Window 在原生区域构造时保存 owned、只读的具体节点快照；Stage 请求另携带所选节点快照。encoder 在生成可执行片段前比较两者，输入键经各自 SlotBinding 归一到端口及 ValueId/类型/nullable/role/comparison，不比较可合法改变的 producer 身份与源列序。Sort 比较完整有序键序列、方向、NULL 与作用范围；Limit 比较可选数量、offset、角色与 required_order；Window 比较分组/排序、函数 RegionRef、帧模式、两端种类和 offset RegionRef、排除方式。函数和 offset 表达式归不可变原生区域所有，不额外复制 AST 或把表达式降成数值摘要。合成 Sort 没有原始 Region，故核对所选快照与实际构造参数；Range 的最终 Sort 采用同一冻结路径。
+
+该快照仅存在于编译期，不新增 Worker 协议或执行策略。已有 TopN 精确 codec 合同、聚合状态阶段/签名与 GroupingSets 校验保留。差异在编译期明确拒绝，不返回部分执行计划，不新增重试/恢复、优化规则或 AQE。
+
+合同测试 `native_physical_pipeline` 已覆盖合法 prepare producer 重绑、缺失快照、Sort 键/方向/NULL/范围、Limit 数量/offset/角色/required_order、Window 分组/排序/帧/排除的编码反例；非法函数/offset RegionRef 在 typed 构造时拒绝。`native_physical_contract` 同时通过。SQL 验证复用 `physical-order-demand` 的 15 个 PG/双 Worker 场景和 `physical-multi-window` 的 10 个场景，均通过，覆盖隐藏键、嵌套切片、后续关系域以及不同窗口分组/排序/offset/帧模式/exclusion、交错输出和空输入。上述证据限本地固定依赖与所选形状，不代表任意 SQL 或全族规格审计已完成。
 
 ### 公共结果边界：可空性与名称对齐
 
@@ -875,3 +883,9 @@ DuckDB 固定 v2.0.0，归档摘要同前。沿固定 `Binder::Bind(LogicalPlanS
 固定版本仍为 Spark v4.0.1 和上述校验摘要的 DuckDB v2.0.0。实际核对 Spark `UnionRDD.scala`/`RDDSuite.scala` 的联合域及重复父依赖，`WindowExecBase.scala` 的分布/排序要求，`BroadcastHashJoinExec.scala`/`BroadcastJoinSuite.scala` 的 build/probe 合法性，以及依赖先行的 DAGScheduler 片段。采用其消费域和任务展开约束，不移植 Scala 对象、成本策略、自动共享或恢复状态。Window 保守 Single、逐区域物化与 Spark 的分布/流水线实现有明确差异。
 
 DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_operation、logical_window、LogicalJoin/AnyJoin/CTERef、plan_subquery、plan_get/plan_filter/plan_projection/plan_top_n、aggregate_export 的 export/combine/finalize 及现有状态封装和 Range 工厂；读取对应 projection map、union、distinct on、materialized CTE pruning、complex topn、combine/count/sum export-state 测试片段。复用绑定、原生局部语义、状态及固定路由，不增加私有状态格式或本地执行算法。未运行上游测试，也未审计完整排序/Join/window spill、Spark 调度恢复及完整优化器。失败为显式拒绝或原生错误，运行重试/选中输出权威保持既有实现。
+
+### 10.8 Sort/Limit/Window 规格核验依据
+
+固定 DuckDB v2.0.0，归档摘要同本章前文。实际读取 `bound_result_modifier.cpp` 的 BoundOrderByNode Copy/Equals、`serialize_logical_operator.cpp` 的 LogicalOrder/LogicalLimit/LogicalWindow 字段及 `bound_window_expression.cpp` 的窗口相等与序列化；另读 `test/sql/order/test_order_by.test` 的隐藏排序键和 Limit/Offset、`test/sql/window/test_rownumber_orderby.test` 的帧边界、`test_window_rows.test` 的 exclusion 场景。采用其排序表达式/方向/NULL、切片和完整窗口帧语义，统计信息不参与计算相等。
+
+实际读取 Spark v4.0.1 `ValidateRequirements.scala` 的递归分布/顺序检查、`EnsureRequirements.scala` 的必要排序插入，以及 `PlannerSuite.scala` 的顺序前缀、同 ExprId 不同 qualifier 与不匹配反例。采用绑定语义与要求独立核验；本项目的 LP 区域/PP 双快照是 cspark 编译边界的适配，并非复制 Spark 同名机制。未运行上游测试，未审计完整排序/窗口 spill、优化器、AQE 或恢复机制。
