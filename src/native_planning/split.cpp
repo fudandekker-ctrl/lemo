@@ -31,6 +31,8 @@
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <algorithm>
@@ -332,17 +334,27 @@ ExecutionPlan complete_native_region(d::Connection &connection,NativeLogicalPlan
     ExecutionPlan result;result.partition_count=buckets;result.partition_rule=PartitionRule::DuckDBHash;
     PlanTask task;task.id=0;std::vector<NativeTaskSource> inputs;
     for(const auto &source:sources) {
-        auto statement=d::make_uniq<d::SelectStatement>();
-        statement->node=connection.TableFunction(native_source_function(source.source.port))->GetQueryNode();
-        auto producer=plan_native_query(connection,std::move(statement));
-        auto child=lower_native_query(connection,producer,{source},source.source.schema,buckets,strategy,join_selector);
-        const auto parent=append_stages(result,std::move(child));
-        gather_input(result,task,parent,source.source.port);inputs.push_back(source.source);
+        const bool shared=!source.object_uris.empty() && source.files.empty() &&
+            std::all_of(source.object_uris.begin(),source.object_uris.end(),[](const auto &uri){return uri.rfind("file://",0)==0;});
+        if(!shared) {
+            auto statement=d::make_uniq<d::SelectStatement>();
+            statement->node=connection.TableFunction(native_source_function(source.source.port))->GetQueryNode();
+            auto producer=plan_native_query(connection,std::move(statement));
+            auto child=lower_native_query(connection,producer,{source},source.source.schema,buckets,strategy,join_selector);
+            const auto parent=append_stages(result,std::move(child));
+            gather_input(result,task,parent,source.source.port);inputs.push_back(source.source);continue;
+        }
+        PlanInputPort port;port.port=source.source.port;port.kind=PartitionReadKind::Source;
+        for(const auto &group:native_source_partition_groups(source))for(const auto &input:group) {
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back(input);
+        }
+        task.input_ports.push_back(std::move(port));inputs.push_back(source.source);
     }
     PlanStage final;final.id=result.stages.empty()?1:result.stages.back().id+1;
     final.native_fragment=native_task_fragment(serialize_native_fragment(connection,consumer),std::move(inputs),std::move(output));
     // Preserve the native graph's existing contract. This single Task receives
-    // every source row via Gather, which also satisfies any inferred Hash domain.
+    // Shared fixed files can be read directly. A complete domain does not
+    // require a scan-and-copy Stage merely to make shared files accessible.
     task.output_ports={{0,OutputLayout::Single,1,0,0}};final.tasks.push_back(std::move(task));
     result.result_stage=final.id;result.stages.push_back(std::move(final));
     result.strategy_reason=reason;
@@ -366,16 +378,174 @@ d::unique_ptr<d::LogicalOperator> *materialized_slot(d::unique_ptr<d::LogicalOpe
     for(auto &child:root->children)if(auto slot=materialized_slot(child))return slot;
     return nullptr;
 }
-bool total_cte_producer(d::LogicalOperator &root) {
+unsigned __int128 decimal_capacity(uint8_t width) {
+    unsigned __int128 value=1;for(uint8_t i=0;i<width;++i)value*=10;
+    return value-1;
+}
+std::optional<unsigned __int128> cte_decimal_magnitude(const d::Expression &expression) {
+    const auto &type=expression.GetReturnType();
+    if(type.id()!=d::LogicalTypeId::DECIMAL)return {};
+    if(expression.GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT &&
+        expression.Cast<d::BoundConstantExpression>().GetValue().IsNull())return 0;
+    if(d::BoundCastExpression::IsCast(expression)) {
+        const auto &call=expression.Cast<d::BoundFunctionExpression>();
+        const auto &child=d::BoundCastExpression::Child(call);
+        if(child.GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT &&
+            child.Cast<d::BoundConstantExpression>().GetValue().IsNull())return 0;
+        if(child.GetReturnType().id()!=d::LogicalTypeId::DECIMAL)return {};
+        const auto maximum=cte_decimal_magnitude(child);
+        if(!maximum)return {};
+        const auto from=d::DecimalType::GetScale(child.GetReturnType()),to=d::DecimalType::GetScale(type);
+        unsigned __int128 factor=1;
+        for(uint8_t i=0;i<(from>to?from-to:to-from);++i)factor*=10;
+        // Absolute rounding error is bounded by rounding away from zero.
+        // Test before multiplying, including for narrowing DECIMAL casts.
+        const auto capacity=decimal_capacity(d::DecimalType::GetWidth(type));
+        if(to>=from) {
+            if(*maximum>capacity/factor)return {};
+            return *maximum*factor;
+        }
+        const auto rounded=*maximum/factor+(*maximum%factor!=0);
+        return rounded<=capacity?std::optional<unsigned __int128>{rounded}:std::nullopt;
+    }
+    if(expression.GetExpressionClass()==d::ExpressionClass::BOUND_CASE) {
+        const auto &value=expression.Cast<d::BoundCaseExpression>();
+        auto maximum=cte_decimal_magnitude(value.Else());if(!maximum)return {};
+        for(const auto &branch:value.CaseChecks()) {
+            const auto part=cte_decimal_magnitude(*branch.then_expr);if(!part)return {};
+            maximum=std::max(*maximum,*part);
+        }
+        return maximum;
+    }
+    return decimal_capacity(d::DecimalType::GetWidth(type));
+}
+bool total_cte_expression(const d::Expression &expression) {
+    if(expression.IsVolatile())return false;
+    if(!expression.CanThrow())return true;
+    if(expression.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
+        const auto &call=expression.Cast<d::BoundFunctionExpression>();
+        // A default-null-handling cast of a constant NULL never invokes the
+        // fallible conversion. Keep arbitrary casts and custom NULL handlers out.
+        if(d::BoundCastExpression::IsCast(expression) &&
+            call.Function().GetNullHandling()==d::FunctionNullHandling::DEFAULT_NULL_HANDLING &&
+            d::BoundCastExpression::Child(call).GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT &&
+            d::BoundCastExpression::Child(call).Cast<d::BoundConstantExpression>().GetValue().IsNull())return true;
+        if(d::BoundCastExpression::IsCast(expression) &&
+            call.Function().GetNullHandling()==d::FunctionNullHandling::DEFAULT_NULL_HANDLING &&
+            call.GetReturnType().id()==d::LogicalTypeId::DECIMAL &&
+            d::BoundCastExpression::Child(call).GetReturnType().id()==d::LogicalTypeId::DECIMAL &&
+            total_cte_expression(d::BoundCastExpression::Child(call)) && cte_decimal_magnitude(expression))return true;
+        if(call.Function().GetErrorMode()!=d::FunctionErrors::CANNOT_ERROR)return false;
+    } else if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_CASE &&
+        expression.GetExpressionClass()!=d::ExpressionClass::BOUND_CONJUNCTION)return false;
+    bool total=true;
+    d::ExpressionIterator::EnumerateChildren(expression,[&](const d::Expression &child){total=total && total_cte_expression(child);});
+    return total;
+}
+class CteProducerProof {
+public:
+    CteProducerProof(d::Connection &connection,const std::vector<NativeSourceFiles> &sources)
+        : connection_(connection),sources_(sources) {}
+    bool reject(const std::string &reason) {
+        if(reason_.empty())reason_=reason;
+        return false;
+    }
+    const std::string &reason() const {return reason_;}
+    std::optional<uint64_t> rows(d::LogicalOperator &root) {
+        using O=d::LogicalOperatorType;
+        if(root.type==O::LOGICAL_GET) {
+            const auto definitions=native_fragment_sources(root);
+            if(definitions.size()!=1)return {};
+            const auto port=definitions[0].port;
+            if(counts_.count(port))return counts_.at(port);
+            const auto source=std::find_if(sources_.begin(),sources_.end(),[&](const auto &s){return s.source.port==port;});
+            if(source==sources_.end())return {};
+            if(source->proven_row_upper_bound)return counts_[port]=source->proven_row_upper_bound;
+            if(source->source.identity.rfind("native-shared-cte-",0)==0)return {};
+            std::vector<std::string> files;for(const auto &file:source->files)files.push_back(file.string());
+            for(const auto &uri:source->object_uris) {
+                if(uri.rfind("file://",0)!=0)return counts_[port]={};
+                files.push_back(uri.substr(7));
+            }
+            uint64_t count=0;
+            try {
+                for(const auto &file:files) {
+                    // Read actual footers, not supplied optimizer estimates.
+                    // Whole-file counts also bound any fixed row-group ranges.
+                    auto metadata=connection_.TableFunction("parquet_file_metadata",{d::Value(file)})->Project("num_rows")->Execute();
+                    if(metadata->HasError() || metadata->RowCount()!=1)return counts_[port]={};
+                    const auto chunk=metadata->FetchRaw();
+                    if(!chunk || chunk->size()!=1)return counts_[port]={};
+                    const auto n=chunk->GetValue(0,0).GetValue<uint64_t>();
+                    if(n>UINT64_MAX-count)return counts_[port]={};
+                    count+=n;
+                }
+            } catch(const std::exception &){return counts_[port]={};}
+            return counts_[port]=count;
+        }
+        if(root.type==O::LOGICAL_EMPTY_RESULT)return 0;
+        if(root.type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && root.children.size()==1) {
+            if(root.Cast<d::LogicalAggregate>().groups.empty())return 1;
+            return rows(*root.children[0]);
+        }
+        if(root.type==O::LOGICAL_UNION && root.children.size()==2) {
+            const auto a=rows(*root.children[0]),b=rows(*root.children[1]);
+            if(!a || !b || *a>UINT64_MAX-*b)return {};
+            return *a+*b;
+        }
+        if(root.type==O::LOGICAL_COMPARISON_JOIN && root.children.size()==2) {
+            const auto a=rows(*root.children[0]),b=rows(*root.children[1]);
+            if(!a || !b)return {};
+            const auto type=root.Cast<d::LogicalComparisonJoin>().join_type;
+            if(type==d::JoinType::SEMI || type==d::JoinType::ANTI)return a;
+            if(type!=d::JoinType::INNER)return {};
+            if(*b && *a>UINT64_MAX / *b)return {};
+            return *a * *b;
+        }
+        if(root.children.size()==1 && (root.type==O::LOGICAL_PROJECTION || root.type==O::LOGICAL_FILTER ||
+            root.type==O::LOGICAL_ORDER_BY || root.type==O::LOGICAL_DISTINCT))return rows(*root.children[0]);
+        return {};
+    }
+private:
+    d::Connection &connection_;
+    const std::vector<NativeSourceFiles> &sources_;
+    std::map<uint32_t,std::optional<uint64_t>> counts_;
+    std::string reason_;
+};
+bool total_cte_producer(d::LogicalOperator &root,CteProducerProof &proof) {
     // Scalar CanThrow includes function error modes and descendant expressions.
     // Aggregate transition errors need a separate proof, so retain their native
     // region rather than assuming child scalar totality proves SUM/AVG totality.
-    if(root.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || root.type==d::LogicalOperatorType::LOGICAL_WINDOW || root.HasSideEffects())return false;
+    if(root.type==d::LogicalOperatorType::LOGICAL_WINDOW || root.HasSideEffects())return proof.reject("window or side effects");
+    if(root.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        auto &aggregate=root.Cast<d::LogicalAggregate>();
+        if(root.children.size()!=1 || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1)return false;
+        const auto bound=proof.rows(*root.children[0]);
+        if(!bound || *bound>uint64_t(INT64_MAX))return proof.reject("aggregate input row bound unavailable");
+        for(const auto &group:aggregate.groups)if(!total_cte_expression(*group))return false;
+        for(const auto &expression:aggregate.expressions) {
+            if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_AGGREGATE)return false;
+            const auto &call=expression->Cast<d::BoundAggregateExpression>();
+            if(call.IsDistinct() || call.GetFilter() || call.GetOrderBys() || call.StateExportMode()!=d::AggregateStateExportMode::NONE)return false;
+            const auto name=call.Function().GetName().GetIdentifierName();
+            for(const auto &arg:call.GetChildren())if(!total_cte_expression(*arg))return proof.reject("fallible aggregate argument: "+arg->ToString().substr(0,160));
+            if(name=="count" || name=="count_star")continue;
+            if(name!="sum" || call.GetChildren().size()!=1)return proof.reject("unproved aggregate "+name);
+            const auto &input=call.GetChildren()[0]->GetReturnType();const auto &output=call.GetReturnType();
+            if(input.id()!=d::LogicalTypeId::DECIMAL || output.id()!=d::LogicalTypeId::DECIMAL ||
+                d::DecimalType::GetScale(input)!=d::DecimalType::GetScale(output))return proof.reject("unproved SUM type");
+            const auto maximum=cte_decimal_magnitude(*call.GetChildren()[0]);
+            if(!maximum)return proof.reject("unproved SUM argument magnitude");
+            const auto capacity=decimal_capacity(d::DecimalType::GetWidth(output));
+            if(*maximum && *bound>capacity / *maximum)return proof.reject("SUM range may overflow");
+        }
+        return total_cte_producer(*root.children[0],proof);
+    }
     bool total=true;
     d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression) {
-        total=total && !(*expression)->CanThrow() && !(*expression)->IsVolatile();
+        if(!total_cte_expression(**expression))total=proof.reject("fallible CTE expression: "+(*expression)->ToString().substr(0,160));
     });
-    for(auto &child:root.children)total=total && total_cte_producer(*child);
+    for(auto &child:root.children)total=total && total_cte_producer(*child,proof);
     return total;
 }
 ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan &consumer,
@@ -387,14 +557,43 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
         if(op.type==d::LogicalOperatorType::LOGICAL_CTE_REF && op.template Cast<d::LogicalCTERef>().cte_index==candidate.table_index)++reference_count;
         for(auto &child:op.children)count(*child);
     };count(*candidate.children[1]);
-    if(reference_count<2 || !total_cte_producer(*candidate.children[0]) ||
+    CteProducerProof proof(connection,sources);
+    if(reference_count==0 || !total_cte_producer(*candidate.children[0],proof) ||
         !exchange_types_supported(candidate.children[0]->types)) {
         auto result=complete_cte_region(connection,consumer,sources,std::move(output),buckets,strategy,join_selector);
-        result.strategy_reason+=" / retained demand-sensitive or unproved CTE producer";return result;
+        result.strategy_reason+=" / retained demand-sensitive or unproved CTE producer";
+        if(!proof.reason().empty())result.strategy_reason+=" / "+proof.reason();
+        return result;
+    }
+    if(reference_count==1 && candidate.correlated_columns.empty()) {
+        // A total, once-consumed producer needs neither a shared cache nor a
+        // source-copy Stage. Keep its operators in the consumer's native tree.
+        const auto index=candidate.table_index;
+        auto retained=std::move(*slot);auto &cte=retained->Cast<d::LogicalMaterializedCTE>();
+        auto producer=std::move(cte.children[0]);*slot=std::move(cte.children[1]);
+        d::ColumnBindingReplacer replacer;
+        std::function<void(d::unique_ptr<d::LogicalOperator> &)> fuse=[&](auto &op) {
+            if(op->type==d::LogicalOperatorType::LOGICAL_CTE_REF && op->template Cast<d::LogicalCTERef>().cte_index==index) {
+                const auto &ref=op->template Cast<d::LogicalCTERef>();
+                require(!ref.is_recurring && !ref.correlated_columns,"single-reference correlated CTE unsupported");
+                require(producer && op->types==producer->types,"single-reference CTE signature");
+                const auto old=op->GetColumnBindings();op=std::move(producer);
+                replacer.AddReplacements(old,op->GetColumnBindings());return;
+            }
+            for(auto &child:op->children)fuse(child);
+        };
+        connection.context->RunFunctionInTransaction([&] {
+            fuse(consumer.root);replacer.VisitOperator(*consumer.root);consumer.root->ResolveOperatorTypes();
+            d::Planner::VerifyPlan(*connection.context,consumer.root);
+        });
+        require(!producer,"single-reference CTE consumer missing");
+        auto result=lower_native_query(connection,consumer,sources,std::move(output),buckets,strategy,join_selector);
+        result.strategy_reason+=" / total single-reference CTE fused";return result;
     }
     auto retained=std::move(*slot);auto &cte=retained->Cast<d::LogicalMaterializedCTE>();
     require(cte.children.size()==2 && cte.correlated_columns.empty(),"correlated materialized CTE unsupported");
     const auto cte_index=cte.table_index;
+    const auto producer_rows=proof.rows(*cte.children[0]);
     NativeLogicalPlan producer;producer.root=std::move(cte.children[0]);producer.types=producer.root->types;
     const auto schema=native_intermediate_schema(producer.types);
     for(const auto &field:schema)producer.names.emplace_back(field.name);
@@ -409,7 +608,12 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
     for(const auto &source:sources){available.emplace(source.source.port,source);ports.insert(source.source.port);}
     std::vector<NativeSourceFiles> producer_sources;
     for(const auto &definition:native_fragment_sources(*producer.root))producer_sources.push_back(available.at(definition.port));
-    auto producer_plan=lower_native_query(connection,producer,producer_sources,schema,buckets,strategy,join_selector);
+    auto *producer_root=producer.root.get();
+    while(producer_root->children.size()==1 && (producer_root->type==d::LogicalOperatorType::LOGICAL_PROJECTION ||
+        producer_root->type==d::LogicalOperatorType::LOGICAL_FILTER))producer_root=producer_root->children[0].get();
+    auto producer_plan=producer_root->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY?
+        lower_native_aggregate(connection,producer,producer_sources,schema,buckets,strategy,join_selector):
+        lower_native_query(connection,producer,producer_sources,schema,buckets,strategy,join_selector);
     *slot=std::move(cte.children[1]);
     std::set<std::string> references;
     std::map<uint64_t,d::unique_ptr<d::QueryNode>> queries;
@@ -424,7 +628,9 @@ ExecutionPlan distributed_cte_region(d::Connection &connection,NativeLogicalPlan
         uint32_t port=1;while(port<=128 && ports.count(port))++port;
         require(port<=128,"no free shared CTE reference port");ports.insert(port);
         NativeTaskSource input{port,"native-shared-cte-"+std::to_string(cte_index.index)+"-ref-"+std::to_string(ref.table_index.index),schema};
-        references.insert(input.identity);available.emplace(port,NativeSourceFiles{input,{}});
+        references.insert(input.identity);
+        NativeSourceFiles shared{input,{}};shared.proven_row_upper_bound=producer_rows;
+        available.emplace(port,std::move(shared));
         register_native_fragment_source(connection,native_source_definition(input));
         require(queries.emplace(ref.table_index.index,connection.TableFunction(native_source_function(port))->GetQueryNode()).second,
             "duplicate materialized CTE reference binding");

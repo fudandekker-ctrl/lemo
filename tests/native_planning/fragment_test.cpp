@@ -940,7 +940,7 @@ void distributed_composition_contracts() {
     }
     require(source_files==2 && std::any_of(consumers.begin(),consumers.end(),[](const auto &entry){return entry.second.size()>=2;}),
         "shared CTE producer must execute once and fan out selected partitions");
-    const auto fallible=compile("WITH q AS MATERIALIZED (SELECT k,abs(v) AS x FROM cspark_fragment_input_1()) SELECT k FROM q LIMIT 1");
+    const auto fallible=compile("WITH q AS MATERIALIZED (SELECT k,abs(v) AS x FROM cspark_fragment_input_1()) SELECT x AS k FROM q LIMIT 1");
     require(fallible.strategy_reason.find("demand-sensitive")!=std::string::npos,"fallible single-reference CTE lost native demand boundary");
 }
 void composition_stage_contracts() {
@@ -1690,6 +1690,23 @@ void set_operation_stage_contracts() {
             "set operation did not retain complete branches");
         size_t files=0;for(const auto &stage:complete.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)files+=!input.file.empty();
         require(files==4 && serialize_native_fragment(connection,graph).payload==before,"set lowering changed fixed source domain or caller graph");
+        auto shared_sources=sources;
+        for(auto &source:shared_sources) {
+            for(const auto &file:source.files)source.object_uris.push_back("file://"+file.string());
+            source.files.clear();
+        }
+        shared_sources[0].object_uris.push_back(shared_sources[0].object_uris[0]);
+        const auto direct=lower_native_query(connection,graph,shared_sources,output,5);
+        require(direct.stages.size()==1 && direct.stages[0].tasks.size()==1 && direct.stages[0].exchanges.empty(),
+            "complete shared-source region introduced scan-and-copy producers");
+        const auto &direct_task=direct.stages[0].tasks[0];
+        require(direct_task.inputs.size()==5 && direct_task.input_ports.size()==2 &&
+            direct_task.input_ports[0].inputs.size()==3 && direct_task.input_ports[1].inputs.size()==2 &&
+            std::all_of(direct_task.input_ports.begin(),direct_task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Source;}),
+            "shared complete input lost repeated files or source port identity");
+        const auto restored_direct=decode_plan(encode_plan(direct,"shared-complete"),"shared-complete");
+        require(restored_direct.stages[0].tasks[0].inputs[0].uri==restored_direct.stages[0].tasks[0].inputs[2].uri,
+            "shared source wire roundtrip deduplicated repeated file input");
         auto missing=complete;missing.stages.back().tasks[0].inputs.pop_back();missing.stages.back().tasks[0].input_ports.back().inputs.pop_back();
         fails([&]{validate_plan(missing);},"incomplete broadcast/gather read");
         auto wire=serialize_native_fragment(connection,graph);
