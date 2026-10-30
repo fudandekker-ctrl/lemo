@@ -47,6 +47,12 @@ WorkerResourceConfig decode_worker_resources(const std::string &wire) {
     if(has)c.max_temp_bytes=spill;
     c.process_partial=number(in,1); end(in); validate_worker_resources(c); return c;
 }
+void validate_worker_resource_status(const WorkerResourceStatus &s) {
+    require(s.revision>0 && s.target_revision>=s.revision && s.confirmed_revision<=s.revision,"invalid resource revision");
+    require(s.state=="applied" || s.state=="applying" || s.state=="draining" || s.state=="failed" || s.state=="unavailable","invalid resource state");
+    require(s.request_id.size()<=16384 && s.error.size()<=16384 && s.request_id.find('\0')==std::string::npos && s.error.find('\0')==std::string::npos,"invalid resource status text");
+    validate_worker_resources(s.effective);validate_worker_resources(s.target);
+}
 std::string encode_worker_resource_status(const WorkerResourceStatus &s) {
     std::ostringstream o; o << "CSPARK_RESOURCE_STATUS 1 " << s.revision << ' ' << s.target_revision << ' '
       << std::quoted(s.state) << ' ' << std::quoted(s.request_id) << ' ' << std::quoted(s.error) << ' '

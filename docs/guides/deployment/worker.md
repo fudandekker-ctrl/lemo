@@ -51,7 +51,7 @@ CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
 ./build/cspark worker-stats 127.0.0.1:19091
 ```
 
-Worker 的当前最高任务能力为 Task 5 / Remote 7，并按对应 codec 保留旧格式读取；准入及版本规则见[任务协议](../../reference/protocols/task.md)。已有 `sql --worker HOST:PORT`、保存计划和恢复入口继续使用同一 Worker 执行链路。Worker 不加载 PG 或决定分布式计划；加入常驻集群使用 `join-worker`，见[集群入口](cluster.md)。独立 `serve` 安装旧 Catalog S3 发布回调；原生表写和普通任务的入口能力分别核对，不从通用文件服务推断所有写入已接入。
+Worker 的当前最高任务能力为 Task 5 / Remote 8，并按对应 codec 保留旧格式读取；准入及版本规则见[任务协议](../../reference/protocols/task.md)。已有 `sql --worker HOST:PORT`、保存计划和恢复入口继续使用同一 Worker 执行链路。Worker 不加载 PG 或决定分布式计划；加入常驻集群使用 `join-worker`，见[集群入口](cluster.md)。独立 `serve` 安装旧 Catalog S3 发布回调；原生表写和普通任务的入口能力分别核对，不从通用文件服务推断所有写入已接入。
 
 SIGINT/SIGTERM 触发停止接收任务、取消在途执行、等待连接退出，然后释放 DuckDB 实例。文件传输和网络读取遵循原超时，S3 发布不确定时仍保留恢复证据；不把退出当作表发布成功或孤儿数据回收。SIGKILL 的进程故障语义保留。
 

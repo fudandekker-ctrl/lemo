@@ -59,19 +59,17 @@ add_test(NAME iceberg_store COMMAND iceberg_store_test)
 include(../../cmake/Grpc.cmake)
 add_library(metadata_foundations
   ../../src/common/schema.cpp
-  ../../src/catalog/metadata_client.cpp
+  ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
   ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
-  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp)
+  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp ../../src/transport/value_wire.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
 target_link_libraries(metadata_foundations PUBLIC cspark_grpc_wire Threads::Threads)
-add_library(cspark_metadata_dispatch ../../src/catalog/metadata_dispatch.cpp)
-target_link_libraries(cspark_metadata_dispatch PUBLIC metadata_foundations)
 add_library(cspark_internal_catalog ../../src/catalog/iceberg/provider.cpp ../../src/catalog/external_catalog.cpp)
 target_link_libraries(cspark_internal_catalog PUBLIC cspark_catalog_management cspark_iceberg_store iceberg_bundle_static metadata_foundations)
 add_library(cspark_iceberg_service ../../src/transaction/iceberg/service.cpp)
 target_include_directories(cspark_iceberg_service PUBLIC ../../src/transaction/iceberg ../../src/catalog/iceberg ../../include)
-target_link_libraries(cspark_iceberg_service PUBLIC cspark_internal_catalog cspark_metadata_dispatch iceberg_bundle_static metadata_foundations Threads::Threads)
+target_link_libraries(cspark_iceberg_service PUBLIC cspark_internal_catalog iceberg_bundle_static metadata_foundations Threads::Threads)
 set(CSPARK_HUDI_BRIDGE "${CMAKE_CURRENT_SOURCE_DIR}/../../.deps/hudi/run" CACHE FILEPATH "Isolated Hudi bridge launcher")
 target_compile_definitions(cspark_iceberg_service PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 add_executable(cspark-metadata main.cpp)

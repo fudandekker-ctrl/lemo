@@ -456,6 +456,7 @@ struct NetworkCoordinator::Impl {
                     std::string sha256;
                     file = outputs->input(*input.producer, &sha256);
                     const auto index = static_cast<uint32_t>(request.files.size());
+                    request.input_sha256.emplace(index, sha256);
                     for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::SkewBuild ||
                         port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) &&
                         std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())

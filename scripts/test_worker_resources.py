@@ -15,7 +15,7 @@ def quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-from grpc_transport import rpc
+from rpc_fixture import rpc
 
 
 class Worker:

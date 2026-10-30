@@ -120,11 +120,6 @@ void InternalIcebergProvider::manage(const std::string &op, const std::string &a
         throw MetadataError(MetadataErrorCode::Conflict, e.what());
     }
 }
-void InternalIcebergProvider::legacy_manage(const std::string &action, const std::string &name, const std::string &next) {
-    if (action == "catalog-create") manager_.create(name);
-    else if (action == "catalog-rename") manager_.rename(name, next);
-    else manager_.drop(name);
-}
 Schema iceberg_public_schema(const iceberg::Schema &schema) {
     Schema result;
     for (const auto &f : schema.fields()) {

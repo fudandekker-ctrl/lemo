@@ -9,155 +9,112 @@ def quote(value):
     return '"'+str(value).replace('\\','\\\\').replace('"','\\"')+'"'
 
 
-def rpc(endpoint, body='', command=6, timeout=3, decode_errors='strict'):
+def messages():
     import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-    from grpc_transport import channel, call
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts'))
+    from grpc_transport import _messages
+    return _messages()
+
+
+def rpc(endpoint, service='Transport', method='Health', request=None, timeout=3):
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts'))
+    from grpc_transport import channel,call
     with channel(endpoint) as connection:
-        response = call(connection, command, body, timeout=timeout)
-    result = response.body.decode(errors=decode_errors)
-    if response.status:
-        raise RuntimeError(result)
-    return result
+        return call(connection,service,method,request,timeout)
 
 
 def process_info(endpoint, incarnation=None):
-    wire=Tokens(rpc(endpoint,command=18))
-    if (wire.text(),wire.text())!=('CSPARK_PROCESS','1'):raise ValueError('Unsupported process response')
-    pid=wire.number();session=wire.text();wire.end()
-    if pid<=0 or not session:raise ValueError('Invalid process identity')
-    if incarnation is not None and session!=incarnation:raise ValueError('Worker incarnation changed')
-    return pid
+    value=rpc(endpoint,'Transport','ProcessInfo')
+    if value.pid<=0 or not value.incarnation:raise ValueError('Invalid process identity')
+    if incarnation is not None and value.incarnation!=incarnation:raise ValueError('Worker incarnation changed')
+    return value.pid
 
 
 class Tokens:
-    def __init__(self, wire): self.values=iter(shlex.split(wire))
-    def text(self): return next(self.values)
-    def number(self): return int(self.text())
+    # Local diagnostic file notation, independent of the network protocol.
+    def __init__(self, wire):self.values=iter(shlex.split(wire))
+    def text(self):return next(self.values)
+    def number(self):return int(self.text())
     def end(self):
-        if next(self.values,None) is not None: raise ValueError('Trailing service response')
+        if next(self.values,None) is not None:raise ValueError('Trailing diagnostic data')
 
 
 def observations(master):
-    wire=Tokens(rpc(master,'CSPARK_CLUSTER 1 observe',decode_errors='replace'))
-    if wire.text()!='CSPARK_OBSERVATIONS':raise ValueError('Unsupported observation interface')
-    version=wire.number()
-    if version not in (1,2):raise ValueError('Unsupported observation version')
-    observed_at=wire.number()/1000 if version==2 else None
-    count=wire.number()
-    if not 0<=count<=32: raise ValueError('Observation count exceeded')
+    value=rpc(master,'Cluster','Observe')
+    if len(value.queries)>32:raise ValueError('Observation count exceeded')
     result=[]
-    for _ in range(count):
-        q=dict(zip(('id','status','phase'),(wire.text() for _ in range(3))))
-        q['observed_at']=observed_at
-        q.update(zip(('created_at','started_at','finished_at'),(wire.number()/1000 or None for _ in range(3))))
-        q.update(zip(('error','plan','events','timing_wire','stage_statistics'),(wire.text() for _ in range(5))))
-        q['task_timings']=wire.text() if version==2 else ''
-        try: q['timings']=json.loads(q.pop('timing_wire'))
-        except json.JSONDecodeError: q['timings']=None
+    for row in value.queries:
+        q={'id':row.id,'status':row.state,'phase':row.phase,'observed_at':value.observed_at_ms/1000,
+           'created_at':row.created_ms/1000 or None,'started_at':row.started_ms/1000 or None,'finished_at':row.finished_ms/1000 or None,
+           'error':row.detail,'plan':row.execution_plan,'events':row.events,'stage_statistics':row.stage_statistics,'task_timings':row.task_timings}
+        try:q['timings']=json.loads(row.coordinator_timings)
+        except json.JSONDecodeError:q['timings']=None
         result.append(q)
-    wire.end()
     return sorted(result,key=lambda q:q['created_at'],reverse=True)
 
 
 def members(master):
-    wire=Tokens(rpc(master,'CSPARK_CLUSTER 1 members'))
-    if (wire.text(),wire.text())!=('CSPARK_MEMBERS','1'): raise ValueError('Unsupported membership response')
-    count=wire.number()
-    if not 0<=count<=10000: raise ValueError('Membership count exceeded')
+    value=rpc(master,'Cluster','Members')
+    if len(value.members)>65536:raise ValueError('Membership count exceeded')
     nodes=[]
-    for _ in range(count):
-        node=dict(zip(('worker_id','incarnation','registration','endpoint','membership'),(wire.text() for _ in range(5))))
-        node.update(zip(('slots','thread_budget','memory_budget','reserved','occupied'),(wire.number() for _ in range(5))))
-        node.update(owned=False,online=node['membership'] in ('alive','draining'),running=node['occupied'],queued=0,
+    for row in value.members:
+        node={'worker_id':row.worker_id,'incarnation':row.incarnation,'registration':row.registration,
+              'endpoint':row.endpoint.host+':'+str(row.endpoint.port),'membership':row.state,'slots':row.slots,
+              'thread_budget':row.threads,'memory_budget':row.memory_bytes,'reserved':row.reserved,'occupied':row.occupied}
+        node.update(owned=False,online=row.state in ('alive','draining'),running=row.occupied,queued=0,
                     rss_bytes=None,cpu_percent=None,stats={},pid=None)
         nodes.append(node)
-    wire.end()
     return nodes
 
 
 def source_catalogs(master):
-    wire=Tokens(rpc(master,'CSPARK_CLUSTER 1 sources'))
-    if (wire.text(),wire.text())!=('CSPARK_SOURCES','1'):raise ValueError('Unsupported source mapping interface')
-    rows=[]
-    for _ in range(wire.number()):rows.append(dict(zip(('source','endpoint','table'),(wire.text() for _ in range(3)))))
-    wire.end()
-    return rows
+    return [{'source':row.source,'endpoint':row.endpoint,'table':row.table} for row in rpc(master,'Cluster','Sources').sources]
 
 
 class Catalog:
-    def __init__(self, endpoint): self.endpoint=endpoint
-    def call(self, body):
-        result=rpc(self.endpoint,'CSPARK_METADATA 1 '+body)
-        if result.startswith('CSPARK_METADATA_ERROR'): raise RuntimeError('Catalog request failed: '+result)
-        return Tokens(result)
+    def __init__(self,endpoint):self.endpoint=endpoint
+    def call(self,method,request=None):return rpc(self.endpoint,'Metadata',method,request)
     @staticmethod
-    def schema(wire):
-        count=wire.number()
-        if not 0<count<=1000: raise ValueError('Invalid Catalog schema size')
-        result=[]
-        kinds={0:'int64',1:'decimal',2:'boolean',3:'text',4:'date',5:'int32'}
-        for _ in range(count):
-            field={'field_id':wire.number(),'name':wire.text(),'type':kinds[wire.number()],
-                   'precision':wire.number(),'scale':wire.number(),'nullable':bool(wire.number())}
-            result.append(field)
-        return result
+    def schema(fields):
+        if not 0<len(fields)<=1000:raise ValueError('Invalid Catalog schema size')
+        kinds={0:'int64',1:'decimal',2:'boolean',3:'text',4:'date',5:'int32',6:'double',7:'int16',8:'float',9:'uuid',10:'blob',11:'timestamp',12:'time',13:'timestamptz',14:'int8',15:'uint8',16:'uint16',17:'uint32',18:'uint64'}
+        return [{'field_id':f.id,'name':f.name,'type':kinds[f.type.kind],'precision':f.type.precision,'scale':f.type.scale,'nullable':f.nullable} for f in fields]
     def tables(self):
-        wire=self.call('catalogs');count=wire.number();catalogs=[]
-        for _ in range(count):
-            identity,name,kind,location=(wire.text() for _ in range(4))
-            revision,managed=wire.number(),wire.number()
-            catalogs.append(name)
-        wire.end();tables=[]
-        for catalog in catalogs:
-            wire=self.call('namespaces '+quote(catalog));spaces=[]
-            for _ in range(wire.number()):
-                wire.text();spaces.append(wire.text())
-                for _ in range(wire.number()): wire.text();wire.text()
-            wire.end()
-            for ns in spaces:
-                wire=self.call('tables '+quote(catalog)+' '+quote(ns))
-                for _ in range(wire.number()):
-                    c,n,t=(wire.text() for _ in range(3))
-                    tables.append({'name':'.'.join((c,n,t)),'catalog':c,'namespace':n,'table':t,'kind':'internal'})
-                    if len(tables)>1000: raise ValueError('Catalog browser limit is 1000 tables')
-                wire.end()
+        m=messages();tables=[]
+        for catalog in self.call('ListCatalogs').catalogs:
+            for ns in self.call('ListNamespaces',m.MetadataName(name=catalog.name)).namespaces:
+                for row in self.call('ListTables',m.MetadataNamespaceRequest(catalog=catalog.name,ns=ns.name)).tables:
+                    tables.append({'name':'.'.join((row.catalog,row.ns,row.name)),'catalog':row.catalog,'namespace':row.ns,'table':row.name,'kind':'internal'})
+                    if len(tables)>1000:raise ValueError('Catalog browser limit is 1000 tables')
         return tables
-    def layout(self, source, metadata_uri):
+    def layout(self,source,metadata_uri):
         parts=source.split('.')
         if len(parts)!=3:raise ValueError('Expected catalog.namespace.table')
-        wire=self.call('table-layout '+' '.join(map(quote,parts))+' '+quote(metadata_uri))
-        if (wire.text(),wire.number())!=('CSPARK_TABLE_LAYOUT',2):raise ValueError('Invalid table layout version')
-        result={'table_id':wire.text(),'revision':str(wire.number()),'snapshot_id':str(wire.number()),
-                'default_spec_id':wire.number(),'specs':[]}
-        count=wire.number()
-        if not 0<=count<=1000:raise ValueError('Too many partition specifications')
-        for _ in range(count):
-            spec={'id':wire.number(),'fields':[]}
-            width=wire.number()
-            if not 0<=width<=1000:raise ValueError('Too many partition fields')
-            for _ in range(width):spec['fields'].append({'source_id':wire.number(),'field_id':wire.number(),'name':wire.text(),'transform':wire.text()})
-            result['specs'].append(spec)
-        wire.end()
-        return result
-
-    def describe(self, source):
+        m=messages();value=self.call('DescribeLayout',m.MetadataLayoutRequest(table=m.MetadataTable(catalog=parts[0],ns=parts[1],name=parts[2]),metadata_uri=metadata_uri))
+        layout=value.layout
+        if len(layout.specs)>1000:raise ValueError('Too many partition specifications')
+        specs=[]
+        for spec in layout.specs:
+            if len(spec.fields)>1000:raise ValueError('Too many partition fields')
+            specs.append({'id':spec.spec_id,'fields':[{'source_id':f.source_id,'field_id':f.field_id,'name':f.name,'transform':f.transform} for f in spec.fields]})
+        return {'table_id':value.table.table_id,'revision':str(value.table.revision),'snapshot_id':str(value.table.snapshot),
+                'default_spec_id':layout.default_spec_id,'specs':specs}
+    def describe(self,source):
         parts=source.split('.')
-        if len(parts)!=3: raise ValueError('Expected catalog.namespace.table')
-        wire=self.call('table-describe '+' '.join(map(quote,parts)))
-        names=[wire.text() for _ in range(3)]
-        info=dict(zip(('table_id','format','ownership','metadata_uri','location'),(wire.text() for _ in range(5))))
-        info.update(catalog_revision=str(wire.number()),snapshot_id=str(wire.number()),schema_id=wire.number())
-        fields=self.schema(wire);wire.end()
+        if len(parts)!=3:raise ValueError('Expected catalog.namespace.table')
+        m=messages();value=self.call('DescribeTable',m.MetadataTable(catalog=parts[0],ns=parts[1],name=parts[2])).table
+        names=[value.table.catalog,value.table.ns,value.table.name]
+        info={'table_id':value.table_id,'format':value.format,'ownership':value.ownership,'metadata_uri':value.metadata,'location':value.location,
+              'catalog_revision':str(value.revision),'snapshot_id':str(value.snapshot),'schema_id':value.schema_id}
         binding={'source':'.'.join(names),'kind':'internal','snapshot':info,'location':info['location'],
-                 'storage':info['format'],'mapping':{'fields':fields,'pg_schema':names[0]+'.'+names[1],'pg_relation':names[2]}}
+                 'storage':info['format'],'mapping':{'fields':self.schema(value.schema),'pg_schema':names[0]+'.'+names[1],'pg_relation':names[2]}}
         try:
             layout=self.layout(source,info['metadata_uri'])
             if (layout['table_id'],layout['revision'],layout['snapshot_id'])!=(info['table_id'],info['catalog_revision'],info['snapshot_id']):
                 raise ValueError('Table layout differs from described snapshot')
             binding['layout']=layout
-        except Exception as error:
-            binding['layout_error']=str(error)
+        except Exception as error:binding['layout_error']=str(error)
         return binding
 
 

@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -5,7 +6,7 @@
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/executor/executor.hpp"
-#include "cspark/protocol/rpc_commands.hpp"
+#include "../worker_commands_fixture.hpp"
 #include "../../src/worker/resource_publication.hpp"
 #include <fstream>
 #include <filesystem>
@@ -26,7 +27,8 @@ void reported_membership(const fs::path &root) {
     ClusterRegistry registry(500,1000);
     std::atomic<unsigned> registrations{0},reports{0};
     std::atomic<bool> drop_ack{true},outage{false};
-    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master",[&](const std::string &request) {
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master");
+    ClusterFixture rpc_master(master,[&](const std::string &request) {
         if (request.find(" register_with_lease ")!=std::string::npos) ++registrations;
         if (outage) throw NetworkError("fixture temporary control-plane outage");
         std::string response;check(handle_membership_request(registry,request,response),"membership command unhandled");
@@ -66,8 +68,8 @@ void cleanup_isolation(const fs::path &root) {
     std::atomic<bool> entered{false},release{false};
     std::atomic<unsigned> inventories{0};
     NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
-    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
-    fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
         if (command==worker_rpc::inventory_command) { ++inventories;return RpcResponse{0,wire}; }
         check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
@@ -141,7 +143,8 @@ void worker_status_outbox(const fs::path &root) {
     rejects([&]{registry.task_status_sender(worker.worker_id(),worker.incarnation(),registration);});
     worker.set_task_status_callback({});
     std::atomic<unsigned> terminal_deliveries{0};std::atomic<uint64_t> retried_sequence{0};
-    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master",[&](const std::string &wire) {
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master");
+    ClusterFixture rpc_master(master,[&](const std::string &wire) {
         std::string response;if(handle_membership_request(registry,wire,response))return response;
         std::istringstream in(wire);std::string magic,version,command,id,incarnation,generation,payload;
         in>>magic>>version>>command>>std::quoted(id)>>std::quoted(incarnation)>>std::quoted(generation)>>std::quoted(payload);
@@ -167,11 +170,11 @@ void worker_status_outbox(const fs::path &root) {
 void resource_persistence_failure(const fs::path &root) {
     WorkerResourceStatus current;std::mutex view_mutex;
     NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
-    fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+    WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
         check(command==worker_rpc::inventory_command,"unexpected persistence fixture request");
         std::lock_guard<std::mutex> lock(view_mutex);
         std::ostringstream wire;
-        wire << "CSPARK_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" "
+        wire << "CSPARK_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" "
             << current.effective.slots << ' ' << current.effective.threads << ' ' << current.effective.memory_bytes
             << " 0 " << current.revision << ' ' << (current.state=="applied" || current.state=="failed") << ' '
             << std::quoted(encode_worker_resources(current.effective)) << " 1 1";
@@ -233,10 +236,10 @@ void concurrent_registration(const fs::path &root) {
         std::promise<void> entered,release;auto reading=entered.get_future();auto resume=release.get_future().share();
         std::atomic<bool> pause_old{false};
         std::ostringstream inventory;
-        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
             << std::quoted(encode_worker_resources(WorkerResourceConfig{})) << " 1 1";
         NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/(existing?"existing":"initial"));
-        fixture.set_rpc_handler([&](uint8_t command,const std::string &payload) {
+        WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &payload) {
             check(command==worker_rpc::inventory_command,"unexpected registration race request");
             std::istringstream in(payload);std::string incarnation;in>>std::quoted(incarnation);in>>std::ws;
             check(bool(in.eof()) && (incarnation=="seed" || incarnation=="old" || incarnation=="new"),"invalid race fixture incarnation");
@@ -287,10 +290,10 @@ int main(int argc,char **argv) {
         {
             std::mutex wire_mutex;std::string inventory_wire;
             const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
-            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
                 << std::quoted(encode_worker_resources(WorkerResourceConfig{}));
             NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/"capability-worker");
-            fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+            WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
                 check(command==worker_rpc::inventory_command,"unexpected capability fixture request");
                 std::lock_guard<std::mutex> lock(wire_mutex);return RpcResponse{0,inventory_wire};
             });fixture.start();
@@ -306,8 +309,8 @@ int main(int argc,char **argv) {
             set_wire(pushed+" 1");rejects([&]{client.inventory(fixture.incarnation());});
             set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
             ClusterRegistry registry(5000,1000);
-            auto old_task = prefix.str(); const auto capability = old_task.find(" 5 7 ");
-            check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 7 ");
+            auto old_task = prefix.str(); const auto capability = old_task.find(" 5 8 ");
+            check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 8 ");
             set_wire(old_task+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             auto old_engine=prefix.str();
             old_engine.replace(old_engine.find("v2.0.0"),6,"v1.4.3");
@@ -326,7 +329,7 @@ int main(int argc,char **argv) {
             ClusterRegistry registry(500); const auto lease=registry.register_worker(stable,old_incarnation,worker.endpoint());
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.slots==2 && inventory.task_protocol==5 && inventory.remote_protocol==7 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.slots==2 && inventory.task_protocol==5 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
@@ -426,7 +429,8 @@ int main(int argc,char **argv) {
             auto hooks=registry.scheduling();auto candidate=hooks.discover().at(0);
             check(hooks.reserve(candidate,{"new-a",0,0,0}) && hooks.reserve(candidate,{"new-b",0,0,0}) && hooks.reserve(candidate,{"new-c",0,0,0}) && !hooks.reserve(candidate,{"new-d",0,0,0}),"updated capacity not enforced");
             // The real registration loop observes the local admission fence before rebuilding.
-            NetworkServer coordinator({"127.0.0.1",0},"127.0.0.1",root/"resource-master",[&](const std::string &request) {
+            NetworkServer coordinator({"127.0.0.1",0},"127.0.0.1",root/"resource-master");
+            ClusterFixture rpc_coordinator(coordinator,[&](const std::string &request) {
                 std::string response;check(handle_membership_request(registry,request,response),"unhandled membership request");return response;
             });coordinator.start();
             WorkerRegistration membership(coordinator.endpoint(),worker,50);

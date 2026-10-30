@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
@@ -8,7 +9,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/protocol/result_batch.hpp"
-#include "cspark/protocol/rpc_commands.hpp"
+#include "../worker_commands_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <condition_variable>
 #include <mutex>
@@ -33,7 +34,7 @@ class TerminalWorker {
 public:
     TerminalWorker(const fs::path &root, fs::path file, TerminalRace race, bool retention_fault=false, bool permanent_retention=false)
         : file_(std::move(file)), race_(race), retention_fault_(retention_fault), permanent_retention_(permanent_retention), server_({"127.0.0.1",0},"127.0.0.1",root) {
-        server_.set_rpc_handler([this](uint8_t command,const std::string &payload) { return handle(command,payload); });
+        fixture_=std::make_unique<WorkerFixture>(server_,[this](uint8_t command,const std::string &payload) { return handle(command,payload); });
         server_.start();
     }
     ~TerminalWorker() { release(); }
@@ -60,11 +61,11 @@ private:
         if(command==inventory_command && retention_fault_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
             return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 5 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+                " 5 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
         }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 5 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                " 5 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-part-0";
@@ -134,6 +135,7 @@ private:
     bool entered_=false,released_=false;
     std::optional<ResultManifest> result_;
     NetworkServer server_;
+    std::unique_ptr<WorkerFixture> fixture_;
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
@@ -143,7 +145,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
             stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
-    RpcClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
+    FixtureClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
     call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
     call("submit_cursor_plan 1 \"recover\" 1 \"reader\" "+quote(wire));
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -181,7 +183,7 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
-    RpcClient client(service.endpoint(),1000);
+    FixtureClient client(service.endpoint(),1000);
     const auto call=[&](const std::string &request){return client.service(cluster_request(request));};
     call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
     const auto await_terminal=[&](const std::string &id) {
@@ -213,7 +215,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
                 stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
-        RpcClient client(service.endpoint(),2000);
+        FixtureClient client(service.endpoint(),2000);
         auto call=[&](const std::string &body){return client.service(cluster_request(body));};
         call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
         call("submit_plan 1 \"race\" 1 \"reader\" "+quote(wire));
@@ -292,7 +294,7 @@ int main(){
                 return lower_bound_plan(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
             },{500,20});
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
-        WorkerRegistration registration(service.endpoint(),worker,50);RpcClient client(service.endpoint(),1000);
+        WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
         auto call=[&](const std::string &s){return client.service(cluster_request(s));};
         auto submit=[&](const std::string &id,const std::string &principal="reader"){
             return call("submit_plan 1 "+quote(id)+" 2 "+quote(principal)+" "+quote(wire));};

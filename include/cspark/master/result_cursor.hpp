@@ -5,6 +5,7 @@
 #include <functional>
 #include <vector>
 
+namespace cspark::wire { class ResultBatch; }
 namespace cspark {
 // One consuming cursor per immutable result. Last response is retained for a
 // lost-response retry; a later sequence acknowledges and replaces it.
@@ -17,9 +18,8 @@ public:
         AcquireFile acquire = {}, ReleaseFile release = {});
     ~ResultCursor();
     const ResultDescriptor &descriptor() const { return descriptor_; }
-    std::string fetch(uint64_t sequence);
-    // Async transport shares the immutable encoded response with replay state.
-    std::shared_ptr<const std::string> fetch_shared(uint64_t sequence);
+    // Async transport shares the immutable typed batch with replay state.
+    std::shared_ptr<const wire::ResultBatch> fetch_batch_shared(uint64_t sequence);
     void close();
     bool closed() const { return closed_.load(); }
 private:
@@ -34,7 +34,7 @@ private:
     std::mutex mutex_;
     std::shared_ptr<ParquetResultStream> stream_;
     std::optional<ResultRow> pending_;
-    std::shared_ptr<const std::string> last_;
+    std::shared_ptr<const wire::ResultBatch> last_;
     std::string failure_;
     std::string failure_state_;
     uint64_t next_ = 0;

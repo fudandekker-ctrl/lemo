@@ -7,11 +7,9 @@
 #include <utility>
 #include <vector>
 
+namespace grpc { class Service; class CallbackServerContext; class ServerUnaryReactor; }
+
 namespace cspark {
-struct RpcResponse {
-    uint8_t status = 0;
-    std::string body;
-};
 struct ConnectionStats {
     uint64_t requests = 0;
     size_t active = 0, active_files = 0;
@@ -19,8 +17,9 @@ struct ConnectionStats {
 struct ServerOptions {
     size_t connection_limit = 128, pending_limit = 32;
     unsigned rpc_threads = 6;
+    unsigned lifecycle_threads = 2;
+    size_t lifecycle_pending_limit = 32;
 };
-using RpcHandler = std::function<RpcResponse(uint8_t, const std::string &)>;
 // gRPC transport with separate bounded control and artifact work pools. Handlers must be installed before start().
 struct ArtifactPublication {
     std::string key;
@@ -31,7 +30,7 @@ struct ArtifactPublication {
 class NetworkServer {
 public:
     NetworkServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
-                  std::function<std::string(const std::string &)> service = {}, ServerOptions options = {});
+                  ServerOptions options = {});
     ~NetworkServer();
     NetworkServer(const NetworkServer &) = delete;
     NetworkServer &operator=(const NetworkServer &) = delete;
@@ -39,7 +38,7 @@ public:
     Endpoint endpoint() const;
     std::string incarnation() const;
     ConnectionStats connection_stats() const;
-    void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
+    void set_execution_counter(std::function<uint64_t()> executions);
     void publish(const std::string &key, const std::filesystem::path &file);
     // Expose an immutable file segment as an ordinary complete artifact. Offset
     // and length stay server-local; clients cannot request arbitrary ranges.
@@ -55,6 +54,8 @@ public:
     // Installed before start(). Called outside the transport lock when the last
     // sender of a revoked key exits (success or failure). Cleanup may retry here.
     void set_artifact_drained_handler(std::function<void(const std::string &)> handler);
+    void add_service(grpc::Service *service);
+    grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context, std::function<void()> work, bool lifecycle = false);
     void start();
     void stop();
     void join();

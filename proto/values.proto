@@ -1,0 +1,429 @@
+syntax = "proto3";
+package cspark.wire;
+// Typed network values. Saved plans and checkpoints have independent codecs.
+enum TypeKindValue { TYPEKIND_BIGINT = 0; TYPEKIND_DECIMAL = 1; TYPEKIND_BOOLEAN = 2; TYPEKIND_VARCHAR = 3; TYPEKIND_DATE = 4; TYPEKIND_INTEGER = 5; TYPEKIND_DOUBLE = 6; TYPEKIND_SMALLINT = 7; TYPEKIND_FLOAT = 8; TYPEKIND_UUID = 9; TYPEKIND_BLOB = 10; TYPEKIND_TIMESTAMP = 11; TYPEKIND_TIME = 12; TYPEKIND_TIMESTAMPTZ = 13; TYPEKIND_TINYINT = 14; TYPEKIND_UTINYINT = 15; TYPEKIND_USMALLINT = 16; TYPEKIND_UINTEGER = 17; TYPEKIND_UBIGINT = 18; }
+enum ExpressionKindValue { EXPRESSIONKIND_COLUMN = 0; EXPRESSIONKIND_INTEGER = 1; EXPRESSIONKIND_NULL = 2; EXPRESSIONKIND_COMPARE = 3; EXPRESSIONKIND_AND = 4; EXPRESSIONKIND_OR = 5; EXPRESSIONKIND_ISNULL = 6; EXPRESSIONKIND_ISNOTNULL = 7; EXPRESSIONKIND_DECIMALLITERAL = 8; EXPRESSIONKIND_DATELITERAL = 9; EXPRESSIONKIND_CAST = 10; EXPRESSIONKIND_MULTIPLY = 11; EXPRESSIONKIND_ADD = 12; EXPRESSIONKIND_SUBTRACT = 13; EXPRESSIONKIND_COALESCE = 14; EXPRESSIONKIND_BOOLEANLITERAL = 15; EXPRESSIONKIND_TEXTLITERAL = 16; EXPRESSIONKIND_DOUBLELITERAL = 17; EXPRESSIONKIND_DIVIDE = 18; EXPRESSIONKIND_CASE = 19; EXPRESSIONKIND_SCALAR = 20; }
+enum LocalNodeKindValue { LOCALNODEKIND_INPUT = 0; LOCALNODEKIND_FILTER = 1; LOCALNODEKIND_PROJECT = 2; LOCALNODEKIND_AGGREGATE = 3; LOCALNODEKIND_INNERJOIN = 4; LOCALNODEKIND_UNIONALL = 5; LOCALNODEKIND_SORT = 6; LOCALNODEKIND_LIMIT = 7; LOCALNODEKIND_NESTEDLOOPJOIN = 8; LOCALNODEKIND_LEFTJOIN = 9; LOCALNODEKIND_RIGHTJOIN = 10; LOCALNODEKIND_FULLJOIN = 11; LOCALNODEKIND_LEFTANTIJOIN = 12; LOCALNODEKIND_RIGHTANTIJOIN = 13; LOCALNODEKIND_INTERSECT = 14; LOCALNODEKIND_INTERSECTALL = 15; LOCALNODEKIND_EXCEPT = 16; LOCALNODEKIND_EXCEPTALL = 17; LOCALNODEKIND_WINDOWAGGREGATE = 18; LOCALNODEKIND_WINDOWRANK = 19; LOCALNODEKIND_WINDOWROWS = 20; LOCALNODEKIND_WINDOWRANGE = 21; LOCALNODEKIND_WINDOWDENSERANK = 22; LOCALNODEKIND_WINDOWROWNUMBER = 23; LOCALNODEKIND_GROUPINGSETS = 24; LOCALNODEKIND_SCALARSUBQUERY = 25; LOCALNODEKIND_LEFTSEMIJOIN = 26; LOCALNODEKIND_LEFTMARKJOIN = 27; LOCALNODEKIND_LOCALTOPK = 28; LOCALNODEKIND_EMPTY = 29; LOCALNODEKIND_PARTITIONSORT = 30; LOCALNODEKIND_WINDOWPERCENTRANK = 31; LOCALNODEKIND_WINDOWCUMEDIST = 32; LOCALNODEKIND_VALUES = 33; LOCALNODEKIND_INTEGERSERIES = 34; }
+enum LocalAggregateKindValue { LOCALAGGREGATEKIND_SUM = 0; LOCALAGGREGATEKIND_COUNT = 1; LOCALAGGREGATEKIND_COUNTSTAR = 2; LOCALAGGREGATEKIND_MIN = 3; LOCALAGGREGATEKIND_MAX = 4; LOCALAGGREGATEKIND_STDDEVSAMP = 5; LOCALAGGREGATEKIND_AVERAGE = 6; LOCALAGGREGATEKIND_VARIANCESAMP = 7; LOCALAGGREGATEKIND_VARIANCEPOP = 8; LOCALAGGREGATEKIND_STDDEVPOP = 9; LOCALAGGREGATEKIND_COVARIANCESAMP = 10; LOCALAGGREGATEKIND_COVARIANCEPOP = 11; LOCALAGGREGATEKIND_CORRELATION = 12; LOCALAGGREGATEKIND_REGRESSIONAVGX = 13; LOCALAGGREGATEKIND_REGRESSIONAVGY = 14; }
+enum LocalWindowExclusionValue { LOCALWINDOWEXCLUSION_NOOTHERS = 0; LOCALWINDOWEXCLUSION_CURRENTROW = 1; LOCALWINDOWEXCLUSION_GROUP = 2; LOCALWINDOWEXCLUSION_TIES = 3; }
+enum LocalWindowBoundaryValue { LOCALWINDOWBOUNDARY_UNBOUNDEDPRECEDING = 0; LOCALWINDOWBOUNDARY_PRECEDING = 1; LOCALWINDOWBOUNDARY_CURRENTROW = 2; LOCALWINDOWBOUNDARY_FOLLOWING = 3; LOCALWINDOWBOUNDARY_UNBOUNDEDFOLLOWING = 4; }
+enum LocalValueWindowKindValue { LOCALVALUEWINDOWKIND_FIRST = 0; LOCALVALUEWINDOWKIND_LAST = 1; LOCALVALUEWINDOWKIND_NTH = 2; LOCALVALUEWINDOWKIND_NTILE = 3; }
+enum BoundNodeKindValue { BOUNDNODEKIND_SCAN = 0; BOUNDNODEKIND_FILTER = 1; BOUNDNODEKIND_PROJECT = 2; BOUNDNODEKIND_AGGREGATE = 3; BOUNDNODEKIND_AGGREGATESET = 4; }
+enum BoundExprKindValue { BOUNDEXPRKIND_COLUMN = 0; BOUNDEXPRKIND_INTEGER = 1; BOUNDEXPRKIND_NULL = 2; BOUNDEXPRKIND_COMPARE = 3; BOUNDEXPRKIND_AND = 4; BOUNDEXPRKIND_OR = 5; BOUNDEXPRKIND_ISNULL = 6; BOUNDEXPRKIND_ISNOTNULL = 7; BOUNDEXPRKIND_DATE = 8; BOUNDEXPRKIND_DECIMAL = 9; BOUNDEXPRKIND_BOOLEAN = 10; BOUNDEXPRKIND_TEXT = 11; }
+enum BoundAggregateFunctionValue { BOUNDAGGREGATEFUNCTION_SUM = 0; BOUNDAGGREGATEFUNCTION_COUNT = 1; BOUNDAGGREGATEFUNCTION_COUNTSTAR = 2; BOUNDAGGREGATEFUNCTION_MIN = 3; BOUNDAGGREGATEFUNCTION_MAX = 4; }
+enum BoundSubqueryKindValue { BOUNDSUBQUERYKIND_SCALAR = 0; BOUNDSUBQUERYKIND_EXISTS = 1; BOUNDSUBQUERYKIND_ANY = 2; BOUNDSUBQUERYKIND_ALL = 3; BOUNDSUBQUERYKIND_TRUEONLY = 4; }
+enum AggregateFunctionValue { AGGREGATEFUNCTION_NONE = 0; AGGREGATEFUNCTION_SUM = 1; AGGREGATEFUNCTION_COUNT = 2; AGGREGATEFUNCTION_MIN = 3; AGGREGATEFUNCTION_MAX = 4; }
+enum TaskOperationValue { TASKOPERATION_PARTIALSUM = 0; TASKOPERATION_FINALSUM = 1; TASKOPERATION_PARTITIONROWS = 2; TASKOPERATION_INNERJOIN = 3; TASKOPERATION_SCANPROJECT = 4; TASKOPERATION_HASHPROJECT = 5; TASKOPERATION_JOINPROJECT = 6; TASKOPERATION_WRITETABLE = 7; TASKOPERATION_BROADCASTROWS = 8; TASKOPERATION_LOCALPLAN = 9; }
+enum OutputLayoutValue { OUTPUTLAYOUT_SINGLE = 0; OUTPUTLAYOUT_HASH = 1; OUTPUTLAYOUT_RANGE = 2; }
+enum InputOriginValue { INPUTORIGIN_UNKNOWN = 0; INPUTORIGIN_COORDINATORSOURCE = 1; INPUTORIGIN_EXCHANGEOUTPUT = 2; }
+message DataType {
+  TypeKindValue kind = 1;
+  uint32 precision = 2;
+  uint32 scale = 3;
+}
+message ColumnField {
+  uint32 id = 1;
+  string name = 2;
+  DataType type = 3;
+  bool nullable = 4;
+}
+message Expression {
+  ExpressionKindValue kind = 1;
+  DataType type = 2;
+  bool nullable = 3;
+  uint32 relation_id = 4;
+  uint32 column_id = 5;
+  string qualifier = 6;
+  string name = 7;
+  int64 integer = 8;
+  repeated Expression children = 9;
+}
+message LocalSortKey {
+  Expression expression = 1;
+  bool descending = 2;
+  bool nulls_first = 3;
+}
+message LocalInputPort {
+  uint32 id = 1;
+  repeated ColumnField schema = 2;
+}
+message LocalAggregate {
+  LocalAggregateKindValue kind = 1;
+  Expression argument = 2;
+  bool distinct = 3;
+  repeated Expression arguments = 4;
+}
+message LocalRowsFrame {
+  LocalWindowBoundaryValue start = 1;
+  LocalWindowBoundaryValue end = 2;
+  uint64 start_offset = 3;
+  uint64 end_offset = 4;
+  bool groups = 5;
+  Expression start_expression = 6;
+  Expression end_expression = 7;
+}
+message LocalCalendarOffset {
+  int32 months = 1;
+  int32 days = 2;
+  int64 micros = 3;
+  int32 infinity = 4;
+  uint32 operation = 5;
+  repeated LocalCalendarOffset arguments = 6;
+  Expression factor = 7;
+}
+message LocalRangeFrame {
+  LocalWindowBoundaryValue start = 1;
+  LocalWindowBoundaryValue end = 2;
+  Expression start_offset = 3;
+  Expression end_offset = 4;
+  LocalCalendarOffset start_calendar = 5;
+  LocalCalendarOffset end_calendar = 6;
+}
+message LocalOffsetWindow {
+  bool lead = 1;
+  Expression value = 2;
+  Expression offset = 3;
+  Expression default_value = 4;
+}
+message LocalValueWindow {
+  LocalValueWindowKindValue kind = 1;
+  Expression value = 2;
+  Expression index = 3;
+}
+message IndexList {
+  repeated uint32 values = 1;
+}
+message LocalPlanNode {
+  uint32 id = 1;
+  LocalNodeKindValue kind = 2;
+  repeated uint32 children = 3;
+  uint32 input_port = 4;
+  repeated ColumnField schema = 5;
+  Expression predicate = 6;
+  repeated Expression expressions = 7;
+  repeated LocalAggregate aggregates = 8;
+  repeated IndexList grouping_sets = 9;
+  repeated IndexList grouping_functions = 10;
+  repeated LocalSortKey sort_keys = 11;
+  optional uint64 limit = 12;
+  uint64 offset = 13;
+  repeated LocalNodeKindValue window_rankings = 14;
+  LocalRowsFrame rows_frame = 15;
+  LocalRangeFrame range_frame = 16;
+  bool mark_true_only = 17;
+  bool frame_initialization_only = 18;
+  LocalWindowExclusionValue window_exclusion = 19;
+  repeated LocalOffsetWindow window_offsets = 20;
+  repeated LocalValueWindow window_values = 21;
+}
+message LocalOutputPort {
+  uint32 id = 1;
+  uint32 node = 2;
+  bool required = 3;
+}
+message LocalPlan {
+  uint32 version = 1;
+  repeated LocalInputPort inputs = 2;
+  repeated LocalPlanNode nodes = 3;
+  repeated LocalOutputPort outputs = 4;
+}
+message SourceSnapshot {
+  string table_id = 1;
+  int64 catalog_revision = 2;
+  string metadata_uri = 3;
+  int64 snapshot_id = 4;
+}
+message TableDefinition {
+  repeated ColumnField schema = 1;
+  SourceSnapshot snapshot = 2;
+  bool empty_source = 3;
+}
+message BoundRelation {
+  uint32 id = 1;
+  string table = 2;
+  string alias = 3;
+  TableDefinition definition = 4;
+}
+message BoundProjection {
+  string name = 1;
+  Expression expression = 2;
+  AggregateFunctionValue aggregate = 3;
+}
+message LogicalPlan {
+  repeated BoundRelation relations = 1;
+  Expression join_condition = 2;
+  Expression filter = 3;
+  Expression group_key = 4;
+  repeated BoundProjection projections = 5;
+  repeated ColumnField output_schema = 6;
+}
+message PlanExpression {
+  BoundExprKindValue kind = 1;
+  DataType type = 2;
+  uint32 field_id = 3;
+  string value = 4;
+  repeated PlanExpression children = 5;
+}
+message PlanOutput {
+  ColumnField field = 1;
+  PlanExpression expression = 2;
+}
+message PlanAggregate {
+  BoundAggregateFunctionValue function = 1;
+  ColumnField field = 2;
+  PlanExpression argument = 3;
+}
+message BoundPlanNode {
+  uint32 id = 1;
+  BoundNodeKindValue kind = 2;
+  uint32 input = 3;
+  PlanExpression predicate = 4;
+  repeated PlanOutput outputs = 5;
+  PlanOutput group = 6;
+  repeated PlanAggregate aggregates = 7;
+  PlanExpression having = 8;
+}
+message BoundScalarSubquery {
+  uint32 id = 1;
+  uint32 root = 2;
+  repeated DataType parameters = 3;
+  BoundSubqueryKindValue kind = 4;
+}
+message BoundUniqueOrder {
+  uint32 field = 1;
+  bool descending = 2;
+  bool nulls_first = 3;
+}
+message BoundUnique {
+  uint32 node = 1;
+  repeated uint32 keys = 2;
+  repeated BoundUniqueOrder order = 3;
+}
+message BoundSharedScope {
+  uint32 root = 1;
+  uint32 scope = 2;
+}
+message BoundSlice {
+  uint32 node = 1;
+  Expression limit = 2;
+  Expression offset = 3;
+  bool with_ties = 4;
+}
+message BoundBlockingDemand {
+  uint32 node = 1;
+  bool complete = 2;
+}
+message BoundAggregateDemand {
+  uint32 node = 1;
+  repeated uint32 transitions = 2;
+}
+message BoundAggregatePassthrough {
+  uint32 node = 1;
+  Expression expression = 2;
+  ColumnField field = 3;
+  bool global = 4;
+}
+message BoundProjectSet {
+  uint32 node = 1;
+  ColumnField output_field = 2;
+  Expression start = 3;
+  Expression end = 4;
+  Expression step = 5;
+}
+message BoundAggregateFilter {
+  uint32 node = 1;
+  uint32 index = 2;
+  Expression predicate = 3;
+}
+message BoundAggregateCardinality {
+  uint32 node = 1;
+  ColumnField field = 2;
+}
+message BoundOperatorGraph {
+  repeated BoundRelation sources = 1;
+  LocalPlan operators = 2;
+  repeated uint32 shared_roots = 3;
+  repeated BoundScalarSubquery subqueries = 4;
+  repeated BoundUnique uniques = 5;
+  repeated BoundSharedScope shared_scopes = 6;
+  repeated BoundSlice slices = 7;
+  repeated BoundAggregateDemand aggregate_demands = 8;
+  repeated BoundBlockingDemand blocking_demands = 9;
+  repeated BoundAggregatePassthrough aggregate_passthroughs = 10;
+  repeated BoundProjectSet project_sets = 11;
+  repeated BoundAggregateFilter aggregate_filters = 12;
+  repeated BoundAggregateCardinality empty_aggregates = 13;
+}
+message BoundPlan {
+  uint32 format_version = 1;
+  uint32 semantic_version = 2;
+  string source_name = 3;
+  SourceSnapshot snapshot = 4;
+  repeated ColumnField source_schema = 5;
+  repeated BoundPlanNode nodes = 6;
+  LogicalPlan relational = 7;
+  BoundOperatorGraph graph = 8;
+}
+message TaskIdentity {
+  string query_id = 1;
+  uint32 stage_id = 2;
+  uint32 task_id = 3;
+  uint32 attempt_id = 4;
+}
+message ParquetReadRange {
+  uint64 begin = 1;
+  uint64 end = 2;
+}
+message TaskInput {
+  string path = 1;
+  uint64 bytes = 2;
+  string uri = 3;
+  bool empty = 4;
+  ParquetReadRange range = 5;
+}
+message TaskInputPort {
+  uint32 port = 1;
+  repeated uint32 inputs = 2;
+}
+message TaskOutputPort {
+  uint32 port = 1;
+  OutputLayoutValue layout = 2;
+  uint32 buckets = 3;
+  uint32 partition = 4;
+  uint32 key_field = 5;
+}
+message TableOutput {
+  uint32 port = 1;
+  repeated ColumnField schema = 2;
+}
+message LegacyTaskComputation {
+  string local_sql = 1;
+  uint32 partition_count = 2;
+  uint32 output_partition = 3;
+  uint32 left_input_count = 4;
+  repeated ColumnField input_schema = 5;
+  repeated ColumnField output_schema = 6;
+  string partition_key = 7;
+  repeated ColumnField right_input_schema = 8;
+}
+message TaskSpec {
+  TaskIdentity identity = 1;
+  TaskOperationValue operation = 2;
+  repeated TaskInput inputs = 3;
+  string output_directory = 4;
+  LocalPlan local_plan = 5;
+  repeated TaskInputPort input_ports = 6;
+  repeated TaskOutputPort output_ports = 7;
+  LegacyTaskComputation legacy = 8;
+  TableOutput table_output = 9;
+}
+message OutputFile {
+  uint32 partition = 1;
+  string path = 2;
+  uint64 rows = 3;
+  uint64 bytes = 4;
+  uint32 port = 5;
+}
+message ResultManifest {
+  TaskIdentity identity = 1;
+  TaskOperationValue operation = 2;
+  repeated OutputFile outputs = 3;
+  bool table_output = 4;
+}
+message Endpoint {
+  string host = 1;
+  uint32 port = 2;
+}
+message RemoteFile {
+  Endpoint owner = 1;
+  string key = 2;
+  uint64 bytes = 3;
+  Endpoint fallback = 4;
+  string fallback_key = 5;
+  InputOriginValue origin = 6;
+}
+message RemoteTableWrite {
+  Endpoint catalog = 1;
+  string request_id = 2;
+  string uri = 3;
+}
+message InputDigest {
+  uint32 index = 1;
+  string sha256 = 2;
+}
+message RemoteTask {
+  TaskSpec spec = 1;
+  repeated RemoteFile files = 2;
+  RemoteTableWrite publication = 3;
+  string registration = 4;
+  string native_write = 5;
+  repeated InputDigest broadcast_inputs = 6;
+  repeated InputDigest input_sha256 = 7;
+}
+message RemoteStatus {
+  string state = 1;
+  uint64 executions = 2;
+  string detail = 3;
+  ResultManifest result = 4;
+  optional uint32 failed_input = 5;
+}
+message WorkerResourceConfig {
+  string mode = 1;
+  uint32 slots = 2;
+  uint64 threads = 3;
+  uint64 memory_bytes = 4;
+  optional uint64 max_temp_bytes = 5;
+  bool process_partial = 6;
+}
+message WorkerResourceStatus {
+  uint64 revision = 1;
+  uint64 target_revision = 2;
+  uint64 confirmed_revision = 3;
+  string state = 4;
+  string request_id = 5;
+  string error = 6;
+  WorkerResourceConfig effective = 7;
+  WorkerResourceConfig target = 8;
+}
+message WorkerCapacity {
+  uint32 slots = 1;
+  uint32 running = 2;
+  uint32 queued = 3;
+}
+message WorkerInventory {
+  string worker_id = 1;
+  string duckdb_version = 2;
+  uint32 task_protocol = 3;
+  uint32 remote_protocol = 4;
+  string hash_semantics = 5;
+  uint32 slots = 6;
+  uint64 threads = 7;
+  uint64 memory_bytes = 8;
+  repeated string active_attempts = 9;
+  uint64 resource_revision = 10;
+  bool resource_ready = 11;
+  WorkerResourceConfig resource_config = 12;
+  uint32 result_lease_protocol = 13;
+  uint32 task_status_protocol = 14;
+}
+message TaskStatusUpdate {
+  uint64 sequence = 1;
+  TaskIdentity identity = 2;
+  string state = 3;
+}
+message WorkerTimings {
+  uint64 completed_attempts = 1;
+  uint64 total_ns = 2;
+  uint64 input_fetch_ns = 3;
+  uint64 task_execute_ns = 4;
+  uint64 publication_ns = 5;
+  uint64 source_fetch_ns = 6;
+  uint64 exchange_fetch_ns = 7;
+  uint64 unknown_fetch_ns = 8;
+  uint64 source_bytes = 9;
+  uint64 exchange_bytes = 10;
+  uint64 unknown_bytes = 11;
+  uint64 process_user_ns = 12;
+  uint64 process_system_ns = 13;
+  bool process_cpu_available = 14;
+}

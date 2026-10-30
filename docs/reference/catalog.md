@@ -36,7 +36,7 @@ mkdir -p runs/catalog
 
 端口 0 自动分配；实际地址写入 SESSION_DIRECTORY/endpoint。数据库文件在会话目录之外，可用相同数据库和新的会话目录重启。当前用进程信号停止服务，不提供远程关闭命令。
 
-`CatalogClient(Endpoint)` 提供 commit/load/committed，与 CatalogStore 的输入输出一致。服务复用统一 gRPC Call、有界控制工作池与 8 MiB 元信息正文限制，使用角色命令 6；只有配置了服务处理器的端点可处理该命令。消息以 `CSPARK_CATALOG 1` 开头，操作为 commit、load、committed；响应为 ok、absent、conflict、error。整数、字段数量、Schema、版本及尾部内容均严格检查。load 的 wire revision=0 表示当前版本；公开客户端显式历史版本必须为正数。
+`CatalogClient(Endpoint)` 使用生成的 `Catalog` gRPC 方法，输入输出与 CatalogStore 一致；`CatalogRpcService` 注册这些方法并委托既有 Store。请求/响应包含类型化提交、快照、Schema、文件和引用组，没有角色命令号或文本消息头。普通控制池有界，消息上限 8 MiB。Load 的 revision 缺失表示当前版本，显式历史版本必须为正数。完整方法和字段定义以 `proto/transport.proto` 为准。
 
 应用冲突保持 CatalogConflict 类型；传输超时/断连作为 NetworkError 传播，不据此断言提交失败。调用者应保留请求 ID，通过 committed 查询或原样重试恢复结果。当前不提供自动无限重试。
 
@@ -47,10 +47,9 @@ mkdir -p runs/catalog
 ## Durable write intent
 
 The C++ store and client expose `begin_write(CatalogCommit)`,
-`write_state(request_id)` and `abort_write(request_id)`. The internal version-1
-protocol adds `begin-write`, `write-state` and `abort-write`; unknown operations
-remain rejected by older servers. Responses are `prepared`, `committed`, `aborted`
-or (only for lookup) `absent`, with existing typed conflict/error responses.
+`write_state(request_id)` and `abort_write(request_id)`, backed by the typed
+`Catalog.BeginWrite`, `WriteState` and `AbortWrite` methods. `CatalogState` carries
+Prepared, Committed or Aborted; an absent state represents an unknown lookup.
 
 Begin binds the request ID to the exact table identity, name, expected revision,
 metadata URI and Schema before file creation. It does not advance the table pointer.
@@ -212,23 +211,23 @@ exact object digest, and safely handle interrupted deletion. The local append re
 
 ## 表数据布局观测
 
-常驻 metadata Catalog 支持只读 `CSPARK_METADATA 1 table-layout "catalog" "namespace" "table" "metadata-uri"`。URI 必须属于该表已有 revision；只读取该不可变表 metadata 的默认/历史 partition spec、字段 ID 与 transform（如 identity、day、bucket[N]）。不调用 PlanFiles、不读取 manifest 或 Parquet，不 acquire 引用、不修改表。
+常驻 metadata Catalog 提供只读类型化 `Metadata.DescribeLayout(table, metadata_uri)`。URI 必须属于该表已有 revision；只读取该不可变表 metadata 的默认/历史 partition spec、字段 ID 与 transform（如 identity、day、bucket[N]）。不调用 PlanFiles、不读取 manifest 或 Parquet，不 acquire 引用、不修改表。
 
-响应 `CSPARK_TABLE_LAYOUT 2` 后依次为 quoted table-id、revision、snapshot-id、default-spec-id、spec 数量；每个 spec 为 id、字段数，字段为 source-id、field-id、quoted name、quoted transform。此版本删除了文件统计、布局组与文件清单，不为 Web 展示计算汇总。展示分区变换不代表已支持分区表写入或查询；原有仅未分区 Iceberg v2 的执行拒绝边界不变。
+响应 `MetadataTableDescription` 包含固定 revision、snapshot、默认/历史 partition spec、字段 ID 与 transform。不为 Web 展示计算文件统计或清单汇总。展示分区变换不代表已支持分区表写入或查询；原有仅未分区 Iceberg v2 的执行拒绝边界不变。
 
 ## 完整请求放弃
 
-`CatalogStore/CatalogClient::abort_write(const CatalogCommit&)` 与旧的仅 request ID 重载分开。新增 trusted-cluster `CSPARK_CATALOG 1 abort-write-request` 命令携带与 begin/commit 相同的完整载荷；客户端需配套服务端。
+`CatalogStore/CatalogClient::abort_write(const CatalogCommit&)` 与旧的仅 request ID 重载分开。类型化 `Catalog.AbortWriteRequest` 携带与 begin/commit 相同的完整载荷。
 
 在一个 SQLite 写事务内校验已有 intent/成功回执的完整身份；若已提交，返回 Committed 而不撤销；若尚未登记 intent，直接持久化绑定该载荷的 Aborted 围栏；若 Prepared，则转 Aborted。同 ID 不同载荷返回 Conflict。这个接口处理内部表日志已持久化、但 begin 因版本过期或请求丢失而尚未登记的放弃，不要求恢复一个已经过期的 Prepared。旧仅 ID 的 abort 对未知身份继续拒绝。服务端不在此接口删除文件。
 
 ## Prepared candidate CAS（T03）
 
-新增 `write_request(request_id)` 返回当前绑定的完整 CatalogCommit，未知返回 absent；wire `write-request` 的 ok 响应使用 snapshot-shaped 编码，revision 为 expected_revision + 1，客户端还原请求。新增 `rebase_write(previous,next)` / `rebase-write`，wire 为两个加引号的完整 `CSPARK_CATALOG 1 candidate ...` 请求，分别解析并拒绝尾部数据。
+`write_request(request_id)` / `Catalog.WriteRequest` 返回当前绑定的完整 CatalogCommit，未知时响应不含 request。`rebase_write(previous,next)` / `Catalog.RebaseWrite` 接收两个结构化 CatalogCommit。
 
 previous/next 必须保持 request ID、table ID、名称及完整 Schema，预期版本严格递增、metadata URI 不同。SQLite 同一写事务比较旧 payload 和 Prepared 状态，核对新基准存在且 Schema 匹配，切换参数并清除旧引用集合/封存标记；文件所有权及发布确认保留。若当前 payload 已等于 next，原样重放返回现有状态，不重复清除 seal。Committed/Aborted 不接受新的切换。新基准允许落后当前 head，实际提交继续严格 CAS。
 
-该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。新增 `revision-conflict` 响应映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。服务和客户端需一起升级，旧客户端不识别新增响应。
+该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。gRPC ABORTED 映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。
 
 实现与最初仅编译的验证边界见[T03 记录](../work-items/T03-append-retry.md)；后续组合制品的运行验收见[事务集成记录](../work-items/transactions-direct-integration.md)，两者按各自基线解释。
 
@@ -236,15 +235,15 @@ previous/next 必须保持 request ID、table ID、名称及完整 Schema，预�
 
 完整状态与兼容约束见[内部事务设计](../design/internal-transactions.md#catalog-两层引用索引t05)。新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
 
-C++ Store/Client 新接口及 `CSPARK_CATALOG 1` wire：
+C++ Store/Client 接口及类型化 `Catalog` 方法：
 
 | 接口 / 操作 | 请求 | 响应 |
 |---|---|---|
-| register_reference_group / register-reference-group | request ID、group URI/bytes/SHA-256、成员数及 quoted URI 列表 | registered-group |
-| reference_group_registered / reference-group-registered | table ID、group URI/bytes/SHA-256 | registered-group / absent；描述不匹配为 conflict |
-| seal_reference_groups / seal-reference-groups | request ID、直接根数及列表、group 数及 URI/bytes/SHA-256 列表 | sealed |
-| reference_index / reference-index | request ID | reference-index，随后根数/列表、group 数/描述；未封存为 unsealed |
-| snapshot_reference_index / snapshot-reference-index | table ID、revision | 同上；未知快照报错 |
+| register_reference_group / RegisterReferenceGroup | request ID、group URI/bytes/SHA-256、成员数及 URI 列表 | registered-group |
+| reference_group_registered / ReferenceGroupRegistered | table ID、group URI/bytes/SHA-256 | registered-group / absent；描述不匹配为 conflict |
+| seal_reference_groups / SealReferenceGroups | request ID、直接根数及列表、group 数及 URI/bytes/SHA-256 列表 | sealed |
+| reference_index / ReferenceIndex | request ID | reference-index，随后根数/列表、group 数/描述；未封存为 unsealed |
+| snapshot_reference_index / SnapshotReferenceIndex | table ID、revision | 同上；未知快照报错 |
 
 每个直接根集合、单组成员集合各最多 10000 项/1 MiB；直接根自动包含 group URI 并去重。组对象最大 8 MiB、SHA-256 必须合法。仅一层 group→leaf，不允许自引用、嵌套及将已有叶改作组。每操作所有权和单帧原限制保留。
 

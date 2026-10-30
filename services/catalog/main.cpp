@@ -13,8 +13,8 @@ int main(int argc, char **argv) {
         if (ephemeral)
             endpoint.port = 0;
         cspark::metadata::Service service(argv[2]);
-        cspark::NetworkServer server(endpoint, endpoint.host, argv[2],
-                                     [&](const std::string &request) { return service.request(request); });
+        cspark::NetworkServer server(endpoint, endpoint.host, argv[2]);
+        service.install_rpc(server);
         server.start();
         std::cout << "metadata=" << server.endpoint().str() << std::endl;
         server.wait();

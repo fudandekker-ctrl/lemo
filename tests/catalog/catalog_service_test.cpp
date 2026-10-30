@@ -1,3 +1,5 @@
+#include "cspark/transport/grpc.hpp"
+#include <transport.grpc.pb.h>
 #include "cspark/worker/client.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include <chrono>
@@ -134,13 +136,18 @@ int main(int argc, char **argv) {
         check(client.reference_index(group_write.request_id)->groups.size() == 1 &&
               client.references(group_write.request_id)->size() == 3 && client.commit(group_write).revision == 1,
               "remote hierarchical publication or legacy lookup failed");
-        NetworkClient wire(service.endpoint);
-        for (const auto &bad : {"CSPARK_CATALOG 2 load \"orders\" 0", "CSPARK_CATALOG 1 load \"orders\" -1",
-                              "CSPARK_CATALOG 1 load \"orders\" 0 trailing", "CSPARK_CATALOG 1 garbage",
-                              "CSPARK_CATALOG 1 reference-index \"unknown\" trailing",
-                              "CSPARK_CATALOG 1 seal-reference-groups \"pending-write\" -1",
-                              "CSPARK_CATALOG 1 snapshot-reference-index \"orders\" -1"})
-            check(wire.service(bad).find("CSPARK_CATALOG 1 error") == 0, "malformed request accepted");
+        for (const auto revision : {-1,-100}) {
+            bool rejected=false;
+            try {client.load("orders",revision);}catch(const std::exception &){rejected=true;}
+            check(rejected,"negative typed catalog revision accepted");
+        }
+        {
+            wire::CatalogCommit invalid;invalid.set_request_id("malformed");
+            bool rejected=false;
+            try {(void)cspark::invoke_rpc<wire::CatalogState,wire::Catalog::Stub>(service.endpoint,1000,invalid,&wire::Catalog::Stub::BeginWrite);}
+            catch(const std::exception &){rejected=true;}
+            check(rejected,"missing typed catalog identity/schema accepted");
+        }
         service.stop();
         service.start(argv[1], root / "restarted", root / "catalog.sqlite");
         CatalogClient restarted(service.endpoint);

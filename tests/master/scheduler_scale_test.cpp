@@ -5,7 +5,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
-#include "cspark/protocol/rpc_commands.hpp"
+#include "../rpc_fixture.hpp"
 #include <algorithm>
 #include <atomic>
 #include <csignal>
@@ -29,13 +29,13 @@ static void require(bool ok, const char *message) { if (!ok) throw std::runtime_
 class FixtureWorker {
 public:
     FixtureWorker(Endpoint bind, const fs::path &root) : server(bind, bind.host, root) {
-        server.set_rpc_handler([this](uint8_t command, const std::string &payload) {
+        rpc=std::make_unique<WorkerFixture>(server,[this](uint8_t command, const std::string &payload) {
             std::istringstream in(payload); std::string incarnation; in >> std::quoted(incarnation);
             require(incarnation == server.incarnation(), "fixture incarnation mismatch");
             if (command == worker_rpc::inventory_command) {
                 WorkerResourceConfig resources; resources.slots = 64; resources.threads = 1; resources.memory_bytes = 268435456;
                 std::ostringstream out;
-                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" 5 7 \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
+                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
                     << std::quoted(encode_worker_resources(resources)) << " 0 0";
                 return RpcResponse{0, out.str()};
             }
@@ -77,8 +77,10 @@ public:
         });
         server.start();
     }
+    ~FixtureWorker() { server.stop(); server.join(); }
     NetworkServer server;
 private:
+    std::unique_ptr<WorkerFixture> rpc;
     std::mutex mutex;
     std::map<std::string, std::pair<std::string, std::string>> tasks;
 };

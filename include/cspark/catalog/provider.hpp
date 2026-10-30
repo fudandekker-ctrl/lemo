@@ -26,10 +26,6 @@ class CatalogProvider {
     virtual void refresh(const std::string &) const {
         throw MetadataError(MetadataErrorCode::Unsupported, "refresh unsupported");
     }
-    // Preserve the historical raw v1 commands; new clients use operation IDs.
-    virtual void legacy_manage(const std::string &action, const std::string &, const std::string &) = 0;
 };
-// Returns nullopt only for v1 requests owned by the existing transaction backend.
-std::optional<std::string> dispatch_metadata(CatalogProvider &, int version, const std::string &verb,
-                                             std::istream &);
+
 } // namespace cspark::metadata

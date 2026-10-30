@@ -1,3 +1,4 @@
+#include "cspark/client/cluster.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/planning.hpp"
@@ -36,17 +37,11 @@ cspark::Endpoint bind_endpoint(const std::string &s) {
     }
     return cspark::Endpoint::parse(s);
 }
-std::string rpc(const cspark::Endpoint &coordinator,const std::string &body) {
-    return cspark::NetworkClient(coordinator,3000).service(cspark::cluster_request(body));
-}
 std::string qtext(const std::string &s) { std::ostringstream out; out<<std::quoted(s); return out.str(); }
 struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; };
 Status status(const cspark::Endpoint &coordinator,const std::string &id) {
-    std::istringstream in(rpc(coordinator,"status "+qtext(id)));
-    std::string magic,version; Status s;
-    require(bool(in>>magic>>version>>s.state>>std::quoted(s.detail)>>std::quoted(s.key)>>s.bytes>>std::quoted(s.sha256)) &&
-        magic=="CSPARK_QUERY" && version=="1","invalid query status");
-    in>>std::ws; require(in.eof(),"trailing query status"); return s;
+    const auto value=cspark::ClusterClient(coordinator,3000).query_artifact(id);
+    return {value.state(),value.detail(),value.key(),value.sha256(),value.bytes()};
 }
 void download(const cspark::Endpoint &coordinator,const Status &s,const fs::path &destination) {
     require(s.state=="succeeded","query is "+s.state+": "+s.detail);
@@ -229,15 +224,24 @@ bool run_cluster_cli(int argc,char **argv) {
     if (command.rfind("cluster-",0)!=0 || command=="cluster-aggregate" || command=="cluster-join") return false;
     require(argc>=3,"missing Coordinator endpoint"); const auto coordinator=cspark::Endpoint::parse(argv[2]);
     if (command=="cluster-diagnostics") {
-        require(argc==3,"cluster-diagnostics COORDINATOR"); std::cout<<rpc(coordinator,"diagnostics")<<'\n';
+        require(argc==3,"cluster-diagnostics COORDINATOR"); std::cout<<cspark::ClusterClient(coordinator,3000).diagnostics()<<'\n';
     } else if (command=="cluster-members") {
-        require(argc==3,"cluster-members COORDINATOR"); std::cout<<rpc(coordinator,"members")<<'\n';
+        require(argc==3,"cluster-members COORDINATOR");
+        auto value=cspark::ClusterClient(coordinator,3000).call<cspark::wire::MembersResponse>(cspark::wire::Empty{},&cspark::wire::Cluster::Stub::Members);
+        std::cout<<"CSPARK_MEMBERS 1 "<<value.members_size();
+        for(const auto &m:value.members())std::cout<<'\n'<<qtext(m.worker_id())<<' '<<qtext(m.incarnation())<<' '<<qtext(m.registration())<<' '
+            <<qtext(m.endpoint().host()+":"+std::to_string(m.endpoint().port()))<<' '<<m.state()<<' '<<m.slots()<<' '<<m.threads()<<' '<<m.memory_bytes()<<' '<<m.reserved()<<' '<<m.occupied();
+        std::cout<<'\n';
     } else if (command=="cluster-drain" || command=="cluster-resume" || command=="cluster-cancel" || command=="cluster-release") {
         require(argc==4,"expected endpoint and ID");
-        const auto verb=command=="cluster-drain"?"drain":command=="cluster-resume"?"resume":command=="cluster-release"?"release":"cancel";
-        std::cout<<rpc(coordinator,std::string(verb)+" "+qtext(argv[3]))<<'\n';
+        cspark::ClusterClient client(coordinator,3000);
+        if(command=="cluster-drain" || command=="cluster-resume") {
+            cspark::wire::DrainWorkerRequest request;request.set_worker_id(argv[3]);request.set_enabled(command=="cluster-drain");
+            std::cout<<client.call<cspark::wire::Ack>(request,&cspark::wire::Cluster::Stub::DrainWorker).state()<<'\n';
+        } else if(command=="cluster-release"){client.release_query(argv[3]);std::cout<<"released\n";}
+        else std::cout<<(client.cancel_query(argv[3])?"accepted":"terminal")<<'\n';
     } else if (command=="cluster-status") {
-        require(argc==4,"cluster-status COORDINATOR REQUEST_ID"); std::cout<<rpc(coordinator,"status "+qtext(argv[3]))<<'\n';
+        require(argc==4,"cluster-status COORDINATOR REQUEST_ID"); auto value=status(coordinator,argv[3]);std::cout<<"CSPARK_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
     } else if (command=="cluster-result") {
         require(argc==5,"cluster-result COORDINATOR REQUEST_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
@@ -263,8 +267,10 @@ bool run_cluster_cli(int argc,char **argv) {
             destination=job/"result.parquet";
             id="cli-"+std::to_string(::getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         }
-        std::cout<<rpc(coordinator,bound_path.empty()?"submit "+qtext(id)+" "+std::to_string(partitions)+" "+qtext(sql):
-            "submit_plan 1 "+qtext(id)+" "+std::to_string(partitions)+" "+qtext(principal)+" "+qtext(wire))<<" request_id="<<id<<std::endl;
+        cspark::ClusterClient client(coordinator,3000);
+        if(bound_path.empty())client.submit_sql(id,partitions,sql);
+        else client.submit_plan(id,partitions,principal,cspark::read_bound_plan(bound_path));
+        std::cout<<"accepted request_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {
                 const auto current=status(coordinator,id);

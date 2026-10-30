@@ -42,15 +42,19 @@ if(Z_HAVE_UNISTD_H)
 endif()
 set(transport_generated "${CMAKE_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${transport_generated}")
-add_custom_command(OUTPUT
-  "${transport_generated}/transport.pb.cc" "${transport_generated}/transport.pb.h"
-  "${transport_generated}/transport.grpc.pb.cc" "${transport_generated}/transport.grpc.pb.h"
-  "${transport_generated}/transport_pb2.py"
-  COMMAND $<TARGET_FILE:protobuf::protoc> --proto_path=${CSPARK_ROOT}/proto
-    --python_out=${transport_generated} --cpp_out=${transport_generated} --grpc_out=${transport_generated}
-    --plugin=protoc-gen-grpc=$<TARGET_FILE:grpc_cpp_plugin> "${CSPARK_ROOT}/proto/transport.proto"
-  DEPENDS "${CSPARK_ROOT}/proto/transport.proto" protobuf::protoc grpc_cpp_plugin VERBATIM)
-add_library(cspark_grpc_wire STATIC "${transport_generated}/transport.pb.cc" "${transport_generated}/transport.grpc.pb.cc")
+set(grpc_generated_sources)
+foreach(proto IN ITEMS values transport)
+  add_custom_command(OUTPUT
+    "${transport_generated}/${proto}.pb.cc" "${transport_generated}/${proto}.pb.h"
+    "${transport_generated}/${proto}.grpc.pb.cc" "${transport_generated}/${proto}.grpc.pb.h"
+    "${transport_generated}/${proto}_pb2.py"
+    COMMAND $<TARGET_FILE:protobuf::protoc> --proto_path=${CSPARK_ROOT}/proto
+      --python_out=${transport_generated} --cpp_out=${transport_generated} --grpc_out=${transport_generated}
+      --plugin=protoc-gen-grpc=$<TARGET_FILE:grpc_cpp_plugin> "${CSPARK_ROOT}/proto/${proto}.proto"
+    DEPENDS "${CSPARK_ROOT}/proto/${proto}.proto" "${CSPARK_ROOT}/proto/values.proto" protobuf::protoc grpc_cpp_plugin VERBATIM)
+  list(APPEND grpc_generated_sources "${transport_generated}/${proto}.pb.cc" "${transport_generated}/${proto}.grpc.pb.cc")
+endforeach()
+add_library(cspark_grpc_wire STATIC ${grpc_generated_sources})
 set_target_properties(cspark_grpc_wire PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(cspark_grpc_wire SYSTEM PUBLIC "${transport_generated}")
 target_link_libraries(cspark_grpc_wire PUBLIC grpc++ protobuf::libprotobuf)

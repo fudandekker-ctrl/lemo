@@ -239,10 +239,6 @@ void CatalogRouter::manage(const std::string &op,const std::string &verb,const s
         fail(MetadataErrorCode::Unsupported,"external catalog is read-only; use explicit detach");
     internal_.manage(op,verb,name,ns,props);
 }
-void CatalogRouter::legacy_manage(const std::string &verb,const std::string &name,const std::string &next) {
-    if (external(name) || (verb=="catalog-rename" && external(next))) fail(MetadataErrorCode::Unsupported,"external catalog is read-only; use explicit detach");
-    internal_.legacy_manage(verb,name,next);
-}
 MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable &t) const {
     auto dir=directory(m,t.ns,t.name); MetadataTableDescription result; auto &info=result.table;
     info.table=t;info.format=m.connector=="iceberg-hadoop-local"?"iceberg":"hudi";info.ownership="external";info.location=dir.string();

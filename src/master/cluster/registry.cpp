@@ -8,7 +8,7 @@ using namespace cluster_protocol;
 namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
-    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol==5 && inventory.remote_protocol==7 &&
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol==5 && inventory.remote_protocol==8 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
@@ -367,28 +367,5 @@ std::string ClusterRegistry::describe() {
         for (const auto &query : record.closing_queries) out << "\n  closing " << std::quoted(query);
     }
     return out.str();
-}
-bool handle_membership_request(ClusterRegistry &registry,const std::string &request,std::string &response) {
-    Reader in(request); const auto command=in.word(); std::ostringstream out;
-    if (command=="heartbeat_report") {
-        const auto id=in.text(80), incarnation=in.text(80), registration=in.text(80), inventory=in.text(1024*1024); in.end();
-        out << (registry.heartbeat_report(id,incarnation,registration,decode_worker_inventory(inventory)) ? "accepted" : "reregister");
-    } else if (command=="register" || command=="register_with_lease") {
-        const auto id=in.text(80), incarnation=in.text(80), endpoint=in.text(256); in.end();
-        out << std::quoted(registry.register_worker(id,incarnation,Endpoint::parse(endpoint)));
-        if (command=="register_with_lease") out << ' ' << registry.lease_ms();
-    } else if (command=="heartbeat") {
-        const auto id=in.text(80), incarnation=in.text(80), registration=in.text(80); in.end();
-        registry.heartbeat(id,incarnation,registration); out << "accepted";
-    } else if (command=="drain" || command=="resume") {
-        const auto id=in.text(80); identity(id); in.end(); registry.drain(id,command=="drain"); out << "accepted";
-    } else if (command=="members") {
-        in.end(); const auto members=registry.members(); out << "CSPARK_MEMBERS 1 " << members.size();
-        for (const auto &m:members) out << '\n' << std::quoted(m.worker_id) << ' ' << std::quoted(m.worker.incarnation)
-            << ' ' << std::quoted(m.worker.registration) << ' ' << std::quoted(m.worker.endpoint.str()) << ' ' << m.state
-            << ' ' << m.worker.slots << ' ' << m.inventory.threads << ' ' << m.inventory.memory_bytes
-            << ' ' << m.reserved << ' ' << m.occupied;
-    } else return false;
-    response=out.str(); return true;
 }
 } // namespace cspark

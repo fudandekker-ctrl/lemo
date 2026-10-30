@@ -8,7 +8,8 @@ namespace {
 // Callback reactions never perform blocking role or disk operations.
 ServerOptions checked_options(ServerOptions options) {
     require(options.connection_limit > 0 && options.connection_limit <= 131072 && options.pending_limit > 0 &&
-        options.pending_limit <= options.connection_limit && options.rpc_threads > 0 && options.rpc_threads <= 128,
+        options.pending_limit <= options.connection_limit && options.rpc_threads > 0 && options.rpc_threads <= 128 && options.lifecycle_threads > 0 && options.lifecycle_threads <= 128 &&
+        options.lifecycle_pending_limit > 0 && options.lifecycle_pending_limit <= options.connection_limit,
         "invalid RPC server limits");
     return options;
 }
@@ -67,8 +68,6 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     Endpoint address;
     fs::path root;
     std::string session = token();
-    std::function<std::string(const std::string &)> service;
-    RpcHandler handler;
     std::function<uint64_t()> execution_count;
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
@@ -78,13 +77,15 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
     ServerOptions options;
-    WorkPool controls, files{4};
+    WorkPool controls, lifecycle, files{4};
+    std::vector<grpc::Service *> services;
     std::unique_ptr<grpc::Server> server;
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         std::function<std::string(const std::string &)> service_handler, ServerOptions config)
-        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)),
-          options(checked_options(config)), controls(options.rpc_threads, options.pending_limit) {
+         ServerOptions config)
+        : root(fs::absolute(directory).lexically_normal()),
+          options(checked_options(config)), controls(options.rpc_threads, options.pending_limit),
+          lifecycle(options.lifecycle_threads, options.lifecycle_pending_limit) {
         fs::create_directories(root / ("session-" + session) / "tasks");
         (void)Endpoint::parse(advertise + ":1");
         address = {advertise, bind.port};
@@ -103,57 +104,44 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
             if (drained && artifact_drained) artifact_drained(key);
         } catch (...) { /* Owner retains revoked registration for cleanup retry. */ }
     }
-    RpcResponse dispatch(uint32_t command, const std::string &payload) {
-        require(command <= UINT8_MAX && payload.size() <= metadata_limit, "invalid request");
-        if (command == health_command) return {0, session};
-        if (command == process_command) {
-            require(payload.empty(), "process info requires empty payload");
-            return {0, "CSPARK_PROCESS 1 " + std::to_string(getpid()) + " " + session};
-        }
-        if (command == service_command) {
-            require(bool(service), "service endpoint unavailable");
-            return {0, service(payload)};
-        }
-        if (command == stats_command) {
-            const auto executions = execution_count ? execution_count() : 0;
-            return {0, std::to_string(files_sent.load()) + " " + std::to_string(bytes_sent.load()) + " " + std::to_string(executions)};
-        }
-        require(command != file_command && bool(handler), "unsupported RPC command");
-        return handler(static_cast<uint8_t>(command), payload);
-    }
-    grpc::ServerUnaryReactor *Call(grpc::CallbackServerContext *context,
-                                  const wire::Request *request, wire::Response *response) override {
+    grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context,
+        std::function<void()> work,bool lifecycle_work=false) {
         auto *reactor = context->DefaultReactor();
-        // Identity-only health needs no business locks or IO. Like upstream's
-        // DefaultReactor example, finish this short operation in the callback;
-        // blocking role handlers still use the bounded control work pool.
-        if (!stopping && request->command() == health_command && request->body().size() <= metadata_limit) {
-            ++requests;
-            response->set_status(0); response->set_body(session);
-            reactor->Finish(grpc::Status::OK);
-            return reactor;
-        }
-        if (stopping || !controls.submit([this, context, request, response, reactor] {
+        auto &pool = lifecycle_work ? lifecycle : controls;
+        if (stopping || !pool.submit([this, context, reactor, work = std::move(work)] {
             ++active;
             grpc::Status status;
             if (context->IsCancelled()) status = {grpc::StatusCode::CANCELLED, "request cancelled before dispatch"};
             else try {
                 ++requests;
-                const auto result = dispatch(request->command(), request->body());
-                require(result.body.size() <= metadata_limit, "metadata too large");
-                response->set_status(result.status); response->set_body(result.body);
-            } catch (const WorkerBusy &error) {
-                response->set_status(3); response->set_body(error.what());
-            } catch (const NetworkError &error) {
-                response->set_status(2); response->set_body(error.what());
-            } catch (const std::exception &error) {
-                response->set_status(1); response->set_body(error.what());
-            } catch (...) {
-                status = {grpc::StatusCode::INTERNAL, "unknown handler failure"};
-            }
+                work();
+            } catch (const RpcStatusError &error) { status = error.status; }
+            catch (const WorkerBusy &error) { status = {grpc::StatusCode::RESOURCE_EXHAUSTED, error.what()}; }
+            catch (const NetworkError &error) { status = {grpc::StatusCode::UNAVAILABLE, error.what()}; }
+            catch (const std::exception &error) { status = {grpc::StatusCode::INVALID_ARGUMENT, error.what()}; }
+            catch (...) { status = {grpc::StatusCode::INTERNAL, "unknown handler failure"}; }
             --active;
             reactor->Finish(status);
         })) reactor->Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "RPC dispatch queue full or stopping"});
+        return reactor;
+    }
+    grpc::ServerUnaryReactor *Health(grpc::CallbackServerContext *context,const wire::Empty *,wire::HealthResponse *response) override {
+        auto *reactor=context->DefaultReactor();
+        if(stopping)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
+        else {++requests;response->set_incarnation(session);reactor->Finish(grpc::Status::OK);}
+        return reactor;
+    }
+    grpc::ServerUnaryReactor *Stats(grpc::CallbackServerContext *context,const wire::Empty *,wire::TransportStats *response) override {
+        return dispatch(context,[this,response] {
+            response->set_files_sent(files_sent);response->set_bytes_sent(bytes_sent);
+            response->set_executions(execution_count?execution_count():0);
+        });
+    }
+
+    grpc::ServerUnaryReactor *ProcessInfo(grpc::CallbackServerContext *context,const wire::Empty *,wire::ProcessInfoResponse *response) override {
+        auto *reactor=context->DefaultReactor();
+        if(stopping)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
+        else {++requests;response->set_pid(getpid());response->set_incarnation(session);reactor->Finish(grpc::Status::OK);}
         return reactor;
     }
     struct FileStream : grpc::ServerWriteReactor<wire::ArtifactChunk> {
@@ -249,6 +237,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         int port = 0;
         builder.AddListeningPort(bind_.str(), grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(this);
+        for (auto *service : services) builder.RegisterService(service);
         server = builder.BuildAndStart();
         require(bool(server) && port > 0, "cannot start gRPC server");
         address.port = static_cast<uint16_t>(port);
@@ -263,22 +252,31 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         if (server) server->Wait();
         // Business owners can destroy their locks/state after join returns.
         // gRPC OnDone has queued every finalizer, but does not run it itself.
-        controls.wait_idle(); files.wait_idle();
+        controls.wait_idle(); lifecycle.wait_idle(); files.wait_idle();
     }
     ~Impl() { stop(); join(); }
 };
 NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
-                           std::function<std::string(const std::string &)> service, ServerOptions options)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(service), options)) {}
+                           ServerOptions options)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), options)) {}
 NetworkServer::~NetworkServer() = default;
 Endpoint NetworkServer::endpoint() const { return impl_->address; }
 std::string NetworkServer::incarnation() const { return impl_->session; }
 ConnectionStats NetworkServer::connection_stats() const {
     return {impl_->requests.load(), impl_->active.load(), impl_->active_files.load()};
 }
-void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions) {
-    impl_->handler = std::move(handler); impl_->execution_count = std::move(executions);
+void NetworkServer::set_execution_counter(std::function<uint64_t()> executions) {
+    impl_->execution_count=std::move(executions);
 }
+void NetworkServer::add_service(grpc::Service *service) {
+    require(service && !impl_->server, "register service before start");
+    impl_->services.push_back(service);
+}
+grpc::ServerUnaryReactor *NetworkServer::dispatch(grpc::CallbackServerContext *context,
+    std::function<void()> work, bool lifecycle) {
+    return impl_->dispatch(context,std::move(work),lifecycle);
+}
+
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
     publish_batch({{key, file}});
 }

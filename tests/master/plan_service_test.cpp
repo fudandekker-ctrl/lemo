@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning.hpp"
@@ -54,7 +55,7 @@ int main() {
                 return std::vector<BoundPlan>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
-        WorkerRegistration registration(service.endpoint(),worker,50);RpcClient client(service.endpoint(),1000);
+        WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
         const auto context=decode_read_context(call("read_context 1 \"reader\" 1 \"orders\""));
         const auto binding=decode_bound_plan(context.at(0));
@@ -231,7 +232,7 @@ int main() {
         };
         rejects([&]{poll_batch(1);}); // A bad async sequence must not poison the next valid request.
         const auto first=poll_batch(0);check(poll_batch(0)==first,"async response replay changed");
-        rejects([&]{call("fetch_batch 1 \"async-result\" \"async\" 0");});
+        rejects([&]{call("fetch_batch 2 \"async-result\" \"other-cursor\" 0");});
         uint64_t async_rows=decode_result_batch(first,{3,512}).rows.size();
         for(uint64_t sequence=1;;++sequence) {
             const auto batch=decode_result_batch(poll_batch(sequence),{3,512});async_rows+=batch.rows.size();if(batch.end)break;
@@ -294,7 +295,7 @@ int main() {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{}, {},5000,
                 [](const BoundPlan &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
                 QueryConsumptionOptions{100,10,4096});
-            RpcClient expiring_client(expiring.endpoint(),1000);
+            FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));
             fs::path expired_session;for(const auto &entry:fs::directory_iterator(root/"expiring-master"))
                 if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)expired_session=entry.path();
