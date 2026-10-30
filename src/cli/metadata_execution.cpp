@@ -122,10 +122,29 @@ bool run_metadata_cli(int argc, char **argv) {
         else { metadata_table_info(std::cout, client.describe_table(t)); std::cout << '\n'; }
         return true;
     }
-    if (command == "metadata-rpc") {
-        require(argc == 4, "metadata-rpc ENDPOINT BODY");
-        std::cout << client.call(argv[3]) << '\n';
-        return true;
+    if(command=="metadata-rpc") {
+        require(argc==4,"metadata-rpc ENDPOINT LOCAL_COMMAND");
+        std::istringstream in(argv[3]);std::string verb;in>>verb;
+        const auto text=[&]{std::string value;require(bool(in>>std::quoted(value)),"missing local command value");return value;};
+        const auto end=[&]{in>>std::ws;require(in.eof(),"trailing local command data");};
+        if(verb=="create") {auto table=metadata_table(in);auto op=text();auto schema=metadata_schema(in);end();metadata_read(std::cout,client.create(table,op,schema));}
+        else if(verb=="acquire" || verb=="release") {
+            auto table=metadata_table(in);auto id=text();int64_t revision=0;
+            if(verb=="acquire"){require(bool(in>>revision),"missing revision");end();metadata_read(std::cout,client.acquire(table,id,revision));}
+            else {end();client.release(table,id);std::cout<<"ok";}
+        } else {
+            auto write=metadata_write(in);
+            if(verb=="seal"){auto files=metadata_files(in);end();client.seal(write,files);std::cout<<"ok";}
+            else {end();
+                if(verb=="begin"){client.begin(write);std::cout<<"ok";}
+                else if(verb=="commit")metadata_read(std::cout,client.commit(write));
+                else if(verb=="status")std::cout<<client.status(write);
+                else if(verb=="abort"){client.abort(write);std::cout<<"aborted";}
+                else if(verb=="reclaim"){client.reclaim(write);std::cout<<"aborted";}
+                else throw std::invalid_argument("unknown local metadata command");
+            }
+        }
+        std::cout<<'\n';return true;
     }
     if (command == "metadata-create") {
         require(argc == 6, "metadata-create ENDPOINT CATALOG.NS.TABLE OPERATION SCHEMA_FILE");

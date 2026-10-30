@@ -40,7 +40,7 @@ if(NOT APPLE)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   target_link_libraries(cspark_storage_base PRIVATE OpenSSL::Crypto)
 endif()
-cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp)
+cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_storage_base cspark_transport)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_query_plan cspark_protocol)
@@ -72,7 +72,7 @@ target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transpo
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp src/worker/native_fragment.cpp
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
-target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning)
+target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
 cspark_module(cspark_master_planning src/master/planning/native_join.cpp src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
   src/master/planning/bound_plan.cpp src/master/planning/subquery_lowering.cpp src/master/planning/semantic_demand.cpp src/master/planning/unique_lowering.cpp
   src/master/planning/aggregate_semantics.cpp src/master/planning/window_semantics.cpp src/master/planning/series_semantics.cpp
@@ -86,11 +86,11 @@ cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/que
   src/master/recovery/coordinator_checkpoint.cpp src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning cspark_worker_client cspark_executor)
 
-cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp)
+cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp src/catalog/metadata_rpc_client.cpp src/catalog/metadata_wire.cpp)
 target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transport)
 
 # Metadata, table-format adapters and existing transaction implementation.
-cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_service.cpp)
+cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_rpc.cpp)
 target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport cspark_storage_base PRIVATE SQLite::SQLite3)
 cspark_module(cspark_table src/table/scan.cpp src/table/internal.cpp src/table/hdfs_fileio.cpp src/table/table.cpp
   src/table/iceberg_references.cpp src/table/iceberg_data.cpp src/table/iceberg_write.cpp src/table/iceberg_metadata.cpp)
@@ -125,7 +125,7 @@ function(cspark_forbid_dependencies target)
   endwhile()
 endfunction()
 set(cspark_role_targets cspark_pg cspark_frontend_runtime cspark_frontend cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_duckdb_planning)
-foreach(foundation cspark_common cspark_storage_base cspark_transport cspark_query_protocol cspark_query_plan cspark_protocol cspark_plan)
+foreach(foundation cspark_cluster_client cspark_common cspark_storage_base cspark_transport cspark_query_protocol cspark_query_plan cspark_protocol cspark_plan)
   cspark_forbid_dependencies(${foundation} ${cspark_role_targets} cspark_executor)
 endforeach()
 cspark_forbid_dependencies(cspark_duckdb_planning cspark_pg cspark_frontend_runtime cspark_frontend
@@ -149,8 +149,11 @@ if(BUILD_TESTING)
   add_test(NAME partition_rows COMMAND partition_rows_test)
   add_test(NAME module_boundaries COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_module_boundaries.py")
   add_test(NAME console_diagnostics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_console_diagnostics.py")
+  add_executable(protocol_wire_fixture tests/protocol_wire_fixture.cpp)
+  target_link_libraries(protocol_wire_fixture PRIVATE cspark_protocol cspark_query_plan)
+  add_dependencies(cspark protocol_wire_fixture)
   add_executable(transport_rpc_test tests/transport/rpc_test.cpp)
-  target_link_libraries(transport_rpc_test PRIVATE cspark_transport)
+  target_link_libraries(transport_rpc_test PRIVATE cspark_transport cspark_cluster_client cspark_protocol)
   target_compile_options(transport_rpc_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME transport_rpc COMMAND transport_rpc_test)
   set_tests_properties(transport_rpc PROPERTIES TIMEOUT 60)

@@ -84,7 +84,9 @@ def main():
   # Empty full overwrite remains a committed empty snapshot.
   query('empty-overwrite',shape='key-999',mode='overwrite');assert oracle(current())==[]
   query('append-again',mode='append',source=file)
-  call('catalog-create "scratch"');call('catalog-rename "scratch" "renamed"');call('catalog-drop "renamed"')
+  run(['metadata-catalog',endpoint,'create','scratch','scratch-create'])
+  run(['metadata-catalog',endpoint,'rename','scratch','renamed','scratch-rename'])
+  run(['metadata-catalog',endpoint,'drop','renamed','scratch-drop'])
   # Reader pin survives service process death and later head movement.
   read=call('acquire "local" "default" "orders" "held-reader" 0');held=shlex.split(read)[5]
   processes[-1].kill();processes[-1].wait();endpoint=start()

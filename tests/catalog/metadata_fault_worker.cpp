@@ -61,8 +61,8 @@ int main(int argc, char **argv) {
             take(properties->Commit());
             std::cerr << "injected real concurrent SqlCatalog property commit\n";
         });
-        cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root,
-                                     [&](const std::string &wire) { return service.request(wire); });
+        cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+        service.install_rpc(server);
         server.start();
         std::cout << "metadata=" << server.endpoint().str() << std::endl;
         server.wait();

@@ -92,7 +92,9 @@ Shuffle物化及文档/模块检查；网络子Worker显式走partitioned buffer
 小规模分区缓冲验证不构成内存压力spill或物理多机容量证明。
 这不是迁移完成或向main交付，仍须继续下列入口/能力门槛。
 
-## 当前下一批
+## 分批实施记录（历史制品）
+
+以下分项保留其实施时的范围和证据；其中“下一批”“未完成”只描述该制品时点。当前剩余工作以上方阶段表及最新main交互验收段为准，不将过去的缺口重新列为当前未实现，也不把历史通过外推到新组合制品。
 
 M1首批公共类型字面值与参数已完成：14个PG公共类型表示，typed literal/NULL跨codec/独立实例，
 text/binary Portal重绑定、固定NUMERIC参数及UTC时间点验证，五项聚焦证据见[本批记录](native-types-parameters.md)。
@@ -556,3 +558,11 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 统一入口已移除 `native_scope_needs_analysis` / `native_composed_query` 按特征分流，
 所有准入的新业务 Query 统一 composition 与公共 Binder；整体完成仍以下述最终验收门槛为准。
 保留真正的公共参数/类型/权限准入，不把nominal NUMERIC占位误作放宽任意精度参数的依据。
+
+## 最新main交互验收准备（2026-10-30）
+
+本轮默认切换/旧链退出/RangeSort提交为`68a5997`。PG整链路`20261030T003959Z-a1633718`通过（127.921秒），原强度transport_rpc在`20261030T004221Z-0f8008e5`通过（42.4577秒），均为同步最新main之前的制品。
+随后发现main已推进`06eb274`（含`a487d0e`类型化RPC），因此先同步至任务分支，再补最终交互证据。
+冲突解决保留main的生成消息/共享Channel缓存，同时将本分支已有原生分析、Explain、BoundPlan值和Task片段接入类型化接口；不恢复通用文本Call，也不改变来源/提交/Attempt权威。该增量使跨进程传输证据需要更新；旧macOS本机结果不能直接证明新组合制品。
+
+环境准备先完成独立metadata构建，再按原生计划/协议、PG准备与Portal、集群交接和表输出选择最终验收。已有main调度/Shuffle及未变的存储机制证据按实际差异复用，不为合并重复无关全集。间歇输入超时仍需观察和证据判断，不能因缓存实现改变或一轮通过声明根因修复。

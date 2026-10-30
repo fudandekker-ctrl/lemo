@@ -1,3 +1,4 @@
+#include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
@@ -7,7 +8,6 @@
 #include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/transport/server.hpp"
-#include "cspark/protocol/rpc_commands.hpp"
 #include <filesystem>
 #include <atomic>
 #include <future>
@@ -752,7 +752,7 @@ void coordinator_dispatch(const fs::path &root) {
     std::set<std::string> held;
     std::mutex ledger;
     NetworkServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
-    worker.set_rpc_handler([&](uint8_t command, const std::string &payload) -> RpcResponse {
+    WorkerFixture rpc_fixture(worker,[&](uint8_t command, const std::string &payload) -> RpcResponse {
         if (command == worker_rpc::submit_command) {
             std::istringstream in(payload); std::string incarnation, separator;
             in >> std::quoted(incarnation); std::getline(in, separator);

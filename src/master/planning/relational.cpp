@@ -581,6 +581,16 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         } else if(node.kind==LocalNodeKind::GroupingSets) {
             // Each set has its own complete grouping domain; never hash on a
             // key omitted by a subtotal. Keep repeated sets as repeated bags.
+            const auto common_input=datasets.at(node.children[0]);
+            const bool share_input=node.grouping_sets.size()>1 && !builder.dataset(common_input).source;
+            if(share_input) {
+                auto shared=std::find_if(builder.graph.datasets.begin(),builder.graph.datasets.end(),
+                    [&](const auto &d){return d.id==common_input;});
+                // Multiple grouping domains consume the same evaluated bag.
+                // Reuse the existing shared-result boundary for computed input;
+                // leave direct fixed sources available for partition-local reads.
+                shared->shared_materialization=true;
+            }
             std::vector<uint32_t> branches;
             for(const auto &set:node.grouping_sets){
                 auto operation=node;operation.grouping_sets={set};
@@ -646,7 +656,8 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
                 root.id=branches.size();united.nodes.push_back(root);united.outputs={{0,root.id,true}};
                 dataset=builder.apply(std::move(united),std::move(deps)).front();
             }
-            decision.output={};decision.reason="independent grouping-set Shuffle domains; empty subtotal Gather; bag Union";
+            decision.output={};decision.reason=std::string("independent grouping-set Shuffle domains; empty subtotal Gather; bag Union")+
+                (share_input?"; shared computed input":"");
         } else if(top_k){
             const auto &sort=view.node(*decision.fused_sort);
             auto local=fragment(view,sort);local.version=std::max<uint32_t>(local.version,24);

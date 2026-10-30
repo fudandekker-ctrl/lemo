@@ -624,8 +624,8 @@ int main(int argc, char **argv) {
             auto endpoint = cspark::Endpoint::parse(address);
             if (ephemeral) endpoint.port = 0;
             cspark::CatalogStore store(fs::absolute(argv[3]));
-            cspark::NetworkServer server(endpoint, endpoint.host, argv[4],
-                [&store](const std::string &request) { return cspark::handle_catalog_request(store, request); });
+            cspark::NetworkServer server(endpoint, endpoint.host, argv[4]);
+            cspark::CatalogRpcService catalog_rpc(server,store);
             server.start();
             std::cout << "catalog=" << server.endpoint().str() << std::endl;
             server.wait();

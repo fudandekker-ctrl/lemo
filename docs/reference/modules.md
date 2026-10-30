@@ -216,11 +216,11 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
 - `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
 - `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划不直接调用 DuckDB。
-- Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 4，避免旧节点忽略范围。
+- Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 5，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
 - 消费合并由 Coordinator 的 DAG 准备回调激活，AdaptivePlanState 在内存安装修订；原 execution.plan 仅作诊断保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前已接单输入/成对合并、运行时右广播、单侧及双侧倾斜拆分和直接消费者引用展开，并在内存保存有界多阶段决策链。新固定图不因 Join 后聚合额外切 Stage；任务专属片段未建立改写证明时保持原图，历史独立物化布局的 AQE 契约保留，具体适用条件见规划校验和[当前进展](../development/README.md)。
 - 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；内存决策分别核对两侧 generation/Attempt，不从旧回执重放查询。
-- 广播来源证明由公共 Remote v7 携带索引/摘要，master 从 Broadcast 端口和 OutputTracker 派生；恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
+- 所有 Exchange 的选中输入证明由公共 Remote v8 携带索引/摘要，广播缓存资格独立表达；master 从 OutputTracker 派生，恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 和内存轮次仍是独立边界。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，直接驱动 StageExecutionState 分配轮次及完成/失败/失效转移；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
@@ -282,7 +282,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 ## 元信息服务的目录与对象访问
 
-独立 C++23 构建中，`cspark_catalog_management` 拥有 `src/catalog/catalog_manager.cpp`；`cspark_metadata_dispatch` 拥有来源无关请求分派；`cspark_internal_catalog` 拥有 Iceberg 描述加载和对象提供者。公共接口 `catalog/provider.hpp` 不依赖 transaction；具体 Service 注入已有文件 IO 并委托管理/描述，事务处理继续保留。客户端和描述编码仍由 `cspark_metadata_client` / 独立 metadata_foundations 各自在对应工具链编译。兼容与数据处理见[元信息服务](metadata-service.md)。
+独立 C++23 构建中，`cspark_catalog_management` 拥有 `src/catalog/catalog_manager.cpp`；类型化 RPC 方法在既有 Service 中委托来源无关 provider；`cspark_internal_catalog` 拥有 Iceberg 描述加载和对象提供者。公共接口 `catalog/provider.hpp` 不依赖 transaction；具体 Service 注入已有文件 IO 并委托管理/描述，事务处理继续保留。客户端和描述编码仍由 `cspark_metadata_client` / 独立 metadata_foundations 各自在对应工具链编译。兼容与数据处理见[元信息服务](metadata-service.md)。
 
 
 外部目录由 `src/catalog/external_catalog.*` 的 CatalogRouter 管理挂接、路由及本地来源加载，属于独立服务的 cspark_internal_catalog 构建目标。Schema/表头不复制到挂接表；Iceberg 使用原生文件解码，Hudi 调用现有独立 Java bridge 的 metadata-only describe。公共 provider 接口不包含业务事务，外部执行请求在 dispatcher 围栏。测试专用 Java Iceberg oracle 与生产服务依赖分开，详见[外部目录](../guides/tables/external-catalog.md)。
@@ -355,7 +355,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。
 
-统一 gRPC channel 缓存 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
+`cspark_cluster_client` 拥有无角色实现依赖的类型化查询/成员客户端；`plan/query_wire` / `protocol/local_plan_wire` / `protocol/worker_wire` / `transport/value_wire` 在原 owned 值与生成消息间转换。统一 gRPC channel 缓存 `src/transport/rpc_pool.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
 
 adapter 关系语义的必须降低实现由 `cspark_master_planning` 拥有：
 `aggregate_semantics`、`window_semantics`、`series_semantics`、`slice_semantics`、

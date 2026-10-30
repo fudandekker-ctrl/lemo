@@ -10,7 +10,8 @@ import sys
 import tempfile
 import time
 import duckdb
-from test_worker_resources import rpc, quote
+import grpc
+from grpc_transport import channel, call as typed_call, _messages
 
 binary=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
@@ -150,10 +151,19 @@ try:
     cli('cluster-cancel',address,'queue-head');finish(address,'queue-head','cancelled')
     cli('cluster-submit',address,'after-queue-cancel','--sql','fast');finish(address,'after-queue-cancel')
     for m in initial: cli('cluster-resume',address,m['id'])
-    # Two simultaneous queries share capacity. Occupancy is a union of active and reserved keys.
-    cli('cluster-submit',address,'parallel-a','--sql','slow')
-    cli('cluster-submit',address,'parallel-b','--sql','slow')
-    observed=wait(lambda: reserved(address,4))
+    # Reuse one typed connection so CLI process startup cannot hide the brief
+    # four-reservation overlap. The real SQL workload and kill boundary stay intact.
+    with channel(address) as live:
+        m=_messages()
+        for query in ('parallel-a','parallel-b'):
+            typed_call(live,'Cluster','SubmitSql',m.SubmitSqlRequest(request_id=query,partitions=2,sql='slow'))
+        def simultaneous():
+            rows=typed_call(live,'Cluster','Members').members
+            if sum(row.reserved for row in rows)!=4:return None
+            return [dict(id=row.worker_id,inc=row.incarnation,registration=row.registration,
+                         endpoint=row.endpoint.host+':'+str(row.endpoint.port),slots=row.slots,
+                         occupied=row.occupied,reserved=row.reserved,state=row.state) for row in rows]
+        observed=wait(simultaneous)
     assert all(m['occupied']<=m['slots'] for m in observed),observed
     old=next(m for m in observed if m['endpoint']==e1)
     # Kill while tasks are in flight; remaining Worker must retry without selecting dead attempts.
@@ -206,14 +216,21 @@ try:
     source=root/'service-source.bound'
     subprocess.run([str(plan_fixture),'source',str(a),str(source)],check=True)
     # Binding metadata stays readable even though it is not an executable query.
-    context=shlex.split(rpc(address,6,'CSPARK_CLUSTER 1 read_context 1 "fixture" 1 "orders"'))
-    assert context[:3]==['CSPARK_READ_CONTEXT','1','1'] and context[3].splitlines()[0]=='CSPARK_BOUND_PLAN 1',context
-    assert 'CSPARK_NATIVE_QUERY' not in context[3],context
-    # Bypass the public CLI's native admission to prove the service resolver's
-    # own gate rejects historical execution before any Worker is submitted.
-    old_query=root/'historical-service-query.bound'
-    subprocess.run([str(plan_fixture),'service-global',str(source),str(old_query)],check=True)
-    assert rpc(address,6,'CSPARK_CLUSTER 1 submit_plan 1 "historical-refused" 3 "fixture" '+quote(old_query.read_text()))=='accepted'
+    m=_messages()
+    with channel(address) as live:
+        context=typed_call(live,'Cluster','ReadContext',m.ReadContextRequest(principal='fixture',sources=['orders']))
+        assert len(context.bindings)==1 and not context.bindings[0].native_plan,context
+        malformed=typed_call(live,'Cluster','DescribeNative',m.NativeDescribeRequest(
+            principal='fixture',analysis=b'invalid-analysis'))
+        assert malformed.HasField('error') and malformed.error.sqlstate=='0A000',malformed
+        denied=typed_call(live,'Cluster','ExplainPlan',m.PlanExplanationRequest(
+            principal='fixture',partitions=3,plan=source.read_bytes()))
+        assert denied.HasField('error') and denied.error.sqlstate=='0A000',denied
+        # Submit the metadata-only historical binding directly, bypassing CLI
+        # admission. The service must reject it before any Worker task.
+        rejected=typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(
+            request_id='historical-refused',partitions=3,principal='fixture',plan=context.bindings[0]))
+        assert rejected.state=='accepted',rejected
     finish(address,'historical-refused','failed')
     assert 'native query' in cli('cluster-status',address,'historical-refused').lower()
     sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
@@ -224,9 +241,39 @@ try:
     plans=[]
     for shape in ('service-group','service-global','service-join'):
         path=root/(shape+'.bound');subprocess.run([str(plan_fixture),shape,str(source),str(path),'--native'],check=True);plans.append(path)
-        explanation=rpc(address,6,'CSPARK_CLUSTER 1 explain_plan 1 3 "fixture" '+quote(path.read_text()))
+        with channel(address) as live:
+            described=typed_call(live,'Cluster','ExplainPlan',m.PlanExplanationRequest(
+                principal='fixture',partitions=3,plan=path.read_bytes()),timeout=6)
+            assert not described.HasField('error'),described
+            explanation=described.description
         assert explanation.startswith('planning_path native'),(shape,explanation)
         (root/(shape+'-explain.log')).write_text(explanation)
+    # Exercise the typed server decoder directly; CLI admission cannot hide a
+    # mixed envelope or historical value mislabeled as a native payload.
+    with channel(address) as live:
+        for identity,payload,mixed in (
+            ('native-mixed-envelope',plans[0].read_bytes(),True),
+            ('native-historical-payload',source.read_bytes(),False)):
+            request=m.SubmitPlanRequest(request_id=identity,partitions=3,principal='fixture')
+            request.plan.native_plan=payload
+            if mixed:
+                request.plan.format_version=3
+            try:
+                typed_call(live,'Cluster','SubmitPlan',request)
+            except grpc.RpcError as error:
+                assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,(identity,error)
+                expected='mixed native plan' if mixed else 'historical plan'
+                assert expected in error.details(),(identity,error.details())
+            else:
+                raise AssertionError((identity,'invalid typed native plan accepted'))
+            assert not (sessions[0]/identity).exists(),(identity,'created an execution job')
+            try:
+                typed_call(live,'Cluster','QueryStatus',m.QueryId(request_id=identity))
+            except grpc.RpcError as error:
+                assert error.code()==grpc.StatusCode.INVALID_ARGUMENT and 'unknown query' in error.details(),(identity,error)
+            else:
+                raise AssertionError((identity,'invalid plan created a query identity'))
+    assert all(member['reserved']==0 for member in members(address))
     def query(i):
         job=root/f'pg-query-{i}'
         cli('cluster-sql',address,job,'--bound-plan',plans[i],'--principal','fixture','--partitions','3')

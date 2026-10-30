@@ -1,7 +1,7 @@
 """Test-only gRPC proxy: lose one commit request or its successful response."""
 import threading
 import grpc
-from grpc_transport import ProxyServer, call
+from grpc_transport import ProxyServer, forward
 
 
 class CommitFaultProxy:
@@ -25,23 +25,20 @@ class CommitFaultProxy:
         return self
 
     def handle(self, request, context, connection):
-        body = request.body
-        commit = request.command == 6 and body.split(None, 3)[:3] == [b'CSPARK_CATALOG', b'1', b'commit']
-        publication = (request.command == 6 and body.split(None, 3)[:3] ==
-            [b'CSPARK_CATALOG', b'1', b'record-published-file-v2'] and self.publication_suffix in body)
+        commit=request.service=='Catalog' and request.method=='Commit'
+        publication=(request.service=='Catalog' and request.method=='RecordPublishedFile' and
+                     self.publication_suffix.decode().rstrip('"') in request.message.file.uri)
         with self.lock:
             lose = (publication if self.publication_ack else commit) and not self.dropped
             if lose:
                 self.dropped = True
         if lose and not self.after_commit:
             context.abort(grpc.StatusCode.UNAVAILABLE, 'injected request loss before commit')
-        reply = call(connection, request.command, body, timeout=10)
+        reply = forward(connection,request,timeout=10)
         if lose:
-            expected = b'recorded' if publication else b'ok'
-            if reply.status != 0 or reply.body.split(None, 3)[:3] != [b'CSPARK_CATALOG', b'1', expected]:
-                self.errors.append(repr(reply))
-                context.abort(grpc.StatusCode.INTERNAL, 'expected successful commit')
-            self.commit_reply = reply.body
+            if commit and not reply.HasField('snapshot'):
+                self.errors.append(repr(reply));context.abort(grpc.StatusCode.INTERNAL,'expected committed snapshot')
+            self.commit_reply=reply.SerializeToString() or b'acknowledged'
             if self.hold_reply:
                 self.reply_ready.set()
                 if not self.release_reply.wait(20):

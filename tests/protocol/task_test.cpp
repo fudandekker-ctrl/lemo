@@ -1,4 +1,5 @@
 #include "cspark/worker/task_execution.hpp"
+#include "../../src/protocol/worker_wire.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/plan/plan.hpp"
 #include "cspark/protocol/remote_task.hpp"
@@ -493,6 +494,23 @@ void protocol_tests(const fs::path &root) {
         rejects([&]{cspark::encode_task_spec(bad_sink);},"native table target type mismatch");
         bad_sink=sink;bad_sink.table_output->schema.pop_back();
         rejects([&]{cspark::encode_task_spec(bad_sink);},"native table target width mismatch");
+        // Typed RPC values must preserve the independent saved Task contract,
+        // including binary payload bytes; they are not text Task RPC wrappers.
+        const auto state_values=cspark::decode_task_spec(version9);
+        auto literal_values=native;literal_values.native_fragment->format_version=14;literal_values.native_fragment->values=true;
+        auto closed_query=literal_values;closed_query.native_fragment->format_version=15;closed_query.native_fragment->subqueries=true;
+        for(const auto &value:std::vector<cspark::TaskSpec>{native,object,partitioned,aggregate,state_values,reused,broadcast,skew,wide,range,candidates,final_topn,composition,distinct,window,frames,any,sets,values,combined_values,ranges,combined_ranges,literal_values,closed_query,generator,ranged,sink}){
+            const auto typed=cspark::protobuf::to_wire(value);
+            require(typed.has_native_fragment() && typed.native_fragment().payload()==value.native_fragment->payload,"typed RPC dropped native binary payload");
+            require(cspark::encode_task_spec(cspark::protobuf::from_wire(typed))==cspark::encode_task_spec(value),"typed RPC changed native Task value contract");
+        }
+        require(cspark::encode_remote_task(cspark::protobuf::from_wire(cspark::protobuf::to_wire(remote)))==encoded,"typed RPC lost native Remote envelope");
+        auto unknown_scope=cspark::protobuf::to_wire(range);unknown_scope.mutable_native_fragment()->mutable_partitioning()->set_scope(static_cast<cspark::wire::NativePartitionScopeValue>(99));rejects([&]{(void)cspark::protobuf::from_wire(unknown_scope);},"unknown typed native partition enum");
+        auto unknown_topn=cspark::protobuf::to_wire(candidates);unknown_topn.mutable_native_fragment()->mutable_topn()->set_role(static_cast<cspark::wire::NativeTopNRoleValue>(99));rejects([&]{(void)cspark::protobuf::from_wire(unknown_topn);},"unknown typed native TopN role");
+        auto unknown_range=cspark::protobuf::to_wire(range);unknown_range.mutable_native_fragment()->mutable_range()->set_role(static_cast<cspark::wire::NativeRangeRoleValue>(99));rejects([&]{(void)cspark::protobuf::from_wire(unknown_range);},"unknown typed native Range role");
+        auto missing_partition=cspark::protobuf::to_wire(range);missing_partition.mutable_native_fragment()->clear_partitioning();rejects([&]{(void)cspark::protobuf::from_wire(missing_partition);},"typed native missing partition contract");
+        auto mixed_legacy=cspark::protobuf::to_wire(native);mixed_legacy.mutable_legacy()->set_local_sql("SELECT 1");rejects([&]{(void)cspark::protobuf::from_wire(mixed_legacy);},"typed native with legacy computation");
+        auto mixed_local=cspark::protobuf::to_wire(native);mixed_local.mutable_local_plan();rejects([&]{(void)cspark::protobuf::from_wire(mixed_local);},"typed native with second LocalPlan");
         auto broken=wire;broken.replace(0,std::string("CSPARK_TASK 6").size(),"CSPARK_TASK 5");
         rejects([&]{cspark::decode_task_spec(broken);},"native payload downgraded to old protocol");
         broken=wire;const auto start=broken.find("00ff");require(start!=std::string::npos,"hex fixture absent");broken[start]='g';

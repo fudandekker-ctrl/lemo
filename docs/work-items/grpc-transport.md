@@ -2,7 +2,7 @@
 
 ## 范围与状态
 
-基线为 `c15b1ce`。统一替换项目自有 CSP1 transport，包括控制消息和 artifact 文件流；不改变 PG 客户端、S3/HDFS、外部表适配协议，也不改变 Task/Attempt、注册、选中输出、事务和恢复权威。现有角色消息编码保留在 gRPC bytes 字段中。迁移源码已实现；下面分别记录完整回归与最终受影响制品的专项验证，不将本机功能验证作为部署或性能证明。
+初始传输替换基线为 `c15b1ce`；类型化业务接口的实现基线为 `e72d387`。内部网络统一使用 gRPC，包括业务方法、结构化计划/Task/结果/元信息，以及 artifact 文件流；不保留 command/body 或 status/body 信封。PG 客户端、S3/HDFS、表格式本机适配，以及 Task/Attempt、成员、输出选择、事务和恢复权威保持。保存计划、检查点、事务日志和本地 C ABI 的独立格式不是网络消息。
 
 契约唯一维护于[transport](../reference/protocols/transport.md)。旧内部端点不兼容，需要协调升级；不长期保留第二套 transport。
 
@@ -21,7 +21,33 @@
 
 尚未证明：跨平台与物理多机性能、TLS、任意混合版本升级、初始化后未 exec 子进程调用安全、gRPC 内部全部资源的全局硬上限。此次不声称迁移 Spark RPC 或 Shuffle 实现；采用的是 gRPC 自身通信机制。
 
-## 验证结果与边界
+## 类型化业务接口与输入完整性
+
+`Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 由明确的方法/请求/响应组成。values.proto 表达 Schema、表达式、LocalPlan、BoundPlan、Task、清单与资源；不把旧文本放回新的 bytes 字段。gRPC 仅传送本身有字节语义的文件块、结果单元格及明确不透明的连接器上下文。具体职责和限制只维护在[transport](../reference/protocols/transport.md)及各角色协议。
+
+采用固定 gRPC 的类型化 Stub/CallbackService、ClientContext 总 deadline、TryCancel、DefaultReactor/Finish 生命周期；阻塞工作继续进入原有有界池，生命周期控制与普通控制适度隔离。channel 默认缓存 128 项，可在首次使用前配置；淘汰不撤销在途引用。客户端不添加框架业务重放，服务端不把 deadline 当作回滚。
+
+实际重新检查 gRPC 固定提交的 `examples/cpp/route_guide/route_guide_callback_server.cc`、`include/grpcpp/support/server_callback.h`，以及 `test/cpp/end2end/client_callback_end2end_test.cc` 中的类型化调用、取消及终态测试。没有迁移 Spark RPC，也没有检查 gRPC TLS/认证或物理多机性能实现。
+
+Shuffle 对照 Spark 4.0.1 的 `core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala` 及同路径测试 Suite：损坏块不能作为成功输入，FetchFailed 必须保留块/生产者身份并交原调度恢复。这里沿用已有不可变文件 SHA-256、输入索引和 DAGScheduler 失效路径，不引入 Spark 的 Netty、checksum 诊断 RPC 或另一个 Attempt 权威。所有 Exchange 输入的摘要从 Tracker 经 SubmitTask 到 Reader，缓存资格另行表达；在下载、流水消费及缓存之前校验。保存 Remote v8 和已有检查点读取代码也核对全部输入摘要；这不恢复已退出 master 的查询接管能力。当前运行时仍按既有 DAG/Attempt 处理 FetchFailed，进程重启恢复不在此次验收范围。
+
+BoringSSL 固定提交未升级，整合时保留 main 已核验的官方 GitHub 镜像归档与统一归档树校验实现，撤去本分支重复的内容摘要实现；主 C++17 与独立 C++23 仍分别编译，不复用另一活动 checkout 的构建对象。
+
+类型化迁移的聚焦验证已覆盖普通 Shuffle 同长度损坏拒绝、无摘要输入拒绝、控制队列隔离、缓存引用淘汰、结果游标、成员上报/重连、Worker 资源、PG Catalog 响应丢失、元信息事务/故障和工具适配。模块边界、文档链接与 runner 契约检查通过；迭代报告按各自制品解释。最终验收使用完整注册集合，因为这次改变公共 transport、计划/Task/结果表示及全部角色消费者，无法仅凭局部入口限定交互影响。
+
+以下历史报告只证明原传输制品，不能合并声称新协议已经全仓通过。
+
+## 类型化迁移最终验证
+
+环境为 macOS ARM64、本机回环、多进程 PG/master/Worker；主程序 C++17、独立 Metadata C++23 分别构建。全部准备、注册与执行经 `scripts/run_tests.py`，构建作业和测试资源槽位均为 4，未改变数据量、故障强度和超时。
+
+- 完整集合报告：`runs/test-runner/20261029T163103Z-fbd5764a/report.json`。116 个主入口中 115 通过，独立 Metadata 2/2、辅助入口 7/7 通过；共 124/125。transport_rpc 在原 60 秒限制内以 46.89 秒通过。覆盖计划/Task/结果、PG 类型和查询语义、成员与资源、响应丢失、Shuffle、原生 Catalog/Metadata、HDFS/S3/Iceberg/Hudi、Console 及模块/部署/文档/runner 检查。
+- 唯一失败为 cluster_service 在等待四个全局预留时错过观测窗口。保留的事件显示两组任务确有约 0.29 秒同时运行；逐次启动 CLI 查询会错过这一短窗口。仅将该小段提交/成员观测改为复用同一类型化连接，保留原 500000000 行 range 工作量、Worker SIGKILL、重试、旧 Attempt 排除及全部断言。
+- 最终专项报告：`runs/test-runner/20261029T164642Z-114bb2ba/report.json`，cluster_service 以 22.44 秒通过。所用 cspark、cluster_service_fixture、aggregate_contract_fixture 的 SHA-256 均与完整报告一致；最后没有改变生产实现，因此复用完整集合中其他 124 项证据，没有重跑全套。不能将这两个报告描述成“一次完整回归全绿”。
+
+剩余边界：没有验证物理多机或万级节点性能、Linux 发布包、TLS/认证、混合版本升级，也没有启用已退役的 master 重启查询接管测试。固定上游及采用/保留差异见上文；本次不声称迁移 Spark RPC 或整个 Shuffle 实现。交付分支为 `codex/typed-grpc`，实现已提交，合并与后续验证见下文；未推送。
+
+## 初始传输替换的历史验证
 
 环境为 macOS ARM64，本机 loopback，多进程 master/Worker/PG 及独立 C++23 元信息服务；主构建 Debug，独立服务 Release。全部准备、注册与执行均经 `scripts/run_tests.py`，构建作业 8，最终回归测试资源槽位 4，保持原数据量、故障与超时。
 
@@ -75,8 +101,8 @@ NetworkServer可接受同一endpoint，32个新独立连接全部命中第二inc
 来源为 `runs/pg-resident-2byrcs_i/coordinator.log:8590`。这不是已证明的文件缺失、
 REUSEPORT回归或恢复权威问题。协调器先启动depot并publish，再派Task；cleanup才stop/join。
 
-当前 `RpcClient::download` 在cache lookup之前启动原3秒进度watchdog，
-`rpc_pool.cpp::stub_for`在全局锁内执行128项LRU淘汰与Channel创建。
+合并前故障制品的 `RpcClient::download` 在cache lookup及本地输出准备之前启动原3秒进度watchdog，
+`rpc_pool.cpp::stub_for`当时在全局锁内维护默认128项Stub LRU，淘汰可释放其Channel引用。
 失败诊断现区分lookup开始/完成、锁等待、cache hit/miss、淘汰endpoint与耗时、
 Channel创建、同步Download reader创建、首次Read完成及首次数据时刻；只输出有界元数据。
 没有调用额外WaitForInitialMetadata、预热连接或改变Channel持有/销毁顺序。
@@ -110,3 +136,29 @@ Channel创建、同步Download reader创建、首次Read完成及首次数据时
 本fixture只隔离进程拓扑，不改实验配置；通过或失败均须结合真实phase进一步定位。
 
 `20261030T004221Z-0f8008e5`在主机较低负载下，transport_rpc原60000次RPC/60秒限制通过，documentation通过。此前两次同强度超时发生时观测到其他工作树构建/测试竞争；这说明当前制品可在原限制内通过，不据此反推此前PG下载故障也由负载导致。
+
+## 类型化接口与最新 main 整合（2026-10-30）
+
+类型化实现提交为 `a487d0e`。整合 main 至 `0b34bc5`，保留其有序 TaskSet/有界事件派发、Shuffle 直接文件/分段容器及可选分区缓冲、共享 grouping-sets 输入和归档校验；不恢复通用 Call 或文本网络信封。分段输出按原 MaterializedShuffleBlock 计算摘要，类型化响应只传摘要值；主角色、输出选择和事务权威不变。新调度夹具采用既有测试专用类型化适配器，分段消费夹具补齐选中输出摘要。固定 BoringSSL 提交沿 main 的官方镜像固定归档 SHA 校验，撤去分支重复实现。
+
+整合报告：`runs/test-runner/20261029T235915Z-e7ed4d26/report.json`，21 个主入口、独立 metadata_runtime 及 deployment/documentation/runner 3 个辅助入口全部通过，共 25/25。主入口为 transport_rpc、worker_local_plan、shuffle_materialization、partitioned_output_types、master_control、scheduler_scale、scheduler_retry、cluster_registry、membership_wire、cluster_service、consumption、result_cursor、plan_service、network_cluster、network_lifecycle、typed_execution、bound_plan、pg_gateway、pg_network_frontend、console_resident、module_boundaries。transport_rpc 为 46.56 秒，保持原 60 秒期限；调度规模和 Shuffle 制品测试保留原负载与故障。构建与测试并发均为 4，主 C++17 和独立 C++23 在本 worktree 各自构建。
+
+此次只补齐新调度/Shuffle 存储与类型化 RPC 的交互、最新 grouping-sets 计划及冲突改动的证据；未受影响的 SQL/存储集合复用前述完整验收与各 main 提交的独立边界，不因合并重复完整集合。测试完成后只补充本验收记录。运行环境仍为 macOS ARM64、本机多进程；不外推到物理万级集群、Linux 发布或混合版本。整合结果仅保存在本地，未推送。
+
+### 同步 main 06eb274 后的机制基线
+
+本次同步包含main `a487d0e` 的类型化RPC调整。`rpc_pool.cpp::channel_for`现在统一缓存
+`shared_ptr<grpc::Channel>`，按endpoint与data/control通道区分；类型化unary调用与
+artifact `stub_for`共享此机制，后者每次由已取得的Channel创建生成Stub。
+缓存默认128，可通过既有配置调整容量；淘汰只丢缓存引用，活跃调用/显式保留Channel的持有者不失效。
+这些是main既有机制的保留，不是针对此前3秒故障提出或证明的修复。
+
+下载phase诊断已接到Channel lookup：`cache_hit`和evicted endpoint现在描述Channel缓存，
+`stub_ready_ms`还包括从Channel构造本次Stub的时间。没有增加RPC预热、重试、超时、
+WaitForInitialMetadata或第二份缓存；REUSEPORT=0、端点替换/churn/跨进程fixture保留。
+合并后的类型化RPC状态映射及共享Channel容量/retained-reference测试也保留，当前整合制品待统一验证。
+
+1329字节、3.004秒故障与之后127.921秒成功trace均属于合并前制品；不能把旧报告作为
+本次整合制品已复现或已修好的证据。`received=0`只表示错误报告时的已验收字节计数，
+须结合first_read/first_data区分网络响应、本地取消/写入等阶段，不能单独认定未收到首块。
+即使新机制后的聚焦测试通过，旧失败根因仍标未确定；新失败应保留本制品revision与同key阶段日志。

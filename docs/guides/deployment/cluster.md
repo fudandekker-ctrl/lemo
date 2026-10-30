@@ -27,6 +27,8 @@
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
+内部 gRPC channel 缓存默认保留 128 项。需要调整时，在各进程启动环境设置 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY`（1..131072）；配置及淘汰语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
+
 按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
 
 ```sh
@@ -59,7 +61,7 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 | Worker 不在线或被拒绝 | members、Worker 启动日志、相互可达地址、Task/Remote/依赖版本 | 修正部署或升级匹配制品，不通过降低版本检查让未知节点进入 |
 | 查询等待容量 | cluster-status 与 cluster-diagnostics 的等待原因、成员 slots/reserved/occupied | 区分排队、drain 与未知在途任务，不强行释放尚未确认终止的预留 |
 | 来源/Schema 不匹配 | master 来源注册、Foreign Table 映射及缓存 PREPARE | 按固定 Schema 同步映射并重新准备，不静默改读 latest 或改写来源类型 |
-| 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#结果游标-v1已接入) |
+| 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#分区结果与结果游标) |
 | 写入连接中断或提交未知 | 原操作 ID、不可变日志及提交回执 | 按[恢复指南](../recovery.md)核对，不换身份重写或删除文件 |
 
 ## 显式 SQL 兼容入口
@@ -206,7 +208,7 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v8、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
 

@@ -16,7 +16,8 @@ import time
 from collections import Counter
 
 import grpc
-from grpc_transport import ProxyServer, call
+from grpc_transport import ProxyServer, forward
+from rpc_fixture import call, convert
 from test_pg_custom_scan import packet
 from test_worker_resources import quote, rpc
 
@@ -34,31 +35,21 @@ class ExchangeTaskGate:
         self.endpoint = self.proxy.endpoint
 
     def handle(self, request, context, connection):
-        body = request.body
-        if request.command == 2 and b'\nfile exchange ' in body and self.armed:
-            tokens = shlex.split(body.decode())
-            remote = tokens.index('CSPARK_REMOTE')
-            spec = shlex.split(tokens[remote + 2])
-            assert spec[0] == 'CSPARK_TASK' and spec[2] == 'query'
-            assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
-            identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
-            key = 'q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:]
-            status = call(connection, 3, quote(tokens[0]) + '\n' + key)
-            assert status.status == 2 and status.body == b'unknown task attempt'
+        message=request.message
+        if request.method=='SubmitTask' and any(file.origin==2 for file in message.task.files) and self.armed:
+            item=message.task.spec.identity
+            identity=(item.query_id,item.stage_id,item.task_id,item.attempt_id)
+            key='q'+identity[0].encode().hex()+'-stage-%d-task-%d-attempt-%d' % identity[1:]
+            status=call(connection,3,quote(message.incarnation)+'\n'+key)
+            assert status.status==2 and status.body==b'unknown task attempt'
             with self.lock:
-                if self.identity is None:
-                    self.identity = identity
-                self.requests.append(body.decode())
+                if self.identity is None:self.identity=identity
+                self.requests.append(quote(message.incarnation)+'\n'+convert('encode-remote',message.task.SerializeToString()))
             self.blocked.set()
-            if not self.discard.wait(15):
-                self.errors.append('test did not terminate the blocked coordinator')
-            context.abort(grpc.StatusCode.UNAVAILABLE, 'withheld old submission')
-        response = call(connection, request.command, body, timeout=10)
-        if request.command == 16 and response.status == 0:
-            inventory = shlex.split(response.body.decode())
-            assert inventory[:2] == ['CSPARK_WORKER_INVENTORY', '4'], inventory
-            assert inventory[-1] == '1', inventory
-            response.body = response.body.rsplit(b' ', 1)[0] + b' 0'
+            if not self.discard.wait(15):self.errors.append('test did not terminate the blocked coordinator')
+            context.abort(grpc.StatusCode.UNAVAILABLE,'withheld old submission')
+        response=forward(connection,request,timeout=10)
+        if request.method=='Inventory':response.task_status_protocol=0
         return response
 
     def __enter__(self):
@@ -86,7 +77,7 @@ def _task_counts(wire):
 
 def _submission(body):
     tokens = shlex.split(body); remote = tokens.index('CSPARK_REMOTE')
-    assert int(tokens[remote+1]) in (4, 5, 6, 7)
+    assert int(tokens[remote+1]) in (4, 5, 6, 7, 8)
     spec = shlex.split(tokens[remote+2])
     assert spec[0] == 'CSPARK_TASK' and spec[2:3] == ['query']
     assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'

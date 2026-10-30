@@ -1,4 +1,5 @@
 #include "grpc_detail.hpp"
+#include "cspark/transport/client.hpp"
 
 namespace cspark::transport_detail {
 namespace {
@@ -22,12 +23,26 @@ private:
 std::mutex RpcPermit::mutex_;
 std::condition_variable RpcPermit::ready_;
 size_t RpcPermit::active_ = 0;
+size_t configured_capacity() {
+    const auto *text = std::getenv("CSPARK_RPC_CHANNEL_CACHE_CAPACITY");
+    if (!text) return 128;
+    size_t value = 0;
+    const auto end = text + std::strlen(text);
+    const auto parsed = std::from_chars(text, end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !value || value > 131072)
+        throw std::invalid_argument("CSPARK_RPC_CHANNEL_CACHE_CAPACITY must be 1..131072");
+    return value;
+}
+std::atomic<size_t> &cache_capacity() {
+    static std::atomic<size_t> value{configured_capacity()};
+    return value;
+}
 struct Entry {
-    std::shared_ptr<wire::Transport::Stub> stub;
+    std::shared_ptr<grpc::Channel> channel;
     std::chrono::steady_clock::time_point used;
 };
 }
-std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data, RpcLookupTrace *trace) {
+std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, RpcLookupTrace *trace) {
     static std::mutex mutex;
     static std::map<std::string, Entry> channels;
     const auto entered=std::chrono::steady_clock::now();
@@ -39,10 +54,10 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
     if(trace)trace->cache_hit=found!=channels.end()?1:0;
     if (found != channels.end()) {
         found->second.used = std::chrono::steady_clock::now();
-        return found->second.stub;
+        return found->second.channel;
     }
     // Eviction drops only the cache reference: active calls retain their stub.
-    if (channels.size() >= 128) {
+    while (channels.size() >= cache_capacity().load()) {
         auto oldest = std::min_element(channels.begin(), channels.end(), [](const auto &a, const auto &b) {
             return a.second.used < b.second.used;
         });
@@ -60,27 +75,28 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
     arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
     const auto create_started=std::chrono::steady_clock::now();
-    std::shared_ptr<wire::Transport::Stub> stub = wire::Transport::NewStub(
-        grpc::CreateCustomChannel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments));
+    auto channel = grpc::CreateCustomChannel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments);
     if(trace)trace->create_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-create_started).count();
-    channels.emplace(key, Entry{stub, std::chrono::steady_clock::now()});
-    return stub;
+    channels.emplace(key, Entry{channel, std::chrono::steady_clock::now()});
+    return channel;
 }
-std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value) {
-    require(value.size() <= metadata_limit, "metadata too large");
+std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data, RpcLookupTrace *trace) {
+    return wire::Transport::NewStub(channel_for(endpoint, data, trace));
+}
+void unary(const Endpoint &endpoint, int timeout_ms,
+    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call) {
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     deadline(context, timeout_ms);
     RpcPermit permit(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
-    auto stub = stub_for(endpoint);
-    wire::Request request;
-    request.set_command(command); request.set_body(value);
-    wire::Response response;
-    check_status(stub->Call(&context, request, &response));
-    require(response.body().size() <= metadata_limit, "metadata too large");
-    if (response.status() == 2) throw NetworkError(response.body());
-    if (response.status() == 3) throw WorkerBusy(response.body());
-    require(response.status() == 0, response.body());
-    return response.body();
+    check_status(call(channel_for(endpoint), context), true);
 }
 } // namespace cspark::transport_detail
+
+namespace cspark {
+void configure_rpc_channel_cache(size_t capacity) {
+    if (!capacity || capacity > 131072) throw std::invalid_argument("RPC channel cache capacity must be 1..131072");
+    transport_detail::cache_capacity().store(capacity);
+}
+size_t rpc_channel_cache_capacity() { return transport_detail::cache_capacity().load(); }
+} // namespace cspark

@@ -12,7 +12,8 @@ import shlex
 import time
 
 import grpc
-from grpc_transport import _messages, OPTIONS
+from grpc_transport import _messages, OPTIONS, method_descriptor, message_class
+import importlib
 
 
 def quote(value):
@@ -25,43 +26,58 @@ class Load:
         self.nodes = [];self.tasks = [];self.changed = asyncio.Event()
         self.semaphore = asyncio.Semaphore(8);self.next_register = 0
         self.messages = _messages()
+        self.values = importlib.import_module("values_pb2")
         self.started = time.monotonic();self.stopping = False;self.last_epoch = 0
 
     def inventory(self, node):
         resources = 'CSPARK_RESOURCES 1 "shared" 2 4 64000000 0 0 0'
         return ('CSPARK_WORKER_INVENTORY 4 ' + quote(node['id']) +
-                ' "v2.0.0" 5 7 "duckdb_hash_2_0_0" 2 4 64000000 0 1 1 ' + quote(resources) + ' 1 1')
+                ' "v2.0.0" 5 8 "duckdb_hash_2_0_0" 2 4 64000000 0 1 1 ' + quote(resources) + ' 1 1')
 
-    async def serve(self, node, request, context):
-        command, body = request.command, request.body.decode()
-        if command == 1:
-            return self.messages.Response(body=node['inc'].encode())
-        if command == 16 and shlex.split(body) == [node['inc']]:
-            self.counters['inventory'] += 1
-            return self.messages.Response(body=self.inventory(node).encode())
-        if command == 9:
-            return self.messages.Response(body=b'closed')
-        return self.messages.Response(status=2, body=b'fixture incarnation changed or unsupported command')
+    def inventory_value(self,node):
+        v=self.values
+        return v.WorkerInventory(worker_id=node['id'],duckdb_version='v2.0.0',task_protocol=5,remote_protocol=8,
+            hash_semantics='duckdb_hash_2_0_0',slots=2,threads=4,memory_bytes=64000000,resource_revision=1,resource_ready=True,
+            resource_config=v.WorkerResourceConfig(mode='shared',slots=2,threads=4,memory_bytes=64000000),result_lease_protocol=1,task_status_protocol=1)
 
-    async def rpc(self, node, body):
-        if node.pop('reconnect', False) and node['channel'] is not None:
-            await node['channel'].close(); node['channel'] = None
+    async def serve(self,node,method,request,context):
+        if method=='Health':return self.messages.HealthResponse(incarnation=node['inc'])
+        if request.incarnation!=node['inc']:await context.abort(grpc.StatusCode.FAILED_PRECONDITION,'fixture incarnation changed')
+        if method=='Inventory':
+            self.counters['inventory']+=1
+            return self.inventory_value(node)
+        if method=='CloseQuery':return self.messages.Ack(state='closed')
+        await context.abort(grpc.StatusCode.UNIMPLEMENTED,'unsupported fixture method')
+
+    async def rpc(self,node,body):
+        if node.pop('reconnect',False) and node['channel'] is not None:
+            await node['channel'].close();node['channel']=None
         if node['channel'] is None:
-            node['channel'] = grpc.aio.insecure_channel('%s:%s' % (self.args.master, self.args.port), options=OPTIONS)
-            self.counters['channels'] += 1
-        method = node['channel'].unary_unary('/cspark.wire.Transport/Call',
-            request_serializer=self.messages.Request.SerializeToString,
-            response_deserializer=self.messages.Response.FromString)
-        begin = time.monotonic()
+            node['channel']=grpc.aio.insecure_channel('%s:%s' % (self.args.master,self.args.port),options=OPTIONS)
+            self.counters['channels']+=1
+        tokens=shlex.split(body);verb=tokens[0];m=self.messages
+        if verb=='register_with_lease':
+            method='RegisterWorker';host,port=tokens[3].rsplit(':',1)
+            request=m.WorkerRegistrationRequest(worker_id=tokens[1],incarnation=tokens[2],endpoint=self.values.Endpoint(host=host,port=int(port)))
+        elif verb=='heartbeat_report':
+            method='HeartbeatReport';request=m.HeartbeatReportRequest(worker_id=tokens[1],incarnation=tokens[2],registration=tokens[3],inventory=self.inventory_value(node))
+        elif verb=='members':method='Members';request=m.Empty()
+        else:raise ValueError('unsupported load fixture operation')
+        descriptor=method_descriptor('Cluster',method)
+        operation=node['channel'].unary_unary('/cspark.wire.Cluster/'+method,
+            request_serializer=message_class(descriptor.input_type).SerializeToString,
+            response_deserializer=message_class(descriptor.output_type).FromString)
+        begin=time.monotonic()
         try:
-            response = await method(self.messages.Request(command=6, body=('CSPARK_CLUSTER 1 ' + body).encode()),
-                                    timeout=1, wait_for_ready=True)
-            if response.status:
-                raise ValueError('status=%s %s' % (response.status, response.body.decode()))
-            self.latencies.append((time.monotonic() - begin) * 1000)
-            return response.body.decode()
+            response=await operation(request,timeout=1,wait_for_ready=True)
+            self.latencies.append((time.monotonic()-begin)*1000)
+            if method=='RegisterWorker':return quote(response.registration)+' '+str(response.lease_ms)
+            if method=='HeartbeatReport':return response.state
+            return 'CSPARK_MEMBERS 1 %s\n' % len(response.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (
+                quote(x.worker_id),quote(x.incarnation),quote(x.registration),quote(x.endpoint.host+':'+str(x.endpoint.port)),x.state,
+                x.slots,x.threads,x.memory_bytes,x.reserved,x.occupied) for x in response.members)
         except Exception:
-            await node['channel'].close(); node['channel'] = None
+            await node['channel'].close();node['channel']=None
             raise
 
     async def node_loop(self, node):
@@ -107,12 +123,15 @@ class Load:
             node = dict(index=i, id='wire-%s-%05d' % (self.args.prefix, i), inc='inc-0',
                         registration='', old_registration='', channel=None)
             server = grpc.aio.server(options=OPTIONS)
-            async def handle(request, context, n=node):
-                return await self.serve(n, request, context)
-            server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('cspark.wire.Transport', {
-                'Call': grpc.unary_unary_rpc_method_handler(handle,
-                    request_deserializer=self.messages.Request.FromString,
-                    response_serializer=self.messages.Response.SerializeToString)}),))
+            for service,methods in [('Transport',['Health']),('Worker',['Inventory','CloseQuery'])]:
+                handlers={}
+                for method in methods:
+                    descriptor=method_descriptor(service,method)
+                    async def handle(request,context,n=node,method=method):return await self.serve(n,method,request,context)
+                    handlers[method]=grpc.unary_unary_rpc_method_handler(handle,
+                        request_deserializer=message_class(descriptor.input_type).FromString,
+                        response_serializer=message_class(descriptor.output_type).SerializeToString)
+                server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('cspark.wire.'+service,handlers),))
             port = server.add_insecure_port(self.args.bind + ':0')
             if not port: raise RuntimeError('cannot bind simulated Worker')
             await server.start()

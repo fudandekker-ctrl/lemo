@@ -35,8 +35,8 @@ int main() {
         fs::create_directories(root);
         root = fs::canonical(root);
         CatalogStore store(root / "catalog.sqlite");
-        NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server",
-            [&](const std::string &s) { return handle_catalog_request(store, s); });
+        NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server");
+        CatalogRpcService catalog_rpc(server,store);
         server.start();
         CatalogClient client(server.endpoint());
         const auto warehouse = root / "warehouse";

@@ -1,3 +1,5 @@
+#include "../rpc_fixture.hpp"
+#include "../../src/transport/grpc_detail.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/transport/server.hpp"
 #include <transport.grpc.pb.h>
@@ -131,7 +133,8 @@ int main(int argc,char **argv) {
         check(argc==1,"unknown transport test arguments");
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
-        auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server",
+        auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server");
+        auto echo = std::make_unique<test_rpc::EchoService>(*server,
             [&](const std::string &value) {
                 if (value == "mutate") { ++mutations; std::this_thread::sleep_for(150ms); }
                 if (value == "hold") {
@@ -142,30 +145,44 @@ int main(int argc,char **argv) {
             });
         server->start();
         const auto endpoint = server->endpoint();
+        check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
+        configure_rpc_channel_cache(2);
+        auto retained=transport_detail::channel_for(endpoint);
+        (void)transport_detail::channel_for(endpoint,true);
+        (void)transport_detail::channel_for({"127.0.0.1",1});
+        check(transport_detail::channel_for(endpoint)!=retained,"channel cache did not evict least recently used entry");
+        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);
+        wire::HealthResponse identity;
+        check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==server->incarnation(),
+            "eviction invalidated a retained channel");
+        configure_rpc_channel_cache(128);
+        bool invalid_capacity=false;
+        try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
+        check(invalid_capacity && rpc_channel_cache_capacity()==128,"invalid cache capacity changed configuration");
         const auto serial_started = std::chrono::steady_clock::now();
         std::cerr << "START 60000 serial RPCs\n";
         for (unsigned i = 0; i < 60000; ++i)
-            check(RpcClient(endpoint).health() == server->incarnation(), "health changed");
-        check(server->connection_stats().requests == 60000, "serial calls lost");
+            check(FixtureClient(endpoint).health() == server->incarnation(), "health changed");
+        check(server->connection_stats().requests == 60001, "serial calls lost");
         std::cerr << "PASS 60000 serial RPCs ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - serial_started).count() << '\n';
         std::vector<std::future<void>> callers;
         for (unsigned i = 0; i < 16; ++i) callers.push_back(std::async(std::launch::async, [&, i] {
             for (unsigned j = 0; j < 100; ++j) {
                 const auto text = std::to_string(i) + ":" + std::to_string(j);
-                check(RpcClient(endpoint, 3000).service(text) == text, "concurrent responses crossed");
+                check(FixtureClient(endpoint, 3000).service(text) == text, "concurrent responses crossed");
             }
         }));
         for (auto &future : callers) future.get();
         bool expired = false;
         const auto begin = std::chrono::steady_clock::now();
-        try { RpcClient(endpoint, 40).service("mutate"); } catch (const NetworkError &) { expired = true; }
+        try { FixtureClient(endpoint, 40).service("mutate"); } catch (const NetworkError &) { expired = true; }
         check(expired && std::chrono::steady_clock::now() - begin < 1s, "deadline not enforced");
         wait_for([&] { return mutations.load() == 1 && server->connection_stats().active == 0; });
-        check(RpcClient(endpoint).service("next") == "next" && mutations == 1, "unknown result replayed");
+        check(FixtureClient(endpoint).service("next") == "next" && mutations == 1, "unknown result replayed");
         callers.clear();
         for (unsigned i = 0; i < 40; ++i) callers.push_back(std::async(std::launch::async, [&] {
-            try { check(RpcClient(endpoint, 3000).service("hold") == "hold", "queued call changed"); }
+            try { check(FixtureClient(endpoint, 3000).service("hold") == "hold", "queued call changed"); }
             catch (const WorkerBusy &) { ++busy; }
         }));
         try { wait_for([&] { return held.load() == 6 && busy.load() > 0; }); }
@@ -173,6 +190,8 @@ int main(int argc,char **argv) {
             { std::lock_guard<std::mutex> lock(gate_mutex); release = true; }
             gate.notify_all(); throw;
         }
+        auto cancellation=cspark::invoke_rpc<wire::Ack,wire::Worker::Stub>(endpoint,500,wire::TaskRequest{},&wire::Worker::Stub::CancelTask);
+        check(cancellation.state()=="accepted","ordinary queue starvation blocked lifecycle RPC");
         { std::lock_guard<std::mutex> lock(gate_mutex); release = true; }
         gate.notify_all();
         for (auto &future : callers) future.get();
@@ -180,11 +199,11 @@ int main(int argc,char **argv) {
         const auto source = root / "source";
         { std::ofstream out(source); out << std::string(200000, 'x'); }
         server->publish("payload", source);
-        RpcClient(endpoint, 3000).download("payload", 200000, root / "download");
+        FixtureClient(endpoint, 3000).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact changed");
         const auto unavailable = [&](const std::string &key) {
             bool rejected=false;
-            try {RpcClient(endpoint).download(key,200000,root/(key+"-download"));}
+            try {FixtureClient(endpoint).download(key,200000,root/(key+"-download"));}
             catch (const NetworkError &error) {
                 const std::string detail=error.what();
                 rejected=detail.find("unknown or retired artifact")!=std::string::npos;
@@ -212,28 +231,28 @@ int main(int argc,char **argv) {
         check(rejected,"batch accepted duplicate keys");unavailable("batch-duplicate");
         server->publish_batch({{"batch-first",source},{"batch-second",source}});
         for (const auto &key : {"payload","batch-first","batch-second"}) {
-            RpcClient(endpoint).download(key,200000,root/(std::string(key)+"-verified"));
+            FixtureClient(endpoint).download(key,200000,root/(std::string(key)+"-verified"));
             check(fs::file_size(root/(std::string(key)+"-verified"))==200000,"batch changed existing or new artifact");
         }
         check(server->erase_artifacts("batch-"),"batch artifacts did not retire");
         unavailable("batch-first");unavailable("batch-second");
         for (unsigned i = 0; i < 128; ++i) {
-            RpcClient(endpoint, 3000).download("payload", 200000, root / "repeated");
+            FixtureClient(endpoint, 3000).download("payload", 200000, root / "repeated");
             check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
             fs::remove(root / "repeated");
         }
         unsigned checks = 0; bool cancelled = false;
-        try { RpcClient(endpoint, 3000).download("payload", 200000, root / "cancelled",
+        try { FixtureClient(endpoint, 3000).download("payload", 200000, root / "cancelled",
             [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
         check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "partial artifact leaked");
         bool local_failure = false;
-        try { RpcClient(endpoint).download("payload", 200000, source); }
+        try { FixtureClient(endpoint).download("payload", 200000, source); }
         catch (const NetworkError &) { throw std::runtime_error("local destination error became remote failure"); }
         catch (const std::runtime_error &) { local_failure = true; }
         check(local_failure, "existing local destination was overwritten");
         bool mismatch = false;
-        try { RpcClient(endpoint, 3000).download("payload", 1, root / "wrong-size"); }
+        try { FixtureClient(endpoint, 3000).download("payload", 1, root / "wrong-size"); }
         catch (const NetworkError &error) { mismatch = std::string(error.what()).find("artifact size mismatch") != std::string::npos; }
         check(mismatch && !fs::exists(root / "wrong-size.download"), "size mismatch accepted");
         const auto container = root / "container";
@@ -292,7 +311,7 @@ int main(int argc,char **argv) {
             check(readers.back()->Read(&chunk), "file stream did not start");
         }
         check(!server->erase_artifacts("sparse"), "active file readers ignored");
-        check(RpcClient(endpoint, 500).health() == server->incarnation(), "data blocked control traffic");
+        check(FixtureClient(endpoint, 500).health() == server->incarnation(), "data blocked control traffic");
         for (auto &context : contexts) context->TryCancel();
         for (auto &reader : readers) check(!reader->Finish().ok(), "cancelled stream succeeded");
         wait_for([&] { return server->connection_stats().active_files == 0; });
@@ -326,9 +345,9 @@ int main(int argc,char **argv) {
         }
         std::cerr << "PASS shutdown owner cleanup barrier\n";
         // Reconnection preserves the new process incarnation without implicit business replay.
-        stub.reset(); server.reset();
+        stub.reset(); echo.reset(); server.reset();
         NetworkServer replacement(endpoint, endpoint.host, root / "replacement"); replacement.start();
-        check(RpcClient(endpoint, 3000).health() == replacement.incarnation(), "channel failed to reconnect");
+        check(FixtureClient(endpoint, 3000).health() == replacement.incarnation(), "channel failed to reconnect");
         replacement.stop(); replacement.join();
         fs::remove_all(root);
         std::cout << "PASS gRPC unary/concurrency/deadline/unknown-result/file-isolation/cancellation/restart\n";

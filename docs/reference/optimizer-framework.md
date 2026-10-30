@@ -122,3 +122,20 @@ fragment link 只证明分区内关系。反馈仅接纳同一逻辑节点在同
 实际值分开表达 `actual_rows` 和 `actual_stored_bytes`（被观测 Stage 输出 Parquet 文件字节）；它不是原文件输入量、解压后逻辑有效载荷或 Hash 内存。manifest 不测逻辑字节，`actual_logical_bytes` 固定标未知，不计算跨单位字节偏差。行数比较区分 `exact-match/mismatch`、`within/exceeds-upper`、`estimate-unknown`；仅 Estimated 行数计算 q-error=max(预计,实际)/min(预计,实际)。均为零时 q-error=1；恰一侧为零标 `zero-mismatch`、q-error 未知，不生成无穷值。独立 rows 上界也有核验结果；违反证明只记录诊断，不改变计划或查询结果。
 
 快照默认最多 256 节点，可经 C++ 工厂设置 0～10000；省略数明确记录。每节点最多保留 64 个选中身份，并记录选中总数与省略数；文本最多 1MiB，按完整节点截断并附 `omitted_rendered_nodes`。不改变原 stage-statistics 文件或查询观察协议。文件在 Query 目录有效期间可读，释放时随 Query 删除；配置既有 `CSPARK_AQE_TELEMETRY_DIR` 时随原诊断文件复制保留。写入/编码/映射失败清理部分文件、报告不可用，不覆盖已发布结果或查询错误。诊断文本尚不是长期稳定外部 API。
+
+
+### 多分组域的共同输入
+
+`GroupingSets`具有多个分组集时，将已计算的共同输入标记为既有共享物化结果。
+各分组域保留独立Hash/Gather及重复分组的袋语义，空组仍沿原全局聚合路径处理；
+直接固定来源保持原分区读取，不新增共享标记。共享结果发布、读集合校验、重试和回收
+沿现有Dataset/RDD/OutputTracker契约，不引入新的状态权威或wire字段。
+
+该适配保留Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）
+`Analyzer.ResolveGroupingAnalytics.constructAggregate`的共同输入及独立分组身份语义，
+使用本项目已有共享结果边界承接，仍保留独立分组域；没有迁移`ExpandExec`算子或codegen。
+已检查该提交的`DataFrameAggregateSuite`中rollup/cube、grouping_id和全局空输入相关用例，
+以及本地DuckDB 2.0.0 `physical_cte.cpp`生产者/消费者扫描交接和
+`automatic_cte_materialization.test_slow`的重复消费者案例。
+DuckDB的流式CTE exchange和取消状态机未迁移；项目共享结果的恢复、选中输出及失败清理由原机制承担。
+这些上游测试未执行；本批验证针对项目计划与真实Worker上的NULL、重复分组、重复来源和空输入。

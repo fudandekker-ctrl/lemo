@@ -1,5 +1,6 @@
-"""Shared gRPC fixtures; generated messages come from the owning CMake build."""
+"""Typed gRPC calls and descriptor-driven test proxies."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import lru_cache
 import importlib
 import os
@@ -9,7 +10,6 @@ import grpc
 
 @lru_cache(maxsize=1)
 def _messages():
-    # Process-free fixture checks may import this module without a native build.
     root = Path(__file__).resolve().parents[1]
     generated = root / 'build/generated'
     if not generated.is_dir():
@@ -25,18 +25,34 @@ def channel(endpoint):
     return grpc.insecure_channel(endpoint, options=OPTIONS)
 
 
-def call(connection, command, body, timeout=5):
-    messages = _messages()
-    method = connection.unary_unary('/cspark.wire.Transport/Call',
-        request_serializer=messages.Request.SerializeToString, response_deserializer=messages.Response.FromString)
-    return method(messages.Request(command=command, body=body if isinstance(body, bytes) else body.encode()), timeout=timeout, wait_for_ready=True)
+def message_class(descriptor):
+    from google.protobuf.message_factory import GetMessageClass
+    return GetMessageClass(descriptor)
 
 
-def rpc(endpoint, command, body, timeout=5):
-    with channel(endpoint) as connection:
-        response = call(connection, command, body, timeout)
-    assert response.status == 0, response.body.decode()
-    return response.body.decode()
+def method_descriptor(service, method):
+    return _messages().DESCRIPTOR.services_by_name[service].methods_by_name[method]
+
+
+def call(connection, service, method, request=None, timeout=5):
+    descriptor = method_descriptor(service, method)
+    if request is None:
+        request = message_class(descriptor.input_type)()
+    operation = connection.unary_unary('/' + descriptor.full_name.rsplit('.', 1)[0] + '/' + descriptor.name,
+        request_serializer=message_class(descriptor.input_type).SerializeToString,
+        response_deserializer=message_class(descriptor.output_type).FromString)
+    return operation(request, timeout=timeout, wait_for_ready=True)
+
+
+@dataclass(frozen=True)
+class RpcCall:
+    service: str
+    method: str
+    message: object
+
+
+def forward(connection, request, timeout=5):
+    return call(connection, request.service, request.method, request.message, timeout)
 
 
 class ProxyServer:
@@ -45,26 +61,32 @@ class ProxyServer:
         self.connection = channel(upstream)
         self.pool = ThreadPoolExecutor(max_workers=16)
         self.server = grpc.server(self.pool, options=OPTIONS, maximum_concurrent_rpcs=32)
-        def invoke(request, context):
-            try:
-                return handle(request, context, self.connection)
-            except grpc.RpcError as error:
-                context.abort(error.code(), error.details())
-        self.server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('cspark.wire.Transport', {
-            'Call': grpc.unary_unary_rpc_method_handler(invoke,
-                request_deserializer=messages.Request.FromString, response_serializer=messages.Response.SerializeToString),
-            'Download': grpc.unary_stream_rpc_method_handler(self.download,
-                request_deserializer=messages.ArtifactRequest.FromString, response_serializer=messages.ArtifactChunk.SerializeToString),
-        }),))
+        for service in messages.DESCRIPTOR.services_by_name.values():
+            handlers = {}
+            for method in service.methods:
+                request_class, response_class = message_class(method.input_type), message_class(method.output_type)
+                if method.server_streaming:
+                    def stream(request, context, method=method, service=service):
+                        return self.download(service, method, request, context)
+                    handlers[method.name] = grpc.unary_stream_rpc_method_handler(stream,
+                        request_deserializer=request_class.FromString, response_serializer=response_class.SerializeToString)
+                else:
+                    def invoke(request, context, method=method, service=service):
+                        try:
+                            return handle(RpcCall(service.name, method.name, request), context, self.connection)
+                        except grpc.RpcError as error:
+                            context.abort(error.code(), error.details())
+                    handlers[method.name] = grpc.unary_unary_rpc_method_handler(invoke,
+                        request_deserializer=request_class.FromString, response_serializer=response_class.SerializeToString)
+            self.server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(service.full_name, handlers),))
         port = self.server.add_insecure_port('127.0.0.1:0')
         self.endpoint = '127.0.0.1:' + str(port)
 
-    def download(self, request, context):
-        messages = _messages()
-        method = self.connection.unary_stream('/cspark.wire.Transport/Download',
-            request_serializer=messages.ArtifactRequest.SerializeToString,
-            response_deserializer=messages.ArtifactChunk.FromString)
-        stream = method(request, timeout=context.time_remaining(), wait_for_ready=True)
+    def download(self, service, method, request, context):
+        operation = self.connection.unary_stream('/' + service.full_name + '/' + method.name,
+            request_serializer=message_class(method.input_type).SerializeToString,
+            response_deserializer=message_class(method.output_type).FromString)
+        stream = operation(request, timeout=context.time_remaining(), wait_for_ready=True)
         context.add_callback(stream.cancel)
         try:
             yield from stream

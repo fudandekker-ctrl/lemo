@@ -62,10 +62,10 @@ def main():
                     request=request.replace(query,replay_query,1)
                     payload=(quote(worker.session)+'\n'+request).encode()
                     import grpc
-                    from grpc_transport import ProxyServer, call, channel
+                    from grpc_transport import ProxyServer, forward, channel
+                    from rpc_fixture import call
                     def lose_reply(message, context, upstream):
-                        reply = call(upstream, message.command, message.body)
-                        assert reply.status == 0
+                        reply = forward(upstream,message)
                         context.abort(grpc.StatusCode.UNAVAILABLE, 'lost accepted submit response')
                     proxy = ProxyServer(worker.endpoint, lose_reply)
                     proxy.start()

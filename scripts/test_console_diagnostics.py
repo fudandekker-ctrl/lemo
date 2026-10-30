@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace as Record
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools/console'))
 from diagnostics import attempts,parse_plan
@@ -53,18 +54,20 @@ class DiagnosticContracts(unittest.TestCase):
         bad=measured.replace('60000000','1')
         self.assertEqual(attempts(event,2,bad)[0]['clock_source'],'master')
     def test_process_identity_and_restart_fence(self):
-        with patch('resident.rpc',return_value='CSPARK_PROCESS 1 1234 session-new'):
+        with patch('resident.rpc',return_value=Record(pid=1234,incarnation='session-new')):
             self.assertEqual(process_info('worker:1','session-new'),1234)
             with self.assertRaises(ValueError):process_info('worker:1','session-old')
-        for invalid in ('CSPARK_PROCESS 1 0 session','CSPARK_PROCESS 1 -1 session','CSPARK_PROCESS 2 123 session','CSPARK_PROCESS 1 123 session extra'):
+        for invalid in (Record(pid=0,incarnation='session'),Record(pid=123,incarnation='')):
             with patch('resident.rpc',return_value=invalid),self.assertRaises(ValueError):process_info('worker:1')
     def test_bucket_layout_contract(self):
         # Protocol fixture only: this does not claim partitioned execution support.
         service=Catalog('unused')
-        service.call=lambda _:Tokens('''CSPARK_TABLE_LAYOUT 2 "table" 3 9223372036854775000 2 1
-2 1 1 1000 "id_bucket" "bucket[16]"
-''')
-        layout=service.layout('local.ns.table','metadata')
+        value=Record(table=Record(table_id='table',revision=3,snapshot=9223372036854775000),
+                     layout=Record(default_spec_id=2,specs=[Record(spec_id=2,fields=[Record(source_id=1,field_id=1000,name='id_bucket',transform='bucket[16]')])]))
+        service.call=lambda *args:value
+        constructors=Record(MetadataLayoutRequest=lambda **kwargs:Record(**kwargs),MetadataTable=lambda **kwargs:Record(**kwargs))
+        with patch('resident.messages',return_value=constructors):
+            layout=service.layout('local.ns.table','metadata')
         self.assertEqual(layout['snapshot_id'],'9223372036854775000')
         self.assertEqual(layout['specs'][0]['fields'][0]['transform'],'bucket[16]')
         self.assertNotIn('files',layout)

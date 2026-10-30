@@ -1,0 +1,447 @@
+#include "worker_wire.hpp"
+#include <stdexcept>
+#include "cspark/common/wire_text.hpp"
+#include <set>
+namespace cspark::protobuf {
+wire::TaskIdentity to_wire(const TaskIdentity &value) {
+    wire::TaskIdentity result;
+    result.set_query_id(value.query_id);
+    result.set_stage_id(value.stage_id);
+    result.set_task_id(value.task_id);
+    result.set_attempt_id(value.attempt_id);
+    return result;
+}
+TaskIdentity from_wire(const wire::TaskIdentity &value) {
+    TaskIdentity decoded{};
+    decoded.query_id = value.query_id();
+    decoded.stage_id = value.stage_id();
+    decoded.task_id = value.task_id();
+    decoded.attempt_id = value.attempt_id();
+    return decoded;
+}
+wire::ParquetReadRange to_wire(const ParquetReadRange &value) {
+    wire::ParquetReadRange result;
+    result.set_begin(value.begin);
+    result.set_end(value.end);
+    return result;
+}
+ParquetReadRange from_wire(const wire::ParquetReadRange &value) {
+    ParquetReadRange decoded{};
+    decoded.begin = value.begin();
+    decoded.end = value.end();
+    return decoded;
+}
+wire::TaskInput to_wire(const TaskInput &value) {
+    wire::TaskInput result;
+    result.set_path(value.path.string());
+    result.set_bytes(value.bytes);
+    result.set_uri(value.uri);
+    result.set_empty(value.empty);
+    if (value.range) *result.mutable_range() = to_wire(*value.range);
+    return result;
+}
+TaskInput from_wire(const wire::TaskInput &value) {
+    TaskInput decoded{};
+    decoded.path = value.path();
+    decoded.bytes = value.bytes();
+    decoded.uri = value.uri();
+    decoded.empty = value.empty();
+    if (value.has_range()) decoded.range = from_wire(value.range());
+    return decoded;
+}
+wire::TaskInputPort to_wire(const TaskInputPort &value) {
+    wire::TaskInputPort result;
+    result.set_port(value.port);
+    for (const auto &item : value.inputs) result.add_inputs(item);
+    return result;
+}
+TaskInputPort from_wire(const wire::TaskInputPort &value) {
+    TaskInputPort decoded{};
+    decoded.port = value.port();
+    for (const auto &item : value.inputs()) decoded.inputs.push_back(item);
+    return decoded;
+}
+wire::TaskOutputPort to_wire(const TaskOutputPort &value) {
+    wire::TaskOutputPort result;
+    result.set_port(value.port);
+    result.set_layout(static_cast<wire::OutputLayoutValue>(value.layout));
+    result.set_buckets(value.buckets);
+    result.set_partition(value.partition);
+    result.set_key_field(value.key_field);
+    return result;
+}
+TaskOutputPort from_wire(const wire::TaskOutputPort &value) {
+    TaskOutputPort decoded{};
+    decoded.port = value.port();
+    if (!wire::OutputLayoutValue_IsValid(value.layout())) throw std::invalid_argument("invalid OutputLayout");
+    decoded.layout = static_cast<OutputLayout>(value.layout());
+    decoded.buckets = value.buckets();
+    decoded.partition = value.partition();
+    decoded.key_field = value.key_field();
+    return decoded;
+}
+wire::TableOutput to_wire(const TableOutput &value) {
+    wire::TableOutput result;
+    result.set_port(value.port);
+    for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
+    return result;
+}
+TableOutput from_wire(const wire::TableOutput &value) {
+    TableOutput decoded{};
+    decoded.port = value.port();
+    for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
+    return decoded;
+}
+wire::LegacyTaskComputation to_wire(const LegacyTaskComputation &value) {
+    wire::LegacyTaskComputation result;
+    result.set_local_sql(value.local_sql);
+    result.set_partition_count(value.partition_count);
+    result.set_output_partition(value.output_partition);
+    result.set_left_input_count(value.left_input_count);
+    for (const auto &item : value.input_schema) *result.add_input_schema() = to_wire(item);
+    for (const auto &item : value.output_schema) *result.add_output_schema() = to_wire(item);
+    result.set_partition_key(value.partition_key);
+    for (const auto &item : value.right_input_schema) *result.add_right_input_schema() = to_wire(item);
+    return result;
+}
+LegacyTaskComputation from_wire(const wire::LegacyTaskComputation &value) {
+    LegacyTaskComputation decoded{};
+    decoded.local_sql = value.local_sql();
+    decoded.partition_count = value.partition_count();
+    decoded.output_partition = value.output_partition();
+    decoded.left_input_count = value.left_input_count();
+    for (const auto &item : value.input_schema()) decoded.input_schema.push_back(from_wire(item));
+    for (const auto &item : value.output_schema()) decoded.output_schema.push_back(from_wire(item));
+    decoded.partition_key = value.partition_key();
+    for (const auto &item : value.right_input_schema()) decoded.right_input_schema.push_back(from_wire(item));
+    return decoded;
+}
+namespace {
+void native_key_to_wire(const NativeTopNKey &key,wire::NativeTopNKey &out) {
+    out.set_column_index(key.column_index);out.set_descending(key.descending);out.set_nulls_first(key.nulls_first);
+}
+NativeTopNKey native_key_from_wire(const wire::NativeTopNKey &key) {return {key.column_index(),key.descending(),key.nulls_first()};}
+wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value) {
+    validate_native_task_fragment(value);
+    wire::NativeTaskFragment out;
+    out.set_format_version(value.format_version);out.set_engine_version(value.engine_version);out.set_build_id(value.build_id);out.set_payload(value.payload);
+    for(const auto &source:value.sources){auto *item=out.add_sources();item->set_port(source.port);item->set_identity(source.identity);for(const auto &field:source.schema)*item->add_schema()=to_wire(field);}
+    for(const auto &field:value.output_schema)*out.add_output_schema()=to_wire(field);
+    auto *partition=out.mutable_partitioning();partition->set_scope(static_cast<wire::NativePartitionScopeValue>(value.partitioning.scope));
+    for(const auto &key:value.partitioning.keys){auto *item=partition->add_keys();item->set_port(key.port);item->set_field(key.field);}
+    if(value.partitioning.broadcast){auto *broadcast=partition->mutable_broadcast();broadcast->set_build_port(value.partitioning.broadcast->build_port);broadcast->set_probe_port(value.partitioning.broadcast->probe_port);}
+    out.set_state_codec(value.state_codec);out.set_composition(value.composition);out.set_window(value.window);out.set_window_frames(value.window_frames);out.set_any_join(value.any_join);out.set_set_operations(value.set_operations);out.set_window_values(value.window_values);out.set_subqueries(value.subqueries);out.set_values(value.values);out.set_window_ranges(value.window_ranges);out.set_generators(value.generators);out.set_join_keys(value.join_keys);
+    if(value.topn){auto *topn=out.mutable_topn();topn->set_role(static_cast<wire::NativeTopNRoleValue>(value.topn->role));topn->set_limit(value.topn->limit);topn->set_offset(value.topn->offset);for(const auto &key:value.topn->keys)native_key_to_wire(key,*topn->add_keys());}
+    if(value.range){auto *range=out.mutable_range();range->set_role(static_cast<wire::NativeRangeRoleValue>(value.range->role));range->set_buckets(value.range->buckets);range->set_data_port(value.range->data_port);range->set_bounds_port(value.range->bounds_port);range->set_bucket_column(value.range->bucket_column);for(const auto &key:value.range->keys)native_key_to_wire(key,*range->add_keys());}
+    return out;
+}
+NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
+    if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
+    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>128 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
+    NativeTaskFragment out;out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
+    for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
+    for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));
+    out.partitioning.scope=static_cast<NativePartitionScope>(value.partitioning().scope());for(const auto &key:value.partitioning().keys())out.partitioning.keys.push_back({key.port(),key.field()});
+    if(value.partitioning().has_broadcast())out.partitioning.broadcast=NativeBroadcastJoin{value.partitioning().broadcast().build_port(),value.partitioning().broadcast().probe_port()};
+    out.state_codec=value.state_codec();out.composition=value.composition();out.window=value.window();out.window_frames=value.window_frames();out.any_join=value.any_join();out.set_operations=value.set_operations();out.window_values=value.window_values();out.subqueries=value.subqueries();out.values=value.values();out.window_ranges=value.window_ranges();out.generators=value.generators();out.join_keys=value.join_keys();
+    if(value.has_topn()){const auto &item=value.topn();if(!wire::NativeTopNRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native TopN role");NativeTopNContract topn;topn.role=static_cast<NativeTopNRole>(item.role());topn.limit=item.limit();topn.offset=item.offset();for(const auto &key:item.keys())topn.keys.push_back(native_key_from_wire(key));out.topn=std::move(topn);}
+    if(value.has_range()){const auto &item=value.range();if(!wire::NativeRangeRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native Range role");NativeRangeContract range;range.role=static_cast<NativeRangeRole>(item.role());range.buckets=item.buckets();range.data_port=item.data_port();range.bounds_port=item.bounds_port();range.bucket_column=item.bucket_column();for(const auto &key:item.keys())range.keys.push_back(native_key_from_wire(key));out.range=std::move(range);}
+    validate_native_task_fragment(out);return out;
+}
+}
+wire::TaskSpec to_wire(const TaskSpec &value) {
+    wire::TaskSpec result;
+    *result.mutable_identity() = to_wire(value.identity);
+    result.set_operation(static_cast<wire::TaskOperationValue>(value.operation));
+    for (const auto &item : value.inputs) *result.add_inputs() = to_wire(item);
+    result.set_output_directory(value.output_directory.string());
+    if (value.local_plan) *result.mutable_local_plan() = to_wire(*value.local_plan);
+    for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
+    for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
+    *result.mutable_legacy() = to_wire(value.legacy);
+    if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
+    if(value.native_fragment)*result.mutable_native_fragment()=native_to_wire(*value.native_fragment);
+    return result;
+}
+TaskSpec from_wire(const wire::TaskSpec &value) {
+    TaskSpec decoded{};
+    decoded.identity = from_wire(value.identity());
+    if (!wire::TaskOperationValue_IsValid(value.operation())) throw std::invalid_argument("invalid TaskOperation");
+    decoded.operation = static_cast<TaskOperation>(value.operation());
+    for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
+    decoded.output_directory = value.output_directory();
+    if (value.has_local_plan()) decoded.local_plan = from_wire(value.local_plan());
+    for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
+    for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
+    decoded.legacy = from_wire(value.legacy());
+    if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());
+    if(value.has_native_fragment())decoded.native_fragment=native_from_wire(value.native_fragment());
+    validate_task_spec(decoded);
+    return decoded;
+}
+wire::OutputFile to_wire(const OutputFile &value) {
+    wire::OutputFile result;
+    result.set_partition(value.partition);
+    result.set_path(value.path.string());
+    result.set_rows(value.rows);
+    result.set_bytes(value.bytes);
+    result.set_port(value.port);
+    return result;
+}
+OutputFile from_wire(const wire::OutputFile &value) {
+    OutputFile decoded{};
+    decoded.partition = value.partition();
+    decoded.path = value.path();
+    decoded.rows = value.rows();
+    decoded.bytes = value.bytes();
+    decoded.port = value.port();
+    return decoded;
+}
+wire::ResultManifest to_wire(const ResultManifest &value) {
+    wire::ResultManifest result;
+    *result.mutable_identity() = to_wire(value.identity);
+    result.set_operation(static_cast<wire::TaskOperationValue>(value.operation));
+    for (const auto &item : value.outputs) *result.add_outputs() = to_wire(item);
+    result.set_table_output(value.table_output);
+    return result;
+}
+ResultManifest from_wire(const wire::ResultManifest &value) {
+    ResultManifest decoded{};
+    decoded.identity = from_wire(value.identity());
+    if (!wire::TaskOperationValue_IsValid(value.operation())) throw std::invalid_argument("invalid TaskOperation");
+    decoded.operation = static_cast<TaskOperation>(value.operation());
+    for (const auto &item : value.outputs()) decoded.outputs.push_back(from_wire(item));
+    decoded.table_output = value.table_output();
+    return decoded;
+}
+wire::RemoteFile to_wire(const RemoteFile &value) {
+    wire::RemoteFile result;
+    *result.mutable_owner() = to_wire(value.owner);
+    result.set_key(value.key);
+    result.set_bytes(value.bytes);
+    *result.mutable_fallback() = to_wire(value.fallback);
+    result.set_fallback_key(value.fallback_key);
+    result.set_origin(static_cast<wire::InputOriginValue>(value.origin));
+    return result;
+}
+RemoteFile from_wire(const wire::RemoteFile &value) {
+    RemoteFile decoded{};
+    decoded.owner = from_wire(value.owner());
+    decoded.key = value.key();
+    decoded.bytes = value.bytes();
+    decoded.fallback = from_wire(value.fallback());
+    decoded.fallback_key = value.fallback_key();
+    if (!wire::InputOriginValue_IsValid(value.origin())) throw std::invalid_argument("invalid InputOrigin");
+    decoded.origin = static_cast<InputOrigin>(value.origin());
+    return decoded;
+}
+wire::RemoteTableWrite to_wire(const RemoteTableWrite &value) {
+    wire::RemoteTableWrite result;
+    *result.mutable_catalog() = to_wire(value.catalog);
+    result.set_request_id(value.request_id);
+    result.set_uri(value.uri);
+    return result;
+}
+RemoteTableWrite from_wire(const wire::RemoteTableWrite &value) {
+    RemoteTableWrite decoded{};
+    decoded.catalog = from_wire(value.catalog());
+    decoded.request_id = value.request_id();
+    decoded.uri = value.uri();
+    return decoded;
+}
+wire::RemoteTask to_wire(const RemoteTask &value) {
+    wire::RemoteTask result;
+    *result.mutable_spec() = to_wire(value.spec);
+    for (const auto &item : value.files) *result.add_files() = to_wire(item);
+    if (value.publication) *result.mutable_publication() = to_wire(*value.publication);
+    result.set_registration(value.registration);
+    result.set_native_write(value.native_write);
+    for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
+    for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
+    return result;
+}
+RemoteTask from_wire(const wire::RemoteTask &value) {
+    RemoteTask decoded{};
+    decoded.spec = from_wire(value.spec());
+    for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
+    if (value.has_publication()) decoded.publication = from_wire(value.publication());
+    decoded.registration = value.registration();
+    decoded.native_write = value.native_write();
+    for (const auto &item : value.broadcast_inputs()) if (!decoded.broadcast_inputs.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
+    for (const auto &item : value.input_sha256()) if (!decoded.input_sha256.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
+    return decoded;
+}
+wire::RemoteStatus to_wire(const RemoteStatus &value) {
+    wire::RemoteStatus result;
+    result.set_state(value.state);
+    result.set_executions(value.executions);
+    result.set_detail(value.detail);
+    if (value.result) *result.mutable_result() = to_wire(*value.result);
+    if (value.failed_input) result.set_failed_input(*value.failed_input);
+    return result;
+}
+RemoteStatus from_wire(const wire::RemoteStatus &value) {
+    RemoteStatus decoded{};
+    decoded.state = value.state();
+    decoded.executions = value.executions();
+    decoded.detail = value.detail();
+    if (value.has_result()) decoded.result = from_wire(value.result());
+    if (value.has_failed_input()) decoded.failed_input = value.failed_input();
+    return decoded;
+}
+wire::WorkerResourceConfig to_wire(const WorkerResourceConfig &value) {
+    wire::WorkerResourceConfig result;
+    result.set_mode(value.mode);
+    result.set_slots(value.slots);
+    result.set_threads(value.threads);
+    result.set_memory_bytes(value.memory_bytes);
+    if (value.max_temp_bytes) result.set_max_temp_bytes(*value.max_temp_bytes);
+    result.set_process_partial(value.process_partial);
+    return result;
+}
+WorkerResourceConfig from_wire(const wire::WorkerResourceConfig &value) {
+    WorkerResourceConfig decoded{};
+    decoded.mode = value.mode();
+    decoded.slots = value.slots();
+    decoded.threads = value.threads();
+    decoded.memory_bytes = value.memory_bytes();
+    if (value.has_max_temp_bytes()) decoded.max_temp_bytes = value.max_temp_bytes();
+    decoded.process_partial = value.process_partial();
+    validate_worker_resources(decoded);
+    return decoded;
+}
+wire::WorkerResourceStatus to_wire(const WorkerResourceStatus &value) {
+    wire::WorkerResourceStatus result;
+    result.set_revision(value.revision);
+    result.set_target_revision(value.target_revision);
+    result.set_confirmed_revision(value.confirmed_revision);
+    result.set_state(value.state);
+    result.set_request_id(value.request_id);
+    result.set_error(value.error);
+    *result.mutable_effective() = to_wire(value.effective);
+    *result.mutable_target() = to_wire(value.target);
+    return result;
+}
+WorkerResourceStatus from_wire(const wire::WorkerResourceStatus &value) {
+    WorkerResourceStatus decoded{};
+    decoded.revision = value.revision();
+    decoded.target_revision = value.target_revision();
+    decoded.confirmed_revision = value.confirmed_revision();
+    decoded.state = value.state();
+    decoded.request_id = value.request_id();
+    decoded.error = value.error();
+    decoded.effective = from_wire(value.effective());
+    decoded.target = from_wire(value.target());
+    validate_worker_resource_status(decoded);
+    return decoded;
+}
+wire::WorkerCapacity to_wire(const WorkerCapacity &value) {
+    wire::WorkerCapacity result;
+    result.set_slots(value.slots);
+    result.set_running(value.running);
+    result.set_queued(value.queued);
+    return result;
+}
+WorkerCapacity from_wire(const wire::WorkerCapacity &value) {
+    WorkerCapacity decoded{};
+    decoded.slots = value.slots();
+    decoded.running = value.running();
+    decoded.queued = value.queued();
+    return decoded;
+}
+wire::WorkerInventory to_wire(const WorkerInventory &value) {
+    wire::WorkerInventory result;
+    result.set_worker_id(value.worker_id);
+    result.set_duckdb_version(value.duckdb_version);
+    result.set_task_protocol(value.task_protocol);
+    result.set_remote_protocol(value.remote_protocol);
+    result.set_hash_semantics(value.hash_semantics);
+    result.set_slots(value.slots);
+    result.set_threads(value.threads);
+    result.set_memory_bytes(value.memory_bytes);
+    for (const auto &item : value.active_attempts) result.add_active_attempts(item);
+    result.set_resource_revision(value.resource_revision);
+    result.set_resource_ready(value.resource_ready);
+    *result.mutable_resource_config() = to_wire(value.resource_config);
+    result.set_result_lease_protocol(value.result_lease_protocol);
+    result.set_task_status_protocol(value.task_status_protocol);
+    return result;
+}
+WorkerInventory from_wire(const wire::WorkerInventory &value) {
+    WorkerInventory decoded{};
+    decoded.worker_id = value.worker_id();
+    decoded.duckdb_version = value.duckdb_version();
+    decoded.task_protocol = value.task_protocol();
+    decoded.remote_protocol = value.remote_protocol();
+    decoded.hash_semantics = value.hash_semantics();
+    decoded.slots = value.slots();
+    decoded.threads = value.threads();
+    decoded.memory_bytes = value.memory_bytes();
+    for (const auto &item : value.active_attempts()) decoded.active_attempts.push_back(item);
+    decoded.resource_revision = value.resource_revision();
+    decoded.resource_ready = value.resource_ready();
+    decoded.resource_config = from_wire(value.resource_config());
+    decoded.result_lease_protocol = value.result_lease_protocol();
+    decoded.task_status_protocol = value.task_status_protocol();
+    if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
+        decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 ||
+        (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||
+        decoded.resource_config.threads!=decoded.threads || decoded.resource_config.memory_bytes!=decoded.memory_bytes)))
+        throw std::invalid_argument("invalid/inconsistent Worker inventory");
+    std::set<std::string> keys;
+    for (const auto &key:decoded.active_attempts)
+        if (!wire_text::valid_key(key) || !keys.insert(key).second)
+            throw std::invalid_argument("invalid/duplicate active attempt");
+    return decoded;
+}
+wire::TaskStatusUpdate to_wire(const TaskStatusUpdate &value) {
+    wire::TaskStatusUpdate result;
+    result.set_sequence(value.sequence);
+    *result.mutable_identity() = to_wire(value.identity);
+    result.set_state(value.state);
+    return result;
+}
+TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value) {
+    TaskStatusUpdate decoded{};
+    decoded.sequence = value.sequence();
+    decoded.identity = from_wire(value.identity());
+    decoded.state = value.state();
+    return decoded;
+}
+wire::WorkerTimings to_wire(const WorkerTimings &value) {
+    wire::WorkerTimings result;
+    result.set_completed_attempts(value.completed_attempts);
+    result.set_total_ns(value.total_ns);
+    result.set_input_fetch_ns(value.input_fetch_ns);
+    result.set_task_execute_ns(value.task_execute_ns);
+    result.set_publication_ns(value.publication_ns);
+    result.set_source_fetch_ns(value.source_fetch_ns);
+    result.set_exchange_fetch_ns(value.exchange_fetch_ns);
+    result.set_unknown_fetch_ns(value.unknown_fetch_ns);
+    result.set_source_bytes(value.source_bytes);
+    result.set_exchange_bytes(value.exchange_bytes);
+    result.set_unknown_bytes(value.unknown_bytes);
+    result.set_process_user_ns(value.process_user_ns);
+    result.set_process_system_ns(value.process_system_ns);
+    result.set_process_cpu_available(value.process_cpu_available);
+    return result;
+}
+WorkerTimings from_wire(const wire::WorkerTimings &value) {
+    WorkerTimings decoded{};
+    decoded.completed_attempts = value.completed_attempts();
+    decoded.total_ns = value.total_ns();
+    decoded.input_fetch_ns = value.input_fetch_ns();
+    decoded.task_execute_ns = value.task_execute_ns();
+    decoded.publication_ns = value.publication_ns();
+    decoded.source_fetch_ns = value.source_fetch_ns();
+    decoded.exchange_fetch_ns = value.exchange_fetch_ns();
+    decoded.unknown_fetch_ns = value.unknown_fetch_ns();
+    decoded.source_bytes = value.source_bytes();
+    decoded.exchange_bytes = value.exchange_bytes();
+    decoded.unknown_bytes = value.unknown_bytes();
+    decoded.process_user_ns = value.process_user_ns();
+    decoded.process_system_ns = value.process_system_ns();
+    decoded.process_cpu_available = value.process_cpu_available();
+    return decoded;
+}
+} // namespace cspark::protobuf

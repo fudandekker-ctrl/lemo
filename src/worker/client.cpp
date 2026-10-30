@@ -1,177 +1,149 @@
-#include "cspark/protocol/rpc_commands.hpp"
 #include "cspark/worker/client.hpp"
-#include "../transport/detail.hpp"
+#include "../transport/grpc_detail.hpp"
+#include "../protocol/worker_wire.hpp"
 
 namespace cspark {
 using namespace transport_detail;
-using namespace worker_rpc;
+namespace {
+template<class Response, class Request, class Method>
+Response call_worker(const Endpoint &endpoint, int timeout, const Request &request, Method method) {
+    Response response;
+    try {unary(endpoint, timeout, [&](auto channel, auto &context) {
+        auto stub=wire::Worker::NewStub(channel);
+        return ((*stub).*method)(&context,request,&response);
+    });}catch(const RpcStatusError &error){
+        if(error.status.error_code()==grpc::StatusCode::NOT_FOUND || error.status.error_code()==grpc::StatusCode::FAILED_PRECONDITION)throw NetworkError(error.what());
+        throw;
+    }
+    return response;
+}
+template<class Request> Request session_request(const std::string &incarnation) {
+    Request request; request.set_incarnation(incarnation); return request;
+}
+wire::TaskRequest task_request(const std::string &incarnation, const TaskIdentity &identity) {
+    auto request=session_request<wire::TaskRequest>(incarnation);
+    *request.mutable_identity()=protobuf::to_wire(identity); return request;
+}
+wire::ResultLeaseRequest lease_request(const std::string &incarnation, const std::string &key,
+    const std::string &query, uint32_t lease_ms) {
+    auto request=session_request<wire::ResultLeaseRequest>(incarnation);
+    request.set_key(key); request.set_query_id(query); request.set_lease_ms(lease_ms); return request;
+}
+wire::PublicationRequest publication_request(const std::string &incarnation, const std::string &previous,
+    const TaskIdentity &identity) {
+    require(previous.empty() || (valid_key(previous) && previous!=incarnation),"invalid previous incarnation");
+    auto request=session_request<wire::PublicationRequest>(incarnation);
+    request.set_previous_incarnation(previous); *request.mutable_identity()=protobuf::to_wire(identity); return request;
+}
+}
 NetworkClient::NetworkClient(Endpoint endpoint, int timeout_ms) : RpcClient(std::move(endpoint), timeout_ms) {}
 WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
-    std::istringstream in(rpc(endpoint_, timeout_ms_, capacity_command, session_request(incarnation, "")));
-    std::string slots, running, queued;
-    require(bool(in >> slots >> running >> queued), "missing worker capacity"); finish(in);
-    WorkerCapacity result{static_cast<uint32_t>(integer(slots, 10000)), static_cast<uint32_t>(integer(running, 10000)),
-                          static_cast<uint32_t>(integer(queued, 10000))};
-    require(result.slots > 0, "invalid capacity");
+    auto result=protobuf::from_wire(call_worker<wire::WorkerCapacity>(endpoint_,timeout_ms_,session_request<wire::WorkerSession>(incarnation),&wire::Worker::Stub::Capacity));
+    require(result.slots && result.slots<=10000 && result.running<=10000 && result.queued<=10000,"invalid capacity");
     return result;
 }
 WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
-    return decode_worker_inventory(rpc(endpoint_, timeout_ms_, inventory_command, session_request(incarnation, "")));
+    auto result=protobuf::from_wire(call_worker<wire::WorkerInventory>(endpoint_,timeout_ms_,session_request<wire::WorkerSession>(incarnation),&wire::Worker::Stub::Inventory));
+    require(result.slots && result.slots<=10000 && result.threads && result.memory_bytes && result.active_attempts.size()<=4096,"invalid inventory");
+    validate_worker_resources(result.resource_config);
+    return result;
 }
-
 WorkerResourceStatus NetworkClient::resources(const std::string &incarnation) {
-    return decode_worker_resource_status(rpc(endpoint_, timeout_ms_, resources_command, session_request(incarnation,"get")));
-}
-std::string NetworkClient::retain_result(const std::string &incarnation, const ResultManifest &result,
-    uint32_t output, const std::string &sha256, uint32_t lease_ms) {
-    std::ostringstream body;
-    body << "hold " << lease_ms << ' ' << output << ' ' << std::quoted(sha256) << ' ' << std::quoted(encode_result_manifest(result));
-    const auto key = rpc(endpoint_, timeout_ms_, result_lease_command, session_request(incarnation,body.str()));
-    require(valid_key(key),"invalid retained result key");
-    return key;
-}
-void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
-    std::ostringstream body;body << "renew " << lease_ms << ' ' << std::quoted(key);
-    require(rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()))=="renewed","invalid result renewal");
-}
-bool NetworkClient::release_result(const std::string &incarnation, const std::string &key) {
-    std::ostringstream body;body << "release " << std::quoted(key);
-    const auto value=rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()));
-    require(value=="released" || value=="draining","invalid result release");
-    return value=="released";
-}
-bool NetworkClient::release_results(const std::string &incarnation, const std::string &query) {
-    std::ostringstream body;body << "release_query " << std::quoted(query);
-    const auto value=rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()));
-    require(value=="released" || value=="draining","invalid query result release");
-    return value=="released";
-}
-void NetworkClient::renew_results(const std::string &incarnation, const std::string &query, uint32_t lease_ms) {
-    std::ostringstream body;body << "renew_query " << lease_ms << ' ' << std::quoted(query);
-    require(rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()))=="renewed","invalid query result renewal");
+    auto result=protobuf::from_wire(call_worker<wire::WorkerResourceStatus>(endpoint_,timeout_ms_,session_request<wire::WorkerSession>(incarnation),&wire::Worker::Stub::Resources));
+    validate_worker_resources(result.effective); validate_worker_resources(result.target);
+    return result;
 }
 WorkerResourceStatus NetworkClient::configure_resources(const std::string &incarnation, uint64_t revision,
     const std::string &id, const WorkerResourceConfig &config) {
-    std::ostringstream body; body << "set " << revision << ' ' << std::quoted(id) << ' ' << std::quoted(encode_worker_resources(config));
-    return decode_worker_resource_status(rpc(endpoint_, timeout_ms_, resources_command, session_request(incarnation,body.str())));
+    validate_worker_resources(config);
+    auto request=session_request<wire::ConfigureResourcesRequest>(incarnation);
+    request.set_expected_revision(revision); request.set_request_id(id); *request.mutable_config()=protobuf::to_wire(config);
+    return protobuf::from_wire(call_worker<wire::WorkerResourceStatus>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ConfigureResources));
+}
+void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
+    validate_task_spec(task.spec);
+    if(task.spec.native_fragment && !task_protocol_compatible(task.spec,inventory(incarnation).task_protocol))
+        throw WorkerCapabilityError("Worker does not support native fragments");
+    auto request=session_request<wire::SubmitTaskRequest>(incarnation); *request.mutable_task()=protobuf::to_wire(task);
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::SubmitTask).state()=="accepted","invalid submit acknowledgement");
+}
+RemoteStatus NetworkClient::status(const std::string &incarnation, const TaskIdentity &id) {
+    auto result=protobuf::from_wire(call_worker<wire::RemoteStatus>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::TaskStatus));
+    require(result.state=="queued" || result.state=="running" || terminal_task_status(result.state),"invalid task state");
+    require(result.state!="fetch_failed" || (result.failed_input && *result.failed_input<10000 && !result.result),"invalid fetch failure");
+    return result;
+}
+bool NetworkClient::cancel(const std::string &incarnation, const TaskIdentity &id) {
+    auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::CancelTask).state();
+    require(result=="accepted" || result=="terminal","invalid cancellation acknowledgement"); return result=="accepted";
+}
+bool NetworkClient::close_query(const std::string &incarnation, const std::string &query) {
+    (void)remote_task_key({query,0,0,0});
+    auto request=session_request<wire::QueryRequest>(incarnation); request.set_query_id(query);
+    auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::CloseQuery).state();
+    require(result=="closed" || result=="draining","invalid close acknowledgement"); return result=="closed";
+}
+std::string NetworkClient::profile(const std::string &incarnation, const TaskIdentity &id) {
+    return call_worker<wire::ProfileResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::Profile).json();
+}
+std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &manifest) {
+    auto request=session_request<wire::OutputMetadataRequest>(incarnation); *request.mutable_result()=protobuf::to_wire(manifest);
+    auto result=call_worker<wire::OutputMetadataResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::OutputMetadata);
+    require(static_cast<size_t>(result.sha256_size())==manifest.outputs.size(),"output digest count mismatch");
+    for (const auto &hash:result.sha256())require(hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid output digest");
+    return {result.sha256().begin(),result.sha256().end()};
 }
 std::string NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
-    return rpc(endpoint_,timeout_ms_,attempt_timings_command,session_request(incarnation,remote_task_key(id)));
+    const auto t=call_worker<wire::AttemptTimingsResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::AttemptTimings);
+    std::ostringstream out; out<<"CSPARK_ATTEMPT_TIMINGS 1 "<<t.ready()<<' '<<t.started_ms()<<' '<<t.finished_ms()<<' '
+        <<t.total_ns()<<' '<<t.input_fetch_ns()<<' '<<t.task_execute_ns()<<' '<<t.publication_ns(); return out.str();
 }
 WorkerTimings NetworkClient::timings() {
-    std::istringstream in(rpc(endpoint_, timeout_ms_, timings_command, ""));
-    std::string magic, version, count, total, fetch, execute, publish;
-    require(bool(in >> magic >> version >> count >> total >> fetch >> execute >> publish) &&
-        magic == "CSPARK_WORKER_TIMINGS" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "bad timings response");
-    WorkerTimings result{integer(count, UINT64_MAX), integer(total, UINT64_MAX), integer(fetch, UINT64_MAX),
-        integer(execute, UINT64_MAX), integer(publish, UINT64_MAX)};
-    if (version == "2" || version == "3" || version == "4" || version == "5") {
-        std::string source_ns, exchange_ns, unknown_ns, source_bytes, exchange_bytes, unknown_bytes;
-        require(bool(in >> source_ns >> exchange_ns >> unknown_ns >> source_bytes >> exchange_bytes >> unknown_bytes), "missing classified timings");
-        result.source_fetch_ns = integer(source_ns, UINT64_MAX); result.exchange_fetch_ns = integer(exchange_ns, UINT64_MAX);
-        result.unknown_fetch_ns = integer(unknown_ns, UINT64_MAX); result.source_bytes = integer(source_bytes, UINT64_MAX);
-        result.exchange_bytes = integer(exchange_bytes, UINT64_MAX); result.unknown_bytes = integer(unknown_bytes, UINT64_MAX);
-    } else result.unknown_fetch_ns = result.input_fetch_ns;
-    if (version == "3" || version == "4" || version == "5") {
-        std::string user, system;
-        require(bool(in >> user >> system), "missing process CPU counters");
-        result.process_user_ns = integer(user, UINT64_MAX);
-        result.process_system_ns = integer(system, UINT64_MAX);
-        result.process_cpu_available = true;
-    }
-    finish(in);
+    auto result=protobuf::from_wire(call_worker<wire::WorkerTimings>(endpoint_,timeout_ms_,wire::Empty{},&wire::Worker::Stub::Timings));
     // v5 also permits downloads hidden behind execution. Outer phases remain
     // disjoint; classified counters are elapsed sums from at most four readers.
-    const auto fetch_wall = version == "5" ? result.input_fetch_ns +
-        std::min(result.task_execute_ns, UINT64_MAX - result.input_fetch_ns) : result.input_fetch_ns;
-    const auto fetch_limit = (version == "4" || version == "5") ?
-        (fetch_wall > UINT64_MAX/4 ? UINT64_MAX : fetch_wall*4) : fetch_wall;
+    const auto fetch_wall = result.input_fetch_ns +
+        std::min(result.task_execute_ns, UINT64_MAX - result.input_fetch_ns);
+    const auto fetch_limit = (fetch_wall > UINT64_MAX/4 ? UINT64_MAX : fetch_wall*4);
     require(result.source_fetch_ns <= fetch_limit && result.exchange_fetch_ns <= fetch_limit - result.source_fetch_ns &&
         result.unknown_fetch_ns <= fetch_limit - result.source_fetch_ns - result.exchange_fetch_ns, "invalid classified fetch timings");
     require(result.input_fetch_ns <= result.total_ns && result.task_execute_ns <= result.total_ns - result.input_fetch_ns &&
         result.publication_ns <= result.total_ns - result.input_fetch_ns - result.task_execute_ns, "overlapping timing totals");
     return result;
 }
-void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
-    if (task.spec.native_fragment && !task_protocol_compatible(task.spec, inventory(incarnation).task_protocol))
-        throw WorkerCapabilityError("Worker does not support native fragments");
-    rpc(endpoint_, timeout_ms_, submit_command, session_request(incarnation, encode_remote_task(task)));
+std::string NetworkClient::retain_result(const std::string &incarnation, const ResultManifest &manifest,
+    uint32_t output, const std::string &sha256, uint32_t lease_ms) {
+    auto request=session_request<wire::RetainResultRequest>(incarnation);
+    *request.mutable_result()=protobuf::to_wire(manifest); request.set_output(output); request.set_sha256(sha256); request.set_lease_ms(lease_ms);
+    auto key=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::RetainResult).state();
+    require(valid_key(key),"invalid retained result key"); return key;
 }
-bool NetworkClient::close_query(const std::string &incarnation, const std::string &query_id) {
-    remote_task_key({query_id, 0, 0, 0});
-    std::ostringstream payload; payload << std::quoted(query_id);
-    const auto value = rpc(endpoint_, timeout_ms_, close_query_command, session_request(incarnation, payload.str()));
-    require(value == "closed" || value == "draining", "invalid close query response");
-    return value == "closed";
+void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
+    const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,key,"",lease_ms),&wire::Worker::Stub::RenewResult).state();
+    require(result=="renewed","invalid renewal acknowledgement");
+}
+void NetworkClient::renew_results(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
+    const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,"",key,lease_ms),&wire::Worker::Stub::RenewResults).state();
+    require(result=="renewed","invalid renewal acknowledgement");
+}
+bool NetworkClient::release_result(const std::string &incarnation, const std::string &key) {
+    const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,key,"",0),&wire::Worker::Stub::ReleaseResult).state();
+    require(result=="released" || result=="draining","invalid release acknowledgement"); return result=="released";
+}
+bool NetworkClient::release_results(const std::string &incarnation, const std::string &key) {
+    const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,"",key,0),&wire::Worker::Stub::ReleaseResults).state();
+    require(result=="released" || result=="draining","invalid release acknowledgement"); return result=="released";
 }
 void NetworkClient::release_publication(const std::string &incarnation, const TaskIdentity &id) {
-    std::ostringstream payload; payload << std::quoted(id.query_id) << ' ' << std::quoted(remote_task_key(id));
-    require(rpc(endpoint_, timeout_ms_, release_publication_command, session_request(incarnation, payload.str())) == "released",
-        "invalid publication release response");
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,"",id),&wire::Worker::Stub::ReleasePublication).state()=="released","invalid publication acknowledgement");
 }
-void NetworkClient::release_previous_publication(const std::string &incarnation,
-    const std::string &previous, const TaskIdentity &id) {
-    require(valid_key(previous) && previous != incarnation, "invalid previous incarnation");
-    std::ostringstream payload;
-    payload << std::quoted(previous) << ' ' << std::quoted(id.query_id) << ' ' << std::quoted(remote_task_key(id));
-    require(rpc(endpoint_, timeout_ms_, release_previous_command, session_request(incarnation, payload.str())) == "released",
-        "invalid previous publication release response");
+void NetworkClient::release_previous_publication(const std::string &incarnation, const std::string &previous, const TaskIdentity &id) {
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,previous,id),&wire::Worker::Stub::ReleasePublication).state()=="released","invalid publication acknowledgement");
 }
 void NetworkClient::reconcile_publication(const std::string &incarnation, const TaskIdentity &id) {
-    std::ostringstream payload; payload << std::quoted(id.query_id) << ' ' << std::quoted(remote_task_key(id));
-    require(rpc(endpoint_, timeout_ms_, reconcile_publication_command, session_request(incarnation, payload.str())) == "reconciled",
-        "invalid publication release response");
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,"",id),&wire::Worker::Stub::ReconcilePublication).state()=="reconciled","invalid publication acknowledgement");
 }
-void NetworkClient::reconcile_previous_publication(const std::string &incarnation,
-    const std::string &previous, const TaskIdentity &id) {
-    require(valid_key(previous) && previous != incarnation, "invalid previous incarnation");
-    std::ostringstream payload;
-    payload << std::quoted(previous) << ' ' << std::quoted(id.query_id) << ' ' << std::quoted(remote_task_key(id));
-    require(rpc(endpoint_, timeout_ms_, reconcile_previous_command, session_request(incarnation, payload.str())) == "reconciled",
-        "invalid previous publication release response");
-}
-bool NetworkClient::cancel(const std::string &incarnation, const TaskIdentity &id) {
-    const auto value = rpc(endpoint_, timeout_ms_, cancel_command, session_request(incarnation, remote_task_key(id)));
-    require(value == "accepted" || value == "terminal", "invalid cancel response");
-    return value == "accepted";
-}
-std::string NetworkClient::profile(const std::string &incarnation, const TaskIdentity &id) {
-    return rpc(endpoint_, timeout_ms_, profile_command, session_request(incarnation, remote_task_key(id)));
-}
-std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &result) {
-    std::istringstream in(rpc(endpoint_, timeout_ms_, output_metadata_command,
-        session_request(incarnation, encode_result_manifest(result))));
-    std::string magic, version, count;
-    require(bool(in >> magic >> version >> count) && magic == "CSPARK_OUTPUT_HASHES" && version == "1",
-        "invalid output metadata response");
-    const auto size = integer(count, 10000);
-    require(size == result.outputs.size(), "output metadata count mismatch");
-    std::vector<std::string> hashes;
-    for (uint64_t i = 0; i < size; ++i) {
-        auto digest = quoted(in);
-        require(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
-            "invalid output digest");
-        hashes.push_back(std::move(digest));
-    }
-    finish(in);
-    return hashes;
-}
-RemoteStatus NetworkClient::status(const std::string &incarnation, const TaskIdentity &id) {
-    auto response = rpc(endpoint_, timeout_ms_, status_command, session_request(incarnation, remote_task_key(id)));
-    std::istringstream in(response);
-    RemoteStatus status;
-    std::string executions;
-    require(bool(in >> status.state >> executions), "bad status response");
-    status.executions = integer(executions, UINT64_MAX);
-    status.detail = quoted(in);
-    const auto result = quoted(in);
-    if (!result.empty()) status.result = decode_result_manifest(result);
-    if (status.state == "fetch_failed") {
-        std::string index;
-        require(bool(in >> index) && !status.result, "invalid fetch failure status");
-        status.failed_input = static_cast<uint32_t>(integer(index, 9999));
-    }
-    finish(in);
-    return status;
+void NetworkClient::reconcile_previous_publication(const std::string &incarnation, const std::string &previous, const TaskIdentity &id) {
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,previous,id),&wire::Worker::Stub::ReconcilePublication).state()=="reconciled","invalid publication acknowledgement");
 }
 } // namespace cspark

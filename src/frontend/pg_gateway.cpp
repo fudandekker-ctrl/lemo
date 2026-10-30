@@ -3,11 +3,11 @@
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
-#include "cspark/protocol/cluster.hpp"
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/protocol/result_batch.hpp"
-#include "cspark/transport/client.hpp"
+#include "cspark/client/cluster.hpp"
+#include "../protocol/result_wire.hpp"
 #include <algorithm>
 #include <map>
 #include <atomic>
@@ -53,7 +53,6 @@ int rpc_timeout() {
             "CSPARK_PG_RPC_TIMEOUT_MS must be 1..3600000");
     return value;
 }
-std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
 std::string token(){std::random_device random;std::ostringstream out;out<<"pg-"<<getpid()<<"-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
 // PG signal handlers belong to its backend thread. Network helpers inherit a
 // blocked mask; restore the creator before returning across the C ABI.
@@ -84,11 +83,11 @@ struct RpcCompletion {
         // periodic fallback. Neither notification nor its absence is RPC state.
     }
 };
-std::future<void> launch_rpc(std::string endpoint,std::string request,
+std::future<void> launch_rpc(std::string endpoint,std::function<std::string(ClusterClient &)> request,
     std::shared_ptr<std::promise<std::string>> promise,std::shared_ptr<RpcCompletion> completion){
     const auto timeout=rpc_timeout();HelperSignalMask mask;
     return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout,promise,completion]{
-        try {promise->set_value(RpcClient(Endpoint::parse(endpoint),timeout).service(request));}
+        try {ClusterClient client(Endpoint::parse(endpoint),timeout);promise->set_value(request(client));}
         catch(...) {promise->set_exception(std::current_exception());}
         // Publish value/exception first: readiness notification cannot race
         // ahead of future state, and it carries no response authority itself.
@@ -105,7 +104,7 @@ struct RpcHandle {
     std::string response;CsparkPgError failure{};int state=0;
     bool explanation=false;
     bool analysis=false;
-    RpcHandle(std::string endpoint,std::string request,bool explain=false,bool describe=false)
+    RpcHandle(std::string endpoint,std::function<std::string(ClusterClient &)> request,bool explain=false,bool describe=false)
         :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)),explanation(explain),analysis(describe){}
     int poll(CsparkPgError *out,const char **result) noexcept {
         if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
@@ -126,7 +125,7 @@ struct RpcHandle {
 struct Context {std::vector<std::string> bindings;};
 std::atomic<unsigned> active_sessions{0};
 struct Session {
-    RpcClient client;StatementPlan statement;BoundPlan &plan;std::string principal,id=token(),cursor=token();
+    ClusterClient client;StatementPlan statement;BoundPlan &plan;std::string principal,id=token(),cursor=token();
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
@@ -144,10 +143,10 @@ struct Session {
         HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
     }
     ~Session(){stopping=true;wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
-    std::string call(const std::string &body){
+    template<class Action> auto call(Action action) -> decltype(action()) {
         if(stopping)throw GatewayError("57014","query cancelled");
         std::exception_ptr last;
-        for(int i=0;i<2;++i){if(stopping)throw GatewayError("57014","query cancelled");try{return client.service(cluster_request(body));}catch(const NetworkError &){last=std::current_exception();}}
+        for(int i=0;i<2;++i){if(stopping)throw GatewayError("57014","query cancelled");try{return action();}catch(const NetworkError &){last=std::current_exception();}}
         std::rethrow_exception(last);
     }
     void refresh(){
@@ -161,9 +160,9 @@ struct Session {
                 "source-less plan requires owned literal/empty relation");
             return; // Submission still checks the principal; there is no source to refresh.
         }
-        std::string request="read_context 1 "+quote(principal)+" "+std::to_string(names.size());for(const auto &name:names)request+=' '+quote(name);
-        auto bindings=decode_read_context(call(request));require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,BoundPlan> fixed;
-        for(size_t i=0;i<names.size();++i){auto seed=decode_bound_plan(bindings[i]);require(seed.source_name==names[i] && !seed.relational,"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
+        auto bindings=call([&]{return client.read_context(principal,names);});
+        require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,BoundPlan> fixed;
+        for(size_t i=0;i<names.size();++i){auto seed=std::move(bindings[i]);require(seed.source_name==names[i] && !seed.relational,"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
         auto bind=[&](const std::string &name,const Schema &expected,std::optional<SourceSnapshot> &snapshot){
             const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");snapshot=seed.snapshot;
         };
@@ -171,23 +170,24 @@ struct Session {
         else bind(plan.source_name,plan.source_schema,plan.snapshot);
         if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
     }
-    QueryStatus status(){auto s=decode_query_status(call("query_status "+quote(id)));require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
+    QueryStatus status(){auto s=call([&]{return client.query_status(id);});require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
     void execute(){
         auto phase=std::chrono::steady_clock::now();
         refresh();
         refresh_ns=elapsed(phase);intervals.record("refresh",phase);phase=std::chrono::steady_clock::now();
-        require(call(std::string(statement.insert_target?"submit_write_plan 1 ":"submit_cursor_plan 1 ")+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_statement(statement)))=="accepted","plan not accepted");
+        call([&]{if(statement.insert_target)client.submit_write(id,partitions,principal,statement);
+            else client.submit_plan(id,partitions,principal,plan,true);});
         submit_ns=elapsed(phase);intervals.record("submit",phase);phase=std::chrono::steady_clock::now();
         for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
         query_wait_ns=elapsed(phase);intervals.record("query_wait",phase);
         if(statement.insert_target){
-            auto result=decode_write_result(call("write_result 1 "+quote(id)));
+            auto result=call([&]{return client.write_result(id);});
             require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
                     result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
         }
         phase=std::chrono::steady_clock::now();
-        auto d=decode_result_descriptor(call("open_result 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(limits.rows)+" "+std::to_string(limits.bytes)));
+        auto d=call([&]{return client.open_result(id,cursor,limits);});
         open_ns=elapsed(phase);intervals.record("open",phase);
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
         auto heartbeat=std::chrono::steady_clock::now();
@@ -198,14 +198,14 @@ struct Session {
             }
             if(fetch){
                 phase=std::chrono::steady_clock::now();
-                const auto response=call("fetch_batch 2 "+quote(id)+" "+quote(cursor)+" "+std::to_string(sequence));
+                const auto response=call([&]{return client.fetch_batch(id,cursor,sequence);});
                 fetch_rpc_ns+=elapsed(phase);intervals.record("fetch_rpc",phase);++fetch_calls;
-                if(decode_result_pending(response,sequence)) {
+                if(response.has_pending()) {
                     std::unique_lock<std::mutex> lock(mutex);want=true;
                     wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
                     continue;
                 }
-                auto next=decode_result_batch(response,limits);
+                auto next=protobuf::from_wire(response.batch(),limits);
                 require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
                 {std::lock_guard<std::mutex> lock(mutex);batch=std::move(next);ready=true;}
             }
@@ -215,9 +215,9 @@ struct Session {
     void cleanup() noexcept {
         // Always fence the request, even when Submit's response was lost. Every
         // cleanup RPC is bounded; failed cleanup is covered by the remote lease.
-        try{client.service(cluster_request("cancel "+quote(id)));}catch(...){}
-        if(opened)try{client.service(cluster_request("close_result 1 "+quote(id)+" "+quote(cursor)));}catch(...){}
-        for(int i=0;i<3;++i)try{client.service(cluster_request("release "+quote(id)));break;}catch(...){}
+        try{client.cancel_query(id);}catch(...){}
+        if(opened)try{client.close_result(id,cursor);}catch(...){}
+        for(int i=0;i<3;++i)try{client.release_query(id);break;}catch(...){}
     }
     void run() noexcept {
         const auto started=std::chrono::steady_clock::now();
@@ -252,12 +252,16 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 &&
                         sources && count>=1 && count<=129,"invalid read context input");
-        std::string request="read_context 1 "+cspark::quote(principal)+" "+std::to_string(count);
+        std::vector<std::string> names;
         for(uint32_t i=0;i<count;++i){
             cspark::require(sources[i] && *sources[i] && std::strlen(sources[i])<=256,"invalid read context source");
-            request+=" "+cspark::quote(sources[i]);
+            names.emplace_back(sources[i]);
         }
-        return new cspark::RpcHandle(endpoint,cspark::cluster_request(request));
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),names=std::move(names)](cspark::ClusterClient &client) {
+            std::vector<std::string> bindings;
+            for(const auto &binding:client.read_context(principal,names))bindings.push_back(cspark::encode_bound_plan(binding));
+            return cspark::encode_read_context(bindings); // Local C ABI, never an RPC payload.
+        });
     });
 }
 void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *principal,
@@ -266,8 +270,9 @@ void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *
         cspark::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
             std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
         cspark::decode_bound_plan(wire);
-        const auto request="explain_plan 1 "+std::to_string(partitions)+" "+cspark::quote(principal)+" "+cspark::quote(wire);
-        return new cspark::RpcHandle(endpoint,cspark::cluster_request(request),true);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire),partitions](cspark::ClusterClient &client) {
+            return client.explain_plan(principal,partitions,wire);
+        },true);
     });
 }
 void *cspark_pg_describe_native_start(const char *endpoint,const char *principal,const char *wire,CsparkPgError *error) {
@@ -275,8 +280,9 @@ void *cspark_pg_describe_native_start(const char *endpoint,const char *principal
         cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 && wire &&
             std::strlen(wire)<=512*1024,"invalid native description input");
         cspark::decode_native_analysis(wire);
-        const auto request="describe_native 1 "+cspark::quote(principal)+" "+cspark::quote(wire);
-        return new cspark::RpcHandle(endpoint,cspark::cluster_request(request),false,true);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire)](cspark::ClusterClient &client) {
+            return client.describe_native(principal,wire);
+        },false,true);
     });
 }
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}
