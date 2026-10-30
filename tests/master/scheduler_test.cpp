@@ -292,9 +292,10 @@ void test_task_scheduler_query_boundary() {
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [&] { if (cancelled) throw std::runtime_error("cancelled"); };
     callbacks.submit_fenced = [](const std::function<void()> &submit) { submit(); };
-    callbacks.prepare_result = [](const RemoteTask &, const SchedulingWorker &, const ResultManifest &) {
+    callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
+    callbacks.confirm_result = [](const RemoteTask &, const SchedulingWorker &, const ResultManifest &, const auto &hashes) {
         throw std::runtime_error("unexpected result");
-        return PreparedTaskResult{};
+        return PreparedTaskResult{hashes, {}};
     };
     callbacks.event = [&](const RemoteAttempt &attempt) { events.push_back(attempt); };
     rejects([] { TaskSchedulerQuery scheduler("q", {}, {}, {}); }, "missing scheduler callbacks");
