@@ -205,9 +205,51 @@ void verify_shared_read_identities(const TableCatalog &tables) {
         seen.insert(occurrence.begin(),occurrence.end());
     }
     check(reads == 2 && boundaries == 1,"shared identity fixture lost one producer or two reads");
+    // A shared boundary may be rebound through a real, schema-preserving Exchange.
+    const auto boundary = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::SharedBoundary; });
+    const auto &shared = dynamic_cast<const p::SharedBoundaryNode &>(*boundary->second);
+    auto description = shared.description(); auto exchange_input = description.inputs[0];
+    p::NodeDescription exchange{p::NodeId(100),{exchange_input},{{0,p::DatasetId(100),exchange_input.columns}},{},{}};
+    p::ExchangeSpec gather; gather.mode = p::ExchangeMode::Gather;
+    build.plan.add_node(std::make_unique<p::ExchangeNode>(exchange,gather));
+    description.inputs[0].producer = {p::NodeId(100),0};
+    std::vector<p::PhysicalNodePtr> replacement;
+    replacement.push_back(std::make_unique<p::SharedBoundaryNode>(description,shared.parameters()));
+    build.plan.replace_nodes(std::move(replacement));
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitions = p::lower_physical_partitions(prepared);
     p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead) {
+            const auto reject = [&](p::FragmentRequest forged) {
+                bool rejected = false;
+                try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                check(rejected,"shared boundary accepted a changed Spec or input view");
+            };
+            auto forged = request; forged.selected_node.reset(); reject(forged);
+            if (request.kind == p::PhysicalNodeKind::SharedRead) {
+                auto spec = dynamic_cast<const p::SharedReadNode &>(*request.selected_node).parameters();
+                ++spec.occurrence; forged = request;
+                forged.selected_node = std::make_shared<const p::SharedReadNode>(request.node,spec); reject(forged);
+                ++spec.shared.value;
+                forged.selected_node = std::make_shared<const p::SharedReadNode>(request.node,spec); reject(forged);
+                forged = request;
+                std::swap(forged.node.outputs[0].columns[0],forged.node.outputs[0].columns[1]);
+                forged.selected_node = std::make_shared<const p::SharedReadNode>(forged.node,
+                    dynamic_cast<const p::SharedReadNode &>(*request.selected_node).parameters());
+                // This fixture retains duplicate source values, so also change a slot identity.
+                forged.node.outputs[0].columns[0].value = p::ValueId(999999);
+                forged.selected_node = std::make_shared<const p::SharedReadNode>(forged.node,
+                    dynamic_cast<const p::SharedReadNode &>(*request.selected_node).parameters()); reject(forged);
+            } else {
+                auto spec = dynamic_cast<const p::SharedBoundaryNode &>(*request.selected_node).parameters();
+                ++spec.shared.value; forged = request;
+                forged.selected_node = std::make_shared<const p::SharedBoundaryNode>(request.node,spec); reject(forged);
+            }
+            forged = request;
+            forged.inputs[0].bindings[0].source_ordinal = 1; reject(forged);
+            forged = request; forged.inputs[0].source_columns[0].nullable = !forged.inputs[0].source_columns[0].nullable; reject(forged);
+        }
         return encode_native_region(*build.session,request);
     });
 }
@@ -268,7 +310,25 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     }
     check(join&&closed,"scalar closure swallowed a self-contained Join input");
     auto prepared=p::prepare_physical_plan(std::move(build.plan));auto partitions=p::lower_physical_partitions(prepared);
-    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){return encode_native_region(*build.session,request);});
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){
+        if (request.kind == p::PhysicalNodeKind::ClosedSubquery) {
+            const auto &node = dynamic_cast<const p::ClosedSubqueryNode &>(*request.selected_node);
+            const auto reject = [&](p::ClosedSubquerySpec spec) {
+                auto forged = request; forged.selected_node = std::make_shared<const p::ClosedSubqueryNode>(node.description(),std::move(spec));
+                bool rejected = false;
+                try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                check(rejected,"closed region accepted changed computation semantics");
+            };
+            auto spec = node.parameters(); spec.mode = spec.mode == p::SubqueryMode::Mark ? p::SubqueryMode::Scalar : p::SubqueryMode::Mark; reject(spec);
+            spec = node.parameters(); spec.null_aware = !spec.null_aware; reject(spec);
+            spec = node.parameters();
+            const auto &input = node.inputs()[0]; spec.correlation.push_back({input.producer,0,input.columns[0].value}); reject(spec);
+            if (node.parameters().mode != p::SubqueryMode::Scalar && node.parameters().mode != p::SubqueryMode::Single) {
+                spec = node.parameters(); spec.reject_multiple_rows = !spec.reject_multiple_rows; reject(spec);
+            }
+        }
+        return encode_native_region(*build.session,request);
+    });
 }
 void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -336,6 +396,36 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
         return encode_native_region(*build.session,request);
     });
     check(rejected,label + ": fixture did not exercise selected operator");
+}
+void verify_range_computation_contracts(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query = test::scan_query_fixture("l",tables.at("l"));
+    query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,true}};
+    PhysicalBuildOptions options; options.range_sort = true; options.buckets = 3;
+    reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
+        [](auto &spec) { ++spec.bounds.value; },"Range Bounds identity",false,options);
+    reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
+        [](auto &spec) { ++spec.buckets; },"Range Bounds buckets",false,options);
+    reject_changed_computation<p::RangeRouteNode>(query,tables,p::PhysicalNodeKind::RangeRoute,
+        [](auto &spec) { spec.order[0].descending = !spec.order[0].descending; },"Range Route direction",false,options);
+    reject_changed_computation<p::RangeRouteNode>(query,tables,p::PhysicalNodeKind::RangeRoute,
+        [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range Route NULL order",false,options);
+    auto build = build_native_physical_query(query,tables,options);
+    auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeRoute) {
+            const auto reject = [&](p::FragmentRequest forged) {
+                bool rejected = false;
+                try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                check(rejected,"Range request diverged from its selected Spec");
+            };
+            auto forged = request; forged.range->buckets++; reject(forged);
+            forged = request; forged.range->keys[0].column_index = 99; reject(forged);
+            forged = request; forged.range->data_port += 17; reject(forged);
+            forged = request; forged.selected_node.reset(); reject(forged);
+        }
+        return encode_native_region(*build.session,request);
+    });
 }
 void verify_remaining_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -1053,6 +1143,7 @@ int main() {
         verify_frozen_computation_contracts(tables);
         verify_local_computation_contracts(tables);
         verify_remaining_computation_contracts(tables);
+        verify_range_computation_contracts(tables);
         reject_public_result_tampering(tables);
         reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
         reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
@@ -1072,6 +1163,61 @@ int main() {
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
             namespace p = cspark::physical;
+            {
+                auto query = test::join_query_fixture(tables,"l","r");
+                query.native_blocks[0].joins.back().condition = comparison_expression("=",integer_expression(1),integer_expression(1));
+                test::query_outputs(query,{{"lk",test::query_column(query,1,"k")},{"lv",test::query_column(query,1,"v")},
+                    {"rk",test::query_column(query,2,"k")},{"rv",test::query_column(query,2,"v")}});
+                auto build = build_native_physical_query(query,tables);
+                auto contract = build.plan.plan().result(); const auto producer = contract.root;
+                const auto wide = build.plan.plan().output(producer).columns;
+                check(wide.size()==4,"heterogeneous Union wide source was pruned");
+                p::OutputRef narrow;
+                for (const auto &entry : build.plan.plan().nodes()) {
+                    if (entry.second->kind()!=p::PhysicalNodeKind::Source) continue;
+                    const auto &source = build.plan.plan().sources().at(dynamic_cast<const p::SourceNode &>(*entry.second).parameters().source);
+                    if (source.ranges.size()==1 && source.ranges[0].location==r.string()) narrow={entry.first,0};
+                }
+                check(bool(narrow.node),"heterogeneous Union lost its narrow source");
+                const auto small = build.plan.plan().output(narrow).columns;
+                check(small.size()==2,"heterogeneous Union narrow source was pruned");
+                p::InputPort a; a.port=0; a.producer=producer; a.columns={wide[3],wide[0]};
+                a.bindings={{3,0,wide[3].value},{0,1,wide[0].value}};
+                p::InputPort b; b.port=1; b.producer=narrow; b.columns={small[1],small[0]};
+                b.bindings={{1,0,small[1].value},{0,1,small[0].value}};
+                auto c=a; c.port=2; c.columns={wide[0],wide[3]}; c.bindings={{0,0,wide[0].value},{3,1,wide[3].value}};
+                auto x=wide[0],y=wide[0]; x.value=p::ValueId(10000); y.value=p::ValueId(10001);
+                x.name="first_value"; y.name="second_value";
+                p::NodeDescription union_node{p::NodeId(101),{a,b,c},{{0,p::DatasetId(101),{x,y}}},{},{}};
+                build.plan.add_node(std::make_unique<p::UnionAllNode>(union_node,p::UnionAllSpec{}));
+                contract.root={p::NodeId(101),0}; contract.columns={x,y};
+                contract.bindings={{0,0,x.value},{1,1,y.value}}; build.plan.set_result(contract);
+                auto prepared = p::prepare_physical_plan(std::move(build.plan));
+                auto partitioned = p::lower_physical_partitions(prepared);
+                auto lowered = p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+                    if (request.kind==p::PhysicalNodeKind::UnionAll) {
+                        auto forged=request; forged.union_phase.reset(); bool rejected=false;
+                        try { encode_native_region(*build.session,forged); } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                        check(rejected,"Union phase could be omitted from an adapted input");
+                        forged=request;
+                        if (*request.union_phase==p::UnionFragmentPhase::Concatenate)
+                            std::swap(forged.inputs[0].source_columns[0],forged.inputs[0].source_columns[1]);
+                        else std::swap(forged.inputs[0].bindings[0].source_ordinal,forged.inputs[0].bindings[1].source_ordinal);
+                        rejected=false;
+                        try { encode_native_region(*build.session,forged); } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                        check(rejected,"Union phase accepted a changed slot mapping");
+                    }
+                    return encode_native_region(*build.session,request);
+                });
+                test::RegisteredCoordinator coordinator(root/"heterogeneous-union",{first.endpoint(),second.endpoint()});
+                const auto result = coordinator.execute(lowered.execution);
+                auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+                const auto reference = "SELECT r.v,l.k FROM "+left+" l CROSS JOIN "+right+" r UNION ALL SELECT v,k FROM "+right+
+                    " UNION ALL SELECT l.k,r.v FROM "+left+" l CROSS JOIN "+right+" r";
+                auto expected=rows(db,reference); std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
+                check(actual==expected,"heterogeneous Union physical slot execution differs from oracle");
+                std::cout<<"PASS heterogeneous Union input slots"<<std::endl;
+            }
             for (int mode=0; mode<5; ++mode) {
                 auto query = test::scan_query_fixture("l",tables.at("l"));
                 if (mode==2) test::query_outputs(query,{{"value",cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})},

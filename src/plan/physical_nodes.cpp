@@ -195,6 +195,54 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
             if (!same_key(left[i], right[i])) return false;
         return true;
     };
+    if (frozen.kind() == PhysicalNodeKind::ClosedSubquery) {
+        const auto &a = dynamic_cast<const ClosedSubqueryNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const ClosedSubqueryNode &>(selected).parameters();
+        return a.mode == b.mode && a.computation == b.computation && same_keys(a.correlation,b.correlation) &&
+            a.null_aware == b.null_aware && a.reject_multiple_rows == b.reject_multiple_rows &&
+            a.independent_evaluation == b.independent_evaluation;
+    }
+    if (frozen.kind() == PhysicalNodeKind::RangeBounds) {
+        const auto &a = dynamic_cast<const RangeBoundsNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const RangeBoundsNode &>(selected).parameters();
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && same_order(a.order,b.order);
+    }
+    if (frozen.kind() == PhysicalNodeKind::RangeRoute) {
+        const auto &a = dynamic_cast<const RangeRouteNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const RangeRouteNode &>(selected).parameters();
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.bucket_output == b.bucket_output && same_order(a.order,b.order);
+    }
+    if (frozen.kind() == PhysicalNodeKind::SharedBoundary || frozen.kind() == PhysicalNodeKind::SharedRead) {
+        if (frozen.kind() == PhysicalNodeKind::SharedBoundary) {
+            const auto &a = dynamic_cast<const SharedBoundaryNode &>(frozen).parameters();
+            const auto &b = dynamic_cast<const SharedBoundaryNode &>(selected).parameters();
+            if (a.shared != b.shared || a.complete_production != b.complete_production) return false;
+        } else {
+            const auto &a = dynamic_cast<const SharedReadNode &>(frozen).parameters();
+            const auto &b = dynamic_cast<const SharedReadNode &>(selected).parameters();
+            if (a.shared != b.shared || a.occurrence != b.occurrence) return false;
+        }
+        if (!frozen.description().regions.empty() || !selected.description().regions.empty() ||
+            frozen.inputs().size() != selected.inputs().size() || frozen.outputs().size() != selected.outputs().size()) return false;
+        for (size_t i = 0; i < frozen.outputs().size(); ++i) {
+            const auto &a = frozen.outputs()[i]; const auto &b = selected.outputs()[i];
+            if (a.port != b.port || a.dataset != b.dataset || a.columns.size() != b.columns.size()) return false;
+            for (size_t j = 0; j < a.columns.size(); ++j) if (!same_column(a.columns[j],b.columns[j])) return false;
+        }
+        for (size_t i = 0; i < frozen.inputs().size(); ++i) {
+            const auto &a = frozen.inputs()[i]; const auto &b = selected.inputs()[i];
+            if (a.port != b.port || a.kind != b.kind || a.domain != b.domain || a.columns.size() != b.columns.size()) return false;
+            for (size_t j = 0; j < a.columns.size(); ++j) if (!same_column(a.columns[j],b.columns[j])) return false;
+            if (a.bindings.size() != b.bindings.size()) return false;
+            for (const auto &slot : a.bindings) {
+                const auto match = std::find_if(b.bindings.begin(),b.bindings.end(),[&](const SlotBinding &other) {
+                    return slot.target_ordinal == other.target_ordinal;
+                });
+                if (match == b.bindings.end() || slot.source_ordinal != match->source_ordinal || slot.value != match->value) return false;
+            }
+        }
+        return true;
+    }
     const auto same_join = [&](const JoinSpec &a, const JoinSpec &b) {
         if (a.type != b.type || !(a.predicate == b.predicate) || a.keys.size() != b.keys.size()) return false;
         for (size_t i = 0; i < a.keys.size(); ++i)

@@ -114,6 +114,72 @@ void union_contract() {
         rejects([&]{validate_plan(plan);},"Union relaxed an incompatible Schema contract");
     }
 }
+void single_branch_union_contract() {
+    p::DraftPhysicalPlan draft({p::PlanId(10),0},p::SessionId(10)); source(draft,1,false,2);
+    p::NodeDescription node{p::NodeId(3),{edge(draft,3,1)},{{0,p::DatasetId(3),columns(3,true)}},{},{}};
+    auto empty=node; empty.inputs.clear();
+    rejects([&]{p::UnionAllNode invalid(empty,p::UnionAllSpec{});},"zero-input Union accepted without an empty domain");
+    draft.add_node(std::make_unique<p::UnionAllNode>(node,p::UnionAllSpec{})); result(draft,{p::NodeId(3),0});
+    auto prepared=p::prepare_physical_plan(std::move(draft)); auto partitioned=p::lower_physical_partitions(prepared,splits);
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,fragment); validate_plan(lowered.execution);
+    check(lowered.execution.stages.back().tasks.size()==2,"single retained Union branch lost its complete domain");
+}
+void heterogeneous_union_contract() {
+    p::DraftPhysicalPlan draft({p::PlanId(20),0},p::SessionId(20));
+    for (uint64_t id : {1u,2u}) {
+        p::Columns fields;
+        for (size_t slot = 0; slot < (id == 1 ? 3u : 2u); ++slot) {
+            auto column = columns(id * 10 + slot, id == 2).front();
+            column.name = "field_" + std::to_string(slot);
+            fields.push_back(column);
+        }
+        p::FixedSource fixed;
+        fixed.id=p::SourceId(id); fixed.identity="mapped-union-"+std::to_string(id); fixed.columns=fields;
+        for (size_t i=0;i<(id==1?2u:1u);++i)
+            fixed.ranges.push_back({"/contract-only/mapped-"+std::to_string(id)+"-"+std::to_string(i),{}});
+        draft.add_source(std::move(fixed));
+        p::NodeDescription source_node{p::NodeId(id),{},{{0,p::DatasetId(id),fields}},{},{}};
+        draft.add_node(std::make_unique<p::SourceNode>(source_node,p::SourceSpec{p::SourceId(id)}));
+    }
+    auto branch = [&](uint32_t port, uint64_t parent, uint32_t first, uint32_t second) {
+        p::InputPort input; input.port=port; input.producer={p::NodeId(parent),0};
+        const auto &fields=draft.plan().output(input.producer).columns;
+        input.columns={fields[first],fields[second]};
+        input.bindings={{first,0,fields[first].value},{second,1,fields[second].value}};
+        return input;
+    };
+    auto output=columns(50,true); output.push_back(columns(51,true).front());
+    output[0].name="first_value"; output[1].name="second_value";
+    p::NodeDescription node{p::NodeId(3),{branch(3,1,2,0),branch(8,2,1,0),branch(11,1,0,2)},
+        {{0,p::DatasetId(3),output}},{},{}};
+    draft.add_node(std::make_unique<p::UnionAllNode>(node,p::UnionAllSpec{}));
+    p::ResultContract contract; contract.root={p::NodeId(3),0}; contract.columns=output;
+    contract.bindings={{0,0,output[0].value},{1,1,output[1].value}};
+    draft.set_result(contract);
+    auto prepared=p::prepare_physical_plan(std::move(draft));
+    auto partitioned=p::lower_physical_partitions(prepared,splits);
+    std::vector<uint32_t> source_widths, selected_slots;
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if (request.union_phase==p::UnionFragmentPhase::BranchProjection) {
+            source_widths.push_back(request.inputs[0].source_columns.size());
+            selected_slots.push_back(request.inputs[0].bindings[0].source_ordinal);
+        }
+        return fragment(request);
+    });
+    validate_plan(lowered.execution);
+    check(lowered.traces.back().union_phase==p::UnionFragmentPhase::Concatenate,
+        "Union final Stage trace lost normalized-input phase");
+    check(source_widths==std::vector<uint32_t>({3,2,3}) && selected_slots==std::vector<uint32_t>({2,1,0}),
+        "Union lost heterogeneous occurrence source widths or selected slots");
+    const auto &terminal=lowered.execution.stages.back();
+    check(terminal.tasks.size()==5,"heterogeneous Union lost branch partitions");
+    check(terminal.tasks[0].input_ports[0].read_group==std::optional<uint32_t>(3) &&
+        terminal.tasks[2].input_ports[0].read_group==std::optional<uint32_t>(8) &&
+        terminal.tasks[3].input_ports[0].read_group==std::optional<uint32_t>(11),
+        "heterogeneous Union lost repeated branch coverage identity");
+    check(terminal.tasks[0].inputs[0].producer->stage_id!=terminal.tasks[3].inputs[0].producer->stage_id,
+        "different mappings of one producer reused a branch adapter");
+}
 void repeated_branch_contract() {
     auto prepared = p::prepare_physical_plan(union_plan(true));
     const p::OutputRef root{p::NodeId(3),0};
@@ -415,7 +481,7 @@ void closed_seed_contract() {
 int main() {
     try {
         closed_seed_contract();
-        union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); ordered_local_contract();
+        union_contract(); single_branch_union_contract(); heterogeneous_union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); ordered_local_contract();
         std::cout << "PASS physical UnionAll, Narrow isolation, public result, slot mapping and ordered local contracts\n";
         return 0;
     } catch (const std::exception &error) {

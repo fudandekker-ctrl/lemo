@@ -134,6 +134,7 @@ struct NativePlanningSession::Impl {
     std::unique_ptr<d::Connection> connection;
     NativeLogicalPlan logical;
     std::map<p::RegionId, Region> regions;
+    std::map<p::NodeId, p::PhysicalNodePtr> shared_snapshots;
     std::map<uint32_t, NativeTaskSource> proxies;
     std::map<uint32_t, TableDefinition> fixed_sources;
     std::vector<NativePhysicalSource> source_bindings;
@@ -259,6 +260,10 @@ struct NativePlanningSession::Impl {
         return {id, 0};
     }
     void freeze_computation(const p::PhysicalNode &node) {
+        if (node.kind() == p::PhysicalNodeKind::SharedBoundary || node.kind() == p::PhysicalNodeKind::SharedRead) {
+            require(shared_snapshots.emplace(node.id(),node.with_inputs(node.inputs())).second, "duplicate shared computation snapshot");
+            return;
+        }
         if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit &&
             node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
             node.kind() != p::PhysicalNodeKind::OrderedDistinct && node.kind() != p::PhysicalNodeKind::SetOperation &&
@@ -267,7 +272,8 @@ struct NativePlanningSession::Impl {
             node.kind() != p::PhysicalNodeKind::CompleteAggregate && node.kind() != p::PhysicalNodeKind::Values &&
             node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
             node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
-            node.kind() != p::PhysicalNodeKind::FinalAggregate) return;
+            node.kind() != p::PhysicalNodeKind::FinalAggregate && node.kind() != p::PhysicalNodeKind::ClosedSubquery &&
+            node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
         require(node.description().regions.size() == 1, "computation snapshot requires one region");
         regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
@@ -1100,9 +1106,96 @@ struct NativePlanningSession::Impl {
         if (local_op) return local(op, parents.front(), draft, path);
         return relational(op, parents, draft, path);
     }
+    static bool same_columns(const p::Columns &a, const p::Columns &b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].value != b[i].value || a[i].type != b[i].type || a[i].nullable != b[i].nullable || a[i].role != b[i].role ||
+                a[i].comparison.domain != b[i].comparison.domain || a[i].comparison.collation != b[i].comparison.collation ||
+                a[i].comparison.nulls_equal != b[i].comparison.nulls_equal || a[i].comparison.nans_equal != b[i].comparison.nans_equal) return false;
+        return true;
+    }
+    static bool same_slots(const std::vector<p::SlotBinding> &a, const std::vector<p::SlotBinding> &b) {
+        if (a.size() != b.size()) return false;
+        for (const auto &x : a) {
+            const auto found = std::find_if(b.begin(),b.end(),[&](const p::SlotBinding &y) { return x.target_ordinal == y.target_ordinal; });
+            if (found == b.end() || x.source_ordinal != found->source_ordinal || x.value != found->value) return false;
+        }
+        return true;
+    }
+    void check_shared_request(const p::FragmentRequest &request) const {
+        const auto frozen = shared_snapshots.find(request.node.id);
+        require(frozen != shared_snapshots.end() && request.selected_node && request.selected_node->id() == request.node.id &&
+            request.selected_node->kind() == request.kind && p::same_region_computation(*frozen->second,*request.selected_node),
+            "shared contract differs from frozen computation");
+        p::PhysicalNodePtr actual;
+        if (request.kind == p::PhysicalNodeKind::SharedBoundary)
+            actual = std::make_unique<p::SharedBoundaryNode>(request.node,dynamic_cast<const p::SharedBoundaryNode &>(*request.selected_node).parameters());
+        else actual = std::make_unique<p::SharedReadNode>(request.node,dynamic_cast<const p::SharedReadNode &>(*request.selected_node).parameters());
+        require(p::same_region_computation(*frozen->second,*actual) && request.inputs.size() == 1,
+            "shared descriptor differs from frozen computation");
+        const auto &declared = request.selected_node->inputs().front();
+        const auto &described = request.node.inputs.front(); const auto &input = request.inputs.front();
+        require(declared.producer == described.producer && input.producer == declared.producer && input.port == declared.port &&
+            same_slots(declared.bindings,described.bindings) && same_slots(input.bindings,declared.bindings) &&
+            same_columns(input.columns,declared.columns) && same_columns(input.source_columns,declared.columns),
+            "shared input view differs from selected slots");
+    }
+    void check_union_request(const p::FragmentRequest &request) const {
+        if (request.kind != p::PhysicalNodeKind::UnionAll) {
+            require(!request.union_phase,"Union phase attached to another computation"); return;
+        }
+        require(request.union_phase && request.selected_node && request.selected_node->kind() == request.kind &&
+            request.selected_node->id() == request.node.id && request.inputs.size() == 1 && request.node.regions.empty(),
+            "Union computation requires an explicit selected phase");
+        const auto &input = request.inputs.front();
+        const auto &selected = *request.selected_node;
+        require(request.node.outputs[0].dataset == selected.outputs()[0].dataset &&
+            same_columns(request.node.outputs[0].columns,selected.outputs()[0].columns),"Union output differs from selected computation");
+        const auto branch = std::find_if(selected.inputs().begin(),selected.inputs().end(),
+            [&](const p::InputPort &port) { return port.port == input.port && port.producer == input.producer; });
+        require(branch != selected.inputs().end(),"Union phase has no declared branch anchor");
+        if (*request.union_phase == p::UnionFragmentPhase::BranchProjection) {
+            require(!request.public_result && same_columns(input.columns,branch->columns) && same_slots(input.bindings,branch->bindings),
+                "Union branch projection differs from selected slots");
+        } else {
+            require(*request.union_phase == p::UnionFragmentPhase::Concatenate && input.ordering.empty() &&
+                same_columns(input.columns,selected.outputs()[0].columns) && same_columns(input.source_columns,input.columns),
+                "Union concatenation requires normalized intermediate columns");
+            require(input.bindings.size() == input.columns.size(),"Union concatenation mapping width differs");
+            for (size_t i = 0; i < input.columns.size(); ++i)
+                require(input.bindings[i].source_ordinal == i && input.bindings[i].target_ordinal == i &&
+                    input.bindings[i].value == input.columns[i].value,"Union concatenation mapping is not identity");
+        }
+    }
+    static void check_range_request(const p::FragmentRequest &request) {
+        if (request.kind != p::PhysicalNodeKind::RangeBounds && request.kind != p::PhysicalNodeKind::RangeRoute) return;
+        require(request.selected_node && request.range,"Range computation contract is missing");
+        const auto &range = *request.range; p::SortKeys keys; uint32_t buckets;
+        if (request.kind == p::PhysicalNodeKind::RangeBounds) {
+            const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
+            require(range.role == NativeRangeRole::Bounds && range.data_port == request.node.inputs[0].port &&
+                range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
+            keys = spec.order; buckets = spec.buckets;
+        } else {
+            const auto &spec = dynamic_cast<const p::RangeRouteNode &>(*request.selected_node).parameters();
+            const auto &columns = request.node.outputs[0].columns;
+            const auto bucket = std::find_if(columns.begin(),columns.end(),[&](const p::PhysicalColumn &c) { return c.value == spec.bucket_output; });
+            require(bucket != columns.end() && range.role == NativeRangeRole::Route && range.data_port == request.node.inputs[0].port &&
+                range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
+                "Range Route role differs from selected computation");
+            keys = spec.order; buckets = spec.buckets;
+        }
+        require(range.buckets == buckets && range.keys.size() == keys.size(),"Range slice differs from selected computation");
+        for (size_t i = 0; i < keys.size(); ++i)
+            require(range.keys[i].column_index == keys[i].value.ordinal && range.keys[i].descending == keys[i].descending &&
+                range.keys[i].nulls_first == keys[i].nulls_first,"Range key differs from selected computation");
+    }
     p::EncodedPhysicalFragment encode(const p::FragmentRequest &request) {
         require(request.identity == identity && request.session == session, "fragment request belongs to another plan/session");
         require(request.node.outputs.size() == 1, "fragment request output arity differs");
+        if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead)
+            check_shared_request(request);
+        check_union_request(request);
         validate_schema(request.output_schema);
         const auto expected_schema = p::physical_wire_schema(request.node.outputs.front().columns);
         std::vector<uint32_t> result_slots(request.output_schema.size());
@@ -1197,6 +1290,7 @@ struct NativePlanningSession::Impl {
                     p::same_region_computation(*region.frozen_node,*request.selected_node),
                     "physical computation differs from frozen native region");
             }
+            check_range_request(request);
             require(region.info.node == request.node.id && region.info.outputs.front().dataset == request.node.outputs.front().dataset,
                 "fragment request region/output identity differs");
             for (size_t i = 0; i < region.info.outputs.front().columns.size(); ++i)

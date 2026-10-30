@@ -45,7 +45,8 @@ std::optional<p::OutputRef> build_shared(d::LogicalOperator &op, p::DraftPhysica
             draft, p::InputKind::Data, "native materialized CTE " + cte.ctename.GetIdentifierName());
         const auto shared = allocate_id<p::SharedId>(next_shared);
         const p::OutputRef boundary{description.id, 0};
-        draft.add_node(std::make_unique<p::SharedBoundaryNode>(std::move(description), p::SharedSpec{shared, true}));
+        auto boundary_node = std::make_unique<p::SharedBoundaryNode>(std::move(description), p::SharedSpec{shared, true});
+        freeze_computation(*boundary_node); draft.add_node(std::move(boundary_node));
         shared_ctes.emplace(index, SharedCTEBinding{shared, boundary, 1});
         auto consumer_path = path;
         consumer_path.push_back(1);
@@ -93,8 +94,8 @@ std::optional<p::OutputRef> build_shared(d::LogicalOperator &op, p::DraftPhysica
     auto description = shared_description(binding.producer, std::move(columns), draft,
         p::InputKind::Shared, "native materialized CTE read occurrence " + std::to_string(occurrence));
     const p::OutputRef result{description.id, 0};
-    draft.add_node(std::make_unique<p::SharedReadNode>(std::move(description),
-        p::SharedReadSpec{binding.shared, occurrence}));
+    auto read_node = std::make_unique<p::SharedReadNode>(std::move(description), p::SharedReadSpec{binding.shared, occurrence});
+    freeze_computation(*read_node); draft.add_node(std::move(read_node));
     // Materialization has no cross-Stage row-order proof. In particular, do not
     // copy the producer's semantic_order into this newly bound CTE occurrence.
     return result;

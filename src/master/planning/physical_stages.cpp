@@ -341,56 +341,54 @@ struct StageContext : VisitContext {
         const auto ref = OutputRef{node.id(), node.outputs().front().port};
         const auto &rdd = partitioned.output(ref);
         auto requested = request(node);
-        // Each union partition owns exactly one branch partition. A single
-        // positional identity fragment is valid for every branch; no input
-        // branch is gathered, repeated, or evaluated inside the union region.
+        // Normalize each branch occurrence with its own source schema and slot
+        // mapping. The final Union stage can then expose one result-stage domain.
+        const auto &columns = node.outputs().front().columns;
+        std::map<uint32_t, PhysicalStageOutput> normalized;
+        for (size_t side = 0; side < node.inputs().size(); ++side) {
+            const auto &branch = node.inputs()[side];
+            require(branch.columns.size() == columns.size(), "UnionAll input/output width differs");
+            for (size_t i = 0; i < columns.size(); ++i)
+                require(branch.columns[i].type == columns[i].type &&
+                    (!branch.columns[i].nullable || columns[i].nullable),
+                    "UnionAll input/output type or nullability differs");
+            require(next_stage <= 10000, "UnionAll branch Stage limit");
+            auto adapter_request = request(node);
+            auto selected = std::move(adapter_request.inputs[side]);
+            adapter_request.inputs.clear();
+            adapter_request.inputs.push_back(std::move(selected));
+            adapter_request.node.regions.clear();
+            adapter_request.union_phase = UnionFragmentPhase::BranchProjection;
+            PlanStage adapter; adapter.id = next_stage++;
+            std::vector<FragmentPortBinding> adapter_ports;
+            encode(adapter, adapter_request, adapter_ports);
+            require(adapter_ports.size() == 1, "UnionAll branch requires one native port");
+            PhysicalStageOutput output; output.stage = adapter.id;
+            const auto &parent = result.outputs.at(branch.producer);
+            for (auto partition : partitioned.output(branch.producer).partitions) {
+                PlanTask task; task.id = partition;
+                input(task, adapter_ports.front().native_port, parent, partition);
+                task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+                output.partitions[partition] = {{adapter.id, task.id, 0, 0}};
+                adapter.tasks.push_back(std::move(task));
+            }
+            normalized.emplace(branch.port, std::move(output));
+            result.traces.push_back({node.id(), adapter.id, {}, adapter_ports, UnionFragmentPhase::BranchProjection});
+            result.execution.stages.push_back(std::move(adapter));
+        }
         requested.inputs.resize(1);
         requested.node.regions.clear();
-        const auto &columns = node.outputs().front().columns;
-        for (const auto &input : node.inputs()) {
-            require(input.columns.size() == columns.size(), "UnionAll input/output width differs");
-            for (size_t i = 0; i < columns.size(); ++i)
-                require(input.columns[i].type == columns[i].type &&
-                    (!input.columns[i].nullable || columns[i].nullable),
-                    "UnionAll input/output type or nullability differs");
-        }
-        // One fragment is reused for every branch. It may project/reorder its
-        // producer, but the physical source shape and selected source slots must
-        // agree across branches. Different ValueIds remain branch-local.
+        requested.union_phase = UnionFragmentPhase::Concatenate;
         auto &common = requested.inputs.front();
-        for (const auto &branch : node.inputs()) {
-            const auto &source = prepared.plan().output(branch.producer).columns;
-            if (source.size() != common.source_columns.size())
-                throw PhysicalCapabilityUnavailable("UnionAll branches require one common physical input shape");
-            for (size_t i = 0; i < source.size(); ++i) {
-                auto &canonical = common.source_columns[i];
-                require(source[i].type == canonical.type && source[i].role == canonical.role &&
-                    source[i].comparison.domain == canonical.comparison.domain &&
-                    source[i].comparison.collation == canonical.comparison.collation &&
-                    source[i].comparison.nulls_equal == canonical.comparison.nulls_equal &&
-                    source[i].comparison.nans_equal == canonical.comparison.nans_equal,
-                    "UnionAll producer physical type/comparison differs");
-                canonical.nullable = canonical.nullable || source[i].nullable;
-            }
-            for (const auto &binding : common.bindings) {
-                const auto selected = std::find_if(branch.bindings.begin(), branch.bindings.end(),
-                    [&](const SlotBinding &b) { return b.target_ordinal == binding.target_ordinal; });
-                if (selected == branch.bindings.end() || selected->source_ordinal != binding.source_ordinal)
-                    throw PhysicalCapabilityUnavailable("UnionAll branches require one common input slot mapping");
-            }
-        }
-        // Per-branch coverage groups permit only this safe nullable widening.
+        common.columns = columns;
+        common.source_columns = columns;
+        common.bindings.clear();
+        common.ordering.clear();
         for (size_t i = 0; i < columns.size(); ++i)
-            common.columns[i].nullable = columns[i].nullable;
-        // The shared file view must also include the Union's conservative
-        // nullable promise, even when every particular branch proves nonnull.
-        for (const auto &binding : common.bindings)
-            common.source_columns[binding.source_ordinal].nullable =
-                common.source_columns[binding.source_ordinal].nullable || common.columns[binding.target_ordinal].nullable;
-        for (const auto &binding : common.bindings)
-            common.columns[binding.target_ordinal].nullable = common.source_columns[binding.source_ordinal].nullable;
-        common.schema = physical_wire_schema(common.source_columns);
+            common.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), columns[i].value});
+        common.schema = physical_wire_schema(columns);
         public_result(requested, ref);
+        require(next_stage <= 10000, "UnionAll concatenation Stage limit");
         PlanStage stage; stage.id = next_stage++;
         std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
         require(ports.size() == 1, "UnionAll identity requires one native port");
@@ -403,7 +401,7 @@ struct StageContext : VisitContext {
                 if (reads.empty()) continue;
                 require(++owners == 1 && reads.size() == 1 && !reads.front().bucket,
                     "UnionAll partition does not own one complete branch partition");
-                input(task, ports.front().native_port, result.outputs.at(branch.producer), reads.front().partition);
+                input(task, ports.front().native_port, normalized.at(branch.port), reads.front().partition);
                 // Branch occurrence is the coverage domain, even when two
                 // branches reference the same producer dataset.
                 task.input_ports.back().read_group = branch.port;
@@ -414,7 +412,7 @@ struct StageContext : VisitContext {
             stage.tasks.push_back(std::move(task));
         }
         result.outputs.emplace(ref, std::move(output));
-        result.traces.push_back({node.id(), stage.id, {}, ports});
+        result.traces.push_back({node.id(), stage.id, {}, ports, UnionFragmentPhase::Concatenate});
         result.execution.stages.push_back(std::move(stage));
     }
     void exchange(const ExchangeNode &node) {

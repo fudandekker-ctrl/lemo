@@ -105,7 +105,8 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     });
     const auto bounds_bindings = bounds_body.root->GetColumnBindings();
     remember_range(bounds,std::move(bounds_body),{bounds_input},bounds_bindings,path);
-    draft.add_node(std::make_unique<p::RangeBoundsNode>(bounds,bounds_spec));
+    auto bounds_node = std::make_unique<p::RangeBoundsNode>(bounds,bounds_spec);
+    freeze_computation(*bounds_node); draft.add_node(std::move(bounds_node));
     auto broadcast = range_description({bounds_ref},bounds_columns,draft,false);
     const p::OutputRef broadcast_ref{broadcast.id,0};
     p::ExchangeSpec broadcast_spec; broadcast_spec.mode = p::ExchangeMode::Broadcast; broadcast_spec.buckets = 1;
@@ -147,7 +148,8 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     });
     const auto route_bindings = route_body.root->GetColumnBindings();
     remember_range(route,std::move(route_body),{route_data,route_bounds},route_bindings,path);
-    draft.add_node(std::make_unique<p::RangeRouteNode>(route,route_spec));
+    auto route_node = std::make_unique<p::RangeRouteNode>(route,route_spec);
+    freeze_computation(*route_node); draft.add_node(std::move(route_node));
     auto exchange = range_description({route_ref},route_columns,draft,false);
     const p::OutputRef exchange_ref{exchange.id,0};
     auto routed_key = selected; routed_key.value.output = route_ref;

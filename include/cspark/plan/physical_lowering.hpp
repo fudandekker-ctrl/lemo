@@ -24,6 +24,7 @@ struct PhysicalBroadcastPorts {
 };
 // One selected region per request in the first lowering implementation. This
 // is an encoding request, never an invitation to choose a new physical plan.
+enum class UnionFragmentPhase { BranchProjection, Concatenate };
 struct FragmentRequest {
     PlanIdentity identity;
     SessionId session;
@@ -43,6 +44,9 @@ struct FragmentRequest {
     std::optional<NativeRangeContract> range;
     std::vector<AggregateStateSignature> aggregate_states;
     std::optional<GroupingSetsSpec> grouping_sets;
+    // Compile-time expansion only. Concatenate reads normalized branch output,
+    // while BranchProjection retains the original producer schema and slots.
+    std::optional<UnionFragmentPhase> union_phase;
 };
 struct FragmentPortBinding { uint32_t physical_port = 0, native_port = 0; };
 struct EncodedPhysicalFragment {
@@ -64,6 +68,7 @@ struct PhysicalStageTrace {
     uint32_t stage = 0;
     std::vector<RegionRef> regions;
     std::vector<FragmentPortBinding> ports;
+    std::optional<UnionFragmentPhase> union_phase;
 };
 struct LoweringResult {
     PlanIdentity identity;

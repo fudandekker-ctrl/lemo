@@ -388,7 +388,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         p::ClosedSubquerySpec spec; spec.mode = mode; spec.computation = ref;
         spec.null_aware = has_mark; spec.reject_multiple_rows = true;
         spec.independent_evaluation = leaves.empty();
-        draft.add_node(std::make_unique<p::ClosedSubqueryNode>(description, std::move(spec)));
+        auto closed_node = std::make_unique<p::ClosedSubqueryNode>(description, std::move(spec));
+        freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
     }
     return result;
 }
