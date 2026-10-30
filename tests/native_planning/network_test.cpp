@@ -1,4 +1,4 @@
-#include "raw_query_fixture.hpp"
+#include "../native_query_fixture.hpp"
 // Read the platform declaration before DuckDB's internal __restrict macro.
 #include <spawn.h>
 #include "../registered_cluster_fixture.hpp"
@@ -2307,7 +2307,10 @@ void range_sort_stages(const fs::path &root,const Worker &first,const Worker &se
         const TableCatalog fixed{{"range_input",discover_parquet_table({a,b,a})}};
         for(bool descending:{false,true})for(bool nulls_first:{false,true}){
             const auto order=" ORDER BY k "+std::string(descending?"DESC":"ASC")+" NULLS "+(nulls_first?"FIRST":"LAST")+",v DESC NULLS LAST";
-            auto plan=compile_native_sql("SELECT v AS label,k AS original_key FROM range_input"+order,fixed,3);
+            auto query=test::scan_query_fixture("range_input",fixed.at("range_input"));
+            const auto k=test::query_column(query,1,"k"),v=test::query_column(query,1,"v");
+            test::query_outputs(query,{{"label",v},{"original_key",k}});query.native_blocks[0].order={{k,descending,nulls_first},{v,true,false}};
+            auto plan=compile_native_query(query,fixed,3);
             require(plan.stages.size()==4 && plan.stages.back().native_fragment->range && plan.stages.back().native_fragment->range->role==NativeRangeRole::Sort && plan.stages.back().tasks.size()==3,"native RangeSort lost terminal bucket task layout");
             for(const auto &stage:plan.stages)if(stage.native_fragment->range)require(native_task_protocol(*stage.native_fragment)==28,"Range stage capability was downgraded");
             plan=decode_plan(encode_plan(plan,"range-sort"),"range-sort");
@@ -2366,8 +2369,9 @@ void auto_join_stages(const fs::path &root,const Worker &first,const Worker &sec
         std::optional<NativeJoinDecision> selected_policy;
         NativePlanningOptions options;options.join_strategy=scenario.strategy;
         options.join_selector=[&](const NativeJoinFacts &facts){auto result=select_native_join_build(facts);if(result)selected_policy=result;return result;};
-        const auto sql="SELECT l.label,l.k,r.amount,r.n FROM auto_left l INNER JOIN auto_right r ON l.k=r.k";
-        const auto plan=compile_native_sql(sql,fixed,3,options);const auto &consumer=plan.stages.back();
+        auto query=test::join_query_fixture(fixed,"auto_left","auto_right");
+        test::query_outputs(query,{{"label",test::query_column(query,1,"label")},{"k",test::query_column(query,1,"k")},{"amount",test::query_column(query,2,"amount")},{"n",test::query_column(query,2,"n")}});
+        const auto plan=compile_native_query(query,fixed,3,options);const auto &consumer=plan.stages.back();
         require(bool(consumer.native_fragment),"Auto fixture missing native consumer");
         const bool broadcast=scenario.known && scenario.strategy!=JoinStrategy::Shuffle;
         if(broadcast) {
@@ -2413,7 +2417,10 @@ void auto_join_stages(const fs::path &root,const Worker &first,const Worker &sec
         NativePlanningOptions options;options.join_strategy=automatic?JoinStrategy::Auto:JoinStrategy::Shuffle;options.join_selector=select_native_join_build;
         const std::string predicate="lower(l.k) "+std::string(nullsafe?"IS NOT DISTINCT FROM":"=")+" lower(r.k)";
         const std::string projection="SELECT l.k AS original_left,l.n,r.k AS original_right,r.x ";
-        const auto plan=compile_native_sql(projection+"FROM computed_left l JOIN computed_right r ON "+predicate,computed,3,options);
+        auto query=test::join_query_fixture(computed,"computed_left","computed_right");
+        query.native_blocks[0].joins.back().condition=test::join_key_fixture(scalar_expression("lower",{test::query_column(query,1,"k")}),scalar_expression("lower",{test::query_column(query,2,"k")}),nullsafe);
+        test::query_outputs(query,{{"original_left",test::query_column(query,1,"k")},{"n",test::query_column(query,1,"n")},{"original_right",test::query_column(query,2,"k")},{"x",test::query_column(query,2,"x")}});
+        const auto plan=compile_native_query(query,computed,3,options);
         const auto &fragment=*plan.stages.back().native_fragment;
         require(fragment.partitioning.scope==(automatic?NativePartitionScope::BroadcastJoin:NativePartitionScope::HashJoin) && native_task_protocol(fragment)==26,"computed string key did not retain direct Task26 Hash/Broadcast proof");
         require(fragment.output_schema.size()==4 && fragment.output_schema[0].name=="original_left" && fragment.output_schema[2].name=="original_right" && fragment.output_schema[1].type.kind==TypeKind::BigInt && fragment.output_schema[3].type.kind==TypeKind::Double,"computed hidden keys changed asymmetric public output");
@@ -2444,8 +2451,9 @@ void adaptive_skew_stages(const fs::path &root,const Worker &first,const Worker 
     const Schema probe_schema{{1,"k",{},true},{2,"payload",{TypeKind::Blob},true}},build_schema{{1,"k",{},true},{2,"n",{},true}};
     const TableCatalog fixed{{"skew_probe",TableDefinition({files[0],files[1],files[0],files[1]},probe_schema)},
         {"skew_build",TableDefinition({build},build_schema)}};
-    NativePlanningOptions planning;planning.join_strategy=JoinStrategy::Shuffle;
-    const auto plan=compile_native_sql("SELECT l.k,octet_length(l.payload) AS bytes,sha256(l.payload) AS digest,r.n FROM skew_probe l INNER JOIN skew_build r ON l.k=r.k",fixed,5,planning);
+    const Schema output_schema{{1,"k",{},true},{2,"bytes",{},true},{3,"digest",{TypeKind::Varchar},true},{4,"n",{},true}};
+    const auto plan=compile_automatic("SELECT l.k,octet_length(l.payload) AS bytes,sha256(l.payload) AS digest,r.n FROM cspark_fragment_input_1() l INNER JOIN cspark_fragment_input_2() r ON l.k=r.k",
+        {{{1,"skew_probe",probe_schema},fixed.at("skew_probe").files},{{2,"skew_build",build_schema},fixed.at("skew_build").files}},output_schema);
     const auto &consumer=plan.stages.back();
     require(consumer.native_fragment && consumer.native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
         consumer.id==plan.result_stage && consumer.tasks.size()==5,"skew fixture lost terminal Hash Join");
@@ -2530,7 +2538,9 @@ void adaptive_join_stages(const fs::path &root,const Worker &first,const Worker 
     const Schema fields{{1,"k",{},true},{2,"n",{},true}};
     const TableCatalog fixed{{"aqe_left",TableDefinition({left,left},fields)},{"aqe_right",TableDefinition({right,right},fields)}};
     NativePlanningOptions planning;planning.join_strategy=JoinStrategy::Shuffle;
-    const auto plan=compile_native_sql("SELECT l.k,l.n AS lhs,r.n AS rhs FROM aqe_left l INNER JOIN aqe_right r ON l.k=r.k",fixed,5,planning);
+    auto query=test::join_query_fixture(fixed,"aqe_left","aqe_right");
+    test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"lhs",test::query_column(query,1,"n")},{"rhs",test::query_column(query,2,"n")}});
+    const auto plan=compile_native_query(query,fixed,5,planning);
     const auto &consumer=plan.stages.back();
     require(consumer.id==plan.result_stage && consumer.native_fragment &&
         consumer.native_fragment->partitioning.scope==NativePartitionScope::HashJoin && consumer.tasks.size()==5,
@@ -2591,13 +2601,14 @@ void join_strategy_stages(const fs::path &root,const Worker &first,const Worker 
         const auto right_scan="read_parquet(["+sql_string(b.string())+","+sql_string(b.string())+"])";
         for(const auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
             const std::vector<std::string> joins=strategy==JoinStrategy::BroadcastRight && kind==0?
-                std::vector<std::string>{"INNER JOIN","LEFT JOIN","SEMI JOIN","ANTI JOIN"}:std::vector<std::string>{"INNER JOIN"};
+                std::vector<std::string>{"INNER JOIN","LEFT JOIN"}:std::vector<std::string>{"INNER JOIN"};
             for(const auto &join:joins)for(const bool null_safe:{false,true}) {
                 const auto predicate=std::string("l.k")+(null_safe?" IS NOT DISTINCT FROM ":"=")+"r.k";
-                const auto sql="SELECT l.k,l.n FROM left_input l "+join+" right_input r ON "+predicate;
                 std::cout<<"native Join scenario="<<case_id<<" key="<<kind<<" strategy="<<unsigned(strategy)<<" kind="<<join<<" null_safe="<<null_safe<<std::endl;
                 NativePlanningOptions options;options.join_strategy=strategy;
-                const auto plan=compile_native_sql(sql,fixed,3,options);
+                auto query=test::join_query_fixture(fixed,"left_input","right_input",join=="LEFT JOIN"?NativeJoinKind::Left:NativeJoinKind::Inner,null_safe);
+                test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"n",test::query_column(query,1,"n")}});
+                const auto plan=compile_native_query(query,fixed,3,options);
                 const auto &consumer=plan.stages.back();const auto &fragment=*consumer.native_fragment;
                 require(fragment.join_keys && fragment.format_version==17 && native_task_protocol(fragment)==26,"new Join domain lost actual Task26 feature");
                 if(strategy==JoinStrategy::BroadcastRight) {
@@ -2688,7 +2699,10 @@ void scan_stages(const fs::path &root,const Worker &first,const Worker &second,D
         std::cout<<"native scan scenario="<<scenarios[number]<<std::endl;
         NativePlanningOptions options;ScanPlanningOptions policy;policy.max_partition_bytes=1;policy.open_cost_bytes=0;
         options.source_partitioner=[&](const TableDefinition &fixed){return plan_source_partitions(fixed,policy);};
-        auto plan=compile_native_sql(queries[number],{{"scan",source}},5,options);
+        auto query=test::scan_query_fixture("scan",source);auto &block=query.native_blocks[0];
+        if(number==1){const auto key=test::query_column(query,1,"k");block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{}, {}}};test::query_outputs(query,{{"k",key},{"n",test::aggregate_reference({},1,false)}});}
+        if(number==2){block.order={{test::query_column(query,1,"n"),false,false}};block.has_slice=true;block.limit=7;}
+        auto plan=compile_native_query(query,{{"scan",source}},5,options);
         size_t ranged=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)ranged+=bool(input.range);
         require(ranged>=6,"native scan ignored row-group policy or duplicate file occurrences");
         if(number==0) {
@@ -2714,7 +2728,7 @@ void scan_stages(const fs::path &root,const Worker &first,const Worker &second,D
     std::cout<<"native scan scenario=whole-file-packing"<<std::endl;
     NativePlanningOptions packed;ScanPlanningOptions policy;policy.max_partition_bytes=UINT64_MAX;policy.open_cost_bytes=0;
     packed.source_partitioner=[&](const TableDefinition &fixed){return plan_source_partitions(fixed,policy);};
-    const auto plan=compile_native_sql("SELECT k,n FROM scan",{{"scan",source}},5,packed);
+    const auto plan=compile_native_query(test::scan_query_fixture("scan",source),{{"scan",source}},5,packed);
     require(plan.stages.front().tasks.size()==1 && plan.stages.front().tasks[0].inputs.size()==3,"native scan did not pack whole files and duplicates");
     cspark::test::RegisteredCoordinator coordinator(root/"scan-packed",{first.endpoint,second.endpoint});
     const auto output=coordinator.execute(plan);
@@ -2904,34 +2918,6 @@ void subquery_stages(const fs::path &root,const Worker &first,const Worker &seco
     }
     require(checked,"subquery feature fixture was optimized away");
 }
-void raw_sql_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
-    const auto events=root/"raw-events.parquet",labels=root/"raw-labels.parquet";
-    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,NULL),(NULL,30),(2,40),(1,10)) r(k,v)) TO "+sql_string(events.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,'one'::VARCHAR),(2,'two'),(NULL,'null')) r(k,label)) TO "+sql_string(labels.string())+" (FORMAT PARQUET)");
-    oracle.query("CREATE TEMP VIEW events AS SELECT * FROM read_parquet("+sql_string(events.string())+")");
-    oracle.query("CREATE TEMP VIEW labels AS SELECT * FROM read_parquet("+sql_string(labels.string())+")");
-    TableDefinition e;e.schema={{1,"k",{},true},{2,"v",{},true}};e.files={events};
-    TableDefinition l;l.schema={{1,"k",{},true},{2,"label",{TypeKind::Varchar},true}};l.files={labels};
-    const TableCatalog fixed{{"events",e},{"labels",l}};size_t index=0;
-    for(const auto &sql:std::vector<std::string>{
-        "SELECT k,CAST(sum(v) AS DECIMAL(38,0)) AS total FROM events GROUP BY k ORDER BY k NULLS FIRST",
-        "SELECT e.k,l.label FROM events e LEFT JOIN labels l ON e.k=l.k ORDER BY e.k NULLS FIRST,l.label NULLS FIRST",
-        "SELECT k,v,lag(v) OVER (PARTITION BY k ORDER BY v NULLS FIRST) AS previous FROM events ORDER BY k NULLS FIRST,v NULLS FIRST",
-        "WITH c AS (SELECT k,count(*) AS n FROM events GROUP BY k) SELECT k,n FROM c WHERE n>1 ORDER BY k NULLS FIRST",
-        "SELECT e.k,e.v=ANY(SELECT q.v FROM events q WHERE q.k=e.k) AS marker FROM events e ORDER BY e.k NULLS FIRST,e.v NULLS FIRST"
-    }) {
-        const auto plan=compile_native_sql(sql,fixed,3);const auto wire=encode_plan(plan,"raw-sql");
-        cspark::test::RegisteredCoordinator coordinator(root/("raw-sql-"+std::to_string(index++)),{first.endpoint,second.endpoint});
-        const auto actual=coordinator.execute(decode_plan(wire,"raw-sql"));
-        require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw native SQL diverged from fixed DuckDB oracle: "+sql);
-    }
-    auto objects=fixed;objects["events"].files.clear();objects["events"].object_uris={"file://"+events.string()};
-    const std::string sql="SELECT e.k,e.v FROM events e LEFT JOIN labels l ON FALSE ORDER BY e.k NULLS FIRST,e.v NULLS FIRST";
-    const auto plan=compile_native_sql(sql,objects,3);size_t uris=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)uris+=!input.uri.empty() && !input.empty;
-    require(uris==1,"raw outer Join fallback dropped its fixed object URI");
-    cspark::test::RegisteredCoordinator coordinator(root/"raw-sql-outer-object",{first.endpoint,second.endpoint});const auto actual=coordinator.execute(plan);
-    require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw SQL outer object fallback lost rows");
-}
 void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
     uint32_t stage = 0;
     for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
@@ -2968,7 +2954,7 @@ void run(const fs::path &executable,const fs::path &root) {
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
     // Independently registered focus tests own Join strategy, scan, generator,
-    // table output, raw SQL and subquery scenarios; keep this default core disjoint.
+    // table output and subquery scenarios; keep this default core disjoint.
     values_stages(root,first,second,oracle);
     hash_stages(root,first,second,a,b,oracle);
     automatic_stages(root,first,second,a,b,oracle);
@@ -3128,7 +3114,7 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only" || std::string(argv[1])=="--auto-join-only" || std::string(argv[1])=="--range-sort-only" || std::string(argv[1])=="--extended-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only" || std::string(argv[1])=="--auto-join-only" || std::string(argv[1])=="--range-sort-only" || std::string(argv[1])=="--extended-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
@@ -3146,7 +3132,6 @@ int main(int argc,char **argv) {
             else if(std::string(argv[1])=="--scan-only")scan_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--generators-only")generator_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--table-output-only")native_table_outputs(root,first,oracle);
-            else if(std::string(argv[1])=="--raw-sql-only")raw_sql_stages(root,first,second,oracle);
             else subquery_stages(root,first,second,oracle);
             std::cout<<"PASS native focused network "<<argv[1]<<"\n";
         } else {

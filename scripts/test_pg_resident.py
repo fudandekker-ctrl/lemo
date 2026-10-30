@@ -113,9 +113,6 @@ def main():
         print('TIMING resident '+json.dumps({'case':timing_case,**totals}),flush=True)
     children=[];logs=[];started=False;clients=[]
     def run(argv):
-        # Component/reference execution is test-owned; production only exposes master submission.
-        if len(argv)>1 and Path(argv[0])==binary and argv[1] in ('sql','explain'):
-            argv=[binary.parent/'native_entry_fixture',*argv[1:]]
         p=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
         if p.returncode:raise RuntimeError(str(argv)+'\n'+p.stdout+p.stderr)
         return p.stdout
@@ -360,6 +357,65 @@ def main():
             if definition is not None:
                 name,types,body=definition;oracle_prepared[name]=(types,body)
             return rows
+        policy_masters={}
+        def native_request(options):
+            assert len(options)%2==0,options
+            saved=None;partitions=2;policy=[]
+            registered={str(master_args[i+1]).split('=',1)[0]:str(master_args[i+1]).split('=',1)[1]
+                        for i,key in enumerate(master_args) if key=='--table'}
+            for key,value in zip(options[::2],options[1::2]):
+                if key=='--native-query':assert saved is None; saved=Path(value)
+                elif key=='--partitions':partitions=int(value)
+                elif key=='--table':
+                    name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
+                else:
+                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe',
+                                   '--scan-max-bytes','--scan-open-cost-bytes','--scan-min-partitions'),key
+                    policy.extend([key,str(value)])
+            assert saved is not None and 1<=partitions<=10000,options
+            return saved,partitions,policy
+        def policy_master(policy,execute=False):
+            key=tuple(policy)+(os.environ.get('CSPARK_AQE_DIAGNOSTICS',''),)
+            if key not in policy_masters:
+                directory=root/('policy-master-'+str(len(policy_masters)))
+                # Source and authorization configuration is shared; every replay
+                # starts from production policy defaults, then its explicit options.
+                arguments=list(master_args[:4]);arguments[3]=directory
+                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe',
+                             '--scan-max-bytes','--scan-open-cost-bytes','--scan-min-partitions'}
+                for option,value in zip(master_args[4::2],master_args[5::2]):
+                    if option not in policy_keys:arguments.extend([option,value])
+                arguments.extend(policy)
+                address=start(arguments,'coordinator-policy-'+str(len(policy_masters)))
+                policy_masters[key]=[address,directory,False]
+            entry=policy_masters[key]
+            if execute and not entry[2]:
+                start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-worker')],
+                      'worker-policy-'+str(list(policy_masters).index(key)))
+                deadline=time.monotonic()+15
+                while True:
+                    text=run([binary,'cluster-members',entry[0]])
+                    if len(text.splitlines())>1:break
+                    assert time.monotonic()<deadline,text
+                    time.sleep(.03)
+                entry[2]=True
+            return entry[0],entry[1]
+        def explain_native(options):
+            from grpc_transport import channel,call,_messages
+            saved,partitions,policy=native_request(options);address,_=policy_master(policy)
+            request=_messages().PlanExplanationRequest(principal=getpass.getuser(),partitions=partitions,plan=saved.read_bytes())
+            with channel(address) as connection:response=call(connection,'Cluster','ExplainPlan',request,timeout=30)
+            assert not response.HasField('error'),response
+            return response.description
+        def execute_native(job,options):
+            saved,partitions,policy=native_request(options);address,directory=policy_master(policy,execute=True)
+            output=run([binary,'cluster-sql',address,job,'--native-query',saved,'--principal',getpass.getuser(),
+                        '--partitions',str(partitions)])
+            identity=next(line.split('request_id=',1)[1] for line in output.splitlines() if 'accepted request_id=' in line)
+            execution=next(directory.glob('session-*/'+identity))
+            for name in ('execution.plan','aqe-diagnostics.json','stage-statistics.txt'):
+                if (execution/name).is_file():shutil.copy2(execution/name,job/name)
+            return output
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
         bind_test_source(sockets/'.s.PGSQL.55439', 'money', 'money')
@@ -520,10 +576,11 @@ def main():
                 assert query('EXECUTE fixed_numeric(NULL)')==[[None]]
                 query('DEALLOCATE fixed_numeric')
             query('SET plan_cache_mode=auto')
-            environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
-            cli=subprocess.run(list(map(str,[binary.parent/'native_entry_fixture','explain','--sql','SELECT id/2 AS quotient FROM business.items WHERE id=3','--table','items='+str(typed)])),env=environment,capture_output=True,text=True,timeout=30)
-            assert cli.returncode==0 and 'CSPARK_NATIVE_QUERY 19 ' in cli.stdout and 'native_fragment' in cli.stdout and 'planning_path legacy' not in cli.stdout,(cli.returncode,cli.stdout,cli.stderr)
-            (root/'native-cli-sql-explain.log').write_text(cli.stdout+cli.stderr)
+            saved=root/'native-sql-explain.bound'
+            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id/2 AS quotient FROM business.items WHERE id=3')+')')[0][0])
+            description=explain_native(['--native-query',saved,'--table','items='+str(typed)])
+            assert 'native_fragment' in description and 'planning_path legacy' not in description,description
+            (root/'native-master-sql-explain.log').write_text(description)
             (root/'native-analyzer.json').write_text(json.dumps({'queries':evidence,'unbounded_numeric_output_rejected':True,'fixed_numeric_parameter_supported':True},indent=2)+'\n')
             print('PASS unified native Analyzer arithmetic/aggregate/public parameter provenance',root)
             return
@@ -973,9 +1030,9 @@ def main():
                     assert not analyze and join_strategy=='shuffle'
                     bound=root/'native-explicit-strategy.bound'
                     bound.write_text(query('SELECT cspark_compile('+literal(body)+')')[0][0])
-                    command=[binary,'explain','--native-query',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
+                    command=['--native-query',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
                     for name,path in native_files.items():command.extend(['--table',name+'='+str(path)])
-                    return run(command)
+                    return explain_native(command)
                 before=native_stats()
                 document=json.loads(query('EXPLAIN (FORMAT JSON'+(', ANALYZE' if analyze else '')+') '+body)[0][0])
                 properties=document[0]
@@ -994,7 +1051,7 @@ def main():
             textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
             assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual and 'stage 3 native_fragment' in textual,textual
             cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
-            cli_plan=run([binary,'explain','--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            cli_plan=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert 'stage 3 native_fragment' in cli_plan and 'native two-sided Hash Exchange' in cli_plan,cli_plan
             for relation in ['native_values','native_empty']:
                 extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
@@ -1121,7 +1178,7 @@ def main():
                 physical=distributed_explain(body)
                 assert physical.count(' native_fragment\n')==stages and strategy in physical,(body,physical)
             cli_wire.write_text(single_wire)
-            single_cli=run([binary,'explain','--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            single_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert single_cli.count(' native_fragment\n')==1 and 'single-source' in single_cli,single_cli
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
             assert query('EXECUTE native_single(998)')==[['999']]
@@ -1167,7 +1224,7 @@ def main():
             assert 'partition-local Top-N candidates 4' in grouped_topn_explain and 'required_task_protocol 11' in grouped_topn_explain,grouped_topn_explain
 
             cli_wire.write_text(order_wire)
-            order_cli=run([binary,'explain','--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            order_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
             assert order_cli.count(' native_fragment\n')==2 and 'Gather' in order_cli,order_cli
             parameter_order='SELECT o.user_id FROM business.orders o ORDER BY o.user_id DESC LIMIT $1 OFFSET $2'
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_order(bigint,bigint) AS '+parameter_order)
@@ -2281,8 +2338,8 @@ def main():
             for name,path in statistics_tables:
                 sql='SELECT k FROM business.'+name+' WHERE k IS NULL'
                 bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=[binary,'explain','--native-query',bound,'--table',name+'='+str(path)]
-                text=run(command);(root/(name+'-explain.txt')).write_text(text)
+                command=['--native-query',bound,'--table',name+'='+str(path)]
+                text=explain_native(command);(root/(name+'-explain.txt')).write_text(text)
                 assert 'native_fragment' in text and ' local_plan' not in text and str(path) in text,text
                 # Collection provenance is covered by scan_test; native Explain
                 # exposes execution stages, without retired width estimates.
@@ -2296,14 +2353,12 @@ def main():
                 assert query(sql)==[[None]]
                 sql='SELECT k FROM business.'+name+' WHERE k>CAST(100 AS BIGINT)'
                 bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                text=run(command)
+                text=explain_native(command)
                 assert 'native_fragment' in text and ' local_plan' not in text,text
                 assert query(sql)==[]
             # Removed options are rejected even when set to off; no hidden compatibility entry remains.
             for mode in ('on','off'):
-                for arguments in ([binary,'explain','--native-query',bound],
-                                  [binary,'sql',root/('removed-analysis-'+mode),'--native-query',bound],
-                                  [binary,'coordinator-serve','127.0.0.1:0',root/('removed-coordinator-'+mode)]):
+                for arguments in ([binary,'coordinator-serve','127.0.0.1:0',root/('removed-coordinator-'+mode)],):
                     result=subprocess.run(list(map(str,arguments))+['--analyze-statistics',mode],
                                           capture_output=True,text=True,timeout=30)
                     assert result.returncode and 'unknown' in result.stderr,result
@@ -2314,14 +2369,14 @@ def main():
                    ("SELECT m.id,i.amount FROM business.items i JOIN business.money m ON m.id=i.id",'build=1')]
             for index,(sql,build) in enumerate(cases):
                 saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=[binary,'explain','--native-query',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
-                normal=run(command);costed=run(command+['--native-optimizer-rule','join-order=off','--native-optimizer-rule','build-side-probe-side=off'])
+                command=['--native-query',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
+                normal=explain_native(command);costed=explain_native(command+['--native-optimizer-rule','join-order=off','--native-optimizer-rule','build-side-probe-side=off'])
                 assert 'auto MapJoin build=' in costed and 'stored_bytes=' in costed and 'rows_upper=' in costed,costed
                 (root/('cbo-'+str(index)+'.txt')).write_text(costed)
                 files=[money,typed] if index==0 else [typed,money]
                 chosen=min(range(2),key=lambda side:(files[side].stat().st_size,3 if files[side]==money else 23))
                 assert 'auto MapJoin build='+str(chosen)+' port='+str(chosen+1)+' stored_bytes='+str(files[chosen].stat().st_size) in costed,costed
-                forced=run(command+['--join-strategy','shuffle'])
+                forced=explain_native(command+['--join-strategy','shuffle'])
                 assert 'auto MapJoin build=' not in forced and 'native_fragment' in forced,forced
                 assert Counter(map(tuple,query(sql)))==Counter((str(i),str(i*10)) for i in (1,2,3))
             # Native selection uses fixed Parquet stored bytes even for variable-width payloads.
@@ -2329,55 +2384,52 @@ def main():
             missing_plan=root/'cbo-missing-width.bound'
             missing_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(missing_sql)+')')[0][0])
             missing_command=list(command);missing_command[missing_command.index('--native-query')+1]=missing_plan
-            missing=run(missing_command)
+            missing=explain_native(missing_command)
             (root/'cbo-missing-width.txt').write_text(missing)
             assert 'auto MapJoin build=' in missing and 'stored_bytes=' in missing,missing
             assert Counter(map(tuple,query(missing_sql)))==Counter((str(i),'你好') for i in (1,2,3))
-            bad=subprocess.run(list(map(str,command+['--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
+            bad=subprocess.run(list(map(str,[binary,'coordinator-serve','127.0.0.1:0',root/'unknown-aqe','--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
             assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
             assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
             replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
             replay_plan=root/'aqe-rules.bound';replay_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(replay_sql)+')')[0][0])
-            from test_worker_resources import Worker
-            replay_worker=Worker(binary,root/'optimizer-worker','512000000','2').ready()
-            try:
-                for mode in ('off','master-off','broadcast','coalesce'):
-                    job=root/('aqe-'+mode)
-                    arguments=[binary,'sql',job,'--native-query',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--worker',replay_worker.endpoint,'--partitions','3','--join-strategy','shuffle','--aqe-rule','skew=off','--aqe-rule','broadcast='+('on' if mode=='broadcast' else 'off'),'--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
-                    if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','broadcast=on','--aqe-rule','coalesce=on'])
-                    output=run(arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
-                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
-                    assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
-                    diagnostic=json.loads((job/'aqe-diagnostics.json').read_text());assert diagnostic['advisory'] and diagnostic['version']==1,diagnostic
-                    events=diagnostic['events']
-                    activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
-                    retired=[e for e in events if e['phase'] in ('publication','writer-install')]
-                    assert not retired,diagnostic
-                    if mode=='coalesce':
-                        assert activated,diagnostic
-                        assert any(e['phase']=='candidate' and e['rule']==mode and e['outcome']=='selected' for e in events),diagnostic
-                        for index in activated:
-                            revision_id=events[index]['revision'];stage_id=events[index]['stage']
-                            previous=-1
-                            for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
-                                completed=[i for i,e in enumerate(events[:index]) if e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id]
-                                assert len(completed)==1 and previous<completed[0],(phase,diagnostic)
-                                previous=completed[0]
-                    else:
-                        assert not activated,diagnostic
-                        if mode=='broadcast':assert any(e['phase']=='candidate' and e['rule']=='broadcast' and e['outcome']=='disabled' for e in events),diagnostic
-                    revision=job/'result-coalescing.plan'
-                    assert not revision.exists(),(mode,output)
-                observer_off=root/'aqe-observer-off';observer_arguments=list(arguments);observer_arguments[2]=observer_off
-                previous=os.environ.get('CSPARK_AQE_DIAGNOSTICS');os.environ['CSPARK_AQE_DIAGNOSTICS']='0'
-                try:output=run(observer_arguments)
-                finally:
-                    if previous is None:os.environ.pop('CSPARK_AQE_DIAGNOSTICS',None)
-                    else:os.environ['CSPARK_AQE_DIAGNOSTICS']=previous
-                assert not (observer_off/'aqe-diagnostics.json').exists() and not (observer_off/'result-coalescing.plan').exists(),output
+            for mode in ('off','master-off','broadcast','coalesce'):
+                job=root/('aqe-'+mode)
+                arguments=['--native-query',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','skew=off','--aqe-rule','broadcast='+('on' if mode=='broadcast' else 'off'),'--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
+                if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','broadcast=on','--aqe-rule','coalesce=on'])
+                output=execute_native(job,arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
-            finally:replay_worker.stop()
+                diagnostic=json.loads((job/'aqe-diagnostics.json').read_text());assert diagnostic['advisory'] and diagnostic['version']==1,diagnostic
+                events=diagnostic['events']
+                activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
+                retired=[e for e in events if e['phase'] in ('publication','writer-install')]
+                assert not retired,diagnostic
+                if mode=='coalesce':
+                    assert activated,diagnostic
+                    assert any(e['phase']=='candidate' and e['rule']==mode and e['outcome']=='selected' for e in events),diagnostic
+                    for index in activated:
+                        revision_id=events[index]['revision'];stage_id=events[index]['stage']
+                        previous=-1
+                        for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
+                            completed=[i for i,e in enumerate(events[:index]) if e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id]
+                            assert len(completed)==1 and previous<completed[0],(phase,diagnostic)
+                            previous=completed[0]
+                else:
+                    assert not activated,diagnostic
+                    if mode=='broadcast':assert any(e['phase']=='candidate' and e['rule']=='broadcast' and e['outcome']=='disabled' for e in events),diagnostic
+                revision=job/'result-coalescing.plan'
+                assert not revision.exists(),(mode,output)
+            observer_off=root/'aqe-observer-off';observer_arguments=list(arguments)
+            previous=os.environ.get('CSPARK_AQE_DIAGNOSTICS');os.environ['CSPARK_AQE_DIAGNOSTICS']='0'
+            try:output=execute_native(observer_off,observer_arguments)
+            finally:
+                if previous is None:os.environ.pop('CSPARK_AQE_DIAGNOSTICS',None)
+                else:os.environ['CSPARK_AQE_DIAGNOSTICS']=previous
+            assert not (observer_off/'aqe-diagnostics.json').exists() and not (observer_off/'result-coalescing.plan').exists(),output
+            result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+            assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
+
 
             print('PASS native metadata build sides, stored bytes, explicit Shuffle policy, AQE lifecycle and rows',root)
             if args.case=='optimizer':return
@@ -2385,39 +2437,36 @@ def main():
             query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
             sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
             bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-            command=[binary,'explain','--native-query',bound,'--partitions','3']
+            command=['--native-query',bound,'--partitions','3']
             for name,path in optimizer_tables:command.extend(['--table',name+'='+str(path)])
-            described=run(command+['--native-optimizer-rule','join-order=on'])
+            described=explain_native(command+['--native-optimizer-rule','join-order=on'])
             (root/'join-order-explain.txt').write_text(described)
             assert 'native_fragment' in described and 'join-order=on' in described,described
             assert 'native optimizer: fixed DuckDB defaults' in described,described
             assert ' local_plan' not in described,described
-            forced=run(command+['--native-optimizer-rule','join-order=on','--join-strategy','shuffle'])
+            forced=explain_native(command+['--native-optimizer-rule','join-order=on','--join-strategy','shuffle'])
             assert 'CBO left-deep DP' not in forced,forced
             oracle=sql
             for name,path in optimizer_tables:oracle=oracle.replace('business.'+name,'read_parquet('+literal(path)+')')
             expected=db.execute(oracle).fetchall()
             assert query(sql)==[[None if value is None else str(value) for value in row] for row in expected]
-            from test_worker_resources import Worker
-            replay_worker=Worker(binary,root/'join-order-worker','512000000','2').ready()
-            try:
-                for enabled in ('off','on'):
-                    job=root/('join-order-'+enabled)
-                    output=run([binary,'sql',job]+command[2:]+['--native-optimizer-rule','join-order='+enabled,'--worker',replay_worker.endpoint])
-                    (root/('join-order-'+enabled+'.txt')).write_text(output)
-                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
-                    assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(enabled,output)
-                    assert not (job/'execution.context').exists()
-                    assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
-                    if enabled=='on':
-                        saved_plan=(job/'execution.plan').read_bytes()
-                        query_id='unsupported-retired-resume'
-                        replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,replay_worker.endpoint])),capture_output=True,text=True,timeout=30)
-                        (root/'join-order-resume.txt').write_text(replay.stdout+replay.stderr)
-                        assert replay.returncode==2 and 'Usage:' in replay.stderr and 'resume-query' not in replay.stderr,replay
-                        assert (job/'execution.plan').read_bytes()==saved_plan,'resume recompiled CBO graph'
+            for enabled in ('off','on'):
+                job=root/('join-order-'+enabled)
+                output=execute_native(job,command+['--native-optimizer-rule','join-order='+enabled])
+                (root/('join-order-'+enabled+'.txt')).write_text(output)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(enabled,output)
+                assert not (job/'execution.context').exists()
+                assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
+                if enabled=='on':
+                    saved_plan=(job/'execution.plan').read_bytes()
+                    query_id='unsupported-retired-resume'
+                    replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,endpoint])),capture_output=True,text=True,timeout=30)
+                    (root/'join-order-resume.txt').write_text(replay.stdout+replay.stderr)
+                    assert replay.returncode==2 and 'Usage:' in replay.stderr and 'resume-query' not in replay.stderr,replay
+                    assert (job/'execution.plan').read_bytes()==saved_plan,'resume recompiled CBO graph'
 
-            finally:replay_worker.stop()
+
             comparisons=[
                 ("SELECT id FROM business.items WHERE id>=3 AND id<=7",'range'),
                 ("SELECT id FROM business.items WHERE id>100",'empty'),
@@ -2519,7 +2568,7 @@ def main():
                         composition=shlex.split(saved.read_text())[2]
                         source_kind={'tinyint':14,'utinyint':15,'usmallint':16,'uinteger':17,'ubigint':18}[typ]
                         assert 'field 2 "value" '+str(source_kind)+' ' in composition,composition
-                        physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
+                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                         assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -2582,7 +2631,7 @@ def main():
                     record={'sql':sql,'rows':len(actual)}
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                        physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
+                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                         assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -2652,7 +2701,7 @@ def main():
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 if sql in queries[:4]:
                     saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
+                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
                     saved.with_suffix('.txt').write_text(physical)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -2727,7 +2776,7 @@ def main():
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[6],queries[9]):
                     saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
+                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -2795,7 +2844,7 @@ def main():
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[7],queries[10]):
                     saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
+                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -5619,9 +5668,9 @@ def main():
                         elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=[binary,'explain','--native-query',saved,'--partitions','3']
+                command=['--native-query',saved,'--partitions','3']
                 for table,path in mapping.items():command.extend(['--table',table+'='+str(path)])
-                physical=run(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
+                physical=explain_native(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
                 if label=='window':assert 'complete keyed domains after typed composite partition-key Project' in physical,(sql,physical)
                 if label=='computed-outer':assert 'Hash shuffle co-locates complete matching domains' in physical or 'composite equi-key Shuffle' in physical,(sql,physical)
                 if label=='range':assert 'Range Shuffle' in physical,(sql,physical)
@@ -5703,7 +5752,7 @@ def main():
                 assert actual==expected,(sql,actual,expected)
                 bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','broadcast-right'] if hashable else ['auto']:
-                    described=run([binary,'explain','--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=explain_native(['--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     assert hashes==(2 if hashable and strategy=='auto' else 0) and broadcasts==(0 if hashable and strategy=='auto' else 1),(predicate,strategy,described)
@@ -6020,7 +6069,7 @@ def main():
                 sql='SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active '+comparison+' b.active WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id'
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if comparison=='IS NOT DISTINCT FROM' else ['auto']:
-                    described=run([binary,'explain','--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=explain_native(['--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     expected_hash=comparison=='IS NOT DISTINCT FROM' and strategy!='broadcast-right'
@@ -6030,7 +6079,7 @@ def main():
             for table,field,file in typed_keys:
                 sql=typed_join(table,field)
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                described=run([binary,'explain','--native-query',bound,'--table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
+                described=explain_native(['--native-query',bound,'--table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                 hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                 assert hashes==2 and broadcasts==0,(table,field,described)
@@ -6237,7 +6286,7 @@ def main():
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_NATIVE_QUERY '),path
-                run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
+                explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
             query('CREATE SEQUENCE public.cte_inline_calls')
@@ -6290,7 +6339,7 @@ def main():
                         elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 saved=root/('regression-means-'+str(len(evidence))+'.txt');saved.write_text(physical);evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved)})
             for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
                 observed=float(query('SELECT '+function+'(DISTINCT y,x) FROM '+source)[0][0]);expected=db.execute('SELECT AVG('+field+') FROM (SELECT DISTINCT y::DOUBLE y,x::DOUBLE x FROM '+source.replace('business.items',"read_parquet("+literal(typed)+")")+' WHERE x IS NOT NULL AND y IS NOT NULL) p').fetchone()[0]
@@ -6341,7 +6390,7 @@ def main():
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 if partial and 'WHERE false' not in sql:assert 'partial/merge' in physical,(sql,physical)
                 saved=root/('regr-count-'+str(len(evidence))+'.txt');saved.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved),'partial_merge_expected':partial})
@@ -6401,7 +6450,7 @@ def main():
                         elif isinstance(reference,float):assert value is not None and math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
             # Independent positive/negative affine data and PG zero-variance contract.
             finite=query('SELECT CORR(id,2*id),CORR(id,-2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
@@ -6457,7 +6506,7 @@ def main():
                         elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('covariance-'+str(len(evidence))+'.txt');output.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
@@ -6527,7 +6576,7 @@ def main():
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 if not sql.startswith('SELECT DISTINCT NULL::TEXT'):assert 'partial/merge' in physical,(sql,physical)
                 output=root/('local-distinct-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'partial_merge':'partial/merge' in physical,'physical_plan':str(output)})
             query('PREPARE distinct_parameter(integer) AS SELECT DISTINCT $1 AS x,active FROM business.items ORDER BY x NULLS FIRST,active NULLS FIRST')
@@ -6568,7 +6617,7 @@ def main():
                             elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                             else:assert value==str(reference),(sql,value,reference)
                     path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
+                    physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
                     output=root/('multi-group-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'partial_merge':partial,'rows':len(rows),'physical_plan':str(output)})
             for sql in [
                 'SELECT active,label,COUNT(id,MOD(1,id-id)) FROM business.items GROUP BY active,label HAVING COUNT(*)=0',
@@ -6600,7 +6649,7 @@ def main():
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
                 rows=query(sql);assert rows==expected,(sql,rows,expected)
                 path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                described=run([binary,'explain','--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                described=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
                 assert ('partial/merge' in described)==partial,(sql,partial,described)
                 physical=root/('count-partial-'+str(len(evidence))+'.txt');physical.write_text(described)
                 evidence.append({'sql':sql,'rows':rows,'partial_merge':partial,'physical_plan':str(physical)})

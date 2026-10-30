@@ -76,8 +76,8 @@ SQL 的排序、LIMIT、NULL、重复行、字段身份及已登记兼容边界�
 
 查询交接使用 `NativeQuery`，来源读取和 INSERT 目标使用独立的 `SourceBinding`。
 来源绑定只携带名称、Schema 和固定快照，不构造可执行 Scan/Project 图。
-旧 BoundPlan、旧关系 lowering 和历史执行入口退出生产构建；测试需要的旧图构造与
-LocalPlan/Stage 故障 fixture 只链接测试库，不作为查询兼容或回退合同。
+旧 BoundPlan、旧关系 lowering、历史执行入口及其兼容测试库均已删除；
+LocalPlan/Stage 故障 fixture 仅构造当前合同值，不作为查询兼容或回退合同。
 Worker 必须向常驻 master 注册并续租；查询仅由 master 接纳和调度，不提供 CLI 自带
 Coordinator 直派 Worker 或按静态端点建立第二套成员表的入口。
 

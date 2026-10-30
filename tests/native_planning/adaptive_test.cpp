@@ -1,4 +1,4 @@
-#include "raw_query_fixture.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/native_planning/adaptive.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -15,7 +15,9 @@ TableCatalog sources(DataType type={}) {
     auto right=left;right.files={"/does-not-exist/native-adaptive-right.parquet"};return {{"left_source",left},{"right_source",right}};
 }
 NativeTaskFragment hash_join(DataType type={}) {
-    const auto plan=compile_native_sql("SELECT a.k,a.v FROM left_source a JOIN right_source b ON a.k=b.k WHERE a.v>0",sources(type),3);
+    const auto fixed=sources(type);auto query=test::join_query_fixture(fixed,"left_source","right_source");
+    query.native_blocks[0].filter=comparison_expression(">",test::query_column(query,1,"v"),integer_expression(0));
+    const auto plan=compile_native_query(query,fixed,3);
     for(const auto &stage:plan.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin)return *stage.native_fragment;
     throw std::runtime_error("native adaptive fixture did not produce a Hash Join");
 }
@@ -39,19 +41,22 @@ void contracts() {
         bad=original;bad.output_schema[0].type={TypeKind::Boolean};rejects([&]{(void)inspect_native_adaptive_join(bad);});
         bad=broadcast;std::swap(bad.partitioning.broadcast->probe_port,bad.partitioning.broadcast->build_port);rejects([&]{(void)inspect_native_adaptive_join(bad);});
     }
-    for(const auto &sql:std::vector<std::string>{
-        "SELECT k FROM left_source",
-        "SELECT a.k FROM left_source a LEFT JOIN right_source b ON a.k=b.k",
-        "SELECT a.k,count(*) FROM left_source a JOIN right_source b ON a.k=b.k GROUP BY a.k",
-        "SELECT a.k FROM left_source a JOIN right_source b ON a.k=b.k ORDER BY a.k LIMIT 1",
-        "SELECT a.k,row_number() OVER() FROM left_source a JOIN right_source b ON a.k=b.k",
-        "SELECT a.k FROM left_source a JOIN right_source b ON a.k+1=b.k"}){
-        const auto plan=compile_native_sql(sql,sources(),3);
-        check(!inspect_native_adaptive_join(*plan.stages.back().native_fragment),"global/outer/computed native graph was admitted: "+sql);
+    const auto fixed=sources();
+    for(unsigned shape=0;shape<6;++shape){
+        auto query=shape==0?test::scan_query_fixture("left_source",fixed.at("left_source")):
+            test::join_query_fixture(fixed,"left_source","right_source",shape==1?NativeJoinKind::Left:NativeJoinKind::Inner);
+        const auto key=test::query_column(query,1,"k");test::query_outputs(query,{{"k",key}});auto &block=query.native_blocks[0];
+        if(shape==2){block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{}, {}}};test::query_outputs(query,{{"k",key},{"count",test::aggregate_reference({},1,false)}});}
+        if(shape==3){block.order={{key,false,false}};block.has_slice=true;block.limit=1;}
+        if(shape==4){NativeQueryWindow window;window.function="row_number";window.type={};block.windows={window};BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;test::query_outputs(query,{{"k",key},{"row_number",std::make_shared<const BoundExpression>(reference)}});}
+        if(shape==5)block.joins.back().condition=comparison_expression("=",add_expression(key,integer_expression(1)),test::query_column(query,2,"k"));
+        const auto plan=compile_native_query(query,fixed,3);
+        check(!inspect_native_adaptive_join(*plan.stages.back().native_fragment),"global/outer/computed native graph was admitted: "+std::to_string(shape));
         const auto &terminal=*plan.stages.back().native_fragment;
         if(terminal.partitioning.scope==NativePartitionScope::HashJoin || terminal.partitioning.scope==NativePartitionScope::HashJoinAggregate){auto forged=terminal;forged.format_version=18;forged.join_keys=true;forged.partitioning.scope=NativePartitionScope::SkewJoin;forged.partitioning.broadcast.reset();rejects([&]{(void)inspect_native_adaptive_join(forged);});}
     }
-    const auto source_free=compile_native_sql("SELECT 1",{},3);check(!inspect_native_adaptive_join(*source_free.stages[0].native_fragment),"source-free graph became Join candidate");
+    NativeQuery constant;constant.native_query=true;constant.native_query_version=19;constant.native_root=1;constant.relational=LogicalPlan{};constant.native_blocks={NativeQueryBlock{}};test::query_outputs(constant,{{"value",integer_expression(1)}});
+    const auto source_free=compile_native_query(constant,{},3);check(!inspect_native_adaptive_join(*source_free.stages[0].native_fragment),"source-free graph became Join candidate");
 }
 }
 int main(){try{contracts();std::cout<<"PASS native adaptive actual-graph inspection and same-payload Broadcast rebind\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

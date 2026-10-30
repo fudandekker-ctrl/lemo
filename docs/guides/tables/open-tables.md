@@ -46,7 +46,7 @@ cmake -S . -B build -DCSPARK_HUDI_TEST_ORACLE="$PWD/build/hudi-oracle-local/orac
 
 独立 `file-sql` / `hudi-sql` 及直接指定 Worker 的派发入口已退役。业务 SQL 只通过常驻 master；保留的表格式 API、原生写入回调和管理命令不等于已经补齐这些来源的常驻 SQL 接入。
 
-允许多个 `--input`、`--worker`。省略 `--output` 则保留 job 内的 `result.parquet`；新目标已存在时拒绝。文件发布成功不代表存在表事务；源文件在查询期间须保持不变。
+文件表的底层读写 API 继续保留；当前没有接受文件清单或 Worker 地址的独立 SQL 命令。源文件在查询期间须保持不变，文件发布本身不代表表事务提交。
 
 Hudi 建表使用 Avro 用户 Schema，例如：
 
@@ -59,7 +59,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
 
-输入 `--input` 是 SELECT 的来源，`--table` 是目标。未指定输入时从 Hudi 固定读取。操作 ID 不可在另一 job/操作目录复用；表内登记永久绑定操作目录，重放使用原 job 的恢复入口。
+Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永久绑定操作目录。历史 SQL 写入入口已经退出，不能将管理 API 理解为常驻 SQL 写入已接通。
 
 ## 固定读取的实现与成本
 
@@ -89,21 +89,11 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 计算输出、操作记录、表内操作目录登记和读记录均须保留。适配不实现广泛 orphan 删除，也不回收原生文件。CLI 的 Ctrl-C/断线不代表原生写入被撤销；确认 Java 进程已退出后再恢复，状态以原生证据为准。
 
-## 分布式原生 Writer 原型
+## 已退役的分布式写入入口
 
-独立计算命令已退役；查询入口见[SQL 指南](../sql.md)。
+静态 Worker 列表与 `hudi-dispatch` 协调入口已删除，不再提供独立的分布式 SQL 写入命令。历史原型与验证边界见[原工作项](../../work-items/hudi-distributed-writer.md)，不能作为当前部署操作指南。
 
-该入口复用 SELECT 计算结果作为保留输入，再交给一个写入 Stage DAG：hash 分发为两个逻辑分片，两个 WriteTable 任务各自执行原生 `HoodieCreateHandle`，写 Hudi base files 与 direct markers。当前使用静态 `--worker` CLI 入口，不接常驻 Query service 的表写入；需要 2–32 个不同 Worker 地址（当前逻辑写分片固定为 2）；这些进程须能访问相同绝对路径的表、操作目录和相同版本的 Hudi launcher。当前只验证同机 loopback，不支持物理多机或远端文件系统；拒绝已启用 metadata table 索引的目标。
-
-一个协调端 Java 客户端持有操作锁，创建 instant，执行原生 preWrite/inflight 转换并最终 commit。它启动 CLI 的内部 `hudi-dispatch` 来复用现有 NetworkCoordinator 与 Attempt 调度；不启动 Spark。CLI 注入的 Worker 回调只负责调用原生 Worker 写入。Remote v6 仅携带有界、不透明的 native-write context；master 不解释 Hudi timeline 或 write stats，普通 TaskSpec/计算算子及 Catalog publication 契约保持原样。
-
-每个 Attempt 先持久分配独立 UUID file prefix；Worker 持有 epoch 共享文件锁及 Attempt 独占锁，完整关闭原生句柄后保存全量 native write stats、输入摘要、文件摘要和行数。相同 Attempt 在 Worker 内幂等接收；已产生部分写入且没有完整 receipt 的 Attempt 不原地重写。失败后的新 Attempt 使用新 prefix。原生 BLOOM 信息在文件中生成，不更新外部索引。
-
-master 在选择结果前，调用连接器校验 receipt 身份、行数、路径、文件字节与 SHA-256。写入 Stage 完成后，CLI 从调度器选中的完整结果发布精确选择列表；原生协调端逐项重验，检查分片唯一性与总行数，再调用原生 commit/finalize；marker 中未选中 Attempt 的文件交给 Hudi 原生 finalize 清理。原生提交 metadata 仍绑定 operation 和 request，不从成功 RPC 推断提交。
-
-提交与恢复前，连接器用 epoch 独占文件锁封闭旧轮次。若 Worker daemon 已退出但 Java 子进程仍写入，拿不到独占锁就停在 Unknown，不回滚、不提交；必须先等待/终止该写进程。封闭状态持久化后，迟到的旧写入请求被拒绝。恢复用原 `hudi-resume`：先确认 active/archived commit；未提交则在围栏后原生回滚，并从保留输入启动新 instant。恢复不继续旧调度查询，也不跨进程复用旧 WriteStatus；普通 `resume-query` 不是该写入的恢复入口。
-
-这是同机共享目录上的分布式写入原型，仍有显著成本：SELECT 最终结果先物化、写分发阶段保留普通 Parquet 交接和 Coordinator 镜像、适配器读取与校验数据；不是流水线直接落表，也不宣称性能或 JVM 内存受 Worker DuckDB 预算控制。仍无推测执行、并发原生写者、MOR、分区、PG 直接 DML 或 HA。实际验证见[分布式写入交付记录](../../work-items/hudi-distributed-writer.md)。
+原生表输出回调和管理 API 保留。对历史操作，status/abort 继续按原生持久证据确认；未完成的旧分布式操作不重新调度或恢复执行，resume 会明确拒绝。已确认提交的回执仍是确认依据，不能因查询入口退役而删除操作现场。
 
 ## 未完成功能与待验证事项
 
@@ -111,7 +101,7 @@ master 在选择结果前，调用连接器校验 receipt 身份、行数、路�
 
 | 事项 | 当前状态 | 后续完成条件 |
 |---|---|---|
-| 常驻 Catalog/PG 入口 | Hudi 与文件表为 CLI 原型，未自动接 resident Catalog；PG 业务 INSERT 仍拒绝 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
+| 常驻 Catalog/PG 入口 | 旧独立 SQL 原型已退出；Hudi 与文件表未自动接 resident Catalog；PG 业务 INSERT 仍拒绝 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
 | 物理多机及远端存储 | Hudi 仅同机共享绝对路径；本地文件锁不能外推成跨机器围栏 | 选定存储与原生锁/协调机制，处理旧 Worker 活写、网络分区及提交未知，原生引擎复验 |
 | 写入交接成本 | 先产生 SELECT 结果，再 hash 分发；普通 Parquet 与 Coordinator 镜像仍存在；固定两个逻辑写分片 | 在既有 Stage/Attempt 边界内减少物化与镜像、明确任务粒度；保持有效选择、错误与恢复语义，测量成本后再声明性能 |
 | Hudi 格式扩展 | MOR、分区、upsert/delete/overwrite、Schema 演进、DECIMAL/嵌套类型未接入；metadata table 索引目标拒绝分布式写入 | 每项单独确定原生 API、索引/日志/维护副作用、Schema 与算子支持，使用原生引擎双向验证 |

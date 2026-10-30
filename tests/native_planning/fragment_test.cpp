@@ -1,6 +1,9 @@
 #include "cspark/plan/native_query.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/native_planning/range.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -1949,8 +1952,70 @@ void native_query_compile_contracts() {
 }
 }
 
+void optimizer_contract(){
+    cspark::NativeOptimizerOptions options;duckdb::DBConfig config;
+    cspark::apply_native_optimizer_options(config,options,false);
+    require(config.IsOptimizerDisabled(duckdb::OptimizerType::WINDOW_SELF_JOIN) &&
+        config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
+        !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
+    const std::vector<std::pair<std::string,duckdb::OptimizerType>> rules{
+        {"filter-pushdown",duckdb::OptimizerType::FILTER_PUSHDOWN},{"unused-columns",duckdb::OptimizerType::UNUSED_COLUMNS},
+        {"join-order",duckdb::OptimizerType::JOIN_ORDER},{"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
+        {"top-n",duckdb::OptimizerType::TOP_N}};
+    for(const auto &[name,type]:rules){
+        cspark::set_native_optimizer_rule(options,name,false);cspark::apply_native_optimizer_options(config,options,false);
+        require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
+        cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options,false);
+        require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
+    }
+    cspark::apply_native_optimizer_options(config,options,true);
+    require(config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER) &&
+        config.IsOptimizerDisabled(duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE),"explicit on bypassed right-build protection");
+    require(cspark::describe_native_optimizer_options(options,true).find("mandatory right-build protection")!=std::string::npos,
+        "effective native optimizer protection was hidden");
+    bool rejected=false;try{cspark::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
+    require(rejected,"legacy rule was falsely mapped to a native optimizer stage");
+}
+
+void owned_range_contracts() {
+    using namespace cspark;
+    TableDefinition source;source.schema={{1,"k",{},true},{2,"v",{TypeKind::Varchar},true}};source.files={"/missing/range-a.parquet","/missing/range-b.parquet"};const TableCatalog fixed{{"events",source}};
+    auto query=test::scan_query_fixture("events",source);const auto k=test::query_column(query,1,"k"),v=test::query_column(query,1,"v");
+    test::query_outputs(query,{{"label",v},{"original_key",k}});query.native_blocks[0].order={{k,true,true},{v,false,false}};
+    const auto plan=compile_native_query(query,fixed,3);
+    require(plan.stages.size()==4 && plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::RangeSort && plan.stages.back().tasks.size()==3,"terminal RangeSort did not preserve four-stage ordered layout");
+    size_t roles=0;for(const auto &stage:plan.stages)if(stage.native_fragment->range){++roles;require(native_task_protocol(*stage.native_fragment)==28,"Range graph bypassed Task28 gate");duckdb::DuckDB db(nullptr);duckdb::Connection receiver(db);require(bool(restore_native_task_plan(receiver,*stage.native_fragment).root),"fresh Range fragment restore failed");}
+    require(roles==3 && plan.stages.back().native_fragment->output_schema.size()==2 && plan.stages.back().native_fragment->output_schema[0].name=="label","range roles or public projection changed");
+    auto forged=*plan.stages.back().native_fragment;forged.range->keys[0].descending=!forged.range->keys[0].descending;bool rejected=false;try{duckdb::DuckDB db(nullptr);duckdb::Connection receiver(db);(void)restore_native_task_plan(receiver,forged);}catch(const std::exception &){rejected=true;}require(rejected,"Range metadata forged actual order flags");
+    const auto &route=*plan.stages[2].native_fragment;duckdb::DuckDB db(nullptr);duckdb::Connection receiver(db);
+    receiver.context->RunFunctionInTransaction([&]{auto genuine=native_range_bucket_function(duckdb::LogicalType::BIGINT);duckdb::ScalarFunction fake(genuine.GetName(),{duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT,duckdb::LogicalType::BOOLEAN,duckdb::LogicalType::BOOLEAN},duckdb::LogicalType::BIGINT,[](duckdb::DataChunk &,duckdb::ExpressionState &,duckdb::Vector &){});duckdb::CreateScalarFunctionInfo info(std::move(fake));duckdb::Catalog::GetSystemCatalog(*receiver.context).CreateFunction(*receiver.context,info);});
+    rejected=false;try{(void)restore_native_task_plan(receiver,route);}catch(const std::exception &){rejected=true;}require(rejected,"same private function name impersonated registered Range factory");
+    auto single=fixed;single["events"].files.resize(1);
+    auto ordered=query;test::query_outputs(ordered,{{"k",k}});ordered.native_blocks[0].order={{k,false,false}};
+    const auto complete=compile_native_query(ordered,single,3);
+    for(const auto &stage:complete.stages)require(!stage.native_fragment->range,"single complete parent acquired unnecessary Range stages");
+    auto nested=query;nested.native_blocks[0].has_slice=true;nested.native_blocks[0].limit=5;
+    NativeQueryBlock consumer;consumer.inputs={{0,1,"n",nested.native_blocks[0].output_schema}};consumer.joins={{1,0,0,NativeJoinKind::Inner,{}}};consumer.join_root=1;
+    const auto key=bind_column(1,"n",consumer.inputs[0].schema,"original_key");consumer.projections={{"original_key",key}};consumer.output_schema={{1,"original_key",key->type,key->nullable}};consumer.filter=comparison_expression(">",key,integer_expression(0));nested.native_blocks.push_back(consumer);nested.native_root=2;nested.relational->output_schema=consumer.output_schema;
+    const auto filtered=compile_native_query(nested,fixed,3);for(const auto &stage:filtered.stages)require(!stage.native_fragment->range,"derived ORDER unexpectedly acquired terminal Range contract");
+}
+
+void owned_join_key_contracts() {
+    using namespace cspark;
+    for(const auto &type:std::vector<DataType>{{TypeKind::Varchar},{TypeKind::Decimal,12,3},{TypeKind::Double},{TypeKind::Float},{TypeKind::Boolean},{TypeKind::Date},{TypeKind::Time},{TypeKind::Timestamp},{TypeKind::TimestampTz},{TypeKind::Uuid},{TypeKind::Blob}}){
+        TableDefinition source({"/missing/left-a.parquet","/missing/left-b.parquet"},{{1,"k",type,true}});
+        auto right=source;right.files={"/missing/right-a.parquet","/missing/right-b.parquet"};const TableCatalog fixed{{"a",source},{"b",right}};
+        auto query=test::join_query_fixture(fixed,"a","b");NativePlanningOptions shuffle;shuffle.join_strategy=JoinStrategy::Shuffle;
+        const auto plan=compile_native_query(query,fixed,3,shuffle);const auto &fragment=*plan.stages.back().native_fragment;
+        require(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.join_keys && fragment.format_version==17,"direct same-type broad Join key lost actual Task26 proof");
+    }
+}
+
 int main() {
     try {
+        optimizer_contract();
+        owned_range_contracts();
+        owned_join_key_contracts();
         roundtrip_contracts();
         intermediate_batches_contract();
         rejection_contracts();

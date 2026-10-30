@@ -396,6 +396,6 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 SQL 测试入口的变体。旧 Task/Stage SQL payload、专用操作枚举、旧模分区规则及 v1 Task/Result、v1/v2/v4 执行计划读取已移除。`tests/task_plan_fixture.hpp` 仅构造现有 LocalPlan、端口和 TableOutput 值，不解析 SQL，也不拥有执行器；资源、取消、重试、失联、Shuffle 修复与发布测试均使用当前合同。进程故障宿主仍可注入退出/信号，执行时调用同一生产代码。`cli/worker_host.cpp` 由 cspark_entry 单独编译并链接生产 Worker，CLI 与测试进程宿主共用同一启动组合，不重复编译该源文件。
 
-`compile_native_sql` 及直接 DuckDB SQL 准入器位于 `tests/native_planning/raw_query_fixture.*`，只由显式需要的原生规划参考测试链接。生产原生规划仅接收 PG-owned NativeQuery；参考解析器库按明确目标清单链接，不再按可执行文件名称统一附加。
+测试专用 `native_entry_fixture`、`compile_native_sql` 及手写 DuckDB SQL 准入器均已删除。PG 测试的计划说明调用生产 master 的 ExplainPlan；策略重放启动生产 master 与 join-worker，并用 cluster-sql 提交。Join、扫描和 AQE 合同测试构造显式 NativeQuery，调用当前生产编译器。少数 DuckDB 内核专用函数的 Stage 切分测试直接构造内核计划，不提供 SQL 准入、CLI 或查询提交入口。`tools/catalog.py` 仅解析挂接元信息，使用 SourceBinding 导出格式，不再拼装查询执行命令。
 
 旧 `CSPARK_INSERT_CONTEXT`、InsertRecoveryContext 及其保存/读取、发布回调只剩自测，已与 cspark_legacy_entry_fixture 一并删除。原生表输出的计算/目标 Schema 分离、端口、字段 ID、格式往返和拒绝边界由 native_insert_contract 测试直接使用生产 master/native_planning 核对，不依赖旧规划器或事务恢复夹具；常驻 INSERT 的真实提交与持久回执仍由原有生产实现负责。

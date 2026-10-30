@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve mounted authorities and execute an explicitly supplied owned plan; never compile SQL."""
+"""Resolve mounted Catalog metadata for resident frontend source mappings."""
 import argparse
 import json
 import os
@@ -31,22 +31,23 @@ def internal_binding(binary, endpoint, table, storage, extensions, source):
     wire = subprocess.run([str(binary), 'catalog-export', endpoint, table, storage,
                            str(extensions), source], text=True, capture_output=True, check=True).stdout
     lines = wire.splitlines()
-    if lines[:2] != ['CSPARK_BOUND_PLAN 1', 'semantics 1']:
-        raise ValueError('unsupported Catalog export')
-    identity = shlex.split(lines[3])
-    if identity[:2] != ['snapshot','1'] or len(identity) != 6:
-        raise ValueError('Catalog export must be pinned')
-    snapshot = dict(zip(('table_id','catalog_revision','metadata_uri','snapshot_id'),
-                        (identity[2], int(identity[3]), identity[4], int(identity[5]))))
-    header = shlex.split(lines[4])
-    if len(header) != 2 or header[0] != 'schema':
-        raise ValueError('invalid exported schema')
+    header = shlex.split(lines[0]) if lines else []
+    if len(header) != 4 or header[:2] != ['CSPARK_SOURCE_BINDING','1'] or header[2] != source:
+        raise ValueError('unsupported Catalog source binding')
+    count = int(header[3])
+    if not 1 <= count <= 1600 or len(lines) != count + 2:
+        raise ValueError('invalid Catalog source dimensions')
     fields = []
-    for line in lines[5:5+int(header[1])]:
-        tag, field_id, name, kind, precision, scale, nullable = shlex.split(line)
-        if tag != 'field' or int(kind) not in KINDS or precision != '0' or scale != '0' or nullable not in ('0','1'):
+    for line in lines[1:1+count]:
+        field_id, name, kind, precision, scale, nullable = shlex.split(line)
+        if int(kind) not in KINDS or precision != '0' or scale != '0' or nullable not in ('0','1'):
             raise ValueError('source descriptor does not support exported field type')
         fields.append({'field_id':int(field_id), 'name':name, 'type':KINDS[int(kind)], 'nullable':nullable=='1'})
+    identity = shlex.split(lines[-1])
+    if len(identity) != 5 or identity[0] != '1':
+        raise ValueError('Catalog source binding must be pinned')
+    snapshot = dict(zip(('table_id','catalog_revision','metadata_uri','snapshot_id'),
+                        (identity[1], int(identity[2]), identity[3], int(identity[4]))))
     return snapshot, fields
 
 
@@ -100,25 +101,6 @@ def resolve(config, source, binary, extensions):
             'catalog_table':remote_name if kind=='internal' else None}
 
 
-def execution_args(binding, binary, extensions, plan, job=None, workers=(), partitions=2, historical=False):
-    command = [str(binary), 'sql', str(job)] if job else [str(binary),'explain']
-    command += ['--historical-bound-plan' if historical else '--bound-plan',str(plan),'--storage',binding['storage'],'--extensions',str(extensions),
-                '--partitions',str(partitions)]
-    if binding['kind']=='internal':
-        command += ['--catalog',binding['catalog_endpoint'],'--catalog-table',binding['catalog_table']]
-        # The execution registration uses the SQL-facing source name, whereas
-        # Catalog load uses namespace.table; backend supports an explicit alias.
-        command[-1] = binding['source']+'='+binding['catalog_table']
-    elif binding['kind']=='iceberg':
-        command += ['--external-iceberg',binding['source']]
-    else:
-        raise ValueError('unknown binding kind')
-    if job:
-        for worker in workers:
-            command += ['--worker',worker]
-    return command
-
-
 def main():
     def interrupt(*_):
         raise SystemExit(143)
@@ -129,25 +111,11 @@ def main():
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--extensions', type=Path, default=ROOT/'.deps/duckdb_extensions')
     parser.add_argument('--output', required=True, type=Path, help='Fresh evidence directory')
-    plans = parser.add_mutually_exclusive_group()
-    plans.add_argument('--bound-plan',type=Path,help='Native owned plan; no SQL compilation')
-    plans.add_argument('--historical-bound-plan',type=Path,help='Explicit historical artifact execution')
-    parser.add_argument('--execute', action='store_true')
-    parser.add_argument('--worker', action='append', default=[])
-    parser.add_argument('--partitions',type=int, default=2)
     args = parser.parse_args()
-    bound_plan = args.bound_plan or args.historical_bound_plan
-    if args.execute and (not bound_plan or not args.worker):
-        parser.error('--execute requires a bound plan and Worker endpoints')
     args.output.mkdir(parents=True, exist_ok=False)
     config_text = sys.stdin.read() if str(args.config) == '-' else args.config.read_text()
     binding = resolve(json.loads(config_text), args.table, args.binary.resolve(), args.extensions.resolve())
     (args.output/'binding.json').write_text(json.dumps(binding,indent=2)+'\n')
-    if bound_plan:
-        plan = args.output/'plan.bound'
-        plan.write_bytes(bound_plan.resolve().read_bytes())
-        subprocess.run(execution_args(binding,args.binary.resolve(),args.extensions.resolve(),plan,
-                                     args.output/'query' if args.execute else None,args.worker,args.partitions,historical=bool(args.historical_bound_plan)),check=True)
     print(json.dumps({'binding':str(args.output/'binding.json'), 'kind':binding['kind'],
                       'pg_relation':'"'+binding['mapping']['pg_schema'].replace('"','""')+'"."'+binding['mapping']['pg_relation'].replace('"','""')+'"'}))
 
