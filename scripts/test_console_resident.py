@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import signal
 import socket
 import subprocess
@@ -92,7 +93,7 @@ class Fixture:
             if detail['status'] not in ('queued','planning','running'):return detail
             time.sleep(.03)
         raise AssertionError('SQL deadline')
-    def close(self):
+    def close(self, *, succeeded=False):
         if self.server and self.server.poll() is None:self.server.terminate();self.server.wait(timeout=15)
         if self.pg_started:
             subprocess.run([sys.executable,str(ROOT/'scripts/pg_frontend.py'),'stop',str(self.frontend)],env=self.environment,capture_output=True,timeout=15)
@@ -101,6 +102,7 @@ class Fixture:
         for log in self.logs:log.close()
         try:self.socket.rmdir()
         except OSError:pass
+        cleanup_frontend(self.root, self.frontend, succeeded=succeeded)
 
 
 def main():
@@ -194,7 +196,7 @@ def main():
         passed.append('Web shutdown leaves catalog, frontend, master and Workers alive and queryable')
         report={'status':'passed','cases':passed,'artifacts':str(fixture.root)}
         (fixture.root/'result.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print(json.dumps(report,ensure_ascii=False))
-    finally:fixture.close()
+    finally:fixture.close(succeeded=sys.exc_info()[0] is None and not args.preview)
 
 
 if __name__=='__main__':main()

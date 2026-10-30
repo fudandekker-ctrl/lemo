@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,7 @@ def main():
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'submit_and_fetch_response_replay':True,'unknown_submit_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG real Catalog fixed context/head race, stable IDs, cached snapshot/schema policy and Submit/Fetch response loss',root)
     finally:
+        body_ok = sys.exc_info()[0] is None
         for client in clients:
             try:client.close()
             except Exception:pass
@@ -179,4 +181,5 @@ def main():
             try:process.wait(timeout=5)
             except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
         for log in logs:log.close()
+        cleanup_frontend(root, frontend, succeeded=body_ok)
 if __name__=='__main__':main()

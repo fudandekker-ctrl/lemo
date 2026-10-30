@@ -14,6 +14,7 @@ import shlex
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import socket
 import struct
 import subprocess
@@ -8246,6 +8247,7 @@ def main():
                 try:p.wait(timeout=5)
                 except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
             for log in logs:log.close()
+            cleanup_frontend(root, frontend, succeeded=body_ok)
             cleanup_ok=True
         finally:
             timing_finish(body_ok,cleanup_ok)

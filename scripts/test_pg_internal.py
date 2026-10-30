@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import shlex
 import shutil
 import signal
@@ -458,6 +459,7 @@ def main():
             assert not master_proxy.errors, master_proxy.errors
             print('PASS resident native reads/INSERT, command counts, parameters, ACL, replay, cancellation and unknown confirmation')
     finally:
+        body_ok = sys.exc_info()[0] is None
         if client:
             try:
                 client.close()
@@ -473,6 +475,7 @@ def main():
                 process.wait(timeout=10)
         for log in logs:
             log.close()
+        cleanup_frontend(root, frontend, succeeded=body_ok)
 
 
 if __name__ == '__main__':
