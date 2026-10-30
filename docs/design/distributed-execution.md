@@ -2,16 +2,32 @@
 
 本文细化[总体设计](README.md)。Dataset/RDD 数据描述以[分层设计](data-description.md)为准；当前编码见[协议参考](../reference/protocols/execution-plan.md)。
 
+## 阅读导航
+
+| 阅读目的 | 入口 |
+|---|---|
+| 查看 Shuffle 的行为和失败条件 | [功能契约](#shuffle-functional-contract)、[块生命周期](#块输入副本与读取许可的生命周期) |
+| 查看组件、权威与数据链路 | [Shuffle 架构与问题](#shuffle-architecture) |
+| 查看 Hash/Range 分桶、文件布局和 Writer | [分桶边界](#shuffle-partition-boundaries)、[物化容器](#shuffle-materialization)、[Writer](#shuffle-writer-evolution) |
+| 区分当前物化与未来流式 | [Exchange 模式](#exchange-的两种执行模式) |
+| 理解 Dataset/RDD、Stage 与输入绑定 | [公共模块与计算模型](#9-公共模块与核心抽象)、[Stage 边界](#dependencyexchange-与-stage采用-spark-机制)、[物化绑定](#分区读取与物化绑定) |
+| 查上游依据和测试范围 | [实现与证据索引](#shuffle-evidence)；字段和网络预算见[集群协议](../reference/protocols/cluster.md)、[transport](../reference/protocols/transport.md) |
+
 <a id="8-shuffle"></a>
 ## Shuffle
 
-Shuffle 职责为中间数据写入、完整发布、存储与索引、范围读取、统计和释放。默认控制能力在 master 侧、数据能力在 worker 侧；第三方实现通过相同契约接入。计算数据路径为 Worker → Shuffle 数据服务 → Worker；master 不常规中转或全量镜像 Shuffle 数据。同机可走本地快路径。
+Shuffle 职责为中间数据写入、完整发布、存储与索引、块集合读取、统计交接和释放。当前控制能力在 master 侧，数据能力内置于 Worker；计算数据路径为生产 Worker 的 artifact 服务 → 消费 Worker，master 不常规中转或全量镜像中间 payload。尚无独立 Shuffle 服务、已冻结第三方插件 ABI 或自动同机直读快路径；当前普通中间块即使同机也沿已绑定的 RPC 地址下载。
 
-读写契约区分逻辑数据身份与当前位置，并表达 Exchange、生产 Attempt、桶及可独立读取边界。读取范围承接多个桶合并，以及桶内生产者输出或独立段的部分读取；具体实现能力和最小粒度须明确，不假设任意字节范围均可解码。
+读写契约区分逻辑数据身份与当前位置，并表达 Exchange、生产 Attempt、桶及可独立读取边界。当前读取范围组合生产者集合与桶集合，最小粒度是一个生产 Attempt 在某端口/桶的完整 Parquet payload。Consolidated 容器中的区间仍代表完整 payload，不支持任意桶内字节切分；未来独立可解码段须另行设计。
 
-Worker 对下载并发和输入暂存分别准入：同一数据重试或主位置回退复用原读取许可，完整文件暂存预留覆盖下载到最后一个本地消费者退出。取消及异常须先停止并等待在途读取，再删除私有输入并归还预算；删除失败不能当作容量已释放。消费者输入副本与生产者的有效 Shuffle 输出生命周期分别管理，输入清理不撤销输出选择权威。
+Worker 对下载并发和输入暂存分别准入：成功地址的读取许可覆盖下载和摘要校验；主位置失败先释放原许可，再按备用地址实际端点重新申请全局/每 owner 许可。完整文件暂存预留覆盖下载到最后一个本地消费者退出。取消及异常须先停止并等待在途读取，再删除私有输入并归还预算；删除失败不能当作容量已释放。消费者输入副本与生产者的有效 Shuffle 输出生命周期分别管理，输入清理不撤销输出选择权威。
 
-master 调度选择有效 Attempt；Shuffle 保存并提供数据及统计；AQE 决定下游读取映射。统计仅将已选完整输出计入有效规模，不合计失败和重复 Attempt。空结果与未知统计分开。
+<a id="shuffle-functional-contract"></a>
+### Shuffle 功能契约
+
+本节维护可观察的数据、失败与生命周期行为；下节说明实现组件及架构机制，详细布局和预算分别在后续专节与协议参考维护。
+
+master 调度选择有效 Attempt；Shuffle 提供布局及块访问，OutputTracker 持有选中输出与派生有效统计；AQE 决定下游读取映射。统计仅将已选完整输出计入有效规模，不合计失败和重复 Attempt。空结果与未知统计分开。
 
 运行期间的依赖修复、已终结结果的交付故障与 master 重启分别处理。暂停 Portal 时计算可能已终结，不能用删除终态记录模拟运行中故障。依赖修复依据当前内存图和有效选中输出；master 退出后未完成查询失败，旧日志、计划和结果文件不能授权接管。
 
@@ -28,6 +44,57 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 广播 payload 的并发下载归并、字节/条目准入与消费租约属于 Worker 输入准备；容量不足可回退原读取路径。副本清理必须晚于全部本地消费者退出，删除失败不能归还容量。查询关闭沿既有协调围栏组织，不另建来源选择或查询终止权威；payload 复用与节点内 Join hash table 复用分别表述。
 
 任务结束不等于 Shuffle 可释放，查询协调根据依赖及恢复需要组织释放。Worker 失联不直接证明独立 Shuffle 数据丢失；输出不可用时向 master 报告，由执行层组织重算。Shuffle 不决定表事务、Join 策略或任务拆并算法。
+
+<a id="shuffle-architecture"></a>
+### Shuffle 架构与端到端交接
+
+```mermaid
+flowchart TD
+    P[master 规划：Exchange / 桶域 / ProducerPartition] --> SM[ShuffleManager：布局与生命周期]
+    W[生产 Worker：批次 Writer / 完整候选 / artifact 发布] --> TS[TaskScheduler：验收并选择 Attempt]
+    TS --> OT[OutputTracker：唯一有效输出与位置 / 摘要 / 统计]
+    SM --> BR[ShuffleBlockResolver]
+    OT --> BR
+    BR --> C[Coordinator：固定 RemoteTask 输入及摘要]
+    C --> R[消费 Worker：缓存 / 暂存 / ShuffleReader]
+    W -->|完整逻辑块的 gRPC Download| R
+    R --> E[固定 LocalPlan / DuckDB]
+    R -->|带输入编号的 FetchFailed| DAG[DAG：核对当前生产者并修复依赖]
+    DAG --> OT
+```
+
+| 层次与源码 | 拥有的状态和架构边界 |
+|---|---|
+| 规划与任务协议 | Exchange 身份、Schema、桶域及生产者引用属于工作定义；ProducerPartition 不预先指定某次 Attempt 或当前位置 |
+| [ShuffleManager / Resolver](../../src/master/query/shuffle_manager.cpp) | 查询级布局登记及 Active→Retiring→Released；按 Exchange 校验生产者/桶，解析完整块。Manager 不保存第二份选中输出，不执行远端删除 |
+| [OutputTracker](../../src/master/query/output_tracker.cpp) | 保存已选完整 Attempt、Worker 归属、逻辑块位置/字节/摘要及派生统计。Worker 成功、存储路径存在均不能自行登记为有效选择 |
+| [StageOutputTracker](../../src/master/query/stage_outputs.cpp) / [Coordinator](../../src/master/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；正常主路径逐 ProducerPartition 调用 Resolver.block，构造 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。range API 提供完整块组合，不等于当前所有输入都经该 API 批量绑定 |
+| [Worker Writer](../../src/worker/duckdb_shuffle_writer.cpp) / [物化存储](../../src/worker/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 返回与 manifest 同序的位置索引，Direct 保留文件，Consolidated 使用容器区间。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
+| [ShuffleReader / ReadBudget / Cache](../../src/worker/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
+| [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
+
+正常读取按如下顺序交接：生产端完整候选及服务发布 → 调度选择完整 Attempt → Tracker 登记 → 依赖就绪及消费任务绑定 → Worker 下载/长度与选中摘要核对 → LocalPlan 消费。普通远程文件先写下载临时文件，成功后改名；完整字节和内容摘要都合格才接受输入。缓存命中只省重复下载，不改变逻辑消费次数或输出权威。
+
+备用位置只用于同一选中块：Reader 支持 RemoteFile 的主/备用地址，但正常中间输出不自动创建 master 镜像，也未部署自动多副本服务。存在 fallback 字段不表示每块都具备备用副本。读取失败先保留输入索引交给 DAG，DAG 对照当前生产者及失效关系，Shuffle 层不自行选择另一个 Attempt；已完成下游不因上游随后失效而回滚。
+
+AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputTracker 更新有效任务时先构造修订 ShuffleManager，再沿原安装路径更新 Tracker、Manager 和计划。它不是跨多个对象的持久原子事务，异常安装边界由[master AQE 设计](master.md#adaptive-plan-evolution)维护，不在 Shuffle 层引入另一套恢复权威。
+
+当前没有按 Stage 或逐块引用计数提前回收生产输出；查询清理先停止消费者和重试，再组织 Worker close、文件读者排空及 Manager/Tracker 释放。Manager 的 release 清内存布局，既不证明远端文件已删除，也不清除独立结果租约。输入副本删除、生产输出释放和 master 选中引用失效分别处理。
+
+固定上游机制与保留差异由[源码依据](#固定上游实现依据与保留差异)和[批次分桶对照](#shuffle-partition-boundaries)维护。本次检查本仓库主链路和测试源码，未重新读取 Spark/DuckDB 上游实现，未迁移或验证 External Shuffle Service、Spark 全套 sorter/spill、任意段读取或网络流式 Exchange。
+
+#### Shuffle 代码问题与待验证项
+
+以下区分当前限制与静态性能/清理风险；未据此认定已经复现数据错误，不修改运行代码。
+
+| 问题或限制 | 已核对事实与影响 | 后续证据需求 |
+|---|---|---|
+| 块数量与请求放大 | 每生产 Task 的每桶是独立完整 Parquet 块，含空桶文件；Consolidated 只减少物理文件数，仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及绑定/解码耗时；range 解析还会构造完整块结果集合 |
+| 同机复制及大输入准入 | 当前 Reader 统一 RPC 下载，没有自动本地直读；私有输入仍整任务预留，管线提前删文件不增量归还额度 | 同机网络/磁盘复制、单任务输入超限和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
+| 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 先写全桶再复制，缓冲 Writer、容器和独立结果保留有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |
+| 摘要重复读取 | 输出元数据按块读取计算摘要，消费端下载后再读本地文件核对；默认只有明确缓存资格的输入复用 payload | 多消费者、高扇出与宽块下的摘要 CPU/磁盘开销；不能为优化去掉选中摘要校验或用过期缓存遮蔽损坏 |
+| 清理扫描及删除反馈 | transport.erase_artifacts 按前缀遍历整个对象表；Consolidated 临时目录析构删除使用 error_code 且忽略失败 | 大对象表下锁持有与关闭延迟，删除失败后的诊断及重试；撤销成功不能替代远端物理删除确认 |
+| 读许可和等待公平性 | 每任务创建有界读取线程，Worker 共享全局/owner 许可；等待靠条件变量和周期取消检查，没有显式公平队列 | 多任务、多 owner、慢 owner 与缓存 loading 场景的进展、取消和线程数；不从局部预算推导全链路无饥饿 |
 
 <a id="shuffle-partition-boundaries"></a>
 ### 分区身份、批次分桶与引擎适配
@@ -95,7 +162,7 @@ Consolidated 的发布顺序为：
 
 合并失败或取消不发布成功结果，不把部分容器计入有效统计。rename 前的 staging 由合并调用清理；rename 后的文件和剩余候选由原查询/Attempt 目录生命周期负责。输出未选中时，不启动消费者。重复提交继续由既有同 Attempt canonical 请求幂等机制处理，不重新合并或覆盖数据。
 
-文件服务的 `publish_segment` 只接受服务端登记的边界，客户端仍按原 key 和完整逻辑块长度下载，不能自行指定容器 offset。请求读取前检查区间仍在文件内，发送仅覆盖该块；原 artifact reader 计数、撤销与排空同样覆盖区间。Worker 元数据摘要按相同区间重新计算 SHA-256，保留原固定文件稳定性和取消检查，不用缓存摘要遮蔽损坏。
+文件服务的 `publish_segments` 在发布时校验并登记全部服务端区间；Download 客户端仍按原 key 和完整逻辑块长度下载，不能自行指定容器 offset。请求读取前检查区间仍在文件内，发送仅覆盖该块；原 artifact reader 计数、撤销与排空同样覆盖区间。Worker 元数据摘要按相同区间重新计算 SHA-256，保留原固定文件稳定性和取消检查，不用缓存摘要遮蔽损坏。
 
 结果保留沿同一位置索引校验块，在 `session/results` 固定容器 inode；下载只暴露对应块，查询普通输出删除不影响保留。整容器占用的预算及租约规则以[集群协议](../reference/protocols/cluster.md)为准。多个逻辑块共享存储不改变失效权威：容器丢失可导致多个块不可读，FetchFailed 仍携带原输入编号，由现有 DAG 撤销相应生产 Attempt 并重算，不在存储层选择备用 Attempt。
 
@@ -305,3 +372,19 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 ### 文件读取的完整性与备用副本
 
 所有正常 Exchange 输入都携带选中输出摘要，独立于广播缓存资格。文件 Reader 先下载并核对字节数/摘要，验证成功才接受该地址。主地址的传输失败或摘要不符均可沿已有 fallback 地址读取，仍要求同一选中输出摘要；失败地址释放读取许可后再申请备用地址许可。两个地址均失败保留原输入索引的 FetchFailed，交给原 DAG 恢复，不选择其他 Attempt 或改变输出权威。取消优先于备用读取。普通来源无选中输出摘要时保持既有传输检查，不因此获得选中 Shuffle 块证明。详见[摘要回退修复](../work-items/shuffle-digest-fallback.md)。
+
+
+<a id="shuffle-evidence"></a>
+## 实现与证据索引
+
+| 主题 | 详细来源与适用范围 |
+|---|---|
+| 当前组件与数据交接 | [架构源码表](#shuffle-architecture)，不以历史首片描述覆盖当前能力 |
+| 分区身份和批次行索引 | [分桶源码对照](#shuffle-partition-boundaries)，区分 Spark 跨批次 sorter 与本项目单批 selection |
+| 文件容器与 Writer | [固定上游依据](#固定上游实现依据与保留差异)、[Writer 机制与测试入口](#shuffle-writer-evolution)；保留 DuckDB 2.0.0 和 Spark v4.0.1 各自作用域 |
+| 原生计划接入反例 | [历史取证边界](#原生计划接入约束与历史源码依据)，旧 DuckDB 缺陷不自动推广到当前版本 |
+| 性能对照口径 | [Shuffle 计量指南](../testing/benchmarking.md#shuffle-storage-comparison)；文件数减少不等于整体收益 |
+
+### 测试源码覆盖与未验证范围
+
+测试源码入口：[dataset](../../tests/master/dataset_test.cpp) 的 Exchange 登记、块范围、Broadcast 完整域与 retire/release；[worker_local_plan](../../tests/worker/local_plan_test.cpp) 的摘要回退、输入索引、取消、缓存和管线；[shuffle_materialization](../../tests/worker/shuffle_materialization_test.cpp) 的 Direct/Consolidated 布局与结果保留。分桶和 Writer 场景另见后续专节，运行中恢复还需相应 network_cluster/scheduler_retry 场景。上述说明测试意图，不代表当前制品已执行通过，也不构成规模性能、完整故障矩阵或物理多机验收。

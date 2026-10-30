@@ -4,7 +4,7 @@ Web 是已部署 cspark 服务的客户端，只展示状态、浏览表、提�
 
 ## 连接已有服务
 
-先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `cspark-metadata` 的 `CSPARK_METADATA 1` 接口，与 master 的 `--metadata` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
+先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `cspark-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--metadata` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
 
 ```sh
 CSPARK_GRPC_PYTHON=build/generated python3 tools/console/server.py \
@@ -40,21 +40,19 @@ master 最近保留最多 16 个已释放查询的内存观测快照，同时最
 ## 验证与独立示例集群
 
 ```sh
-python3 scripts/check_module_boundaries.py
-python3 -m py_compile tools/console/server.py tools/console/resident.py tools/console/diagnostics.py
-node --check tools/console/web/app.js
-.deps/iceberg-tools/bin/python scripts/test_console_resident.py \
-  --metadata /absolute/cspark-metadata --binary build/cspark \
-  --pg-deps .deps/pg-portal --pg-module build/cspark_pg.so
+python3 scripts/run_tests.py --tests console_resident module_boundaries --list
+python3 scripts/run_tests.py --tests console_resident module_boundaries
 ```
+
+统一 runner 负责依赖来源预检、构建及测试环境，不直接运行独立测试脚本绕过它。
 
 测试脚本显式部署独立 catalog、master、worker、frontend 后，再启动 Web 验证。它检查原生 PG 查询、同一 postmaster、任务/历史关联、外部 PG 查询可观测、Web 退出后集群仍存活，并最终清理自己的测试服务。测试数据初始化仅在独立 fixture 中使用历史私有编译入口；Web 路径从不使用它。旧测试脚本名 `test_console.py` / `test_console_catalog.py` 转发到此验证，不再启动旧控制台。
 
-给测试脚本增加 `--preview` 可显式保留独立示例集群，终端打印预览地址；停止该脚本会清理它部署的服务。这是测试脚本的行为，不是 Web 的服务管理能力。验证为同机真实独立进程，不代表物理多机或生产容量验证。
+底层 fixture 的 `--preview` 是显式保留独立示例集群的调试能力，不是普通 runner 验收步骤；需要使用时应先确认 runner 是否提供对应入口，不能据此绕过统一预检。Web 本身不管理集群服务。验证为同机真实独立进程，不代表物理多机或生产容量验证。
 
 ## 进程身份与角色分组
 
-通用传输只读命令 18 要求空 payload，返回 `CSPARK_PROCESS 1 <pid> <transport-session>`，PID 在服务端取自 getpid。Worker 的 session 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 cspark_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
+`Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。Worker 的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 cspark_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
 
 
 角色按前端、元信息、计算节点分组；计算节点先 master 后 worker。同一角色按实例展示，分组不表示高可用。

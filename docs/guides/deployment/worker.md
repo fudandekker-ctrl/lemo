@@ -1,6 +1,6 @@
 # 单机 Worker：DuckDB 管理与任务执行
 
-职责以[标准架构第 5 节](../../design/worker.md#5-compute-worker-与-duckdb)为准，实例模型见 [E02](../../work-items/E02-result.md)，生命周期与资源证据见 [E03](../../work-items/E03-result.md)。
+功能契约见[Task 到达后的行为](../../design/worker.md#task-execution-contract)，组件和 engine 边界见[节点内执行架构](../../design/worker.md#task-execution-architecture)；实例模型见 [E02](../../work-items/E02-result.md)，生命周期与资源证据见 [E03](../../work-items/E03-result.md)。
 
 ## 资源策略与在线管理
 
@@ -37,7 +37,7 @@
 - 多参数、多实例 SET 不构成原子事务；失败时尝试恢复全部实例。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
 - 请求及应用状态保存在 Worker root 的 `resources.state`，历史请求/生效配置分别保留 `resource-request-*.state`、`resource-revision-*.state`。同 ID 同内容可重试；ID 冲突、过期 revision、并行更新与未知模式明确拒绝。接受过管理更新后，持久配置优先于启动环境；未接受过管理更新则重启读取环境配置。重启时无在途本地执行，恢复持久 pending 目标并重新核对实例。
 
-实现归属：`WorkerNode` 管理实例组织及 SET/恢复；`DuckDBInstance` 管理单实例实际设置；`WorkerServer` 管理异步更新、持久回执、接纳围栏及 Attempt 版本。master `ClusterRegistry` 依据 inventory v2 的资源版本接受合法容量变化，保留 incarnation/registration 与预留账本。更新中成员标记 updating，停止新的全局预留，已有工作和输出仍有效。旧 inventory v1 可读取，但旧 master 不支持新 Worker 的 inventory v2，不能宣称混合版本滚动兼容。
+实现归属：`WorkerNode` 管理实例组织及 SET/恢复；`DuckDBInstance` 管理单实例实际设置；`WorkerServer` 管理异步更新、持久回执、接纳围栏及 Attempt 版本。master `ClusterRegistry` 依据类型化 WorkerInventory 的资源版本接受合法容量变化，保留 incarnation/registration 与预留账本。更新中成员标记 updating，停止新的全局预留，已有工作和输出仍有效。历史 inventory 本地文本格式的兼容读取不构成网络能力协商；当前内部网络使用匹配构建的 gRPC，不能宣称混合版本滚动兼容。
 
 每次 Attempt 的 `resources.txt` 增加接纳时 `resource_revision`，线程/内存/spill 为其实际实例快照；执行期间的在线变更通过持久版本记录追溯，不把接纳配置当作全程保底配额。TASK/Remote 工作定义与重试身份不因资源更新改变。
 
@@ -51,7 +51,7 @@ CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
 ./build/cspark worker-stats 127.0.0.1:19091
 ```
 
-Worker 的当前最高任务能力为 Task 5 / Remote 8，并按对应 codec 保留旧格式读取；准入及版本规则见[任务协议](../../reference/protocols/task.md)。已有 `sql --worker HOST:PORT`、保存计划和恢复入口继续使用同一 Worker 执行链路。Worker 不加载 PG 或决定分布式计划；加入常驻集群使用 `join-worker`，见[集群入口](cluster.md)。独立 `serve` 安装旧 Catalog S3 发布回调；原生表写和普通任务的入口能力分别核对，不从通用文件服务推断所有写入已接入。
+Worker 的当前最高任务能力为 Task 5 / Remote 8，并按对应 codec 保留旧格式读取；准入及版本规则见[任务协议](../../reference/protocols/task.md)。已有 `sql --worker HOST:PORT` 和保存计划入口继续使用同一 Worker 执行链路；不提供 master 重启后接续旧查询。Worker 不加载 PG 或决定分布式计划；加入常驻集群使用 `join-worker`，见[集群入口](cluster.md)。独立 `serve` 安装旧 Catalog S3 发布回调；原生表写和普通任务的入口能力分别核对，不从通用文件服务推断所有写入已接入。
 
 SIGINT/SIGTERM 触发停止接收任务、取消在途执行、等待连接退出，然后释放 DuckDB 实例。文件传输和网络读取遵循原超时，S3 发布不确定时仍保留恢复证据；不把退出当作表发布成功或孤儿数据回收。SIGKILL 的进程故障语义保留。
 
@@ -80,7 +80,7 @@ Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WO
 
 输入视图、`computed` 临时表和 profiling 参数按连接隔离；输出与 HDFS bridge 仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
 
-任务连接创建后立即登记到 Worker 的 Attempt，再执行配置检查和任务语句，取消可从第一条语句起定位到连接。永久停止标记跨语句保留，执行适配在清单生成和目录发布前再次检查；最终对外成功状态仍由 WorkerServer 与取消共用同一把状态锁裁定。文件目录改名本身不代表已对 master 宣告成功。执行失败时，在本次调用的语句/结果句柄及自有连接、桥接资源释放后，清理本次创建的 `output.tmp`；已有临时目录、成功输出及共享 spill 不归该清理器删除。取消的整个 Attempt 文件仍由服务在连接退出后清理。
+任务连接创建后登记到 Worker 的 Attempt，再记录资源快照和执行任务语句，取消可从第一条语句起定位到连接。配置在实例创建/更新时核验，不逐 Task 比较配置相等，避免与在线 SET 竞争。永久停止标记跨语句保留，执行适配在清单生成和目录发布前再次检查；最终对外成功状态仍由 WorkerServer 与取消共用同一把状态锁裁定。文件目录改名本身不代表已对 master 宣告成功。执行失败时，在本次调用的语句/结果句柄及自有连接、桥接资源释放后，清理本次创建的 `output.tmp`；已有临时目录、成功输出及共享 spill 不归该清理器删除。取消的整个 Attempt 文件仍由服务在连接退出后清理。
 
 httpfs 扩展和 S3 Secret 在同一实例内串行初始化一次，初始化失败不登记完成，可由后续任务重试。配置来自进程环境，按实例初始化时固定；修改扩展路径或凭据应重启 Worker，不支持每任务切换配置。Secret 不写入计划、任务或诊断日志。
 
@@ -88,9 +88,9 @@ httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET 
 
 ## 错误与执行 API
 
-`DuckDBQueryError` 保留原始 `what()`，记录 prepare、pending、execute 或 fetch 阶段。当前 prepare/pending C API 只有诊断文本，因此 `type()` 为空；execute/fetch 使用 `duckdb_result_error_type`，不按文本匹配推断类型。主动取消继续抛 `Cancelled`，上层任务状态和 RPC 格式保持原样。OOM 后可新建连接继续执行已由测试覆盖，不承诺 fatal/internal 错误后的实例自动恢复。
+`DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；正常原生 LocalPlan 分支当前只记录 prepare/pending/fetch 阶段及诊断，未填写可选类型。Worker 状态进一步保存 failed/detail，不承诺结构化类型端到端保留，也不按文本推断重试。主动取消抛 `Cancelled`。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
 
-类型化 Task v2 直接构造原生逻辑计划，经 `LogicalPlanStatement → PendingQuery` 执行。多输出根分别执行，批次追加到同一共享实例的另一个任务私有临时表连接；两条连接共享实例预算，取消会同时中断计算连接与已登记的输出连接。此处不提供缓存或共享执行。
+正常 LocalPlan 直接构造原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。多输出根分别执行，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表；materialize helper 的 computed 表不代表正常执行主路径。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不提供多根共享执行。
 
 SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为；原生 LocalPlan 和 Parquet 结果流使用 `Submit` + `QueryResultStream`。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
 
@@ -102,7 +102,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 ## 每次 Attempt 的只读计时
 
-Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `CSPARK_ATTEMPT_TIMINGS 1 READY STARTED_MS FINISHED_MS TOTAL_NS INPUT_NS COMPUTE_NS PUBLICATION_NS`。READY 为 0 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。节点内执行包括本地结果文件物化；只有独立存储发布才计入 publication。
+`Worker.AttemptTimings` 使用 incarnation + TaskIdentity 围栏，返回类型化 AttemptTimingsResponse，包含 ready、started_ms、finished_ms、total_ns、input_fetch_ns、task_execute_ns、publication_ns。ready 为 false 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。task_execute_ns 包含原生计算和候选写出；publication_ns 还包含可选表/存储适配与 Shuffle 物理输出整理，不等于业务表提交耗时。
 
 计时覆盖实际执行的成功/失败 Attempt，不依赖 `CSPARK_PROFILE_TASKS`。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
 
@@ -110,7 +110,7 @@ Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `C
 
 正常 Worker 入口对多完整文件、单输入/输出端口、仅 Input/Filter/Project 的 LocalPlan 自动采用就绪文件消费。四个槽包含下载中、等待消费和消费中的文件；每个文件成功消费并删除后才重新使用该槽。输入按就绪顺序执行，查询无序结果的重复行和 NULL 语义保持；所有文件共用同一输出端口 writer，最后才发布完整任务清单。任何失败先回收读取线程，再由既有任务清理撤销临时输出和输入。
 
-聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。命令 14 的流水计时采用 v5，命令 17 的外层阶段格式不变；具体解释见 task-protocol.md。推进与验证见 work-items/input-compute-pipeline.md。
+聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。`Worker.Timings` 与 `Worker.AttemptTimings` 返回类型化计时消息；输入管线的未隐藏等待计入 fetch，文件消费计入 execute，不能将重叠下载与计算耗时直接相加。管线范围与原实现证据见[输入计算管线](../../work-items/input-compute-pipeline.md)。
 
 2.0.0 的兼容计算 profile 显式启用 `legacy_metrics_format=true`，先选 JSON 再设置 `.json` 输出路径，保持现有摘要消费者字段。该上游格式开关已弃用；新格式迁移不在本次升级范围内。升级源码和验证边界见[审计记录](../../work-items/duckdb-2-upgrade-audit.md)。
 
