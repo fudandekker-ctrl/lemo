@@ -23,7 +23,7 @@ cspark_label_tests(integration
   native_join_cli native_join_network native_auto_join_network native_range_sort_network
   native_scan_cli native_scan_network
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
-  native_fragment_network native_analysis_network native_raw_query_network native_subquery_network native_table_output_network native_generator_network
+  native_fragment_network native_extended_network native_analysis_network native_raw_query_network native_subquery_network native_table_output_network native_generator_network
   partitioned_output
   shuffle_materialization
   membership_wire
@@ -131,6 +131,12 @@ cspark_label_tests(plan native_adaptive_network native_adaptive_skew_network)
 cspark_label_tests(protocol native_adaptive_network native_adaptive_skew_network)
 cspark_label_tests(master native_join_policy)
 cspark_label_tests(plan native_join_policy)
+
+cspark_label_tests(master native_extended_network)
+cspark_label_tests(worker native_extended_network)
+cspark_label_tests(plan native_extended_network)
+cspark_label_tests(protocol native_extended_network)
+cspark_label_tests(recovery native_extended_network)
 
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 

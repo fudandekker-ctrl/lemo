@@ -153,7 +153,8 @@ def main():
         passed.append('Catalog-native table enumeration, Schema, exact snapshot IDs and Location; explicit frontend mapping')
         before=observations(fixture.master)
         explain=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
-        assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('CSPARK_BOUND_PLAN')
+        assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('CSPARK_NATIVE_QUERY ')
+        assert explain['plan_origin']=='preview' and not explain['stages'] and not explain['attempts']
         assert observations(fixture.master)==before
         passed.append('resident compile-only produces no execution or Worker tasks')
         expected=str(sum(i for i in range(3000) if i%17))

@@ -321,7 +321,7 @@ int main(int argc,char **argv) {
             set_wire(old_hash+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             set_wire(prefix.str()+" 1");
             const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
-            auto upgraded=prefix.str();upgraded.replace(upgraded.find(" 5 7 "),5," 6 7 ");
+            auto upgraded=prefix.str();upgraded.replace(capability,5," 6 8 ");
             set_wire(upgraded+" 1");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
             set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
         }

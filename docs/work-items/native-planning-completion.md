@@ -18,20 +18,20 @@
 
 ## 整体完成门槛
 
-- [ ] **前端边界**：受支持业务查询从 PG analyze/rewrite 后 Query 接入；正常路径不依赖业务
+- [x] **前端边界**：受支持业务查询从 PG analyze/rewrite 后 Query 接入；正常路径不依赖业务
   `standard_planner` 的物理树。所有原查询来源/函数权限、缓存失效、Describe/参数签名、
   Portal 重绑定和取消仍有效。非业务系统查询、DDL、写入提交按各自原合同处理。
-- [ ] **公共逻辑内核**：owned 输入只承载作用域、字段、函数/类型、兼容映射与参数值；
+- [x] **公共逻辑内核**：owned 输入只承载作用域、字段、函数/类型、兼容映射与参数值；
   DuckDB Binder/Planner/Optimizer 统一承担绑定、定型、去关联和关系改写。
   主链路不再重复维护另一套通用 Analyzer/关系优化图。
-- [ ] **分布式物理计划**：对全部准入原生图明确证明来源、字段及完整计算域；
+- [x] **分布式物理计划**：对全部准入原生图明确证明来源、字段及完整计算域；
   Hash/Broadcast/Gather/状态合并等按实际合同选择，不能把本地计划直接复制到每个分区。
   合法完整 Gather 是正确策略，但必须遵守资源限制，不能将其宣传为已分布式扩展全部算子。
-- [ ] **Worker 交接**：固定来源/端口、类型与图能力可跨实例恢复；本地绑定/优化/物理生成由
+- [x] **Worker 交接**：固定来源/端口、类型与图能力可跨实例恢复；本地绑定/优化/物理生成由
   固定 DuckDB 执行；未知图、旧能力、错来源/覆盖在正确边界拒绝，沿用既有 Attempt 选择与重算。
-- [ ] **覆盖与切换**：对现有支持能力建立逐类矩阵，每项有原生路径或明确的独立非查询边界；
+- [x] **覆盖与切换**：对现有支持能力建立逐类矩阵，每项有原生路径或明确的独立非查询边界；
   新路径端到端与差异验证通过后切换默认。拒绝或执行失败不自动转旧计算链重试。
-- [ ] **旧链退出**：正常新业务查询不再生成旧自有关系/局部算子计算图；
+- [x] **旧链退出**：正常新业务查询不再生成旧自有关系/局部算子计算图；
   删除已无生产消费者的重复转换/优化实现；必要历史 reader/运维入口明确标识并隔离。
 - [ ] **最终制品**：基于最终差异选择一次完整匹配范围验收，覆盖组合、参数/权限/失效、
   多分区/空/NULL/重复、协议拒绝、取消/错误清理与受影响的输出丢失重算。
@@ -568,3 +568,30 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 环境准备先完成独立metadata构建，再按原生计划/协议、PG准备与Portal、集群交接和表输出选择最终验收。已有main调度/Shuffle及未变的存储机制证据按实际差异复用，不为合并重复无关全集。间歇输入超时仍需观察和证据判断，不能因缓存实现改变或一轮通过声明根因修复。
 
 同步制品的预检发现三份本分支新增测试仍引用main已删除的通用RPC接口；这是测试源码适配遗漏，不是依赖bootstrap失败或引擎运行失败。`20261030T005424Z-b442ea9b`与`20261030T005540Z-1293079f`均在构建阶段结束，未执行验收。修正网关Diagnostics、原生分析typed方法及19处旧能力WorkerFixture；后者明确Remote8，保原Task能力拒绝和正向网络负载。`20261030T005732Z-6d2c6c21`的pg_gateway与native_analysis_network通过；后续同生产制品验收复用这两项，不重复运行。
+
+## 最终验收差异与收尾（2026-10-30）
+
+`20261030T005900Z-8a6d55f8`完成55项主入口及documentation；43项主入口和documentation通过，12项未通过，不能记作整轮通过。此前同生产制品的pg_gateway/native_analysis_network证据继续复用。五项超时（transport_rpc、cluster_registry、worker_resources、internal_tables、metadata_loop）覆盖08:59—10:22的宿主合盖休眠；pmset与CTest逐项时间对应保存于该run的`host-sleep-evidence.txt`，累计Sleep81分30秒，须保持唤醒后补验。08:09的早前3秒下载失败没有同窗睡眠记录，不能归同一原因，仍未定因。
+
+其余修复按真实边界处理：PG INSERT测试代理增加DescribeNative/ExplainPlan分类，不改变丢响应/重试故障；控制台预览检查当前native值头和无执行/调度；FIFO用同次预约快照及持久派发顺序，避免跨RPC混用瞬时预约和上报占用；取消阶段使用同typed连接连续提交/观察/取消，仍必须accepted及cancelled，数据和时间限制不变。该取消检查针对Query publication前窗口，不宣称CPU计算屏障。
+
+原生网络测试的能力反例在main引入validate-first后，必须先构造合法TaskSpec。19处均显式校验；Set/Range/Skew用真实端口typed-empty，并证明未抬高被测最低能力。宽VARCHAR/DECIMAL/DOUBLE直接等值键属于已实现Task26 Hash资格，强验5桶/format17/join_keys并保实际oracle；非等值和可抛错键继续验证完整域。没有放松生产校验或改变数据、故障强度和超时。
+
+真实兼容缺口为历史LocalPlan直接绑定的separator-only concat_ws：DuckDB2 `src/function/scalar/string/concat_ws.cpp::ConcatWsFun::GetFunction`要求separator及至少一个string；`test_concat_ws.test`明确单参数拒绝、NULL值忽略及NULL separator返回NULL。PG17.4 `varlena.c::text_concat_ws/concat_internal`允许仅separator。现有expression_sql已追加typed NULL，直接Binder路径补同样参数，保原separator求值与结果。读取固定DuckDB2源归档（SHA见规划设计），未运行上游测试；复用worker_local_plan已有separator/NULL/空串oracle，不修改预期。绑定错误改走同FunctionBinder的throwing overload，保真实函数/参数/候选签名。
+
+`20261030T023735Z-ee33661a`的console_resident、pg_native_insert、native_adaptive_skew_network及native_range_sort_network通过；worker_local_plan在高负载环境触及原30秒时限，native_fragment_network暴露并已修正最后一处Set能力请求，集群取消跨CLI窗口随后修正。`20261030T024701Z-e0483f2d`的cluster_service、module_boundaries及documentation通过；native_fragment_network未再报功能断言，但触及60秒时限，需与worker_local_plan一同在低负载环境补验。另一工作树的8线程独立metadata构建仍活跃，保持其进程和制品，不借用或修改。
+
+### 当前候选的完整证据（main最新增量同步前）
+
+59项具名验收均已有通过证据，逐项映射保存在`runs/test-runner/native-final-evidence-20261030.json`。基线主报告`20261030T005900Z-8a6d55f8`只复用其中通过项；pg_gateway/native_analysis_network复用`20261030T005732Z-6d2c6c21`。源实现差异仅历史LocalPlan separator-only concat_ws，已由完整worker_local_plan补验；原生Worker片段、LP绑定与分布规则未因夹具修复改变。
+
+- `20261030T025342Z-318e615d`：transport_rpc43.80s、worker_local_plan17.63s、worker_resources10.45s、internal_tables16.94s、metadata_loop28.67s通过；原次数/数据/时间限制保留。
+- `20261030T030427Z-18c476ab`：cluster_registry6.01s通过，修复旧Remote7字符串锚点，保同incarnation能力变更拒绝。
+- `20261030T023735Z-ee33661a`：console_resident、pg_native_insert、native_adaptive_skew_network、native_range_sort_network通过。
+- `20261030T024701Z-e0483f2d`：cluster_service40.31s、module_boundaries及documentation通过。
+- `20261030T031748Z-da2abee1`：native_extended_network21.44s通过，保窗口/扩展聚合/集合/对象来源全部原场景与恢复；ROLLUP last_value对真实NULL组/总计用n作确定次键，原输入及无界ROWS frame不变。
+- `20261030T032306Z-dcaeee7c`：native_fragment_network33.70s及documentation通过。基础RPC消费者取得真实生产者OutputMetadata摘要，坏物理列序仍严格失败无结果，错误锚点对齐既有更早物理Schema校验。
+
+原默认网络入口反复执行六组已有focus，且追加能力后累积数百查询。去重六组（Join策略、scan、generator、table output、raw SQL、subquery）保独立focus原参数/Worker/循环。窗口、扩展聚合、集合和对象来源四函数原样移至native_extended_network；剩余核心交接/恢复尾部继续原默认入口，两项各保60秒。没有删除distinct场景、减少数据、降低故障强度或增大超时；默认和扩展均使用同样双buffered Worker，均保长寿命多查询交互。
+
+仍须同步main `7a2a356`的Console完成关联修复和Hudi测试marker原子发布，并补对应交互。旧基线08:09的单次3秒下载失败根因仍未知；当前类型化RPC制品的上述输入下载、跨进程/缓存churn与整链路验收未复现，保留诊断与失败阶段信息，不声称该历史事件已定因或修复。验收结论限定所选最终制品与本机多进程场景。

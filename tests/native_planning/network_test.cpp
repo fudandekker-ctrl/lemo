@@ -155,6 +155,21 @@ RemoteTask task(const fs::path &root,std::string query,uint32_t stage,NativeTask
     result.spec.input_ports={port};result.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
     return result;
 }
+RemoteTask empty_capability_request(const fs::path &root,std::string query,uint32_t stage,NativeTaskFragment fragment) {
+    auto request=task(root,std::move(query),stage,std::move(fragment),{},{});
+    request.spec.input_ports.clear();
+    for(const auto &source:request.spec.native_fragment->sources){
+        const auto index=static_cast<uint32_t>(request.spec.inputs.size());
+        request.spec.inputs.push_back({{},0,{},true});request.files.emplace_back();
+        request.spec.input_ports.push_back({source.port,{index}});
+    }
+    // Capability refusal must observe a valid request, rather than fail the
+    // client's mandatory local validation before it even inspects inventory.
+    validate_task_spec(request.spec);
+    require(required_task_protocol(request.spec)==native_task_protocol(*request.spec.native_fragment),"empty capability fixture changed the feature protocol being tested");
+    (void)encode_remote_task(request);return request;
+}
+
 RemoteStatus await(const Worker &worker,const TaskIdentity &identity,bool running=false) {
     NetworkClient client(worker.endpoint,1000);
     const auto deadline=std::chrono::steady_clock::now()+15s;
@@ -413,7 +428,7 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
             WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &){
                 require(command==worker_rpc::inventory_command,"reused aggregate dispatched to Task v9 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 9 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");
-            bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            bool rejected=false;try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v9 Worker accepted reused aggregate");
         }
         NetworkCoordinator coordinator(root/("reused-group-job-"+std::to_string(test)),{first.endpoint,second.endpoint});
@@ -446,7 +461,7 @@ void aggregate_stages(const fs::path &root,const Worker &first,const Worker &sec
                 WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &){
                     require(command==worker_rpc::inventory_command,"state task dispatched to an old Worker");
                     return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(protocol)+" 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");
-                bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                bool rejected=false;try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
                 require(rejected,"old Worker accepted aggregate states");
             }
         }
@@ -712,7 +727,7 @@ void local_topn_stages(const fs::path &root,const Worker &first,const Worker &se
                 WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &){
                     require(command==worker_rpc::inventory_command,"local Top-N dispatched to Task v10 Worker");
                     return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 10 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");
-                bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                bool rejected=false;try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
                 require(rejected,"old Worker accepted local Top-N contract");
             }
         } else require(!parent.native_fragment->topn && !final.native_fragment->topn,
@@ -1057,25 +1072,25 @@ void complete_join_stages(const fs::path &root,const Worker &first,const Worker 
     const std::string projection="SELECT a.k AS ak,a.v AS av,b.k AS bk,b.v AS bv";
     const Schema rows{{1,"ak",{},true},{2,"av",{},true},{3,"bk",{},true},{4,"bv",{},true}},
         groups{{1,"g",{},true},{2,"n",{},false},{3,"matched",{},false},{4,"total",{},true}};
-    struct Case {std::string sql;Schema output;bool complete=true,ordered=false;uint32_t empty=0;bool recovery=false,hash_optional=false;};
+    struct Case {std::string sql;Schema output;bool complete=true,ordered=false;uint32_t empty=0;bool recovery=false,hash_optional=false,wide_hash=false;};
     std::vector<Case> cases;
     for(const auto &kind:std::vector<std::string>{"INNER","LEFT","RIGHT","FULL"}) {
         cases.push_back({projection+" FROM "+left+" "+kind+" JOIN "+right+" ON a.k<b.k",rows});
-        cases.push_back({projection+" FROM "+left+" "+kind+" JOIN "+right+" ON a.label=b.label",rows});
+        cases.push_back({projection+" FROM "+left+" "+kind+" JOIN "+right+" ON a.label=b.label",rows,false,false,0,false,false,true});
     }
     const std::string full=" FROM "+left+" FULL JOIN "+right;
     cases.push_back({projection+full+" ON false",rows});
     cases.push_back({projection+full+" ON NULL",rows});
-    cases.push_back({projection+full+" ON a.d=b.d",rows});
-    cases.push_back({projection+full+" ON a.x=b.x",rows});
+    cases.push_back({projection+full+" ON a.d=b.d",rows,false,false,0,false,false,true});
+    cases.push_back({projection+full+" ON a.x=b.x",rows,false,false,0,false,false,true});
     cases.push_back({projection+full+" ON a.k+1=b.k",rows,true,false,0,false,true});
     cases.push_back({projection+full+" ON a.k+b.k=a.v+b.v",rows});
     cases.push_back({"SELECT a.k AS g,count(*) AS n,count(b.k) AS matched,CAST(sum(b.v) AS BIGINT) AS total"+
         full+" ON a.label=b.label GROUP BY a.k",groups});
     cases.push_back({projection+full+" ON a.k<b.k ORDER BY ak NULLS LAST,av NULLS FIRST,bk NULLS LAST,bv NULLS FIRST LIMIT 11 OFFSET 2",rows,true,true});
     cases.push_back({projection+" FROM "+left+" LEFT JOIN "+right+" ON a.k<b.k",rows,true,false,2});
-    cases.push_back({projection+" FROM "+left+" RIGHT JOIN "+right+" ON a.label=b.label",rows,true,false,1});
-    cases.push_back({projection+full+" ON a.d=b.d",rows,true,false,3});
+    cases.push_back({projection+" FROM "+left+" RIGHT JOIN "+right+" ON a.label=b.label",rows,false,false,1,false,false,true});
+    cases.push_back({projection+full+" ON a.d=b.d",rows,false,false,3,false,false,true});
     cases.push_back({projection+full+" ON a.k<b.k",rows,true,false,0,true});
     cases.push_back({projection+" FROM "+left+" JOIN "+right+" ON a.k=b.k",rows,false});
     bool checked_old_worker=false;
@@ -1091,7 +1106,8 @@ void complete_join_stages(const fs::path &root,const Worker &first,const Worker 
         if(item.complete && !item.hash_optional)require(complete!=plan.stages.end(),"non-Hash Join lost complete Gather domain case "+std::to_string(number));
         if(!item.complete || (item.hash_optional && complete==plan.stages.end()))require(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
             return stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin && stage.tasks.size()==5;
-        }),"eligible integer Join lost Hash distribution");
+        }),"eligible Join lost proved Hash distribution");
+        if(item.wide_hash)require(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin && stage.tasks.size()==5 && stage.native_fragment->join_keys && stage.native_fragment->format_version==17 && native_task_protocol(*stage.native_fragment)==26;}),"proved direct wide Join lost exact Task26 Hash qualification case "+std::to_string(number));
         for(uint32_t side=0;side<2;++side)for(const auto &file:sources[side].files) {
             size_t reads=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)reads+=input.file==file;
             require(reads==((item.empty&(1u<<side))?0u:1u),"complete Join duplicated or omitted fixed source file case "+std::to_string(number));
@@ -1122,7 +1138,7 @@ void complete_join_stages(const fs::path &root,const Worker &first,const Worker 
                 require(command==worker_rpc::inventory_command,"ANY Join dispatched to Task v15 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 15 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v15 Worker accepted native ANY Join");checked_old_worker=true;
         }
         const auto complete_id=complete==plan.stages.end()?0:complete->id;
@@ -1405,7 +1421,7 @@ void distributed_set_stages(const fs::path &root,const Worker &first,const Worke
                 require(command==worker_rpc::inventory_command,"distributed DISTINCT dispatched to Task v12 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 12 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v12 Worker accepted distributed DISTINCT");
         }
         std::atomic<bool> removed{false};SchedulingHooks hooks;
@@ -1556,7 +1572,9 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     cases.push_back({"WITH q AS MATERIALIZED (SELECT k,v,unused FROM "+input+") SELECT k,lead(v,1,99) OVER "+whole+" AS n FROM q",pair,false});
     cases.push_back({"SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" EXCEPT ALL SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" WHERE false",pair,true,false,false,false,1,true});
     cases.push_back({"SELECT l.k,r.k AS rk,lag(r.v,1,99) OVER (PARTITION BY l.v ORDER BY l.k,r.k) AS n FROM "+input+" l JOIN "+input+" r ON l.v=r.v",joined});
-    cases.push_back({"SELECT g,n,last_value(n) OVER (ORDER BY g NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS r FROM (SELECT unused AS g,count(*) AS n FROM "+input+" GROUP BY ROLLUP(unused)) q",grouped,false});
+    // Real NULL group and ROLLUP subtotal share g=NULL but have n=6/18.
+    // Last-value requires a total order to compare two valid physical plans.
+    cases.push_back({"SELECT g,n,last_value(n) OVER (ORDER BY g NULLS LAST,n ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS r FROM (SELECT unused AS g,count(*) AS n FROM "+input+" GROUP BY ROLLUP(unused)) q",grouped,false});
     for(const auto &offset:std::vector<std::string>{"1::BIGINT","0::BIGINT","NULL::BIGINT"})
         cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY v NULLS FIRST RANGE BETWEEN "+offset+" PRECEDING AND CURRENT ROW) AS n FROM "+input,pair});
     cases.push_back({"SELECT k,count(*) OVER (PARTITION BY unused ORDER BY CAST(v AS FLOAT) DESC NULLS LAST RANGE BETWEEN 0.5::FLOAT PRECEDING AND 1.5::FLOAT FOLLOWING EXCLUDE TIES) AS n FROM "+input,pair});
@@ -1612,7 +1630,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
                 require(command==worker_rpc::inventory_command,"window dispatched to Task v13 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(number==0?13:14)+" 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"old Worker accepted native window");
         }
         if(!values_guard_checked)for(const auto &stage:plan.stages)if(native_task_protocol(*stage.native_fragment)==19) {
@@ -1624,7 +1642,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
                 require(command==worker_rpc::inventory_command,"window values dispatched to Task v18 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 18 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v18 Worker accepted native window values");values_guard_checked=true;break;
         }
         if(!range_guard_checked)for(const auto &stage:plan.stages)if(native_task_protocol(*stage.native_fragment)==20) {
@@ -1636,7 +1654,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
                 require(command==worker_rpc::inventory_command,"bound RANGE dispatched to Task v19 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 19 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task v19 Worker accepted bound RANGE");range_guard_checked=true;break;
         }
         const auto window_stage_id=window_stage->id;
@@ -1955,13 +1973,13 @@ void set_operation_stages(const fs::path &root,const Worker &first,const Worker 
             require(!consumer.tasks[0].inputs.empty(),"set coverage fixture lacks producers");
             consumer.tasks[0].inputs.pop_back();consumer.tasks[0].input_ports.back().inputs.pop_back();bool rejected=false;
             try{validate_plan(incomplete);}catch(const std::exception &){rejected=true;}require(rejected,"set operation accepted missing producer");
-            auto request=task(root,"old-set-operations",set_stage->id,*set_stage->native_fragment,{},{});
+            auto request=empty_capability_request(root,"old-set-operations",set_stage->id,*set_stage->native_fragment);
             NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-set-worker");
             WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {
                 require(command==worker_rpc::inventory_command,"set operation dispatched to old Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 17 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task17 Worker accepted set operation");audited=true;
         }
         std::optional<ProducerPartition> lost;uint32_t consumer_stage=0;
@@ -2074,7 +2092,7 @@ void object_source_stages(const fs::path &root,const Worker &first,const Worker 
                 require(command==worker_rpc::inventory_command,"URI task reached old Worker execution");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 16 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool refused=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){refused=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){refused=true;}
             require(refused,"Task16 Worker accepted native object source task");
             NetworkClient client(first.endpoint);client.submit(first.incarnation,request);success(first,request);
             const auto folder=first.root/("session-"+first.incarnation)/"tasks"/remote_task_key(request.spec.identity);
@@ -2159,7 +2177,7 @@ void values_stages(const fs::path &root,const Worker &first,const Worker &second
                 require(command==worker_rpc::inventory_command,"VALUES dispatched to Task20 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 20 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task20 Worker accepted VALUES");
         }
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)require(task.inputs.empty(),"source-free VALUES acquired file input");
@@ -2185,7 +2203,7 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
                 require(command==worker_rpc::inventory_command,"native table output dispatched to Task22 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 22 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task22 Worker accepted native table output");
         }
         NetworkClient(worker.endpoint).submit(worker.incarnation,request);
@@ -2241,8 +2259,8 @@ void range_sort_stages(const fs::path &root,const Worker &first,const Worker &se
             plan=decode_plan(encode_plan(plan,"range-sort"),"range-sort");
             const auto route_stage=plan.stages[2].id,sort_stage=plan.result_stage;
             if(!old_checked){
-                auto request=task(root,"old-range",sort_stage,*plan.stages.back().native_fragment,{},{});
-                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-range-worker");WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &){require(command==worker_rpc::inventory_command,"Range request reached old Task27 Worker");return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 27 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool refused=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){refused=true;}require(refused,"Task27 Worker accepted native range contract");old_checked=true;
+                auto request=empty_capability_request(root,"old-range",sort_stage,*plan.stages.back().native_fragment);
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-range-worker");WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &){require(command==worker_rpc::inventory_command,"Range request reached old Task27 Worker");return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 27 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool refused=false;try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){refused=true;}require(refused,"Task27 Worker accepted native range contract");old_checked=true;
             }
             const bool recovery=bag==0 && !descending && nulls_first;std::atomic<bool> removed{false};SchedulingHooks hooks;
             if(recovery)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity){if(identity.stage_id==sort_stage && identity.attempt_id==0 && !removed.exchange(true)){const TaskIdentity producer{identity.query_id,route_stage,0,0};bool erased=false;for(const auto *worker:{&first,&second}){const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/output_file_name(TaskOperation::LocalPlan,0,0);if(fs::exists(path)){require(fs::remove(path),"failed to remove selected Range route bucket");erased=true;break;}}require(erased,"Range repair fixture could not locate selected bucket");}return true;};
@@ -2390,13 +2408,13 @@ void adaptive_skew_stages(const fs::path &root,const Worker &first,const Worker 
     const auto proof=inspect_native_adaptive_join(*consumer.native_fragment);
     require(proof && proof->skew_fragment.partitioning.scope==NativePartitionScope::SkewJoin &&
         native_task_protocol(proof->skew_fragment)==27,"skew fixture lacks scope9/Task27 strict proof");
-    auto old_request=task(root,"old-skew",consumer.id,proof->skew_fragment,{},{});
+    auto old_request=empty_capability_request(root,"old-skew",consumer.id,proof->skew_fragment);
     NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-skew-Worker");
     WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {
         require(command==worker_rpc::inventory_command,"skew fragment dispatched to Task26 Worker");
         return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 26 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
     });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-    try{NetworkClient(old.endpoint()).submit(old.incarnation(),old_request);}catch(const WorkerCapabilityError &){rejected=true;}
+    try{validate_task_spec(old_request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),old_request);}catch(const WorkerCapabilityError &){rejected=true;}
     require(rejected,"Task26 Worker accepted skew fragment");
     bool observed_task=false;
     SchedulingHooks hooks;
@@ -2552,7 +2570,7 @@ void join_strategy_stages(const fs::path &root,const Worker &first,const Worker 
                     NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-join-Worker");WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {
                         require(command==worker_rpc::inventory_command,"new Join dispatched to Task25 Worker");
                         return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 25 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
-                    });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                    });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
                     require(rejected,"Task25 Worker accepted new Join domain");capability=true;
                 }
                 SchedulingHooks hooks;std::atomic<bool> removed{false};std::optional<ProducerPartition> lost;
@@ -2630,7 +2648,7 @@ void scan_stages(const fs::path &root,const Worker &first,const Worker &second,D
                 require(command==worker_rpc::inventory_command,"native range dispatched to Task24 Worker");
                 return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 24 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
             });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-            try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+            try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
             require(rejected,"Task24 Worker accepted native row ranges");
         }
         NetworkCoordinator coordinator(root/("scan-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
@@ -2717,7 +2735,7 @@ void generator_stages(const fs::path &root,const Worker &first,const Worker &sec
                     require(command==worker_rpc::inventory_command,"generator dispatched to Task23 Worker");
                     return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 23 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
                 });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-                try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
                 require(rejected,"Task23 Worker accepted streaming generator");capability=true;
             }
         }
@@ -2784,7 +2802,7 @@ void subquery_stages(const fs::path &root,const Worker &first,const Worker &seco
                     require(command==worker_rpc::inventory_command,"subquery dispatched to Task21 Worker");
                     return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 21 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
                 });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");bool rejected=false;
-                try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
+                try{validate_task_spec(request.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){rejected=true;}
                 require(rejected,"Task21 Worker accepted subquery graph");checked=true;
             }
         }
@@ -2873,12 +2891,8 @@ void run(const fs::path &executable,const fs::path &root) {
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
     depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
-    join_strategy_stages(root,first,second,oracle);
-    scan_stages(root,first,second,oracle);
-    generator_stages(root,first,second,oracle);
-    native_table_outputs(root,first,oracle);
-    raw_sql_stages(root,first,second,oracle);
-    subquery_stages(root,first,second,oracle);
+    // Independently registered focus tests own Join strategy, scan, generator,
+    // table output, raw SQL and subquery scenarios; keep this default core disjoint.
     values_stages(root,first,second,oracle);
     hash_stages(root,first,second,a,b,oracle);
     automatic_stages(root,first,second,a,b,oracle);
@@ -2892,10 +2906,6 @@ void run(const fs::path &executable,const fs::path &root) {
     complete_join_stages(root,first,second,oracle);
     composition_stages(root,first,second,oracle);
     distributed_set_stages(root,first,second,oracle);
-    window_stages(root,first,second,oracle);
-    advanced_aggregate_stages(root,first,second,oracle);
-    set_operation_stages(root,first,second,oracle);
-    object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==28 && right.inventory(second.incarnation).task_protocol==28,
         "native capability missing");
@@ -2911,7 +2921,7 @@ void run(const fs::path &executable,const fs::path &root) {
             return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(old_protocol)+" 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");
         bool rejected=false;
-        try {NetworkClient(old.endpoint()).submit(old.incarnation(),produce);}
+        try {validate_task_spec(produce.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),produce);}
         catch(const WorkerCapabilityError &){rejected=true;}
         require(rejected,"old Worker accepted a native fragment");
     }
@@ -2933,6 +2943,10 @@ void run(const fs::path &executable,const fs::path &root) {
     const auto &file=produced.outputs[0];
     auto consume=task(root,"native-network",1,consumer,{{file.path,file.bytes}},
         {{first.endpoint,key(produced),file.bytes,{},{},InputOrigin::ExchangeOutput}});
+    const auto produced_hashes=left.output_hashes(first.incarnation,produced);
+    require(produced_hashes.size()==produced.outputs.size() && produced.outputs.size()==1,
+        "selected native producer metadata coverage mismatch");
+    consume.input_sha256.emplace(0,produced_hashes[0]);
     right.submit(second.incarnation,consume);auto consumed=success(second,consume);
     auto wrong=consumed;wrong.identity.attempt_id++;
     rejects([&]{validate_result_layout(consume.spec,wrong);});
@@ -2968,8 +2982,8 @@ void run(const fs::path &executable,const fs::path &root) {
     wrong_fields.files={{depot.endpoint(),"reordered",fs::file_size(reordered),{},{},InputOrigin::CoordinatorSource}};
     right.submit(second.incarnation,wrong_fields);
     const auto mismapped=await(second,wrong_fields.spec.identity);
-    require(mismapped.state=="failed" && !mismapped.result && mismapped.detail.find("field mapping")!=std::string::npos,
-        "same-type reordered file fields were accepted");
+    require(mismapped.state=="failed" && !mismapped.result && mismapped.detail.find("physical schema mismatch")!=std::string::npos,
+        "same-type reordered field rejection mismatch: state="+mismapped.state+" detail="+mismapped.detail);
     auto empty=produce;empty.spec.identity.stage_id=8;
     empty.spec.inputs={TaskInput{{},0,{},true}};empty.spec.input_ports={{1,{0}}};empty.files={RemoteFile{}};
     right.submit(second.incarnation,empty);
@@ -3013,11 +3027,17 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only" || std::string(argv[1])=="--auto-join-only" || std::string(argv[1])=="--range-sort-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only" || std::string(argv[1])=="--auto-join-only" || std::string(argv[1])=="--range-sort-only" || std::string(argv[1])=="--extended-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--range-sort-only")range_sort_stages(root,first,second,oracle);
+            if(std::string(argv[1])=="--extended-only") {
+                window_stages(root,first,second,oracle);
+                advanced_aggregate_stages(root,first,second,oracle);
+                set_operation_stages(root,first,second,oracle);
+                object_source_stages(root,first,second,oracle);
+            }
+            else if(std::string(argv[1])=="--range-sort-only")range_sort_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--auto-join-only")auto_join_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--adaptive-skew-only")adaptive_skew_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--adaptive-join-only")adaptive_join_stages(root,first,second,oracle);
