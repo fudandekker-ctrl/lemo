@@ -6,6 +6,7 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
 import java.lang.instrument.Instrumentation;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
 /** Test-only agent. Pause before a journal update; never injected by normal CLI. */
@@ -36,7 +37,11 @@ public final class Probe {
         if (wanted.equals("rollback-planned")) pause("native rollback scheduled");
     }
     public static void pause(String evidence) throws Exception {
-        Files.writeString(marker, ProcessHandle.current().pid() + "\n" + evidence);
+        long pid = ProcessHandle.current().pid();
+        Path temporary = marker.resolveSibling(marker.getFileName() + "." + pid + ".tmp");
+        Files.writeString(temporary, pid + "\n" + evidence);
+        // Readers use marker existence as the pause handshake, including its PID.
+        Files.move(temporary, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         while (!Files.exists(Path.of(marker + ".continue"))) Thread.sleep(10);
     }
     public static void afterWrite() throws Exception { if (wanted.equals("native-write")) pause("native file writing"); }
