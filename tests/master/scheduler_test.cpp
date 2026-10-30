@@ -303,23 +303,29 @@ void test_task_scheduler_query_boundary() {
     rejects([&] { TaskSchedulerQuery scheduler("q", {}, incomplete, callbacks); }, "partial resource hooks");
     ClusterRegistry registry;
     TaskSchedulerQuery scheduler("q", {}, registry.scheduling(), callbacks);
-    rejects([&] { scheduler.run({}, {}); }, "dispatch before initialization");
+    rejects([&] { scheduler.submit_tasks({0, 1}, {}); }, "dispatch before initialization");
     scheduler.initialize();
     rejects([&] { scheduler.initialize(); }, "repeated initialization");
     require(scheduler.attempts().empty(), "new query inherited attempt history");
-    require(scheduler.run({}, {}).empty(), "empty task set changed");
+    const auto empty_set = scheduler.submit_tasks({0, 1}, {});
+    const auto completed = scheduler.poll();
+    require(completed.size() == 1 && completed[0].task_set == empty_set &&
+            completed[0].execution.stage_id == 0 && completed[0].execution.round == 1 &&
+            completed[0].kind == TaskSetEventKind::Completed && completed[0].results.empty(),
+            "empty task set completion identity or results changed");
+    require(scheduler.poll().empty(), "empty task set completion repeated");
     RemoteTask foreign;
     foreign.spec.identity = {"other", 1, 0, 0};
-    rejects([&] { scheduler.run({foreign}, {}); }, "dispatch foreign query");
+    rejects([&] { scheduler.submit_tasks({1, 1}, {foreign}); }, "dispatch foreign query");
     scheduler.abandon(true);
     require(events.empty() && scheduler.attempts().empty(), "empty query abort invented attempts");
     scheduler.abandon(true);
     require(events.empty(), "duplicate abort emitted another terminal transition");
-    rejects([&] { scheduler.run({}, {}); }, "dispatch after abandonment without a cancellation callback");
+    rejects([&] { scheduler.submit_tasks({0, 1}, {}); }, "dispatch after abandonment without a cancellation callback");
     scheduler.invalidate({"q", 1, 1, 0}, "lost output");
     require(events.empty() && scheduler.attempts().empty(), "unknown output invalidation invented attempts");
     cancelled = true;
-    rejects([&] { scheduler.run({}, {}); }, "dispatch after cancellation");
+    rejects([&] { scheduler.submit_tasks({0, 1}, {}); }, "dispatch after cancellation");
 }
 
 int main(int argc, char **argv) {

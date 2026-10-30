@@ -24,7 +24,8 @@ public:
     void submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
     void handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
         const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses);
-    // Standalone/CLI compatibility driver over the same event transitions.
+    // Coordinator driver for initial execution and output-loss repair, using
+    // the same submit/consume transitions and query-owned event mailbox.
     void run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
     bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
                      const Callbacks &callbacks, const std::string &detail);
