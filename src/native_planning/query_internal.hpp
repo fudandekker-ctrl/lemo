@@ -9,5 +9,5 @@ NativeTaskSource register_source(duckdb::Connection &,NativeTaskSource,const Tab
 duckdb::shared_ptr<duckdb::Relation> logical_source(duckdb::Connection &,uint32_t);
 void partition_source(NativeSourceFiles &,const TableDefinition &,const NativePlanningOptions &);
 ExecutionPlan finish_query(duckdb::Connection &,NativeLogicalPlan &,const std::vector<NativeSourceFiles> &,
-    const Schema &,uint32_t,const std::vector<SourceSnapshot> &,bool,const std::string &,const NativeQuery *,JoinStrategy,const NativeJoinSelector &);
+    const Schema &,uint32_t,const std::vector<SourceSnapshot> &,bool,const std::string &,JoinStrategy,const NativeJoinSelector &);
 }

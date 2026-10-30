@@ -20,9 +20,6 @@ Expression bind_column(uint32_t relation, const std::string &qualifier, const Sc
 Expression integer_expression(int64_t value);
 Expression decimal_expression(const std::string &value);
 Expression date_expression(const std::string &value);
-Expression multiply_expression(Expression left, Expression right);
-Expression add_expression(Expression left, Expression right, bool subtract = false);
-// New SQL scalar rules; legacy add/multiply helpers retain saved-plan semantics.
 DataType common_numeric_type(DataType left, DataType right);
 Expression cast_expression(Expression value, DataType target);
 Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right);

@@ -93,22 +93,15 @@ struct BoundRelation {
     std::string alias;
     TableDefinition definition;
 };
-enum class AggregateFunction { None, Sum, Count, Min, Max };
 struct BoundProjection {
     std::string name;
-    Expression expression; // Column argument; null only for COUNT(*).
-    AggregateFunction aggregate = AggregateFunction::None;
+    Expression expression;
 };
-// Relational SELECT scope, independent of PG AST, DuckDB SQL and task placement.
-// Order: sources -> optional inner join -> filter -> aggregate/group -> projection.
+// Global fixed-source descriptors and result signature. Executable relations,
+// expressions and operators live exclusively in NativeQueryBlock.
 struct LogicalPlan {
     std::vector<BoundRelation> relations;
-    Expression join_condition;
-    Expression filter;
-    Expression group_key;
-    std::vector<BoundProjection> projections;
     Schema output_schema;
 };
-void validate_logical_plan(const LogicalPlan &plan);
 enum class JoinStrategy { Shuffle, BroadcastRight, Auto };
 } // namespace cspark

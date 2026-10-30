@@ -49,7 +49,7 @@ void contracts() {
         if(shape==2){block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{}, {}}};test::query_outputs(query,{{"k",key},{"count",test::aggregate_reference({},1,false)}});}
         if(shape==3){block.order={{key,false,false}};block.has_slice=true;block.limit=1;}
         if(shape==4){NativeQueryWindow window;window.function="row_number";window.type={};block.windows={window};BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;test::query_outputs(query,{{"k",key},{"row_number",std::make_shared<const BoundExpression>(reference)}});}
-        if(shape==5)block.joins.back().condition=comparison_expression("=",add_expression(key,integer_expression(1)),test::query_column(query,2,"k"));
+        if(shape==5)block.joins.back().condition=comparison_expression("=",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),test::query_column(query,2,"k"));
         const auto plan=compile_native_query(query,fixed,3);
         check(!inspect_native_adaptive_join(*plan.stages.back().native_fragment),"global/outer/computed native graph was admitted: "+std::to_string(shape));
         const auto &terminal=*plan.stages.back().native_fragment;

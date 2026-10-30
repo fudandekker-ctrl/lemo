@@ -4,6 +4,8 @@ Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），
 
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
+表达式构造统一使用 `arithmetic_expression`；旧 `add_expression` / `multiply_expression` 构造接口已删除，已有保存 LocalPlan 的表达式解码与校验保持不变。
+
 内部 RPC 使用生成的 Protobuf TaskSpec、LocalPlan、RemoteTask、ResultManifest；方法定义见[transport](transport.md)。以下版本号描述独立保存格式及 inventory 的能力门禁，不是网络文本信封。
 
 ## 协议对象和版本
@@ -472,7 +474,8 @@ Worker先恢复并验证原生图和计算chunk，再由既有 Parquet writer �
 使用 Immediate 模式；目标 NOT NULL 在写出验收。空结果仍生成带目标 Schema 的完整文件。
 
 Result仍使用表用途的v3，Remote仍v7；完整文件与Manifest发布、取消、Attempt选择及内部表
-prepare/seal/commit权威均不变。`NativeTableWriter`仍是已有Hudi落地后回调，不是新的原生chunk sink。
+prepare/seal/commit权威均不变。无提交方的旧 Hudi `NativeTableWriter` 回调已删除；
+该类型化表输出继续沿现有 Parquet 输出与内部表发布链执行。
 实现及待验证项目见[原生 INSERT SELECT](../../work-items/native-insert-select.md)。
 
 ### Task v24 流式整数生成器

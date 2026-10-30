@@ -4,7 +4,7 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-Dataset/RDD 物理准备、Exchange 复用和运行时 AQE 继续沿现有 master 路径维护，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 维护；旧 optimizer-feedback 模型已删除，不提供预计与实际逻辑节点的自动关联。
+Dataset/RDD 物理准备、Exchange 复用和运行时 AQE 继续沿现有 master 路径维护，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行，AQE 的选中输出与摘要证明保持不变。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
 
 <a id="优先原则"></a>
 <a id="源码边界审计"></a>

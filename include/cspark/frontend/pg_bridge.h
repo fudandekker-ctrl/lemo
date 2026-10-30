@@ -15,7 +15,7 @@ typedef struct CsparkPgField {
 typedef enum CsparkPgExprKind {
     CSPARK_PG_COLUMN, CSPARK_PG_INTEGER, CSPARK_PG_NULL, CSPARK_PG_COMPARE,
     CSPARK_PG_AND, CSPARK_PG_OR, CSPARK_PG_IS_NULL, CSPARK_PG_IS_NOT_NULL,
-    CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT,
+    CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_RETIRED_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT,
     CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR, CSPARK_PG_WINDOW, CSPARK_PG_GROUPING, CSPARK_PG_EXEC_PARAM, CSPARK_PG_SUBLINK_COLUMN, CSPARK_PG_SERIES_OUTPUT, CSPARK_PG_NATIVE_AGGREGATE
 } CsparkPgExprKind;
 typedef struct CsparkPgExpr {
@@ -107,22 +107,10 @@ typedef struct CsparkPgNativeBlock {
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
     uint32_t sources, outputs;
-    int aggregation;
     const char **bindings; /* source_binding wire; repeated entries allow self Join */
     const char **aliases;
-    const CsparkPgExpr *join, *filter, *group, *having;
-    const CsparkPgOutput *target;
-    uint32_t native_groups;
-    const CsparkPgExpr **native_group;
-    uint32_t native_orders;
-    const CsparkPgOrder *native_order;
-    int native_has_slice,native_has_limit;
-    uint64_t native_limit,native_offset;
-    uint32_t native_joins,native_join_root;
-    const CsparkPgNativeJoin *native_join;
     uint32_t native_blocks,native_root;
     const CsparkPgNativeBlock *native_block;
-    uint32_t native_join_kind; /* 0 Inner, 1 Left, 2 Right, 3 Full; native value carrier only. */
     uint32_t native_relations; /* v19: CROSS/USING/NATURAL/alias/DISTINCT ON Query semantics. */
     uint32_t native_binder_values; /* Query21 VALUES types come from native cells, not schema hints. */
     uint32_t native_binder_types; /* Source-only public Describe uses v19 Binder types. */

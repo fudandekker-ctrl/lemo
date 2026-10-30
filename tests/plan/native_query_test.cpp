@@ -1,4 +1,4 @@
-#include "cspark/plan/native_query.hpp"
+#include "../native_query_fixture.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/plan/statement.hpp"
 #include <functional>
@@ -12,109 +12,59 @@ void rejects(const std::function<void()> &action){try{action();}catch(const std:
 int main(){
     try {
         {
-            const Schema fields{{1,"k",{},true}};LogicalPlan query;
-            query.relations={{1,"left","l",TableDefinition({},fields)},{2,"right","r",TableDefinition({},fields)}};
-            auto left=bind_column(1,"l",fields,"k"),right=bind_column(2,"r",fields,"k");
-            query.join_condition=comparison_expression("=",left,right);query.projections={{"k",left}};query.output_schema=fields;
-            NativeQuery value;value.format_version=3;value.relational=query;value.native_query=true;value.native_query_version=2;
-            const auto wire=encode_native_query(value);check(decode_native_query(wire).native_query);
+            const Schema fields{{1,"k",{},true}};
+            const TableCatalog tables{{"left",TableDefinition({},fields)},{"right",TableDefinition({},fields)}};
+            auto extended=test::join_query_fixture(tables,"left","right");
+            const auto left=test::query_column(extended,1,"k"),right=test::query_column(extended,2,"k");
+            test::query_outputs(extended,{{"k",left}});
+            const auto wire=encode_native_query(extended);
             check(encode_native_query(decode_native_query(wire))==wire);
-            auto bad=wire;bad.replace(0,std::string("CSPARK_NATIVE_QUERY 2").size(),"CSPARK_NATIVE_QUERY 1");
-            rejects([&]{decode_native_query(bad);});
             rejects([&]{decode_native_query(wire+" trailing");});
-            auto extended=value;extended.native_query_version=2;
-            auto expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Add,{},true,0,0,{}, {},0,{left,integer_expression(1)}});
-            extended.relational->projections[0].expression=expression;
-            const auto version2=encode_native_query(extended);
-            check(version2.rfind("CSPARK_NATIVE_QUERY 2",0)==0 && encode_native_query(decode_native_query(version2))==version2);
-            auto wrong=extended;wrong.native_query_version=1;rejects([&]{encode_native_query(wrong);});
-            wrong=extended;wrong.relational->projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},true,0,0,{},"unregistered",0,{left}});
-            rejects([&]{encode_native_query(wrong);});
-            wrong=extended;wrong.relational->projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Add,{},true,0,0,{}, {},0,{left}});
-            rejects([&]{encode_native_query(wrong);});
-            wrong=extended;wrong.relational->output_schema[0].type={TypeKind::Boolean};rejects([&]{encode_native_query(wrong);});
-            auto downgraded=version2;downgraded.replace(0,std::string("CSPARK_NATIVE_QUERY 2").size(),"CSPARK_NATIVE_QUERY 1");
-            rejects([&]{decode_native_query(downgraded);});
-            auto aggregate=extended;aggregate.native_query_version=3;aggregate.native_aggregation=true;
-            aggregate.native_groups={left};aggregate.native_having=comparison_expression(">",left,integer_expression(0));
-            aggregate.relational->projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},true,0,0,{},"count_star",0,{}});
-            const auto v3=encode_native_query(aggregate);check(v3.rfind("CSPARK_NATIVE_QUERY 3",0)==0 && encode_native_query(decode_native_query(v3))==v3);
-            auto unsupported=aggregate;unsupported.native_query_version=2;rejects([&]{encode_native_query(unsupported);});
-            unsupported=aggregate;unsupported.native_aggregation=false;rejects([&]{encode_native_query(unsupported);});
-            auto downgrade=v3;downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 3").size(),"CSPARK_NATIVE_QUERY 2");rejects([&]{decode_native_query(downgrade);});
-            auto single=extended;single.native_query_version=4;
-            single.relational->relations.resize(1);single.relational->join_condition.reset();
-            const auto v4=encode_native_query(single);
-            check(v4.rfind("CSPARK_NATIVE_QUERY 4",0)==0 && encode_native_query(decode_native_query(v4))==v4);
-            auto single_old=single;single_old.native_query_version=2;rejects([&]{encode_native_query(single_old);});
-            single_old=single;single_old.native_query_version=3;rejects([&]{encode_native_query(single_old);});
-            auto wrong_single=single;wrong_single.relational->join_condition=query.join_condition;rejects([&]{encode_native_query(wrong_single);});
-            wrong_single=single;wrong_single.relational->relations=query.relations;rejects([&]{encode_native_query(wrong_single);});
-            wrong_single=single;wrong_single.relational->projections[0].expression=right;rejects([&]{encode_native_query(wrong_single);});
-            auto v4_downgrade=v4;v4_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 4").size(),"CSPARK_NATIVE_QUERY 3");rejects([&]{decode_native_query(v4_downgrade);});
-            auto single_grouped=aggregate;single_grouped.native_query_version=4;
-            single_grouped.relational->relations.resize(1);single_grouped.relational->join_condition.reset();
-            const auto v4_grouped=encode_native_query(single_grouped);
-            const auto decoded_single=decode_native_query(v4_grouped);
-            check(decoded_single.native_aggregation && decoded_single.native_groups.size()==1 && decoded_single.native_having &&
-                encode_native_query(decoded_single)==v4_grouped);
-            auto terminal=single;terminal.native_query_version=5;
-            terminal.native_order={{left,true,true}};terminal.native_has_slice=true;terminal.native_limit=7;terminal.native_offset=2;
-            const auto v5=encode_native_query(terminal);const auto decoded_terminal=decode_native_query(v5);
-            check(v5.rfind("CSPARK_NATIVE_QUERY 5",0)==0 && encode_native_query(decoded_terminal)==v5 &&
-                decoded_terminal.native_order.size()==1 && decoded_terminal.native_order[0].descending && decoded_terminal.native_order[0].nulls_first &&
-                decoded_terminal.native_limit==7 && decoded_terminal.native_offset==2);
-            auto unbounded=terminal;unbounded.native_limit.reset();unbounded.native_offset=0;
-            check(!decode_native_query(encode_native_query(unbounded)).native_limit);
-            auto join_terminal=extended;join_terminal.native_query_version=5;join_terminal.native_order={{right,false,false}};
-            check(decode_native_query(encode_native_query(join_terminal)).relational->relations.size()==2);
-            auto invalid_terminal=terminal;invalid_terminal.native_query_version=4;rejects([&]{encode_native_query(invalid_terminal);});
-            invalid_terminal=terminal;invalid_terminal.native_has_slice=false;rejects([&]{encode_native_query(invalid_terminal);});
-            invalid_terminal=terminal;invalid_terminal.native_offset=UINT64_MAX;rejects([&]{encode_native_query(invalid_terminal);});
-            invalid_terminal=terminal;invalid_terminal.native_order={{right,false,false}};rejects([&]{encode_native_query(invalid_terminal);});
-            invalid_terminal=single;invalid_terminal.native_query_version=5;rejects([&]{encode_native_query(invalid_terminal);});
-            auto terminal_downgrade=v5;terminal_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 5").size(),"CSPARK_NATIVE_QUERY 4");
-            rejects([&]{decode_native_query(terminal_downgrade);});
-            auto left_join=extended;left_join.native_query_version=6;left_join.native_join_kind=NativeJoinKind::Left;
-            left_join.relational->projections[0].expression=right;
-            const auto v6=encode_native_query(left_join);const auto decoded_left=decode_native_query(v6);
-            check(v6.rfind("CSPARK_NATIVE_QUERY 6",0)==0 && decoded_left.native_join_kind==NativeJoinKind::Left &&
-                decoded_left.relational->relations.size()==2 && encode_native_query(decoded_left)==v6);
-            auto left_terminal=left_join;left_terminal.native_order={{right,true,false}};
-            left_terminal.native_has_slice=true;left_terminal.native_limit=3;left_terminal.native_offset=1;
-            const auto decoded_left_terminal=decode_native_query(encode_native_query(left_terminal));
-            check(decoded_left_terminal.native_order.size()==1 && decoded_left_terminal.native_limit==3);
-            for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
-                auto outer=extended;outer.native_query_version=7;outer.native_join_kind=kind;
-                outer.relational->projections[0].expression=left;
-                const auto v7=encode_native_query(outer);const auto decoded_outer=decode_native_query(v7);
-                check(v7.rfind("CSPARK_NATIVE_QUERY 7",0)==0 && decoded_outer.native_join_kind==kind &&
-                    encode_native_query(decoded_outer)==v7);
-                outer.native_order={{right,true,false}};outer.native_has_slice=true;outer.native_limit=3;outer.native_offset=1;
-                check(decode_native_query(encode_native_query(outer)).native_order.size()==1);
-                auto invalid_outer=outer;invalid_outer.native_query_version=6;rejects([&]{encode_native_query(invalid_outer);});
-                invalid_outer=outer;invalid_outer.native_join_kind=NativeJoinKind::Left;rejects([&]{encode_native_query(invalid_outer);});
-                invalid_outer=outer;invalid_outer.relational->relations.resize(1);invalid_outer.relational->join_condition.reset();rejects([&]{encode_native_query(invalid_outer);});
-                invalid_outer=outer;invalid_outer.native_join_kind=static_cast<NativeJoinKind>(4);rejects([&]{encode_native_query(invalid_outer);});
-                auto nonnull=*left;nonnull.nullable=false;
-                invalid_outer=outer;invalid_outer.relational->projections[0].expression=std::make_shared<const BoundExpression>(nonnull);
-                rejects([&]{encode_native_query(invalid_outer);});
-                if(kind==NativeJoinKind::Full) {
-                    auto nonnull_right=*right;nonnull_right.nullable=false;
-                    invalid_outer=outer;invalid_outer.relational->projections[0].expression=std::make_shared<const BoundExpression>(nonnull_right);
-                    rejects([&]{encode_native_query(invalid_outer);});
-                }
-                auto downgrade=v7;downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 7").size(),"CSPARK_NATIVE_QUERY 6");
-                rejects([&]{decode_native_query(downgrade);});
+            for(unsigned version=1;version<=8;++version) {
+                auto old=extended;old.native_query_version=version;
+                rejects([&]{encode_native_query(old);});
+                rejects([&]{decode_native_query("CSPARK_NATIVE_QUERY "+std::to_string(version)+" \"retired\"");});
             }
-            auto multi=extended;multi.native_query_version=8;multi.relational->join_condition.reset();
+            auto expression=arithmetic_expression(ExpressionKind::Add,left,integer_expression(1));
+            auto computed=extended;test::query_outputs(computed,{{"k",expression}});
+            check(encode_native_query(decode_native_query(encode_native_query(computed)))==encode_native_query(computed));
+            auto wrong=extended;wrong.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{},true,0,0,{},"unregistered",0,{left}});
+            rejects([&]{encode_native_query(wrong);});
+            wrong=extended;wrong.native_blocks[0].output_schema[0].type={TypeKind::Boolean};
+            rejects([&]{encode_native_query(wrong);});
+            auto terminal=extended;auto &block=terminal.native_blocks[0];
+            block.order={{right,true,true}};block.has_slice=true;block.limit=7;block.offset=2;
+            const auto decoded=decode_native_query(encode_native_query(terminal));
+            check(decoded.native_blocks[0].order[0].descending && decoded.native_blocks[0].order[0].nulls_first &&
+                decoded.native_blocks[0].limit==7 && decoded.native_blocks[0].offset==2);
+            terminal.native_blocks[0].limit.reset();
+            check(!decode_native_query(encode_native_query(terminal)).native_blocks[0].limit);
+            auto invalid=terminal;invalid.native_blocks[0].has_slice=false;rejects([&]{encode_native_query(invalid);});
+            invalid=terminal;invalid.native_blocks[0].offset=UINT64_MAX;rejects([&]{encode_native_query(invalid);});
+            for(const auto kind:{NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+                auto outer=test::join_query_fixture(tables,"left","right",kind);
+                test::query_outputs(outer,{{"k",test::query_column(outer,kind==NativeJoinKind::Left?2:1,"k")}});
+                const auto outer_wire=encode_native_query(outer);
+                check(decode_native_query(outer_wire).native_blocks[0].joins.back().kind==kind &&
+                    encode_native_query(decode_native_query(outer_wire))==outer_wire);
+            }
+            auto multi=extended;
             multi.relational->relations.push_back({3,"third","t",TableDefinition({},fields)});
-            auto third=bind_column(3,"t",fields,"k");
-            multi.native_joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+            auto &multi_block=multi.native_blocks[0];multi_block.inputs.push_back({3,0,"t",fields});
+            const auto third=bind_column(3,"t",fields,"k");
+            multi_block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
                 {0,1,2,NativeJoinKind::Left,comparison_expression("=",left,right)},
                 {3,0,0,NativeJoinKind::Inner,{}},{0,3,4,NativeJoinKind::Full,comparison_expression("=",right,third)}};
-            multi.native_join_root=5;const auto multi_wire=encode_native_query(multi);
-            check(multi_wire.rfind("CSPARK_NATIVE_QUERY 8",0)==0 && encode_native_query(decode_native_query(multi_wire))==multi_wire);
+            multi_block.join_root=5;
+            const auto multi_wire=encode_native_query(multi);
+            check(encode_native_query(decode_native_query(multi_wire))==multi_wire);
+            auto bad_multi=multi;bad_multi.native_blocks[0].joins[4].left=5;rejects([&]{encode_native_query(bad_multi);});
+            bad_multi=multi;bad_multi.native_blocks[0].joins[3].source=2;rejects([&]{encode_native_query(bad_multi);});
+            bad_multi=multi;bad_multi.native_blocks[0].joins[2].condition=comparison_expression("=",left,third);rejects([&]{encode_native_query(bad_multi);});
+            bad_multi=multi;bad_multi.native_blocks[0].joins[4].right=1;rejects([&]{encode_native_query(bad_multi);});
+            auto invalid_outer=multi;auto nonnull=*left;nonnull.nullable=false;
+            invalid_outer.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(nonnull);
+            rejects([&]{encode_native_query(invalid_outer);});
             {
                 NativeQuery composed;composed.format_version=3;composed.native_query=true;composed.native_query_version=9;composed.relational=LogicalPlan{};
                 composed.relational->relations={extended.relational->relations[0]};
@@ -317,23 +267,7 @@ int main(){
 
 
             }
-            auto bad_multi=multi;bad_multi.native_joins[4].left=5;rejects([&]{encode_native_query(bad_multi);});
-            bad_multi=multi;bad_multi.native_joins[3].source=2;rejects([&]{encode_native_query(bad_multi);});
-            bad_multi=multi;bad_multi.native_joins[2].condition=comparison_expression("=",left,third);rejects([&]{encode_native_query(bad_multi);});
-            bad_multi=multi;bad_multi.native_joins[4].right=1;rejects([&]{encode_native_query(bad_multi);});
-            bad_multi=multi;bad_multi.native_query_version=5;rejects([&]{encode_native_query(bad_multi);});
-            auto multi_downgrade=multi_wire;multi_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 8").size(),"CSPARK_NATIVE_QUERY 7");rejects([&]{decode_native_query(multi_downgrade);});
-            auto invalid_left=left_join;invalid_left.native_query_version=5;rejects([&]{encode_native_query(invalid_left);});
-            invalid_left=left_join;invalid_left.native_join_kind=NativeJoinKind::Inner;rejects([&]{encode_native_query(invalid_left);});
-            invalid_left=left_join;invalid_left.relational->relations.resize(1);invalid_left.relational->join_condition.reset();rejects([&]{encode_native_query(invalid_left);});
-            invalid_left=left_join;invalid_left.native_join_kind=static_cast<NativeJoinKind>(2);rejects([&]{encode_native_query(invalid_left);});
-            invalid_left=left_join;auto nonnull_right=*right;nonnull_right.nullable=false;
-            invalid_left.relational->projections[0].expression=std::make_shared<const BoundExpression>(std::move(nonnull_right));
-            rejects([&]{encode_native_query(invalid_left);});
-            auto left_downgrade=v6;left_downgrade.replace(0,std::string("CSPARK_NATIVE_QUERY 6").size(),"CSPARK_NATIVE_QUERY 5");
-            rejects([&]{decode_native_query(left_downgrade);});
-            value.relational->projections[0].aggregate=AggregateFunction::Sum;
-            rejects([&]{encode_native_query(value);});
+
         }
         std::cout<<"PASS native query codecs, version boundaries, invalid descriptors and analysis isolation\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

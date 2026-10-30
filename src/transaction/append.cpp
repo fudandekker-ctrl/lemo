@@ -315,6 +315,7 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
         catalog.seal_references(request.request_id, collect_iceberg_references(target_uri, old.table_id, request.extension_directory, io));
         return commit_measured(false);
     }
+    require(inputs || published, "retired SQL generation; retain historical operation evidence");
     auto staging = root / "staging";
     if (resume_metadata) {
         std::string pattern = (root / "resume-metadata-XXXXXX").string();
@@ -421,10 +422,8 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
     }
     for (size_t i = 0; i < data_paths.size(); ++i) {
         const auto &path = data_paths[i];
-        if (inputs) {
-            const auto &file = inputs->at(i);
-            data.push_back(import_iceberg_parquet(executor, old.schema, file.source, path, file.rows, file.fingerprint));
-        } else data.push_back(write_iceberg_parquet(executor, request.select_sql, old.schema, staging / "data", path));
+        const auto &file = inputs->at(i);
+        data.push_back(import_iceberg_parquet(executor, old.schema, file.source, path, file.rows, file.fingerprint));
         acknowledge(path);
         data.back().path = destination(path);
         require(data.back().rows <= INT64_MAX - update.added_rows, "added rows overflow");
@@ -498,24 +497,6 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
         {old.table_id, old.name, old.revision + 1, target_uri, old.schema}, io);
     catalog.seal_references(request.request_id, collect_iceberg_references(target_uri, old.table_id, request.extension_directory, io));
     return commit_measured(false);
-}
-CatalogSnapshot append_local(CatalogClient &catalog, const LocalAppendRequest &request) {
-    return write_table(catalog, request, false);
-}
-CatalogSnapshot overwrite_local(CatalogClient &catalog, const LocalAppendRequest &request) {
-    return write_table(catalog, request, true);
-}
-CatalogSnapshot append_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::string &prefix) {
-    require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, false, prefix);
-}
-CatalogSnapshot overwrite_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::string &prefix) {
-    require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, true, prefix);
-}
-CatalogSnapshot append_files_local(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files) {
-    return write_table(catalog, request, false, {}, &files);
-}
-CatalogSnapshot overwrite_files_local(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files) {
-    return write_table(catalog, request, true, {}, &files);
 }
 CatalogSnapshot append_files_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files, const std::string &prefix) {
     require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, false, prefix, &files);

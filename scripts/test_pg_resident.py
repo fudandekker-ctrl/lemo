@@ -7846,13 +7846,8 @@ def main():
             assert not (job/'adaptive-revisions').exists()
             assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
             assert not (job/'result-coalescing.plan').exists() and not (job/'adaptive-revisions').exists(),list(job.iterdir())
-            feedback=(job/'optimizer-feedback.txt').read_text()
             original=(job/'execution.plan').read_bytes()
             original_hash=hashlib.sha256(original).hexdigest()
-            # Native compilation does not emit legacy logical-node costing evidence.
-            assert 'availability missing-compilation-evidence nodes 0 omitted_nodes 0' in feedback,feedback
-            assert 'original_plan_sha256 '+original_hash in feedback
-            assert '\nnode ' not in feedback,feedback
             diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
             assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
             events=diagnostic['events'];rule='coalesce'
@@ -7915,7 +7910,7 @@ def main():
                 assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
 
             proof_hashes={name:hashlib.sha256((evidence/name).read_bytes()).hexdigest()
-                          for name in ('execution.plan','optimizer-feedback.txt','aqe-diagnostics.json')}
+                          for name in ('execution.plan','aqe-diagnostics.json')}
             client.socket.sendall(execute_aqe(0)+packet(b'H'))
             aqe_rest,errors,_,kind=client.read_until(b's')
             assert not errors and kind==b'C',(errors,kind)

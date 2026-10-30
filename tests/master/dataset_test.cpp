@@ -1114,7 +1114,7 @@ int main() {
         check(!runtime.ready(7));
         const auto &materialized = runtime.commit(7, selected);
         check(materialized.generation == 1 && materialized.blocks.size() == 8 &&
-            materialized.statistics.partitions.at(3).rows == 6);
+            materialized.statistics.port_partitions.at({0,3}).rows == 6);
         check(runtime.commit(7, selected).generation == 1);
         auto changed = selected; changed[0].outputs[0].bytes++;
         rejects([&] { runtime.commit(7, changed); });

@@ -1,6 +1,5 @@
 #include "worker_host.hpp"
 #include "cspark/catalog/catalog_service.hpp"
-#include "cspark/cli/open_table_execution.hpp"
 #include "cspark/storage/s3_write.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/transaction/file_publication.hpp"
@@ -39,5 +38,5 @@ std::unique_ptr<cspark::WorkerServer> make_registered_worker(cspark::Endpoint bi
                     cspark::CatalogClient catalog(target.catalog);
                     cspark::reconcile_reserved_s3_file(catalog, target.request_id, source, target.uri,
                         source.parent_path() / "uploaded.receipt");
-                }, cspark::write_native_table);
+                });
 }

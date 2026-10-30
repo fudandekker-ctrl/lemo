@@ -92,22 +92,12 @@ struct NativeQuery {
     uint32_t format_version = 3;
     uint32_t semantic_version = 1;
     std::optional<LogicalPlan> relational;
-    // Transitional Query-value carrier: master binds DuckDB QueryNode, never old LP lowering.
+    // Query blocks are the sole executable query representation.
     bool native_analysis_only = false; // Metadata templates never enter executable readers or submission.
     bool native_query = false;
-    uint32_t native_query_version = 1;
-    NativeJoinKind native_join_kind = NativeJoinKind::Inner;
-    std::vector<NativeJoinNode> native_joins;
-    uint32_t native_join_root = 0;
+    uint32_t native_query_version = 9;
     std::vector<NativeQueryBlock> native_blocks;
     uint32_t native_root = 0;
-    bool native_aggregation = false;
-    std::vector<Expression> native_groups;
-    Expression native_having;
-    std::vector<NativeQueryOrder> native_order;
-    bool native_has_slice = false;
-    std::optional<uint64_t> native_limit;
-    uint64_t native_offset = 0;
 };
 void validate_native_query(const NativeQuery &);
 std::string encode_native_query(const NativeQuery &);
@@ -116,9 +106,6 @@ NativeQuery read_native_query(const std::filesystem::path &);
 void validate_native_composition(const NativeQuery &);
 std::string encode_native_composition(const NativeQuery &);
 NativeQuery decode_native_composition(const std::string &, bool analysis_only = false);
-void validate_native_values(const NativeQuery &);
-std::string encode_native_values(const NativeQuery &);
-NativeQuery decode_native_values(const std::string &);
 inline const std::vector<BoundRelation> *bound_relations(const NativeQuery &query) {
     return query.relational ? &query.relational->relations : nullptr;
 }

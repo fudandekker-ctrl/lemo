@@ -1672,7 +1672,7 @@ int main(int argc,char **argv) {
         auto projected = decoded;
         LocalPlanNode project; project.id = 50; project.kind = LocalNodeKind::Project;
         project.children = {30}; project.schema = {{93, "twice", {}, true}};
-        project.expressions = {add_expression(column(0, join.schema[0]), column(0, join.schema[0]))};
+        project.expressions = {arithmetic_expression(ExpressionKind::Add,column(0, join.schema[0]), column(0, join.schema[0]))};
         project.schema[0].type = project.expressions[0]->type;
         projected.nodes.push_back(project); projected.outputs.push_back({11, 50, true});
         inputs[1] = {7, {right_file}, false};
@@ -2372,7 +2372,7 @@ int main(int argc,char **argv) {
         auto failing = task; failing.identity.attempt_id = 1; failing.output_directory = directory / "failed";
         auto &bad = failing.local_plan->nodes[0]; bad.kind = LocalNodeKind::Project;
         bad.schema[0].type = {TypeKind::Integer}; bad.aggregates.clear();
-        auto big = add_expression(column(0, join.schema[0]), integer_expression(INT64_MAX));
+        auto big = arithmetic_expression(ExpressionKind::Add,column(0, join.schema[0]), integer_expression(INT64_MAX));
         bad.expressions = {std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,
             {TypeKind::Integer}, true, 0, 0, {}, {}, 0, {big}})};
         failing.output_ports[1] = {9, OutputLayout::Single, 1, 0, 0};

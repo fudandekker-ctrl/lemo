@@ -1,3 +1,4 @@
+#include "../native_query_fixture.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/range.hpp"
@@ -1844,12 +1845,10 @@ void complete_join_stage_contracts() {
 void native_query_compile_contracts() {
     using namespace cspark;
     const Schema fields{{1,"k",{},true}};
-    LogicalPlan select;
-    select.relations={{1,"left","l",TableDefinition({},fields)},{2,"right","r",TableDefinition({},fields)}};
-    const auto left=bind_column(1,"l",fields,"k"),right=bind_column(2,"r",fields,"k");
-    select.join_condition=comparison_expression("=",left,right);
-    select.projections={{"k",left}};select.output_schema=fields;
-    NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=2;query.relational=select;
+    TableCatalog descriptors{{"left",TableDefinition({},fields)},{"right",TableDefinition({},fields)}};
+    auto query=test::join_query_fixture(descriptors,"left","right");
+    const auto left=test::query_column(query,1,"k"),right=test::query_column(query,2,"k");
+    test::query_outputs(query,{{"k",left}});
     // Compilation inspects fixed contracts, never opens these execution inputs.
     TableCatalog fixed{{"left",TableDefinition({"/native-left.parquet"},fields)},
         {"right",TableDefinition({"/native-right.parquet"},fields)}};
@@ -1867,36 +1866,36 @@ void native_query_compile_contracts() {
     const auto plan=compile_native_query(query,fixed,5);
     require(plan.stages.size()==3 && describe_plan(plan).find("native two-sided Hash Exchange")!=std::string::npos,
         "native query compiler failed to describe chosen stages");
-    auto tree=query; tree.native_query_version=8; tree.relational->join_condition={};
+    auto tree=query;
     tree.relational->relations={{11,"third","t",TableDefinition({},fields)},
         {7,"left","l",TableDefinition({},fields)},{2,"right","r",TableDefinition({},fields)}};
-    const auto sparse_left=bind_column(7,"l",fields,"k"),sparse_right=bind_column(2,"r",fields,"k"),
-        sparse_third=bind_column(11,"t",fields,"k");
-    tree.relational->projections={{"k",sparse_left}};
-    tree.native_joins={{7,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+    auto &tree_block=tree.native_blocks[0];tree_block.inputs={{7,0,"l",fields},{2,0,"r",fields},{11,0,"t",fields}};
+    const auto sparse_left=bind_column(1,"l",fields,"k"),sparse_right=bind_column(2,"r",fields,"k"),
+        sparse_third=bind_column(3,"t",fields,"k");
+    test::query_outputs(tree,{{"k",sparse_left}});
+    tree_block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
         {0,1,2,NativeJoinKind::Inner,comparison_expression("=",sparse_left,sparse_right)},
-        {11,0,0,NativeJoinKind::Inner,{}},
+        {3,0,0,NativeJoinKind::Inner,{}},
         {0,3,4,NativeJoinKind::Inner,comparison_expression("=",sparse_right,sparse_third)}};
-    tree.native_join_root=5;
+    tree_block.join_root=5;
     auto tree_sources=fixed;tree_sources.emplace("third",TableDefinition({"/native-third.parquet"},fields));
     const auto sparse_plan=compile_native_query(decode_native_query(encode_native_query(tree)),tree_sources,5);
     require(sparse_plan.stages.size()==5,"sparse reordered relation IDs must retain Join source identity");
-    auto single=query;single.native_query_version=4;
-    single.relational->relations.resize(1);single.relational->join_condition={};
+    auto single=test::scan_query_fixture("left",descriptors.at("left"));
     const auto single_plan=compile_native_query(single,fixed,5);
     require(single_plan.stages.size()==1 && single_plan.stages[0].tasks.size()==1 &&
         single_plan.stages[0].native_fragment->partitioning.scope==NativePartitionScope::RowLocal,
         "single-source Query builder did not create a source-local plan");
-    auto ordered=single;ordered.native_query_version=5;
-    ordered.native_order={{integer_expression(0),false,false},{left,true,true}};
-    ordered.native_has_slice=true;ordered.native_limit=2;ordered.native_offset=1;
+    auto ordered=single;
+    ordered.native_blocks[0].order={{integer_expression(0),false,false},{left,true,true}};
+    ordered.native_blocks[0].has_slice=true;ordered.native_blocks[0].limit=2;ordered.native_blocks[0].offset=1;
     const auto ordered_plan=compile_native_query(ordered,fixed,5);
     require(ordered_plan.stages.size()==2 && ordered_plan.stages.back().tasks.size()==1,
         "ordered Query builder treated bound constant as a positional reference");
-    auto outer=query;outer.native_query_version=6;outer.native_join_kind=NativeJoinKind::Left;
+    auto outer=query;outer.native_blocks[0].joins.back().kind=NativeJoinKind::Left;
     const auto outer_plan=compile_native_query(outer,fixed,5);
     require(outer_plan.stages.size()==3,"LEFT Query builder did not retain two-sided Hash execution");
-    outer.relational->join_condition=boolean_expression(ExpressionKind::And,{outer.relational->join_condition,comparison_expression("=",integer_expression(1),integer_expression(0))});
+    outer.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::And,{outer.native_blocks[0].joins.back().condition,comparison_expression("=",integer_expression(1),integer_expression(0))});
     auto multi=fixed;multi.at("left").files={"/native-left-1.parquet","/native-left-2.parquet","/native-left-3.parquet"};
     const auto null_extended=compile_native_query(outer,multi,5);
     require(null_extended.stages.size()==1 && null_extended.stages[0].tasks.size()==1 &&
@@ -1904,9 +1903,9 @@ void native_query_compile_contracts() {
         null_extended.strategy_reason.find("complete-source single Task")!=std::string::npos,
         "optimized LEFT NULL extension must retain the complete source file domain");
     for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
-        auto complete=query;complete.native_query_version=7;complete.native_join_kind=kind;
+        auto complete=query;complete.native_blocks[0].joins.back().kind=kind;
         require(compile_native_query(complete,fixed,5).stages.size()==3,"RIGHT/FULL builder must retain complete two-sided Hash layout");
-        complete.relational->join_condition=boolean_expression(ExpressionKind::And,{complete.relational->join_condition,
+        complete.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::And,{complete.native_blocks[0].joins.back().condition,
             comparison_expression("=",integer_expression(1),integer_expression(0))});
         if(kind==NativeJoinKind::Right) {
             auto right_files=fixed;right_files.at("right").files={"/right-1.parquet","/right-2.parquet","/right-3.parquet"};
@@ -1936,14 +1935,14 @@ void native_query_compile_contracts() {
     snapshot_query.relational->relations[0].definition.snapshot=snapshot;
     changed=fixed;changed.at("left").snapshot=snapshot;changed.at("left").snapshot->snapshot_id=2;
     diagnostic(snapshot_query,changed,5,"source_binding","stale_source_snapshot");
-    auto range=query;range.relational->join_condition=comparison_expression("<",left,right);
+    auto range=query;range.native_blocks[0].joins.back().condition=comparison_expression("<",left,right);
     const auto complete_range=compile_native_query(range,fixed,5);
     require(complete_range.stages.back().native_fragment->partitioning.scope==NativePartitionScope::Single,
         "owned non-equality Join requires native complete domain");
     // The transaction wrapper rethrows generic DuckDB Exception while retaining
     // its ErrorData category. It must not become a cspark capability diagnostic.
-    auto ungrouped=query;ungrouped.native_query_version=3;ungrouped.native_aggregation=true;
-    ungrouped.native_having=comparison_expression(">",left,integer_expression(0));
+    auto ungrouped=query;ungrouped.native_blocks[0].aggregation=true;
+    ungrouped.native_blocks[0].having=comparison_expression(">",left,integer_expression(0));
     bool binder_failed=false;
     try {(void)compile_native_query(ungrouped,fixed,5);}
     catch(const NativeQueryPlanningError &) {throw std::runtime_error("Binder failure was reclassified as capability");}
