@@ -2217,7 +2217,7 @@ void values_stages(const fs::path &root,const Worker &first,const Worker &second
         auto sql=std::string("SELECT * FROM (VALUES (1::BIGINT,1.500::DECIMAL(12,3)),(NULL,0.125),(1,1.500)) v(k,n)");
         if(number==1)sql+=" WHERE false";
         if(number==2)sql="WITH q AS ("+sql+") SELECT k,n FROM (SELECT k,n FROM q) nested";
-        NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=18;owned.native_root=1;owned.relational=LogicalPlan{};
+        NativeQuery owned;owned.native_query_version=18;owned.native_root=1;owned.relational=LogicalPlan{};
         NativeQueryInput literal;literal.kind=NativeQueryInputKind::Values;literal.alias="s1";literal.schema=output;
         literal.rows={{integer_expression(1),cast_expression(decimal_expression("1.500"),{TypeKind::Decimal,12,3})},
             {null_expression({}),cast_expression(decimal_expression("0.125"),{TypeKind::Decimal,12,3})},
@@ -2757,7 +2757,7 @@ void generator_stages(const fs::path &root,const Worker &first,const Worker &sec
     const char *scenarios[]={"source-free","fixed-seed-bag","NULL-start","zero-step","large-prefix","zero-step-LIMIT0","filtered-seed"};
     bool capability=false;
     for(uint32_t number=0;number<7;++number) {
-        NativeQuery owned;owned.format_version=3;owned.native_query=true;owned.native_query_version=22;owned.native_root=1;owned.relational=LogicalPlan{};
+        NativeQuery owned;owned.native_query_version=22;owned.native_root=1;owned.relational=LogicalPlan{};
         NativeQueryBlock block;NativeQueryInput series;series.kind=NativeQueryInputKind::IntegerSeries;series.alias="g";series.schema=series_schema;
         NativeQueryGenerator generator;generator.type={TypeKind::BigInt};generator.start=number==2?null_expression(DataType{}):integer_expression(1);
         generator.end=integer_expression(number==4?1000000000:3);generator.step=integer_expression(number==3 || number==5?0:1);series.generator=generator;

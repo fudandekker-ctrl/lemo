@@ -4,7 +4,7 @@
 
 namespace cspark::test {
 inline NativeQuery scan_query_fixture(const std::string &name, const TableDefinition &source) {
-    NativeQuery query; query.native_query = true; query.native_query_version = 19;
+    NativeQuery query;  query.native_query_version = 19;
     query.native_root = 1; query.relational = LogicalPlan{};
     TableDefinition fixed({}, source.schema); fixed.snapshot = source.snapshot;
     query.relational->relations = {{1, name, "s", fixed}};

@@ -1,6 +1,5 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
-#include <stdexcept>
 
 namespace cspark {
 NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOptions scan,
@@ -14,11 +13,5 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOp
         return plan_source_partitions(source, scan);
     };
     return options;
-}
-ExecutionPlan compile_native_entry(const NativeQuery &query, const TableCatalog &tables,
-                                   uint32_t partitions, const NativePlanningOptions &options) {
-    if (!query.native_query)
-        throw std::invalid_argument("native query handoff required; recompile with the native frontend");
-    return compile_native_query(query, tables, partitions, options);
 }
 } // namespace cspark

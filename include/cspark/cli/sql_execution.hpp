@@ -6,6 +6,4 @@ namespace cspark {
 // Entry-owned injection of master policy; no role state or runtime authority.
 NativePlanningOptions native_entry_options(JoinStrategy strategy = JoinStrategy::Auto,
                                           ScanPlanningOptions scan = {}, NativeOptimizerOptions optimizer = {});
-ExecutionPlan compile_native_entry(const NativeQuery &query, const TableCatalog &tables,
-                                   uint32_t partitions = 2, const NativePlanningOptions &options = native_entry_options());
 } // namespace cspark

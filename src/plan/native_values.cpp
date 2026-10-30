@@ -68,7 +68,7 @@ struct Reader {
 };
 }
 void validate_native_composition(const NativeQuery &p) {
-    require(p.native_query && (p.native_query_version>=9 && p.native_query_version<=23) && p.format_version==3 && p.semantic_version==1 && p.relational,"native composition envelope");
+    require((p.native_query_version>=9 && p.native_query_version<=23) && p.relational,"native composition envelope");
     require(!p.native_analysis_only || p.native_query_version>=18,"native analysis requires v18 through v23");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require((p.native_query_version>=18 || !p.relational->relations.empty()) && p.relational->relations.size()<=128,"native global source dimensions");
@@ -394,7 +394,7 @@ std::string encode_native_composition(const NativeQuery &p) {
     }out<<"end\n";auto wire=out.str();require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");return wire;
 }
 NativeQuery decode_native_composition(const std::string &wire,bool analysis_only) {
-    require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire);NativeQuery p;p.native_query=true;p.native_query_version=9;p.format_version=3;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
+    require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire);NativeQuery p;p.native_query_version=9;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
     r.tag("CSPARK_NATIVE_COMPOSITION");const auto version=r.number(15);require(version>=1 && version<=15,"native composition version");p.native_query_version=version==15?23:version==14?22:version==13?21:version==12?20:version==11?19:version==10?18:version==9?17:version==8?16:version==7?15:version==6?14:version==5?13:version==4?12:version==3?11:version==2?10:9;r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);

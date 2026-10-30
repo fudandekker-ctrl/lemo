@@ -19,7 +19,7 @@ int main() {
     const auto root = (std::filesystem::temp_directory_path() /
         ("cspark-native-insert-" + std::to_string(getpid()))).lexically_normal();
     try {
-        NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+        NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
         Schema computed{{1,"computed_value",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema=computed;input.rows={{integer_expression(7)},{null_expression()}};
         NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=computed;block.projections={{computed[0].name,bind_column(1,"s1",computed,computed[0].name)}};
         query.native_blocks={block};

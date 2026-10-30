@@ -175,7 +175,7 @@ struct Adapter {
     NativeQuery composition_build() {
         require(q.native_relations<=1 && q.native_binder_values<=1 && q.native_binder_types<=1 && q.native_with_ties<=1,"native relation/VALUES/Binder marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
-        NativeQuery result;result.format_version=3;result.native_query=true;result.native_query_version=q.native_binder_values?21:(q.native_relations || q.native_binder_types)?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
+        NativeQuery result;result.native_query_version=q.native_binder_values?21:(q.native_relations || q.native_binder_types)?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;require(b.with_ties<=1,"native WITH TIES marker ABI");out.with_ties=b.with_ties;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
@@ -286,7 +286,7 @@ void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){
     return cspark::handle(cspark::Adapter(*q).composition_build());
 });}
 void *cspark_pg_adapt_native_analysis(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(q && q->native_blocks,"native analysis requires scoped query");auto result=std::make_unique<cspark::PlanHandle>();result->plan=cspark::Adapter(*q,true).composition_build();result->analysis_only=true;result->wire=cspark::encode_native_analysis({result->plan});return result.release();
+    cspark::require(q && q->native_blocks,"native analysis requires scoped query");auto result=std::make_unique<cspark::PlanHandle>();result->plan=cspark::Adapter(*q,true).composition_build();result->wire=cspark::encode_native_analysis({result->plan});return result.release();
 });}
 void *cspark_pg_native_analysis_result(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     cspark::require(wire && std::strlen(wire)<=512*1024,"native analysis result wire limit");return new cspark::NativeAnalysisResult(cspark::decode_native_analysis_result(wire));
@@ -301,7 +301,7 @@ int cspark_pg_native_analysis_expression(const void *p,uint32_t index,CsparkPgFi
 }
 void cspark_pg_native_analysis_result_free(void *p){delete static_cast<cspark::NativeAnalysisResult *>(p);}
 int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(bound && cached && !static_cast<const cspark::PlanHandle *>(bound)->analysis_only,"missing native signature or analysis template");
+    cspark::require(bound && cached && !static_cast<const cspark::PlanHandle *>(bound)->plan.native_analysis_only,"missing native signature or analysis template");
     const auto expected=cspark::decode_native_query(cached);
     const auto &actual=static_cast<const cspark::PlanHandle *>(bound)->plan;
     cspark::require(expected.native_query_version==actual.native_query_version && expected.relational && actual.relational &&
@@ -376,9 +376,9 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
 })?1:0;}
 const char *cspark_pg_plan_wire(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->wire.c_str():nullptr;}
 const char *cspark_pg_source_name(const void *p){return p && static_cast<const cspark::PlanHandle *>(p)->binding?static_cast<const cspark::PlanHandle *>(p)->binding->source_name.c_str():nullptr;}
-uint32_t cspark_pg_field_count(const void *p){return p && !static_cast<const cspark::PlanHandle *>(p)->analysis_only?static_cast<const cspark::PlanHandle *>(p)->schema.size():0;}
+uint32_t cspark_pg_field_count(const void *p){return p && !static_cast<const cspark::PlanHandle *>(p)->plan.native_analysis_only?static_cast<const cspark::PlanHandle *>(p)->schema.size():0;}
 int cspark_pg_field(const void *p,uint32_t index,CsparkPgField *out){
-    if(!p || !out || static_cast<const cspark::PlanHandle *>(p)->analysis_only)return 0;const auto &schema=static_cast<const cspark::PlanHandle *>(p)->schema;if(index>=schema.size())return 0;
+    if(!p || !out || static_cast<const cspark::PlanHandle *>(p)->plan.native_analysis_only)return 0;const auto &schema=static_cast<const cspark::PlanHandle *>(p)->schema;if(index>=schema.size())return 0;
     const auto &f=schema[index];*out={f.id,unsigned(f.type.kind),f.type.precision,f.type.scale,f.nullable,f.name.c_str()};return 1;
 }
 void cspark_pg_plan_free(void *p){delete static_cast<cspark::PlanHandle *>(p);}

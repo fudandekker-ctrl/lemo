@@ -39,7 +39,7 @@ Expression observe(uint32_t id, Expression value) {
 NativeAnalysisRequest request_for_source(const Schema &schema, const SourceSnapshot &snapshot) {
     NativeAnalysisRequest request;
     auto &query = request.query;
-    query.format_version = 3; query.native_query = true;
+
     query.native_query_version = 18; query.native_analysis_only = true; query.native_root = 1;
     query.relational = LogicalPlan{};
     TableDefinition definition({}, schema); definition.snapshot = snapshot;

@@ -28,12 +28,12 @@ Expression numeric(const std::string &text) {
     return std::make_shared<const BoundExpression>(value);
 }
 NativeAnalysisRequest scalar(Expression value) {
-    NativeAnalysisRequest request;auto &query=request.query;query.format_version=3;query.native_query=true;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
+    NativeAnalysisRequest request;auto &query=request.query;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
     query.native_blocks={block};return request;
 }
 void ties_contracts() {
-    NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQuery query;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
     const Schema schema{{1,"s",{},true},{2,"v",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema=schema;
     input.rows={{integer_expression(1),integer_expression(7)},{integer_expression(1),integer_expression(8)},{integer_expression(1),integer_expression(8)},{integer_expression(2),integer_expression(9)},{null_expression(),integer_expression(11)}};
     const auto s=bind_column(1,"s1",schema,"s"),v=bind_column(1,"s1",schema,"v");NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.projections={{"value",v}};block.output_schema={{1,"value",{},true}};block.order={{s,false,false}};block.has_slice=true;block.limit=1;block.with_ties=true;query.native_blocks={block};

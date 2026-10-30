@@ -28,6 +28,8 @@ ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可�
 
 ### 原生 Query 值信封
 
+PG 的 PlanHandle 直接读取查询中的 `native_analysis_only`，不保存第二份分析状态。分析 handle 不向执行字段读取器暴露字段，也不能通过缓存执行签名校验；实际查询版本与分析协议版本的准入规则保持不变。
+
 PG C ABI 只通过块内输入传递有作用域语义的 alias，已删除无人读取的顶层 aliases 数组。frontend 与 master 须使用匹配构建；结果签名统一从根查询块读取，不再维护顶层 Schema 镜像。
 
 生产查询只接受查询块结构的 NativeQuery v9–v23，旧 v1–v8 和 `CSPARK_NATIVE_VALUES` 已退役并明确拒绝。PG C ABI 也必须提供查询块；单表、Join、聚合、排序和切片均使用块内字段，不再维护顶层平面查询构造或编译回退。

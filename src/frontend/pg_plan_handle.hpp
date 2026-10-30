@@ -7,6 +7,5 @@ struct PlanHandle {
     std::optional<SourceBinding> binding;
     Schema schema;
     std::string wire;
-    bool analysis_only = false;
 };
 } // namespace cspark
