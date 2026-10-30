@@ -157,13 +157,6 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan);
 // lowering public relational bindings to local operators.
 void validate_local_expression(const Expression &expression, const std::vector<const Schema *> &inputs);
 std::vector<uint32_t> local_input_ports(const LocalPlan &plan, uint32_t node);
-// Compile-only transport: callers must validate the owning bound graph before
-// use. These retain wire budgets but do not admit raw graphs as Task plans.
-std::string encode_compile_local_plan(const LocalPlan &plan);
-LocalPlan decode_compile_local_plan(const std::string &text);
-// Expression transport; input field and lexical scope validation belongs to the caller.
-std::string encode_plan_expression(const Expression &expression);
-Expression decode_plan_expression(const std::string &text);
 std::string encode_local_plan(const LocalPlan &plan);
 LocalPlan decode_local_plan(const std::string &text);
 } // namespace cspark

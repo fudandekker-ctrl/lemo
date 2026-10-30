@@ -69,7 +69,6 @@ struct NetworkCoordinator::Impl {
     std::mutex capability_mutex;
     std::map<std::pair<std::string,std::string>,uint32_t> result_capabilities;
     std::vector<ResultManifest> table_outputs;
-    NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
     ConfirmTablePublication confirm_publication;
     uint32_t publication_stage = 0;
@@ -206,8 +205,6 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         callbacks.prepare_attempt = [this](RemoteTask &request) {
-            if (native_write.prepare && is_table_output(request.spec))
-                request.native_write = native_write.prepare(request.spec.identity);
             if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
                 request.publication = prepare_publication(request.spec.identity);
                 check(publication_uris.insert(request.publication->uri).second,
@@ -215,8 +212,7 @@ struct NetworkCoordinator::Impl {
             }
         };
         callbacks.concurrent_preparation = [this](const RemoteTask &request) {
-            return !(native_write.prepare && is_table_output(request.spec)) &&
-                !(prepare_publication && request.spec.identity.stage_id == publication_stage);
+            return !(prepare_publication && request.spec.identity.stage_id == publication_stage);
         };
         callbacks.validate_worker = [this](const RemoteTask &,const SchedulingWorker &worker) {
             if(!remote_result)return;
@@ -238,9 +234,8 @@ struct NetworkCoordinator::Impl {
         };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
-            // Opaque native confirmations retain their original ordering with
-            // digest access; only ordinary immutable outputs are read ahead.
-            if (request.publication || !request.native_write.empty()) return std::vector<std::string>{};
+            // Publication confirmation precedes digest selection.
+            if (request.publication) return std::vector<std::string>{};
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
         };
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
@@ -249,8 +244,6 @@ struct NetworkCoordinator::Impl {
             PreparedTaskResult prepared;
             if (selected->publication) prepared.publication_sha256 = selected->publication->sha256;
             if (selected->publication) prepared.output_sha256.push_back(selected->publication->sha256);
-            else if (!request.native_write.empty()) prepared.output_sha256 = NetworkClient(worker.endpoint,
-                std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
             else prepared.output_sha256 = hashes;
             selected->sha256 = prepared.output_sha256;
             prepared.selected = [this, selected] {
@@ -337,10 +330,6 @@ struct NetworkCoordinator::Impl {
     Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         validate_output_candidate(request, result);
         const auto &spec = request.spec;
-        if (!request.native_write.empty()) {
-            check(bool(native_write.confirm), "native confirmation unavailable");
-            native_write.confirm(spec.identity, request.native_write, result);
-        }
         if (request.publication) {
             check(result.outputs.size() == 1 && bool(confirm_publication), "invalid publication result");
             const auto &file = result.outputs.front();
@@ -917,9 +906,7 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     catch (...) {
         std::error_code statistics_error;
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
-        fs::remove(impl_->job / "optimizer-feedback.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
-        fs::remove(impl_->job / "optimizer-feedback.tmp", statistics_error);
         {
             std::lock_guard<std::mutex> lock(impl_->terminal_mutex);
             impl_->terminal = true;
@@ -951,9 +938,7 @@ std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(con
     check(!impl_->remote_result_files.empty(),"remote execution did not publish its files");
     return std::move(impl_->remote_result_files);
 }
-std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan, NativeWriteCallbacks native) {
-    check(bool(native.prepare) == bool(native.confirm), "incomplete native write callbacks");
-    impl_->native_write = std::move(native);
+std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan) {
     impl_->table_mode = true;
     execute(plan);
     return impl_->table_outputs;

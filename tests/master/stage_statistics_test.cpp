@@ -38,9 +38,12 @@ int main() {
             check(!state.ready(0));
         };
         const auto result = summarize(selected);
-        check(result.partitions.at(0).rows == 0 && result.partitions.at(0).stored_bytes == 25);
-        check(result.partitions.at(1).rows == 7 && result.partitions.at(1).stored_bytes == 45);
+        check(result.port_partitions.at({0,0}).rows == 0 && result.port_partitions.at({0,0}).stored_bytes == 25);
+        check(result.port_partitions.at({0,1}).rows == 7 && result.port_partitions.at({0,1}).stored_bytes == 45);
         check(encode_stage_statistics(result) == encode_stage_statistics(summarize(selected)));
+        check(encode_stage_statistics(result) == "stage 0 query \"q\" plan_sha256 \"" + digest +
+            "\"\nselected 0 2\nselected 1 1\npartition 0 rows 0 stored_bytes 25\n"
+            "partition 1 rows 7 stored_bytes 45\nend_stage\n");
         auto bad = selected; bad.pop_back(); reject_selection(bad);
         bad = selected; bad[1].identity = bad[0].identity; reject_selection(bad);
         bad[1].identity.attempt_id++; reject_selection(bad);
@@ -114,7 +117,7 @@ int main() {
         }
         auto scan = cspark::test::partitioned_scan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
-        check(summarize_stage(scan,"q",digest,0,{scan_output}).partitions.at(0).rows == 0);
+        check(summarize_stage(scan,"q",digest,0,{scan_output}).port_partitions.at({0,0}).rows == 0);
         scan.stages[0].exchanges.clear();scan.stages[0].tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};
         scan.stages[0].table_output=TableOutput{0,raw_schema()};scan_output.table_output=true;scan_output.outputs.resize(1);
         rejects([&] { summarize_stage(scan,"q",digest,0,{scan_output}); });

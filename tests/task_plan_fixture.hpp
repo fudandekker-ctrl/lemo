@@ -23,7 +23,7 @@ inline LocalPlan aggregate_fragment(bool final = false, int64_t scale = 1) {
     aggregate.children = {0}; aggregate.schema = final ? total_schema() : partial_sum_schema();
     aggregate.expressions = {field(input[0])};
     auto argument = field(input[1]);
-    if (scale != 1) argument = multiply_expression(argument, integer_expression(scale));
+    if (scale != 1) argument = arithmetic_expression(ExpressionKind::Multiply,argument, integer_expression(scale));
     aggregate.aggregates = {{LocalAggregateKind::Sum, argument}};
     plan.nodes.push_back(aggregate); plan.outputs[0].node = 1;
     return plan;
@@ -42,7 +42,7 @@ inline void execution_error(LocalPlan &plan) {
     for (const auto &column : schema) project.expressions.push_back(field(column));
     const auto overflow = arithmetic_expression(ExpressionKind::Add,
         integer_expression(std::numeric_limits<int64_t>::max()), integer_expression(1));
-    project.expressions.back() = cast_expression(add_expression(field(schema.back()),
+    project.expressions.back() = cast_expression(arithmetic_expression(ExpressionKind::Add,field(schema.back()),
         cast_expression(overflow, schema.back().type)), schema.back().type);
     plan.version = std::max(plan.version, 5u);
     plan.outputs[0].node = project.id; plan.nodes.push_back(std::move(project));

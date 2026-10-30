@@ -44,7 +44,7 @@ int main() {
             spec.inputs={{data,fs::file_size(data)}}; spec.output_directory=root/("task-"+std::to_string(id));
             spec.local_plan=cspark::test::identity_fragment(raw_schema());
             LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema=raw_schema();
-            project.expressions={cspark::test::field(raw_schema()[0]),cast_expression(add_expression(cspark::test::field(raw_schema()[1]),integer_expression(id)),DataType{})};
+            project.expressions={cspark::test::field(raw_schema()[0]),cast_expression(arithmetic_expression(ExpressionKind::Add,cspark::test::field(raw_schema()[1]),integer_expression(id)),DataType{})};
             spec.local_plan->nodes.push_back(project);spec.local_plan->outputs[0].node=1;
             spec.input_ports={{0,{0}}};spec.output_ports={{0,OutputLayout::Single,1,0,0}};
             node.execute(spec,*executor);

@@ -34,7 +34,7 @@ python3 scripts/build_hudi_oracle.py --java-home "$JAVA_HOME" --output build/hud
 cmake -S . -B build -DCSPARK_HUDI_TEST_ORACLE="$PWD/build/hudi-oracle-local/oracle"
 ```
 
-输出目录必须尚不存在，便于保留旧制品。脚本核对 JDK 17、Spark 3.5.7 和已锁定 Hudi JAR 摘要，写入源码/工具链/classpath provenance；传递依赖完整锁定限制仍与上文相同。`hudi_cow` 要求支持 `--session` 的新 oracle，旧 Java classes 需重新构建；`hudi_distributed` 等未迁移项保持原 launcher。该配置只改变独立测试 oracle，不改变产品 Java writer。
+输出目录必须尚不存在，便于保留旧制品。脚本核对 JDK 17、Spark 3.5.7 和已锁定 Hudi JAR 摘要，写入源码/工具链/classpath provenance；传递依赖完整锁定限制仍与上文相同。需要 `--session` 的 oracle 调用方须使用重新构建的 Java classes。旧 `hudi_cow` / `hudi_distributed` SQL 编排测试入口已经退出；oracle 会话自检仍由统一测试入口登记。该配置只改变独立测试 oracle，不改变产品 Java writer。
 
 正常 SELECT 编译仍使用 `CSPARK_FRONTEND_DSN`，PG 受控来源映射须与 `--alias`、Schema 匹配。历史私有编译路径已删除。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT。
 
@@ -120,6 +120,6 @@ Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永
 ctest --test-dir build -R '^(file_tables|hudi_cow|hudi_distributed)$' --output-on-failure
 ```
 
-配置时存在 `.deps/hudi/run`、`.deps/hudi/oracle` 和 `CSPARK_S3_TEST_PYTHON`（复用已有 PyArrow 测试环境）才注册 Hudi 集成测试。测试采用两个真实 Worker、独立 Spark/Hudi oracle，比较完整行多重集合，并覆盖固定旧视图、原身份确认及原生写入进程退出。测试故障由 `oracle/Probe.java` 的独立 Java agent 在测试进程中制造，正常启动不加载 agent；Byte Buddy 1.14.18 仅为测试依赖。覆盖提交完成/回滚计划持久化/回滚完成后、本地记录更新前的真实 SIGKILL，并执行原生归档后确认。只构建成功不构成互操作验证；初版证据见[原型交付](../../work-items/open-table-prototype.md)，当前证据见[补强记录](../../work-items/open-table-hardening.md)。
+当前保留外部 Catalog 集成测试和 oracle 会话自检，具体注册条件以统一测试入口为准。旧 Hudi SQL 写入及分布式派发测试入口已删除；历史双 Worker、Spark/Hudi 互操作和故障注入证据见[原型交付](../../work-items/open-table-prototype.md)与[补强记录](../../work-items/open-table-hardening.md)，不能作为当前已删除链路的运行能力证明。
 
-Hudi 桥接的旧 write-distributed / hudi-dispatch 编排已退役。已完成操作仍按原生提交证据确认；显式 abort 与旧 epoch 的封口保留。需要重新派发计算的未完成旧操作不能通过 resume 续跑，不改写为新操作；应保留原操作及回执，再由常驻 master 接入方案处理。此轮未验证新的常驻 Hudi 写入链路。
+Hudi 桥接的旧 write-distributed / hudi-dispatch 编排及其无提交方的 master/Worker 回调、Java 分布式执行类已删除。已完成操作仍按原生提交证据确认；显式 abort 与旧 epoch 的封口保留。需要重新派发计算的未完成旧操作不能通过 resume 续跑，不改写为新操作；应保留原操作及回执，再由常驻 master 接入方案处理。此轮未验证新的常驻 Hudi 写入链路。

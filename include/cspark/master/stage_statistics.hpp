@@ -12,7 +12,6 @@ struct StageStatistics {
     std::string plan_sha256;
     uint32_t stage_id = 0;
     std::vector<TaskIdentity> selected;
-    std::map<uint32_t, PartitionStatistics> partitions;
     std::map<std::pair<uint32_t,uint32_t>, PartitionStatistics> port_partitions = {};
 };
 // Pure validation and aggregation; no files, network, or executor access.

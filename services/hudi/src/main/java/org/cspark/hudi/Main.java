@@ -328,7 +328,7 @@ public final class Main {
                 String old = p.getProperty("instant", "");
                 if (!old.isEmpty()) {
                     require(resume || abort, "unfinished operation: use resume or abort");
-                    if (p.containsKey("distributed.binary")) Distributed.seal(dir.resolve(old));
+                    if (p.containsKey("distributed.binary")) LegacyWriteFence.seal(dir.resolve(old));
                     if (!rolledBack(m, old)) {
                         boolean pending = m.reloadActiveTimeline().getCommitsTimeline().filterInflightsAndRequested().getInstantsAsStream().anyMatch(i -> i.requestedTime().equals(old));
                         pending |= client.getTableServiceClient().getPendingRollbackInfo(m, old, false).isPresent();
@@ -374,7 +374,6 @@ public final class Main {
     }
     public static void main(String[] args) throws Exception {
         require(args.length >= 3, "create/read/write/resume/status/abort TABLE ...");
-        if (args[0].startsWith("distributed-")) { Distributed.command(args); return; }
         Path table = args[0].equals("create") ? path(args[1]) : path(args[1]).toRealPath();
         switch (args[0]) {
             case "create": require(args.length == 4, "create TABLE SCHEMA KEY"); create(table, path(args[2]), args[3]); break;

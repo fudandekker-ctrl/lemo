@@ -46,7 +46,6 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
         }
         result.selected.push_back(identity);
     }
-    for (const auto &entry : result.port_partitions) if (entry.first.first == 0) result.partitions.emplace(entry.first.second, entry.second);
     std::sort(result.selected.begin(), result.selected.end(),
         [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
     return result;
@@ -75,28 +74,14 @@ std::map<uint32_t, StageStatistics> summarize_stages(const ExecutionPlan &plan, 
     return result;
 }
 std::string encode_stage_statistics(const StageStatistics &statistics) {
-    // Port zero also has a legacy projection. Neither representation may hide
-    // changed statistics when the encoder is used to compare AQE proofs.
-    if (!statistics.port_partitions.empty()) {
-        for(const auto &entry:statistics.partitions) {
-            const auto found=statistics.port_partitions.find({0,entry.first});
-            require(found!=statistics.port_partitions.end() && found->second.rows==entry.second.rows &&
-                found->second.stored_bytes==entry.second.stored_bytes,"inconsistent port zero statistics");
-        }
-        for(const auto &entry:statistics.port_partitions)if(entry.first.first==0) {
-            const auto found=statistics.partitions.find(entry.first.second);
-            require(found!=statistics.partitions.end() && found->second.rows==entry.second.rows &&
-                found->second.stored_bytes==entry.second.stored_bytes,"inconsistent legacy statistics");
-        }
-    }
     std::ostringstream out;
     out << "stage " << statistics.stage_id << " query " << std::quoted(statistics.query_id)
         << " plan_sha256 " << statistics.plan_sha256 << '\n';
     for (const auto &id : statistics.selected)
         out << "selected " << id.task_id << ' ' << id.attempt_id << '\n';
-    for (const auto &partition : statistics.partitions)
-        out << "partition " << partition.first << " rows " << partition.second.rows
-            << " stored_bytes " << partition.second.stored_bytes << '\n';
+    for (const auto &entry : statistics.port_partitions) if (entry.first.first == 0)
+        out << "partition " << entry.first.second << " rows " << entry.second.rows
+            << " stored_bytes " << entry.second.stored_bytes << '\n';
     for (const auto &entry : statistics.port_partitions) if (entry.first.first != 0)
         out << "port " << entry.first.first << " partition " << entry.first.second << " rows " << entry.second.rows
             << " stored_bytes " << entry.second.stored_bytes << '\n';

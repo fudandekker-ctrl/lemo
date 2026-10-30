@@ -292,7 +292,8 @@ message RemoteTask {
   repeated RemoteFile files = 2;
   RemoteTableWrite publication = 3;
   string registration = 4;
-  string native_write = 5;
+  reserved 5;
+  reserved "native_write";
   repeated InputDigest broadcast_inputs = 6;
   repeated InputDigest input_sha256 = 7;
 }

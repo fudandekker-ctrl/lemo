@@ -48,7 +48,6 @@ struct RemoteTask {
     std::optional<RemoteTableWrite> publication;
     std::string registration = {};
     // Opaque, bounded connector write context; never a Catalog publication.
-    std::string native_write = {};
     // Broadcast input index -> digest of the currently selected immutable block.
     std::map<uint32_t, std::string> broadcast_inputs = {};
     // Every selected Exchange block, independent of its read/cache strategy.

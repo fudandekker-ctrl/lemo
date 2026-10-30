@@ -233,7 +233,6 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
     for (const auto &item : value.files) *result.add_files() = to_wire(item);
     if (value.publication) *result.mutable_publication() = to_wire(*value.publication);
     result.set_registration(value.registration);
-    result.set_native_write(value.native_write);
     for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
     return result;
@@ -244,7 +243,9 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
     for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
     if (value.has_publication()) decoded.publication = from_wire(value.publication());
     decoded.registration = value.registration();
-    decoded.native_write = value.native_write();
+    const auto &unknown = value.GetReflection()->GetUnknownFields(value);
+    for (int i = 0; i < unknown.field_count(); ++i)
+        if (unknown.field(i).number() == 5) throw std::invalid_argument("retired native write payload");
     for (const auto &item : value.broadcast_inputs()) if (!decoded.broadcast_inputs.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     for (const auto &item : value.input_sha256()) if (!decoded.input_sha256.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     return decoded;
