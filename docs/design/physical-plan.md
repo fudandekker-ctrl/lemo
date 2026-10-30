@@ -1060,9 +1060,13 @@ PartitionLocal 冻结校验另实际读取固定 DuckDB v2.0.0 `logical_filter.h
 
 cspark 保留 DuckDB 关系优化产生的内部状态、combine/finalize 及相关子查询基数守卫，只把经证明自包含的完整输入子图切出到已有 PP 工厂。逐条父子边界向上更新 binding 与 projection map，不按列名猜测。GroupingSets 键沿普通恒等投影/普通完整分组/内部 CTE 槽追踪，不跨合成 NULL 分组建立恒等关系；原始集合 occurrence 不去重。冻结模板编码同时核对输入端口、槽和 ValueId，公开结果依原始 binding 映射，隐藏排序字段不冒充公开分组输出。
 
-普通 PP 切分不跨未知来源、外部相关引用、Delim 或不支持的中间类型；可能失败或易变表达式仅在完整消费域内切分，Limit/Join 等不传播完整需求证明。GroupingSets 保持一个完整输入，Union 输出成为这个输入的独立关系域，不把 Union 列错误等同于某个分支列。必要时预先选择有限的 `SingleRegion(ClosedNativeRegion, grouping_sets_input)`，整体保留输入子树中的表达式、内部类型和短路位置；边界输出必须是公共业务类型，未知节点、游离相关/CTE 依赖和标量基数守卫仍拒绝。无法证明唯一输入时明确能力拒绝，不构造违反单输入合同的 GroupingSets。
+普通 PP 切分不跨未知来源、外部相关引用、Delim 或不支持的中间类型；可能失败或易变表达式仅在完整消费域内切分，Limit/Join 等不传播完整需求证明。GroupingSets 保持一个完整输入，Union 输出成为这个输入的独立关系域，不把 Union 列错误等同于某个分支列。必要时预先选择有限的 `SingleRegion(ClosedNativeRegion, grouping_sets_input)`，整体保留输入子树中的表达式、内部类型和短路位置；边界输出必须是公共业务类型，未知节点、游离相关/CTE 依赖仍拒绝；标量基数守卫仅在完整私有输入域内与原子树一起保留，不单独抽出或提前执行。无法证明唯一输入时明确能力拒绝，不构造违反单输入合同的 GroupingSets。
 
-Grouping 输入中的非相关大 IN 列表可按固定 DuckDB 改写保留局部 MARK Join 和 CHUNK_GET；集合/NULL 语义仍由原生区域执行，不将 MARK 拆出成跨任务状态。SINGLE、Delim、标量基数守卫与未闭合 CTE 作用域仍不进入这一输入准入路径。原生分组压缩函数以 `CMUtils` 内置函数身份及精确字符串签名证明原业务键来源；该证明与普通 ColumnBinding 恒等边分开，压缩 UHUGEINT 保留在模板内，不加入公共类型映射。
+Grouping 输入中的非相关大 IN 列表可按固定 DuckDB 改写保留局部 MARK Join 和 CHUNK_GET；集合/NULL 语义仍由原生区域执行，不将 MARK 拆出成跨任务状态。普通输入切分继续拒绝 SINGLE 与标量基数守卫；完整私有输入在自包含、完整消费和绑定证明齐备时保留原生 FIRST/COUNT/CASE/error 及 SINGLE。Delim、自由相关依赖和未闭合 CTE 作用域继续拒绝。原生分组压缩函数以 `CMUtils` 内置函数身份及精确字符串/整数签名证明原业务键来源；整数压缩还要求原整数域常量 min、直接列和严格缩窄 unsigned 结果。任何输出沿该压缩或其恒等别名传播的候选都不直接成为业务输入边界，压缩投影继续留在原生分组域。该证明与普通 ColumnBinding 恒等边分开，压缩 UHUGEINT 保留在模板内，不加入公共类型映射。
+
+选定根 GroupingSets 构造前，由 `cte_scopes.hpp` 按 table-index、词法 owner 和全部 read occurrence 证明输入作用域。仅对无 state、无相关/递归、无易变/副作用且依赖可见的业务 producer，将原 owner 连同 producer 的 owned 节点移动到覆盖所有读取的完整 UnionAll 输入；目标可含已移动的业务 owner 外壳。原 owner 位置剥除，不复制 producer、不修改 CTE index、read table-index 或字段绑定。依赖 owner 内层先处理；Join/Limit 不作为透明边，域外消费者、producer 的不可见依赖或无完整目标时保持原树；归一化本身不是通用自由引用验证器，后续 Binder 与完整输入校验仍须拒绝未闭合读取。该步骤归分组输入绑定准备，不注册优化规则，不改变 CTE 的生产/停止模式或恢复权威。
+
+固定 DuckDB v2.0.0 的 `plan_cte.cpp`、`LogicalMaterializedCTE/LogicalCTERef`、`CTEFilterPusher::FindCandidates` 和 `plan_subquery.cpp` 提供 owner/读取身份、STOP_WHEN_UNCONSUMED 与 scalar 守卫依据；实际读取 `test_materialized_cte.test` 中 MATERIALIZED+LIMIT 的后部错误不得触发反例，以及 `materialized_cte_sibling_column_pruning.test` 的作用域与独立字段保留。cspark 只适配有限完整输入的 owner 归属；不迁移上游 CTE exchange/fanout 或相关优化规则，未运行上游测试。
 
 嵌套 grouping 的私有 export/combine/finalize 状态不经过普通 SharedBoundary：从优化后 LP 的 MaterializedCTE owner、状态类型、函数签名及 UnionAll 结构识别闭合家族，选定 `SingleRegion(ClosedNativeRegion, grouping_sets_state)`。只保留该有限原生区域，完整输入和结果均为 Single，外层 Window/Filter/Sort/Limit 继续普通 PP；内部状态不加入公共类型映射。两类 family 的 Spec 与原生模板冻结校验，未知 family 和缺失快照拒绝。该选择发生在普通构造之前，没有失败后回退，也不增加优化规则。source-free 子查询继续使用既有独立一次求值合同。没有导入上游优化器、Expand、自动 partial、调度/恢复或 AQE 机制，一般 LATERAL、递归 CTE 和任意 GroupingSets 嵌套仍未承诺。
 
@@ -1071,6 +1075,10 @@ Grouping 输入中的非相关大 IN 列表可按固定 DuckDB 改写保留局�
 
 2026-10-31 的片段端口与分组域修复以 `96c03bee` 加本轮工作区源码构建，`native_physical_contract`、`native_physical_pipeline` 与模块边界检查通过（`runs/test-runner/20261030T162821Z-b922a87f/report.json`）。新增合同覆盖 session 累计身份超过 128、真正 wire 超限拒绝、不同来源连接复用局部端口、Grouping 输入键与快照篡改、长 IN/MARK/NULL、Union 字符串压缩键、嵌套状态与独立外层 Window。相同生产制品的 `physical-closed-inputs` 16 场景及 `physical-boundary-contracts` 14 场景也通过（对应 `runs/test-runner/20261030T163139Z-e8ee22c7/report.json` 和 `runs/test-runner/20261030T163223Z-607162d2/report.json`），包含 NULL/空输入、切片和 scalar 多行预期错误；不把合同构造等同于 SQL 通过。
 
-同一 SF 0.01 数据、macOS ARM64/Debug/双 Worker、AQE 关闭的 99 条原始 TPC-DS SQL 观测已完成（`runs/test-runner/20261030T162859Z-e4ef84c9/report.json`；逐查询及制品摘要见 `runs/tpcds-local-1hzyp3cl/observation/report.json`）。与修复前 66 条一致相比，现为 79 条结果一致，其中 56 条有数据、23 条为空；此前一致查询无回退。Q43/Q59 数值差异与 16 条 HUGEINT/UHUGEINT 拒绝仍留待类型工作；Q14 的跨 CTE/标量输入尚未证明一个完整分组输入域，Q64 已越过编码限制但触发既有 20 秒查询超时，均未计为通过。未修改查询文本、数据、超时或优化/AQE 策略来取得通过；没有大规模性能、物理多机、故障恢复或全部 SQL 能力的结论。
+同一 SF 0.01 数据、macOS ARM64/Debug/双 Worker、AQE 关闭的 99 条原始 TPC-DS SQL 观测已完成（`runs/test-runner/20261030T162859Z-e4ef84c9/report.json`；逐查询及制品摘要见 `runs/tpcds-local-1hzyp3cl/observation/report.json`）。与修复前 66 条一致相比，现为 79 条结果一致，其中 56 条有数据、23 条为空；此前一致查询无回退。Q43/Q59 数值差异与 16 条 HUGEINT/UHUGEINT 拒绝仍留待类型工作；该观测时 Q14 的跨 CTE/标量输入尚未闭合，Q64 已越过编码限制但触发既有 20 秒查询超时，均未计为通过；Q14 的后续聚焦证据见下方。未修改查询文本、数据、超时或优化/AQE 策略来取得通过；没有大规模性能、物理多机、故障恢复或全部 SQL 能力的结论。
+
+Q14 的后续修复基线为 `d144b55f` 加工作区改动：owner 作用域合同与物理 pipeline 检查通过（`runs/test-runner/20261030T232621Z-3801dd28/report.json`），包括 2/3 分支依赖 owner 的节点/读取身份不变、可失败 producer 仍保持原表达式、sequence/volatile 不搬移，以及 Join/Limit/未知 owner 负例。`physical-cte-inputs` 专项通过（`runs/test-runner/20261030T232704Z-31ff0818/report.json`）：7 个正常结果、1 个 scalar 多行预期错误，以及 1 个 Union 域外标量读取的预期能力拒绝；后者不算执行通过。已拥有的物化 CTE producer 只移动一次，私有分组状态 owner 不移动，没有新增类型转换或查询特判。
+
+对受影响的全部 9 条含 ROLLUP/grouping sets 的原始 TPC-DS SQL 聚焦回归通过（`runs/test-runner/20261030T232802Z-ae6d5b9b/report.json`）：Q05/14/18/22/67/70/77/80/86 均有非空结果并与 DuckDB 完整顺序一致，Q14 为 100 行；查询及制品摘要见 `runs/tpcds-local-6zz1_zx7/observation/report.json`。本轮没有重新运行其余 90 条，不将旧 99 条观测与当前聚焦结果拼接成新的全量通过声明；类型问题、Q64 超时及物理多机/恢复仍不在本轮结论内。
 
 `pg_resident --case physical-closed-inputs` 当前 16 个本地 PG/双 Worker 场景全部通过（`runs/test-runner/20261030T141151Z-ed72c3b0/report.json`），覆盖 Join/计算投影/普通聚合/Union 派生输入、重复集合、真实与合成 NULL、空输入、物化 CTE 重复读取、相关子查询切片、EXISTS、可失败表达式切片及 scalar 多行错误；新增共享 CTE 非等值自连接的完整顺序和 Limit，修复前已复现结果不一致。合同测试新增派生 Join 物理子图存在性、键绑定、重复 occurrence、输入缺绑定/改端口/异生产者拒绝。该证据限已列形状与固定本地依赖，不表示全部相关子查询或 GroupingSets 组合已通过。

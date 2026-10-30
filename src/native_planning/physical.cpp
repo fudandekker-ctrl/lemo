@@ -4,6 +4,7 @@
 #include "cspark/native_planning/distribution.hpp"
 #include "query_internal.hpp"
 #include "row_domains.hpp"
+#include "cte_scopes.hpp"
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -1328,7 +1329,7 @@ struct NativePlanningSession::Impl {
                     if (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"})
                         supported = private_grouping_state_family(*body.root);
                     else if (spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})
-                        supported = closed_input(*body.root,true,true);
+                        supported = closed_input(*body.root,true,true,true);
                 }
                 break;
             }
@@ -1718,6 +1719,14 @@ struct NativePlanningSession::Impl {
             logical.root->ResolveOperatorTypes();
             d::Planner::VerifyPlan(*connection->context,logical.root);
         });
+        if (closed_grouping) {
+            connection->context->RunFunctionInTransaction([&] {
+                if (native_query_detail::normalize_grouping_cte_scopes(logical.root)) {
+                    logical.root->ResolveOperatorTypes();
+                    d::Planner::VerifyPlan(*connection->context,logical.root);
+                }
+            });
+        }
         auto public_bindings = logical.root->GetColumnBindings();
         if (has_order(*logical.root)) {
             connection->context->RunFunctionInTransaction([&] {

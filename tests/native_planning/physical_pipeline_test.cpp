@@ -2,6 +2,7 @@
 #include "fragment_port_contracts.hpp"
 #include "private_state_contracts.hpp"
 #include "grouping_input_contracts.hpp"
+#include "cte_scope_contracts.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include <duckdb/main/database.hpp>
@@ -1246,6 +1247,7 @@ int main() {
         verify_shared_read_identities(tables);
         test::verify_fragment_port_contracts();
         verify_fragment_local_ports(tables);
+        test::verify_cte_scope_contracts();
         test::verify_grouping_input_contracts(tables);
         verify_nested_grouping_states(tables);
         verify_closed_input_contracts(tables);

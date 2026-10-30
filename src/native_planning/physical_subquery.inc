@@ -53,7 +53,7 @@ static bool consumes_all_rows(d::LogicalOperatorType kind) {
 }
 // A materialized input must be a self-contained business-typed subtree. Internal
 // state, correlation and scalar demand guards remain owned by the closed body.
-bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false) {
+bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false, bool preserve_scalar_guards = false) {
     // A private grouping-input region has a public boundary, but owns every
     // intermediate type inside it. No internal aggregate state enters a wire Schema.
     try {(void)public_types(root.types);}catch(const std::invalid_argument &){return false;}
@@ -82,11 +82,14 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
         }
         if(node.type==K::LOGICAL_UNION && !node.Cast<d::LogicalSetOperation>().setop_all) {safe=false;return;}
 
+        // A complete private input keeps FIRST/COUNT/error and SINGLE at their
+        // original native position. Ordinary cuts may not extract such guards.
+        const bool guarded_domain=private_intermediates && full_input && preserve_scalar_guards;
         if(node.type==d::LogicalOperatorType::LOGICAL_DELIM_JOIN || node.type==d::LogicalOperatorType::LOGICAL_DELIM_GET ||
-            owns_subquery_expression(node)) {safe=false;return;}
+            (owns_subquery_expression(node) && !guarded_domain)) {safe=false;return;}
         if(node.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
-            if(type==d::JoinType::SINGLE || (type==d::JoinType::MARK && !private_intermediates)) {safe=false;return;}
+            if((type==d::JoinType::SINGLE && !guarded_domain) || (type==d::JoinType::MARK && !private_intermediates)) {safe=false;return;}
         }
         if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF) {
             const auto &ref=node.Cast<d::LogicalCTERef>();
@@ -134,7 +137,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     const bool private_grouping = grouping_private_state || grouping_private_input;
     if(grouping_private_state && !private_grouping_state_family(op))
         unavailable("unrecognized private GroupingSets state domain");
-    if(grouping_private_input && !closed_input(op,true,true))
+    if(grouping_private_input && !closed_input(op,true,true,true))
         unavailable("unproven private GroupingSets input domain");
     struct Leaf {
         std::vector<uint32_t> path;
@@ -154,23 +157,46 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION) return {};
         const auto &call=expression.Cast<d::BoundFunctionExpression>();
         if(d::CMUtils::GetExpressionType(call)!=d::CMExpressionType::COMPRESS ||
-            call.GetChildren().size()!=1 || call.Function().GetArguments().size()!=1 ||
-            call.Function().GetArguments()[0]!=d::LogicalType::VARCHAR ||
-            call.GetChildren()[0]->GetReturnType()!=d::LogicalType::VARCHAR) return {};
-        std::string name;
-        switch(call.GetReturnType().id()) {
-        case d::LogicalTypeId::UTINYINT:name="__internal_compress_string_utinyint";break;
-        case d::LogicalTypeId::USMALLINT:name="__internal_compress_string_usmallint";break;
-        case d::LogicalTypeId::UINTEGER:name="__internal_compress_string_uinteger";break;
-        case d::LogicalTypeId::UBIGINT:name="__internal_compress_string_ubigint";break;
-        case d::LogicalTypeId::UHUGEINT:name="__internal_compress_string_uhugeint";break;
-        default:return {};
-        }
-        if(call.Function().GetName().GetIdentifierName()!=name ||
-            call.Function().GetReturnType()!=call.GetReturnType() ||
-            call.GetChildren()[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) return {};
+            call.GetChildren().empty() ||
+            call.GetChildren()[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
+            call.Function().GetReturnType()!=call.GetReturnType()) return {};
         const auto &input=call.GetChildren()[0]->Cast<d::BoundColumnRefExpression>();
         if(input.Depth()) return {};
+        std::string suffix;
+        unsigned result_width=0;
+        switch(call.GetReturnType().id()) {
+        case d::LogicalTypeId::UTINYINT:suffix="utinyint";result_width=8;break;
+        case d::LogicalTypeId::USMALLINT:suffix="usmallint";result_width=16;break;
+        case d::LogicalTypeId::UINTEGER:suffix="uinteger";result_width=32;break;
+        case d::LogicalTypeId::UBIGINT:suffix="ubigint";result_width=64;break;
+        case d::LogicalTypeId::UHUGEINT:suffix="uhugeint";result_width=128;break;
+        default:return {};
+        }
+        const auto &arguments=call.Function().GetArguments();
+        const auto name=call.Function().GetName().GetIdentifierName();
+        if(name=="__internal_compress_string_"+suffix) {
+            if(call.GetChildren().size()!=1 || arguments.size()!=1 ||
+                arguments[0]!=d::LogicalType::VARCHAR || input.GetReturnType()!=d::LogicalType::VARCHAR) return {};
+        } else if(name=="__internal_compress_integral_"+suffix) {
+            unsigned input_width=0;
+            switch(input.GetReturnType().id()) {
+            case d::LogicalTypeId::TINYINT:case d::LogicalTypeId::UTINYINT:input_width=8;break;
+            case d::LogicalTypeId::SMALLINT:case d::LogicalTypeId::USMALLINT:input_width=16;break;
+            case d::LogicalTypeId::INTEGER:case d::LogicalTypeId::UINTEGER:input_width=32;break;
+            case d::LogicalTypeId::BIGINT:case d::LogicalTypeId::UBIGINT:input_width=64;break;
+            case d::LogicalTypeId::HUGEINT:case d::LogicalTypeId::UHUGEINT:input_width=128;break;
+            default:return {};
+            }
+            // CMIntegralCompressFun uses a strictly narrower unsigned result
+            // and a constant min in the original integer domain. It is not a
+            // cast or general arithmetic equivalence, and stays in native code.
+            if(result_width>=input_width || result_width>64 || call.GetChildren().size()!=2 ||
+                arguments.size()!=2 || arguments[0]!=input.GetReturnType() || arguments[1]!=input.GetReturnType() ||
+                call.GetChildren()[1]->GetReturnType()!=input.GetReturnType() ||
+                call.GetChildren()[1]->GetExpressionClass()!=d::ExpressionClass::BOUND_CONSTANT) return {};
+            const auto &minimum=call.GetChildren()[1]->Cast<d::BoundConstantExpression>().GetValue();
+            if(minimum.IsNull() || minimum.type()!=input.GetReturnType()) return {};
+        } else return {};
         return input.Binding();
     };
     std::map<uint64_t,d::LogicalOperator *> ctes;
@@ -215,6 +241,18 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         for(auto &child:node.children) lineage(*child);
     };
     lineage(op);
+    const auto compressed_boundary = [&](d::LogicalOperator &node) {
+        for(auto binding:node.GetColumnBindings()) {
+            detail::RowWitnesses seen;
+            while(seen.insert(binding).second) {
+                if(compressed_origins.count(binding)) return true;
+                const auto origin=origins.find(binding);
+                if(origin==origins.end()) break;
+                binding=origin->second;
+            }
+        }
+        return false;
+    };
     std::function<bool(d::LogicalOperator &)> has_fixed_input=[&](d::LogicalOperator &node) {
         if(node.type==d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node)) return true;
         if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF && shared_ctes.count(node.Cast<d::LogicalCTERef>().cte_index.index)) return true;
@@ -245,15 +283,19 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             // this one native domain. Neither SharedRead nor ordinary PP may
             // materialize its private state, even behind a finalized projection.
             const bool retained_state=private_grouping && contains_private_aggregate_state(node);
-            const bool eligible=!retained_state && !position.empty() &&
+            // Even an encodable unsigned compression result is an internal
+            // representation, not the original business grouping key. Retain
+            // the compression Projection (and identity aliases) in this body.
+            const bool retained_compression=grouping && input_domain && compressed_boundary(node);
+            const bool eligible=!retained_state && !retained_compression && !position.empty() &&
                 (grouping ? input_domain : has_fixed_input(node));
             const bool subtree=eligible && closed_input(node,grouping && full_demand);
             // Select this finite domain before building it, rather than catching a
             // failed ordinary build. Its complete output is the one GroupingSets
             // input; private intermediate values remain inside native execution.
             const bool grouping_input=eligible && grouping && !subtree &&
-                closed_input(node,full_demand,true);
-            if (!retained_state && (external_source || external_shared || subtree || grouping_input)) {
+                closed_input(node,full_demand,true,true);
+            if (!retained_state && !retained_compression && (external_source || external_shared || subtree || grouping_input)) {
                 auto source_path = path; source_path.insert(source_path.end(), position.begin(), position.end());
                 const auto producer = grouping_input ? closed_subquery(node,draft,source_path,nullptr,false,true) :
                     subtree ? build(node,draft,source_path) : external_source ? source(node, draft, source_path) :
