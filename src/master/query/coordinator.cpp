@@ -262,9 +262,6 @@ struct NetworkCoordinator::Impl {
         callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
             collect_attempt_timing(attempt,worker);
         };
-        callbacks.profile = [this](const TaskIdentity &identity, const SchedulingWorker &worker) {
-            collect_profile(identity, worker.endpoint, worker.incarnation);
-        };
         task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, options, scheduling, std::move(callbacks)) :
             std::make_shared<TaskSchedulerQuery>(query, options, scheduling, std::move(callbacks));
         try {
@@ -327,26 +324,6 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    void collect_profile(const TaskIdentity &identity, const Endpoint &worker, const std::string &incarnation) noexcept {
-        const auto setting = std::getenv("CSPARK_PROFILE_TASKS");
-        if (!setting || std::string(setting) != "1") return;
-        try {
-            const auto target = job / "profiles" / (task_name(identity) + ".json");
-            if (fs::exists(target)) return; // Preserve an earlier diagnostic; never use it as recovery evidence.
-            const auto data = NetworkClient(worker, options.rpc_timeout_ms).profile(incarnation, identity);
-            if (data.empty()) return;
-            fs::create_directories(job / "profiles");
-            const auto temporary = target.string() + ".tmp";
-            std::ofstream out(temporary, std::ios::binary);
-            out.write(data.data(), static_cast<std::streamsize>(data.size()));
-            out.close();
-            check(bool(out), "cannot save task profile");
-            fs::rename(temporary, target);
-        } catch (const std::exception &error) {
-            std::cerr << "profile unavailable " << task_name(identity) << ": " << error.what() << '\n';
-        }
-    }
-
     void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
         check_cancelled();
         const auto &spec = request.spec;
@@ -397,7 +374,7 @@ struct NetworkCoordinator::Impl {
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
             check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
-                "table handoff requires WriteTable result stage and identity final projection");
+                "table handoff requires table-output result stage and identity final projection");
         }
         if (prepare_publication) {
             publication_stage = plan.result_stage;

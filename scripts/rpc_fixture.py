@@ -237,12 +237,11 @@ def call(connection, command, body='', timeout=5):
                 elif command==2:
                     # Saved task notation stays inside this test adapter.
                     suffix=body[body.index('CSPARK_REMOTE'):];method='SubmitTask';request=m.SubmitTaskRequest(**args,task=convert('decode-remote',suffix,v.RemoteTask));format_response=lambda r:r.state
-                elif command in (3,8,15,17):
-                    method={3:'TaskStatus',8:'CancelTask',15:'Profile',17:'AttemptTimings'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
+                elif command in (3,8,17):
+                    method={3:'TaskStatus',8:'CancelTask',17:'AttemptTimings'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
                     if command==3:
                         format_response=lambda r:'%s %s %s %s%s' % (r.state,r.executions,quote(r.detail),quote(manifest_text(r.result) if r.HasField('result') else ''),' '+str(r.failed_input) if r.HasField('failed_input') else '')
                     elif command==8:format_response=lambda r:r.state
-                    elif command==15:format_response=lambda r:r.json
                     else:format_response=lambda r:'CSPARK_ATTEMPT_TIMINGS 1 %s %s %s %s %s %s %s' % (int(r.ready),r.started_ms,r.finished_ms,r.total_ns,r.input_fetch_ns,r.task_execute_ns,r.publication_ns)
                 elif command==9:method='CloseQuery';request=m.QueryRequest(**args,query_id=t.text());format_response=lambda r:r.state
                 elif command==19:

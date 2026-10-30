@@ -46,13 +46,13 @@ public:
     grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *context,const wire::TaskRequest *,wire::Ack *response) override {
         return server_.dispatch(context,[=]{response->set_state("accepted");},true);
     }
-    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *context,const wire::TaskRequest *request,wire::ProfileResponse *response) override {
-        return server_.dispatch(context,[=]{response->set_json(handler_(request->identity().query_id()));});
+    grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,const wire::QueryRequest *request,wire::Ack *response) override {
+        return server_.dispatch(context,[=]{response->set_state(handler_(request->query_id()));});
     }
 };
 inline std::string echo(const RpcClient &client,const std::string &text) {
-    wire::TaskRequest request;request.mutable_identity()->set_query_id(text);
-    return invoke_rpc<wire::ProfileResponse,wire::Worker::Stub>(client.endpoint(),client.timeout_ms(),request,&wire::Worker::Stub::Profile).json();
+    wire::QueryRequest request;request.set_query_id(text);
+    return invoke_rpc<wire::Ack,wire::Worker::Stub>(client.endpoint(),client.timeout_ms(),request,&wire::Worker::Stub::CloseQuery).state();
 }
 }
 class FixtureClient : public RpcClient {
@@ -197,9 +197,6 @@ static WorkerTimings timings_value(const std::string &reply) {
 }
     grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *c,const wire::Empty *,wire::WorkerTimings *r) override {
         return dispatch(c,[=]{auto response=handler_(worker_rpc::timings_command,"");if(response.status)throw std::invalid_argument(response.body);*r=protobuf::to_wire(timings_value(response.body));});
-    }
-    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::ProfileResponse *r) override {
-        return dispatch(c,[=]{r->set_json(call(worker_rpc::profile_command,q->incarnation(),remote_task_key(protobuf::from_wire(q->identity()))));});
     }
     grpc::ServerUnaryReactor *AttemptTimings(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::AttemptTimingsResponse *r) override {
         return dispatch(c,[=]{std::istringstream in(call(worker_rpc::attempt_timings_command,q->incarnation(),remote_task_key(protobuf::from_wire(q->identity()))));

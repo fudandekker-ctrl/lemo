@@ -623,6 +623,6 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 ### 测试专用残留继续隔离
 
-旧 SQL Task 执行移入 tests/legacy/worker；生产 Worker 拒绝非 LocalPlan 操作，旧操作枚举/codec 暂留共享值层供测试构造。公用 Worker 实现由一个对象库拥有，测试入口复用任务生命周期代码，未复制调度、输出选择或发布权威。直接 DuckDB SQL 解析器和旧优化器预计/实际反馈采集器只在测试库中构建；旧关系统计和成本诊断头文件也退出生产公共 include；生产查询服务直接交接 ExecutionPlan，不再输出缺乏编译证据的空反馈。测试依赖改为显式目标清单，失效 self-test 注册和 README 命令已移除。Dataset/RDD 与原生 Stage 框架边界未在这轮改动。
+旧 SQL Task 及其测试专用 Worker 已彻底删除。TaskSpec、PlanStage、PlanTask 不再有旧计算载荷；只保留操作值 9，旧 Task v1/Result v1 与 SQL 执行计划 v1/v2/v4 拒绝。当前类型化执行计划格式保留固定空的原预留位置，Protobuf 字段 8 不复用且旧载荷拒绝。取消、HDFS、S3 发布、资源配置/OOM、选中输出、DAG 修复和进程重试测试迁为现有 LocalPlan/NativeFragment/端口/TableOutput；旧 SQL 字段专属成功测试与 profiling 副作用断言删除。测试直接链接同一 cspark_worker，网络/进程宿主仅注入故障。旧 SQL profiling 的文件读取、Profile RPC、客户端和调度收集回调也已删除，通用传输测试改用现有 CloseQuery/Ack，实际任务计时保留。已无调用方的旧 S3 SQL 写入/交接 fixture 模式删除；当前 S3 发布测试改用真实类型化输入和 TableOutput。直接 DuckDB SQL 参考解析器、旧优化器反馈与关系统计仍为显式测试库，后续单独退役。生产查询服务继续直接交接 ExecutionPlan；Dataset/RDD 与原生 Stage 框架边界未在本轮调整。
 
 本轮为已退役入口及构建归属清理，未新增或迁移上游优化/调度/执行机制；未补充上游实现检查，不据此声称完成新机制迁移。按用户要求不编译、不执行测试，静态检查与注册预览不替代构建或运行证据。

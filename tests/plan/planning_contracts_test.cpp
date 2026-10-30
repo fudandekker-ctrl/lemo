@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../legacy_planning_api.hpp"
 #include "cspark/common/expression.hpp"
 #include "cspark/executor/executor.hpp"
@@ -241,7 +242,7 @@ int main() {
             check(encode_plan(normal,recovery_query).find("CSPARK_EXECUTION_PLAN 3\n") == 0,
                   "default entry retained legacy execution format");
             for (const auto &stage : normal.stages)
-                check(stage.local_plan && stage.operation == TaskOperation::LocalPlan && stage.legacy.local_sql.empty(),
+                check(stage.local_plan && stage.operation == TaskOperation::LocalPlan,
                       "default entry retained computation SQL");
         }
         const auto checkpoint = root / "execution.plan";
@@ -259,7 +260,10 @@ int main() {
             const auto pos = value.find(from); check(pos != std::string::npos, "missing corruption target");
             value.replace(pos, from.size(), to); rejects([&] { decode_plan(value, recovery_query); });
         };
-        corrupt(wire, "CSPARK_EXECUTION_PLAN 3", "CSPARK_EXECUTION_PLAN 4");
+        for(const auto version:{1,2,4})
+            corrupt(wire,"CSPARK_EXECUTION_PLAN 3","CSPARK_EXECUTION_PLAN "+std::to_string(version));
+        corrupt(wire,"explicit_read_sets 0","explicit_read_sets 1");
+        corrupt(wire,"dataset_input none","dataset_input hash_exchange");
         corrupt(wire, "partitions ", "partitions -");
         corrupt(wire, "stages 1", "stages 10001");
         corrupt(wire, "local_plan", "unknown_operation");
@@ -274,26 +278,17 @@ int main() {
         rejects([&] { encode_plan(cycle, recovery_query); });
         TaskSpec hash_task;
         hash_task.identity = {"hash-protocol", 0, 0, 0};
-        hash_task.operation = TaskOperation::HashProject;
+        hash_task.operation = TaskOperation::LocalPlan;
         hash_task.inputs = {{root / "source.parquet", 1}};
         hash_task.output_directory = root / "hash-output";
-        // Keep the v1 compatibility codec check as an explicit legacy contract.
-        hash_task.legacy.local_sql = "SELECT user_id AS __group,CAST(SUM(amount) AS DECIMAL(38,0)) AS __state0 FROM input GROUP BY user_id";
-        hash_task.legacy.input_schema = raw_schema();
-        hash_task.legacy.output_schema = {{1,"__group",{},true},{2,"__state0",{TypeKind::Decimal,38,0},true}};
-        hash_task.legacy.partition_key = "__group";
-        hash_task.legacy.partition_count = 4;
+        hash_task.local_plan = cspark::test::aggregate_fragment();
+        hash_task.input_ports = {{0,{0}}};hash_task.output_ports = {{0,OutputLayout::Hash,4,0,1}};
         const auto encoded = encode_task_spec(hash_task);
         const auto decoded = decode_task_spec(encoded);
-        check(decoded.legacy.partition_key == "__group" && decoded.legacy.output_schema == hash_task.legacy.output_schema,
-              "hash partition contract lost on wire");
-        hash_task.legacy.partition_key = "missing";
+        check(decoded.output_ports[0].key_field == 1 && decoded.output_ports[0].buckets == 4,
+              "Hash port contract lost on wire");
+        hash_task.output_ports[0].key_field = 99;
         rejects([&] { encode_task_spec(hash_task); });
-        auto wrong_rule = encoded;
-        const auto rule_pos = wrong_rule.find("duckdb_hash_2_0_0");
-        check(rule_pos != std::string::npos, "missing pinned hash rule");
-        wrong_rule.replace(rule_pos, 17, "unrecognized_hash");
-        rejects([&] { decode_task_spec(wrong_rule); });
         std::cout << "PASS column identity, type checks, nullable expressions, owned plan lowering and physical schema validation\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n'; return 1;

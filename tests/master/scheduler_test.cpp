@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/master/aqe_telemetry.hpp"
 #include <sstream>
 #include "cspark/worker/task_execution.hpp"
@@ -60,21 +61,10 @@ int worker(const fs::path &file) {
         const bool kill_attempt = spec.identity.task_id == 0 && spec.identity.stage_id == 0 &&
             (query == "always-kill" || (query == "kill-once" && spec.identity.attempt_id == 0));
         if (kill_attempt) {
-            const fs::path temporary = spec.output_directory.string() + ".tmp";
-            std::thread killer([temporary] {
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                while (!fs::exists(temporary / "spill")) {
-                    if (std::chrono::steady_clock::now() > deadline) std::_Exit(98);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-                // Leave a partial file while the main thread is executing a real task.
-                std::ofstream partial(temporary / "abandoned.parquet");
-                partial << "incomplete output from a killed worker";
-                partial.close();
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                kill(getpid(), SIGKILL);
-            });
-            killer.detach();
+            const auto temporary=fs::path(spec.output_directory.string()+".tmp");
+            fs::create_directories(temporary);
+            std::ofstream(temporary/"abandoned.parquet") << "incomplete output from a killed worker";
+            kill(getpid(),SIGKILL);
         }
         cspark::execute_task(spec);
         if (query == "invalid-result") {
@@ -96,26 +86,23 @@ cspark::TaskSpec map_task(const fs::path &root, const std::string &query, uint32
     spec.identity = {query, 0, task, 0};
     spec.inputs = {{input, fs::file_size(input)}};
     spec.output_directory = job / cspark::task_name(spec.identity);
-    spec.legacy.local_sql = expensive ?
-        "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum "
-        "FROM input CROSS JOIN range(5000000) t(i) GROUP BY user_id" :
-        "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    spec.local_plan=cspark::test::aggregate_fragment();
+    if(expensive)cspark::test::slow_fragment(*spec.local_plan,5000000);
+    spec.input_ports={{0,{0}}};spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
     return spec;
 }
 
 constexpr int partitions=2;
-cspark::TaskSpec make_task(const fs::path &job, cspark::TaskOperation operation, uint32_t task,
+cspark::TaskSpec make_task(const fs::path &job, bool final, uint32_t task,
                           const std::vector<cspark::TaskInput> &inputs, uint32_t attempt = 0) {
     cspark::TaskSpec spec;
-    const bool partial = operation == cspark::TaskOperation::PartialSum;
+    const bool partial = !final;
     spec.identity = {job.filename().string(), partial ? 0U : 1U, task, attempt};
-    spec.operation = operation;
     spec.inputs = inputs;
-    spec.legacy.partition_count = partitions;
-    spec.legacy.output_partition = partial ? 0 : task;
-    spec.legacy.local_sql = partial ?
-        "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id" :
-        "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+    spec.local_plan=cspark::test::aggregate_fragment(final);
+    cspark::TaskInputPort port;port.port=0;for(uint32_t i=0;i<inputs.size();++i)port.inputs.push_back(i);
+    spec.input_ports={port};spec.output_ports={{0,partial?cspark::OutputLayout::Hash:cspark::OutputLayout::Single,
+        partial?static_cast<uint32_t>(partitions):1u,0,partial?1u:0u}};
     spec.output_directory = job / cspark::task_name(spec.identity);
     return spec;
 }
@@ -133,17 +120,17 @@ void test_selected_outputs(const fs::path &executable,const fs::path &root,cspar
     const auto second = root / "selection-b.parquet";
     fixture.query("COPY (SELECT (i%3)::BIGINT user_id,1::BIGINT amount FROM range(100000) t(i)) TO " + cspark::sql_string(first.string()) + " (FORMAT PARQUET)");
     fixture.query("COPY (SELECT (i%3)::BIGINT user_id,2::BIGINT amount FROM range(100000) t(i)) TO " + cspark::sql_string(second.string()) + " (FORMAT PARQUET)");
-    const auto stale = make_task(job, cspark::TaskOperation::PartialSum, 0, {{second, fs::file_size(second)}});
+    const auto stale = make_task(job, false, 0, {{second, fs::file_size(second)}});
     run_stage(executable, {stale});
-    const auto current = make_task(job, cspark::TaskOperation::PartialSum, 0, {{first, fs::file_size(first)}}, 1);
-    const auto other = make_task(job, cspark::TaskOperation::PartialSum, 1, {{second, fs::file_size(second)}});
+    const auto current = make_task(job, false, 0, {{first, fs::file_size(first)}}, 1);
+    const auto other = make_task(job, false, 1, {{second, fs::file_size(second)}});
     const auto selected = run_stage(executable, {current, other});
     fixture.query("COPY (SELECT 0::BIGINT AS user_id,999999::DECIMAL(38,0) AS partial_sum) TO " +
         cspark::sql_string((current.output_directory / "unlisted.parquet").string()) + " (FORMAT PARQUET)");
     std::vector<cspark::TaskSpec> reducers;
     for (int partition = 0; partition < partitions; ++partition) {
-        reducers.push_back(make_task(job, cspark::TaskOperation::FinalSum, partition,
-                                    cspark::select_partition(selected, partition)));
+        reducers.push_back(make_task(job, true, partition,
+                                    cspark::test::selected_partition(selected, partition)));
     }
     const auto reduced = run_stage(executable, reducers);
     std::vector<fs::path> files;
@@ -180,11 +167,12 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
     for (uint32_t partition = 0; partition < 2; ++partition) {
         cspark::TaskSpec spec;
         spec.identity = {"kill-once", 1, partition, 0};
-        spec.operation = TaskOperation::FinalSum;
-        spec.inputs = cspark::select_partition(maps, partition);
+        spec.operation = TaskOperation::LocalPlan;
+        spec.inputs = cspark::test::selected_partition(maps, partition);
         spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
-        spec.legacy.output_partition = partition;
-        spec.legacy.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+        spec.local_plan=cspark::test::aggregate_fragment(true);
+        cspark::TaskInputPort port;port.port=0;for(uint32_t i=0;i<spec.inputs.size();++i)port.inputs.push_back(i);
+        spec.input_ports={port};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
         reducers.push_back(spec);
     }
     cspark::test::ProcessSchedulerFixture reduce(production);
@@ -192,8 +180,7 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
     std::vector<fs::path> outputs;
     for (const auto &manifest : reduced) for (const auto &file : manifest.outputs) outputs.push_back(file.path);
     fixture.query("CREATE OR REPLACE TEMP VIEW input AS SELECT * FROM " + scan({a, b}));
-    const auto expected = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS total "
-                          "FROM input CROSS JOIN range(5000000) t(i) GROUP BY user_id";
+    const auto expected = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input GROUP BY user_id";
     const auto actual = "SELECT * FROM " + scan(outputs);
     require(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM ((" + std::string(expected) + " EXCEPT ALL " + actual +
                    ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) differences") == 0,
@@ -214,10 +201,10 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     }
     auto killed_peer = map_task(root, "terminal-peer", 0, input);
     killed_peer.identity.query_id = "always-kill";
-    killed_peer.legacy.local_sql = killed.legacy.local_sql;
+    killed_peer.local_plan = killed.local_plan;
     auto terminal_peer = map_task(root, "terminal-peer", 1, input);
     terminal_peer.identity.query_id = "always-kill";
-    terminal_peer.legacy.local_sql = "SELECT missing_column FROM input";
+    cspark::test::execution_error(*terminal_peer.local_plan);
     rejects([&] { scheduler.run({killed_peer, terminal_peer}); }, "stage with terminal peer failure");
     require(scheduler.reports()[0].attempts.size() == 1 && scheduler.reports()[0].state == TaskState::Failed &&
             scheduler.reports()[1].attempts.size() == 1 && scheduler.reports()[1].state == TaskState::Failed,
@@ -231,10 +218,10 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
 
     cspark::test::ProcessSchedulerFixture actual(production);
     auto bad_sql = map_task(root, "bad-sql", 0, input);
-    bad_sql.legacy.local_sql = "SELECT missing_column FROM input";
-    rejects([&] { actual.run({bad_sql}); }, "invalid SQL");
+    cspark::test::execution_error(*bad_sql.local_plan);
+    rejects([&] { actual.run({bad_sql}); }, "typed execution error");
     require(actual.reports()[0].attempts.size() == 1 &&
-            actual.reports()[0].attempts[0].failure == FailureKind::TaskError, "SQL error was retried");
+            actual.reports()[0].attempts[0].failure == FailureKind::TaskError, "computation error was retried");
     const auto invalid_input = root / "invalid-schema.parquet";
     fixture.query("COPY (SELECT 1.5::DOUBLE AS user_id, 1::BIGINT AS amount) TO " +
                   cspark::sql_string(invalid_input.string()) + " (FORMAT PARQUET)");
@@ -379,7 +366,7 @@ int main(int argc, char **argv) {
             "empty control timing window lost unmeasured time");
         test_scheduling_boundary();
         test_task_scheduler_query_boundary();
-        require(argc == 2, "expected production executable path");
+        require(argc == 1, "unexpected scheduler fixture arguments");
         require(fs::create_directory(root), "test root already exists");
         cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
         const auto a = root / "a.parquet";
@@ -389,7 +376,7 @@ int main(int argc, char **argv) {
         fixture.query("COPY (SELECT * FROM (VALUES (0::BIGINT,40::BIGINT),(1,50),(NULL,60)) t(user_id,amount)) TO " +
                       cspark::sql_string(b.string()) + " (FORMAT PARQUET)");
         const auto self = fs::canonical(argv[0]);
-        const auto production = fs::canonical(argv[1]);
+        const auto production = self; // Same production executor; faults are selected by query identity.
         test_recovery(self, production, root, fixture, a, b);
         test_selected_outputs(production,root,fixture);
         test_failures(self, production, root, fixture, a);

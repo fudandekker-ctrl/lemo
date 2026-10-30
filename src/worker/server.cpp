@@ -130,7 +130,7 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, ReleasePublication, ReleasePrevious, ReconcilePublication, ReconcilePrevious, Timings, Profile, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, ReleasePublication, ReleasePrevious, ReconcilePublication, ReconcilePrevious, Timings, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
     struct Request {
         std::string incarnation, previous, lease_action, key, query, digest;
         TaskIdentity identity;
@@ -142,7 +142,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         uint32_t output = 0, lease_ms = 0;
     };
     struct Response {
-        std::string state, profile;
+        std::string state;
         WorkerCapacity capacity;
         WorkerInventory inventory;
         WorkerResourceStatus resources;
@@ -328,7 +328,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 std::chrono::steady_clock::now()>=retained->second.deadline)) release_retained(key);
             std::string query;
             for (const auto &item : entries) {
-                const auto prefix = item.first + (item.second->request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
+                const auto prefix = item.first + "-port-";
                 if (key.compare(0, prefix.size(), prefix) != 0) continue;
                 query = item.second->request.spec.identity.query_id;
                 break;
@@ -424,7 +424,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto &entry = *it->second;
             if (entry.request.spec.identity.query_id != query) { ++it; continue; }
             if (entry.active) { drained = false; ++it; continue; }
-            const auto prefix = it->first + (entry.request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
+            const auto prefix = it->first + "-port-";
             if (!transport.erase_artifacts(prefix) || entry.metadata_readers) { drained = false; ++it; continue; }
             // On failure preserve the entry and the query fence for an explicit retry.
             fs::remove_all(session_root / "tasks" / it->first);
@@ -759,28 +759,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             out.set_total_ns(t.total_ns); out.set_input_fetch_ns(t.input_fetch_ns); out.set_task_execute_ns(t.task_execute_ns); out.set_publication_ns(t.publication_ns);
             return response;
         }
-        if (command == Operation::Profile) {
-            std::string data;
-            {
-                // Keep cleanup from removing the file during this bounded read.
-                std::lock_guard<std::mutex> lock(mutex);
-                const auto found = entries.find(rest);
-                require(found != entries.end() && found->second->state == "succeeded", "profile attempt unavailable");
-                const auto path = session_root / "tasks" / remote_task_key(found->second->request.spec.identity) /
-                    "output" / "compute-profile.json";
-                if (fs::exists(path)) {
-                    require(fs::is_regular_file(fs::symlink_status(path)), "invalid profile file");
-                    const auto size = fs::file_size(path);
-                    require(size > 0 && size <= metadata_limit, "profile exceeds metadata limit");
-                    data.resize(static_cast<size_t>(size));
-                    std::ifstream source(path, std::ios::binary);
-                    source.read(data.data(), static_cast<std::streamsize>(size));
-                    require(bool(source) && source.peek() == EOF, "profile file changed");
-                }
-            }
-            response.profile = std::move(data);
-            return response;
-        }
         if (command == Operation::OutputMetadata) {
             try {
                 require(call.manifest.has_value(), "missing expected output");
@@ -927,16 +905,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.identity=protobuf::from_wire(request->identity());
             const auto value=handle(Operation::AttemptTimings,call);
             *response=value.attempt_timings;
-        }, false);
-    }
-    grpc::ServerUnaryReactor *Profile(grpc::CallbackServerContext *context,
-        const wire::TaskRequest *request, wire::ProfileResponse *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
-            call.incarnation=request->incarnation();
-            call.identity=protobuf::from_wire(request->identity());
-            const auto value=handle(Operation::Profile,call);
-            response->set_json(value.profile);
         }, false);
     }
     grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *context,
@@ -1242,7 +1210,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     entry->executor.reset();
                     if (entry->cancelled) {
                         const auto prefix = remote_task_key(entry->request.spec.identity) +
-                            (entry->request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
+                            "-port-";
                         remove_cancelled = !entry->metadata_readers && transport.erase_artifacts(prefix);
                     }
                 }

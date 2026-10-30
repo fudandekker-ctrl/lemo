@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
@@ -61,10 +62,13 @@ int main(int argc, char **argv) {
             if (mode == "worker-coordinator" || mode == "worker-coordinator-reject") {
                 cspark::CatalogClient catalog(catalog_server.endpoint());
                 cspark::ExecutionPlan plan;
-                cspark::PlanStage stage; stage.id = 0; stage.operation = cspark::TaskOperation::WriteTable;
-                stage.legacy.input_schema = stage.legacy.output_schema = cspark::raw_schema();
-                stage.legacy.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
-                for (uint32_t id = 0; id < 2; ++id) stage.tasks.push_back({id, {{{}, {}, {}, true}}, {id, 0}});
+                cspark::PlanStage stage; stage.id = 0; stage.operation = cspark::TaskOperation::LocalPlan;
+                const auto input=root/"input.parquet";
+                cspark::DuckDBExecutor fixture((root/"fixture-spill").string());
+                fixture.query("COPY (SELECT 7::BIGINT AS user_id,9::BIGINT AS amount) TO "+cspark::sql_string(input.string())+" (FORMAT PARQUET)");
+                stage.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
+                stage.table_output=cspark::TableOutput{0,cspark::raw_schema()};
+                for(uint32_t id=0;id<2;++id)stage.tasks.push_back(cspark::test::source_task(id,{{input,{}}}));
                 plan.stages.push_back(stage); plan.result_stage = 0;
                 cspark::test::RegisteredCoordinator coordinator(root / "query", {cspark::Endpoint::parse(address)});
                 bool rejected = false;
@@ -176,14 +180,14 @@ int main(int argc, char **argv) {
             }
             cspark::RemoteTask task;
             task.spec.identity = {"publish", 0, 0, 0};
-            task.spec.operation = cspark::TaskOperation::WriteTable;
-            task.spec.legacy.input_schema = task.spec.legacy.output_schema = cspark::raw_schema();
-            task.spec.inputs = {{{}, 0, {}, true}}; task.files.resize(1);
-            task.spec.legacy.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
+            task.spec.operation = cspark::TaskOperation::LocalPlan;
+            task.spec.local_plan=cspark::test::constant_rows(cspark::raw_schema(),{cspark::integer_expression(7),cspark::integer_expression(9)});
+            task.spec.table_output=cspark::TableOutput{0,cspark::raw_schema()};
+            task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
             task.spec.output_directory = root / "unused";
             task.publication = cspark::RemoteTableWrite{catalog_server.endpoint(), "write", argv[3]};
             task = cspark::decode_remote_task(cspark::encode_remote_task(task));
-            auto invalid = task; invalid.spec.operation = cspark::TaskOperation::ScanProject;
+            auto invalid = task; invalid.spec.table_output.reset();
             bool rejected = false;
             try { cspark::encode_remote_task(invalid); } catch (...) { rejected = true; }
             if (!rejected) throw std::runtime_error("non-WriteTable publication accepted");

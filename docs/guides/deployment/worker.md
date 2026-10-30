@@ -102,7 +102,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 `Worker.AttemptTimings` 使用 incarnation + TaskIdentity 围栏，返回类型化 AttemptTimingsResponse，包含 ready、started_ms、finished_ms、total_ns、input_fetch_ns、task_execute_ns、publication_ns。ready 为 false 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。task_execute_ns 包含原生计算和候选写出；publication_ns 还包含可选表/存储适配与 Shuffle 物理输出整理，不等于业务表提交耗时。
 
-计时覆盖实际执行的成功/失败 Attempt，不依赖 `CSPARK_PROFILE_TASKS`。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
+计时覆盖实际执行的成功/失败 Attempt。旧 SQL Task 的 `CSPARK_PROFILE_TASKS` 文件收集及 Profile RPC 已退役。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
 
 ## 就绪文件消费
 

@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/registry.hpp"
@@ -49,7 +50,7 @@ public:
                 require(found == tasks.end() || found->second.first == wire, "conflicting fixture Attempt");
                 if (found == tasks.end()) {
                     ResultManifest result{task.spec.identity, task.spec.operation,
-                        {{0, fs::path("/objects") / (key + "-part-0"), 1, 100}}};
+                        {{0, fs::path("/objects") / (key + "-port-0-part-0"), 1, 100}}};
                     tasks.emplace(key, std::make_pair(wire, encode_result_manifest(result)));
                 }
                 return RpcResponse{0, "accepted"};
@@ -96,9 +97,9 @@ struct Query {
 };
 static RemoteTask request(const std::string &query, uint32_t task) {
     RemoteTask value; value.spec.identity = {query, 1, task, 0};
-    value.spec.operation = TaskOperation::ScanProject;
-    value.spec.legacy.input_schema = value.spec.legacy.output_schema = raw_schema();
-    value.spec.legacy.local_sql = "SELECT * FROM input"; value.spec.output_directory = "/output";
+    value.spec.operation = TaskOperation::LocalPlan;
+    value.spec.local_plan = cspark::test::identity_fragment(raw_schema());
+    value.spec.input_ports = {{0,{0}}}; value.spec.output_ports = {{0,OutputLayout::Single,1,0,0}}; value.spec.output_directory = "/output";
     value.spec.inputs = {{{}, 0, {}, true}}; value.files = {{}};
     return value;
 }

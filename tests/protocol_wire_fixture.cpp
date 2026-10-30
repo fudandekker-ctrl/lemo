@@ -1,3 +1,6 @@
+#include "task_plan_fixture.hpp"
+#include <sstream>
+#include <iomanip>
 // Test-only conversion between saved/local fixture formats and generated messages.
 #include "../src/protocol/worker_wire.hpp"
 #include "legacy_query_wire.hpp"
@@ -13,7 +16,25 @@ int main(int argc,char **argv) {
     try {
         if(argc!=2)throw std::invalid_argument("expected fixture conversion mode");
         const std::string mode=argv[1],data((std::istreambuf_iterator<char>(std::cin)),{});
-        if(mode=="decode-remote")decode<wire::RemoteTask>(data,decode_remote_task);
+        if(mode=="resource-task") {
+            std::istringstream in(data);std::string query,kind;
+            if(!(in>>std::quoted(query)>>kind))throw std::invalid_argument("expected resource query/mode");
+            in>>std::ws;if(!in.eof())throw std::invalid_argument("trailing resource fixture arguments");
+            const Schema schema{{1,"value",{},true}};
+            auto fragment=test::constant_rows(schema,{integer_expression(42)});
+            if(kind=="long")test::slow_fragment(fragment,1000000000000LL);
+            else if(kind=="oom") {
+                fragment.version=63;LocalPlanNode series;series.id=0;series.kind=LocalNodeKind::IntegerSeries;
+                series.schema={{1,"value",{},false}};
+                series.expressions={integer_expression(0),integer_expression(999999),integer_expression(1)};
+                LocalPlanNode groups;groups.id=1;groups.kind=LocalNodeKind::Aggregate;groups.children={0};
+                groups.schema=series.schema;groups.expressions={test::field(series.schema[0])};
+                fragment.nodes={series,groups};fragment.outputs={{0,1,true}};
+            } else if(kind!="constant")throw std::invalid_argument("unknown resource fixture mode");
+            RemoteTask remote;remote.spec=test::task({query,0,0,0},{},"/unused",fragment);
+            std::cout<<encode_remote_task(remote);
+        }
+        else if(mode=="decode-remote")decode<wire::RemoteTask>(data,decode_remote_task);
         else if(mode=="encode-remote")encode<wire::RemoteTask>(data,encode_remote_task);
         else if(mode=="decode-plan")decode<wire::NativeQuery>(data,test::decode_service_query_fixture);
         else if(mode=="encode-plan")encode<wire::NativeQuery>(data,encode_native_query);

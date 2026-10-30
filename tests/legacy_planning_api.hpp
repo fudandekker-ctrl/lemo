@@ -12,22 +12,10 @@ ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 
 RDDGraph build_logical_rdds(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
 ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
-// A nonempty map_sql explicitly requests the legacy custom-SQL contract.
 ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs,
-                             uint32_t partitions = 2, const std::string &map_sql = {});
+                             uint32_t partitions = 2);
 ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
                               const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
-
-// Explicit old-format constructors for saved SQL contracts and compatibility
-// fixtures. Ordinary entry points above construct typed graphs.
-namespace legacy {
-ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
-ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs,
-    uint32_t partitions = 2, const std::string &map_sql = {});
-ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
-    const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
-}
-
 
 DatasetGraph build_bound_dataset(const BoundPlan &plan, const TableCatalog &pinned_sources,
     uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});

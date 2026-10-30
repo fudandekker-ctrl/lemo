@@ -45,8 +45,8 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；保留兼容及 BoundPlan lowering |
-| compute-master：调度 | `src/master/scheduling/` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 与共享 FIFO；本地演示也使用同一 Coordinator/TaskScheduler 链路 |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 生产入口编译 NativeQuery；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；旧 BoundPlan lowering 仅属于测试 |
+| compute-master：调度 | `src/master/scheduling/` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 与共享 FIFO |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/coordinator_checkpoint.hpp` | 内存 AQE 计划状态、结果标记读取与表输出发布围栏；旧查询目录锁、执行上下文恢复、Attempt 文件读写及 AQE 磁盘修订链已移除 |
 | compute-worker | `src/worker/`、`include/cspark/worker/` | 注册心跳、任务服务、输入准备、固定/共享资源策略、DuckDB 实例与任务连接、输出发布和清理 |
@@ -56,7 +56,7 @@
 
 长线 Spark SQL/分布式/AQE 能力在上述 C++ master/worker 中持续迁移，目标计划分层见[标准设计](../design/README.md#plan-evolution)；本页仍只映射现有实现，不把目标优化器、CTE 或通用 AQE 记为已完成，也不引入 JVM Spark/Catalyst/JNI 生产链路。
 
-CLI 的 `aggregate` / `self-test` 为本地演示组合临时 loopback WorkerServer 与现有 NetworkCoordinator，由原 DAGScheduler、TaskScheduler 和 OutputTracker 推进阶段、重试与选中输出。入口不再维护第二份阶段完成集合或自行合并结果；Worker 证据位于查询目录旁的 `-worker` 目录。旧子进程控制代码仅作为 `scheduler_test` 的失败注入夹具编译，不属于生产 master。
+旧 CLI 演示入口已移除。`scheduler_test` 的子进程宿主只注入异常退出、信号和损坏清单；成功与失败的计算均调用生产任务执行适配，不再调用已退役的一次性 Worker CLI。
 
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
 
@@ -305,7 +305,7 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，旧 SQL Task 执行仅在 `tests/legacy/worker` 的测试 Worker 中启用；生产 Worker 拒绝此类任务，表输出沿 LocalPlan/NativeFragment 的 table_output 合同执行；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，旧 SQL Task 与其测试 Worker 变体均已删除；所有测试使用同一生产 Worker，表输出沿 LocalPlan/NativeFragment 的 table_output 合同执行；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 
@@ -394,6 +394,6 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 生产 Worker 仅由 join-worker 启动并向常驻 master 注册。Worker 的 S3 发布和原生表输出回调统一在 cli/worker_host.cpp 组合；已移除独立 serve 及直接指定 Worker 的 SQL/演示执行命令。测试中的 registered_cluster_fixture.hpp 为故障 Worker 提供 Registry 注册和续租，不是生产部署入口。
 
-Worker 公用实现由 `cspark_worker_runtime` 对象库单独编译；生产 `cspark_worker` 链接严格任务入口。`cspark_legacy_worker_fixture` 只在 BUILD_TESTING 下替换任务入口，复用同一输入准备、取消和发布代码并启用测试 SQL Task。生产目标不链接该 fixture。旧操作枚举与 codec 暂留共享值层以承载既有协议/故障测试，不能据可解码推断生产可执行。
+Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 SQL 测试入口的变体。旧 Task/Stage SQL payload、专用操作枚举、旧模分区规则及 v1 Task/Result、v1/v2/v4 执行计划读取已移除。`tests/task_plan_fixture.hpp` 仅构造现有 LocalPlan、端口和 TableOutput 值，不解析 SQL，也不拥有执行器；资源、取消、重试、失联、Shuffle 修复与发布测试均使用当前合同。进程故障宿主仍可注入退出/信号，执行时调用同一生产代码。`cli/worker_host.cpp` 由 cspark_entry 单独编译并链接生产 Worker，CLI 与测试进程宿主共用同一启动组合，不重复编译该源文件。
 
 `compile_native_sql` 及直接 DuckDB SQL 准入器位于 `tests/native_planning/raw_query_fixture.*`，只由显式需要的原生规划参考测试链接。生产原生规划仅接收 PG-owned NativeQuery；测试的旧规划、INSERT 组合和参考解析器库按明确目标清单链接，不再按可执行文件名称统一附加。

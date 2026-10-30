@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/dag_scheduler.hpp"
@@ -206,8 +207,8 @@ public:
             return {"fetch_failed", 1, "test input loss", {}, 0};
         }
         active.erase(stage);
-        ResultManifest result{identity, TaskOperation::ScanProject,
-            {{0, fs::path("/objects") / (remote_task_key(identity) + "-part-0"), 1, 100}}};
+        ResultManifest result{identity, TaskOperation::LocalPlan,
+            {{0, fs::path("/objects") / (remote_task_key(identity) + "-port-0-part-0"), 1, 100}}};
         return {"succeeded", 1, {}, result, {}};
     }
     void cancel(size_t, const TaskIdentity &) override {}
@@ -263,17 +264,26 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     const bool cancel_during_repair = scenario == RecoveryScenario::Cancel;
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
     auto definition = [](uint32_t id, std::vector<uint32_t> parents) {
-        PlanStage stage; stage.id = id; stage.operation = TaskOperation::ScanProject;
-        stage.legacy.input_schema = raw_schema(); stage.legacy.output_schema = raw_schema(); stage.legacy.local_sql = "SELECT * FROM input";
-        PlanTask task; task.id = 0;
-        for (auto parent : parents) task.inputs.push_back({{}, ProducerPartition{parent, 0, 0}});
-        if (parents.empty()) task.inputs.push_back({{}, {}, {}, true});
-        stage.tasks.push_back(task); return stage;
+        PlanStage stage; stage.id = id;
+        LocalPlan fragment; PlanTask task;task.id=0;
+        const auto count=std::max<size_t>(1,parents.size());
+        std::vector<uint32_t> children;
+        for(uint32_t i=0;i<count;++i) {
+            fragment.inputs.push_back({i,raw_schema()});LocalPlanNode node;
+            node.id=i;node.input_port=i;node.schema=raw_schema();fragment.nodes.push_back(node);children.push_back(i);
+            task.inputs.push_back(parents.empty()?PlanInput{{},{},{},true}:PlanInput{{},ProducerPartition{parents[i],0,0,0}});
+            task.input_ports.push_back({i,{i},parents.empty()?PartitionReadKind::Source:PartitionReadKind::Narrow,0});
+        }
+        if(count>1) {LocalPlanNode merge;merge.id=count;merge.kind=LocalNodeKind::UnionAll;
+            merge.children=children;merge.schema=raw_schema();fragment.nodes.push_back(merge);}
+        fragment.outputs={{0,count>1?static_cast<uint32_t>(count):0,true}};
+        stage.local_plan=fragment;task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        stage.tasks={task};return stage;
     };
     plan.stages = {definition(40, {20,30}), definition(30, {10}), definition(20, {}), definition(10, {})};
     if (shared_failure) {
         plan.stages.push_back(definition(35,{10}));
-        plan.stages[0].tasks[0].inputs.push_back({{},ProducerPartition{35,0,0}});
+        plan.stages[0]=definition(40,{20,30,35});
     }
     auto backend = std::make_unique<GatedBackend>(); auto *gate = backend.get();
     if (shared_failure) gate->nodes[0].slots = 3;
@@ -291,7 +301,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.prepare_result = [&](const auto &, const auto &worker, const ResultManifest &result) {
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [&, result, worker] {
-            outputs.selected({result, {{worker.endpoint,remote_task_key(result.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, worker, {std::string(64,'a')}});
+            outputs.selected({result, {{worker.endpoint,remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, worker, {std::string(64,'a')}});
         }};
     };
     callbacks.event = [](const auto &) {};
@@ -318,9 +328,9 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     DAGScheduler dag(plan, outputs, journal);
     DAGScheduler::Callbacks hooks;
     if (preselected) {
-        ResultManifest result{{"dag",10,0,0},TaskOperation::ScanProject,
+        ResultManifest result{{"dag",10,0,0},TaskOperation::LocalPlan,
             {{0,"/preselected/part-0",1,100}}};
-        outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
+        outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
     }
     hooks.make_task = [&](const PlanStage &stage, const PlanTask &) {
         const auto id = stage.id;
@@ -328,7 +338,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         if (id == 30 || id == 35) {
             ++repairs;
             work.spec.inputs = {{"/network/input",100}};
-            work.files = {{{"127.0.0.1",1},remote_task_key(outputs.find(10,0)->local.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}};
+            work.files = {{{"127.0.0.1",1},remote_task_key(outputs.find(10,0)->local.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}};
         }
         return work;
     };
@@ -405,9 +415,9 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
 RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t task) {
     RemoteTask result;
     result.spec.identity = {query, stage, task, 0};
-    result.spec.operation = TaskOperation::ScanProject;
-    result.spec.legacy.input_schema = result.spec.legacy.output_schema = raw_schema();
-    result.spec.legacy.local_sql = "SELECT * FROM input";
+    result.spec.operation = TaskOperation::LocalPlan;
+    result.spec.local_plan = cspark::test::identity_fragment(raw_schema());
+    result.spec.input_ports = {{0,{0}}}; result.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
     result.spec.output_directory = "/output";
     result.spec.inputs = {{{},0,{},true}}; result.files = {{}};
     return result;
@@ -435,8 +445,8 @@ public:
         if (!id.attempt_id && id.task_id == 0)
             return executor_loss ? RemoteStatus{"lost",1,"test Executor loss",{}, {}} :
                 RemoteStatus{"fetch_failed",1,"test input loss",{},0};
-        ResultManifest result{id, TaskOperation::ScanProject,
-            {{0,fs::path("/objects")/(remote_task_key(id)+"-part-0"),1,100}}};
+        ResultManifest result{id, TaskOperation::LocalPlan,
+            {{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}};
         if (malformed) result.identity.task_id = 999;
         return {"succeeded",1,{},result,{}};
     }
@@ -518,8 +528,8 @@ public:
         if (id.task_id == 2 && !lost) return {"running",1,{},{},{}};
         check(node == 1 || !lost, "old session selected a late output");
         ++selected;
-        return {"succeeded",1,{},ResultManifest{id,TaskOperation::ScanProject,
-            {{0,fs::path("/objects")/(remote_task_key(id)+"-part-0"),1,100}}},{}};
+        return {"succeeded",1,{},ResultManifest{id,TaskOperation::LocalPlan,
+            {{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
     }
 };
 void selected_worker_loss(const fs::path &root) {
@@ -607,7 +617,7 @@ public:
     void submit(size_t, const RemoteTask &) override { if(submit_gate)submit_gate->wait(); }
     RemoteStatus status(size_t, const TaskIdentity &id) override {
         if(status_gate)status_gate->wait();
-        return {"succeeded",1,{},ResultManifest{id,TaskOperation::ScanProject,{{0,fs::path("/objects")/(remote_task_key(id)+"-part-0"),1,100}}},{}};
+        return {"succeeded",1,{},ResultManifest{id,TaskOperation::LocalPlan,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
     }
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
@@ -916,7 +926,7 @@ void coordinator_dispatch(const fs::path &root) {
         inputs.push_back(root / ("source-" + std::to_string(i)));
         std::ofstream(inputs.back()) << "fixture input is never executed";
     }
-    const auto plan = legacy::aggregate_plan(inputs, 2);
+    const auto plan = cspark::test::aggregate_tasks(inputs, 2);
     auto execution = std::async(std::launch::async, [&] {
         try { coordinator.execute(plan); return false; } catch (const Cancelled &) { return true; }
     });

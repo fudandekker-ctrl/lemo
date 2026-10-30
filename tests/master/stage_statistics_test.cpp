@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../legacy_planning_api.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/stage_statistics.hpp"
@@ -120,11 +121,11 @@ void feedback_contracts() {
 int main() {
     try {
         feedback_contracts();
-        const auto plan = legacy::aggregate_plan({"a", "b"}, 2);
+        const auto plan = cspark::test::aggregate_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{
-            {{"q",0,0,2}, TaskOperation::PartialSum, {{0,"a0",0,10},{1,"a1",3,20}}},
-            {{"q",0,1,1}, TaskOperation::PartialSum, {{0,"b0",0,15},{1,"b1",4,25}}}};
+            {{"q",0,0,2}, TaskOperation::LocalPlan, {{0,"a0",0,10},{1,"a1",3,20}}},
+            {{"q",0,1,1}, TaskOperation::LocalPlan, {{0,"b0",0,15},{1,"b1",4,25}}}};
         auto summarize = [&](const auto &outputs) {
             const auto single = summarize_stage(plan,"q",digest,0,outputs);
             const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
@@ -162,13 +163,13 @@ int main() {
         bad[1].outputs[0].rows = 1; reject_selection(bad);
         bad = selected; bad[0].outputs[0].bytes = std::numeric_limits<uint64_t>::max();
         reject_selection(bad);
-        bad = selected; bad[0].operation = TaskOperation::PartitionRows; reject_selection(bad);
+        bad = selected; bad[0].operation = static_cast<TaskOperation>(0); reject_selection(bad);
         rejects([&] { summarize_stage(plan,"q","invalid",0,selected); });
         std::map<uint32_t,std::vector<ResultManifest>> all{{0,selected}};
         for (const auto &stage : plan.stages) if (stage.id!=0) {
             for (const auto &task : stage.tasks)
                 all[stage.id].push_back({{"q",stage.id,task.id,0},stage.operation,
-                    {{task.legacy.output_partition,"s"+std::to_string(stage.id)+"t"+std::to_string(task.id),0,24}}});
+                    {{task.output_ports[0].partition,"s"+std::to_string(stage.id)+"t"+std::to_string(task.id),0,24}}});
         }
         const auto batch = summarize_stages(plan,"q",digest,all);
         for (const auto &entry : all)
@@ -216,10 +217,11 @@ int main() {
             control.write_intervals(trace,0,control.now());check(trace.str().find("\"epoch_ns\":")!=std::string::npos);
             unsetenv("CSPARK_QUERY_INTERVAL_TRACE");
         }
-        auto scan = legacy::scan_plan({"a"}, 2);
+        auto scan = cspark::test::partitioned_scan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).partitions.at(0).rows == 0);
-        scan.stages[0].operation = TaskOperation::WriteTable; scan_output.operation = TaskOperation::WriteTable;
+        scan.stages[0].exchanges.clear();scan.stages[0].tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};
+        scan.stages[0].table_output=TableOutput{0,raw_schema()};scan_output.table_output=true;scan_output.outputs.resize(1);
         rejects([&] { summarize_stage(scan,"q",digest,0,{scan_output}); });
         std::cout << "PASS selected statistics validation, explicit empty partitions, deterministic aggregation and overflow\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

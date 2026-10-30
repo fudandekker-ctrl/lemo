@@ -14,8 +14,6 @@ wire::TaskOutputPort to_wire(const TaskOutputPort &value);
 TaskOutputPort from_wire(const wire::TaskOutputPort &value);
 wire::TableOutput to_wire(const TableOutput &value);
 TableOutput from_wire(const wire::TableOutput &value);
-wire::LegacyTaskComputation to_wire(const LegacyTaskComputation &value);
-LegacyTaskComputation from_wire(const wire::LegacyTaskComputation &value);
 wire::TaskSpec to_wire(const TaskSpec &value);
 TaskSpec from_wire(const wire::TaskSpec &value);
 wire::OutputFile to_wire(const OutputFile &value);

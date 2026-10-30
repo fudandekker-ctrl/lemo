@@ -90,8 +90,8 @@ public:
         : RegisteredClusterLease(std::move(workers)),
           NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling(std::move(injected))) {}
     std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
-        const std::string &map_sql = {}, uint32_t partitions = 2) {
-        return execute(aggregate_plan(inputs, partitions, map_sql));
+        uint32_t partitions = 2) {
+        return execute(aggregate_plan(inputs, partitions));
     }
     std::filesystem::path inner_join(const std::vector<std::filesystem::path> &left,
         const std::vector<std::filesystem::path> &right, uint32_t partitions = 2) {

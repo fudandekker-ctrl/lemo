@@ -22,8 +22,7 @@ ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32
     plan.output_schema = schema;
     return lower_logical_plan(plan, partitions);
 }
-ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions, const std::string &map_sql) {
-    if (!map_sql.empty()) return legacy::aggregate_plan(inputs, partitions, map_sql);
+ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions) {
     auto plan = single_source(inputs);
     const auto schema = raw_schema();
     plan.group_key = bind_column(1, "s", schema, "user_id");

@@ -8,7 +8,14 @@ enum LocalAggregateKindValue { LOCALAGGREGATEKIND_SUM = 0; LOCALAGGREGATEKIND_CO
 enum LocalWindowExclusionValue { LOCALWINDOWEXCLUSION_NOOTHERS = 0; LOCALWINDOWEXCLUSION_CURRENTROW = 1; LOCALWINDOWEXCLUSION_GROUP = 2; LOCALWINDOWEXCLUSION_TIES = 3; }
 enum LocalWindowBoundaryValue { LOCALWINDOWBOUNDARY_UNBOUNDEDPRECEDING = 0; LOCALWINDOWBOUNDARY_PRECEDING = 1; LOCALWINDOWBOUNDARY_CURRENTROW = 2; LOCALWINDOWBOUNDARY_FOLLOWING = 3; LOCALWINDOWBOUNDARY_UNBOUNDEDFOLLOWING = 4; }
 enum LocalValueWindowKindValue { LOCALVALUEWINDOWKIND_FIRST = 0; LOCALVALUEWINDOWKIND_LAST = 1; LOCALVALUEWINDOWKIND_NTH = 2; LOCALVALUEWINDOWKIND_NTILE = 3; }
-enum TaskOperationValue { TASKOPERATION_PARTIALSUM = 0; TASKOPERATION_FINALSUM = 1; TASKOPERATION_PARTITIONROWS = 2; TASKOPERATION_INNERJOIN = 3; TASKOPERATION_SCANPROJECT = 4; TASKOPERATION_HASHPROJECT = 5; TASKOPERATION_JOINPROJECT = 6; TASKOPERATION_WRITETABLE = 7; TASKOPERATION_BROADCASTROWS = 8; TASKOPERATION_LOCALPLAN = 9; }
+enum TaskOperationValue {
+  TASKOPERATION_UNSPECIFIED = 0;
+  TASKOPERATION_LOCALPLAN = 9;
+  reserved 1 to 8;
+  reserved "TASKOPERATION_PARTIALSUM", "TASKOPERATION_FINALSUM", "TASKOPERATION_PARTITIONROWS",
+    "TASKOPERATION_INNERJOIN", "TASKOPERATION_SCANPROJECT", "TASKOPERATION_HASHPROJECT",
+    "TASKOPERATION_JOINPROJECT", "TASKOPERATION_WRITETABLE", "TASKOPERATION_BROADCASTROWS";
+}
 enum OutputLayoutValue { OUTPUTLAYOUT_SINGLE = 0; OUTPUTLAYOUT_HASH = 1; OUTPUTLAYOUT_RANGE = 2; }
 enum InputOriginValue { INPUTORIGIN_UNKNOWN = 0; INPUTORIGIN_COORDINATORSOURCE = 1; INPUTORIGIN_EXCHANGEOUTPUT = 2; }
 message DataType {
@@ -171,16 +178,6 @@ message TableOutput {
   uint32 port = 1;
   repeated ColumnField schema = 2;
 }
-message LegacyTaskComputation {
-  string local_sql = 1;
-  uint32 partition_count = 2;
-  uint32 output_partition = 3;
-  uint32 left_input_count = 4;
-  repeated ColumnField input_schema = 5;
-  repeated ColumnField output_schema = 6;
-  string partition_key = 7;
-  repeated ColumnField right_input_schema = 8;
-}
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;
   NATIVE_PARTITION_ROW_LOCAL = 1;
@@ -251,7 +248,8 @@ message TaskSpec {
   LocalPlan local_plan = 5;
   repeated TaskInputPort input_ports = 6;
   repeated TaskOutputPort output_ports = 7;
-  LegacyTaskComputation legacy = 8;
+  reserved 8;
+  reserved "legacy";
   TableOutput table_output = 9;
   NativeTaskFragment native_fragment = 10;
 }

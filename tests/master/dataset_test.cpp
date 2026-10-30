@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../legacy_planning_api.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/master/relational_planning.hpp"
@@ -148,10 +149,10 @@ void tracker_ports() {
 }
 
 void tracker_table_handoff() {
-    auto plan=cspark::legacy::scan_plan({"/tmp/source"},1);
-    auto &stage=plan.stages[0];stage.operation=TaskOperation::WriteTable;
+    auto plan=cspark::test::partitioned_scan({"/tmp/source"},1);
+    auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
     OutputTracker tracker(plan,"q",std::string(64,'a'));
-    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::WriteTable,{{0,"/objects/table",1,30}}};
+    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::LocalPlan,{{0,"/objects/table",1,30}},true};
     auto value=tracked(manifest);value.sources.clear();
     value.publication=PublishedTableOutput{manifest.identity,{{"127.0.0.1",9003},"request","s3://bucket/table"},
         1,30,value.sha256[0],value.worker.endpoint,value.worker.incarnation};
@@ -1104,21 +1105,16 @@ int main() {
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
-        // Saved legacy execution plans remain decodable, but no second graph
-        // compiler exists. Build the historical tracker fixture explicitly.
-        ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;
-        coalesced_plan.partition_rule=PartitionRule::DuckDBHash;coalesced_plan.result_stage=11;
-        PlanStage map;map.id=7;map.operation=TaskOperation::HashProject;map.legacy.input_schema=schema;
-        map.legacy.output_schema=schema;map.legacy.local_sql="SELECT * FROM input";map.legacy.partition_key="key";map.legacy.dataset_input=DatasetInputKind::Source;
-        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back({i,{inputs[i]}, {0, 0}});
-        PlanStage merge;merge.id=11;merge.operation=TaskOperation::ScanProject;merge.legacy.input_schema=schema;
-        merge.legacy.output_schema=schema;merge.legacy.local_sql="SELECT * FROM input";
-        merge.legacy.dataset_input=DatasetInputKind::HashExchange;merge.legacy.explicit_read_sets=true;
+        ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
+        PlanStage map;map.id=7;map.local_plan=cspark::test::identity_fragment(schema);map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
+        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back(cspark::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1}));
+        PlanStage merge;merge.id=11;merge.local_plan=cspark::test::identity_fragment(schema);
         for(uint32_t i=0;i<2;++i) {
-            PlanTask task;task.id=i;task.legacy.output_partition=i;
-            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2})
-                task.inputs.push_back({{},ProducerPartition{7,producer,bucket}});
-            merge.tasks.push_back(task);
+            PlanTask task;task.id=i;PlanInputPort port;port.port=0;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
+            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
+                port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
+            }
+            task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
         }
         coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
         check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
@@ -1129,7 +1125,7 @@ int main() {
         MaterializationState runtime(coalesced_plan, "q", std::string(64, 'a'));
         std::vector<ResultManifest> selected;
         for (uint32_t task = 0; task < 2; ++task) {
-            ResultManifest manifest{{"q", 7, task, 0}, TaskOperation::HashProject, {}};
+            ResultManifest manifest{{"q", 7, task, 0}, TaskOperation::LocalPlan, {}};
             for (uint32_t bucket = 0; bucket < 4; ++bucket)
                 manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
             selected.push_back(manifest);
@@ -1151,12 +1147,6 @@ int main() {
         selected[0].identity.attempt_id = 1;
         check(runtime.commit(7, selected).generation == 2);
         check(!runtime.invalidate({"q", 7, 0, 0}));
-        auto legacy = cspark::legacy::scan_plan({"/tmp/legacy.parquet"}, 2);
-        check(encode_plan(legacy, "legacy").find("CSPARK_EXECUTION_PLAN 1") == 0);
-        check(decode_plan(encode_plan(legacy, "legacy"), "legacy").stages[0].legacy.dataset_input == DatasetInputKind::None);
-        auto bad_contract = coalesced_plan;
-        bad_contract.stages[1].legacy.dataset_input = DatasetInputKind::Gather;
-        rejects([&] { decode_plan(encode_plan(bad_contract, "q"), "q"); });
         // Data definitions are independent of source splitting and RDD domains.
         DatasetGraph data;
         data.datasets={{1,schema,TableDefinition({"/tmp/source-a.parquet","/tmp/source-b.parquet"},schema)},

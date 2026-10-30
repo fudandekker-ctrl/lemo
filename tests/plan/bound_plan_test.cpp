@@ -1910,7 +1910,7 @@ int main() {
         const auto v2=encode_bound_plan(grouped);check(encode_bound_plan(decode_bound_plan(v2))==v2);
         const auto g=lower_bound_plan(grouped,{{"orders",definition}},4);
         check(g.stages.size()==2);
-        for(const auto &stage:g.stages) check(stage.operation==TaskOperation::LocalPlan && stage.legacy.local_sql.empty());
+        for(const auto &stage:g.stages) check(stage.operation==TaskOperation::LocalPlan);
         check(std::find_if(g.stages.begin(),g.stages.end(),[&](const auto &s){return s.id==g.result_stage;})->tasks.size()==4);
         auto invalid=grouped;invalid.nodes.back().aggregates[1].field.nullable=true;rejects([&]{validate_bound_plan(invalid);});
         invalid=grouped;invalid.nodes.back().aggregates[0].argument.reset();rejects([&]{validate_bound_plan(invalid);});
@@ -1991,7 +1991,7 @@ int main() {
         for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight,JoinStrategy::Auto}) {
             const auto graph=lower_bound_plan(joined,bindings,2,strategy);
             check(graph.snapshots.size()==2);
-            for(const auto &stage:graph.stages)check(stage.local_plan && stage.legacy.local_sql.empty());
+            for(const auto &stage:graph.stages)check(stage.local_plan);
         }
         rejects([&]{lower_bound_plan(joined,{{"left",actual_left}});});
         auto stale_right=actual_right;stale_right.snapshot->catalog_revision++;

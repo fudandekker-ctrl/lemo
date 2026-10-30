@@ -417,40 +417,7 @@ int main(int argc, char **argv) {
         rejects([](auto &p){p.stages[0].tasks[0].output_ports[0].buckets=5;});
         rejects([](auto &p){p.stages[2].tasks[0].input_ports[0].exchange=21;});
         rejects([](auto &p){p.result_port=123;});
-        require(PlanStage{}.operation == TaskOperation::LocalPlan && PlanStage{}.legacy.empty(),
-            "default Stage depends on a legacy aggregate schema");
-        rejects([](auto &p){p.stages[0].legacy.local_sql="SELECT * FROM input";});
-        rejects([](auto &p){p.stages[0].legacy.input_schema=raw_schema();});
-        rejects([](auto &p){p.stages[0].tasks[0].legacy.output_partition=1;});
-        rejects([](auto &p){p.stages[0].tasks[0].legacy.left_input_count=1;});
-        for (unsigned field = 0; field < 2; ++field) {
-            auto mixed = plan.stages[0];
-            if (field) mixed.tasks[0].legacy.output_partition = 1;
-            else mixed.legacy.local_sql = "SELECT * FROM input";
-            bool failed = false;
-            try { plan_task_spec(plan,mixed,mixed.tasks[0],{"mixed",0,0,0},root/"mixed"); }
-            catch (const std::invalid_argument &) { failed = true; }
-            require(failed,"dispatch silently discarded a legacy Stage/Task contract");
-        }
-
-        auto table_plan=plan;
-        PlanStage sink;sink.id=4;sink.operation=TaskOperation::WriteTable;
-        sink.legacy.input_schema=stage_output_schema(plan.stages.back(),plan.result_port);
-        sink.legacy.output_schema=sink.legacy.input_schema;sink.legacy.local_sql="SELECT * FROM input";
-        PlanTask sink_task;
-        for(const auto &producer:plan.stages.back().tasks)
-            sink_task.inputs.push_back({{},ProducerPartition{3,producer.id,producer.output_ports[0].partition,7}});
-        sink.tasks={sink_task};table_plan.stages.push_back(sink);table_plan.result_stage=4;table_plan.result_port=0;
-        const auto table_wire=encode_plan(table_plan,"table-roundtrip");
-        require(table_wire.find("CSPARK_EXECUTION_PLAN 4")==0 && encode_plan(decode_plan(table_wire,"table-roundtrip"),"table-roundtrip")==table_wire,"typed table sink v4 roundtrip");
-        for(int fault=0;fault<4;++fault){auto invalid=table_plan;
-            if(fault==0)invalid.stages.back().tasks[0].inputs.pop_back();
-            if(fault==1)invalid.stages.back().tasks[0].inputs.push_back(invalid.stages.back().tasks[0].inputs[0]);
-            if(fault==2)invalid.stages.back().legacy.input_schema[0].id=500;
-            if(fault==3)invalid.stages.back().local_plan=plan.stages.back().local_plan;
-            bool failed=false;try{validate_plan(invalid);}catch(const std::exception &){failed=true;}
-            require(failed,"malformed typed table sink accepted");
-        }
+        require(PlanStage{}.operation == TaskOperation::LocalPlan, "unexpected default Stage operation");
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         if(argc==2 && std::string(argv[1])=="--fixed-layout-only") {
             diamond_execution(db,root,server,a,b);
@@ -1928,8 +1895,7 @@ int main(int argc, char **argv) {
             root_output.node = identity.id; fragment.nodes.push_back(identity);
             writing.stages.back().tasks[1].local_plan = fragment;
             plan_table_output(writing,target);
-            require(writing.stages.size() == plan.stages.size() && writing.stages.back().tasks.size() == plan.stages.back().tasks.size() &&
-                writing.stages.back().legacy.empty(),"table output changed partition work or used SQL");
+            require(writing.stages.size() == plan.stages.size() && writing.stages.back().tasks.size() == plan.stages.back().tasks.size(),"table output changed partition work or used SQL");
             const auto wire = encode_plan(writing,"table-fragment");
             require(wire.find("CSPARK_EXECUTION_PLAN 11") == 0 &&
                 encode_plan(decode_plan(wire,"table-fragment"),"table-fragment") == wire,"table intent plan roundtrip");

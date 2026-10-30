@@ -7,11 +7,7 @@
 
 namespace cspark {
 
-// None preserves legacy plans; other values retain the dataset-to-stage mapping.
-enum class DatasetInputKind { None, Source, Narrow, HashExchange, Gather };
-const char *dataset_input_name(DatasetInputKind kind);
-
-enum class PartitionRule { UserIdModuloNullZero, DuckDBHash, FileRoundRobin };
+enum class PartitionRule { DuckDBHash, FileRoundRobin };
 
 struct ProducerPartition {
     uint32_t stage_id = 0;
@@ -46,38 +42,18 @@ struct PlanExchange {
     uint32_t buckets = 1;
     uint32_t key_field = 0;
 };
-struct LegacyPlanTask {
-    uint32_t output_partition = 0;
-    uint32_t left_input_count = 0;
-    bool empty() const { return !output_partition && !left_input_count; }
-};
 struct PlanTask {
     uint32_t id = 0;
     std::vector<PlanInput> inputs;
-    LegacyPlanTask legacy = {};
     std::vector<PlanInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
     // A partition mapping may produce a different fragment shape while keeping
     // the Stage's output contracts. Most tasks share the Stage template.
     std::optional<LocalPlan> local_plan = {};
 };
-struct LegacyStageComputation {
-    Schema input_schema = {};
-    Schema output_schema = {};
-    std::string local_sql = {};
-    std::string partition_key = {};
-    Schema right_input_schema = {};
-    bool explicit_read_sets = false;
-    DatasetInputKind dataset_input = DatasetInputKind::None;
-    bool empty() const {
-        return input_schema.empty() && output_schema.empty() && local_sql.empty() && partition_key.empty() &&
-            right_input_schema.empty() && !explicit_read_sets && dataset_input == DatasetInputKind::None;
-    }
-};
 struct PlanStage {
     uint32_t id = 0;
     TaskOperation operation = TaskOperation::LocalPlan;
-    LegacyStageComputation legacy = {};
     std::vector<PlanTask> tasks;
     std::optional<LocalPlan> local_plan = {};
     std::vector<PlanExchange> exchanges = {};
@@ -85,14 +61,14 @@ struct PlanStage {
     std::optional<NativeTaskFragment> native_fragment = {};
 };
 inline bool is_table_output(const PlanStage &stage) {
-    return stage.table_output.has_value() || stage.operation == TaskOperation::WriteTable;
+    return stage.table_output.has_value();
 }
 const Schema &table_output_schema(const PlanStage &stage);
 struct ExecutionPlan {
     std::vector<SourceSnapshot> snapshots;
     std::string strategy_reason;
     uint32_t partition_count = 2;
-    PartitionRule partition_rule = PartitionRule::UserIdModuloNullZero;
+    PartitionRule partition_rule = PartitionRule::DuckDBHash;
     std::vector<PlanStage> stages;
     uint32_t result_stage = 0;
     // Final projection over the collected result view named input.

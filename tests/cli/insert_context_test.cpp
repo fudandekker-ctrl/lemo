@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/cli/insert_execution.hpp"
 #include "../legacy_planning_api.hpp"
 #include "cspark/native_planning/query.hpp"
@@ -27,9 +28,10 @@ int main() {
     try {
         check(fs::create_directory(root), "test directory exists");
         ExecutionPlan plan;
-        PlanStage stage; stage.operation = TaskOperation::WriteTable;
-        stage.legacy.input_schema = cspark::raw_schema(); stage.legacy.output_schema = raw_schema(); stage.legacy.local_sql = "SELECT * FROM input";
-        stage.tasks = {{0, {{{}, {}, {}, true}}, {0, 0}}};
+        PlanStage stage; stage.operation = TaskOperation::LocalPlan;
+        stage.local_plan=cspark::test::identity_fragment(raw_schema());
+        stage.table_output=TableOutput{0,raw_schema()};
+        stage.tasks = {cspark::test::source_task(0,{{{}, {}, {}, true}})};
         plan.stages = {stage};
         InsertRecoveryContext original{"q-1", Endpoint::parse("127.0.0.1:18080"), "table-uuid",
             {"orders", 7, "request-1", 1234, 1792600000000, "", root / "write files", root / "extensions"},
@@ -50,7 +52,7 @@ int main() {
                 "request round trip differs");
             rejects([&] { save_insert_context(job, expected, plan); });
             rejects([&] { read_insert_context(job, "other-query", plan); });
-            auto changed = plan; changed.stages[0].legacy.output_schema[0].id = 99;
+            auto changed = plan; changed.stages[0].table_output->schema[0].id = 99;
             rejects([&] { read_insert_context(job, expected.query_id, changed); });
         }
         {
@@ -100,7 +102,7 @@ int main() {
         rejects([&] { save_insert_context(invalid, bad, plan); });
         bad = original; bad.request.select_sql = "SELECT 1";
         rejects([&] { save_insert_context(invalid, bad, plan); });
-        auto query_plan = plan; query_plan.stages[0].operation = TaskOperation::ScanProject;
+        auto query_plan = plan; query_plan.stages[0].operation = TaskOperation::LocalPlan;
         rejects([&] { save_insert_context(invalid, original, query_plan); });
         { std::ofstream out(invalid / "insert.context.tmp"); out << "interrupted"; }
         rejects([&] { save_insert_context(invalid, original, plan); });

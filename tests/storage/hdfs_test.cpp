@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
@@ -36,10 +37,10 @@ int main(int argc, char **argv) {
             const auto incarnation = client.health();
             cspark::RemoteTask task;
             task.spec.identity = {"hdfs-rpc-cancel", 0, 0, 0};
-            task.spec.operation = cspark::TaskOperation::ScanProject;
+            task.spec.operation = cspark::TaskOperation::LocalPlan;
             task.spec.inputs = {{{}, 0, argv[3]}};
-            task.spec.legacy.input_schema = task.spec.legacy.output_schema = cspark::raw_schema();
-            task.spec.legacy.local_sql = "SELECT * FROM input";
+            task.spec.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
+            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
             task.spec.output_directory = root / "remote-output";
             task.files.resize(1);
             client.submit(incarnation, task);
@@ -154,12 +155,15 @@ int main(int argc, char **argv) {
             std::filesystem::create_directories(root);
             cspark::TaskSpec spec;
             spec.identity = {"hdfs", 0, 0, 0};
-            spec.operation = cspark::TaskOperation::ScanProject;
+            spec.operation = cspark::TaskOperation::LocalPlan;
             spec.inputs = {{{}, 0, argv[3]}};
-            spec.legacy.input_schema = {{1, "id", {cspark::TypeKind::BigInt}, false},
-                                 {2, "value", {cspark::TypeKind::BigInt}, true}};
-            spec.legacy.output_schema = spec.legacy.input_schema;
-            spec.legacy.local_sql = "SELECT id,value FROM input WHERE id%7=0";
+            const cspark::Schema schema{{1,"id",{cspark::TypeKind::BigInt},false},{2,"value",{cspark::TypeKind::BigInt},true}};
+            spec.local_plan=cspark::test::identity_fragment(schema);spec.local_plan->version=20;
+            cspark::LocalPlanNode filter;filter.id=1;filter.kind=cspark::LocalNodeKind::Filter;
+            filter.children={0};filter.schema=schema;
+            filter.predicate=cspark::comparison_expression("=",cspark::scalar_expression("mod",{cspark::test::field(schema[0]),cspark::integer_expression(7)}),cspark::integer_expression(0));
+            spec.local_plan->nodes.push_back(filter);spec.local_plan->outputs[0].node=1;
+            spec.input_ports={{0,{0}}};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
             spec.output_directory = root / "output";
             spec = cspark::decode_task_spec(cspark::encode_task_spec(spec));
             if (spec.inputs[0].uri != argv[3]) throw std::runtime_error("logical HDFS URI lost in protocol");

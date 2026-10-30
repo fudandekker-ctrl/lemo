@@ -407,19 +407,15 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             next_attempt_.at({execution_.stage_id, requests[i].spec.identity.task_id}) >= options_.max_attempts)
             fail(TaskFailureKind::ExecutorLost, "attempt limit reached for task " + std::to_string(i), i);
     };
-    const auto diagnostics = [&](const RemoteAttempt &attempt, const SchedulingWorker &worker, bool profile) {
+    const auto diagnostics = [&](const RemoteAttempt &attempt, const SchedulingWorker &worker) {
+        if (!callbacks_.timing) return;
         if (scheduler.result_pool_) {
-            auto timing = callbacks_.timing; auto collect = profile ? callbacks_.profile : decltype(callbacks_.profile){};
-            if (!timing && !collect) return;
-            auto work = scheduler.result_pool_->submit([timing, collect, attempt, worker] {
-                if (timing) timing(attempt, worker);
-                if (collect) collect(attempt.identity, worker);
+            auto timing = callbacks_.timing;
+            auto work = scheduler.result_pool_->submit([timing, attempt, worker] {
+                timing(attempt, worker);
             });
             if (work) scheduler.background_.push_back(std::move(*work));
-        } else {
-            if (callbacks_.timing) callbacks_.timing(attempt, worker);
-            if (profile && callbacks_.profile) callbacks_.profile(attempt.identity, worker);
-        }
+        } else callbacks_.timing(attempt, worker);
     };
     const auto work = take_work(scheduler, offers, budget);
     for (auto i : work) {
@@ -752,10 +748,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 offers.update(state.node, nodes_[state.node].alive && nodes_[state.node].schedulable, occupied[state.node]);
                 scheduler.attempt_locations_.erase(remote_task_key(request.spec.identity));
                 record(state.history_index, "selected");
-                diagnostics(history_[state.history_index], nodes_[state.node].descriptor(), true);
+                diagnostics(history_[state.history_index], nodes_[state.node].descriptor());
             } else if (status.state == "fetch_failed") {
                 check(status.failed_input && *status.failed_input < request.files.size(), "invalid failed input index");
-                diagnostics(history_[state.history_index], nodes_[state.node].descriptor(), false);
+                diagnostics(history_[state.history_index], nodes_[state.node].descriptor());
                 scheduler.attempt_locations_.erase(remote_task_key(request.spec.identity));
                 record(state.history_index, "fetch_failed", status.detail);
                 if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
@@ -765,7 +761,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     fail(TaskFailureKind::FetchFailed, "attempt limit reached after fetch failure", i, status.failed_input, true);
                 else fail(TaskFailureKind::FetchFailed, status.detail, i, status.failed_input);
             } else if (status.state == "failed") {
-                diagnostics(history_[state.history_index], nodes_[state.node].descriptor(), false);
+                diagnostics(history_[state.history_index], nodes_[state.node].descriptor());
                 scheduler.attempt_locations_.erase(remote_task_key(request.spec.identity));
                 record(state.history_index, "failed", status.detail);
                 if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);

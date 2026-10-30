@@ -142,9 +142,11 @@ try:
     first_job=next((root/'fixture').glob('session-*/fifo-first'))
     second_job=next((root/'fixture').glob('session-*/fifo-second'))
     grants=[shlex.split(line) for line in (first_job.parent/'scheduling.log').read_text().splitlines()]
-    fifo_grants=[row[3] for row in grants if row[3] in ('fifo-first','fifo-second')]
+    # Ignore the dependent collection Task when checking FIFO of the initial ready work.
+    fifo_grants=[row[3] for row in grants if row[3] in ('fifo-first','fifo-second')
+                 and not (row[3]=='fifo-first' and '-stage-8-' in row[4])]
     assert fifo_grants==['fifo-first']*8+['fifo-second']*2,fifo_grants
-    for job,count in ((first_job,8),(second_job,2)):
+    for job,count in ((first_job,9),(second_job,2)):
         events=[shlex.split(line) for line in (job/'events.log').read_text().splitlines()]
         selected=[row for row in events if row[3]=='selected']
         assert len(selected)==count and len({row[1] for row in selected})==count,selected
@@ -318,7 +320,7 @@ try:
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
                         'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,
-              'fifo_baseline':{'workers':1,'slots':2,'first_tasks':8,'second_tasks':2,
+              'fifo_baseline':{'workers':1,'slots':2,'first_ready_tasks':8,'first_collection_tasks':1,'second_tasks':2,
                                'ready_to_reserve_ns':[int(row[6].split('=',1)[1]) for row in grants if row[3] in ('fifo-first','fifo-second')],
                                'scope':'controlled fixture including drain wait; not a production throughput benchmark'}}
     (root/'validation.json').write_text(json.dumps(evidence,indent=2))

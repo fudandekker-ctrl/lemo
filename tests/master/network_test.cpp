@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include <transport.grpc.pb.h>
@@ -172,7 +173,8 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     cspark::RemoteTask task;
     task.spec.identity = {query, 0, 0, 0};
     task.spec.inputs = {{"/network/input.parquet", file.bytes}};
-    task.spec.legacy.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    task.spec.local_plan=cspark::test::aggregate_fragment();
+    task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
     task.spec.output_directory = "/network/output";
     task.files = {file};
     return task;
@@ -294,7 +296,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             verify_statistics(root/"grouped-4", query);
         }
         check(graph.stages.size()==2 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
-        for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.legacy.local_sql.empty(),"aggregate retained a compute SQL task");
+        for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan,"aggregate retained a compute SQL task");
     }
     auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
     cspark::test::RegisteredCoordinator qglobal(root/"global",workers);
@@ -404,30 +406,37 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     Worker worker(executable,root/"worker");
     cspark::NetworkClient client(worker.endpoint);
     const auto instance=client.health();
-    auto plan=cspark::legacy::aggregate_plan({a,b},1);
+    auto plan=cspark::test::aggregate_tasks({a,b},1);
     auto source=plan.stages[0], sibling=plan.stages[0], sink=plan.stages[1];
     source.tasks={source.tasks[0]};
     sibling.id=2; sibling.tasks={sibling.tasks[1]}; sibling.tasks[0].id=0;
-    sibling.legacy.local_sql="SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
-        "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(200000000) t(i)) IS NOT NULL GROUP BY user_id";
-    cspark::PlanStage middle;
-    middle.id=1; middle.operation=cspark::TaskOperation::ScanProject;
-    middle.legacy.input_schema=middle.legacy.output_schema=cspark::partial_sum_schema(); middle.legacy.local_sql="SELECT * FROM input";
-    cspark::PlanTask task;task.id=0;task.inputs={{{},cspark::ProducerPartition{0,0,0}}};middle.tasks={task};
-    sink.id=3;sink.tasks[0].inputs={{{},cspark::ProducerPartition{1,0,0}},{{},cspark::ProducerPartition{2,0,0}}};
+    cspark::test::slow_fragment(*sibling.local_plan,200000000);
+    sibling.exchanges={{3,0,cspark::ExchangeKind::Hash,1,1}};
+    cspark::PlanStage middle;middle.id=1;
+    middle.local_plan=cspark::test::identity_fragment(cspark::partial_sum_schema());
+    cspark::PlanTask task=cspark::test::source_task(0,{{{},cspark::ProducerPartition{0,0,0}}});
+    task.input_ports[0].kind=cspark::PartitionReadKind::Shuffle;task.input_ports[0].exchange=1;middle.tasks={task};
+    sink.id=3;
+    auto fragment=cspark::test::aggregate_fragment(true);fragment.inputs.push_back({1,cspark::partial_sum_schema()});
+    cspark::LocalPlanNode peer=fragment.nodes[0];peer.id=2;peer.input_port=1;
+    cspark::LocalPlanNode combine;combine.id=3;combine.kind=cspark::LocalNodeKind::UnionAll;
+    combine.children={0,2};combine.schema=cspark::partial_sum_schema();
+    fragment.nodes[1].children={3};fragment.nodes.insert(fragment.nodes.end(),{peer,combine});sink.local_plan=fragment;
+    sink.tasks[0].inputs={{{},cspark::ProducerPartition{1,0,0}},{{},cspark::ProducerPartition{2,0,0}}};
+    sink.tasks[0].input_ports={{0,{0},cspark::PartitionReadKind::Narrow,0},{1,{1},cspark::PartitionReadKind::Shuffle,3}};
     plan.stages={source,middle,sibling,sink};plan.result_stage=3;
     cspark::ClusterRegistry registry(3600000);cspark::FifoTaskQueue fifo;
     registry.register_worker(client.inventory(instance).worker_id,instance,worker.endpoint);
     const auto ticket=fifo.admit("concurrent-repair");
-    auto hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place;
+    auto hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place_offers;
     bool removed=false, repair_started=false, repair_completed=false;
     const auto job=root/"query";
-    hooks.place=[&](const auto &candidates,size_t start,const cspark::TaskIdentity &id) {
-        auto assigned=place(candidates,start,id);
+    hooks.place_offers=[&](auto &offers,size_t start,const cspark::TaskIdentity &id) {
+        auto assigned=place(offers,start,id);
         if(!assigned)return assigned;
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {
             const auto key=cspark::remote_task_key({id.query_id,0,0,0});
-            check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/part-0.parquet"),"cannot remove concurrent producer output");
+            check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/port-0-part-0.parquet"),"cannot remove concurrent producer output");
             check(!fs::exists(job/"mirror"),"concurrent shuffle created Master mirror");
             removed=true;
         }
@@ -520,7 +529,7 @@ void run_memory_state(const fs::path &root) {
     db.query("COPY (SELECT i::BIGINT user_id, i::BIGINT amount FROM range(100) t(i)) TO "+cspark::sql_string(source.string())+" (FORMAT PARQUET)");
     cspark::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
     cspark::test::RegisteredCoordinator query(root/"query",{server.endpoint()});
-    const auto output=query.aggregate({source},"",4);
+    const auto output=query.aggregate({source},4);
     int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
     check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
     check(!query.request_cancel(),"late cancellation overwrote successful publication");

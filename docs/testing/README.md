@@ -187,4 +187,4 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 
 本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
 
-旧 SQL Task 场景显式链接 `cspark_legacy_worker_fixture`；原生/LocalPlan 场景继续使用生产 Worker。测试 Worker 与生产共享公用对象和任务生命周期代码，只有测试入口启用旧 SQL 适配。原生 SQL 字符串参考解析器单独链接 `cspark_raw_query_fixture`；旧规划、旧查询图与旧 INSERT 组合也按目标显式选择，禁止按名称给全部测试附加旧库。已删除调用退役 `cspark self-test` 的 aggregation 注册；旧聚合测试场景由已有独立测试维护，不能将注册变化理解为本轮已运行验证。
+旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。原生 SQL 字符串参考解析器、旧关系规划和旧 INSERT 组合仍属于各自显式测试库，不在本轮删除范围。

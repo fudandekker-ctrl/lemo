@@ -1,3 +1,4 @@
+#include "../task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/query_service.hpp"
 #include "../legacy_planning_api.hpp"
@@ -68,7 +69,7 @@ private:
                 " 5 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
-            const auto key=remote_task_key(request.spec.identity)+"-part-0";
+            const auto key=remote_task_key(request.spec.identity)+"-port-0-part-0";
             ResultManifest result{request.spec.identity,request.spec.operation,{{0,fs::path("/objects")/key,20,fs::file_size(file_)}}};
             {std::lock_guard<std::mutex> lock(mutex_);result_=result;++submissions_;}
             server_.publish(key,file_);return {0,"accepted"};
@@ -141,8 +142,8 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
         [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
-            stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
+            stage.local_plan=cspark::test::identity_fragment(raw_schema());
+            stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
     FixtureClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
@@ -178,8 +179,8 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
         [&](const NativeQuery &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
-            stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
+            stage.local_plan=cspark::test::identity_fragment(raw_schema());
+            stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
@@ -210,9 +211,9 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",{},options,10000,
             [&](const NativeQuery &,uint32_t,const std::string &) {
                 ExecutionPlan plan;plan.partition_count=1;
-                PlanStage stage;stage.operation=TaskOperation::ScanProject;
-                stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();stage.legacy.local_sql="SELECT * FROM input";
-                stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
+                PlanStage stage;stage.operation=TaskOperation::LocalPlan;
+                stage.local_plan=cspark::test::identity_fragment(raw_schema());
+                stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
         FixtureClient client(service.endpoint(),2000);

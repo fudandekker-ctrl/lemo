@@ -29,7 +29,6 @@ struct NetworkSchedulingCallbacks {
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> prepare_result;
     std::function<void(const RemoteAttempt &)> event;
     std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
-    std::function<void(const TaskIdentity &, const SchedulingWorker &)> profile;
     // Nonblocking cancellation fence for selection on the control thread.
     // false means the outcome lock is busy; retry the same candidate.
     std::function<bool(const std::function<void()> &)> select_fenced;
