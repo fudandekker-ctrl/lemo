@@ -155,8 +155,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     WorkerInventory inventory_value() {
         std::lock_guard<std::mutex> lock(mutex);
         WorkerInventory value;
-        require(inventory_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
-        value.snapshot_sequence=++inventory_sequence;
+        require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
+        value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
         value.task_protocol=28; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
@@ -204,7 +204,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::string stable_worker_id, cluster_registration;
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
-    uint64_t next_status_sequence = 0;
+    uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
     uint32_t execution_slots = WorkerNode::execution_slots;
@@ -260,7 +260,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     // Only queries whose task/cache cleanup is still pending stay resident.
     std::set<std::string> closing_queries;
     uint64_t total_executions = 0;
-    uint64_t inventory_sequence = 0;
     WorkerTimings timing_totals;
     // Acquire under mutex; all source-file reads finish before destruction.
     struct MetadataRead {
@@ -416,9 +415,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto &registration=entry.request.registration;
         if(registration.empty() || (!cluster_registration.empty() && registration!=cluster_registration) ||
             closing_queries.count(entry.request.spec.identity.query_id))return;
-        require(next_status_sequence<UINT64_MAX,"task status sequence exhausted");
+        require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.request.spec.identity)]={registration,
-            {++next_status_sequence,entry.request.spec.identity,entry.state}};
+            {++next_observation_sequence,entry.request.spec.identity,entry.state}};
         if(task_status_callback)task_status_callback();
     }
     bool reap_query(const std::string &query) {
@@ -836,7 +835,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto found = entries.find(rest);
             if (found == entries.end()) throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"unknown task attempt"});
             const auto &entry = *found->second;
-            response.status = {entry.state, entry.executions, entry.detail, entry.result, entry.failed_input};
+            require(next_observation_sequence<UINT64_MAX,"Worker observation sequence exhausted");
+            response.status = {entry.state, entry.executions, entry.detail, entry.result, entry.failed_input,
+                ++next_observation_sequence};
             return response;
         }
         throw std::runtime_error("unknown RPC command");

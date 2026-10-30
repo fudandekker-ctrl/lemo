@@ -132,7 +132,7 @@ uint32_t ClusterRegistry::occupied(const Record &record) {
 void ClusterRegistry::update_inventory(Record &record, WorkerInventory inventory) {
     std::unordered_set<std::string> active(inventory.active_attempts.begin(), inventory.active_attempts.end());
     for (auto it = record.completed_keys.begin(); it != record.completed_keys.end();) {
-        if (active.erase(*it)) ++it;
+        if (active.erase(it->first) || inventory.snapshot_sequence <= it->second) ++it;
         else it = record.completed_keys.erase(it);
     }
     uint32_t count = static_cast<uint32_t>(active.size());
@@ -311,7 +311,7 @@ void ClusterRegistry::release(const SchedulingWorker &worker,const TaskIdentity 
     std::lock_guard<std::mutex> lock(mutex_); auto *record=find_locked(worker);
     if (record) erase_reservation(*record, remote_task_key(task));
 }
-void ClusterRegistry::completed(const SchedulingWorker &worker,const TaskIdentity &task) {
+void ClusterRegistry::completed(const SchedulingWorker &worker,const TaskIdentity &task,uint64_t sequence) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto *record=find_locked(worker);
     if (!record || record->member.state=="lost") return;
@@ -320,8 +320,8 @@ void ClusterRegistry::completed(const SchedulingWorker &worker,const TaskIdentit
     // duplicate or late completion must not create new state or free capacity.
     if (!record->reservations.count(key)) return;
     erase_reservation(*record,key);
-    if (record->member.inventory.snapshot_sequence) {
-        record->completed_keys.insert(key);
+    if (record->member.inventory.snapshot_sequence && sequence) {
+        record->completed_keys.emplace(key,sequence);
         if (record->active_keys.erase(key)) --record->occupied_count;
     }
 }
@@ -360,7 +360,7 @@ SchedulingHooks ClusterRegistry::scheduling() {
         }
     };
     hooks.resource_domain = this;
-    hooks.completed = [this](const auto &worker,const auto &task) { completed(worker,task); };
+    hooks.completed = [this](const auto &worker,const auto &task,uint64_t sequence) { completed(worker,task,sequence); };
     hooks.offers = [this] {
         std::lock_guard<std::mutex> lock(mutex_); expire_locked();
         std::vector<SchedulingCandidate> offers;

@@ -35,6 +35,7 @@ public:
         bool preparation_counted = false, serial_preparation = false, result_read_counted = false;
         bool submission_counted = false, dispatch_counted = false;
         std::optional<ResultManifest> candidate;
+        uint64_t candidate_sequence = 0;
         std::shared_ptr<PreparedTaskResult> prepared_result;
         std::future<RemoteStatus> retiring;
         bool work_queued = false, counted_active = false, counted_selected = false;

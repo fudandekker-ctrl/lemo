@@ -278,6 +278,7 @@ wire::RemoteStatus to_wire(const RemoteStatus &value) {
     result.set_detail(value.detail);
     if (value.result) *result.mutable_result() = to_wire(*value.result);
     if (value.failed_input) result.set_failed_input(*value.failed_input);
+    result.set_observation_sequence(value.observation_sequence);
     return result;
 }
 RemoteStatus from_wire(const wire::RemoteStatus &value) {
@@ -287,6 +288,7 @@ RemoteStatus from_wire(const wire::RemoteStatus &value) {
     decoded.detail = value.detail();
     if (value.has_result()) decoded.result = from_wire(value.result());
     if (value.has_failed_input()) decoded.failed_input = value.failed_input();
+    decoded.observation_sequence = value.observation_sequence();
     return decoded;
 }
 wire::WorkerResourceConfig to_wire(const WorkerResourceConfig &value) {

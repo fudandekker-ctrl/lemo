@@ -430,6 +430,7 @@ message RemoteStatus {
   string detail = 3;
   ResultManifest result = 4;
   optional uint32 failed_input = 5;
+  uint64 observation_sequence = 6;
 }
 message WorkerResourceConfig {
   string mode = 1;

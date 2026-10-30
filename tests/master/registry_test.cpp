@@ -293,9 +293,9 @@ void completed_capacity() {
     check(hooks.reserve(node,a) && hooks.reserve(node,b),"terminal fixture reserve");
     auto report=inventory;report.snapshot_sequence=2;report.active_attempts={remote_task_key(a)};
     check(registry.heartbeat_report(inventory.worker_id,"old",registration,report),"terminal activity report");
-    auto unknown=a;unknown.task_id=99;hooks.completed(node,unknown);
+    auto unknown=a;unknown.task_id=99;hooks.completed(node,unknown,3);
     check(registry.members()[0].occupied==2,"unknown completion freed capacity");
-    hooks.completed(node,a);hooks.completed(node,a);
+    hooks.completed(node,a,3);hooks.completed(node,a,3);
     check(registry.members()[0].occupied==1 && registry.members()[0].reserved==1 && hooks.reserve(node,c),
         "confirmed completion did not immediately free exactly one slot");
     // A newer snapshot may still have been captured before completion.
@@ -307,8 +307,32 @@ void completed_capacity() {
     registry.heartbeat_report(inventory.worker_id,"old",registration,report);
     registry.heartbeat_report(inventory.worker_id,"old",registration,stale);
     check(registry.members()[0].occupied==2,"out-of-order snapshot resurrected forgotten terminal");
-    hooks.completed(node,b);hooks.completed(node,c);
+    hooks.completed(node,b,3);hooks.completed(node,c,3);
     check(registry.members()[0].occupied==0,"completion without reported activity underflowed capacity");
+    // Both reports were captured before the terminal observation: absence
+    // before submit must not retire the fence against later captured activity.
+    TaskIdentity raced{"raced",0,0,0};
+    check(hooks.reserve(node,raced),"raced reserve");
+    hooks.completed(node,raced,10);
+    report.snapshot_sequence=5;report.active_attempts.clear();
+    registry.heartbeat_report(inventory.worker_id,"old",registration,report);
+    report.snapshot_sequence=6;report.active_attempts={remote_task_key(raced)};
+    registry.heartbeat_report(inventory.worker_id,"old",registration,report);
+    check(registry.members()[0].occupied==0,"pre-submit empty snapshot discarded terminal fence");
+    auto raced_active=report;
+    report.snapshot_sequence=11;report.active_attempts.clear();
+    registry.heartbeat_report(inventory.worker_id,"old",registration,report);
+    registry.heartbeat_report(inventory.worker_id,"old",registration,raced_active);
+    check(registry.members()[0].occupied==0,"pre-terminal snapshot resurrected after fence retirement");
+    TaskIdentity legacy{"legacy",0,0,0};
+    check(hooks.reserve(node,legacy),"legacy reserve");
+    ++report.snapshot_sequence;report.active_attempts={remote_task_key(legacy)};
+    registry.heartbeat_report(inventory.worker_id,"old",registration,report);
+    hooks.completed(node,legacy,0);
+    check(registry.members()[0].occupied==1,"unsequenced completion discarded uncertain activity");
+    ++report.snapshot_sequence;report.active_attempts.clear();
+    registry.heartbeat_report(inventory.worker_id,"old",registration,report);
+    check(registry.members()[0].occupied==0,"legacy activity was not reconciled by heartbeat");
     // Explicit abandonment still preserves unknown remote activity.
     auto next=a;next.attempt_id=1;
     check(hooks.reserve(node,next),"next Attempt rejected");
@@ -320,9 +344,9 @@ void completed_capacity() {
     registration=registry.register_worker(inventory.worker_id,"new",endpoint);
     const auto replacement=hooks.discover().at(0);
     check(hooks.reserve(replacement,a),"replacement reserve");
-    hooks.completed(node,a);
+    hooks.completed(node,a,3);
     check(registry.members()[0].occupied==1,"old registration completion freed new capacity");
-    hooks.completed(replacement,a);
+    hooks.completed(replacement,a,3);
     check(registry.members()[0].occupied==0,"replacement sequence did not reset");
 }
 int main(int argc,char **argv) {
@@ -468,6 +492,10 @@ int main(int argc,char **argv) {
             task.registration=next; NetworkClient(worker.endpoint()).submit(old_incarnation,task);
             const auto active=NetworkClient(worker.endpoint()).inventory(old_incarnation);
             check(active.active_attempts.size()==1,"active attempt absent from inventory");
+            const auto observed=NetworkClient(worker.endpoint()).status(old_incarnation,task.spec.identity);
+            const auto later=NetworkClient(worker.endpoint()).inventory(old_incarnation);
+            check(active.snapshot_sequence<observed.observation_sequence &&
+                observed.observation_sequence<later.snapshot_sequence,"status and inventory do not share observation order");
             registry.heartbeat(stable,old_incarnation,next);
             const auto current=hooks.discover().at(0);
             check(hooks.reserve(current,task.spec.identity),"same active reservation rejected");

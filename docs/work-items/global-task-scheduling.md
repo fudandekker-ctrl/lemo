@@ -28,7 +28,7 @@
 
 Q78 的三机记录暴露了旧心跳占用：TaskSetManager 已选中结果并调用 release，但 Registry 的 active_keys 仍包含上一次心跳中的 Attempt，导致槽位直到下次心跳才可用。固定参考仍是 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次实际重新读取本地固定源码 `CoarseGrainedSchedulerBackend::DriverEndpoint.receive(StatusUpdate)` 的 `TaskState.isFinished`、`freeCores` 归还及 `makeOffers(executorId)`，以及 `TaskSchedulerImpl::statusUpdate/cleanupTaskState`、`TaskSchedulerImplSuite` 的 `failTask` 与终态失效测试。上游测试未执行。
 
-采用终态驱动归还资源；本项目仍由 TaskSetManager 完成原验收/失败分类后，向 Registry 发独立 completed 回执，不把通知当作输出选中。Registry 保留普通 release 的未知终止规则；固定 Worker incarnation/registration 与完整 Attempt 去重。由于本项目额外合并 Worker 活动名单，需要 inventory 单调快照序号和短期终止屏蔽：较旧快照不覆盖新快照，更新快照确认身份缺席后即可删除屏蔽，不累积永久终态历史。旧能力的零序号 inventory 继续保守核对。没有缩短心跳、变更租约或修改派发/恢复权威。
+采用终态驱动归还资源；本项目仍由 TaskSetManager 完成原验收/失败分类后，向 Registry 发独立 completed 回执，不把通知当作输出选中。Registry 保留普通 release 的未知终止规则；固定 Worker incarnation/registration 与完整 Attempt 去重。由于本项目额外合并 Worker 活动名单，需要 inventory 单调快照序号和短期终止屏蔽：较旧快照不覆盖新快照，inventory、完整状态读取及状态通知共享观察序号，只有终止确认之后的快照确认身份缺席后才删除屏蔽，不能被启动前为空的快照提前清掉，不累积永久终态历史。旧能力的零序号 inventory 继续保守核对。没有缩短心跳、变更租约或修改派发/恢复权威。
 
 验证范围：cluster_registry 覆盖及时归还、重复/未知回执、在途与乱序心跳、注册替换及未知终止；master_control、scheduler_retry、network_cluster、network_lifecycle、cluster_service 与 membership_wire 覆盖原任务状态、取消/重试及真实协议交接，另做模块边界和文档检查。运行结果及同配置 Q78 实测以本次 runner/运行制品为准，尚未取得结果时不声明性能收益。
 
