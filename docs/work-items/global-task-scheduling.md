@@ -1,5 +1,7 @@
 # 全局 TaskSet 调度与资源 offers
 
+现行功能契约、具体 Worker 选择算法及代码风险统一维护于[Task 分配设计](../design/master.md#task-placement)。本页保留固定上游源码对照、适配取舍和具名制品验证，历史通过结果不自动覆盖后续源码。
+
 ## 范围与源码依据
 
 固定参考 Apache Spark **4.0.1**，commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取官方固定源码及下列测试，没有执行 Spark 测试，也不声明完整 Spark 调度器已迁移。

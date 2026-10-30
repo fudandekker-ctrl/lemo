@@ -23,6 +23,8 @@
 
 ## 身份与发布
 
+Worker 接纳后的行为与本地成功条件见[执行功能契约](../../design/worker.md#task-execution-contract)，LocalPlan 到单机 engine 的组件链路及代码问题见[执行架构](../../design/worker.md#task-execution-architecture)。
+
 当前 Task/Attempt 的请求快照、结果选择和 Stage 轮次只保存在 master 内存。正常执行不写恢复回执，也不从目录重建查询；编码与结果验收仍适用。[当前边界](../../design/master.md#45-aqe-的持续迁移与验证边界)。
 
 `query/stage/task/attempt` 标识执行，Worker incarnation 和注册关系区分进程实例。相同 Attempt 和规范描述重发幂等；不同描述不能复用身份。只有关闭完整文件并生成成功清单后才报告成功，调度器验收并选择一个完整 Attempt；失败/迟到输出不参与结果。

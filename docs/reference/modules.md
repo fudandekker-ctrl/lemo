@@ -207,7 +207,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 ## iceberg-cpp 独立构建
 
-`services/catalog/CMakeLists.txt` 单独拥有 `src/catalog/iceberg/{sqlite_store,catalog_manager}.cpp` 和 `src/transaction/iceberg/service.cpp`，构建 C++23 的 `cspark_iceberg_store`、`cspark_iceberg_service` 与常驻 `cspark-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
+`services/catalog/CMakeLists.txt` 分别拥有 `src/catalog/iceberg/sqlite_store.cpp`、`src/catalog/catalog_manager.cpp`、内部/外部目录提供者和 `src/transaction/iceberg/service.cpp`，构建 C++23 的 `cspark_iceberg_store`、`cspark_iceberg_service` 与常驻 `cspark-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
 
 主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/iceberg.md)。
 
@@ -240,7 +240,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 `master/stage_execution.hpp` 是 DAG 决策的内存生命周期守卫：按固定计划验证依赖与任务子集，分配并校验 Stage 执行轮次、ready/submitted/completed/invalidated/failed/cancelled 等状态；轮次只在当前查询内分配，master 退出后查询失败并重新提交；诊断日志不授权输出复用。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
 
-共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `stages.log` / `events.log`；终态查询可显式 `cluster-release`。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
+共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；终态查询可显式 `cluster-release`。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
 
 ## 当前保留的实现形态
 
@@ -327,7 +327,7 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 
 NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。已确认远端表发布不参与 Worker 输出撤销。该切片仅编译/静态检查，未运行测试，见[实现记录](../work-items/worker-output-loss.md)。
 
-当前组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 持久轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要 RPC 使用 20，避开通用 transport 进程信息 18 和资源管理 19。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
+当前组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 内存轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要、进程信息及资源管理分别使用类型化 Worker.OutputMetadata、Transport.ProcessInfo 和 Worker.Resources/ConfigureResources，不再分配通用命令号。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
 
 ## Dataset/RDD 框架收敛
 
