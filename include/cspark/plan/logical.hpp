@@ -97,11 +97,10 @@ struct BoundProjection {
     std::string name;
     Expression expression;
 };
-// Global fixed-source descriptors and result signature. Executable relations,
+// Global fixed-source descriptors. Executable relations,
 // expressions and operators live exclusively in NativeQueryBlock.
 struct LogicalPlan {
     std::vector<BoundRelation> relations;
-    Schema output_schema;
 };
 enum class JoinStrategy { Shuffle, BroadcastRight, Auto };
 } // namespace cspark

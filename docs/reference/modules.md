@@ -388,3 +388,5 @@ ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标�
 旧规划器的 compile-only LocalPlan 与独立表达式传输入口已删除；现有 LocalPlan 编解码始终执行完整校验。表写入的六个无调用方便利接口已删除，transaction 不再通过这些入口执行 SELECT；已确认历史日志的恢复、提交和回收沿原路径核对，不重新执行历史 SQL。
 
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 的旧文本编解码已删除；生产继续使用原有 Protobuf 值与 gRPC 服务，PG C ABI 的 ResultError 解码保留。消费及容量测试直接核对生成消息，测试 RPC 适配器不再维护这些文本信封。旧 S3/Iceberg append/overwrite 新提交 API 已删除，历史恢复日志描述仅在 transaction 实现内部使用。
+
+`native_hash_join_stages` 手工 Stage 拼装器已删除；Hash Join 的网络、分区完整性和空输入测试通过现有 `lower_native_query` 自动切分验证。`LogicalPlan` 只保存全局来源描述；查询结果 Schema 唯一存于根 `NativeQueryBlock`，编译、Statement 和测试构造器均读取该处，不再同步顶层副本。PG C ABI 的顶层 aliases 及 PlanContext 对应分配已删除，查询块输入的 alias 与作用域绑定保留。

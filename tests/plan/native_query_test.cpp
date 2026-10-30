@@ -17,6 +17,9 @@ int main(){
             auto extended=test::join_query_fixture(tables,"left","right");
             const auto left=test::query_column(extended,1,"k"),right=test::query_column(extended,2,"k");
             test::query_outputs(extended,{{"k",left}});
+            check(statement_query_schema(extended)==extended.native_blocks.at(extended.native_root-1).output_schema);
+            auto invalid_root=extended;invalid_root.native_root=0;rejects([&]{statement_query_schema(invalid_root);});
+            invalid_root=extended;invalid_root.native_root=99;rejects([&]{statement_query_schema(invalid_root);});
             const auto wire=encode_native_query(extended);
             check(encode_native_query(decode_native_query(wire))==wire);
             rejects([&]{decode_native_query(wire+" trailing");});
@@ -73,7 +76,7 @@ int main(){
                 NativeQueryBlock derived;derived.inputs={{0,1,"s1",leaf.output_schema}};derived.joins=leaf.joins;derived.join_root=1;derived.output_schema=leaf.output_schema;
                 derived.projections={{"__pg_col_1",bind_column(1,"s1",leaf.output_schema,"__pg_col_1")}};derived.distinct=true;
                 NativeQueryBlock set;set.kind=NativeQueryKind::UnionDistinct;set.left=1;set.right=2;set.output_schema=leaf.output_schema;
-                composed.native_blocks={leaf,derived,set};composed.native_root=3;composed.relational->output_schema=set.output_schema;
+                composed.native_blocks={leaf,derived,set};composed.native_root=3;
                 const auto wire=encode_native_query(composed);check(wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_native_query(decode_native_query(wire))==wire);
                 // New frontend literal/parameter mappings use the existing v9
                 // CAST(VARCHAR) representation, not a new wire expression kind.
@@ -93,7 +96,7 @@ int main(){
                     block.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(reference)}};
                     NativeQueryAggregate call;call.function="count";call.type={};call.arguments={left};call.distinct=true;
                     call.filter=comparison_expression(">",left,integer_expression(0));block.aggregates={call};
-                    aggregated.relational->output_schema=block.output_schema;
+
                     const auto aggregate_wire=encode_native_query(aggregated);
                     check(aggregate_wire.rfind("CSPARK_NATIVE_QUERY 13",0)==0 && aggregate_wire.find("CSPARK_NATIVE_COMPOSITION 5")!=std::string::npos &&
                         encode_native_query(decode_native_query(aggregate_wire))==aggregate_wire);
@@ -114,7 +117,7 @@ int main(){
                     auto invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{1}};rejects([&]{encode_native_query(invalid_group);});
                     invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{0,0}};rejects([&]{encode_native_query(invalid_group);});
                     BoundExpression grouping_call{ExpressionKind::Scalar,{TypeKind::Integer},false};grouping_call.name="__cspark_native_grouping";grouping_call.children={left};
-                    gb.aggregates.clear();gb.grouping_sets.clear();gb.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(grouping_call)}};gb.output_schema[0].type={TypeKind::Integer};grouping.relational->output_schema=gb.output_schema;
+                    gb.aggregates.clear();gb.grouping_sets.clear();gb.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(grouping_call)}};gb.output_schema[0].type={TypeKind::Integer};
                     check(encode_native_query(decode_native_query(encode_native_query(grouping)))==encode_native_query(grouping));
                     auto misplaced_group=grouping;misplaced_group.native_blocks[0].filter=gb.projections[0].expression;rejects([&]{encode_native_query(misplaced_group);});
                     misplaced_group=grouping;misplaced_group.native_blocks[0].groups={gb.projections[0].expression};rejects([&]{encode_native_query(misplaced_group);});
@@ -149,7 +152,7 @@ int main(){
                     typed_block.projections.push_back({null_name,cast_expression(null_expression({TypeKind::Varchar}),value.first)});
                     typed_block.output_schema.push_back({static_cast<uint32_t>(2*i+2),null_name,value.first,true});
                 }
-                typed.relational->output_schema=typed_block.output_schema;
+
                 const auto typed_wire=encode_native_query(typed);const auto restored_typed=decode_native_query(typed_wire);
                 check(typed_wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_native_query(restored_typed)==typed_wire &&
                     restored_typed.native_blocks[0].output_schema==typed_block.output_schema);
@@ -163,14 +166,14 @@ int main(){
                 auto &block=windowed.native_blocks[0];block.materialized=false;
                 NativeQueryWindow rank;rank.function="row_number";rank.type={TypeKind::BigInt};rank.partitions={left};rank.order={{left,false,true}};
                 block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__cspark_native_window";reference.integer=1;
-                auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});windowed.relational->output_schema=block.output_schema;
+                auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});
                 const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("CSPARK_NATIVE_QUERY 10",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
                 {
                     for(const auto &name:{"lag","lead","first_value","last_value","nth_value","ntile","stddev_samp","var_pop","covar_pop","corr","regr_avgx","regr_avgy","bool_and","bool_or"}){
                         auto newer=windowed;newer.native_query_version=15;auto &w=newer.native_blocks[0].windows[0];w.function=name;w.arguments={left};
                         if(w.function=="nth_value" || w.function=="covar_pop" || w.function=="corr" || w.function=="regr_avgx" || w.function=="regr_avgy")w.arguments.push_back(integer_expression(2));
                         if(w.function=="ntile")w.type={TypeKind::Integer};else if(w.function=="bool_and" || w.function=="bool_or")w.type={TypeKind::Boolean};
-                        auto r=reference;r.type=w.type;newer.native_blocks[0].projections.back().expression=std::make_shared<const BoundExpression>(r);newer.native_blocks[0].output_schema.back().type=w.type;newer.relational->output_schema=newer.native_blocks[0].output_schema;
+                        auto r=reference;r.type=w.type;newer.native_blocks[0].projections.back().expression=std::make_shared<const BoundExpression>(r);newer.native_blocks[0].output_schema.back().type=w.type;
                         const auto wire=encode_native_query(newer);check(wire.find("CSPARK_NATIVE_COMPOSITION 7")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                         auto old=newer;old.native_query_version=14;rejects([&]{encode_native_query(old);});
                         w.arguments.clear();rejects([&]{encode_native_query(newer);});
@@ -211,7 +214,7 @@ int main(){
                     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{TypeKind::Decimal,38,0},true}};input.infer_numeric_columns={0};
                     BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
                     NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};
-                    auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};q.relational->output_schema=b.output_schema;
+                    auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
                     const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("CSPARK_NATIVE_COMPOSITION 10")!=std::string::npos);
                     rejects([&]{encode_native_query(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_native_query(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
                     auto bad=request;observer.integer=2;bad.query.native_blocks[0].groups={std::make_shared<const BoundExpression>(observer)};rejects([&]{encode_native_analysis(bad);});
@@ -253,14 +256,14 @@ int main(){
                 auto mixed_sets=extended;mixed_sets.native_query_version=12;
                 NativeQueryBlock intersect;intersect.kind=NativeQueryKind::IntersectAll;intersect.left=1;intersect.right=1;
                 intersect.output_schema=mixed_sets.native_blocks[0].output_schema;mixed_sets.native_blocks.push_back(intersect);
-                mixed_sets.native_root=2;mixed_sets.relational->output_schema=intersect.output_schema;
+                mixed_sets.native_root=2;
                 const auto mixed_set_wire=encode_native_query(mixed_sets);
                 const auto mixed_set_value=decode_native_query(mixed_set_wire);
                 check(encode_native_query(mixed_set_value)==mixed_set_wire && mixed_set_value.native_blocks[0].windows[0].frame_unit==NativeWindowFrameUnit::Range &&
                     mixed_set_value.native_blocks[0].windows[0].exclusion==NativeWindowExclusion::Ties);
                 for(const auto function:{"percent_rank","cume_dist"}){
                     auto fractional=windowed;fractional.native_query_version=11;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={TypeKind::Double};
-                    auto fraction_reference=reference;fraction_reference.type={TypeKind::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={TypeKind::Double};fractional.relational->output_schema=fractional_block.output_schema;
+                    auto fraction_reference=reference;fraction_reference.type={TypeKind::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={TypeKind::Double};
                     const auto encoded=encode_native_query(fractional);check(encode_native_query(decode_native_query(encoded))==encoded);
                     invalid_window=fractional;invalid_window.native_query_version=10;rejects([&]{encode_native_query(invalid_window);});
                 }

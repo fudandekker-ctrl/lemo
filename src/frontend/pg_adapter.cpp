@@ -243,7 +243,7 @@ struct Adapter {
             if(b.parent || b.subqueries)result.native_query_version=std::max(result.native_query_version,20u);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
-        result.relational->output_schema=result.native_blocks.back().output_schema;if(q.native_with_ties)result.native_query_version=23;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if(q.native_with_ties)result.native_query_version=23;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
     }
 
 

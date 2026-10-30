@@ -50,7 +50,7 @@ NativeAnalysisRequest request_for_source(const Schema &schema, const SourceSnaps
     const auto value = bind_column(1, "s1", schema, "amount");
     block.projections = {{"amount", observe(41, value)}, {"constant", observe(77, integer_expression(7))}};
     block.output_schema = {{1, "amount", {}, true}, {2, "constant", {}, false}};
-    query.native_blocks = {block}; query.relational->output_schema = block.output_schema;
+    query.native_blocks = {block};
     return request;
 }
 std::set<std::string> files_under(const fs::path &root) {
@@ -142,7 +142,7 @@ void run(const fs::path &root) {
     reference.name = "__cspark_native_aggregate"; reference.integer = 1;
     aggregate.projections = {{"total", observe(91, std::make_shared<const BoundExpression>(reference))}};
     aggregate.output_schema = {{1, "total", {}, true}};
-    wide.query.relational->output_schema = aggregate.output_schema;
+
     const auto wide_result = describe_response(client.describe_native("reader",encode_native_analysis(wide)),"wide-sum",root);
     require(wide_result.fields.size() == 1 && wide_result.fields[0].type.kernel_type == "HUGEINT" &&
             !wide_result.fields[0].type.public_type && wide_result.expressions.size() == 1 &&
@@ -158,7 +158,7 @@ void run(const fs::path &root) {
     auto &block = values.query.native_blocks[0]; block.inputs = {literal};
     block.projections = {{"n", observe(101, bind_column(1, "s1", literal.schema, "n"))}};
     block.output_schema = {{1, "n", {TypeKind::Decimal, 38, 0}, true}};
-    values.query.relational->output_schema = block.output_schema;
+
     const auto values_result = describe_response(client.describe_native("reader",encode_native_analysis(values)),"zero-source-values",root);
     require(values_result.fields.size() == 1 && values_result.fields[0].type.public_type &&
             values_result.fields[0].type.public_type->kind == TypeKind::Decimal &&

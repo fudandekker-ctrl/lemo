@@ -50,7 +50,7 @@ cspark::NativeQuery native_service(const cspark::SourceBinding &seed,const std::
             block.having=comparison_expression(">",count,integer_expression(1));
         }
     }
-    plan.relational->output_schema=block.output_schema;plan.native_blocks={block};return plan;
+    plan.native_blocks={block};return plan;
 }
 }
 

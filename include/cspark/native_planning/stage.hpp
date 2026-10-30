@@ -28,11 +28,4 @@ ExecutionPlan lower_native_aggregate(duckdb::Connection &connection, const Nativ
 // Base rows/aggregates still use their existing distributed stages; no per-partition offset.
 ExecutionPlan lower_native_order(duckdb::Connection &connection, const NativeLogicalPlan &plan,
     const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate = false, JoinStrategy strategy = JoinStrategy::Auto, const NativeJoinSelector &join_selector = {}, bool terminal_range = false);
-// Lower an explicitly bounded two-input native Join into the existing Stage graph.
-// Each source file is a producer Task; no location/Attempt is selected here.
-// left/right correspond to join.sources[0]/[1], independent of optimizer child order.
-ExecutionPlan native_hash_join_stages(const NativeTaskFragment &left,
-    const std::vector<std::filesystem::path> &left_files, const NativeTaskFragment &right,
-    const std::vector<std::filesystem::path> &right_files, const NativeTaskFragment &join,
-    uint32_t buckets);
 } // namespace cspark
