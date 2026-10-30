@@ -279,7 +279,7 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 
 ### 3.1 PG 描述到 C++ 关系语义
 
-通用去关联及关系降低由 master 拥有。adapter 从 PG 已绑定 Plan 导出原子查询生产者、Scalar/Exists/Any/All/TrueOnly 消费、完整类型化捕获、共享定义归属，以及聚合/FILTER、去重、切片、ProjectSet 和已确定的求值需求。master 统一完成域传播、NULL-safe 回接、空全局聚合恢复、量词三值逻辑、聚合分解/复用和错误守卫；这些必须降低不受可选优化开关控制。编译期表示见 [BoundPlan v7](../reference/protocols/bound-plan.md#v7-原始语义与编译期元数据)，实现与验证状态见[全量迁移记录](../work-items/adapter-semantic-migration.md)。
+通用去关联及关系降低由 master 拥有。adapter 从 PG 已绑定 Plan 导出原子查询生产者、Scalar/Exists/Any/All/TrueOnly 消费、完整类型化捕获、共享定义归属，以及聚合/FILTER、去重、切片、ProjectSet 和已确定的求值需求。master 统一完成域传播、NULL-safe 回接、空全局聚合恢复、量词三值逻辑、聚合分解/复用和错误守卫；这些必须降低不受可选优化开关控制。编译期表示见 [NativeQuery 交接](../reference/protocols/bound-plan.md#当前格式与交接)，实现与验证状态见[全量迁移记录](../work-items/adapter-semantic-migration.md)。
 
 类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。以下描述已采用 SQL 语义；通用关系变换由 master 完成，adapter 保留原绑定及消费边界。
 

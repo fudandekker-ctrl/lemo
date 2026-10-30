@@ -16,6 +16,24 @@ std::vector<uint32_t> bucket_domain(uint32_t count) {
 bool contains(const std::vector<uint32_t> &domain, uint32_t partition) {
     return std::find(domain.begin(), domain.end(), partition) != domain.end();
 }
+OutputRef evaluated_input(const PhysicalPlan &plan, OutputRef output) {
+    for (;;) {
+        const auto *exchange = dynamic_cast<const ExchangeNode *>(&plan.node(output.node));
+        if (!exchange || exchange->parameters().mode != ExchangeMode::Gather) return output;
+        output = exchange->inputs().front().producer;
+    }
+}
+bool same_range_order(const SortKeys &left, const SortKeys &right) {
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) {
+        const auto &a = left[i]; const auto &b = right[i];
+        if (a.value.value != b.value.value || a.descending != b.descending || a.nulls_first != b.nulls_first ||
+            a.comparison.domain != b.comparison.domain || a.comparison.collation != b.comparison.collation ||
+            a.comparison.nulls_equal != b.comparison.nulls_equal || a.comparison.nans_equal != b.comparison.nans_equal)
+            return false;
+    }
+    return true;
+}
 } // namespace
 
 std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &source) {
@@ -78,16 +96,36 @@ std::vector<PhysicalPartitionRead> physical_partition_reads(
     require(found != child.inputs.end(), "unknown input port");
     const auto &parent = graph.rdds.at(found->parent);
     if (found->kind == DependencyKind::Narrow) {
+        if (found->replicated_input) {
+            require(parent.partitions == std::vector<uint32_t>{0}, "replicated input has an incomplete logical domain");
+            return {{0, {}}};
+        }
+        // Only the explicitly marked UnionAll RDD remaps narrow partitions.
+        if (child.concatenated_inputs) {
+            uint64_t offset = 0;
+            for (const auto &input : child.inputs) {
+                const auto &branch = graph.rdds.at(input.parent).partitions;
+                if (input.port == port) {
+                    if (partition < offset || partition - offset >= branch.size()) return {};
+                    return {{branch.at(partition - offset), {}}};
+                }
+                offset += branch.size();
+            }
+            throw InvalidPhysicalPlan("Union input port has no branch");
+        }
         require(contains(parent.partitions, partition), "narrow parent partition missing");
         return {{partition, {}}};
     }
     require(found->exchange.has_value(), "wide read has no physical Exchange");
-    if (found->kind != DependencyKind::HashExchange && found->kind != DependencyKind::Gather)
+    if (found->kind != DependencyKind::HashExchange && found->kind != DependencyKind::RangeExchange && found->kind != DependencyKind::Gather &&
+        found->kind != DependencyKind::Broadcast)
         throw PhysicalCapabilityUnavailable("physical partition read kind is not connected");
     if (found->kind == DependencyKind::Gather) require(partition == 0, "Gather partition must be zero");
+    if (found->kind == DependencyKind::Broadcast) require(partition == 0, "Broadcast logical partition must be zero");
     std::vector<PhysicalPartitionRead> result;
     for (auto id : parent.partitions)
-        result.push_back({id, found->kind == DependencyKind::HashExchange ? std::optional<uint32_t>(partition) : std::nullopt});
+        result.push_back({id, found->kind == DependencyKind::HashExchange || found->kind == DependencyKind::RangeExchange ?
+            std::optional<uint32_t>(partition) : std::nullopt});
     return result;
 }
 
@@ -103,7 +141,22 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         const auto &rdd = entry.second;
         require(bool(rdd.id) && rdd.id == entry.first && graph.outputs.at(rdd.output) == rdd.id, "RDD/output identity mismatch");
         const auto &node = plan.node(rdd.output.node);
+        require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll),
+            "concatenated domain marker differs from physical kind");
         const auto &output = plan.output(rdd.output);
+        if (node.kind() == PhysicalNodeKind::RangeRoute) {
+            const auto &route = dynamic_cast<const RangeRouteNode &>(node).parameters();
+            auto metadata = node.inputs()[1].producer;
+            while (const auto *exchange = dynamic_cast<const ExchangeNode *>(&plan.node(metadata.node))) {
+                require(exchange->parameters().mode == ExchangeMode::Broadcast, "Range Bounds metadata is not broadcast");
+                metadata = exchange->inputs().front().producer;
+            }
+            const auto *bounds = dynamic_cast<const RangeBoundsNode *>(&plan.node(metadata.node));
+            require(bounds && bounds->parameters().bounds == route.bounds && bounds->parameters().buckets == route.buckets &&
+                same_range_order(bounds->parameters().order, route.order), "Range Route differs from selected Bounds contract");
+            require(evaluated_input(plan, bounds->inputs().front().producer) == evaluated_input(plan, node.inputs()[0].producer),
+                "Range Bounds and Route read different evaluated bags");
+        }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");
         require(!rdd.partitions.empty() && rdd.partitions.size() <= 10000, "partition domain size");
         partitions += rdd.partitions.size(); require(partitions <= 100000, "partition metadata limit");
@@ -118,6 +171,11 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 [&](const InputPort &p) { return p.port == dependency.port; });
             require(input != node.inputs().end() && input->producer == dependency.producer, "input physical lineage differs");
             const auto &parent = graph.rdds.at(dependency.parent);
+            const bool replicated = (node.kind() == PhysicalNodeKind::BroadcastJoin &&
+                dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
+                (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port);
+            require(dependency.replicated_input == replicated,
+                "replicated read marker differs from Broadcast Join build input");
             require(parent.output == dependency.producer && graph.outputs.at(input->producer) == dependency.parent,
                 "parent RDD differs from physical input");
             properties.emplace(dependency.port, prepared.properties().at(input->producer));
@@ -130,11 +188,30 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 } else if (spec.mode == ExchangeMode::Gather) {
                     require(dependency.kind == DependencyKind::Gather && rdd.partitions == std::vector<uint32_t>{0},
                         "Gather dependency changed its complete domain");
+                } else if (spec.mode == ExchangeMode::Broadcast) {
+                    require(dependency.kind == DependencyKind::Broadcast && rdd.partitions == std::vector<uint32_t>{0},
+                        "Broadcast dependency changed its complete logical domain");
+                } else if (spec.mode == ExchangeMode::Range) {
+                    require(dependency.kind == DependencyKind::RangeExchange && rdd.partitions == bucket_domain(spec.buckets),
+                        "Range dependency changed selected bucket domain");
+                    const auto *route = dynamic_cast<const RangeRouteNode *>(&plan.node(dependency.producer.node));
+                    require(route && route->parameters().buckets == spec.buckets &&
+                        route->parameters().bounds == *spec.bounds && same_range_order(route->parameters().order, spec.range_order) &&
+                        spec.keys.size() == 1 && spec.keys.front().value == route->parameters().bucket_output,
+                        "Range Exchange differs from routed bucket/Bounds contract");
                 } else throw PhysicalCapabilityUnavailable("physical RDD Exchange validation is not connected");
             } else {
                 require(dependency.kind == DependencyKind::Narrow && !dependency.exchange,
                     "non-Exchange node introduced a wide dependency");
-                require(rdd.partitions == parent.partitions, "narrow dependency changed partition identity or coverage");
+                if (replicated) {
+                    require(parent.partitions == std::vector<uint32_t>{0}, "Broadcast build domain is incomplete");
+                } else if (node.kind() == PhysicalNodeKind::UnionAll) {
+                    size_t count = 0;
+                    for (const auto &branch : rdd.inputs) count += graph.rdds.at(branch.parent).partitions.size();
+                    require(count && count <= 10000, "Union partition count limit");
+                    std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
+                    require(rdd.partitions == domain, "Union changed concatenated partition domain");
+                } else require(rdd.partitions == parent.partitions, "narrow dependency changed partition identity or coverage");
             }
         }
         for (const auto &requirement : node.required_inputs()) {
@@ -144,10 +221,16 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         }
         const auto &guarantee = prepared.properties().at(rdd.output).partitioning;
         if (guarantee.kind == PartitioningKind::Single) require(rdd.partitions.size() == 1, "Single guarantee has multiple partitions");
+        if (guarantee.kind == PartitioningKind::Replicated)
+            require(rdd.partitions == std::vector<uint32_t>{0}, "Replicated guarantee lacks its complete logical partition");
         if (guarantee.kind == PartitioningKind::Hash) {
             require(guarantee.partitions && rdd.partitions == bucket_domain(*guarantee.partitions) && guarantee.bucket_groups.empty(),
                 "Hash guarantee does not match actual bucket domain");
         }
+        if (guarantee.kind == PartitioningKind::Range)
+            require(guarantee.partitions && guarantee.bounds &&
+                rdd.partitions == bucket_domain(*guarantee.partitions) && guarantee.bucket_groups.empty(),
+                "Range guarantee differs from selected Bounds/bucket domain");
         if (node.kind() == PhysicalNodeKind::Source) {
             const auto source = dynamic_cast<const SourceNode &>(node).parameters().source;
             require(rdd.source && *rdd.source == source, "SourceId differs from physical source");
@@ -157,13 +240,22 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         } else {
             require(!rdd.source && rdd.source_partitions.empty(), "non-Source RDD owns source slices");
             if (node.inputs().empty()) {
-                require(node.kind() == PhysicalNodeKind::Empty || node.kind() == PhysicalNodeKind::SingleRegion,
+                require(node.kind() == PhysicalNodeKind::Empty || node.kind() == PhysicalNodeKind::SingleRegion ||
+                    node.kind() == PhysicalNodeKind::Values || node.kind() == PhysicalNodeKind::Generator,
                     "unconnected source-free RDD");
                 require(rdd.partitions == std::vector<uint32_t>{0}, "source-free computation must occur once");
             }
         }
     }
-    if (plan.result().ordered_partition_consumption || !plan.result().ordering.empty())
-        require(graph.rdds.at(graph.result).partitions.size() == 1, "ordered result requires the prepared Single domain");
+    if (plan.result().ordered_partition_consumption || !plan.result().ordering.empty()) {
+        const auto &result = graph.rdds.at(graph.result);
+        const auto &properties = prepared.properties().at(result.output);
+        if (properties.partitioning.kind == PartitioningKind::Range) {
+            require(plan.result().ordered_partition_consumption && properties.partitioning.partitions &&
+                properties.partitioning.bounds && result.partitions == bucket_domain(*properties.partitioning.partitions) &&
+                ordering_satisfies(properties.ordering, plan.result().ordering),
+                "ordered Range result lacks exact bucket/order proof");
+        } else require(result.partitions.size() == 1, "ordered result requires the prepared Single domain");
+    }
 }
 } // namespace cspark::physical

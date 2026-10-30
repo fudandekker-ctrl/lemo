@@ -83,6 +83,7 @@ struct PhysicalRDDDependency {
     RddId parent;
     OutputRef producer;
     DependencyKind kind = DependencyKind::Narrow;
+    bool replicated_input = false; // BroadcastJoin build: read the complete logical parent partition 0.
     // Only Exchange nodes have a wide dependency. Join inputs are narrow reads
     // of the already exchanged datasets, not another implicit Shuffle.
     std::optional<NodeId> exchange;
@@ -92,6 +93,7 @@ struct PhysicalRDD {
     OutputRef output;
     DatasetId dataset;
     std::vector<uint32_t> partitions;
+    bool concatenated_inputs = false; // UnionAll: ordered branch domains, not same-ID narrow reads.
     std::optional<SourceId> source;
     std::vector<PhysicalSourcePartition> source_partitions;
     std::vector<PhysicalRDDDependency> inputs;

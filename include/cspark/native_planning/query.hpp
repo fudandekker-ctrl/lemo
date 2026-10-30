@@ -22,6 +22,8 @@ struct NativeSourceLayout {
 struct NativePlanningOptions {
     JoinStrategy join_strategy = JoinStrategy::Auto;
     NativeOptimizerOptions optimizer;
+    bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
+    bool state_aggregates = false; // Explicit phase construction; no optimizer rule.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 } // namespace cspark

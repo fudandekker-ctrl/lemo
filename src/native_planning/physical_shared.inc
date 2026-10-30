@@ -1,0 +1,87 @@
+// Included inside NativePlanningSession::Impl. The materialized CTE body is
+// compiled once, and every native CTE reference gets an explicit occurrence.
+struct SharedCTEBinding {
+    p::SharedId shared;
+    p::OutputRef producer;
+    uint64_t next_occurrence = 1;
+};
+uint64_t next_shared = 1;
+std::map<uint64_t, SharedCTEBinding> shared_ctes;
+
+p::NodeDescription shared_description(p::OutputRef producer, p::Columns columns,
+                                     p::DraftPhysicalPlan &draft, p::InputKind kind,
+                                     const std::string &reason) {
+    p::NodeDescription description;
+    description.id = allocate_id<p::NodeId>(next_node);
+    description.outputs = {output(std::move(columns))};
+    description.logical.reason = reason;
+    p::InputPort input;
+    input.port = 0;
+    input.producer = producer;
+    input.kind = kind;
+    input.columns = draft.plan().output(producer).columns;
+    for (size_t i = 0; i < input.columns.size(); ++i)
+        input.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), input.columns[i].value});
+    description.inputs.push_back(std::move(input));
+    return description;
+}
+
+std::optional<p::OutputRef> build_shared(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+                                        const std::vector<uint32_t> &path) {
+    if (op.type == d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+        auto &cte = op.Cast<d::LogicalMaterializedCTE>();
+        require(op.children.size() == 2, "materialized CTE requires producer and continuation");
+        if (!cte.correlated_columns.empty())
+            unavailable("correlated materialized CTE requires an explicitly closed domain");
+        const auto index = cte.table_index.index;
+        require(!shared_ctes.count(index), "materialized CTE index has multiple producers");
+        auto producer_path = path;
+        producer_path.push_back(0);
+        const auto producer = build(*op.children[0], draft, std::move(producer_path));
+        auto description = shared_description(producer, draft.plan().output(producer).columns,
+            draft, p::InputKind::Data, "native materialized CTE " + cte.ctename.GetIdentifierName());
+        const auto shared = allocate_id<p::SharedId>(next_shared);
+        const p::OutputRef boundary{description.id, 0};
+        draft.add_node(std::make_unique<p::SharedBoundaryNode>(std::move(description), p::SharedSpec{shared, true}));
+        shared_ctes.emplace(index, SharedCTEBinding{shared, boundary, 1});
+        auto consumer_path = path;
+        consumer_path.push_back(1);
+        const auto result = build(*op.children[1], draft, std::move(consumer_path));
+        if (shared_ctes.at(index).next_occurrence == 1)
+            unavailable("materialized CTE without a retained read requires an explicit evaluation boundary");
+        // DuckDB's materialized CTE wrapper returns the continuation's bindings;
+        // it is not another computation over the producer and continuation.
+        return result;
+    }
+    if (op.type != d::LogicalOperatorType::LOGICAL_CTE_REF) return std::nullopt;
+    auto &ref = op.Cast<d::LogicalCTERef>();
+    require(op.children.empty(), "CTE reference cannot have children");
+    if (ref.is_recurring || ref.correlated_columns)
+        unavailable("recursive or correlated CTE read requires an explicitly supported domain");
+    const auto found = shared_ctes.find(ref.cte_index.index);
+    if (found == shared_ctes.end())
+        unavailable("CTE reference has no preceding materialized producer");
+    auto &binding = found->second;
+    auto columns = draft.plan().output(binding.producer).columns;
+    const auto types = public_types(op.types);
+    require(types.size() == columns.size() && ref.bound_columns.size() == columns.size(),
+        "CTE read width differs from its materialized producer");
+    for (size_t i = 0; i < columns.size(); ++i) {
+        require(types[i] == columns[i].type &&
+            comparison(op.types[i]).domain == columns[i].comparison.domain &&
+            comparison(op.types[i]).collation == columns[i].comparison.collation,
+            "CTE read type or comparison differs from its materialized producer");
+        columns[i].name = ref.bound_columns[i].GetIdentifierName();
+    }
+    require(binding.next_occurrence && binding.next_occurrence < std::numeric_limits<uint64_t>::max(),
+        "shared CTE occurrence identity exhausted");
+    const auto occurrence = binding.next_occurrence++;
+    auto description = shared_description(binding.producer, std::move(columns), draft,
+        p::InputKind::Shared, "native materialized CTE read occurrence " + std::to_string(occurrence));
+    const p::OutputRef result{description.id, 0};
+    draft.add_node(std::make_unique<p::SharedReadNode>(std::move(description),
+        p::SharedReadSpec{binding.shared, occurrence}));
+    // Materialization has no cross-Stage row-order proof. In particular, do not
+    // copy the producer's semantic_order into this newly bound CTE occurrence.
+    return result;
+}

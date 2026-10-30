@@ -45,13 +45,67 @@ struct StageContext : VisitContext {
             r.partition_keys = {{node.inputs()[0].port, spec.keys.front().left.ordinal},
                 {node.inputs()[1].port, spec.keys.front().right.ordinal}};
         }
+        if (node.kind() == PhysicalNodeKind::BroadcastJoin) {
+            const auto &spec = dynamic_cast<const BroadcastJoinNode &>(node).parameters();
+            require(spec.join.keys.size() == 1, "Broadcast Join requires one selected key");
+            r.partition_keys = {{node.inputs()[0].port, spec.join.keys.front().left.ordinal},
+                {node.inputs()[1].port, spec.join.keys.front().right.ordinal}};
+            r.broadcast = PhysicalBroadcastPorts{spec.build_port, spec.probe_port};
+        }
         if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
             const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
             if (!spec.groups.empty()) r.partition_keys = {{node.inputs().front().port, spec.groups.front().ordinal}};
         }
+        if (node.kind() == PhysicalNodeKind::PartialAggregate)
+            r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;
+        if (node.kind() == PhysicalNodeKind::MergeAggregate)
+            r.aggregate_states = dynamic_cast<const MergeAggregateNode &>(node).parameters().states;
+        if (node.kind() == PhysicalNodeKind::FinalAggregate)
+            r.aggregate_states = dynamic_cast<const FinalAggregateNode &>(node).parameters().states;
+        if (node.kind() == PhysicalNodeKind::GroupingSetsAggregate)
+            r.grouping_sets = dynamic_cast<const GroupingSetsAggregateNode &>(node).parameters();
         if (node.kind() == PhysicalNodeKind::Source) r.source = dynamic_cast<const SourceNode &>(node).parameters().source;
         if (node.kind() == PhysicalNodeKind::Sort && node.description().regions.empty())
             r.synthetic_order = dynamic_cast<const SortNode &>(node).parameters();
+        if (node.kind() == PhysicalNodeKind::TopN) {
+            const auto &spec = dynamic_cast<const TopNNode &>(node).parameters();
+            if (spec.slice.role != SliceRole::GlobalFinal || !spec.slice.limit)
+                throw PhysicalCapabilityUnavailable("Stage TopN only supports selected GlobalFinal computation");
+            NativeTopNContract selected{NativeTopNRole::Global, *spec.slice.limit, spec.slice.offset, {}};
+            for (const auto &key : spec.order.keys)
+                selected.keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
+            r.topn = std::move(selected);
+        }
+        const auto range_keys = [](const SortKeys &order) {
+            std::vector<NativeTopNKey> keys;
+            for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
+            return keys;
+        };
+        if (node.kind() == PhysicalNodeKind::RangeBounds) {
+            const auto &spec = dynamic_cast<const RangeBoundsNode &>(node).parameters();
+            r.range = NativeRangeContract{NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
+                range_keys(spec.order)};
+        } else if (node.kind() == PhysicalNodeKind::RangeRoute) {
+            const auto &spec = dynamic_cast<const RangeRouteNode &>(node).parameters();
+            const auto &columns = node.outputs().front().columns;
+            const auto bucket = std::find_if(columns.begin(), columns.end(),
+                [&](const PhysicalColumn &column) { return column.value == spec.bucket_output; });
+            require(bucket != columns.end() && bucket + 1 == columns.end(), "Range bucket must be the final hidden slot");
+            r.range = NativeRangeContract{NativeRangeRole::Route, spec.buckets, node.inputs()[0].port,
+                node.inputs()[1].port, static_cast<uint32_t>(bucket - columns.begin()), range_keys(spec.order)};
+        } else if (node.kind() == PhysicalNodeKind::Sort) {
+            const auto &parent = prepared.plan().node(node.inputs().front().producer.node);
+            if (parent.kind() == PhysicalNodeKind::Exchange &&
+                dynamic_cast<const ExchangeNode &>(parent).parameters().mode == ExchangeMode::Range) {
+                const auto &exchange = dynamic_cast<const ExchangeNode &>(parent).parameters();
+                const auto &spec = dynamic_cast<const SortNode &>(node).parameters();
+                const auto &columns = node.inputs().front().columns;
+                require(!columns.empty() && columns.back().role == ValueRole::Bucket,
+                    "Range Sort input has no final hidden bucket");
+                r.range = NativeRangeContract{NativeRangeRole::Sort, exchange.buckets, node.inputs().front().port,
+                    0, static_cast<uint32_t>(columns.size() - 1), range_keys(spec.keys)};
+            }
+        }
         return r;
     }
     void encode(PlanStage &stage, const FragmentRequest &request, std::vector<FragmentPortBinding> &ports) {
@@ -79,9 +133,38 @@ struct StageContext : VisitContext {
                     [&](const FragmentPortBinding &p) { return p.physical_port == key.port; });
                 require(port != encoded.ports.end(), "key has no encoded port"); expected.push_back({port->native_port, key.field + 1});
             }
-            const auto scope = request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin : NativePartitionScope::HashAggregate;
+            const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
+                request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin : NativePartitionScope::HashAggregate;
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
+        }
+        if (request.broadcast) {
+            const auto native_port = [&](uint32_t physical_port) {
+                const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
+                    [&](const FragmentPortBinding &p) { return p.physical_port == physical_port; });
+                require(found != encoded.ports.end(), "Broadcast role has no native port");
+                return found->native_port;
+            };
+            const NativeBroadcastJoin expected{native_port(request.broadcast->build_port),
+                native_port(request.broadcast->probe_port)};
+            require(encoded.fragment.partitioning.broadcast && *encoded.fragment.partitioning.broadcast == expected,
+                "native codec changed Broadcast build/probe roles");
+        }
+        if (request.topn)
+            require(encoded.fragment.topn && *encoded.fragment.topn == *request.topn,
+                "native codec changed selected TopN role/order/limit/offset");
+        if (request.range) {
+            auto expected = *request.range;
+            const auto native_port = [&](uint32_t physical_port) {
+                const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
+                    [&](const FragmentPortBinding &p) { return p.physical_port == physical_port; });
+                require(found != encoded.ports.end(), "Range role has no native port");
+                return found->native_port;
+            };
+            expected.data_port = native_port(expected.data_port);
+            if (expected.role == NativeRangeRole::Route) expected.bounds_port = native_port(expected.bounds_port);
+            require(encoded.fragment.range && *encoded.fragment.range == expected,
+                "native codec changed selected Range factory contract");
         }
         ports = std::move(encoded.ports); stage.native_fragment = std::move(encoded.fragment);
     }
@@ -144,7 +227,25 @@ struct StageContext : VisitContext {
             } else for (const auto &port : ports) {
                 const auto in = std::find_if(node.inputs().begin(), node.inputs().end(),
                     [&](const InputPort &i) { return i.port == port.physical_port; });
-                input(task, port.native_port, result.outputs.at(in->producer), partition);
+                const auto &parent = result.outputs.at(in->producer);
+                if (requested.broadcast && port.physical_port == requested.broadcast->build_port) {
+                    require(parent.read_kind == PartitionReadKind::Broadcast &&
+                        parent.partitions.size() == 1 && parent.partitions.count(0),
+                        "Broadcast build requires one complete replicated domain");
+                    input(task, port.native_port, parent, 0);
+                } else if (requested.range && requested.range->role == NativeRangeRole::Route &&
+                           port.physical_port == requested.range->bounds_port) {
+                    require(parent.read_kind == PartitionReadKind::Broadcast &&
+                        parent.partitions.size() == 1 && parent.partitions.count(0),
+                        "Range Route requires one complete Broadcast bounds domain");
+                    input(task, port.native_port, parent, 0);
+                } else {
+                    if (requested.broadcast)
+                        require(port.physical_port == requested.broadcast->probe_port &&
+                            parent.read_kind == PartitionReadKind::Narrow,
+                            "Broadcast probe requires an unchanged narrow input domain");
+                    input(task, port.native_port, parent, partition);
+                }
             }
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};
@@ -154,10 +255,136 @@ struct StageContext : VisitContext {
         result.traces.push_back({node.id(), stage.id, node.description().regions, ports});
         result.execution.stages.push_back(std::move(stage));
     }
+    bool range_exchange(const ExchangeNode &node) {
+        const auto &spec = node.parameters();
+        const auto producer = node.inputs().front().producer;
+        const auto &producer_node = prepared.plan().node(producer.node);
+        const OutputRef ref{node.id(), node.outputs().front().port};
+        bool bounds_gather = false;
+        if (spec.mode == ExchangeMode::Gather) {
+            for (const auto &entry : prepared.plan().nodes())
+                for (const auto &input : entry.second->inputs())
+                    if (input.producer == ref && entry.second->kind() == PhysicalNodeKind::RangeBounds)
+                        bounds_gather = true;
+        }
+        const bool bounds_broadcast = spec.mode == ExchangeMode::Broadcast &&
+            producer_node.kind() == PhysicalNodeKind::RangeBounds;
+        const bool range_route = spec.mode == ExchangeMode::Range;
+        if (!bounds_gather && !bounds_broadcast && !range_route) return false;
+        if (range_route) {
+            require(producer_node.kind() == PhysicalNodeKind::RangeRoute,
+                "Range Exchange must realize an explicit Route output");
+            const auto &route = dynamic_cast<const RangeRouteNode &>(producer_node).parameters();
+            require(spec.bounds && *spec.bounds == route.bounds && spec.buckets == route.buckets,
+                "Range Exchange/Route bounds or bucket count differs");
+            size_t consumers = 0;
+            for (const auto &entry : prepared.plan().nodes())
+                for (const auto &input : entry.second->inputs()) if (input.producer == producer) ++consumers;
+            require(consumers == 1, "Range Route output layout has another direct consumer");
+        }
+        const auto &parent = result.outputs.at(producer);
+        require(parent.read_kind == PartitionReadKind::Narrow, "Range layout requires evaluated narrow producer");
+        const auto found = std::find_if(result.execution.stages.begin(), result.execution.stages.end(),
+            [&](const PlanStage &stage) { return stage.id == parent.stage; });
+        require(found != result.execution.stages.end() && found->exchanges.empty(),
+            "Range layout requires one previously unassigned output layout");
+        require(next_exchange <= 10000, "Range Exchange count limit");
+        const auto exchange_id = next_exchange++;
+        uint32_t key = 0;
+        if (range_route) {
+            const auto &columns = producer_node.outputs().front().columns;
+            const auto &route = dynamic_cast<const RangeRouteNode &>(producer_node).parameters();
+            const auto bucket = std::find_if(columns.begin(), columns.end(),
+                [&](const PhysicalColumn &column) { return column.value == route.bucket_output; });
+            require(bucket != columns.end(), "Range Route hidden bucket missing");
+            key = static_cast<uint32_t>(bucket - columns.begin()) + 1;
+            result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
+        }
+        found->exchanges = {{exchange_id, parent.port, range_route ? ExchangeKind::Range :
+            bounds_broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather, range_route ? spec.buckets : 1, key}};
+        if (range_route) for (auto &task : found->tasks) {
+            require(task.output_ports.size() == 1 && task.output_ports.front().port == parent.port,
+                "Range Route has unexpected output ports");
+            task.output_ports = {{parent.port, OutputLayout::Range, spec.buckets, 0, key}};
+        }
+        PhysicalStageOutput output;
+        output.rdd = partitioned.output(ref).id; output.stage = parent.stage; output.port = parent.port;
+        output.exchange = exchange_id;
+        output.read_kind = range_route ? PartitionReadKind::Shuffle :
+            bounds_broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
+        for (auto destination : partitioned.output(ref).partitions)
+            for (const auto &task : found->tasks)
+                output.partitions[destination].push_back({found->id, task.id, range_route ? destination : 0, parent.port});
+        result.outputs.emplace(ref, std::move(output));
+        result.traces.push_back({node.id(), found->id, {}, {}});
+        return true;
+    }
+    void union_all(const UnionAllNode &node) {
+        require(next_stage <= 10000 && !node.inputs().empty(), "UnionAll Stage/input limit");
+        const auto ref = OutputRef{node.id(), node.outputs().front().port};
+        const auto &rdd = partitioned.output(ref);
+        auto requested = request(node);
+        // Each union partition owns exactly one branch partition. A single
+        // positional identity fragment is valid for every branch; no input
+        // branch is gathered, repeated, or evaluated inside the union region.
+        requested.inputs.resize(1);
+        requested.node.regions.clear();
+        const auto &columns = node.outputs().front().columns;
+        for (const auto &input : node.inputs()) {
+            require(input.columns.size() == columns.size(), "UnionAll input/output width differs");
+            for (size_t i = 0; i < columns.size(); ++i)
+                require(input.columns[i].type == columns[i].type &&
+                    (!input.columns[i].nullable || columns[i].nullable),
+                    "UnionAll input/output type or nullability differs");
+        }
+        // The common identity port accepts the union of branch nullability.
+        // Per-branch coverage groups below permit only this safe widening.
+        for (size_t i = 0; i < columns.size(); ++i)
+            requested.inputs.front().columns[i].nullable = columns[i].nullable;
+        requested.inputs.front().schema = physical_wire_schema(requested.inputs.front().columns);
+        if (ref == prepared.plan().result().root) {
+            const auto &contract = prepared.plan().result();
+            require(contract.columns.size() == requested.output_schema.size(), "UnionAll public output width differs");
+            for (size_t i = 0; i < contract.columns.size(); ++i) {
+                const auto binding = std::find_if(contract.bindings.begin(), contract.bindings.end(),
+                    [&](const SlotBinding &b) { return b.target_ordinal == i; });
+                require(binding != contract.bindings.end() && binding->source_ordinal == i,
+                    "UnionAll public result mapping is not positional");
+                requested.output_schema[i].name = contract.columns[i].name;
+            }
+            validate_schema(requested.output_schema);
+        }
+        PlanStage stage; stage.id = next_stage++;
+        std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
+        require(ports.size() == 1, "UnionAll identity requires one native port");
+        PhysicalStageOutput output; output.rdd = rdd.id; output.stage = stage.id;
+        for (auto partition : rdd.partitions) {
+            PlanTask task; task.id = partition;
+            size_t owners = 0;
+            for (const auto &branch : node.inputs()) {
+                const auto reads = partitioned.reads(ref, branch.port, partition);
+                if (reads.empty()) continue;
+                require(++owners == 1 && reads.size() == 1 && !reads.front().bucket,
+                    "UnionAll partition does not own one complete branch partition");
+                input(task, ports.front().native_port, result.outputs.at(branch.producer), reads.front().partition);
+                // Branch occurrence is the coverage domain, even when two
+                // branches reference the same producer dataset.
+                task.input_ports.back().read_group = branch.port;
+            }
+            require(owners == 1, "UnionAll partition has no branch owner");
+            task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+            output.partitions[partition] = {{stage.id, task.id, 0, 0}};
+            stage.tasks.push_back(std::move(task));
+        }
+        result.outputs.emplace(ref, std::move(output));
+        result.traces.push_back({node.id(), stage.id, {}, ports});
+        result.execution.stages.push_back(std::move(stage));
+    }
     void exchange(const ExchangeNode &node) {
         require(next_stage <= 10000 && next_exchange <= 10000, "Exchange Stage count limit");
+        if (range_exchange(node)) return;
         const auto &spec = node.parameters();
-        if (spec.mode != ExchangeMode::Hash && spec.mode != ExchangeMode::Gather)
+        if (spec.mode != ExchangeMode::Hash && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
             throw PhysicalCapabilityUnavailable("Stage Exchange mode is not connected");
         const auto producer = node.inputs().front().producer;
         const auto &parent = result.outputs.at(producer);
@@ -177,11 +404,14 @@ struct StageContext : VisitContext {
             key = spec.keys.front().ordinal + 1;
             result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
         }
-        stage.exchanges = {{exchange_id, 0, spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash : ExchangeKind::Gather,
+        const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash :
+            spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
+        stage.exchanges = {{exchange_id, 0, exchange_kind,
             spec.mode == ExchangeMode::Hash ? spec.buckets : 1, key}};
         const OutputRef ref{node.id(), node.outputs().front().port};
         PhysicalStageOutput output; output.rdd = partitioned.output(ref).id; output.stage = stage.id; output.exchange = exchange_id;
-        output.read_kind = spec.mode == ExchangeMode::Hash ? PartitionReadKind::Shuffle : PartitionReadKind::Gather;
+        output.read_kind = spec.mode == ExchangeMode::Hash ? PartitionReadKind::Shuffle :
+            spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         for (auto partition : partitioned.output(producer).partitions) {
             PlanTask task; task.id = partition; input(task, ports.front().native_port, parent, partition);
             task.output_ports = {{0, spec.mode == ExchangeMode::Hash ? OutputLayout::Hash : OutputLayout::Single,
@@ -200,8 +430,21 @@ class PhysicalLoweringVisitor final : public UnavailablePhysicalNodeVisitor {
 public:
 #define COMPUTE(Name) void visit(const Name##Node &node, VisitContext &c) override { get(c).computation(node); }
     COMPUTE(Source) COMPUTE(Empty) COMPUTE(PartitionLocal) COMPUTE(HashPartitionedJoin)
+    COMPUTE(PartialAggregate) COMPUTE(MergeAggregate) COMPUTE(FinalAggregate) COMPUTE(ClosedSubquery)
     COMPUTE(CompleteAggregate) COMPUTE(Sort) COMPUTE(Limit)
+    COMPUTE(SingleJoin) COMPUTE(GroupingSetsAggregate)
+    COMPUTE(BroadcastJoin)
+    COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
+    COMPUTE(RangeBounds) COMPUTE(RangeRoute)
+    COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window)
 #undef COMPUTE
+    void visit(const ValuesNode &node, VisitContext &c) override {
+        get(c).computation(node);
+    }
+    void visit(const GeneratorNode &node, VisitContext &c) override {
+        get(c).computation(node);
+    }
+    void visit(const UnionAllNode &node, VisitContext &c) override { get(c).union_all(node); }
     void visit(const SingleRegionNode &node, VisitContext &c) override {
         if (node.parameters().reason != SingleRegionReason::SourceFree || !node.inputs().empty())
             throw PhysicalCapabilityUnavailable("Stage SingleRegion is not source-free");

@@ -6,10 +6,10 @@ namespace cspark {
 namespace {
 PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions &options) {
     if (!buckets || buckets > 4096) throw physical::InvalidPhysicalPlan("bucket count must be 1..4096");
-    if (options.join_strategy != JoinStrategy::Auto && options.join_strategy != JoinStrategy::Shuffle)
-        throw physical::PhysicalCapabilityUnavailable("only fixed Shuffle Join construction is connected");
+    if (options.join_strategy != JoinStrategy::Auto && options.join_strategy != JoinStrategy::Shuffle && options.join_strategy != JoinStrategy::BroadcastRight)
+        throw physical::PhysicalCapabilityUnavailable("unknown fixed Join construction strategy");
     PhysicalBuildOptions result; result.buckets = buckets; result.optimizer = options.optimizer;
-    result.source_layout = options.source_layout; return result;
+    result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; return result;
 }
 ExecutionPlan compile_physical(NativePhysicalBuild build) {
     auto draft = physical::optimize_physical_plan(std::move(build.plan)); // No rules implemented.

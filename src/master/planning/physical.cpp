@@ -27,8 +27,15 @@ public:
     auto &c = get(base); c.result = std::make_unique<Name##Node>(c.description, node.parameters()); }
     SIMPLE(Source)
     SIMPLE(Empty)
+    SIMPLE(Values)
+    SIMPLE(Generator)
     SIMPLE(SingleRegion)
     SIMPLE(PartitionLocal)
+    SIMPLE(SingleJoin)
+    SIMPLE(UnionAll)
+    SIMPLE(SetOperation)
+    SIMPLE(SharedBoundary)
+    SIMPLE(SharedRead)
 #undef SIMPLE
     void visit(const ExchangeNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters();
@@ -41,10 +48,57 @@ public:
         for (auto &key : spec.keys) { c.rebind(key.left); c.rebind(key.right); }
         c.result = std::make_unique<HashPartitionedJoinNode>(c.description, std::move(spec));
     }
+    void visit(const BroadcastJoinNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.join.keys) { c.rebind(key.left); c.rebind(key.right); }
+        c.result = std::make_unique<BroadcastJoinNode>(c.description, std::move(spec));
+    }
     void visit(const CompleteAggregateNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters();
         for (auto &key : spec.groups) c.rebind(key);
         c.result = std::make_unique<CompleteAggregateNode>(c.description, std::move(spec));
+    }
+    void visit(const GroupingSetsAggregateNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.aggregate.groups) c.rebind(key);
+        c.result = std::make_unique<GroupingSetsAggregateNode>(c.description, std::move(spec));
+    }
+    void visit(const DistinctNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.keys) c.rebind(key);
+        c.result = std::make_unique<DistinctNode>(c.description, std::move(spec));
+    }
+    void visit(const OrderedDistinctNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.keys) c.rebind(key);
+        c.rebind(spec.selection_order);
+        c.result = std::make_unique<OrderedDistinctNode>(c.description, std::move(spec));
+    }
+    void visit(const WindowNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.partition_keys) c.rebind(key);
+        c.rebind(spec.order);
+        c.result = std::make_unique<WindowNode>(c.description, std::move(spec));
+    }
+    void visit(const PartialAggregateNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.groups) c.rebind(key);
+        c.result = std::make_unique<PartialAggregateNode>(c.description, std::move(spec));
+    }
+    void visit(const MergeAggregateNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.groups) c.rebind(key);
+        c.result = std::make_unique<MergeAggregateNode>(c.description, std::move(spec));
+    }
+    void visit(const FinalAggregateNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.groups) c.rebind(key);
+        c.result = std::make_unique<FinalAggregateNode>(c.description, std::move(spec));
+    }
+    void visit(const ClosedSubqueryNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        for (auto &key : spec.correlation) c.rebind(key);
+        c.result = std::make_unique<ClosedSubqueryNode>(c.description, std::move(spec));
     }
     void visit(const SortNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.keys);
@@ -53,6 +107,19 @@ public:
     void visit(const LimitNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.required_order);
         c.result = std::make_unique<LimitNode>(c.description, std::move(spec));
+    }
+    void visit(const TopNNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters();
+        c.rebind(spec.order.keys); c.rebind(spec.slice.required_order);
+        c.result = std::make_unique<TopNNode>(c.description, std::move(spec));
+    }
+    void visit(const RangeBoundsNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.order);
+        c.result = std::make_unique<RangeBoundsNode>(c.description, std::move(spec));
+    }
+    void visit(const RangeRouteNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.order);
+        c.result = std::make_unique<RangeRouteNode>(c.description, std::move(spec));
     }
 };
 PhysicalNodePtr rebound(const PhysicalNode &node, NodeDescription description) {
@@ -122,6 +189,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             ExchangeSpec spec;
             const auto &r = requirement.distribution;
             if (r.kind == DistributionKind::Single) { spec.mode = ExchangeMode::Gather; spec.buckets = 1; }
+            else if (r.kind == DistributionKind::Broadcast) { spec.mode = ExchangeMode::Broadcast; spec.buckets = 1; }
             else if (r.kind == DistributionKind::Clustered && r.hash && !r.keys.empty() && r.partitions) {
                 spec.mode = ExchangeMode::Hash; spec.buckets = *r.partitions; spec.hash = r.hash; spec.keys = r.keys;
                 for (auto &key : spec.keys) key.output = producer;
@@ -164,9 +232,15 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
     }
     auto contract = original.result();
     if (!contract.ordering.empty()) {
-        InputRequirement requirement; requirement.distribution.kind = DistributionKind::Single;
-        requirement.distribution.partitions = 1; requirement.ordering = contract.ordering;
-        contract.root = satisfy(contract.root, requirement);
+        const auto &root_properties = properties.at(contract.root);
+        const bool ordered_range = root_properties.partitioning.kind == PartitioningKind::Range &&
+            root_properties.partitioning.bounds && root_properties.partitioning.partitions &&
+            ordering_satisfies(root_properties.ordering, contract.ordering);
+        if (!ordered_range) {
+            InputRequirement requirement; requirement.distribution.kind = DistributionKind::Single;
+            requirement.distribution.partitions = 1; requirement.ordering = contract.ordering;
+            contract.root = satisfy(contract.root, requirement);
+        }
         for (auto &key : contract.ordering) key.value.output = contract.root;
         contract.ordered_partition_consumption = true;
     }

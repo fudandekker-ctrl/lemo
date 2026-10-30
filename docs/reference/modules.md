@@ -10,7 +10,7 @@
 |---|---|
 | frontend 执行准备 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 先请求 read_context、匹配 Schema/固定快照，再按同一身份提交；PG 描述和运行句柄边界见[frontend 参考](frontend.md) |
 | 来源与提交组合 | [cluster.cpp](../../src/cli/cluster.cpp) 的 `resolve/authorize/lower` 及 QueryService 构造回调解析来源、编译计划、注入内部表 `publish`；[query_service.hpp](../../include/cspark/master/query_service.hpp) 定义三类解析回调和 PreparedClusterWrite |
-| 关系到任务 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 绑定 NativeQuery，并交原生 Stage 切分；Dataset/RDD 仍由 master 的低层规划 API 负责 |
+| 关系到任务 | [sql_execution.cpp](../../src/cli/sql_execution.cpp) 组合 NativeQuery→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生模板由 native_planning 编码，master 拥有合同准备和展开 |
 | 请求与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 的提交分支核对规范请求，`cancel_execution/execute_query/release` 区分取消裁决、publication、执行结果、消费与清理；拒绝身份复用的标记不提供重启接管 |
 | DAG 与资源 | [dag_scheduler.hpp](../../include/cspark/master/dag_scheduler.hpp) 的串行事件入口和 [task_scheduler.hpp](../../include/cspark/master/task_scheduler.hpp) 的查询上下文/全局宿主分离；[registry.cpp](../../src/master/cluster/registry.cpp) 的 `reserve/accept/finish_query` 核对当前成员并保留未知关闭的预留 |
 | Worker 输出 | [server.cpp](../../src/worker/server.cpp) 的 submit 按 canonical 请求去重，执行后原子登记全部 artifact 才报告 succeeded；[task_execution.cpp](../../src/worker/task_execution.cpp) 验收完整布局并发布候选目录 |
@@ -26,7 +26,7 @@
 
 | 模块 | 已读取的源码接点 | 设计需要保留的区分 |
 |---|---|---|
-| 规划 | [query.cpp](../../src/native_planning/query.cpp) 的 compile_native_query；[rdd.cpp](../../src/master/planning/rdd.cpp) 的 plan_rdds | 必须降低与可选规则；初步属性与实际分区域；编译字段链接与运行时选择 |
+| 规划 | [sql_execution.cpp](../../src/cli/sql_execution.cpp) 的 compile_native_query；[physical_rdd.cpp](../../src/master/planning/physical_rdd.cpp) 的 lower_physical_partitions | 必须降低与可选规则；初步属性与实际分区域；编译字段链接与运行时选择 |
 | 调度与 AQE | [task_set_manager.cpp](../../src/master/scheduling/task_set_manager.cpp) 的结果验收/选择分支；[task_scheduler.cpp](../../src/master/scheduling/task_scheduler.cpp) 的 poll/detach/drain_work；[dag_scheduler.cpp](../../src/master/query/dag_scheduler.cpp) 的 handle_events；Coordinator 的候选快照和分步安装 | 异步就绪与状态生效；当前 TaskSet/轮次围栏；候选形成与多对象安装完成 |
 | Worker | [server.cpp](../../src/worker/server.cpp) 的输入缓存、staging_lease、InputCleanup 和执行连接交接；[worker.cpp](../../src/worker/worker.cpp) 的 open_task/configure；[task_execution.cpp](../../src/worker/task_execution.cpp) 的校验和候选目录发布 | 已接纳与正在计算；任务连接与实例；候选目录与服务发布；删除成功与预算归还 |
 | Shuffle | [shuffle_io.cpp](../../src/worker/shuffle_io.cpp) 的 reserve_staging/reserve_read_for/fetch/fetch_many | 输入暂存与网络许可；缓存副本与生产输出；读取错误的输入索引与 DAG 修复 |
@@ -45,7 +45,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 生产入口编译 NativeQuery；按文件大小/打开开销组织固定文件与row-group范围扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，已有Hash/Broadcast Exchange在Stage编译时按生产计算与契约保守去重；语义验收在任务内完成；旧 BoundPlan lowering 及其测试库已删除 |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 入口组合层编译 NativeQuery，master 负责显式 PhysicalPlan 的必要属性准备、固定来源分区域和 Stage/Task 展开；不在 Stage 选择 Join/聚合策略，不自动做 Exchange 复用；旧 BoundPlan lowering 已删除 |
 | compute-master：调度 | `src/master/scheduling/` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 与共享 FIFO |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/coordinator_checkpoint.hpp` | 内存 AQE 计划状态、结果标记读取与表输出发布围栏；旧查询目录锁、执行上下文恢复、Attempt 文件读写及 AQE 磁盘修订链已移除 |
@@ -75,7 +75,7 @@ native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定
 `native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
 供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。新原生范围合同与验证范围见
 [RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
-普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不再直接决定 Stage 或调用 master。W06/W07 已完成源码切换与旧分派删除；首次编译范围与未运行验证边界见[物理计划当前状态](../design/physical-plan.md)。此前直接 split/partial、Broadcast、范围排序及状态聚合的验证记录不代表这些能力已恢复到新链。`state.cpp`、`distribution.cpp` 和 codec 的既有检查继续为独立消费者服务，不构成新链的策略后备。
+普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不再直接决定 Stage 或调用 master。物理节点模板还包含同目录的 physical_shared/subquery/aggregate/range.inc 私有实现片段，仍编入同一个 cspark_duckdb_planning。W06/W07 已完成源码切换与旧分派删除；首次编译范围与未运行验证边界见[物理计划当前状态](../design/physical-plan.md)。此前直接 split/partial、Broadcast、范围排序及状态聚合的验证记录不代表这些能力已恢复到新链。`state.cpp`、`distribution.cpp` 和 codec 的既有检查继续为独立消费者服务，不构成新链的策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
 新普通构建只接受当前 owned scoped Query；v9 以前的旧模板编译分支已退出。query.cpp 保留 scoped Query→DuckDB 查询节点、来源布局和来源签名核对，unsupported 形状在新物理工厂明确拒绝。

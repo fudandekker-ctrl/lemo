@@ -68,7 +68,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'physical-pipeline',
+    'physical-pipeline', 'physical-operators-first-batch',
     'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
@@ -86,7 +86,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -341,7 +341,7 @@ def main():
         master_process=children[-1]
         timing_phase('worker_start')
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
-        if args.case in ('physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+        if args.case in ('physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
@@ -455,9 +455,11 @@ def main():
                 expected=db.execute('SELECT '+projection+' FROM ('+reference.strip().rstrip(';')+') AS oracle_rows('+','.join(names)+')').fetchall()
             else:expected=result.fetchall()
             rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
-            offset=2;fields=[]
+            offset=2;fields=[];field_names=[]
             for _ in range(struct.unpack('!H',description[:2])[0]):
-                offset=description.index(b'\0',offset)+1
+                end=description.index(b'\0',offset)
+                field_names.append(description[offset:end].decode())
+                offset=end+1
                 _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;fields.append((oid,typmod))
             oids={'BOOLEAN':16,'TINYINT':21,'UTINYINT':21,'SMALLINT':21,'USMALLINT':23,'INTEGER':23,'UINTEGER':20,'BIGINT':20,'UBIGINT':1700,'HUGEINT':1700,'FLOAT':700,'DOUBLE':701,'VARCHAR':25,'DATE':1082,'TIME':1083,'TIMESTAMP':1114,'TIMESTAMP WITH TIME ZONE':1184,'UUID':2950,'BLOB':17}
             for column,(kind,label,(oid,typmod)) in enumerate(zip(native_types,native_names,fields)):
@@ -482,7 +484,7 @@ def main():
                 return tuple(values)
             actual=[normalized(row,True) for row in rows];wanted=[normalized(row) for row in expected]
             assert len(fields)==len(native_types) and (actual==wanted if ordered else Counter(actual)==Counter(wanted)),(sql,rows,expected,fields,native_types)
-            return {'sql':sql,'rows':rows,'expected':[[None if value is None else str(value) for value in row] for row in expected],'fields':fields,'native_types':native_types,'oracle':'DuckDB 2.0.0'}
+            return {'sql':sql,'rows':rows,'expected':[[None if value is None else str(value) for value in row] for row in expected],'fields':fields,'field_names':field_names,'native_types':native_types,'oracle':'DuckDB 2.0.0'}
         def native_baseline(sql,reference=None,ordered=True,integer_slots=()):
             reference=(reference or prepared_reference(sql,oracle_prepared)).replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money').replace('business.date_values','read_parquet('+literal(dates_file)+')')
             reference=oracle_count_sql(oracle_numeric_sql(reference))
@@ -498,6 +500,66 @@ def main():
                 assert message is not None,(sql,type(failure).__name__,str(failure))
                 record=native_oracle(sql,reference=reference,error=('XX000',message));record['native_error_type']=type(failure).__name__;record['native_error']=str(failure);return record
             return native_oracle(sql,reference=reference,ordered=ordered,integer_slots=integer_slots)
+        if args.case=='physical-operators-first-batch':
+            scenarios=[
+                ('values','SELECT v.k,v.v FROM (VALUES (1::bigint,10::bigint),(1::bigint,10::bigint),(NULL::bigint,20::bigint)) AS v(k,v)',False),
+                ('generator','SELECT s.value FROM generate_series(1::bigint,5::bigint) AS s(value)',False),
+                ('empty_generator','SELECT s.value FROM generate_series(5::bigint,1::bigint) AS s(value)',False),
+                ('cross_join','SELECT l.user_id AS left_id,r.user_id AS right_id FROM business.orders l CROSS JOIN business.orders r WHERE l.user_id<3 AND r.user_id<2',False),
+                ('non_equi_join','SELECT l.user_id AS left_id,r.user_id AS right_id FROM business.orders l JOIN business.orders r ON l.user_id<r.user_id WHERE l.user_id<3 AND r.user_id<4',False),
+                ('distinct','SELECT DISTINCT amount FROM business.orders',False),
+                ('ordered_distinct','SELECT DISTINCT ON (amount) user_id,amount FROM business.orders ORDER BY amount NULLS FIRST,user_id',True),
+                ('union_all','SELECT amount FROM business.orders WHERE user_id<8 UNION ALL SELECT amount FROM business.orders WHERE user_id<4',False),
+                ('union_distinct','SELECT amount FROM business.orders WHERE user_id<8 UNION SELECT amount FROM business.orders WHERE user_id<4',False),
+                ('intersect_all','SELECT amount FROM business.orders WHERE user_id<8 INTERSECT ALL SELECT amount FROM business.orders WHERE user_id<4',False),
+                ('intersect_distinct','SELECT amount FROM business.orders WHERE user_id<8 INTERSECT SELECT amount FROM business.orders WHERE user_id<4',False),
+                ('except_all','SELECT amount FROM business.orders WHERE user_id<8 EXCEPT ALL SELECT amount FROM business.orders WHERE user_id<4',False),
+                ('except_distinct','SELECT amount FROM business.orders WHERE user_id<8 EXCEPT SELECT amount FROM business.orders WHERE user_id<4',False),
+                ('window','SELECT user_id,amount,ROW_NUMBER() OVER (PARTITION BY amount ORDER BY user_id) AS position FROM business.orders',False),
+                ('shared_cte','WITH shared AS MATERIALIZED (SELECT user_id,amount FROM business.orders WHERE user_id<8) SELECT l.user_id,l.amount AS left_amount,r.amount AS right_amount FROM shared l JOIN shared r ON l.user_id=r.user_id',False),
+                ('shared_cte_bag','WITH shared AS MATERIALIZED (SELECT amount FROM business.orders WHERE user_id<8) SELECT amount FROM shared UNION ALL SELECT amount FROM shared',False),
+                ('grouping_sets','SELECT user_id,SUM(amount::double precision) AS total FROM business.orders GROUP BY GROUPING SETS ((user_id),())',False),
+                ('grouping_masks_count','SELECT user_id,GROUPING(user_id),COUNT(amount) AS n FROM business.orders GROUP BY GROUPING SETS ((user_id),())',False),
+                ('duplicate_grouping_sets','SELECT user_id,GROUPING(user_id)::bigint AS mask,COUNT(*)::bigint AS n FROM business.orders GROUP BY GROUPING SETS ((user_id),(user_id),())',False),
+                ('scalar_subquery','SELECT (SELECT amount FROM business.orders WHERE user_id=1) AS scalar_value',False),
+                ('correlated_exists','SELECT l.user_id,l.amount FROM business.orders l WHERE l.user_id<8 AND EXISTS (SELECT 1 FROM business.orders r WHERE r.user_id=l.user_id AND r.amount IS NOT NULL)',False),
+                ('not_in_null','SELECT user_id,amount FROM business.orders WHERE user_id<8 AND amount NOT IN (SELECT amount FROM business.orders WHERE user_id<4)',False),
+            ]
+            expected_names={
+                'values':['k','v'],'generator':['value'],'empty_generator':['value'],
+                'cross_join':['left_id','right_id'],'non_equi_join':['left_id','right_id'],
+                'distinct':['amount'],'ordered_distinct':['user_id','amount'],
+                'union_all':['amount'],'union_distinct':['amount'],'intersect_all':['amount'],
+                'intersect_distinct':['amount'],'except_all':['amount'],'except_distinct':['amount'],
+                'window':['user_id','amount','position'],'shared_cte':['user_id','left_amount','right_amount'],
+                'shared_cte_bag':['amount'],'grouping_sets':['user_id','total'],
+                'grouping_masks_count':['user_id','grouping','n'],'duplicate_grouping_sets':['user_id','mask','n'],
+                'scalar_subquery':['scalar_value'],'correlated_exists':['user_id','amount'],'not_in_null':['user_id','amount'],
+            }
+            records=[]
+            for name,sql,ordered in scenarios:
+                print('RUN physical-operators-first-batch '+name,flush=True)
+                reference=sql.replace('business.orders','read_parquet('+literal(file)+')')
+                explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+sql)[0][0])[0]
+                (root/'last-physical-plan.json').write_text(json.dumps({'sql':sql,'explain':explanation},indent=2)+'\n')
+                record=native_oracle(sql,reference=reference,ordered=ordered)
+                assert record['field_names']==expected_names[name],(name,record['field_names'])
+                assert explanation['Planning Path']=='native' and explanation['Fallback'].startswith('disabled'),explanation
+                assert 'strategy "explicit physical plan / materialized regions"' in explanation['Distributed Plan'],explanation
+                record.update(name=name,explain=explanation)
+                records.append(record)
+                print('PASS physical-operators-first-batch '+name,flush=True)
+            cardinality_sql='SELECT (SELECT amount FROM business.orders WHERE user_id<2) AS scalar_value'
+            print('RUN physical-operators-first-batch scalar_cardinality_error',flush=True)
+            cardinality_record=native_oracle(cardinality_sql,
+                reference=cardinality_sql.replace('business.orders','read_parquet('+literal(file)+')'),
+                error=('XX000','more than one row'))
+            cardinality_record.update(name='scalar_cardinality_error')
+            records.append(cardinality_record)
+            print('PASS physical-operators-first-batch scalar_cardinality_error',flush=True)
+            (root/'physical-operators-first-batch.json').write_text(json.dumps({'status':'passed','scenarios':records,'scope':'resident PG, production master, two registered Workers; direct physical operator families'},indent=2)+'\n')
+            print('PASS resident PG physical-operators-first-batch',root)
+            return
         if args.case=='physical-pipeline':
             query('SET cspark.native_planning=on')
             scenarios=[

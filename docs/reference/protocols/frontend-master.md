@@ -550,7 +550,7 @@ Query/PlannedStmt保存转换前原始函数OID列表，PG负责分析期/规划
 
 ## 查询内共享根（BoundPlan v5）
 
-SubmitPlan和ReadContext外壳不变，v5计划只在v4关系图之后追加共享根ID元数据，格式见[公共计划](bound-plan.md#v4v5-编码结构)。PG的CTE名称/层级、ctePlanId/cteParam与CTE_SUBLINK均在converter/adapter内结束，不进入master协议；每次引用通过普通Project保留独立字段身份。Master继续决定共享根的物理执行边界和各消费者分布，Worker仅执行原生LocalPlan。生产部署须使用支持v5的匹配master；旧接收端应拒绝未知计划版本，不做降级复制或SQL重生成。Portal核心ABI2及既有Task/ExecutionPlan协议不因此变版。
+SubmitPlan和ReadContext外壳不变，v5计划只在v4关系图之后追加共享根ID元数据，格式见[公共计划](bound-plan.md#查询编码)。PG的CTE名称/层级、ctePlanId/cteParam与CTE_SUBLINK均在converter/adapter内结束，不进入master协议；每次引用通过普通Project保留独立字段身份。Master继续决定共享根的物理执行边界和各消费者分布，Worker仅执行原生LocalPlan。生产部署须使用支持v5的匹配master；旧接收端应拒绝未知计划版本，不做降级复制或SQL重生成。Portal核心ABI2及既有Task/ExecutionPlan协议不因此变版。
 
 
 零来源公共空关系：内嵌LocalPlan v35的有类型Empty图可没有来源绑定。Gateway不发送count=0的read_context（原请求/响应仍要求正来源数），直接提交已验证的类型化空图；Submit和master lower仍校验principal，PG原表/函数权限检查仍执行。INSERT的目标仍加入来源刷新集合，不因输入为空而省略目标绑定。

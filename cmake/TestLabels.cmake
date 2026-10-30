@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(core
+  native_physical_contract
   native_query_contract
   partitioned_output_types
   partition_rows
@@ -76,6 +77,7 @@ cspark_label_tests(storage
    immutable_file hdfs_transport hdfs_bridge s3_write  s3_scan
   iceberg_scan    )
 cspark_label_tests(plan
+  native_physical_contract
   native_physical_pipeline
   native_query_contract
   native_insert_contract

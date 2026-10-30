@@ -53,9 +53,81 @@ class Contracts final : public UnavailablePhysicalNodeVisitor {
         ctx.output.partitioning.kind = PartitioningKind::Single;
         ctx.output.partitioning.partitions = 1;
     }
+    static void complete(const PhysicalNode &node, ContractContext &ctx) {
+        for (const auto &input : node.inputs()) {
+            ctx.requirements.push_back(one(input.port));
+            if (ctx.children) require(single(ctx.children->at(input.port)), "complete input is not Single");
+        }
+        establish_single(ctx);
+    }
+    static void shared_layout(const PhysicalNode &node, ContractContext &ctx) {
+        ctx.requirements = {any(node.inputs().front().port)};
+        if (!ctx.children) return;
+        auto layout = child(node, ctx).partitioning;
+        const auto &input = node.inputs().front();
+        const auto &output = node.outputs().front();
+        for (auto &key : layout.keys) {
+            const auto binding = std::find_if(input.bindings.begin(), input.bindings.end(),
+                [&](const SlotBinding &slot) { return slot.source_ordinal == key.ordinal; });
+            if (binding == input.bindings.end() || binding->target_ordinal >= output.columns.size()) {
+                layout = {}; break;
+            }
+            const auto target = binding->target_ordinal;
+            const auto &column = output.columns[target];
+            if (column.type != input.columns[target].type ||
+                !same_comparison(column.comparison, input.columns[target].comparison)) {
+                layout = {}; break;
+            }
+            key = {{node.id(), output.port}, target, column.value};
+        }
+        ctx.output.partitioning = std::move(layout);
+        // Shared materialization preserves the selected partition domain, not scan order.
+    }
 public:
     void visit(const SourceNode &, VisitContext &) override {}
     void visit(const EmptyNode &, VisitContext &ctx) override { establish_single(context(ctx)); }
+    void visit(const ValuesNode &node, VisitContext &ctx) override {
+        complete(node, context(ctx));
+    }
+    void visit(const GeneratorNode &node, VisitContext &ctx) override {
+        complete(node, context(ctx));
+    }
+    void visit(const SingleJoinNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const GroupingSetsAggregateNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const DistinctNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const SetOperationNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const SharedBoundaryNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
+    void visit(const SharedReadNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
+    void visit(const UnionAllNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx);
+        for (const auto &input : node.inputs()) c.requirements.push_back(any(input.port));
+        // Concatenated branch partitions have a new domain, no inherited layout or order.
+    }
+    void visit(const OrderedDistinctNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx); complete(node, c);
+        c.requirements.front().ordering = node.parameters().selection_order;
+        if (c.children) require(ordering_satisfies(child(node, c).ordering, c.requirements.front().ordering),
+            "DISTINCT ON input lacks its selection order");
+        // Native selection ordering is not a materialized output-order proof.
+    }
+    void visit(const WindowNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx); complete(node, c);
+        const auto &spec = node.parameters();
+        auto &order = c.requirements.front().ordering;
+        for (const auto &key : spec.partition_keys) {
+            const auto &input = node.inputs().front();
+            const auto binding = std::find_if(input.bindings.begin(), input.bindings.end(),
+                [&](const SlotBinding &slot) { return slot.source_ordinal == key.ordinal; });
+            require(binding != input.bindings.end(), "window partition key has no input slot");
+            order.push_back({key, false, false, input.columns.at(binding->target_ordinal).comparison});
+        }
+        order.insert(order.end(), spec.order.begin(), spec.order.end());
+        if (c.children) require(ordering_satisfies(child(node, c).ordering, order),
+            "Window input lacks its partition/order requirement");
+        // This implementation executes one complete window domain. It does
+        // not claim Hash placement or globally ordered Window output.
+    }
     void visit(const SingleRegionNode &node, VisitContext &ctx) override {
         if (node.parameters().reason != SingleRegionReason::SourceFree || !node.inputs().empty())
             throw PhysicalCapabilityUnavailable("only source-free SingleRegion properties are connected");
@@ -72,8 +144,24 @@ public:
         c.requirements = {any(node.inputs().front().port)};
         const auto &spec = node.parameters();
         if (spec.mode == ExchangeMode::Gather) { establish_single(c); return; }
+        if (spec.mode == ExchangeMode::Broadcast) {
+            c.output.partitioning.kind = PartitioningKind::Replicated;
+            c.output.partitioning.partitions = 1;
+            if (c.children) c.output.partitioning.bounds = child(node, c).partitioning.bounds;
+            return;
+        }
+        if (spec.mode == ExchangeMode::Range) {
+            if (c.children) require(child(node, c).partitioning.bounds == spec.bounds,
+                "Range Exchange input has another Bounds identity");
+            c.output.partitioning.kind = PartitioningKind::Range;
+            c.output.partitioning.partitions = spec.buckets;
+            c.output.partitioning.bounds = spec.bounds;
+            for (const auto &key : spec.range_order)
+                c.output.partitioning.keys.push_back(output_value(node, key.value.value));
+            return;
+        }
         if (spec.mode != ExchangeMode::Hash)
-            throw PhysicalCapabilityUnavailable("only Hash/Gather Exchange properties are connected");
+            throw PhysicalCapabilityUnavailable("Range Exchange properties are not connected");
         c.output.partitioning.kind = PartitioningKind::Hash;
         c.output.partitioning.partitions = spec.buckets;
         c.output.partitioning.hash = spec.hash;
@@ -81,8 +169,8 @@ public:
     }
     void visit(const HashPartitionedJoinNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
-        if (spec.type != JoinType::Inner || spec.keys.size() != 1)
-            throw PhysicalCapabilityUnavailable("only single-key Inner Join properties are connected");
+        if (spec.keys.size() != 1)
+            throw PhysicalCapabilityUnavailable("only single-key Hash Join properties are connected");
         auto &c = context(ctx);
         for (size_t side = 0; side < 2; ++side) {
             auto r = any(node.inputs()[side].port);
@@ -101,6 +189,26 @@ public:
             // No automatic Join-output Hash propagation in the first slice.
         }
     }
+    void visit(const BroadcastJoinNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx);
+        const auto &spec = node.parameters();
+        for (const auto &input : node.inputs()) {
+            auto r = any(input.port);
+            if (input.port == spec.build_port) {
+                r.distribution.kind = DistributionKind::Broadcast;
+                r.distribution.partitions = 1;
+            }
+            c.requirements.push_back(std::move(r));
+        }
+        if (c.children) {
+            require(distribution_satisfies(c.children->at(spec.build_port),
+                std::find_if(c.requirements.begin(), c.requirements.end(),
+                    [&](const InputRequirement &r) { return r.port == spec.build_port; })->distribution),
+                "Broadcast Join build input is not replicated");
+            if (single(c.children->at(spec.probe_port))) establish_single(c);
+            // The probe domain is retained, but no new Hash/order guarantee is inferred.
+        }
+    }
     void visit(const CompleteAggregateNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
         auto &c = context(ctx);
@@ -117,15 +225,62 @@ public:
             if (single(child(node, c))) establish_single(c);
         }
     }
+    void visit(const PartialAggregateNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx);
+        c.requirements = {any(node.inputs().front().port)};
+        if (c.children && single(child(node, c))) establish_single(c);
+        // Partial output state roles/signatures remain those of the selected Spec.
+    }
+    static void aggregate_states(const PhysicalNode &node, const AggregateSpec &spec, ContractContext &c) {
+        auto r = one(node.inputs().front().port);
+        if (!spec.groups.empty()) {
+            require(spec.hash.has_value(), "grouped state aggregate has no selected Hash contract");
+            r.distribution.kind = DistributionKind::Clustered;
+            r.distribution.keys = {spec.groups.front()};
+            r.distribution.partitions = spec.buckets;
+            r.distribution.hash = spec.hash;
+        }
+        c.requirements = {r};
+        if (c.children) {
+            require(distribution_satisfies(child(node, c), r.distribution), "aggregate state input domain is incomplete");
+            if (single(child(node, c))) establish_single(c);
+        }
+    }
+    void visit(const MergeAggregateNode &node, VisitContext &ctx) override {
+        aggregate_states(node, node.parameters(), context(ctx));
+    }
+    void visit(const FinalAggregateNode &node, VisitContext &ctx) override {
+        aggregate_states(node, node.parameters(), context(ctx));
+    }
     void visit(const SortNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
         auto &c = context(ctx);
         c.requirements = {spec.scope == OrderScope::Global ? one(node.inputs().front().port) : any(node.inputs().front().port)};
         if (c.children) {
             if (spec.scope == OrderScope::Global) require(single(child(node, c)), "global Sort requires Single input");
-            if (single(child(node, c))) establish_single(c);
+            if (spec.scope == OrderScope::PartitionLocal && child(node, c).partitioning.kind == PartitioningKind::Range)
+                shared_layout(node, c);
+            else if (single(child(node, c))) establish_single(c);
             c.output.ordering.keys = output_order(node, spec.keys);
         }
+    }
+    void visit(const RangeBoundsNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx); complete(node, c);
+        c.output.partitioning.bounds = node.parameters().bounds;
+    }
+    void visit(const RangeRouteNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx);
+        auto bounds = any(node.inputs()[1].port);
+        bounds.distribution.kind = DistributionKind::Broadcast;
+        bounds.distribution.partitions = 1;
+        bounds.distribution.bounds = node.parameters().bounds;
+        c.requirements = {any(node.inputs()[0].port), bounds};
+        if (c.children) {
+            require(distribution_satisfies(c.children->at(bounds.port), bounds.distribution),
+                "Range Route lacks its complete selected Bounds");
+            if (single(child(node, c))) establish_single(c);
+        }
+        c.output.partitioning.bounds = node.parameters().bounds;
     }
     void visit(const LimitNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
@@ -142,6 +297,13 @@ public:
             c.output.ordering.keys = output_order(node, spec.required_order);
         }
     }
+    void visit(const TopNNode &node, VisitContext &ctx) override {
+        const auto &spec = node.parameters();
+        if (spec.slice.role != SliceRole::GlobalFinal || spec.order.scope != OrderScope::Global)
+            throw PhysicalCapabilityUnavailable("local-candidate TopN is not connected");
+        auto &c = context(ctx); complete(node, c);
+        if (c.children) c.output.ordering.keys = output_order(node, spec.order.keys);
+    }
 };
 } // namespace
 
@@ -155,8 +317,10 @@ bool same_hash_contract(const HashContract &a, const HashContract &b) {
 bool distribution_satisfies(const OutputProperties &output, const DistributionRequirement &requirement) {
     const auto &p = output.partitioning;
     if (requirement.kind == DistributionKind::Any) return true;
+    if (requirement.bounds && p.bounds != requirement.bounds) return false;
     if (requirement.partitions && p.partitions != requirement.partitions) return false;
     if (requirement.kind == DistributionKind::Single) return single(output);
+    if (requirement.kind == DistributionKind::Broadcast) return p.kind == PartitioningKind::Replicated;
     if (requirement.kind == DistributionKind::Clustered) {
         if (single(output) && !requirement.hash) return true;
         return p.kind == PartitioningKind::Hash && p.hash && requirement.hash &&

@@ -17,6 +17,9 @@ struct FragmentInput {
     Schema schema;
     SortKeys ordering; // Required at this materialized input, in producer slots.
 };
+struct PhysicalBroadcastPorts {
+    uint32_t build_port = 0, probe_port = 0;
+};
 // One selected region per request in the first lowering implementation. This
 // is an encoding request, never an invitation to choose a new physical plan.
 struct FragmentRequest {
@@ -29,6 +32,12 @@ struct FragmentRequest {
     std::optional<OrderSpec> synthetic_order;
     Schema output_schema;
     std::vector<NativeHashKey> partition_keys; // physical input port / zero-based slot.
+    std::optional<PhysicalBroadcastPorts> broadcast;
+    std::optional<NativeTopNContract> topn;
+    // Ports are physical input ports until the factory maps them to native ports.
+    std::optional<NativeRangeContract> range;
+    std::vector<AggregateStateSignature> aggregate_states;
+    std::optional<GroupingSetsSpec> grouping_sets;
 };
 struct FragmentPortBinding { uint32_t physical_port = 0, native_port = 0; };
 struct EncodedPhysicalFragment {

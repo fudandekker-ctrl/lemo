@@ -1,6 +1,7 @@
 #include "../native_query_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/native_planning/physical.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/server.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
@@ -8,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <type_traits>
 #include <unistd.h>
 
 namespace {
@@ -54,7 +56,94 @@ struct Scenario {
     NativeQuery query;
     std::string expected;
     bool ordered = false;
+    NativePlanningOptions options;
 };
+void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    for (const auto kind : {p::PhysicalNodeKind::PartialAggregate,
+                           p::PhysicalNodeKind::MergeAggregate, p::PhysicalNodeKind::FinalAggregate}) {
+        PhysicalBuildOptions options; options.state_aggregates = true;
+        auto build = build_native_physical_query(query,tables,options);
+        const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+            [&](const auto &entry) { return entry.second->kind() == kind; });
+        check(found != build.plan.plan().nodes().end(), "state fixture has no selected aggregate phase");
+        p::PhysicalNodePtr replacement;
+        const auto mutate = [&](const auto &node) -> p::PhysicalNodePtr {
+            auto spec = node.parameters();
+            check(!spec.states.empty(), "state phase has no declared signature");
+            spec.states.front().codec += ":forged";
+            using Node = std::decay_t<decltype(node)>;
+            return std::make_unique<Node>(node.description(),std::move(spec));
+        };
+        if (kind == p::PhysicalNodeKind::PartialAggregate)
+            replacement = mutate(dynamic_cast<const p::PartialAggregateNode &>(*found->second));
+        else if (kind == p::PhysicalNodeKind::MergeAggregate)
+            replacement = mutate(dynamic_cast<const p::MergeAggregateNode &>(*found->second));
+        else replacement = mutate(dynamic_cast<const p::FinalAggregateNode &>(*found->second));
+        std::vector<p::PhysicalNodePtr> replacements; replacements.push_back(std::move(replacement));
+        build.plan.replace_nodes(std::move(replacements));
+        auto prepared = p::prepare_physical_plan(std::move(build.plan));
+        auto partitioned = p::lower_physical_partitions(prepared);
+        bool rejected = false;
+        try {
+            p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+                return encode_native_region(*build.session,request);
+            });
+        } catch (const p::InvalidPhysicalPlan &error) {
+            if (std::string(error.what()) != "invalid_physical_plan: aggregate state signature differs from native region") throw;
+            rejected = true;
+        }
+        check(rejected, "forged aggregate state codec accepted by native region encoding");
+    }
+    PhysicalBuildOptions options; options.state_aggregates = true;
+    auto build = build_native_physical_query(query,tables,options);
+    const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::MergeAggregate; });
+    check(found != build.plan.plan().nodes().end(), "state fixture has no Merge phase");
+    const auto &merge = dynamic_cast<const p::MergeAggregateNode &>(*found->second);
+    std::vector<p::PhysicalNodePtr> replacements;
+    replacements.push_back(std::make_unique<p::PartialAggregateNode>(merge.description(),merge.parameters()));
+    build.plan.replace_nodes(std::move(replacements));
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    auto partitioned = p::lower_physical_partitions(prepared);
+    bool rejected = false;
+    try {
+        p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            return encode_native_region(*build.session,request);
+        });
+    } catch (const p::InvalidPhysicalPlan &error) {
+        if (std::string(error.what()) != "invalid_physical_plan: aggregate phase differs from native region") throw;
+        rejected = true;
+    }
+    check(rejected, "Merge template accepted a forged Partial phase");
+}
+void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    query.native_blocks.front().grouping_sets = {{0},{}};
+    auto build = build_native_physical_query(query,tables);
+    const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::GroupingSetsAggregate; });
+    check(found != build.plan.plan().nodes().end(), "GroupingSets fixture has no physical aggregate");
+    const auto &node = dynamic_cast<const p::GroupingSetsAggregateNode &>(*found->second);
+    auto spec = node.parameters();
+    check(!spec.sets.empty(), "GroupingSets fixture has no declared occurrences");
+    spec.sets.push_back(spec.sets.front()); // Legal bag semantics, but not this bound region's query.
+    std::vector<p::PhysicalNodePtr> replacements;
+    replacements.push_back(std::make_unique<p::GroupingSetsAggregateNode>(node.description(),std::move(spec)));
+    build.plan.replace_nodes(std::move(replacements));
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    auto partitioned = p::lower_physical_partitions(prepared);
+    bool rejected = false;
+    try {
+        p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            return encode_native_region(*build.session,request);
+        });
+    } catch (const p::InvalidPhysicalPlan &error) {
+        if (std::string(error.what()) != "invalid_physical_plan: GroupingSets contract differs from native region") throw;
+        rejected = true;
+    }
+    check(rejected, "changed GroupingSets occurrences accepted by native region encoding");
+}
 } // namespace
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
@@ -74,6 +163,11 @@ int main() {
         auto empty = TableDefinition({}, schema);
         empty.empty_source = true;
         tables.emplace("empty", empty);
+        const auto nonnull_file = root / "nonnull.parquet";
+        write(nonnull_file, "(1,100),(9,900)");
+        auto nonnull_schema = schema;
+        for (auto &field : nonnull_schema) field.nullable = false;
+        tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         std::vector<Scenario> scenarios;
@@ -100,20 +194,68 @@ int main() {
         empty_aggregate.relational->relations[0].table = "empty";
         scenarios.push_back({"empty_global_aggregate", empty_aggregate,
             "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left + " WHERE false"});
+        NativePlanningOptions broadcast; broadcast.join_strategy = JoinStrategy::BroadcastRight;
+        scenarios.push_back({"broadcast_inner", join, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
+            " l JOIN " + right + " r ON l.k=r.k", false, broadcast});
+        for (const auto &kind : {NativeJoinKind::Left, NativeJoinKind::Right, NativeJoinKind::Full}) {
+            auto outer = test::join_query_fixture(tables,"l","r",kind);
+            test::query_outputs(outer, {{"k", test::query_column(outer,1,"k")},
+                {"lv", test::query_column(outer,1,"v")}, {"rv", test::query_column(outer,2,"v")}});
+            const std::string label = kind == NativeJoinKind::Left ? "left" : kind == NativeJoinKind::Right ? "right" : "full";
+            scenarios.push_back({label + "_join", outer, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
+                " l " + label + " JOIN " + right + " r ON l.k=r.k"});
+            if (kind == NativeJoinKind::Left) scenarios.push_back({"broadcast_left", outer,
+                "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left + " l LEFT JOIN " + right + " r ON l.k=r.k", false, broadcast});
+        }
+        auto null_extended = test::join_query_fixture(tables,"l","nn",NativeJoinKind::Left);
+        auto right_key = *test::query_column(null_extended,2,"k"); right_key.nullable = true;
+        null_extended.native_blocks[0].joins.back().condition = comparison_expression("=",
+            test::query_column(null_extended,1,"k"),std::make_shared<const BoundExpression>(right_key));
+        auto right_value = *test::query_column(null_extended,2,"v"); right_value.nullable = true;
+        test::query_outputs(null_extended, {{"k",test::query_column(null_extended,1,"k")},
+            {"rv",std::make_shared<const BoundExpression>(right_value)}});
+        scenarios.push_back({"nonnull_null_extension",null_extended,"SELECT l.k,r.v AS rv FROM " + left +
+            " l LEFT JOIN read_parquet(" + sql_string(nonnull_file.string()) + ") r ON l.k=r.k"});
+        auto preserved = test::join_query_fixture(tables,"nn","l",NativeJoinKind::Left);
+        test::query_outputs(preserved, {{"k",test::query_column(preserved,1,"k")},
+            {"lv",test::query_column(preserved,1,"v")},{"rv",test::query_column(preserved,2,"v")}});
+        scenarios.push_back({"nonnull_preserved",preserved,"SELECT l.k,l.v AS lv,r.v AS rv FROM read_parquet(" +
+            sql_string(nonnull_file.string()) + ") l LEFT JOIN " + left + " r ON l.k=r.k"});
+        NativePlanningOptions states; states.state_aggregates = true;
+        scenarios.push_back({"state_grouped", aggregate_query(tables.at("l"),true),
+            "SELECT k,sum(CAST(v AS DOUBLE)) AS total FROM " + left + " GROUP BY k", false, states});
+        scenarios.push_back({"state_global", aggregate_query(tables.at("l"),false),
+            "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left, false, states});
+        scenarios.push_back({"state_empty", empty_aggregate,
+            "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left + " WHERE false", false, states});
         auto sort = scan;
         sort.native_blocks[0].order = {{test::query_column(sort,1,"v"),true,true},
             {test::query_column(sort,1,"k"),false,false}};
         scenarios.push_back({"sort", sort, "SELECT * FROM " + left + " ORDER BY v DESC NULLS FIRST,k", true});
+        NativePlanningOptions ranged; ranged.range_sort = true;
+        auto range_query = scan;
+        range_query.native_blocks[0].order = {{test::query_column(range_query,1,"v"),false,true}};
+        scenarios.push_back({"range_sort", range_query, "SELECT * FROM " + left + " ORDER BY v NULLS FIRST", true, ranged});
+        auto range_empty = test::scan_query_fixture("empty", empty);
+        range_empty.native_blocks[0].order = {{test::query_column(range_empty,1,"v"),false,true}};
+        scenarios.push_back({"range_empty", range_empty, "SELECT * FROM " + left + " WHERE false ORDER BY v NULLS FIRST", true, ranged});
         auto limit = sort;
         limit.native_blocks[0].has_slice = true;
         limit.native_blocks[0].limit = 3;
         limit.native_blocks[0].offset = 1;
         scenarios.push_back({"ordered_limit", limit, "SELECT * FROM " + left +
             " ORDER BY v DESC NULLS FIRST,k LIMIT 3 OFFSET 1", true});
+        auto unordered = scan;
+        unordered.native_blocks[0].has_slice = true;
+        unordered.native_blocks[0].limit = 2;
+        unordered.native_blocks[0].offset = 1;
+        scenarios.push_back({"unordered_limit", unordered, "SELECT * FROM " + left});
         auto zero = scan;
         zero.native_blocks[0].has_slice = true;
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
+        reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
+        reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
         // Keep the unconnected wide-integer intermediate visible as a gap;
         // do not silently normalize it into a narrower public decimal.
         bool hugeint_rejected = false;
@@ -131,7 +273,7 @@ int main() {
             first.start(); second.start();
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
-                const auto plan = compile_native_query(scenario.query, tables, 3);
+                const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
                 for (const auto &stage : plan.stages)
                     check(stage.native_fragment.has_value() && !stage.local_plan,
@@ -140,8 +282,17 @@ int main() {
                 const auto result = coordinator.execute(plan);
                 auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
                 auto expected = rows(db, scenario.expected);
-                if (!scenario.ordered) { std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end()); }
-                check(actual == expected, scenario.name + ": result differs from DuckDB oracle");
+                if (scenario.name == "unordered_limit") {
+                    check(actual.size() == 2, "unordered Limit did not consume one global slice");
+                    for (const auto &row : actual) {
+                        const auto found = std::find(expected.begin(), expected.end(), row);
+                        check(found != expected.end(), "unordered Limit invented a row or duplicate");
+                        expected.erase(found);
+                    }
+                } else {
+                    if (!scenario.ordered) { std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end()); }
+                    check(actual == expected, scenario.name + ": result differs from DuckDB oracle");
+                }
                 std::cout << "PASS " << scenario.name << std::endl;
             }
         }

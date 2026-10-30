@@ -1,6 +1,6 @@
 # 聚合状态与结果参考
 
-本文解释当前聚合共同契约，具体函数和类型组合见[能力矩阵](../development/capabilities.md)。仍受支持的 BoundPlan v2 格式见[当前兼容读取说明](protocols/bound-plan.md#v1v3-兼容读取)，其旧 SQL 限制不定义当前准入。
+本文解释当前聚合共同契约，具体函数和类型组合见[能力矩阵](../development/capabilities.md)。查询交接见[NativeQuery 格式](protocols/bound-plan.md#当前格式与交接)，旧 BoundPlan 不再是执行合同。
 
 ## 字段与计算域
 

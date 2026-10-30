@@ -4,133 +4,21 @@
 
 本页是当前 SQL 支持范围和剩余缺口的唯一完整清单。未列出的签名、类型组合或语法不由相似能力自动开放；详细语义见[语义参考](../reference/sql-semantics.md)。当前实现与运行验证分别判断，验证边界见[开发进展](README.md#验证边界)。
 
-当前公共类型 19 种，BoundPlan 图格式最高 v7、LocalPlan 最高 v70、Task最高v20（旧局部图沿v5）、ExecutionPlan v13。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
+## 当前 NativeQuery 物理链的支持边界
 
-默认 `cspark.native_planning=on` 路径限定为一个直接来源或最多 32 个直接来源的 INNER/LEFT/RIGHT/FULL Join 树、受限表达式/参数；有资格用Hash，其他准入条件用原生完整Gather，
-及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING。具备状态合同的 COUNT、
-数值 SUM/AVG 和固定宽度 MIN/MAX 在未证明组共同定位时使用 partial→Hash/Gather→final；
-若普通分组键继承 INNER Join Hash 键，优先将完整聚合融合在 Join 消费 Stage，
-省去第二次 Exchange 和状态拆分。其他聚合保留完整组
-Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。普通 AVG 为 DOUBLE，整数 SUM 采用已登记的 NUMERIC(38,0) 公开边界。
-单源扫描/过滤/投影为单 Stage；分组/全局聚合复用状态合并或完整聚合路径，通常为两 Stage，
-无来源的常量空结果或聚合为单完整 Task。单源使用独立 Native Query v4，旧双源 v1/v2/v3 不变，
-见[单源接入记录](../work-items/native-single-source.md)。
-原生顶层 ORDER BY / LIMIT / OFFSET 已接全局 Gather 后单 Task 排序/Top-N/切片，
-含多键方向、NULL 顺序、隐藏排序键和整数外部参数；不支持 WITH TIES 和复杂切片表达式。
-符合有限 Top-N、直接键绑定及完整输入域证明的多 Task 末端已接局部 K=LIMIT+OFFSET 候选裁剪，
-末端全局排序/切片保留；不符合资格回退完整 Gather，没有排序范围分区。
-候选与全局配对使用格式 5 / Task v11，见[局部 Top-N 记录](../work-items/native-local-topn.md)。
-LEFT 使用 Native Query v6，ON/WHERE 分离、NULL 扩展、聚合和排序沿原生链路；
-右 NULL 组保持全域重分组，不扩展 INNER 分布复用规则。优化后仅剩一来源时可单 Task 完整域执行。
-RIGHT/FULL 由 Native Query v7 接入，NULL 扩展与 Source Schema 分开保存，复用已有 Hash Exchange；
-不扩大 INNER-only 组分布证明。无整数等值键的comparison/ANY Join可完整Gather；实际ANY图需要Task16，
-见[RIGHT/FULL 记录](../work-items/native-right-full-join.md)及[完整域扩展](../work-items/native-complete-join.md)。
-三个及以上来源使用 Native Query v8 的显式二叉树，支持链式和树状 Join，
-中间结果经父 Join 的 Hash Exchange 衔接；可组合聚合/HAVING、全局排序和 Top-N。
-来源身份与权限全部核对，优化删源不跳过原权限；中间分区跨 Join 复用尚未接入。
-见[多 Join 记录](../work-items/native-multi-join.md)。
-Native Query v9 接入派生表、非递归 CTE、普通 SELECT DISTINCT、UNION ALL/UNION DISTINCT，
-保留局部作用域、分支类型/列位置、嵌套排序切片及共享 CTE 身份，接续既有 Join/聚合路径。
-普通派生表沿 DuckDB 优化，不强制增加计算边界。UNION ALL 已沿 Narrow 拼接分支分区；
-可证明的普通 DISTINCT/UNION DISTINCT 走 HashDistinct 桶内完整比较，要求格式 7 / Task v13。
-求值安全的共享物化 CTE 单独生产一次，各消费者复用其选中分区输出，并沿既有依赖恢复。
-可能改变提前停止/错误需求的 CTE 区域及未证明的去重形状保留完整 Gather 回退；格式 6 / Task v12 合同不变。
-执行边界和验证见[分布式组合记录](../work-items/native-composition-distribution.md)。
-Native Query v12另接INTERSECT/EXCEPT的DISTINCT/ALL，按闭合集合区域完整Gather；
-NULL等价和bag次数由DuckDB原生集合执行，不套UNION ALL拼接或单输入HashDistinct。
-实际集合图需格式11/Task18，见[集合记录](../work-items/native-set-operations.md)。
-递归 CTE、一般 lateral 仍未由原生路径开放；相关 SubLinks 按 Query20 首批范围准入，
-不能类推任意相关 CTE/查询；DISTINCT ON 的 Query19 接入见下文。
-实际覆盖见[查询组合记录](../work-items/native-query-composition.md)。
-Native Query v10 接入常用排名 row_number/rank/dense_rank 和 ROWS 窗口 COUNT/SUM/MIN/MAX/AVG，
-可组合 Join、分组后窗口、派生过滤、CTE 及排序切片。可证明分区键走 HashWindow，整分区到单桶后
-由 DuckDB 本地排序/计算；无分区/未证明规格使用 Gather，不切分全局排名。
-多规格切分受现有中间类型合同限制，必要时完整 Gather；结果类型由统一 Binder 决定，非公共内核类型仍需显式 CAST。
-Native Query v11 增加有序默认/无偏移 RANGE、带整数偏移 GROUPS、EXCLUDE 四模式及
-percent_rank/cume_dist；窗口DISTINCT仍未开放。
-新语义实际图需格式9/Task15，旧窗口仍格式8/Task14，见[窗口记录](../work-items/native-window.md)
-及[帧扩展](../work-items/native-window-frames.md)。
-Native Query v15接入lag/lead、first/last/nth、ntile、窗口FILTER及已有统计/布尔聚合窗口，
-沿原生参数/帧计算与完整HashWindow/Gather，实际扩展图需要格式12/Task19；NTILE公开INTEGER。
-实现与所选运行证据分别见[窗口记录](../work-items/native-window.md#窗口取值与-filter)。
-Native Query v17接typed numeric/calendar RANGE偏移，NULL/负值/时间运算沿DuckDB实际消费。
-NUMERIC偏移保留精确值与稳定重绑签名，INTERVAL仅metadata；无限INTERVAL明确拒绝。
-实际图需格式13/Task20，见[有类型RANGE](../work-items/native-window-frames.md#有类型range偏移)。
-共享 metadata-only NativeAnalysis 的 `describe_native` 仍只返回真实内核类型及可选公共类型，
-不执行 logical-plan 优化、不创建 Stage/Query 或执行数据。PG native prepare 已在含 VALUES、Query19 关系特征或 Query20 SubLinks 的作用域树中
-自底向上调用它，固定共同类型、精确 NUMERIC 与派生结果签名；新 PG VALUES 使用 Query21/Composition13，
-新关系特征使用 Query19/Composition11，SubLinks 使用 Query20/Composition12，分析模板与运行载荷仍分离。
-可组合既有派生/CTE/集合、Join、聚合和窗口；具体公开类型/错误需求域仍按已有准入，不开放一般 lateral、
-series/ProjectSet。Query18 起的分析与生产共用 Binder 定型，`/` 为 DOUBLE，
-多态标量保留内核返回类型，TextMeasure/TextPosition 的 INTEGER ABI 保持；旧 Query<=17 不重解释。
-实际 LogicalExpressionGet 图需要格式14/Task21，完整 Single 域执行；优化消除后按剩余图选协议。
-实现已接通，最终组合验证仍按本批报告区分；不能把无数据 Binder 分析当成全部 SQL/生产能力证明。
-协议见[VALUES 交接](../reference/protocols/frontend-master.md#原生-values-与-pg-类型交接)，
-验证与剩余限制见[迁移记录](../work-items/native-planning-completion.md#原生-values-接入)。
-Native Query19/Composition11 已接 CROSS/comma Join、USING/NATURAL、Join alias 和 DISTINCT ON。
-PG 已绑定合并列经 alias 展开后交 owned 表达式，FULL COALESCE/列序与 NULL 扩展保留；
-VALUES 或这些关系特征及父 scope 接公共 Describe 定型，其余 scope 未全量迁移。
-DISTINCT ON 按键和排序在完整 Single 域选首行，无排序或并列不保证稳定选择；
-普通 HashDistinct 仍只接受原有完整 tuple 去重证明，实际 CrossProduct 也保持完整域。
-不新增 Task 版本；具体能力仍由实际 VALUES/窗口/集合等图决定。
-协议见[关系语法](../reference/protocols/frontend-master.md#原生关系语法与-distinct-on)，
-实现及所选验证见[迁移记录](../work-items/native-planning-completion.md#原生关系语法接入)。
-Native Query20/Composition12 首批接标量、EXISTS、ANY/ALL 与 IN/NOT IN 的已绑定形式，
-保存完整 BOOLEAN test、多层词法捕获与 alias 遮蔽，由 DuckDB Binder 统一去关联。
-相关 Describe 绑定完整 root、只观察当前 scope；实际 Mark/Single/Delim 或固定标量多行 guard 图
-需要格式15/Task22 的完整 Single 域，普通已去关联 SEMI/ANTI 等图沿已有分布/协议资格。
-NULL/空域/COUNT0/标量多行错误沿固定内核；RHS 单列 marker1 的直接六种比较支持原 owner 的
-聚合/窗口/GROUPING，lhs 不得含 RHS marker，真实 CAST/布尔结构不被忽略。
-复杂 BOOLEAN test 的 owner 聚合/窗口/GROUPING 已接 Parsed QueryNode 阶段隐列承载，
-保持真实 HAVING 在 window 前、最终 CASE/CAST/scalar 的消费时刻；普通/直接单比较路线保持。
-该Query20批次不开放RowCompareExpr、一般 LATERAL与递归 CTE；受限目标SRF见下文Query22合同。VALUES 单元格 SubLinks 由下述 Query21 独立接入。
-这是 M3 核心首批实现，最终验证和剩余组合见[迁移记录](../work-items/native-planning-completion.md#原生-sublinks-首批接入)，
-值与作用域合同见[SubLinks 协议](../reference/protocols/frontend-master.md#原生-sublinks-与词法作用域)。
-Query21/Composition13 已接 VALUES 单元格中的已准入 SubLinks 组合，并统一所有新 PG VALUES：
-完整 DAG 出现任意 RTE_VALUES 即触发，普通 VALUES 与 mini-analysis 同样采用真实 cell 定型，
-同载荷所有 VALUES 依据真实 cell 类型定型，不按 input Schema hint 强加 CAST，保留真实 CAST/typed NULL。
-全 Const NULL 的无 typmod NUMERIC 列导出真实 DECIMAL(38,0) typed NULL，混合 NULL 仍参与共同类型，判据不扩大。
-PG metadata probe 绑定完整词法 root、只观察 VALUES 列且不增输出，由 Binder 决定共同类型，生产结果仍严格验收。
-旧 Query<=20 含义不变，Task22/实际图能力合同不变；复杂 owner 阶段承载不通过 ROW/多列标量包装替代。
-协议见[定型交接](../reference/protocols/frontend-master.md#values-单元格-sublinks-的原生定型)，
-本批实现与验证状态见[迁移记录](../work-items/native-planning-completion.md#values-单元格-sublinks-组合)。
-复杂量化 owner 承载的所选 codec/restore 与真实 PG 组合已验收，仍须核对 M3 旧矩阵全覆盖，
-不据代表性场景声明所有子查询已迁移，见[阶段记录](../work-items/native-planning-completion.md#复杂量化-owner-阶段承载)。
-原生参数与字面值已接现有14个PG公共类型表示，日期/UUID/BYTEA/时间值沿规范值加显式CAST；
-NUMERIC分数参数需直接显式定标，未定标分数仍拒绝。text/binary/NULL与Describe验证见
-[类型参数记录](../work-items/native-types-parameters.md)。
-原生基础算术已接乘除，公开标量沿共享函数合同进入DuckDB builder，包含文本/数值/日期、
-IN三值逻辑、NULLIF、极值及去重比较；private语义guard不开放。
-普通函数采用固定DuckDB行为，LOWER/UPPER使用Unicode而非旧ASCII适配；差异见
-[标量记录](../work-items/native-scalars.md)。
-原生来源已接固定精确对象URI（与本地files互斥），沿现有Worker输入读取，不枚举目录或latest；
-含URI的原生Task要求17，纯文件仍原版本。两Worker共享file对象链已验证，实际S3/HDFS服务互操作未验证，
-见[固定对象记录](../work-items/native-object-sources.md)。
-Native Query v13提供独立聚合描述，普通聚合DISTINCT/FILTER及stddev/var、covar/corr、
-regr_avgx/y、bool_and/or直接交原生Binder；新函数与未消除的DISTINCT/FILTER不误入旧partial资格，
-按完整组Hash或Gather执行。
-采用DuckDB退化统计语义（如部分零方差CORR为NaN），不沿旧PG额外guard，见[聚合描述](../work-items/native-aggregate-expressions.md)。
-Native Query v14接入GROUPING SETS/ROLLUP/CUBE与GROUPING，PG只展开集合与保存分组表达式位置，
-公共Binder和计算由DuckDB承担。重复集合、显式空集与真实NULL按原生语义保留，
-多集合/不完整集合/实际GROUPING图保留完整Single域，不误用普通partial；
-沿已有Task18及LogicalAggregate codec，见[分组集合记录](../work-items/native-grouping-sets.md)。
-Native Query v16补COUNT2..100参数和REGR_COUNT，聚合DISTINCT/FILTER与plain/FILTER窗口沿原生COUNT实现。
-参数非NULL条件与tuple去重分开，保留BIGINT与原函数ACL，内部STRUCT不穿公共Exchange；
-REGR_COUNT是公开结果宽度兼容映射，见[COUNT记录](../work-items/native-aggregate-expressions.md#count参数向量与regr_count)。
-该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
-状态片段需 Task v9，完整分组 Hash 沿用 v8，
-其他原生片段按实际图要求选择版本。原生入口现为新业务默认；
-下表保留的 LocalPlan 版本说明历史描述和既有执行合同，不自动构成原生准入；完整准入和限制见[原生入口](../design/frontend.md#原生-query-入口)，
-验收见[聚合记录](../work-items/pg-native-aggregate-gather.md)及
-[分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
-[分段聚合记录](../work-items/pg-native-partial-aggregate.md)及
-[Exchange 复用记录](../work-items/native-exchange-reuse.md)。
+公共类型仍为 19 种；协议版本由[执行计划](../reference/protocols/execution-plan.md)和[Task/片段](../reference/protocols/task.md)维护。旧 BoundPlan、直接 Stage 分派、自动 partial/final、Exchange 复用和局部 TopN 候选的历史记录不代表已恢复到新链。完整物理节点实现清单及运行证据入口见[物理计划当前边界](../design/physical-plan.md#当前实现与验证边界)。
 
-原生路径的 `on/off` 保持显式选择，不在拒绝或执行错误后自动回退；已知规划拒绝包含 phase/code/reason，
-权限和固定来源错误保留各自边界。普通原生 PG EXPLAIN 已接只规划请求，复用授权和编译，
-展示真实 Stage/Exchange 及策略原因，不创建 Query 或派发 Worker；Worker 能力仍在执行派发前检查。
-CLI 原生 `--native-query` 也进入相同编译器。选定验证及未验证范围见
-[原生规划诊断记录](../work-items/native-planning-diagnostics.md)。
+默认 PG 路径已通过读取/过滤/投影、Inner/Cross/非等值 Join、SUM DOUBLE 分组/全局及空输入、排序/TopN/Limit、VALUES、受控整数生成器、DISTINCT/DISTINCT ON、Union/Intersect/Except、非递归物化 CTE、代表 Window 和封闭 Scalar/Exists/NotIn 的真实 SQL 验证。多行 scalar 保留原生错误；GroupingSets 的单直接来源/直接键场景保留重复集合、GROUPING 和 COUNT 语义。代表性通过不授权任意类型、函数或作用域组合。
+
+Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值/Cross 使用显式完整 SingleJoin，不作为其他节点的后备。
+
+完整聚合默认不拆状态。显式 `state_aggregates` 只选择已登记 export/combine/finalize 合同的 COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX；不能合并最终标量或混合状态签名，DISTINCT/FILTER/ORDER 不强拆。SUM BIGINT 的 HUGEINT 中间结果仍未接通，不把公开 NUMERIC 类型等同于内部 HUGEINT。
+
+UnionAll 重编号并拼接各分支分区域，不 Gather、不去重；Distinct/DistinctOn、SetOperation 和 Window 目前选择完整 Single。固定 `range_sort` 使用既有单键 min/max 路由，受末端排序和可见键限制；状态阶段和 Range 通过编译 API 显式选择，PG 默认不自动启用，未新增对应 SQL 语法或 CLI 开关。
+
+保留缺口包括重复公开列名/非恒等结果映射、隐藏排序键丢失、动态/百分比切片、WITH TIES、未证明的公开 NOT NULL、复杂 GroupingSets 来源/表达式、多窗口 spec、递归/相关物化 CTE、一般 LATERAL/跨 Task Apply，以及未登记的中间类型。动态/存储侧过滤和非缺省扫描大小策略未恢复。自有优化器保持空接口，不恢复自动成本策略、AQE 或窄链融合。
+
+以下表格是表达式/转换/Worker 的语义与源码目录，须与上述新链准入条件共同解释，不能将某个转换器存在或历史验证记录视为其所有组合已通过新物理链。
 
 ## 支持范围与源码坐标
 

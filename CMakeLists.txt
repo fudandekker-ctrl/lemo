@@ -419,6 +419,11 @@ if(BUILD_TESTING)
   add_test(NAME pg_gateway COMMAND pg_gateway_test)
   set_tests_properties(pg_gateway PROPERTIES TIMEOUT 30)
 
+  add_executable(native_physical_contract_test tests/plan/physical_contract_test.cpp)
+  target_link_libraries(native_physical_contract_test PRIVATE cspark_master_planning)
+  add_test(NAME native_physical_contract COMMAND native_physical_contract_test)
+  set_tests_properties(native_physical_contract PROPERTIES TIMEOUT 30)
+
   add_executable(native_query_test tests/plan/native_query_test.cpp)
   target_link_libraries(native_query_test PRIVATE cspark_query_plan)
   add_test(NAME native_query_contract COMMAND native_query_test)

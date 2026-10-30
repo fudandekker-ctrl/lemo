@@ -26,11 +26,16 @@ struct LowerContext : VisitContext {
         require(next_rdd < std::numeric_limits<uint64_t>::max(), "RDD identity exhausted");
         const auto &output = node.outputs().front();
         PhysicalRDD rdd; rdd.id = RddId(next_rdd++); rdd.output = {node.id(), output.port}; rdd.dataset = output.dataset;
+        rdd.concatenated_inputs = node.kind() == PhysicalNodeKind::UnionAll;
         rdd.partitions = std::move(domain); rdd.source = source; rdd.source_partitions = std::move(splits);
         for (const auto &input : node.inputs()) {
             PhysicalRDDDependency dependency;
             dependency.port = input.port; dependency.parent = graph.outputs.at(input.producer);
             dependency.producer = input.producer; dependency.kind = dependency_kind;
+            if (node.kind() == PhysicalNodeKind::BroadcastJoin)
+                dependency.replicated_input = input.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port;
+            if (node.kind() == PhysicalNodeKind::RangeRoute)
+                dependency.replicated_input = input.port == node.inputs()[1].port;
             if (dependency_kind != DependencyKind::Narrow) dependency.exchange = node.id();
             rdd.inputs.push_back(std::move(dependency));
         }
@@ -52,6 +57,14 @@ public:
         c.add(node, std::move(domain), source.id, std::move(splits));
     }
     void visit(const EmptyNode &node, VisitContext &context) override { get(context).add(node, {0}); }
+    void visit(const ValuesNode &node, VisitContext &context) override {
+        if (node.inputs().empty()) get(context).add(node, {0});
+        else unary(node, context);
+    }
+    void visit(const GeneratorNode &node, VisitContext &context) override {
+        if (node.inputs().empty()) get(context).add(node, {0});
+        else unary(node, context);
+    }
     void visit(const SingleRegionNode &node, VisitContext &context) override {
         if (node.parameters().reason != SingleRegionReason::SourceFree || !node.inputs().empty())
             throw PhysicalCapabilityUnavailable("RDD lowering only supports source-free SingleRegion");
@@ -61,14 +74,74 @@ public:
     void visit(const SortNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const LimitNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const CompleteAggregateNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const PartialAggregateNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const MergeAggregateNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const FinalAggregateNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const DistinctNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const OrderedDistinctNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const GroupingSetsAggregateNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const WindowNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const RangeBoundsNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const RangeRouteNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        require(c.parent(node, 1).partitions == std::vector<uint32_t>{0}, "Range Bounds domain is incomplete");
+        c.add(node, c.parent(node, 0).partitions);
+    }
+    void visit(const ClosedSubqueryNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        for (size_t side = 0; side < node.inputs().size(); ++side)
+            require(c.parent(node, side).partitions == std::vector<uint32_t>{0},
+                "closed subquery requires complete Single parents");
+        c.add(node, {0});
+    }
+    void visit(const SharedBoundaryNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const SharedReadNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const TopNNode &node, VisitContext &context) override {
+        if (node.parameters().slice.role != SliceRole::GlobalFinal || node.parameters().order.scope != OrderScope::Global)
+            throw PhysicalCapabilityUnavailable("local-candidate TopN partitions are not connected");
+        unary(node, context);
+    }
+    void visit(const SingleJoinNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        require(c.parent(node, 0).partitions == std::vector<uint32_t>{0} &&
+            c.parent(node, 1).partitions == std::vector<uint32_t>{0}, "Single Join requires complete Single parents");
+        c.add(node, {0});
+    }
+    void visit(const SetOperationNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        require(c.parent(node, 0).partitions == std::vector<uint32_t>{0} &&
+            c.parent(node, 1).partitions == std::vector<uint32_t>{0}, "Set operation requires complete Single parents");
+        c.add(node, {0});
+    }
+    void visit(const UnionAllNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        size_t count = 0;
+        for (size_t side = 0; side < node.inputs().size(); ++side) count += c.parent(node, side).partitions.size();
+        require(count && count <= 10000, "Union partition count limit");
+        std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
+        c.add(node, std::move(domain));
+    }
     void visit(const HashPartitionedJoinNode &node, VisitContext &context) override {
         auto &c = get(context);
         require(c.parent(node, 0).partitions == c.parent(node, 1).partitions, "Join partition domains differ");
         c.add(node, c.parent(node).partitions);
     }
+    void visit(const BroadcastJoinNode &node, VisitContext &context) override {
+        auto &c = get(context); const auto &spec = node.parameters();
+        const size_t build = node.inputs()[0].port == spec.build_port ? 0 : 1;
+        const size_t probe = node.inputs()[0].port == spec.probe_port ? 0 : 1;
+        require(c.parent(node, build).partitions == std::vector<uint32_t>{0},
+            "Broadcast build must have one complete logical partition");
+        c.add(node, c.parent(node, probe).partitions);
+    }
     void visit(const ExchangeNode &node, VisitContext &context) override {
         auto &c = get(context); const auto &spec = node.parameters();
         if (spec.mode == ExchangeMode::Gather) { c.add(node, {0}, {}, {}, DependencyKind::Gather); return; }
+        if (spec.mode == ExchangeMode::Broadcast) { c.add(node, {0}, {}, {}, DependencyKind::Broadcast); return; }
+        if (spec.mode == ExchangeMode::Range) {
+            std::vector<uint32_t> domain(spec.buckets); std::iota(domain.begin(), domain.end(), 0);
+            c.add(node, std::move(domain), {}, {}, DependencyKind::RangeExchange); return;
+        }
         if (spec.mode != ExchangeMode::Hash)
             throw PhysicalCapabilityUnavailable("RDD lowering only supports Hash/Gather Exchange");
         std::vector<uint32_t> domain(spec.buckets); std::iota(domain.begin(), domain.end(), 0);

@@ -9,7 +9,10 @@ namespace cspark {
 
 struct PhysicalBuildOptions {
     uint32_t buckets = 2;
+    JoinStrategy join_strategy = JoinStrategy::Shuffle;
     NativeOptimizerOptions optimizer;
+    bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
+    bool state_aggregates = false; // Explicit phase construction; no optimizer rule.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 enum class NativeBindingDirection { Input, Output };
@@ -36,6 +39,10 @@ struct NativeRegionInfo {
     physical::PhysicalOutputs outputs;
     std::vector<NativeRegionInput> inputs;
     std::vector<NativeValueBinding> bindings; // Repeated values/slots are retained.
+    bool source_leaf_inputs = false; // Explicit closed region inputs, not root children.
+    std::vector<physical::AggregateStateSignature> state_signatures;
+    std::optional<physical::PhysicalNodeKind> aggregate_phase;
+    std::optional<physical::GroupingSetsSpec> grouping_sets;
 };
 struct NativePhysicalSource {
     physical::SourceId source;
