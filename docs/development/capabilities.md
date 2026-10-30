@@ -6,12 +6,12 @@
 
 当前公共类型 19 种，BoundPlan 图格式最高 v7、LocalPlan 最高 v70、Task最高v20（旧局部图沿v5）、ExecutionPlan v13。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
-可选 `cspark.native_planning` 路径单独限定为一个直接来源或最多 32 个直接来源的 INNER/LEFT/RIGHT/FULL Join 树、受限表达式/参数；有资格用Hash，其他准入条件用原生完整Gather，
+默认 `cspark.native_planning=on` 路径限定为一个直接来源或最多 32 个直接来源的 INNER/LEFT/RIGHT/FULL Join 树、受限表达式/参数；有资格用Hash，其他准入条件用原生完整Gather，
 及其上方 GROUP BY、plain COUNT/SUM/MIN/MAX/AVG、HAVING。具备状态合同的 COUNT、
 数值 SUM/AVG 和固定宽度 MIN/MAX 在未证明组共同定位时使用 partial→Hash/Gather→final；
 若普通分组键继承 INNER Join Hash 键，优先将完整聚合融合在 Join 消费 Stage，
 省去第二次 Exchange 和状态拆分。其他聚合保留完整组
-Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。SUM/AVG 输出需显式适配类型。
+Hash 或全局 Gather，变长 MIN/MAX 首片不拆状态。普通 AVG 为 DOUBLE，整数 SUM 采用已登记的 NUMERIC(38,0) 公开边界。
 单源扫描/过滤/投影为单 Stage；分组/全局聚合复用状态合并或完整聚合路径，通常为两 Stage，
 无来源的常量空结果或聚合为单完整 Task。单源使用独立 Native Query v4，旧双源 v1/v2/v3 不变，
 见[单源接入记录](../work-items/native-single-source.md)。
@@ -45,7 +45,7 @@ NULL等价和bag次数由DuckDB原生集合执行，不套UNION ALL拼接或单�
 Native Query v10 接入常用排名 row_number/rank/dense_rank 和 ROWS 窗口 COUNT/SUM/MIN/MAX/AVG，
 可组合 Join、分组后窗口、派生过滤、CTE 及排序切片。可证明分区键走 HashWindow，整分区到单桶后
 由 DuckDB 本地排序/计算；无分区/未证明规格使用 Gather，不切分全局排名。
-多规格切分受现有中间类型合同限制，必要时完整 Gather；SUM/AVG 仍需适配可交付输出类型。
+多规格切分受现有中间类型合同限制，必要时完整 Gather；结果类型由统一 Binder 决定，非公共内核类型仍需显式 CAST。
 Native Query v11 增加有序默认/无偏移 RANGE、带整数偏移 GROUPS、EXCLUDE 四模式及
 percent_rank/cume_dist；窗口DISTINCT仍未开放。
 新语义实际图需格式9/Task15，旧窗口仍格式8/Task14，见[窗口记录](../work-items/native-window.md)
@@ -119,8 +119,8 @@ Native Query v16补COUNT2..100参数和REGR_COUNT，聚合DISTINCT/FILTER与plai
 REGR_COUNT是公开结果宽度兼容映射，见[COUNT记录](../work-items/native-aggregate-expressions.md#count参数向量与regr_count)。
 该路径使用固定 DuckDB 2.0.0，融合完整聚合需格式 4/Task v10，
 状态片段需 Task v9，完整分组 Hash 沿用 v8，
-其他原生片段沿用 v6/v7，默认关闭，
-不自动继承下表全部默认路径能力；完整准入和限制见[原生入口](../design/frontend.md#原生-query-入口)，
+其他原生片段按实际图要求选择版本。原生入口现为新业务默认；
+下表保留的 LocalPlan 版本说明历史描述和既有执行合同，不自动构成原生准入；完整准入和限制见[原生入口](../design/frontend.md#原生-query-入口)，
 验收见[聚合记录](../work-items/pg-native-aggregate-gather.md)及
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
 [分段聚合记录](../work-items/pg-native-partial-aggregate.md)及

@@ -68,7 +68,7 @@ def main():
 
     def query(name, mode='', endpoint=None, operation=None, revision=None, success=True, native=False):
         command = ['internal-sql', endpoint or ep, warehouse, root / name,
-                   '--table', 'orders', '--bound-plan', plan(name, revision, source if mode else None, native=native)]
+                   '--table', 'orders', '--bound-plan' if native else '--historical-bound-plan', plan(name, revision, source if mode else None, native=native)]
         if mode:
             command += ['--write', mode, '--operation', operation or name, '--input', source]
         if revision:
@@ -96,7 +96,7 @@ def main():
         query('append-one', 'append')
         assert head() == 2 and bag(query('read-one')) == expected
         run(['internal-sql', ep, warehouse, root / 'reject-stale-plan', '--table', 'orders',
-             '--bound-plan', old_plan, '--worker', workers[0].endpoint], False)
+             '--historical-bound-plan', old_plan, '--worker', workers[0].endpoint], False)
         assert 'snapshot' in (root / f'command-{seq}.log').read_text().lower()
         assert not (root / 'reject-stale-plan').exists()
         assert not bag(query('read-empty-history', revision=1))
@@ -134,7 +134,7 @@ def main():
         with CommitFaultProxy(ep, after_commit=True) as proxy:
             proxy.hold_reply = True
             command = [str(binary), 'internal-sql', proxy.endpoint, str(warehouse), str(root / 'killed-writer'),
-                       '--table', 'orders', '--bound-plan', str(plan('killed-writer', input_file=source)), '--write', 'append',
+                       '--table', 'orders', '--historical-bound-plan', str(plan('killed-writer', input_file=source)), '--write', 'append',
                        '--operation', 'killed-writer', '--input', str(source)]
             for worker in workers:
                 command += ['--worker', worker.endpoint]

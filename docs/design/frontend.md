@@ -4,10 +4,12 @@
 
 ## 1. 目标和边界
 
-**原生 Query 首片已接通，整体迁移未完成：** [DuckDB 规划复用方案](duckdb-distributed-planning.md)
-已有显式开关 `cspark.native_planning=on`，在 analyze/rewrite 后、业务 `standard_planner`
-前交接受限 Query，见[实现与验证](../work-items/pg-native-query.md)。默认仍关闭；
-以下原 Plan 调用链描述默认路径，不表示已替换全部 SQL 能力。
+业务查询默认从 analyze/rewrite 后、业务 `standard_planner` 前交接 owned Query，
+统一进入固定 DuckDB Binder/Planner；PG 的 PlannedStmt 只承载权限、Describe 和 Portal 元数据。
+`cspark.native_planning` 默认 `on`。关闭时不再为新业务查询生成旧物理计划；
+有效的既有 native generic 缓存继续按其载荷执行，失效或需要重新规划时仍受新准备门禁。
+非业务系统查询保留 PG planner。默认切换、历史入口隔离和验收状态见
+[整体迁移](../work-items/native-planning-completion.md)，不由入口切换推断全部迁移完成。
 
 ### 原生 Query 入口
 
@@ -22,8 +24,9 @@
 在各源文件或 Join 分区生成局部状态，按组 Hash 或全局 Gather 后由 DuckDB 合并并 finalize，
 再执行原 HAVING/投影。不具备条件的聚合保持完整组 Hash 或单 Task Gather；
 文本/BLOB 等变长 MIN/MAX 保留完整路径。单源聚合因此使用两个 Stage（源分区计算及完整组/状态合并）；
-优化后无来源的空结果/标量聚合可由一个完整 Task 执行。SUM/AVG 须显式转换到
-可交付类型，NUMERIC 输出须固定精度/标度。DISTINCT/FILTER及Grouping Sets现已接通，详见下文。
+优化后无来源的空结果/标量聚合可由一个完整 Task 执行。公共结果由统一 Binder 定型：
+普通 AVG 为 DOUBLE，整数 SUM 使用已登记的 NUMERIC(38,0) 公开边界；其他非公共内核结果仍须显式 CAST，
+NUMERIC 输出须固定精度/标度。DISTINCT/FILTER及Grouping Sets现已接通，详见下文。
 SEMI/ANTI 等其他 Join 前端、RLS/lateral 和写入仍明确拒绝，
 不回退到原规划器。`cspark.partitions` 在该路径须为 1..4096。
 
@@ -180,7 +183,7 @@ adapter 复用窄值描述承载来源、字段、比较和投影，采用独立
 再经公共 Binder/Planner、完整图自动切分及现有 Stage/Task。PG 和 frontend 不链接 DuckDB。
 原生 v2/v3/v4/v5/v6/v7/v8 独立校验形状、字段身份和声明签名；表达式定型由 DuckDB Binder 完成。
 缓存模板使用类型化 NULL，保存的 PG Query 只留在 PG 内部；每次 Bind 重建值载荷并校验结果签名。
-旧 BoundPlan lowering 显式拒绝原生标记，尚未宣布 BoundPlan 或默认入口退出。
+旧 BoundPlan lowering 显式拒绝原生标记；旧保存值仅在明确的历史入口读取/编译，不作为正常业务编译失败后的后备。
 验证与限制见[表达式和参数记录](../work-items/pg-native-expressions-parameters.md)及
 [聚合 Gather 记录](../work-items/pg-native-aggregate-gather.md)及
 [分组 Hash 记录](../work-items/pg-native-grouped-hash.md)及
@@ -190,10 +193,10 @@ adapter 复用窄值描述承载来源、字段、比较和投影，采用独立
 
 ### 原生规划诊断与 Explain
 
-`cspark.native_planning` 是新计划的显式路径选择：`on` 强制原生，`off` 使用既有路径，默认仍为 `off`。
-两条路径在 analyze 阶段分别执行原生准备与既有 Query 转换；因此不能在 master 编译失败后
-捕获异常、重用同一载荷切换旧规划器。未支持的形状明确拒绝；权限错误、固定来源漂移和执行错误
-也不触发跨路径重提。缓存的原生计划继续按载荷标记解释，Execute 时关闭 GUC 不改变它的用途。
+`cspark.native_planning` 默认 `on`，所有新业务准备使用同一原生 Analyzer；`off` 拒绝新业务准备，
+不选择旧规划器。未支持的形状、权限错误、固定来源漂移和执行错误均不触发跨路径重提。
+有效的缓存原生 generic 计划继续按载荷执行；缓存失效或 custom-plan 重新规划时仍需开启原生准备。
+非业务系统查询不受该业务准备门禁影响。
 
 PG 原生入口对形状、参数和聚合资格给出阶段与稳定拒绝代码；master 的
 `NativeQueryPlanningError` 为已明确分类的计划拒绝保留 phase、code 和原始 reason。

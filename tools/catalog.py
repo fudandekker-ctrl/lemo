@@ -100,9 +100,9 @@ def resolve(config, source, binary, extensions):
             'catalog_table':remote_name if kind=='internal' else None}
 
 
-def execution_args(binding, binary, extensions, plan, job=None, workers=(), partitions=2):
+def execution_args(binding, binary, extensions, plan, job=None, workers=(), partitions=2, historical=False):
     command = [str(binary), 'sql', str(job)] if job else [str(binary),'explain']
-    command += ['--bound-plan',str(plan),'--storage',binding['storage'],'--extensions',str(extensions),
+    command += ['--historical-bound-plan' if historical else '--bound-plan',str(plan),'--storage',binding['storage'],'--extensions',str(extensions),
                 '--partitions',str(partitions)]
     if binding['kind']=='internal':
         command += ['--catalog',binding['catalog_endpoint'],'--catalog-table',binding['catalog_table']]
@@ -129,22 +129,25 @@ def main():
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--extensions', type=Path, default=ROOT/'.deps/duckdb_extensions')
     parser.add_argument('--output', required=True, type=Path, help='Fresh evidence directory')
-    parser.add_argument('--bound-plan',type=Path,help='Already bound owned plan; no SQL compilation')
+    plans = parser.add_mutually_exclusive_group()
+    plans.add_argument('--bound-plan',type=Path,help='Native owned plan; no SQL compilation')
+    plans.add_argument('--historical-bound-plan',type=Path,help='Explicit historical artifact execution')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--worker', action='append', default=[])
     parser.add_argument('--partitions',type=int, default=2)
     args = parser.parse_args()
-    if args.execute and (not args.bound_plan or not args.worker):
+    bound_plan = args.bound_plan or args.historical_bound_plan
+    if args.execute and (not bound_plan or not args.worker):
         parser.error('--execute requires a bound plan and Worker endpoints')
     args.output.mkdir(parents=True, exist_ok=False)
     config_text = sys.stdin.read() if str(args.config) == '-' else args.config.read_text()
     binding = resolve(json.loads(config_text), args.table, args.binary.resolve(), args.extensions.resolve())
     (args.output/'binding.json').write_text(json.dumps(binding,indent=2)+'\n')
-    if args.bound_plan:
+    if bound_plan:
         plan = args.output/'plan.bound'
-        plan.write_bytes(args.bound_plan.resolve().read_bytes())
+        plan.write_bytes(bound_plan.resolve().read_bytes())
         subprocess.run(execution_args(binding,args.binary.resolve(),args.extensions.resolve(),plan,
-                                     args.output/'query' if args.execute else None,args.worker,args.partitions),check=True)
+                                     args.output/'query' if args.execute else None,args.worker,args.partitions,historical=bool(args.historical_bound_plan)),check=True)
     print(json.dumps({'binding':str(args.output/'binding.json'), 'kind':binding['kind'],
                       'pg_relation':'"'+binding['mapping']['pg_schema'].replace('"','""')+'"."'+binding['mapping']['pg_relation'].replace('"','""')+'"'}))
 

@@ -61,7 +61,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
+    'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
@@ -78,7 +78,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-set-scope','native-analyzer','native-lifecycle','native-with-ties','native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-default','native-set-scope','native-analyzer','native-lifecycle','native-with-ties','native-sql-udf','native-generators','native-query','native-values','native-relations','native-subqueries','conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -364,6 +364,26 @@ def main():
         timing_phase('scenario_execution')
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case=='native-default':
+            assert query('SHOW cspark.native_planning')==[['on']]
+            assert query('SELECT 1')==[['1']]
+            query('SET plan_cache_mode=force_generic_plan')
+            query('PREPARE native_default_cached(bigint) AS SELECT count(*) FROM business.orders WHERE user_id>$1')
+            assert query('EXECUTE native_default_cached(997)')==[['2']]
+            before=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
+            assert before['Planning Path']=='native' and before['Fallback'].startswith('disabled'),before
+            query('SET cspark.native_planning=off')
+            assert query('EXECUTE native_default_cached(998)')==[['1']]
+            after=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
+            assert after['Planning Path']=='native' and after['Distributed Plan']==before['Distributed Plan'],after
+            for sql in ['SELECT count(*) FROM business.orders','PREPARE native_default_denied AS SELECT count(*) FROM business.orders']:
+                failed(sql,'0A000')
+            assert query('SELECT 1')==[['1']]
+            query('SET cspark.native_planning=on; DEALLOCATE native_default_cached; SET plan_cache_mode=auto')
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+            (root/'native-default.json').write_text(json.dumps({'default':'on','off_new_business_refused':True,'cached_generic_native_preserved':True,'system_sql_preserved':True},indent=2)+'\n')
+            print('PASS default native planning/new preparation fence/cached native Portal',root)
+            return
         if args.case=='native-set-scope':
             query('SET cspark.native_planning=on')
             prefix='WITH x AS MATERIALIZED (SELECT user_id AS k FROM business.orders WHERE user_id<$1) '
@@ -1679,7 +1699,7 @@ def main():
                 'WITH q AS MATERIALIZED (SELECT user_id,amount'+native_values_from+') SELECT user_id,lag(amount,1,99::BIGINT) OVER '+native_values_over+' AS n FROM q',
                 'SELECT user_id,first_value(amount) OVER '+native_values_over+' AS n'+native_values_from+' EXCEPT ALL SELECT user_id,first_value(amount) OVER '+native_values_over+' AS n FROM business.native_empty',
                 'SELECT l.user_id,r.amount,lead(r.amount,1,99::BIGINT) OVER (PARTITION BY l.user_id ORDER BY l.amount,r.amount NULLS FIRST) AS n FROM business.orders l JOIN business.native_values r ON l.user_id=r.user_id WHERE l.user_id<3',
-                'SELECT user_id,n,last_value(n) OVER (ORDER BY user_id NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_n FROM (SELECT user_id,count(*) AS n'+native_values_from+' GROUP BY ROLLUP(user_id)) q']
+                'SELECT user_id,n,last_value(n) OVER (ORDER BY user_id NULLS LAST,n ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_n FROM (SELECT user_id,count(*) AS n'+native_values_from+' GROUP BY ROLLUP(user_id)) q']
             for native_values_body in native_values_cases:
                 native_advanced_check(native_values_body)
                 native_values_wire=query('SELECT cspark_compile('+literal(native_values_body)+')')[0][0]
@@ -2121,11 +2141,12 @@ def main():
             assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected))
             stats=dict(item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())
             assert stats['executor_entries']=='0' and stats['custom_scan_plans']=='0',stats
-            query('SET cspark.native_planning=off');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
-            legacy_explain='\n'.join(row[0] for row in query('EXPLAIN SELECT COUNT(*) FROM business.orders'))
-            assert 'Planning Path: legacy' in legacy_explain and 'Distributed Plan:' not in legacy_explain,legacy_explain
-            legacy_json=json.loads(query('EXPLAIN (FORMAT JSON, ANALYZE) SELECT COUNT(*) FROM business.orders')[0][0])[0]
-            assert legacy_json['Planning Path']=='legacy' and legacy_json['Actual Rows']==1 and 'Distributed Plan' not in legacy_json,legacy_json
+            query('SET cspark.native_planning=off')
+            for denied in ['SELECT COUNT(*) FROM business.orders','EXPLAIN SELECT COUNT(*) FROM business.orders','EXPLAIN (FORMAT JSON, ANALYZE) SELECT COUNT(*) FROM business.orders']:
+                failed(denied,'0A000')
+            assert query('SELECT 1')==[['1']]
+            query('SET cspark.native_planning=on')
+            assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
             print('PASS native PG Query -> DuckDB nodes -> automatic Hash Stages; ACL/cache/Describe/Portal',flush=True)
             return
         if args.case=='network-frontend-boundaries':

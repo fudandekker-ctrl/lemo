@@ -1,5 +1,6 @@
 #include "cspark/transport/server.hpp"
 #include "grpc_detail.hpp"
+#include <iostream>
 
 namespace cspark {
 namespace fs = std::filesystem;
@@ -164,8 +165,18 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         wire::ArtifactChunk chunk;
         bool held = false;
         std::atomic<bool> cancelled{false};
+        bool trace=false;
+        void trace_phase(const char *phase) const {
+            if(!trace)return;
+            static std::mutex trace_mutex;std::lock_guard<std::mutex> lock(trace_mutex);
+            std::clog<<"artifact_server phase="<<phase<<" endpoint="<<std::quoted(owner.address.str())
+                <<" incarnation="<<std::quoted(owner.session)<<" key="<<std::quoted(key.substr(0,128))
+                <<" steady_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()<<'\n';
+        }
         FileStream(Impl &server, const wire::ArtifactRequest &request)
             : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
+            const char *setting=std::getenv("CSPARK_TRACE_ARTIFACT_PHASES");trace=setting && !std::strcmp(setting,"1");
+            trace_phase("entry");
             if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});
                 return;
@@ -177,6 +188,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "file dispatch queue full"});
         }
         void next(bool initial) {
+            if(initial)trace_phase("first_dispatch");
             try {
                 if (cancelled || owner.stopping) {
                     Finish({grpc::StatusCode::CANCELLED, "artifact transfer cancelled"}); return;

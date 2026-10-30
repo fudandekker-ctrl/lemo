@@ -699,10 +699,11 @@ struct NetworkCoordinator::Impl {
         intervals.record("final_fetch", phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
+        const bool ordered_result=(result_stage.native_fragment && result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort) || (result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}));
         const auto output = prepare_publication ? finish_remote_table(results, table_output_schema(result_stage)) :
             (table_mode ? finish_table(results, table_output_schema(result_stage)) :
                 (remote_result ? finish_remote_partitioned() :
-                    (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port,result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;})))));
+                    (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port,ordered_result))));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final

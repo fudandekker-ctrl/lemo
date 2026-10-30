@@ -27,12 +27,16 @@ struct Entry {
     std::chrono::steady_clock::time_point used;
 };
 }
-std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data) {
+std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data, RpcLookupTrace *trace) {
     static std::mutex mutex;
     static std::map<std::string, Entry> channels;
+    const auto entered=std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(mutex);
+    const auto acquired=std::chrono::steady_clock::now();
+    if(trace)trace->lock_wait_ms=std::chrono::duration_cast<std::chrono::milliseconds>(acquired-entered).count();
     const auto key = endpoint.str() + (data ? "/data" : "/control");
     auto found = channels.find(key);
+    if(trace)trace->cache_hit=found!=channels.end()?1:0;
     if (found != channels.end()) {
         found->second.used = std::chrono::steady_clock::now();
         return found->second.stub;
@@ -42,7 +46,10 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
         auto oldest = std::min_element(channels.begin(), channels.end(), [](const auto &a, const auto &b) {
             return a.second.used < b.second.used;
         });
+        if(trace)trace->evicted_endpoint=oldest->first.substr(0,256);
+        const auto eviction_started=std::chrono::steady_clock::now();
         channels.erase(oldest);
+        if(trace)trace->eviction_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-eviction_started).count();
     }
     grpc::ChannelArguments arguments;
     arguments.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
@@ -52,8 +59,10 @@ std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool d
     arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
+    const auto create_started=std::chrono::steady_clock::now();
     std::shared_ptr<wire::Transport::Stub> stub = wire::Transport::NewStub(
         grpc::CreateCustomChannel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments));
+    if(trace)trace->create_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-create_started).count();
     channels.emplace(key, Entry{stub, std::chrono::steady_clock::now()});
     return stub;
 }

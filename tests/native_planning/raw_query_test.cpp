@@ -1,6 +1,10 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/optimizer.hpp"
+#include "cspark/native_planning/range.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <algorithm>
@@ -40,6 +44,21 @@ void optimizer_options() {
         check(execute(sql,options)==std::vector<std::string>({"1","2"}),"TopN setting changed raw query result");
         check(plan.strategy_reason.find(enabled?"top-n=on":"top-n=off")!=std::string::npos,"raw compiler lost effective optimizer diagnostics");
     }
+}
+void terminal_range() {
+    TableDefinition source;source.schema={{1,"k",{},true},{2,"v",{TypeKind::Varchar},true}};source.files={"/missing/range-a.parquet","/missing/range-b.parquet"};const TableCatalog fixed{{"events",source}};
+    const auto plan=compile_native_sql("SELECT v AS label,k AS original_key FROM events ORDER BY k DESC NULLS FIRST,v ASC NULLS LAST",fixed,3);
+    check(plan.stages.size()==4 && plan.stages.back().native_fragment->partitioning.scope==NativePartitionScope::RangeSort && plan.stages.back().tasks.size()==3,"terminal RangeSort did not preserve four-stage ordered layout");
+    size_t roles=0;for(const auto &stage:plan.stages)if(stage.native_fragment->range){++roles;check(native_task_protocol(*stage.native_fragment)==28,"Range graph bypassed Task28 gate");duckdb::DuckDB db(nullptr);duckdb::Connection receiver(db);check(bool(restore_native_task_plan(receiver,*stage.native_fragment).root),"fresh Range fragment restore failed");}
+    check(roles==3 && plan.stages.back().native_fragment->output_schema.size()==2 && plan.stages.back().native_fragment->output_schema[0].name=="label","range roles or public projection changed");
+    auto forged=*plan.stages.back().native_fragment;forged.range->keys[0].descending=!forged.range->keys[0].descending;bool rejected=false;try{duckdb::DuckDB db(nullptr);duckdb::Connection receiver(db);(void)restore_native_task_plan(receiver,forged);}catch(const std::exception &){rejected=true;}check(rejected,"Range metadata forged actual order flags");
+    const auto &route=*plan.stages[2].native_fragment;duckdb::DuckDB db(nullptr);duckdb::Connection receiver(db);
+    receiver.context->RunFunctionInTransaction([&]{auto genuine=native_range_bucket_function(duckdb::LogicalType::BIGINT);duckdb::ScalarFunction fake(genuine.GetName(),{duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT,duckdb::LogicalType::BOOLEAN,duckdb::LogicalType::BOOLEAN},duckdb::LogicalType::BIGINT,[](duckdb::DataChunk &,duckdb::ExpressionState &,duckdb::Vector &){});duckdb::CreateScalarFunctionInfo info(std::move(fake));duckdb::Catalog::GetSystemCatalog(*receiver.context).CreateFunction(*receiver.context,info);});
+    rejected=false;try{(void)restore_native_task_plan(receiver,route);}catch(const std::exception &){rejected=true;}check(rejected,"same private function name impersonated registered Range factory");
+    auto single=fixed;single["events"].files.resize(1);
+    const auto complete=compile_native_sql("SELECT k FROM events ORDER BY k",single,3);
+    for(const auto &stage:complete.stages)check(!stage.native_fragment->range,"single complete parent acquired unnecessary Range stages");
+    const auto nested=compile_native_sql("SELECT * FROM (SELECT * FROM events ORDER BY k LIMIT 5) q WHERE k>0",fixed,3);for(const auto &stage:nested.stages)check(!stage.native_fragment->range,"derived ORDER unexpectedly acquired terminal Range contract");
 }
 void terminal_topn() {
     TableDefinition source;source.schema={{1,"k",{},true}};
@@ -198,4 +217,4 @@ void contracts() {
     auto ambiguous=fixed;ambiguous.emplace("EVENTS",source);rejected("SELECT * FROM events",ambiguous);
 }
 }
-int main(){try{contracts();scan_partitions();optimizer_options();terminal_topn();auto_join_selection();join_strategies();computed_join_keys();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{contracts();scan_partitions();optimizer_options();terminal_range();terminal_topn();auto_join_selection();join_strategies();computed_join_keys();std::cout<<"PASS raw native SQL admission, fixed binding and Task execution\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

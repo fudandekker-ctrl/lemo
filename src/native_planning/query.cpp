@@ -937,7 +937,7 @@ ExecutionPlan finish_query(d::Connection &connection,NativeLogicalPlan &plan,con
         result.result_stage=1;result.stages.push_back(std::move(stage));
         result.strategy_reason=outer_reason;
     } else if(terminal_order)
-        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,false,strategy,join_selector);
+        result=lower_native_order(connection,plan,active_sources,output_schema,buckets,false,strategy,join_selector,true);
     else if(!legacy || legacy->native_query_version>=9)
         result=lower_native_query(connection,plan,active_sources,output_schema,buckets,strategy,join_selector);
     else if(!legacy->native_order.empty() || legacy->native_has_slice)

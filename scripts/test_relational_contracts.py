@@ -67,7 +67,7 @@ def main():
                     assert rejected.returncode and not bad.exists(),invalid
                     assert 'output binding mismatch' in rejected.stderr, rejected.stderr
             for strategy in ('shuffle','broadcast-right'):
-                options=['--bound-plan',str(path),'--join-strategy',strategy]
+                options=['--historical-bound-plan',str(path),'--join-strategy',strategy]
                 for name,file in paths.items():options+=['--table',name+'='+str(file)]
                 run(str(i)+'-'+strategy,query,options)
         fixture=Fixture(root/'catalog-fixture',binary)
@@ -81,7 +81,7 @@ def main():
                         str(args.extensions.resolve()),str(right)],env=env,check=True,timeout=30)
         fixed=root/'fixed.bound';make_plan('fixed',left,right,fixed)
         fixture.advance()
-        options=['--bound-plan',str(fixed),'--catalog',fixture.endpoint,
+        options=['--historical-bound-plan',str(fixed),'--catalog',fixture.endpoint,
                  '--catalog-table','inventory=sales.inventory','--external-iceberg','payments','--extensions',str(args.extensions.resolve())]
         run('fixed-old-heads','SELECT 4::INTEGER stock,8::DECIMAL(38,0) total,1::BIGINT n',options)
         print('PASS owned Join projection/group/global, filters, self Join, NULL/empty, Hash/Broadcast and fixed snapshots',root)

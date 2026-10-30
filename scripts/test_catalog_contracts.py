@@ -101,7 +101,7 @@ def main():
             plan=make_plan(args.plan_fixture,shape,source,root/(name+'.bound'))
             job=root/('query-'+name)
             with (root/(name+'.log')).open('w') as log:
-                subprocess.run(execution_args(binding,binary,extensions,plan,job,endpoints,4),stdout=log,stderr=log,check=True,timeout=30,env=env)
+                subprocess.run(execution_args(binding,binary,extensions,plan,job,endpoints,4,historical=True),stdout=log,stderr=log,check=True,timeout=30,env=env)
             actual="SELECT * FROM read_parquet('"+str(job/'result.parquet').replace("'","''")+"')"
             assert db.execute('SELECT count(*) FROM (('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+'))').fetchone()[0]==0,name
             return plan
@@ -125,11 +125,11 @@ def main():
         passed.append('empty internal/external snapshot produces one NULL SUM row')
         wire=plan.read_text()
         bad=root/'wrong-uuid.bound';bad.write_text(wire.replace(b['snapshot']['table_id'],'wrong-uuid'))
-        rejected=subprocess.run(execution_args(b,binary,extensions,bad,root/'bad-query',endpoints),text=True,capture_output=True)
+        rejected=subprocess.run(execution_args(b,binary,extensions,bad,root/'bad-query',endpoints,historical=True),text=True,capture_output=True)
         assert rejected.returncode and not (root/'bad-query/result.parquet').exists()
         assert 'UUID' in rejected.stderr
         bad=root/'wrong-snapshot.bound';bad.write_text(wire.replace(str(b['snapshot']['snapshot_id']),str(bnew['snapshot']['snapshot_id'])))
-        rejected=subprocess.run(execution_args(b,binary,extensions,bad,root/'bad-snapshot-query',endpoints),text=True,capture_output=True)
+        rejected=subprocess.run(execution_args(b,binary,extensions,bad,root/'bad-snapshot-query',endpoints,historical=True),text=True,capture_output=True)
         assert rejected.returncode and 'stale source snapshot' in rejected.stderr
         for fields in ([{'field_id':2,'name':'x','type':'decimal','nullable':True}],
                        [{'field_id':2,'name':'x','type':'int64','nullable':True}]*2):
@@ -150,7 +150,7 @@ def main():
         with (root/'cli.log').open('w') as log:
             subprocess.run([sys.executable,str(ROOT/'tools/catalog.py'),'--config',str(root/'mounts.json'),
                             '--table','lake.sales.payments','--binary',str(binary),'--extensions',str(extensions),
-                            '--output',str(root/'cli'),'--bound-plan',str(cli_plan)],
+                            '--output',str(root/'cli'),'--historical-bound-plan',str(cli_plan)],
                            stdout=log,stderr=log,check=True,timeout=30,env=env)
         assert (root/'cli/binding.json').exists() and (root/'cli/plan.bound').exists()
         passed.append('CLI resolve/owned-plan EXPLAIN and retained source evidence')

@@ -67,3 +67,46 @@ NetworkServer可接受同一endpoint，32个新独立连接全部命中第二inc
 此前typed_execution两次外部源读取分别报CANCELLED和unknown-or-retired，后续带trace一轮通过；
 上述probe仅证明一个可造成错误路由的端点漏洞，尚未证明它是这两次失败的根因。
 不以单轮通过关闭该诊断，也不通过提高超时或放宽断言取得通过。
+
+## 短命来源 depot / Channel 缓存诊断
+
+`20261030T000728Z-92341539` 的native PG长case在尚未注入相关故障的源输入读取中，
+1329字节artifact于3004ms、收到0字节、watchdog_expired=1失败；endpoint为127.0.0.1:50010，
+来源为 `runs/pg-resident-2byrcs_i/coordinator.log:8590`。这不是已证明的文件缺失、
+REUSEPORT回归或恢复权威问题。协调器先启动depot并publish，再派Task；cleanup才stop/join。
+
+当前 `RpcClient::download` 在cache lookup之前启动原3秒进度watchdog，
+`rpc_pool.cpp::stub_for`在全局锁内执行128项LRU淘汰与Channel创建。
+失败诊断现区分lookup开始/完成、锁等待、cache hit/miss、淘汰endpoint与耗时、
+Channel创建、同步Download reader创建、首次Read完成及首次数据时刻；只输出有界元数据。
+没有调用额外WaitForInitialMetadata、预热连接或改变Channel持有/销毁顺序。
+同步Read隐式处理header，因此该阶段不伪称独立header回调。
+`CSPARK_TRACE_ARTIFACT_PHASES=1`仅供诊断fixture选用，服务端才记录entry/首次dispatch，默认不逐RPC日志。
+
+新增登记 `transport_depot_churn`（`transport_rpc_test --depot-churn-only`）：同一client进程读取160个不同短命depot的
+1329字节artifact并校验内容/身份，跨128项缓存门槛；再复用同一port/client验证16个incarnation。
+每次publish/download/stop/join均沿现实现，保持3000ms、无RPC retry及原reconnect backoff。
+`20261030T001541Z-3a9aae8e`中churn通过（4.09秒），endpoint复用通过（1.20秒）；未复现不自动证明长PG失败已解决。
+
+固定gRPC **1.76.0** 实读 `src/cpp/client/channel_cc.cc::Channel::~Channel`、
+`src/core/lib/surface/channel.cc::grpc_channel_destroy` 的ExecCtx、
+`src/core/client_channel/client_channel.cc::Orphaned` 的异步work_serializer清理、
+`backup_poller.cc` 默认5000ms。它们界定待观察阶段；尚未据此证明LRU析构阻塞或backup poller导致本次失败，
+不通过改轮询间隔、超时、重试或状态权威掩盖未明原因。
+
+### 跨进程诊断补充
+
+同进程churn通过不能覆盖真实master depot / Worker client的隔离运行时。
+新增 `transport_depot_cross_process`（`transport_rpc_test --depot-cross-process-only`）：
+父进程不启动server，以posix_spawn/exec启动同binary专用child，文件ready/stop IPC交接，
+没有fork-after-gRPC或RPC预热。16个child依次占用同endpoint，必须不同incarnation；
+每次先下载1329字节并精确核内容，再校验控制身份，仍3000ms/noRetry。
+失败保留ordinal、endpoint、child日志与已有下载phase诊断；`20261030T002833Z-8bdc075d`通过（5.50秒），未复现原PG故障。
+
+实读1.76.0 `backup_poller.cc:65`：禁用条件为EventEngine client、listener、DNS三实验同时开启；
+`experiments.cc`三者默认true，旧 `client_channel_filter.cc`仍有backup poll调用，
+新 `client_channel.cc` watcher的interested_parties返回nullptr。因此不能单凭默认5000ms
+断言本构建实际依赖backuppoller，也未证明同进程server poller掩盖了问题。
+本fixture只隔离进程拓扑，不改实验配置；通过或失败均须结合真实phase进一步定位。
+
+`20261030T004221Z-0f8008e5`在主机较低负载下，transport_rpc原60000次RPC/60秒限制通过，documentation通过。此前两次同强度超时发生时观测到其他工作树构建/测试竞争；这说明当前制品可在原限制内通过，不据此反推此前PG下载故障也由负载导致。

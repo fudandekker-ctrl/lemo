@@ -15,7 +15,7 @@ def check_bound_execution(binary, root, bound, source, db, expected,
         for line in saved.decode().splitlines():
             if line.startswith('relation '):
                 tables.add(shlex.split(line)[2])
-        command = [binary, 'sql', job, '--bound-plan', bound,
+        command = [binary, 'sql', job, '--historical-bound-plan', bound,
                    '--worker', worker.endpoint, '--partitions', '3', '--join-strategy', 'shuffle']
         for table in sorted(tables):
             command += ['--table', table + '=' + str(source)]

@@ -1,4 +1,5 @@
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/historical_execution.hpp"
 #include "cspark/cli/metadata_execution.hpp"
 #include "cspark/catalog/metadata_client.hpp"
 #include "cspark/frontend/sql.hpp"
@@ -168,11 +169,12 @@ bool run_metadata_cli(int argc, char **argv) {
     }
     require(command == "metadata-sql", "unknown metadata command");
     require(argc >= 8 && (argc - 4) % 2 == 0,
-            "metadata-sql ENDPOINT NEW_JOB --table CATALOG.NS.TABLE (--sql SELECT | --bound-plan FILE) [--input FILE --alias NAME "
+            "metadata-sql ENDPOINT NEW_JOB --table CATALOG.NS.TABLE (--sql SELECT | --bound-plan FILE | --historical-bound-plan FILE) [--input FILE --alias NAME "
             "--write append|overwrite --request-id ID --worker HOST:PORT]");
     MetadataTable table;
     std::string sql, alias = "t", mode, operation;
     fs::path bound_path;
+    bool historical_plan=false;
     std::vector<Endpoint> workers;
     std::vector<fs::path> inputs;
     for (int i = 4; i < argc; i += 2) {
@@ -181,8 +183,9 @@ bool run_metadata_cli(int argc, char **argv) {
             table = parse_table(v);
         else if (k == "--sql")
             sql = v;
-        else if (k == "--bound-plan" && bound_path.empty())
-            bound_path = fs::absolute(v);
+        else if ((k == "--bound-plan" || k == "--historical-bound-plan") && bound_path.empty()) {
+            bound_path = fs::absolute(v);historical_plan=k=="--historical-bound-plan";
+        }
         else if (k == "--alias")
             alias = v;
         else if (k == "--write")
@@ -196,7 +199,7 @@ bool run_metadata_cli(int argc, char **argv) {
         else
             throw std::invalid_argument("unknown metadata SQL option");
     }
-    require(sql.empty() != bound_path.empty(), "exactly one of --sql or --bound-plan required");
+    require(sql.empty() != bound_path.empty(), "exactly one of --sql, --bound-plan or --historical-bound-plan required");
     require(!table.name.empty() && !workers.empty(),
             "table, SQL and at least one Worker required");
     require(mode.empty() || mode == "append" || mode == "overwrite", "invalid write mode");
@@ -219,7 +222,7 @@ bool run_metadata_cli(int argc, char **argv) {
     auto source = inputs.empty() ? definition(read) : discover_parquet_table(inputs);
     TableCatalog sources{{alias, source}};
     auto bound = bound_path.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_path);
-    auto plan = compile_entry_plan(bound, sources, 2);
+    auto plan = historical_plan?compile_historical_saved_plan(bound,sources,2).plan:compile_entry_plan(bound,sources,2);
     if (mode.empty()) {
         NetworkCoordinator coordinator(job, workers);
         std::cout << "result=" << coordinator.execute(plan) << '\n';

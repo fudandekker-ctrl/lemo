@@ -84,7 +84,7 @@ def main():
 
         def query(kind, name, *options, ok=True, native=False):
             mode = 'input' if '--input' in options else ('hudi' if '--read-receipt' in options else hudi_mode)
-            command = [binary, kind, root / name, '--bound-plan', plan(name, mode=mode, native=native)]
+            command = [binary, kind, root / name, '--bound-plan' if native else '--historical-bound-plan', plan(name, mode=mode, native=native)]
             for worker in workers:
                 command += ['--worker', worker.endpoint]
             return run(command + list(options), ok)
@@ -99,10 +99,12 @@ def main():
             assert bag(root / 'raw-native-read/result.parquet') == bag(source)
             # New plan-input boundaries fail before creating a job or publishing data.
             raw_plan = plan('raw-validation', mode='input')
+            run([binary, 'file-sql', root / 'normal-history-refused', '--input', source, '--bound-plan', raw_plan, '--worker', workers[0].endpoint], ok=False, error='native query')
+            assert not (root / 'normal-history-refused').exists()
             for name, query_options, error in [
                 ('both-query-modes', ['--bound-plan', raw_plan, '--sql', 'SELECT * FROM t'], 'exactly one'),
                 ('no-query-mode', [], 'exactly one'),
-                ('stale-plan-schema', ['--bound-plan', plan('wrong-schema', mode='scalars')], 'schema')]:
+                ('stale-plan-schema', ['--historical-bound-plan', plan('wrong-schema', mode='scalars')], 'schema')]:
                 run([binary, 'file-sql', root / name, '--input', source,
                      '--worker', workers[0].endpoint, *query_options], ok=False, error=error)
                 assert not (root / name).exists()
@@ -165,7 +167,7 @@ def main():
             ('direct-filter', 'filter'),
             ('direct-self-join', 'join'),
             ('direct-aggregate', 'aggregate')]:
-            run([binary, 'hudi-sql', root / name, '--table', table, '--bound-plan', plan(name, shape), '--worker', workers[0].endpoint,
+            run([binary, 'hudi-sql', root / name, '--table', table, '--historical-bound-plan', plan(name, shape), '--worker', workers[0].endpoint,
                  '--worker', workers[1].endpoint])
             rows = pq.read_table(root / name / 'result.parquet').to_pylist()
             reference = pq.read_table(expected).to_pylist()
@@ -245,7 +247,7 @@ def main():
                                 'day': pa.array([datetime.date(1969, 12, 31), None], pa.date32())}), scalar_input)
         run([bridge, 'create', scalars, scalar_schema, 'user_id'])
         run([bridge, 'write', scalars, root / 'scalar-operation', 'scalars', scalar_input])
-        run([binary, 'hudi-sql', root / 'scalar-read', '--table', scalars, '--bound-plan', plan('scalars', mode='scalars'),
+        run([binary, 'hudi-sql', root / 'scalar-read', '--table', scalars, '--historical-bound-plan', plan('scalars', mode='scalars'),
              '--worker', workers[0].endpoint])
         assert bag(root / 'scalar-read/result.parquet') == bag(scalar_input)
         run([oracle, 'read', scalars, root / 'native-scalars'])

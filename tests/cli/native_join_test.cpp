@@ -119,9 +119,15 @@ int main(int argc,char **argv){
             // with a saved ordinary source plan, independent of frontend DSN.
             const auto legacy_bound=root/"legacy-source.bound";
             {std::ofstream out(legacy_bound);out<<encode_bound_plan(source_binding("left_input",TableDefinition({left},schema)));}
-            const auto legacy=launch({argv[1],"explain","--table","left_input="+left.string(),"--bound-plan",legacy_bound.string(),"--optimizer-rule","range-sort=on","--projection-normalization","off"},root/"legacy-optimizer.log");
+            const auto display=launch({argv[1],"bound-plan-show",legacy_bound.string()},root/"legacy-show.log");
+            check(display.first==0 && display.second.find("CSPARK_BOUND_PLAN")!=std::string::npos,"historical codec display failed");
+            const auto implicit=launch({argv[1],"explain","--bound-plan",legacy_bound.string(),"--table","left_input="+left.string()},root/"implicit-history.log");
+            check(implicit.first!=0 && implicit.second.find("--historical-bound-plan")!=std::string::npos,"normal entry silently compiled historical plan");
+            const auto wrong_history=launch({argv[1],"explain","--historical-bound-plan",(root/"shuffle-inner.bound").string(),"--table","left_input="+left.string(),"--table","right_input="+right.string()},root/"native-in-history.log");
+            check(wrong_history.first!=0 && wrong_history.second.find("non-native artifact")!=std::string::npos,"historical entry accepted new native query");
+            const auto legacy=launch({argv[1],"explain","--table","left_input="+left.string(),"--historical-bound-plan",legacy_bound.string(),"--optimizer-rule","range-sort=on","--projection-normalization","off"},root/"legacy-optimizer.log");
             check(legacy.first==0,"legacy optimizer option behavior changed: "+legacy.second);
-            const auto wrong_entry=launch({argv[1],"explain","--table","left_input="+left.string(),"--bound-plan",legacy_bound.string(),"--native-optimizer-rule","top-n=off"},root/"legacy-native-optimizer.log");
+            const auto wrong_entry=launch({argv[1],"explain","--table","left_input="+left.string(),"--historical-bound-plan",legacy_bound.string(),"--native-optimizer-rule","top-n=off"},root/"legacy-native-optimizer.log");
             check(wrong_entry.first!=0 && wrong_entry.second.find("requires native planning")!=std::string::npos,"native optimizer flag silently ignored by legacy entry");
             run(NativeJoinKind::Inner,"broadcast-right",true,"empty-inner");run(NativeJoinKind::Left,"broadcast-right",true,"empty-left");
             for(const auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){const auto shown=run(kind,"broadcast-right",false,kind==NativeJoinKind::Right?"right-fallback":"full-fallback");check(!exchanges(shown).second,"illegal right build used broadcast");check((shown.find("BroadcastRight")!=std::string::npos || shown.find("broadcast-right")!=std::string::npos) && shown.find("fallback")!=std::string::npos,"illegal right-build hint lost its fallback explanation");}

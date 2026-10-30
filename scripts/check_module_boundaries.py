@@ -105,6 +105,13 @@ def main():
         operations = set(re.findall(r"TaskOperation::(\w+)", text))
         if operations - {"LocalPlan"}:
             errors.append(f"{name}: normal computation depends on dedicated task operations")
+    # The resident PG frontend prepares only native Query envelopes. Historical
+    # public wire readers remain available to explicit local artifact execution.
+    pg_adapter = ROOT / "src/frontend/pg/plan_adapter.c"
+    pg_text = pg_adapter.read_text()
+    retired = re.findall(r"\b(?:cspark_pg_convert_query|convert_scope|normalize_numeric|GraphBuild|graph_plan|cspark_pg_adapt_graph)\b", pg_text)
+    if retired or re.search(r"CSPARK_NATIVE_QUERY_[23]\b", pg_text):
+        errors.append("src/frontend/pg/plan_adapter.c: retired PG business-plan generator/cache shell returned")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
     references = []

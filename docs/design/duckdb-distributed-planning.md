@@ -5,7 +5,7 @@
 DuckDB 的描述、分析、关系优化和局部执行，只为分布式计算增加必要机制。
 原生规划桥接已从早期跨实例实验接入可选 PG Query→master/Stage→Worker 链路，
 当前准入以[frontend](frontend.md#原生-query-入口)和[能力矩阵](../development/capabilities.md)为准；
-默认入口与旧链退出尚未完成。早期实验范围和证据见[首片记录](../work-items/duckdb-native-fragment.md)。
+默认原生入口的切换已实现；旧链隔离、物理能力收尾及最终验收仍在推进。早期实验范围和证据见[首片记录](../work-items/duckdb-native-fragment.md)。
 后续 Task v6 / Worker 原生执行实现见[网络片段记录](../work-items/duckdb-native-network.md)。
 原生图的输入分布需求分析见[分布记录](../work-items/duckdb-native-distribution.md)，
 其后已增加显式两侧原生 Hash Join 的 Stage lowering 和覆盖校验，见
@@ -22,7 +22,7 @@ finalize；不符合条件的聚合保留完整路径，见[分段聚合记录](
 现已对可证明沿用 INNER Join Hash 键的普通分组，将完整聚合融合进 Join 消费 Stage，
 省去第二次 Exchange 和最终合并 Stage；未证明时沿用上述路径，见
 [Exchange 复用记录](../work-items/native-exchange-reuse.md)。
-默认 PG 编译器仍沿旧入口，不能把受限闭环解释为整体迁移完成。
+PG 新业务编译默认使用原生 Query；不能把默认入口切换解释为整体迁移完成。
 现行入口、依赖和协议仍按[总体设计](README.md)、[frontend](frontend.md)及
 [模块参考](../reference/modules.md)执行。本提案不把尚未完成的迁移记为当前能力。
 

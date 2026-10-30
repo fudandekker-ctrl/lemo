@@ -233,6 +233,15 @@ void protocol_tests(const fs::path &root) {
             if(which==4)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native Broadcast identity/scope");
         }
+        auto range=native;range.native_fragment->format_version=19;range.native_fragment->partitioning={cspark::NativePartitionScope::Single,{}};
+        range.native_fragment->output_schema={{1,"lo",{},true},{2,"hi",{},true}};
+        range.native_fragment->range=cspark::NativeRangeContract{cspark::NativeRangeRole::Bounds,3,1,0,0,{{0,false,false}}};
+        const auto range_wire=cspark::encode_task_spec(range);
+        require(range_wire.rfind("CSPARK_TASK 28\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(range_wire))==range_wire,"native Range Task28 roundtrip");
+        auto old_range_protocol=range_wire;old_range_protocol.replace(0,std::string("CSPARK_TASK 28").size(),"CSPARK_TASK 27");rejects([&]{cspark::decode_task_spec(old_range_protocol);},"old Task27 accepted Range graph");
+        auto bad_range=range;bad_range.native_fragment->range->bounds_port=1;rejects([&]{cspark::encode_task_spec(bad_range);},"Bounds accepted second source role");
+        bad_range=range;bad_range.native_fragment->range->keys[0].column_index=99;rejects([&]{cspark::encode_task_spec(bad_range);},"Range accepted invalid key");
+        bad_range=range;bad_range.native_fragment->range.reset();rejects([&]{cspark::encode_task_spec(bad_range);},"Range graph accepted absent contract");
         auto skew=broadcast;skew.native_fragment->format_version=18;skew.native_fragment->partitioning.scope=cspark::NativePartitionScope::SkewJoin;skew.native_fragment->partitioning.broadcast.reset();
         const auto skew_wire=cspark::encode_task_spec(skew);require(skew_wire.rfind("CSPARK_TASK 27\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(skew_wire))==skew_wire,"native Skew Task27 roundtrip");
         require(!cspark::task_protocol_compatible(skew,26) && cspark::task_protocol_compatible(skew,27),"native Skew accepted old Worker26");

@@ -1,5 +1,12 @@
 #include "cspark/native_planning/stage.hpp"
 #include "cspark/native_planning/state.hpp"
+#include "cspark/native_planning/range.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/operator/logical_cross_product.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
 #include "partial.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -204,6 +211,66 @@ bool exchange_types_supported(const d::vector<d::LogicalType> &types) {
         if(std::string(error.what()).find("unsupported native intermediate type: ")==0)return false;
         throw;
     }
+}
+ExecutionPlan lower_range_order(d::Connection &connection,d::Binder &binder,ExecutionPlan result,
+    NativeLogicalPlan &consumer,d::unique_ptr<d::LogicalOperator> &cut,
+    const d::vector<d::ColumnBinding> &old_bindings,const d::vector<d::ColumnBinding> &public_bindings,
+    const Schema &schema,const Schema &output,uint32_t buckets,const std::vector<NativeTopNKey> &keys,
+    const std::vector<NativeSourceFiles> &sources) {
+    const auto data_parent=result.result_stage;
+    auto &producer=result.stages.back();require(producer.id==data_parent,"range producer must be terminal");
+    const auto producer_tasks=producer.tasks;
+    std::set<uint32_t> used;for(const auto &source:sources)used.insert(source.source.port);
+    const auto allocate=[&](){uint32_t port=1;while(port<=128 && used.count(port))++port;require(port<=128,"no free range input ports");used.insert(port);return port;};
+    const auto data_port=allocate(),bounds_port=allocate(),sort_port=allocate();
+    const NativeTaskSource data{data_port,"native-range-evaluated-bag",schema};
+    Schema bounds_schema{{1,"__cspark_range_low",schema[keys[0].column_index].type,true},{2,"__cspark_range_high",schema[keys[0].column_index].type,true}};
+    const NativeTaskSource bounds{bounds_port,"native-range-global-bounds",bounds_schema};
+    auto routed_schema=schema;const auto bucket_column=static_cast<uint32_t>(schema.size());
+    routed_schema.push_back({bucket_column+1,"__cspark_range_bucket",{},false});
+    const NativeTaskSource routed{sort_port,"native-range-routed-bag",routed_schema};
+    for(const auto &source:{data,bounds,routed})register_native_fragment_source(connection,native_source_definition(source));
+    const auto key_type=native_source_definition(data).types[keys[0].column_index];register_native_range_bucket(connection,key_type);
+    // Relation construction initializes columns through ClientContext's lock.
+    // Build all parsed inputs outside RunFunctionInTransaction; inside the
+    // transaction only Binder::Bind may run. The two data uses own separate ASTs.
+    auto data_query=connection.TableFunction(native_source_function(data_port))->GetQueryNode();
+    auto route_data_query=data_query->Copy();
+    auto bounds_query=connection.TableFunction(native_source_function(bounds_port))->GetQueryNode();
+    auto sorted_query=connection.TableFunction(native_source_function(sort_port))->GetQueryNode();
+    const auto input=[&](d::unique_ptr<d::QueryNode> query){auto child=d::Binder::CreateBinder(*connection.context,&binder);auto bound=child->Bind(*query);bound.plan->ResolveOperatorTypes();return std::move(bound.plan);};
+    NativeLogicalPlan bounds_graph,route_graph;
+    NativeRangeContract bounds_contract{NativeRangeRole::Bounds,buckets,data_port,0,0,{keys[0]}};
+    NativeRangeContract route_contract{NativeRangeRole::Route,buckets,data_port,bounds_port,bucket_column,keys};
+    NativeRangeContract sort_contract{NativeRangeRole::Sort,buckets,sort_port,0,bucket_column,keys};
+    connection.context->RunFunctionInTransaction([&]{
+        auto child=input(std::move(data_query));const auto bindings=child->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> aggregates;
+        d::FunctionBinder functions(binder);
+        for(const auto *name:{"min","max"}){auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection.context,d::QualifiedName("system","main",d::Identifier(name)));auto function=entry.functions.GetFunctionByArguments(*connection.context,{key_type});d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[keys[0].column_index]));aggregates.push_back(functions.BindAggregateFunction(std::move(function),std::move(arguments)));}
+        auto aggregate=d::make_uniq<d::LogicalAggregate>(binder.GenerateTableIndex(),binder.GenerateTableIndex(),std::move(aggregates));aggregate->children.push_back(std::move(child));aggregate->ResolveOperatorTypes();bounds_graph.root=std::move(aggregate);bounds_graph.names={d::Identifier(bounds_schema[0].name),d::Identifier(bounds_schema[1].name)};bounds_graph.types=bounds_graph.root->types;
+        auto left=input(std::move(route_data_query)),right=input(std::move(bounds_query));const auto left_bindings=left->GetColumnBindings(),right_bindings=right->GetColumnBindings();
+        d::vector<d::unique_ptr<d::Expression>> fields;
+        for(size_t i=0;i<schema.size();++i)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(left->types[i],left_bindings[i]));
+        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,left_bindings[keys[0].column_index]));for(size_t i=0;i<2;++i)args.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,right_bindings[i]));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(buckets)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(keys[0].descending)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(keys[0].nulls_first)));
+        fields.push_back(d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(native_range_bucket_function(key_type)),std::move(args),nullptr));
+        auto projection=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(fields));projection->children.push_back(d::make_uniq<d::LogicalCrossProduct>(std::move(left),std::move(right)));projection->ResolveOperatorTypes();route_graph.root=std::move(projection);route_graph.types=route_graph.root->types;for(const auto &field:routed_schema)route_graph.names.emplace_back(field.name);
+        cut=input(std::move(sorted_query));const auto replacements=cut->GetColumnBindings();d::vector<d::ColumnBinding> visible(replacements.begin(),replacements.begin()+old_bindings.size());
+        d::ColumnBindingReplacer replacer;replacer.AddReplacements(old_bindings,visible);replacer.VisitOperator(*consumer.root);
+        auto *order=consumer.root.get();while(order->type==d::LogicalOperatorType::LOGICAL_PROJECTION)order=order->children[0].get();require(order->type==d::LogicalOperatorType::LOGICAL_ORDER_BY,"range requires terminal actual ORDER");order->Cast<d::LogicalOrder>().projection_map.clear();consumer.root->ResolveOperatorTypes();
+        d::vector<d::unique_ptr<d::Expression>> outputs;
+        for(size_t i=0;i<public_bindings.size();++i){auto binding=public_bindings[i];const auto found=std::find(old_bindings.begin(),old_bindings.end(),binding);if(found!=old_bindings.end())binding=visible[found-old_bindings.begin()];outputs.push_back(d::make_uniq<d::BoundColumnRefExpression>(consumer.names[i],consumer.types[i],binding));}
+        auto restore=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(outputs));restore->children.push_back(std::move(consumer.root));restore->ResolveOperatorTypes();consumer.root=std::move(restore);d::Planner::VerifyPlan(*connection.context,consumer.root);
+    });
+    const auto bounds_id=data_parent+1,route_id=bounds_id+1,sort_id=route_id+1;
+    const auto gather=next_edge(result);producer.exchanges.push_back({gather,0,ExchangeKind::Gather,1,0});
+    PlanStage bounds_stage;bounds_stage.id=bounds_id;bounds_stage.native_fragment=native_task_fragment(serialize_native_range_fragment(connection,bounds_graph,bounds_contract),{data},bounds_schema);
+    PlanTask bounds_task;bounds_task.id=0;PlanInputPort gathered;gathered.port=data_port;gathered.kind=PartitionReadKind::Gather;gathered.exchange=gather;
+    for(const auto &task:producer_tasks){gathered.inputs.push_back(static_cast<uint32_t>(bounds_task.inputs.size()));PlanInput block;block.producer=ProducerPartition{data_parent,task.id,0,0};bounds_task.inputs.push_back(block);}bounds_task.input_ports.push_back(std::move(gathered));bounds_task.output_ports={{0,OutputLayout::Single,1,0,0}};bounds_stage.tasks.push_back(std::move(bounds_task));bounds_stage.exchanges.push_back({gather+1,0,ExchangeKind::Broadcast,1,0});
+    PlanStage route_stage;route_stage.id=route_id;route_stage.native_fragment=native_task_fragment(serialize_native_range_fragment(connection,route_graph,route_contract),{data,bounds},routed_schema);route_stage.exchanges.push_back({gather+2,0,ExchangeKind::Range,buckets,routed_schema.back().id});
+    for(const auto &task:producer_tasks){PlanTask route;route.id=static_cast<uint32_t>(route_stage.tasks.size());PlanInput block;block.producer=ProducerPartition{data_parent,task.id,0,0};route.inputs.push_back(block);block.producer=ProducerPartition{bounds_id,0,0,0};route.inputs.push_back(block);PlanInputPort rows;rows.port=data_port;rows.kind=PartitionReadKind::Narrow;rows.inputs={0};PlanInputPort extrema;extrema.port=bounds_port;extrema.kind=PartitionReadKind::Broadcast;extrema.exchange=gather+1;extrema.inputs={1};route.input_ports={rows,extrema};route.output_ports={{0,OutputLayout::Range,buckets,0,routed_schema.back().id}};route_stage.tasks.push_back(std::move(route));}
+    PlanStage sorted;sorted.id=sort_id;sorted.native_fragment=native_task_fragment(serialize_native_range_fragment(connection,consumer,sort_contract),{routed},output);
+    for(uint32_t bucket=0;bucket<buckets;++bucket){PlanTask task;task.id=bucket;PlanInputPort rows;rows.port=sort_port;rows.kind=PartitionReadKind::Shuffle;rows.exchange=gather+2;for(const auto &producer:route_stage.tasks){rows.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));PlanInput block;block.producer=ProducerPartition{route_id,producer.id,bucket,0};task.inputs.push_back(block);}task.input_ports.push_back(std::move(rows));task.output_ports={{0,OutputLayout::Single,1,0,0}};sorted.tasks.push_back(std::move(task));}
+    result.stages.push_back(std::move(bounds_stage));result.stages.push_back(std::move(route_stage));result.stages.push_back(std::move(sorted));result.result_stage=sort_id;result.strategy_reason+=" / shared min/max bounds / Range Shuffle / terminal partition sort / ordered range delivery";validate_plan(result);return result;
 }
 std::optional<NativeJoinDecision> auto_broadcast_candidate(d::LogicalOperator &root,const std::vector<NativeSourceFiles> &sources,uint32_t buckets,const NativeJoinSelector &selector) {
     if(!selector)return {};
@@ -1059,7 +1126,7 @@ ExecutionPlan lower_native_aggregate(d::Connection &owner, const NativeLogicalPl
     validate_plan(result);return result;
 }
 ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &plan,
-    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate,JoinStrategy strategy,const NativeJoinSelector &join_selector) {
+    const std::vector<NativeSourceFiles> &sources, Schema output_schema, uint32_t buckets, bool aggregate,JoinStrategy strategy,const NativeJoinSelector &join_selector,bool terminal_range) {
     require(plan.root && buckets && buckets<=4096,"ordered graph/buckets");
     if(native_fragment_sources(*plan.root).empty()) {
         NativeLogicalPlan complete;complete.names=plan.names;complete.types=plan.types;
@@ -1085,7 +1152,7 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     using O=d::LogicalOperatorType;
     auto *op=consumer.root.get();d::unique_ptr<d::LogicalOperator> *cut=nullptr;
     bool sorted=false,limited=false,topn=false;
-    d::LogicalTopN *candidate_order=nullptr;
+    d::LogicalTopN *candidate_order=nullptr;d::LogicalOrder *range_order=nullptr;
     size_t global_operators=0;
     while(op->children.size()==1) {
         if(op->type==O::LOGICAL_ORDER_BY || op->type==O::LOGICAL_LIMIT || op->type==O::LOGICAL_TOP_N) {
@@ -1094,6 +1161,7 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
             topn=topn || op->type==O::LOGICAL_TOP_N;
             cut=&op->children[0];++global_operators;
             if(op->type==O::LOGICAL_TOP_N)candidate_order=&op->Cast<d::LogicalTopN>();
+            if(op->type==O::LOGICAL_ORDER_BY)range_order=&op->Cast<d::LogicalOrder>();
         } else if(op->type!=O::LOGICAL_PROJECTION)break;
         op=op->children[0].get();
     }
@@ -1105,6 +1173,7 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     if(!exchange_types_supported((*cut)->types))
         return complete_native_region(connection,consumer,sources,std::move(output_schema),buckets,
             "native ordered region / complete Gather / internal types retained until public projection",strategy,join_selector);
+    const auto public_bindings=consumer.root->GetColumnBindings();
     NativeLogicalPlan producer;producer.root=std::move(*cut);producer.types=producer.root->types;
     const auto old_bindings=producer.root->GetColumnBindings();
     const auto schema=native_intermediate_schema(producer.types);
@@ -1144,6 +1213,21 @@ ExecutionPlan lower_native_order(d::Connection &owner, const NativeLogicalPlan &
     });
     auto result=aggregate?lower_native_aggregate(connection,producer,sources,schema,buckets,strategy,join_selector):
         lower_native_query(connection,producer,sources,schema,buckets,strategy,join_selector);
+    if(terminal_range && range_order && !limited && global_operators==1 && buckets>1 && result.stages.back().tasks.size()>1){
+        bool eligible=true;auto *prefix=consumer.root.get();
+        while(prefix!=range_order && prefix->type==O::LOGICAL_PROJECTION && prefix->children.size()==1){for(const auto &field:prefix->expressions)eligible=eligible && field->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF;prefix=prefix->children[0].get();}
+        eligible=eligible && prefix==range_order && result.stages.back().native_fragment && !result.stages.back().native_fragment->range;
+        for(const auto &task:result.stages.back().tasks)eligible=eligible && task.output_ports.size()==1 && task.output_ports[0].port==0 && task.output_ports[0].layout==OutputLayout::Single;
+        std::vector<NativeTopNKey> keys;
+        for(const auto &order:range_order->orders){
+            if(order.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF){eligible=false;break;}
+            const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();const auto found=std::find(old_bindings.begin(),old_bindings.end(),ref.Binding());
+            if(ref.Depth() || found==old_bindings.end() || ref.GetReturnType()!=producer.types[found-old_bindings.begin()] || (order.type!=d::OrderType::ASCENDING && order.type!=d::OrderType::DESCENDING) || (order.null_order!=d::OrderByNullType::NULLS_FIRST && order.null_order!=d::OrderByNullType::NULLS_LAST)){eligible=false;break;}
+            keys.push_back({static_cast<uint32_t>(found-old_bindings.begin()),order.type==d::OrderType::DESCENDING,order.null_order==d::OrderByNullType::NULLS_FIRST});
+        }
+        if(eligible && !keys.empty() && native_range_type(producer.types[keys[0].column_index]) && schema.size()<9999)
+            return lower_range_order(connection,*binder,std::move(result),consumer,*cut,old_bindings,public_bindings,schema,output_schema,buckets,keys,sources);
+    }
     std::optional<NativeTaskFragment> local_candidates;
     if(requested_topn) {
         const auto &parent=result.stages.back();

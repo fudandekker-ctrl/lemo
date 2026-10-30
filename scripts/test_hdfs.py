@@ -230,7 +230,7 @@ try:
                 count_plan = root / 'count.bound'
                 subprocess.run([sys.argv[3], 'count-all', str(bound), str(count_plan)], env=env, check=True, capture_output=True)
                 common = ['--catalog', catalog, '--catalog-table', 'orders', '--storage', 'hdfs',
-                    '--extensions', sys.argv[2], '--bound-plan', str(count_plan)]
+                    '--extensions', sys.argv[2], '--historical-bound-plan', str(count_plan)]
                 for command in ([executable, 'explain'] + common,
                                 [executable, 'sql', str(root / 'query')] + common + ['--worker', worker],
                                 [executable, 'catalog-backfill-references', catalog, 'orders', '1', sys.argv[2]]):

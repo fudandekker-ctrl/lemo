@@ -9,7 +9,7 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy = JoinStrategy:
                                           ScanPlanningOptions scan = {}, NativeOptimizerOptions optimizer = {});
 ExecutionPlan compile_native_entry(const BoundPlan &query, const TableCatalog &tables,
                                    uint32_t partitions = 2, const NativePlanningOptions &options = native_entry_options());
-// Explicit saved-plan dispatch; compilation failure never retries another path.
+// Normal saved-plan compilation accepts native artifacts only; never falls back.
 ExecutionPlan compile_entry_plan(const BoundPlan &query, const TableCatalog &tables,
                                  uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto,
                                  ScanPlanningOptions scan = {});

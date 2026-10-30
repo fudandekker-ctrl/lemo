@@ -48,7 +48,7 @@ cmake -S . -B build -DCSPARK_HUDI_TEST_ORACLE="$PWD/build/hudi-oracle-local/orac
   --output /absolute/new-output.parquet
 ```
 
-`file-sql` 和 `hudi-sql` 也接受 `--bound-plan /absolute/query.bound`，与 `--sql` 二选一。它使用既有 owned BoundPlan 编解码及 master lowering，直接计划路径不连接 PG；计划的来源名、Schema 和快照约束仍由既有校验核对实际来源，Hudi 原生 receipt 继续负责固定读取语义。该参数不会重新绑定计划至最新 Schema。
+`file-sql` 和 `hudi-sql` 也接受 `--bound-plan /absolute/query.bound`，与 `--sql` 二选一。它只执行原生 owned 计划，直接计划路径不连接 PG；计划的来源名、Schema 和快照约束仍由既有校验核对实际来源，Hudi 原生 receipt 继续负责固定读取语义。该参数不会重新绑定计划至最新 Schema。历史非原生保存计划必须显式改用 `--historical-bound-plan`，与 `--bound-plan`、`--sql` 互斥；普通入口不会回退到历史编译器。`cspark bound-plan-show FILE` 可只解码展示旧计划，不解析来源或执行。
 
 允许多个 `--input`、`--worker`。省略 `--output` 则保留 job 内的 `result.parquet`；新目标已存在时拒绝。文件发布成功不代表存在表事务；源文件在查询期间须保持不变。
 

@@ -2210,6 +2210,66 @@ void native_table_outputs(const fs::path &root,const Worker &worker,DuckDBExecut
             "native table duplicate rows lost");
     }
 }
+void range_sort_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
+    const std::vector<std::string> bags{
+        "SELECT * FROM (VALUES ((-9223372036854775808)::BIGINT,'min'::VARCHAR),(-2,'negative'),(0,'zero'),(2,'two'),(9223372036854775807,'max'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES ('-inf'::DOUBLE,'negative'::VARCHAR),(-1,'finite'),(0,'zero'),('inf','positive'),('nan','nan'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES ('shared-prefix-123456789-a'::VARCHAR,'one'::VARCHAR),('shared-prefix-123456789-b','two'),('z','last'),('', 'empty'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (1.000::DECIMAL(38,3),'one'::VARCHAR),(1.001,'near'),(99999999999999999999999999999999.999,'large'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (NULL::BIGINT,'a'::VARCHAR),(NULL,'b')) t(k,v)",
+        "SELECT * FROM (VALUES (7::BIGINT,'a'::VARCHAR),(7,'b')) t(k,v)",
+        "SELECT NULL::BIGINT k,'empty'::VARCHAR v WHERE false",
+        "SELECT * FROM (VALUES ('00000000-0000-0000-0000-000000000000'::UUID,'zero'::VARCHAR),('7fffffff-ffff-ffff-ffff-ffffffffffff'::UUID,'low-half'),('80000000-0000-0000-0000-000000000000'::UUID,'high-half'),('ffffffff-ffff-ffff-ffff-ffffffffffff'::UUID,'max'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (unhex(''),'empty'::VARCHAR),(unhex('00'),'nul'),(unhex('0000'),'two-nul'),(unhex('00ff'),'nul-high'),(unhex('7f'),'low-half'),(unhex('80'),'high-half'),(unhex('ff'),'max-byte'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (DATE '0001-01-01','early'::VARCHAR),(DATE '1970-01-01','epoch'),(DATE '9999-12-31','late'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (TIME '00:00:00','start'::VARCHAR),(TIME '12:00:00','noon'),(TIME '23:59:59.999999','last-micro'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (TIMESTAMP '0001-01-01 00:00:00','early'::VARCHAR),(TIMESTAMP '1970-01-01 00:00:00','epoch'),(TIMESTAMP '9999-12-31 23:59:59.999999','late'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES ('0001-01-01 00:00:00+00'::TIMESTAMPTZ,'early'::VARCHAR),('2024-01-01 01:00:00+01'::TIMESTAMPTZ,'same-instant-offset'),('2024-01-01 00:00:00+00'::TIMESTAMPTZ,'same-instant-utc'),('9999-12-31 23:59:59.999999+00'::TIMESTAMPTZ,'late'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES (false,'false'::VARCHAR),(true,'true'),(NULL,'null')) t(k,v)",
+        "SELECT * FROM (VALUES ('0'::UBIGINT,'zero'::VARCHAR),('9223372036854775807'::UBIGINT,'signed-max'),('9223372036854775808'::UBIGINT,'above-signed-max'),('18446744073709551614'::UBIGINT,'near-max'),('18446744073709551615'::UBIGINT,'max'),(NULL,'null')) t(k,v)"
+    };
+    size_t number=0;bool old_checked=false;
+    for(size_t bag=0;bag<bags.size();++bag){
+        const auto a=root/("range-input-"+std::to_string(bag)+"-a.parquet"),b=root/("range-input-"+std::to_string(bag)+"-b.parquet");
+        for(const auto &file:{a,b})oracle.query("COPY ("+bags[bag]+") TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        const TableCatalog fixed{{"range_input",discover_parquet_table({a,b,a})}};
+        for(bool descending:{false,true})for(bool nulls_first:{false,true}){
+            const auto order=" ORDER BY k "+std::string(descending?"DESC":"ASC")+" NULLS "+(nulls_first?"FIRST":"LAST")+",v DESC NULLS LAST";
+            auto plan=compile_native_sql("SELECT v AS label,k AS original_key FROM range_input"+order,fixed,3);
+            require(plan.stages.size()==4 && plan.stages.back().native_fragment->range && plan.stages.back().native_fragment->range->role==NativeRangeRole::Sort && plan.stages.back().tasks.size()==3,"native RangeSort lost terminal bucket task layout");
+            for(const auto &stage:plan.stages)if(stage.native_fragment->range)require(native_task_protocol(*stage.native_fragment)==28,"Range stage capability was downgraded");
+            plan=decode_plan(encode_plan(plan,"range-sort"),"range-sort");
+            const auto route_stage=plan.stages[2].id,sort_stage=plan.result_stage;
+            if(!old_checked){
+                auto request=task(root,"old-range",sort_stage,*plan.stages.back().native_fragment,{},{});
+                NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-range-worker");old.set_rpc_handler([&](uint8_t command,const std::string &){require(command==worker_rpc::inventory_command,"Range request reached old Task27 Worker");return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" 27 7 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};});old.start();bool refused=false;try{NetworkClient(old.endpoint()).submit(old.incarnation(),request);}catch(const WorkerCapabilityError &){refused=true;}require(refused,"Task27 Worker accepted native range contract");old_checked=true;
+            }
+            const bool recovery=bag==0 && !descending && nulls_first;std::atomic<bool> removed{false};SchedulingHooks hooks;
+            if(recovery)hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity){if(identity.stage_id==sort_stage && identity.attempt_id==0 && !removed.exchange(true)){const TaskIdentity producer{identity.query_id,route_stage,0,0};bool erased=false;for(const auto *worker:{&first,&second}){const auto path=worker->root/("session-"+worker->incarnation)/"tasks"/remote_task_key(producer)/"output"/output_file_name(TaskOperation::LocalPlan,0,0);if(fs::exists(path)){require(fs::remove(path),"failed to remove selected Range route bucket");erased=true;break;}}require(erased,"Range repair fixture could not locate selected bucket");}return true;};
+            NetworkOptions options;options.aqe_enabled=false;
+            NetworkCoordinator coordinator(root/("range-sort-"+std::to_string(number++)),{first.endpoint,second.endpoint},options,hooks);
+            const auto output=coordinator.execute(plan);
+            const auto expected="SELECT v AS label,k AS original_key FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+order;
+            require(ordered_rows(oracle,"SELECT * FROM read_parquet("+sql_string(output.string())+")")==ordered_rows(oracle,expected),"Range sort changed full global row order case "+std::to_string(number));
+            if(bag==0 && !descending && !nulls_first){
+                auto writing=plan;const auto original=encode_native_task_fragment(*writing.stages.back().native_fragment);
+                const Schema target{{501,"target_label",{TypeKind::Varchar},true},{907,"target_key",{},true}};
+                plan_table_output(writing,target);
+                require(encode_native_task_fragment(*writing.stages.back().native_fragment)==original,"Range table handoff rewrote the actual computation schema/payload");
+                for(const auto &task:writing.stages.back().tasks){const auto spec=plan_task_spec(writing,writing.stages.back(),task,{"range-table",writing.result_stage,task.id,0},root/"range-table-spec");require(required_task_protocol(spec)==28 && spec.table_output && spec.table_output->schema==target,"Range table intent lost Task28 or target field mapping");}
+                NetworkCoordinator table(root/"range-table-output",{first.endpoint,second.endpoint},options);
+                const auto candidates=table.execute_table(writing);require(candidates.size()==writing.stages.back().tasks.size(),"Range table handoff lost selected bucket tasks");
+                std::string files="[";uint64_t rows=0;
+                for(const auto &candidate:candidates){require(candidate.table_output && candidate.operation==TaskOperation::LocalPlan && candidate.outputs.size()==1,"Range table handoff lost single-file native table purpose");const auto &file=candidate.outputs[0];rows+=file.rows;if(files.size()>1)files+=',';files+=sql_string(file.path.string());require(scalar(oracle,"SELECT count(*) FROM parquet_schema("+sql_string(file.path.string())+") WHERE (name='target_label' AND field_id=501) OR (name='target_key' AND field_id=907)")==2,"Range candidate Parquet lost target names/field IDs");}
+                files+=']';require(rows==18,"Range table candidates lost NULL or duplicate rows");
+                const auto actual="SELECT target_label AS label,target_key AS original_key FROM read_parquet("+files+")";
+                require(scalar(oracle,"WITH e AS ("+expected+"),a AS ("+actual+") SELECT count(*) FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)) d")==0,"Range table candidates changed complete NULL/duplicate bag");
+            }
+            if(recovery){size_t invalidated=0,repaired=0;bool fetched=false;for(const auto &attempt:coordinator.attempts()){if(attempt.identity.stage_id==route_stage && attempt.identity.task_id==0){invalidated+=attempt.state=="invalidated";repaired+=attempt.state=="selected" && attempt.identity.attempt_id==1;require(attempt.identity.attempt_id<=1,"Range route repaired repeatedly");}fetched=fetched || (attempt.identity.stage_id==sort_stage && attempt.state=="fetch_failed");}require(removed && invalidated==1 && repaired==1 && fetched,"Range bucket loss bypassed selected lineage repair");}
+        }
+    }
+    std::cout<<"PASS native RangeSort global sequence, min/max boundaries, codec/capability and selected bucket repair\n";
+}
 void auto_join_stages(const fs::path &root,const Worker &first,const Worker &second,DuckDBExecutor &oracle) {
     const auto small_left=root/"auto-small-left.parquet",large_left=root/"auto-large-left.parquet";
     const auto small_right=root/"auto-small-right.parquet",large_right=root/"auto-large-right.parquet",empty_right=root/"auto-empty-right.parquet";
@@ -2837,7 +2897,7 @@ void run(const fs::path &executable,const fs::path &root) {
     set_operation_stages(root,first,second,oracle);
     object_source_stages(root,first,second,oracle);
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
-    require(left.inventory(first.incarnation).task_protocol==27 && right.inventory(second.incarnation).task_protocol==27,
+    require(left.inventory(first.incarnation).task_protocol==28 && right.inventory(second.incarnation).task_protocol==28,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
@@ -2953,11 +3013,12 @@ int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"fresh native network directory required");
-        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only" || std::string(argv[1])=="--auto-join-only")) {
+        if(argc==2 && (std::string(argv[1])=="--subqueries-only" || std::string(argv[1])=="--table-output-only" || std::string(argv[1])=="--raw-sql-only" || std::string(argv[1])=="--generators-only" || std::string(argv[1])=="--scan-only" || std::string(argv[1])=="--join-strategy-only" || std::string(argv[1])=="--adaptive-join-only" || std::string(argv[1])=="--adaptive-skew-only" || std::string(argv[1])=="--auto-join-only" || std::string(argv[1])=="--range-sort-only")) {
             DuckDBExecutor oracle((root/"oracle-spill").string());
             const auto executable=fs::canonical(argv[0]);
             Worker first(executable,root/"first"),second(executable,root/"second");
-            if(std::string(argv[1])=="--auto-join-only")auto_join_stages(root,first,second,oracle);
+            if(std::string(argv[1])=="--range-sort-only")range_sort_stages(root,first,second,oracle);
+            else if(std::string(argv[1])=="--auto-join-only")auto_join_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--adaptive-skew-only")adaptive_skew_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--adaptive-join-only")adaptive_join_stages(root,first,second,oracle);
             else if(std::string(argv[1])=="--join-strategy-only")join_strategy_stages(root,first,second,oracle);

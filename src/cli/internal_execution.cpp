@@ -1,4 +1,5 @@
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/cli/historical_execution.hpp"
 #include "cspark/cli/internal_execution.hpp"
 #include "cspark/transaction/internal.hpp"
 #include "cspark/frontend/sql.hpp"
@@ -63,10 +64,11 @@ bool run_internal_cli(int argc, char **argv) {
     }
     require(command == "internal-sql", "unknown internal command");
     require(argc >= 11 && (argc - 5) % 2 == 0,
-            "internal-sql ENDPOINT WAREHOUSE NEW_JOB --table TABLE (--sql SELECT | --bound-plan FILE) --worker HOST:PORT "
+            "internal-sql ENDPOINT WAREHOUSE NEW_JOB --table TABLE (--sql SELECT | --bound-plan FILE | --historical-bound-plan FILE) --worker HOST:PORT "
             "[--write append|overwrite --operation ID --input FILE --revision N --alias NAME]");
     std::string table, sql, mode, operation, alias = "t";
     fs::path bound_plan;
+    bool historical_plan=false;
     std::optional<int64_t> fixed;
     std::vector<Endpoint> workers;
     std::vector<fs::path> inputs;
@@ -74,7 +76,7 @@ bool run_internal_cli(int argc, char **argv) {
         const std::string key = argv[i], value = argv[i + 1];
         if (key == "--table" && table.empty()) table = value;
         else if (key == "--sql" && sql.empty()) sql = value;
-        else if (key == "--bound-plan" && bound_plan.empty()) bound_plan = fs::absolute(value).lexically_normal();
+        else if ((key == "--bound-plan" || key == "--historical-bound-plan") && bound_plan.empty()) {bound_plan = fs::absolute(value).lexically_normal();historical_plan=key=="--historical-bound-plan";}
         else if (key == "--alias") alias = value;
         else if (key == "--worker") workers.push_back(Endpoint::parse(value));
         else if (key == "--input") inputs.push_back(fs::absolute(value).lexically_normal());
@@ -83,7 +85,7 @@ bool run_internal_cli(int argc, char **argv) {
         else if (key == "--revision" && !fixed) fixed = revision(value);
         else throw std::invalid_argument("unknown or repeated internal SQL option: " + key);
     }
-    require(sql.empty() != bound_plan.empty(), "exactly one of --sql or --bound-plan required");
+    require(sql.empty() != bound_plan.empty(), "exactly one of --sql, --bound-plan or --historical-bound-plan required");
     require(!table.empty() && !workers.empty(), "table and Workers required");
     require(mode.empty() || mode == "append" || mode == "overwrite", "invalid internal write mode");
     require(mode.empty() == operation.empty(), "write requires operation ID");
@@ -92,7 +94,8 @@ bool run_internal_cli(int argc, char **argv) {
     const auto pinned = InternalTableFormat{}.plan(base, LocalFileIO{});
     const auto source = inputs.empty() ? pinned.table : discover_parquet_table(inputs);
     TableCatalog sources{{alias, source}};
-    auto plan = compile_entry_plan(bound_plan.empty() ? bind_sql(sql, sources) : read_bound_plan(bound_plan), sources, 2);
+    const auto bound=bound_plan.empty()?bind_sql(sql,sources):read_bound_plan(bound_plan);
+    auto plan = historical_plan?compile_historical_saved_plan(bound,sources,2).plan:compile_entry_plan(bound,sources,2);
     const auto job = fs::absolute(argv[4]).lexically_normal();
     require(!fs::exists(job), "job already exists; use internal-resume for a prepared transaction");
     NetworkCoordinator coordinator(job, workers);

@@ -57,12 +57,14 @@ struct NativeFragment {
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool join_keys = false; // Formats17/18 ordinary Join qualification (Broadcast/broad/Skew).
     bool generators = false; // Format 16: fixed builtin streaming integer series.
+    std::optional<NativeRangeContract> range = {};
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
 bool native_values_graph(duckdb::LogicalOperator &root);
 bool native_generator_graph(duckdb::LogicalOperator &root);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
+NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 
 struct NativeFragmentInput {

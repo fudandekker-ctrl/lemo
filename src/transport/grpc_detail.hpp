@@ -6,7 +6,12 @@
 namespace cspark::transport_detail {
 // gRPC objects are created lazily in the process that makes the call. PG's
 // postmaster never initializes this runtime; backend helpers run after fork.
-std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data = false);
+struct RpcLookupTrace {
+    int cache_hit = -1;
+    int64_t lock_wait_ms = -1, eviction_ms = -1, create_ms = -1;
+    std::string evicted_endpoint;
+};
+std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data = false, RpcLookupTrace *trace = nullptr);
 inline void check_status(const grpc::Status &status) {
     if (status.ok()) return;
     if (status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED) throw WorkerBusy(status.error_message());

@@ -78,7 +78,10 @@
 来源/字段核对、原生绑定替换与片段出口投影同属该桥接库，
 见[自动切分记录](../work-items/duckdb-native-auto-stage.md)。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
-不依赖角色服务、`cspark_storage` 或 `cspark_executor`。Worker 的 `native_fragment.cpp` 已接入它，
+不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
+`native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
+供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。新原生范围合同与验证范围见
+[RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
 PG 的显式 native_planning 开关已由入口组合层接通 `native_planning/query.cpp`，
 Query 值描述转换为 DuckDB 原生查询节点，再调用自动切分；默认编译器仍走旧链路。
 基础库及 frontend 不得反向依赖桥接库；`cspark_entry` 负责组合调用。
@@ -200,7 +203,7 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-`compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend，通过专用 libpq 连接选择原生 Query、检查固定来源，保留 PG 方言和权限。`native_entry_options` 集中注入 master 的 Auto Join 和 Scan 策略；`compile_native_entry` 只接原生 handoff，错误不重试旧编译器。表入口的 `compile_entry_plan` 按保存描述显式分派原生与历史 reader，`lower_bound_plan` 仍归 master，历史链退出尚待完成。`cli/insert_execution.hpp` 封装执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
+`compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend，通过专用 libpq 连接选择原生 Query、检查固定来源，保留 PG 方言和权限。`native_entry_options` 集中注入 master 的 Auto Join 和 Scan 策略；`compile_native_entry` 只接原生 handoff，错误不重试旧编译器。表入口的 `compile_entry_plan` 只接受原生查询；旧保存值由 `cli/historical_execution.hpp` 的明确历史入口编译，正常入口拒绝旧计算计划，`lower_bound_plan` 仍归 master。`cli/insert_execution.hpp` 封装执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
 
 ## iceberg-cpp 独立构建
 
@@ -328,7 +331,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 ## Dataset/RDD 框架收敛
 
-`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 的 `frontend/pg_operator_graph.cpp` 生成 BoundPlan v4，`plan/bound_graph.cpp` 负责公共编码/校验，`master/planning/bound_plan.cpp` 按算子分布要求降低；`protocol/local_plan.hpp` 集中声明算子元数和作用域。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
+`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 从 Query 导出 owned 原生语义，交 `native_planning` 的统一 Binder 和 Stage 切分。`frontend/pg_operator_graph.cpp`、`plan/bound_graph.cpp` 的旧值转换/编码校验与 `master/planning/bound_plan.cpp` 的旧 lowering 留在明确历史保存计划消费边界；`protocol/local_plan.hpp` 集中声明算子元数和作用域。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 

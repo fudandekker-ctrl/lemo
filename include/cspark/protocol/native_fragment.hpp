@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -43,6 +43,18 @@ struct NativeTopNContract {
 inline bool operator==(const NativeTopNContract &a,const NativeTopNContract &b) {
     return a.role==b.role && a.limit==b.limit && a.offset==b.offset && a.keys==b.keys;
 }
+enum class NativeRangeRole { Route, Sort, Bounds };
+struct NativeRangeContract {
+    NativeRangeRole role = NativeRangeRole::Route;
+    uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
+    // Column positions (0-based), not public schema field IDs. Route keys refer
+    // to data input; its bucket_column refers to output. Sort uses data input.
+    std::vector<NativeTopNKey> keys;
+};
+inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b) {
+    return a.role==b.role && a.buckets==b.buckets && a.data_port==b.data_port &&
+        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys;
+}
 inline constexpr const char *native_fragment_build_id =
     "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-1";
 struct NativeTaskSource {
@@ -72,6 +84,7 @@ struct NativeTaskFragment {
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
     bool join_keys = false; // Formats17/18: ordinary Join qualification; 18 adds strict Inner Skew domain.
+    std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

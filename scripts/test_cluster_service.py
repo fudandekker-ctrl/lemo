@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import duckdb
+from test_worker_resources import rpc, quote
 
 binary=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
@@ -204,9 +205,28 @@ try:
              "SELECT a.user_id,COUNT(*) AS n FROM orders a JOIN orders b ON a.user_id=b.user_id GROUP BY a.user_id"]
     source=root/'service-source.bound'
     subprocess.run([str(plan_fixture),'source',str(a),str(source)],check=True)
+    # Binding metadata stays readable even though it is not an executable query.
+    context=shlex.split(rpc(address,6,'CSPARK_CLUSTER 1 read_context 1 "fixture" 1 "orders"'))
+    assert context[:3]==['CSPARK_READ_CONTEXT','1','1'] and context[3].splitlines()[0]=='CSPARK_BOUND_PLAN 1',context
+    assert 'CSPARK_NATIVE_QUERY' not in context[3],context
+    # Bypass the public CLI's native admission to prove the service resolver's
+    # own gate rejects historical execution before any Worker is submitted.
+    old_query=root/'historical-service-query.bound'
+    subprocess.run([str(plan_fixture),'service-global',str(source),str(old_query)],check=True)
+    assert rpc(address,6,'CSPARK_CLUSTER 1 submit_plan 1 "historical-refused" 3 "fixture" '+quote(old_query.read_text()))=='accepted'
+    finish(address,'historical-refused','failed')
+    assert 'native query' in cli('cluster-status',address,'historical-refused').lower()
+    sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
+    assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
+    failures=list((sessions[0]/'.failure-diagnostics'/'historical-refused').glob('events-tail.log'))
+    assert all(' pending ' not in path.read_text() and ' running ' not in path.read_text() for path in failures),failures
+    assert all(member['reserved']==0 for member in members(address))
     plans=[]
     for shape in ('service-group','service-global','service-join'):
-        path=root/(shape+'.bound');subprocess.run([str(plan_fixture),shape,str(source),str(path)],check=True);plans.append(path)
+        path=root/(shape+'.bound');subprocess.run([str(plan_fixture),shape,str(source),str(path),'--native'],check=True);plans.append(path)
+        explanation=rpc(address,6,'CSPARK_CLUSTER 1 explain_plan 1 3 "fixture" '+quote(path.read_text()))
+        assert explanation.startswith('planning_path native'),(shape,explanation)
+        (root/(shape+'-explain.log')).write_text(explanation)
     def query(i):
         job=root/f'pg-query-{i}'
         cli('cluster-sql',address,job,'--bound-plan',plans[i],'--principal','fixture','--partitions','3')
@@ -215,6 +235,12 @@ try:
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()
         expected=local.execute(f'SELECT * FROM ({queries[i]}) ORDER BY ALL').fetchall()
         assert actual==expected,(actual,expected)
+        actual_types=[row[1] for row in local.execute(f"DESCRIBE SELECT * FROM read_parquet('{job/'result.parquet'}')").fetchall()]
+        # SUM's declared public boundary is DECIMAL(38,0); the unchanged
+        # DuckDB value oracle computes its integer SUM internally as HUGEINT.
+        public_types=[['BIGINT','BIGINT','DECIMAL(38,0)','BIGINT','BIGINT'],
+                      ['BIGINT','BIGINT','DECIMAL(38,0)'],['BIGINT','BIGINT']][i]
+        assert actual_types==public_types,(actual_types,public_types)
     with concurrent.futures.ThreadPoolExecutor(2) as executor:
         list(executor.map(query,range(len(queries))))
     # Graceful shutdown must stop query threads and release the root lock.

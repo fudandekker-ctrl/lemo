@@ -54,7 +54,7 @@ def main():
   def query(job,shape='rows',mode='',source=None,operation=None,native=False):
    plan=root/(job+'.bound')
    subprocess.run([str(a.plan_fixture), 'parquet' if source else 'metadata', str(source or endpoint), shape, str(plan), *(['--native'] if native else [])],env=env,check=True,timeout=30)
-   args=['metadata-sql',endpoint,root/job,'--table','local.default.orders','--bound-plan',plan]
+   args=['metadata-sql',endpoint,root/job,'--table','local.default.orders','--bound-plan' if native else '--historical-bound-plan',plan]
    if mode:args+=['--write',mode,'--request-id',operation or job]
    if source:args+=['--input',source]
    for w in workers:args+=['--worker',w.endpoint]

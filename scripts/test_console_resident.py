@@ -55,7 +55,7 @@ class Fixture:
         seed=self.start([a.binary,'serve','127.0.0.1','0',self.root/'seed-worker'],'worker')
         seed_process=self.processes[-1]
         plan=self.root/'seed.bound'
-        self.run([a.plan_fixture,'parquet',data,'rows',plan])
+        self.run([a.plan_fixture,'parquet',data,'rows',plan,'--native'])
         self.run([a.binary,'metadata-sql',self.catalog,self.root/'seed','--table','local.default.orders',
                   '--bound-plan',plan,'--input',data,'--write','append','--request-id','seed','--worker',seed])
         seed_process.terminate();seed_process.wait(timeout=10);self.processes.remove(seed_process)

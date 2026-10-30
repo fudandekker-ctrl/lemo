@@ -186,15 +186,14 @@ bool run_cluster_cli(int argc,char **argv) {
                 else add(plan.source_name,plan.snapshot);
                 return fixed;
             };
-        const auto lower = [fixed_sources,scan,optimizer,strategy,native_optimizer,explicit_legacy_optimizer](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [fixed_sources,scan,strategy,native_optimizer,explicit_legacy_optimizer](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
                 if(plan.native_query){
                     require(explicit_legacy_optimizer.empty(),"legacy optimizer rules are not supported for native planning; use --native-optimizer-rule for fixed DuckDB rules");
                     const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
                     return cspark::CompiledQuery(cspark::compile_native_entry(plan,fixed,partitions,native_options));
                 }
-                require(native_optimizer.rules.empty(),"--native-optimizer-rule requires native planning");
-                return cspark::compile_feedback_query(plan,fixed,partitions,strategy,scan,optimizer);
+                throw std::invalid_argument("normal cluster execution requires native query; historical saved plans are not executable by this service");
             };
         execution_options.native_adaptive_inspector = cspark::inspect_native_adaptive_join;
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
@@ -288,7 +287,12 @@ bool run_cluster_cli(int argc,char **argv) {
         }
         require(sql.empty()!=bound_path.empty(),"exactly one of --sql or --bound-plan required");
         require(bound_path.empty()?principal.empty():!principal.empty(),"bound plan requires principal; SQL compatibility does not accept principal");
-        const auto wire=bound_path.empty()?std::string{}:cspark::encode_bound_plan(cspark::read_bound_plan(bound_path));
+        const auto wire=[&] {
+            if(bound_path.empty())return std::string{};
+            const auto query=cspark::read_bound_plan(bound_path);
+            require(query.native_query,"normal cluster submission requires native query; historical artifacts may only execute via explicit local historical entry");
+            return cspark::encode_bound_plan(query);
+        }();
         fs::path destination;
         std::string id=argv[3];
         if (command=="cluster-sql") {
