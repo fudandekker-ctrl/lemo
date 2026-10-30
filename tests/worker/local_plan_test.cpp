@@ -1969,8 +1969,10 @@ int main(int argc,char **argv) {
             }
             require(fs::is_empty(directory/"network-worker"/("session-"+server.incarnation())/"broadcast"),
                 "closed range query retained its cached source");
-            require(client.inventory(server.incarnation()).task_protocol == 18, "range/native task capability not advertised");
-            require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
+            const auto range_inventory=client.inventory(server.incarnation());
+            require(range_inventory.task_protocol==28 && range_inventory.remote_protocol==8,
+                "range/native task capability not advertised");
+            require(range_inventory.result_lease_protocol==1,"result lease capability not advertised");
             {
                 LocalPlan plan; plan.inputs = {{0,schema}};
                 LocalPlanNode input; input.schema = schema;
