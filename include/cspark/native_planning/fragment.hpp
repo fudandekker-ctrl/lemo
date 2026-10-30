@@ -73,6 +73,12 @@ struct NativeFragmentInput {
     // A caller can supply an upstream fragment's result without SQL reconstruction.
     duckdb::unique_ptr<duckdb::QueryNode> query;
 };
+// Rebind an already owned tree without decoding old source registrations in
+// the receiving connection. Input.source identifies the old proxy exactly;
+// input.query binds the new connection's replacement (including local ports).
+// Preserves output names/types; failure may consume the owned tree.
+void rebind_native_fragment_inputs(duckdb::Connection &connection, NativeLogicalPlan &owned,
+    const std::vector<NativeFragmentInput> &inputs);
 // Each used port must have exactly one binding; repeated references retain bag multiplicity.
 // The receiving database must register the expected proxy definitions before deserialization.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_fragment(duckdb::Connection &connection,

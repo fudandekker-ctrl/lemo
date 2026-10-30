@@ -484,8 +484,12 @@ public:
     }
     void visit(const UnionAllNode &node, VisitContext &c) override { get(c).union_all(node); }
     void visit(const SingleRegionNode &node, VisitContext &c) override {
-        if (node.parameters().reason != SingleRegionReason::SourceFree || !node.inputs().empty())
-            throw PhysicalCapabilityUnavailable("Stage SingleRegion is not source-free");
+        const auto &spec = node.parameters();
+        const bool private_grouping = spec.reason == SingleRegionReason::ClosedNativeRegion &&
+            (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"});
+        if (!private_grouping && (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty()))
+            throw PhysicalCapabilityUnavailable("Stage SingleRegion family is not connected");
         get(c).computation(node);
     }
     void visit(const ExchangeNode &node, VisitContext &c) override { get(c).exchange(node); }

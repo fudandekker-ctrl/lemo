@@ -52,6 +52,14 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 
 明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
 
+## 本地 TPC-DS 功能观测
+
+`python3 scripts/run_tests.py --tests pg_resident --case tpcds-local` 使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 关闭）。`CSPARK_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL，同样核对摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
+
+`CSPARK_TPCDS_DATASET` 可只读复用已有、摘要与 SF 0.01 均匹配的数据目录；`CSPARK_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
+
+入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
+
 ## 并发与资源
 
 默认测试槽位 `min(8, CPU 数, max(1, 物理内存 GiB / 2))`；默认构建并发使用同样的内存约束、上限 12。内存探测失败时按 4 GiB 保守处理，可通过参数覆盖。此值是防止默认串行或无上限并发的启发式起点，不是已有性能校准结果，也不保证系统此刻的空闲内存。

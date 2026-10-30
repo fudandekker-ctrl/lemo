@@ -7,6 +7,7 @@
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/function/scalar/compressed_materialization_utils.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <cspark/native_planning/state.hpp>
 #include <duckdb/catalog/catalog.hpp>
@@ -1037,6 +1038,7 @@ struct NativePlanningSession::Impl {
     }
 #include "physical_shared.inc"
 #include "physical_subquery.inc"
+#include "physical_private_states.inc"
 #include "physical_aggregate.inc"
 #include "physical_range.inc"
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
@@ -1053,6 +1055,7 @@ struct NativePlanningSession::Impl {
             building_closed_grouping = false;
             return result;
         }
+        if (auto private_state = build_private_states(op, draft, path)) return *private_state;
         if (auto shared = build_shared(op, draft, path)) return *shared;
         if (native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
@@ -1314,7 +1317,21 @@ struct NativePlanningSession::Impl {
             case p::PhysicalNodeKind::SingleJoin: supported = actual == d::LogicalOperatorType::LOGICAL_ANY_JOIN || actual == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT || actual == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN; break;
             case p::PhysicalNodeKind::Source: supported = actual == d::LogicalOperatorType::LOGICAL_GET; break;
             case p::PhysicalNodeKind::Empty: supported = actual == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT; break;
-            case p::PhysicalNodeKind::SingleRegion: supported = actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN; break;
+            case p::PhysicalNodeKind::SingleRegion: {
+                const auto *selected = request.selected_node ?
+                    dynamic_cast<const p::SingleRegionNode *>(request.selected_node.get()) : nullptr;
+                require(selected, "SingleRegion computation snapshot is missing");
+                const auto &spec = selected->parameters();
+                if (spec.reason == p::SingleRegionReason::SourceFree)
+                    supported = actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN && request.inputs.empty();
+                else if (spec.reason == p::SingleRegionReason::ClosedNativeRegion) {
+                    if (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"})
+                        supported = private_grouping_state_family(*body.root);
+                    else if (spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})
+                        supported = closed_input(*body.root,true,true);
+                }
+                break;
+            }
             case p::PhysicalNodeKind::PartitionLocal: supported = actual == d::LogicalOperatorType::LOGICAL_FILTER ||
                 actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::BroadcastJoin:
@@ -1373,7 +1390,6 @@ struct NativePlanningSession::Impl {
                 require(declared != request.node.inputs.end() && declared->producer == input.producer &&
                     declared->columns.size() == input.columns.size(), "fragment input lineage differs");
                 require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "fragment proxy port exhausted");
-                if (next_proxy > 128) unavailable("stage proxy identity exceeds the current native wire port limit");
                 NativeTaskSource source{next_proxy++, "physical-stage-input-" + std::to_string(session.value) + "-" +
                     std::to_string(input.port), input.schema};
                 register_native_fragment_source(*connection, native_source_definition(source));
@@ -1562,7 +1578,12 @@ struct NativePlanningSession::Impl {
             require(types[i] == expected_schema[i].type, "encoded output type differs");
             body.names.emplace_back(expected_schema[i].name);
         }
-        if ((request.kind == p::PhysicalNodeKind::PartitionLocal && body.root->type == d::LogicalOperatorType::LOGICAL_FILTER) || request.kind == p::PhysicalNodeKind::Source || request.kind == p::PhysicalNodeKind::HashPartitionedJoin ||
+        const bool closed_payload = (request.kind == p::PhysicalNodeKind::SingleRegion ||
+            request.kind == p::PhysicalNodeKind::ClosedSubquery) &&
+            (body.root->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+             body.root->type == d::LogicalOperatorType::LOGICAL_FILTER ||
+             body.root->type == d::LogicalOperatorType::LOGICAL_GET);
+        if (closed_payload || (request.kind == p::PhysicalNodeKind::PartitionLocal && body.root->type == d::LogicalOperatorType::LOGICAL_FILTER) || request.kind == p::PhysicalNodeKind::Source || request.kind == p::PhysicalNodeKind::HashPartitionedJoin ||
             request.kind == p::PhysicalNodeKind::BroadcastJoin || request.kind == p::PhysicalNodeKind::SingleJoin) {
             // A materialized region exposes its selected output slots,
             // independently of a scan/Join's internal payload layout.
@@ -1614,6 +1635,25 @@ struct NativePlanningSession::Impl {
         }
         body.types = body.root->types; body.names.clear();
         for (const auto &field : request.output_schema) body.names.emplace_back(field.name);
+        // Session proxy identities name immutable region templates. Wire ports
+        // belong to this fragment only; rebuilding on a fresh connection keeps
+        // port 1 reusable without replacing another template's source contract.
+        require(result.fragment.sources.size() <= 128, "fragment input count exceeds native wire port limit");
+        d::Connection encoding_connection(*database);
+        std::vector<NativeFragmentInput> local_inputs;
+        std::map<uint32_t, uint32_t> local_ports;
+        for (size_t side = 0; side < result.fragment.sources.size(); ++side) {
+            auto &source = result.fragment.sources[side];
+            const auto original = native_source_definition(source);
+            const auto port = static_cast<uint32_t>(side + 1);
+            require(local_ports.emplace(source.port, port).second, "duplicate fragment source identity");
+            source.port = port;
+            register_native_fragment_source(encoding_connection, native_source_definition(source));
+            local_inputs.push_back({original,
+                encoding_connection.TableFunction(native_source_function(port))->GetQueryNode()});
+        }
+        rebind_native_fragment_inputs(encoding_connection, body, local_inputs);
+        for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
         auto fragment = [&] {
             if (request.range) {
                 auto range = *request.range;
@@ -1624,17 +1664,17 @@ struct NativePlanningSession::Impl {
                 };
                 range.data_port = native_port(range.data_port);
                 if (range.role == NativeRangeRole::Route) range.bounds_port = native_port(range.bounds_port);
-                return serialize_native_range_fragment(*connection, body, range);
+                return serialize_native_range_fragment(encoding_connection, body, range);
             }
             if (request.kind == p::PhysicalNodeKind::TopN)
-                return serialize_native_topn_fragment(*connection, body, NativeTopNRole::Global);
-            if (!request.broadcast) return serialize_native_fragment(*connection, body);
+                return serialize_native_topn_fragment(encoding_connection, body, NativeTopNRole::Global);
+            if (!request.broadcast) return serialize_native_fragment(encoding_connection, body);
             auto native_port = [&](uint32_t physical) {
                 const auto port = std::find_if(result.ports.begin(), result.ports.end(),
                     [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
                 require(port != result.ports.end(), "unknown Broadcast physical port"); return port->native_port;
             };
-            return serialize_native_broadcast_fragment(*connection, body,
+            return serialize_native_broadcast_fragment(encoding_connection, body,
                 NativeBroadcastJoin{native_port(request.broadcast->build_port), native_port(request.broadcast->probe_port)});
         }();
         if (request.kind == p::PhysicalNodeKind::Distinct || request.kind == p::PhysicalNodeKind::OrderedDistinct ||

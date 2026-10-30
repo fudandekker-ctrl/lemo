@@ -66,8 +66,18 @@ public:
         else unary(node, context);
     }
     void visit(const SingleRegionNode &node, VisitContext &context) override {
-        if (node.parameters().reason != SingleRegionReason::SourceFree || !node.inputs().empty())
-            throw PhysicalCapabilityUnavailable("RDD lowering only supports source-free SingleRegion");
+        const auto &spec = node.parameters();
+        if (spec.reason == SingleRegionReason::ClosedNativeRegion &&
+            (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})) {
+            auto &c = get(context);
+            for (size_t side = 0; side < node.inputs().size(); ++side)
+                require(c.parent(node,side).partitions == std::vector<uint32_t>{0},
+                    "private grouping-state input is not complete Single");
+            c.add(node,{0}); return;
+        }
+        if (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty())
+            throw PhysicalCapabilityUnavailable("RDD SingleRegion family is not connected");
         get(context).add(node, {0});
     }
     void visit(const PartitionLocalNode &node, VisitContext &context) override { unary(node, context); }

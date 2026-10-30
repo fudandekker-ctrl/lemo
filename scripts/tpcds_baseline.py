@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unmodified DuckDB 1.4.3 TPC-DS queries through the resident PG frontend.
+"""Pinned DuckDB 1.4.3 TPC-DS queries through the resident PG frontend (DuckDB 2.0.0 data/oracle).
 
 This is a compatibility baseline, not an audited TPC-DS performance result.
 """
@@ -107,7 +107,7 @@ def inventory(dataset):
     return result
 
 
-def prepare(directory, scale):
+def prepare(directory, scale, queries_directory=None):
     directory.mkdir(parents=True, exist_ok=False)
     queries = directory / 'queries'
     queries.mkdir()
@@ -118,7 +118,14 @@ def prepare(directory, scale):
         sqls = db.execute('SELECT query_nr,query FROM tpcds_queries() ORDER BY query_nr').fetchall()
         assert [n for n, _ in sqls] == list(range(1, 100))
         for n, sql in sqls:
-            (queries / f'q{n:02}.sql').write_text(sql)
+            target = queries / f'q{n:02}.sql'
+            if queries_directory is None:
+                target.write_text(sql)
+            else:
+                source = queries_directory / target.name
+                pin = json.loads((ROOT / 'scripts/tpcds/query-manifest.json').read_text())
+                assert digest(source) == pin['query_sha256'][target.name], 'original query text changed: ' + target.name
+                target.write_bytes(source.read_bytes())
         db.execute('CALL dsdgen(sf=' + str(scale) + ')')
         tables = []
         for (name,) in db.execute('SHOW TABLES').fetchall():
@@ -139,14 +146,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--dataset', required=True, type=Path, help='create if absent; reuse checked manifest otherwise')
+    parser.add_argument('--queries-dir', type=Path, help='read-only original SQL directory; all 99 hashes must match the repository pin')
     parser.add_argument('--scale', type=float, default=.01)
     parser.add_argument('--binary', type=Path, default=ROOT / 'build/cspark')
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
+    parser.add_argument('--scan-max-bytes', type=int, help='explicit legacy scan policy probe; omitted uses product defaults')
     parser.add_argument('--timeout', type=int, default=20)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
-    parser.add_argument('--optimizer-rule', action='append', default=[], help='NAME=on|off, repeatable')
-    parser.add_argument('--projection-normalization', choices=('on', 'off'), default='off')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
     parser.add_argument('--telemetry', action='store_true', help='retain query/task telemetry and per-query Worker counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
@@ -160,7 +167,7 @@ def main():
     dataset, output = args.dataset.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     if not dataset.exists():
-        prepare(dataset, args.scale)
+        prepare(dataset, args.scale, args.queries_dir)
     manifest = json.loads((dataset / 'manifest.json').read_text())
     pin = json.loads((ROOT / 'scripts/tpcds/query-manifest.json').read_text())
     assert manifest['duckdb'] == duckdb.__version__ and manifest['scale'] == args.scale
@@ -186,8 +193,7 @@ def main():
     report['statement_timeout_seconds'] = args.timeout
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
-    report['projection_normalization'] = args.projection_normalization
-    report['optimizer_rules'] = args.optimizer_rule
+    report['scan_max_bytes'] = args.scan_max_bytes
     report['telemetry'] = args.telemetry
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
@@ -234,10 +240,9 @@ def main():
     save()
     try:
         command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
-                   '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1', '--aqe', args.aqe,
-                   '--projection-normalization', args.projection_normalization]
-        for rule in args.optimizer_rule:
-            command += ['--optimizer-rule', rule]
+                   '--frontend-role', getpass.getuser(), '--aqe', args.aqe]
+        if args.scan_max_bytes is not None:
+            command += ['--scan-max-bytes', str(args.scan_max_bytes)]
         if args.coordinator_timeout_ms is not None:
             command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:

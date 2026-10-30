@@ -579,8 +579,12 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
     check_region(spec.computation, node); check_complete_domain(node);
     if (spec.reason == SingleRegionReason::SourceFree) require(node.inputs.empty(), "source-free region has inputs");
     else require(!spec.closure_reason.empty(), "closed region has no closure reason");
-    if (spec.reason == SingleRegionReason::ClosedNativeRegion)
-        require(!spec.semantic_families.empty(), "closed native region has no semantic families");
+    if (spec.reason == SingleRegionReason::ClosedNativeRegion) {
+        require((spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"}),
+            "closed native region family is not connected");
+        require(!node.inputs.empty(), "private grouping-state region has no fixed input domain");
+    }
 }
 } // namespace detail
 } // namespace cspark::physical

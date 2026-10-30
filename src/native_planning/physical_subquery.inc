@@ -53,7 +53,10 @@ static bool consumes_all_rows(d::LogicalOperatorType kind) {
 }
 // A materialized input must be a self-contained business-typed subtree. Internal
 // state, correlation and scalar demand guards remain owned by the closed body.
-bool closed_input(d::LogicalOperator &root, bool full_input) {
+bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false) {
+    // A private grouping-input region has a public boundary, but owns every
+    // intermediate type inside it. No internal aggregate state enters a wire Schema.
+    try {(void)public_types(root.types);}catch(const std::invalid_argument &){return false;}
     std::set<uint64_t> local_ctes;
     std::function<void(d::LogicalOperator &)> owners=[&](d::LogicalOperator &node) {
         if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
@@ -64,7 +67,8 @@ bool closed_input(d::LogicalOperator &root, bool full_input) {
     detail::RowWitnesses produced,referenced;
     bool safe=true;
     std::function<void(d::LogicalOperator &,bool)> inspect=[&](d::LogicalOperator &node,bool demand) {
-        try {(void)public_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
+        if(!private_intermediates)
+            try {(void)public_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
         using K=d::LogicalOperatorType;
         switch(node.type) {
         case K::LOGICAL_GET:case K::LOGICAL_PROJECTION:case K::LOGICAL_FILTER:case K::LOGICAL_ORDER_BY:
@@ -73,6 +77,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input) {
         case K::LOGICAL_UNION:case K::LOGICAL_INTERSECT:case K::LOGICAL_EXCEPT:case K::LOGICAL_DISTINCT:
         case K::LOGICAL_WINDOW:case K::LOGICAL_EXPRESSION_GET:case K::LOGICAL_EMPTY_RESULT:case K::LOGICAL_DUMMY_SCAN:
         case K::LOGICAL_MATERIALIZED_CTE:case K::LOGICAL_CTE_REF:break;
+        case K::LOGICAL_CHUNK_GET:if(!private_intermediates){safe=false;return;}break;
         default:safe=false;return;
         }
         if(node.type==K::LOGICAL_UNION && !node.Cast<d::LogicalSetOperation>().setop_all) {safe=false;return;}
@@ -81,7 +86,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input) {
             owns_subquery_expression(node)) {safe=false;return;}
         if(node.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
-            if(type==d::JoinType::MARK || type==d::JoinType::SINGLE) {safe=false;return;}
+            if(type==d::JoinType::SINGLE || (type==d::JoinType::MARK && !private_intermediates)) {safe=false;return;}
         }
         if(node.type==d::LogicalOperatorType::LOGICAL_CTE_REF) {
             const auto &ref=node.Cast<d::LogicalCTERef>();
@@ -92,12 +97,16 @@ bool closed_input(d::LogicalOperator &root, bool full_input) {
             !node.Cast<d::LogicalMaterializedCTE>().correlated_columns.empty()) {safe=false;return;}
         if(node.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             const auto &aggregate=node.Cast<d::LogicalAggregate>();
-            if(!aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1) {safe=false;return;}
+            if(!private_intermediates && (!aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1)) {safe=false;return;}
         }
         for(const auto &binding:node.GetColumnBindings()) produced.insert(binding);
         d::LogicalOperatorVisitor::EnumerateExpressions(node,[&](d::unique_ptr<d::Expression> *expression) {
             d::ExpressionIterator::EnumerateExpression(*expression,[&](d::Expression &value) {
-                if(!demand && (value.IsVolatile() || value.CanThrow())) safe=false;
+                // Ordinary PP materialization may split descendants into tasks, so
+                // demand must reach each expression. A private complete region
+                // retains the original internal demand/guard placement intact.
+                if(!demand && !(private_intermediates && full_input) &&
+                    (value.IsVolatile() || value.CanThrow())) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
                     const auto &ref=value.Cast<d::BoundColumnRefExpression>();
@@ -108,7 +117,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input) {
         for(auto &child:node.children) inspect(*child,demand && consumes_all_rows(node.type));
     };
     inspect(root,full_input);
-    for(const auto &binding:referenced) if(!produced.count(binding)) safe=false;
+    for(const auto &binding:referenced) if(!produced.count(binding)) {safe=false;}
     return safe;
 }
 
@@ -117,7 +126,16 @@ bool closed_input(d::LogicalOperator &root, bool full_input) {
 // is a separate physical input; the closed DuckDB domain is evaluated once.
 p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
-                             const NativeQueryBlock *grouping = nullptr) {
+                             const NativeQueryBlock *grouping = nullptr,
+                             bool grouping_private_state = false, bool grouping_private_input = false) {
+    require(!(grouping_private_state && grouping_private_input) &&
+        !(grouping && (grouping_private_state || grouping_private_input)),
+        "conflicting closed grouping region modes");
+    const bool private_grouping = grouping_private_state || grouping_private_input;
+    if(grouping_private_state && !private_grouping_state_family(op))
+        unavailable("unrecognized private GroupingSets state domain");
+    if(grouping_private_input && !closed_input(op,true,true))
+        unavailable("unproven private GroupingSets input domain");
     struct Leaf {
         std::vector<uint32_t> path;
         p::OutputRef producer;
@@ -128,6 +146,33 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     struct GroupKernel {d::LogicalAggregate *node;std::vector<uint32_t> indices;};
     std::vector<GroupKernel> kernels;
     std::map<d::ColumnBinding,d::ColumnBinding,detail::RowBindingLess> origins;
+    // Compression is not value/type identity. Keep this separate proof only
+    // for the business grouping key contract; the native codec still owns the
+    // compressed representation and its inverse inside the closed region.
+    std::map<d::ColumnBinding,d::ColumnBinding,detail::RowBindingLess> compressed_origins;
+    const auto compressed_group_input = [](const d::Expression &expression) -> std::optional<d::ColumnBinding> {
+        if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION) return {};
+        const auto &call=expression.Cast<d::BoundFunctionExpression>();
+        if(d::CMUtils::GetExpressionType(call)!=d::CMExpressionType::COMPRESS ||
+            call.GetChildren().size()!=1 || call.Function().GetArguments().size()!=1 ||
+            call.Function().GetArguments()[0]!=d::LogicalType::VARCHAR ||
+            call.GetChildren()[0]->GetReturnType()!=d::LogicalType::VARCHAR) return {};
+        std::string name;
+        switch(call.GetReturnType().id()) {
+        case d::LogicalTypeId::UTINYINT:name="__internal_compress_string_utinyint";break;
+        case d::LogicalTypeId::USMALLINT:name="__internal_compress_string_usmallint";break;
+        case d::LogicalTypeId::UINTEGER:name="__internal_compress_string_uinteger";break;
+        case d::LogicalTypeId::UBIGINT:name="__internal_compress_string_ubigint";break;
+        case d::LogicalTypeId::UHUGEINT:name="__internal_compress_string_uhugeint";break;
+        default:return {};
+        }
+        if(call.Function().GetName().GetIdentifierName()!=name ||
+            call.Function().GetReturnType()!=call.GetReturnType() ||
+            call.GetChildren()[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) return {};
+        const auto &input=call.GetChildren()[0]->Cast<d::BoundColumnRefExpression>();
+        if(input.Depth()) return {};
+        return input.Binding();
+    };
     std::map<uint64_t,d::LogicalOperator *> ctes;
     std::function<void(d::LogicalOperator &)> cte_owners=[&](d::LogicalOperator &node) {
         if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
@@ -144,7 +189,11 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             }
         };
         if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION)
-            for(size_t i=0;i<node.expressions.size();++i) edge(outputs.at(i),*node.expressions[i]);
+            for(size_t i=0;i<node.expressions.size();++i) {
+                edge(outputs.at(i),*node.expressions[i]);
+                if(const auto input=compressed_group_input(*node.expressions[i]))
+                    compressed_origins.emplace(outputs.at(i),*input);
+            }
         else if(node.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             auto &aggregate=node.Cast<d::LogicalAggregate>();
             bool ordinary=aggregate.grouping_sets.empty();
@@ -192,13 +241,25 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             const bool external_source = node.type == d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node);
             const bool external_shared = node.type == d::LogicalOperatorType::LOGICAL_CTE_REF &&
                 shared_ctes.count(node.Cast<d::LogicalCTERef>().cte_index.index);
-            const bool subtree=!position.empty() && (grouping ? input_domain : has_fixed_input(node)) && closed_input(node,grouping && full_demand);
-            if (external_source || external_shared || subtree) {
+            // A state-producing CTE and every state-bearing descendant stay in
+            // this one native domain. Neither SharedRead nor ordinary PP may
+            // materialize its private state, even behind a finalized projection.
+            const bool retained_state=private_grouping && contains_private_aggregate_state(node);
+            const bool eligible=!retained_state && !position.empty() &&
+                (grouping ? input_domain : has_fixed_input(node));
+            const bool subtree=eligible && closed_input(node,grouping && full_demand);
+            // Select this finite domain before building it, rather than catching a
+            // failed ordinary build. Its complete output is the one GroupingSets
+            // input; private intermediate values remain inside native execution.
+            const bool grouping_input=eligible && grouping && !subtree &&
+                closed_input(node,full_demand,true);
+            if (!retained_state && (external_source || external_shared || subtree || grouping_input)) {
                 auto source_path = path; source_path.insert(source_path.end(), position.begin(), position.end());
-                const auto producer = subtree ? build(node,draft,source_path) : external_source ? source(node, draft, source_path) :
+                const auto producer = grouping_input ? closed_subquery(node,draft,source_path,nullptr,false,true) :
+                    subtree ? build(node,draft,source_path) : external_source ? source(node, draft, source_path) :
                     *build_shared(node, draft, source_path);
                 NativeFragmentSource proxy;
-                require(next_proxy && next_proxy <= 128, "closed subquery proxy budget");
+                require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "closed subquery proxy identity exhausted");
                 proxy.port = next_proxy++;
                 proxy.identity = "physical-closed-input-" + std::to_string(session.value) + "-" + std::to_string(proxy.port);
                 for (size_t i = 0; i < node.types.size(); ++i) {
@@ -235,6 +296,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         };
     collect(op, {},false,{},false);
     if (leaves.empty() && grouping) unavailable("source-free GroupingSets input is not connected");
+    if (grouping && leaves.size()!=1)
+        unavailable("GroupingSets requires one proven complete materialized input domain");
     if(grouping && grouping->grouping_sets.empty()) unavailable("GroupingSets requires explicit occurrences");
     p::Columns columns;
     const auto types = public_types(op.types);
@@ -337,14 +400,22 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                         return p::PhysicalValueRef{leaf.producer,slot,draft.plan().output(leaf.producer).columns.at(slot).value};
                     }
                 }
-                const auto found=origins.find(binding);if(found==origins.end()) return {};
-                binding=found->second;
+                const auto found=origins.find(binding);
+                if(found!=origins.end()) {binding=found->second;continue;}
+                const auto compressed=compressed_origins.find(binding);
+                if(compressed==compressed_origins.end()) return {};
+                binding=compressed->second;
             }
         };
         for(const auto &kernel:kernels) for(size_t j=0;j<kernel.indices.size();++j) {
             const auto &expression=*kernel.node->groups[j];
-            if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) continue;
-            const auto key=resolve(expression.Cast<d::BoundColumnRefExpression>().Binding());if(!key) continue;
+            std::optional<d::ColumnBinding> input;
+            if(expression.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
+                const auto &column=expression.Cast<d::BoundColumnRefExpression>();
+                if(!column.Depth()) input=column.Binding();
+            } else input=compressed_group_input(expression);
+            if(!input) continue;
+            const auto key=resolve(*input);if(!key) continue;
             const auto index=kernel.indices[j];const auto &column=draft.plan().output(key->output).columns.at(key->ordinal);
             require(column.type==grouping->groups[index]->type,"GroupingSets bound group type differs");
             if(group_keys[index]) require(group_keys[index]->output==key->output && group_keys[index]->ordinal==key->ordinal &&
@@ -384,6 +455,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         for (const auto &order : grouping->order) grouping_functions(order.expression);
         regions.at(ref.region).info.grouping_sets = spec;
         draft.add_node(std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec)));
+    } else if(private_grouping) {
+        p::SingleRegionSpec spec;
+        spec.reason=p::SingleRegionReason::ClosedNativeRegion;
+        spec.computation=ref;
+        spec.closure_reason=grouping_private_state ? "private native GroupingSets state cascade" :
+            "complete native GroupingSets input domain";
+        spec.semantic_families={grouping_private_state ? "grouping_sets_state" : "grouping_sets_input"};
+        auto closed_node=std::make_unique<p::SingleRegionNode>(description,std::move(spec));
+        freeze_computation(*closed_node);draft.add_node(std::move(closed_node));
     } else {
         p::ClosedSubquerySpec spec; spec.mode = mode; spec.computation = ref;
         spec.null_aware = has_mark; spec.reject_multiple_rows = true;

@@ -420,6 +420,25 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     used.insert(source.port);
     op = std::move(projection);
 }
+
+// The incoming tree is already owned: seed indices without deserializing its
+// old proxies in this connection, then bind only the replacement queries.
+void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
+    const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types) {
+    auto binder = d::Binder::CreateBinder(*connection.context);
+    d::LogicalPlanStatement statement(std::move(root));
+    auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+    root = std::move(bound.plan);
+    d::ColumnBindingReplacer replacer;
+    std::set<uint32_t> used;
+    replace_sources(root, *binder, by_port, used, replacer);
+    require(used.size() == by_port.size(), "unused native fragment input");
+    replacer.VisitOperator(*root);
+    root->ResolveOperatorTypes();
+    d::Planner::VerifyPlan(*connection.context, root);
+    require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), types),
+        "native fragment rebuilt result type mismatch");
+}
 } // namespace
 
 std::string native_source_function(uint32_t port) { return "cspark_fragment_input_" + std::to_string(port); }
@@ -880,6 +899,24 @@ NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLo
     return result;
 }
 
+void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan &owned,
+    const std::vector<NativeFragmentInput> &inputs) {
+    check_version();
+    require(bool(owned.root), "missing owned native fragment plan");
+    require(owned.names.size() == owned.types.size() &&
+        same_types(std::vector<d::LogicalType>(owned.root->types.begin(), owned.root->types.end()), owned.types),
+        "native fragment result signature mismatch");
+    std::map<uint32_t, const NativeFragmentInput *> by_port;
+    for (const auto &input : inputs) {
+        validate_source(input.source);
+        require(by_port.emplace(input.source.port, &input).second, "duplicate native fragment input");
+    }
+    connection.context->RunFunctionInTransaction([&] {
+        validate_fragment(*owned.root);
+        rebind_owned_sources(connection, owned.root, by_port, owned.types);
+    });
+}
+
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
     const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
     check_version();register_native_state_functions(connection);
@@ -949,20 +986,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
-        // Seed the receiver's native Binder above every table index in the incoming graph.
-        auto binder = d::Binder::CreateBinder(*connection.context);
-        d::LogicalPlanStatement statement(std::move(root));
-        auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
-        root = std::move(bound.plan);
-        d::ColumnBindingReplacer replacer;
-        std::set<uint32_t> used;
-        replace_sources(root, *binder, by_port, used, replacer);
-        require(used.size() == inputs.size(), "unused native fragment input");
-        replacer.VisitOperator(*root);
-        root->ResolveOperatorTypes();
-        d::Planner::VerifyPlan(*connection.context, root);
-        require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
-            "native fragment rebuilt result type mismatch");
+        rebind_owned_sources(connection, root, by_port, fragment.types);
     });
     return root;
 }

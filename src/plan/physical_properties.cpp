@@ -129,8 +129,14 @@ public:
         // not claim Hash placement or globally ordered Window output.
     }
     void visit(const SingleRegionNode &node, VisitContext &ctx) override {
-        if (node.parameters().reason != SingleRegionReason::SourceFree || !node.inputs().empty())
-            throw PhysicalCapabilityUnavailable("only source-free SingleRegion properties are connected");
+        const auto &spec = node.parameters();
+        if (spec.reason == SingleRegionReason::ClosedNativeRegion &&
+            (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})) {
+            complete(node, context(ctx)); return;
+        }
+        if (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty())
+            throw PhysicalCapabilityUnavailable("SingleRegion family properties are not connected");
         establish_single(context(ctx));
     }
     void visit(const PartitionLocalNode &node, VisitContext &ctx) override {

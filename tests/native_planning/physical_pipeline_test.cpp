@@ -1,4 +1,7 @@
 #include "../native_query_fixture.hpp"
+#include "fragment_port_contracts.hpp"
+#include "private_state_contracts.hpp"
+#include "grouping_input_contracts.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include <duckdb/main/database.hpp>
@@ -67,6 +70,68 @@ struct Scenario {
     bool ordered = false;
     NativePlanningOptions options;
 };
+void verify_fragment_local_ports(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query = test::scan_query_fixture("l", tables.at("l"));
+    query.native_blocks[0].order = {{test::query_column(query,1,"k"),false,false}};
+    auto build = build_native_physical_query(query,tables);
+    const auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    const auto partitions = p::lower_physical_partitions(prepared);
+    bool repeated = false;
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        auto encoded = encode_native_region(*build.session,request);
+        if (!repeated && !request.inputs.empty()) {
+            for (size_t iteration = 0; iteration < 140; ++iteration) {
+                encoded = encode_native_region(*build.session,request);
+                for (size_t side = 0; side < encoded.fragment.sources.size(); ++side)
+                    check(encoded.fragment.sources[side].port == side + 1,
+                        "session proxy identities leaked into fragment wire ports");
+            }
+            const auto reject_wire = [&](NativeTaskFragment invalid) {
+                bool rejected = false;
+                try { validate_native_task_fragment(invalid); }
+                catch (const std::runtime_error &) { rejected = true; }
+                check(rejected,"fragment wire input budget was widened");
+            };
+            auto invalid = encoded.fragment; invalid.sources.front().port = 129;
+            reject_wire(std::move(invalid));
+            invalid = encoded.fragment;
+            const auto source = invalid.sources.front(); invalid.sources.clear();
+            for (uint32_t port = 1; port <= 129; ++port) {
+                auto extra = source; extra.port = port; invalid.sources.push_back(std::move(extra));
+            }
+            reject_wire(std::move(invalid));
+            repeated = true;
+        }
+        return encoded;
+    });
+    check(repeated,"fragment port fixture did not encode a materialized input");
+}
+
+void verify_nested_grouping_states(const TableCatalog &tables) {
+    auto query = aggregate_query(tables.at("l"),true);
+    auto &inner = query.native_blocks[0]; inner.parent = 2;
+    inner.grouping_sets = {{0},{}};
+    NativeQueryBlock outer;
+    outer.inputs = {{0,1,"g",inner.output_schema}};
+    outer.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; outer.join_root = 1;
+    outer.projections = {{"k",bind_column(1,"g",inner.output_schema,"k")},
+        {"total",bind_column(1,"g",inner.output_schema,"total")}};
+    outer.output_schema = inner.output_schema;
+    query.native_blocks.push_back(std::move(outer)); query.native_root = 2; query.native_query_version = 20;
+    test::verify_private_state_contracts(query,tables);
+    auto &windowed = query.native_blocks.back();
+    NativeQueryWindow rank; rank.function = "rank"; rank.type = {TypeKind::BigInt};
+    rank.partitions = {windowed.projections[0].expression};
+    rank.order = {{windowed.projections[1].expression,true,false}};
+    windowed.windows = {rank};
+    BoundExpression reference{ExpressionKind::Scalar,rank.type,true};
+    reference.name = "__cspark_native_window"; reference.integer = 1;
+    windowed.projections.push_back({"rk",std::make_shared<const BoundExpression>(reference)});
+    windowed.output_schema.push_back({3,"rk",rank.type,true});
+    test::verify_private_state_contracts(query,tables);
+}
+
 void reject_public_result_tampering(const TableCatalog &tables) {
     namespace p = cspark::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
@@ -288,6 +353,52 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
                 try{encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
                 check(rejected,"GroupingSets accepted a foreign key producer with the same ValueId");
             }
+            return encode_native_region(*build.session,request);
+        });
+    }
+    // Throwing expressions below a Join retain their native demand placement.
+    // The complete business-typed input still forms one unary grouping boundary,
+    // including when that input is a Union with distinct output bindings.
+    for(bool union_input:{false,true}) {
+        auto query=test::join_query_fixture(tables,"l","r");
+        auto &input=query.native_blocks[0];
+        input.filter=comparison_expression(">",cast_expression(test::query_column(query,1,"k"),
+            {TypeKind::Decimal,1,0}),integer_expression(0));
+        test::query_outputs(query,{{"k",test::query_column(query,1,"k")},
+                                  {"v",test::query_column(query,2,"v")}});
+        const auto schema=input.output_schema;
+        const auto branch=input;
+        NativeQueryBlock outer;
+        if(union_input) {
+            NativeQueryBlock operation;operation.kind=NativeQueryKind::UnionAll;
+            operation.left=1;operation.right=2;operation.output_schema=schema;
+            query.native_blocks={branch,branch,operation};
+        }
+        outer.inputs={{0,static_cast<uint32_t>(query.native_blocks.size()),"u",schema}};
+        outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
+        const auto key=bind_column(1,"u",schema,"k");
+        outer.aggregation=true;outer.groups={key};outer.grouping_sets={{0},{},{0}};
+        outer.aggregates={{"sum",{TypeKind::Double},{cast_expression(bind_column(1,"u",schema,"v"),{TypeKind::Double})}}};
+        outer.projections={{"k",key},{"total",test::aggregate_reference({TypeKind::Double},1)}};
+        outer.output_schema={{1,"k",key->type,true},{2,"total",{TypeKind::Double},true}};
+        query.native_blocks.push_back(outer);query.native_root=query.native_blocks.size();
+        auto build=build_native_physical_query(query,tables);
+        bool grouped=false;
+        for(const auto &entry:build.plan.plan().nodes())
+            if(entry.second->kind()==p::PhysicalNodeKind::GroupingSetsAggregate) {
+                const auto &node=dynamic_cast<const p::GroupingSetsAggregateNode &>(*entry.second);
+                check(node.inputs().size()==1 && node.parameters().sets==outer.grouping_sets,
+                    "private grouping input changed unary/occurrence contract");
+                const auto &bound=node.parameters().aggregate.groups.at(0);
+                check(bound.output==node.inputs()[0].producer &&
+                    bound.value==node.inputs()[0].columns.at(bound.ordinal).value,
+                    "private grouping input key has no exact boundary identity");
+                grouped=true;
+            }
+        check(grouped,"private complete input has no GroupingSets boundary");
+        auto prepared=p::prepare_physical_plan(std::move(build.plan));
+        auto partitions=p::lower_physical_partitions(prepared);
+        p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
             return encode_native_region(*build.session,request);
         });
     }
@@ -1133,6 +1244,10 @@ int main() {
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
         verify_shared_read_identities(tables);
+        test::verify_fragment_port_contracts();
+        verify_fragment_local_ports(tables);
+        test::verify_grouping_input_contracts(tables);
+        verify_nested_grouping_states(tables);
         verify_closed_input_contracts(tables);
         verify_zero_column_row_domains();
         verify_seed_contracts(tables);
