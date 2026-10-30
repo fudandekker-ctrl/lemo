@@ -244,6 +244,13 @@ void values_runtime_contracts() {
             fails([&]{(void)cspark::restore_native_fragment(receiver,old,{});},"VALUES graph capability mismatch");
         }
     }
+    for(const auto &predicate:{"IN","NOT IN"}) {
+        const std::string sql="SELECT k,k "+std::string(predicate)+" (1,3,7,11,17,23,29,31,37,41,43,47,NULL,7) FROM (VALUES (1),(2),(7),(NULL)) v(k) ORDER BY k NULLS LAST";
+        auto plan=cspark::plan_native_query(owner,parse(owner,sql));
+        const auto fragment=cspark::serialize_native_fragment(owner,plan);
+        require(fragment.values,"optimized constant IN collection lost VALUES capability");
+        require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"optimized constant IN collection lost NULL/duplicate semantics across instances");
+    }
     require(feature,"VALUES capability fixture was optimized away");
 }
 void roundtrip_contracts() {

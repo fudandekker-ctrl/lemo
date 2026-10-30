@@ -44,11 +44,6 @@ static bool internal_parameter(Node *node,void *context) {
     if(IsA(node,Param)){((Param *)node)->paramkind=PARAM_EXEC;return false;}
     return expression_tree_walker(node,internal_parameter,NULL);
 }
-static void corrupt_parameters(Plan *plan) {
-    if(!plan)return;
-    (void)expression_tree_walker((Node *)plan->qual,internal_parameter,NULL);
-    corrupt_parameters(outerPlan(plan));corrupt_parameters(innerPlan(plan));
-}
 Datum cspark_parameter_probe(PG_FUNCTION_ARGS) {
     int mode=PG_GETARG_INT32(0);
     char *sql="SELECT user_id FROM business.orders WHERE user_id>$1";
@@ -59,7 +54,12 @@ Datum cspark_parameter_probe(PG_FUNCTION_ARGS) {
     PlannedStmt *plan=copyObject(linitial_node(PlannedStmt,plans));
     ParamListInfo params=NULL;
     Portal portal;
-    if(mode==0)corrupt_parameters(plan->planTree);
+    if(mode==0){
+        /* Native Portal binding owns the cached Query, not PG's planTree. */
+        if(!plan->externalBindings || !IsA(llast(plan->externalBindings),Query))
+            elog(ERROR,"parameter probe requires native cached Query");
+        (void)query_tree_walker((Query *)llast(plan->externalBindings),internal_parameter,NULL,0);
+    }
     if(mode==2){params=makeParamList(1);params->params[0].ptype=INT4OID;params->params[0].value=Int32GetDatum(1);}
     portal=CreateNewPortal();
     PortalDefineQuery(portal,NULL,sql,CMDTAG_SELECT,list_make1(plan),NULL);

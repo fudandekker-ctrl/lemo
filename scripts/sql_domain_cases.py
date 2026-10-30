@@ -3,7 +3,7 @@ import json
 from collections import Counter
 
 
-def run(client, oracle, root):
+def run(client, oracle, root, native_baseline):
     prefix = """WITH o(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL::integer),(5,9)),
         r(k,g,v) AS (VALUES (1,10,7),(1,10,7),(1,20,NULL::integer),
                            (2,10,8),(NULL::integer,30,9)) """
@@ -71,25 +71,18 @@ def run(client, oracle, root):
     ]
     evidence, failures = [], []
     for name, body in cases:
-        sql = prefix + body
-        expected = oracle(sql)
-        rows, issues, _, _ = client.query(sql)
-        entry = {'name': name, 'sql': sql, 'expected': expected, 'actual': rows, 'errors': issues}
-        evidence.append(entry)
-        if issues or Counter(map(tuple, rows)) != Counter(map(tuple, expected)):
-            failures.append(name)
+        sql=prefix+body
+        reference=sql.replace("'\\x0080ff'::bytea","from_hex('0080ff')")
+        record=native_baseline(sql,reference=reference,ordered=False);record['name']=name;evidence.append(record)
     for name, body in errors:
-        sql = prefix + body
-        _, issues, _, _ = client.query(sql)
-        evidence.append({'name': name, 'sql': sql, 'errors': issues})
-        if not issues or not any('more than one row' in str(issue) for issue in issues):
-            failures.append(name)
+        sql=prefix+body
+        reference=sql.replace('ORDER BY g,v NULLS LAST FETCH FIRST 1 ROW WITH TIES','QUALIFY rank() OVER(ORDER BY g,v NULLS LAST)=1')
+        record=native_baseline(sql,reference=reference,ordered=False)
+        assert record.get('sqlstate')=='XX000' and record.get('message')=='more than one row',(name,record)
+        record['name']=name;evidence.append(record)
     for name, body in runtime_errors:
-        sql = prefix + ('SELECT * FROM (' + body + ') checked' if body.startswith('WITH') else body)
-        _, issues, _, _ = client.query(sql)
-        evidence.append({'name': name, 'sql': sql, 'errors': issues})
-        if not issues or not any('out of range' in str(issue).lower() or 'overflow' in str(issue).lower() for issue in issues):
-            failures.append(name)
+        sql=prefix+('SELECT * FROM ('+body+') checked' if body.startswith('WITH') else body)
+        record=native_baseline(sql,ordered=False);record['name']=name;evidence.append(record)
     for mode in ('force_custom_plan', 'force_generic_plan'):
         assert not client.query('SET plan_cache_mode=' + mode)[1]
         oracle('SET plan_cache_mode=' + mode)

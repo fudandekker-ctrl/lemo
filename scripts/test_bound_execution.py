@@ -12,10 +12,13 @@ def check_bound_execution(binary, root, bound, source, db, expected,
         job = root / (prefix + '-execution')
         saved = bound.read_bytes()
         tables = set()
-        for line in saved.decode().splitlines():
+        native = saved.startswith(b'CSPARK_NATIVE_QUERY ')
+        composition = shlex.split(saved.decode())[2] if native else saved.decode()
+        for line in composition.splitlines():
             if line.startswith('relation '):
                 tables.add(shlex.split(line)[2])
-        command = [binary, 'sql', job, '--historical-bound-plan', bound,
+        plan_option = '--bound-plan' if native else '--historical-bound-plan'
+        command = [binary, 'sql', job, plan_option, bound,
                    '--worker', worker.endpoint, '--partitions', '3', '--join-strategy', 'shuffle']
         for table in sorted(tables):
             command += ['--table', table + '=' + str(source)]

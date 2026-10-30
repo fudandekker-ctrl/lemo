@@ -150,6 +150,10 @@ void contracts() {
     NativeQueryInput series;series.kind=NativeQueryInputKind::IntegerSeries;series.alias="s1";series.schema={{1,"v",{},false}};series.generator=NativeQueryGenerator{{},integer_expression(1),integer_expression(3),integer_expression(1),false};
     auto &series_block=generator.query.native_blocks[0];series_block.inputs={series};series_block.joins={{1,0,0,NativeJoinKind::Inner,{}}};series_block.join_root=1;series_block.projections={{"value",observe(9,bind_column(1,"s1",series.schema,"v"))}};
     require(analyze_native_query(decode_native_analysis(encode_native_analysis(generator)),{}).fields[0].type.kernel_type=="BIGINT","Query22 generator analysis was not admitted");
+    auto null_step=generator;
+    BoundExpression null_if{ExpressionKind::Scalar,{},true};null_if.name="null_if";null_if.children={integer_expression(1),integer_expression(0)};
+    null_step.query.native_blocks[0].inputs[0].generator->step=std::make_shared<const BoundExpression>(null_if);
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis(null_step)),{}).fields[0].type.kernel_type=="BIGINT","generator NULLIF step rejected canonical scalar name");
     auto subquery=scalar(integer_expression(1));subquery.query.native_query_version=20;
     auto rhs=subquery.query.native_blocks[0];rhs.parent=2;
     BoundExpression subquery_reference{ExpressionKind::Scalar,{},true};subquery_reference.name="__cspark_native_subquery";subquery_reference.integer=1;
@@ -174,6 +178,19 @@ void contracts() {
     rhs.filter=std::make_shared<const BoundExpression>(predicate);owner.subqueries[0]={NativeQuerySubqueryKind::Exists,1,{}};
     subquery.query.native_blocks={rhs,owner};
     require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native lexical outer reference did not bind");
+    for(bool rollup:{false,true}) {
+        auto grouped=decode_native_analysis(encode_native_analysis(subquery));auto &root=grouped.query.native_blocks[1];
+        const auto key=observe(99,bind_column(1,"s1",outer_schema,"k"));
+        root.aggregation=true;root.groups={key};
+        if(rollup)root.grouping_sets={{0},{}};
+        root.projections.insert(root.projections.begin(),{"k",key});
+        root.output_schema.insert(root.output_schema.begin(),{1,"k",{},true});root.output_schema[1].id=2;
+        grouped.query.relational->output_schema=root.output_schema;
+        const auto analyzed=analyze_native_query(grouped,{});
+        require(analyzed.fields.size()==2 && std::any_of(analyzed.expressions.begin(),analyzed.expressions.end(),
+            [](const auto &type){return type.id==99 && type.kernel_type=="BIGINT";}),
+            "group observation hid the correlated outer grouping key");
+    }
     auto invalid_depth=subquery;outer_reference.integer=2;predicate.children[0]=std::make_shared<const BoundExpression>(outer_reference);invalid_depth.query.native_blocks[0].filter=std::make_shared<const BoundExpression>(predicate);
     fails([&]{(void)encode_native_analysis(invalid_depth);},"outer reference depth");
     struct TruthCase {const char *relation;int any,all;};

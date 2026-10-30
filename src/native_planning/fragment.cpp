@@ -1,3 +1,4 @@
+#include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -270,6 +271,13 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
         require(matched,"native DelimGet outside matching closed domain");
         break;
     }
+    case K::LOGICAL_CHUNK_GET: {
+        const auto &values=op.Cast<d::LogicalColumnDataGet>();
+        require(op.children.empty() && values.collection && !values.chunk_types.empty() &&
+            values.chunk_types.size()<=10000 && values.collection->Types()==values.chunk_types &&
+            values.collection->Count()<=10000/values.chunk_types.size(),"native constant collection shape/budget");
+        break;
+    }
     case K::LOGICAL_EXPRESSION_GET: {
         const auto &values=op.Cast<d::LogicalExpressionGet>();
         require(op.children.size()==1 && !values.expr_types.empty() && values.expr_types.size()<=10000 &&
@@ -352,10 +360,10 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
                     boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
                 require(bool(value)==bounded,"native window boundary expression mismatch");
                 if(!bounded)return;
-                require(value->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && value->GetReturnType()==d::LogicalType::BIGINT,
-                    "native window offset requires constant BIGINT");
-                const auto &constant=value->Cast<d::BoundConstantExpression>().GetValue();
-                require(!constant.IsNull() && constant.GetValue<int64_t>()>=0,"native window offset requires nonnegative value");
+                require(value->IsFoldable() && value->GetReturnType()==d::LogicalType::BIGINT,
+                    "native window offset requires foldable BIGINT");
+                // DuckDB owns NULL/negative frame evaluation, including frame
+                // attributes ignored by ranking and offset functions.
             };
             offset(window.WindowStart(),window.StartExpr(),true);offset(window.WindowEnd(),window.EndExpr(),false);
 
@@ -577,7 +585,7 @@ bool subqueries_graph(d::LogicalOperator &root) {
     return found;
 }
 bool values_graph(d::LogicalOperator &root) {
-    if(root.type==d::LogicalOperatorType::LOGICAL_EXPRESSION_GET)return true;
+    if(root.type==d::LogicalOperatorType::LOGICAL_EXPRESSION_GET || root.type==d::LogicalOperatorType::LOGICAL_CHUNK_GET)return true;
     for(auto &child:root.children)if(values_graph(*child))return true;
     return false;
 }

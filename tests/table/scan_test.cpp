@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
             const auto contract_file=root / "pinned.bound";
             {std::ofstream out(contract_file);out<<encode_bound_plan(contract);}
             rejects([&]{lower_bound_plan(contract,{{"orders",current.table}});},"stale source snapshot");
-            std::vector<std::string> args{argv[3],"sql",(root / "bound-old-cli").string(),"--bound-plan",contract_file.string(),
+            std::vector<std::string> args{argv[3],"sql",(root / "bound-old-cli").string(),"--historical-bound-plan",contract_file.string(),
                 "--catalog",catalog_server.endpoint().str(),"--catalog-table","orders","--extensions",argv[2],"--worker",worker.endpoint().str(),"--partitions","4"};
             std::vector<char *> child;for(auto &arg:args)child.push_back(arg.data());child.push_back(nullptr);
             pid_t pid;check(posix_spawn(&pid,argv[3],nullptr,nullptr,child.data(),environ)==0,"bound CLI spawn failed");
@@ -504,7 +504,7 @@ int main(int argc, char **argv) {
         const auto cli_plan = root / "cli.bound";
         { std::ofstream out(cli_plan); out << encode_bound_plan(scan_bound_fixture(current.table)); }
         std::vector<std::string> args{argv[3], "sql", (root / "cli").string(), "--catalog", catalog_server.endpoint().str(),
-            "--catalog-table", "orders", "--extensions", argv[2], "--bound-plan", cli_plan.string(), "--worker", worker.endpoint().str()};
+            "--catalog-table", "orders", "--extensions", argv[2], "--historical-bound-plan", cli_plan.string(), "--worker", worker.endpoint().str()};
         if (remote) args.insert(args.end(), {"--storage", "s3"});
         std::vector<char *> child_args; for (auto &arg : args) child_args.push_back(arg.data()); child_args.push_back(nullptr);
         pid_t pid; check(posix_spawn(&pid, argv[3], nullptr, nullptr, child_args.data(), environ) == 0, "cannot launch bound-plan CLI");
