@@ -121,6 +121,59 @@ ClosedSubquery、Range 和 Shared 参数保护已补齐；Union 按选定分支�
 
 后续继续核对来源与尚未覆盖的关系组合、空输入/NULL/重复/求值域，不把已知未支持的语法、类型和布局称为已恢复。明确拒绝的能力与缺验证分别维护，不以 SQL 数量或 28 类 visitor 数量推算完成百分比。
 
+### 求值需求与物化边界：集中审计
+
+源码基线 `31eed8ac`。本节是静态控制流与固定上游源码/测试的集中审计，未修改引擎、未新增诊断测试，也未运行跨物化反例；不能将候选 SQL 写成 cspark 已复现的缺陷。
+
+**整体结论：分层职责可保留，但“每个算子无条件完整物化”缺少通用的求值安全合同。** 当前节点/输入/行袋/排序/计算规格校验，不能证明表达式在原有需求范围和次数内执行。这是区域切分与物化策略的机制缺口；不足以推出需要重写 LP→PP→RDD→Stage/Task→Worker 架构。普通纯且不会失败的计算完整物化通常只增加成本；完整排序/TopN 的候选键本来就可能要求全域，不能把所有额外读取称为语义错误。
+
+#### 已确认控制流与保留能力
+
+| 路径 | 实际控制流/现有保护 | 结论边界 |
+|---|---|---|
+| 普通 Project/Filter→Limit | `physical.cpp::build/local` 递归构造独立区域；`physical_stages.cpp::computation` 逐节点物化；`DAGScheduler::parents_ready` 等全部父 Stage Completed；`worker/native_fragment.cpp` 的消费回调始终返回 true | Limit 可以在自己的原生片段内早停，但不能撤销已完成的父区域求值；普通链没有通用 CanThrow/效果分析与切分证明 |
+| Worker Fetch/停止 | `executor/native_plan.cpp` Fetch 至 EOF，消费回调 false 会取消本任务 | 当前任务取消不是消费者“需求已满足”的成功完成合同；不能借取消机制发布任意截断的父输出 |
+| ClosedSubquery | 保留 scalar FIRST/count/CASE/error guard；`closed_input` 在非 full demand 下保守拒绝 CanThrow/IsVolatile 子树切出；无外部叶有独立 seed | 保护闭合体内部切分，不证明外部已物化 Shared/普通 producer 保持相同需求 |
+| Shared CTE | `physical_shared.inc` 先构造 producer，并固定 `complete_production=true`；occurrence/值身份、一次生产及完整文件读取已保护 | 没有按所有消费者需求决定完成模式、完成/退订或提前停止生产的合同；“生产一次”不等于“仅求值所需部分” |
+| GroupingSets | 聚合输入建立 full demand，部分行保持边传播；Join/Limit 等停止传播 | 完整聚合输入不自动证明所有内部 CTE producer 都必须到 EOF；结构上的 producer 标记仍需独立需求证明 |
+| CASE/聚合 FILTER/窗口参数 | 未被切开的表达式及原生区域继续由 DuckDB 执行；键物化另拒绝易变 Window/Distinct 计算键 | 不能据单个区域内正确，推断跨 Stage 的短路、窗口输出需求或外部生产者也正确 |
+| Union 适配 | BranchProjection 只执行已选列槽映射，Concatenate 只组合规范化输出 | 映射和行袋已验；新增纯映射本身不合成 volatile 计算，但也没有补上跨 Stage 需求传递 |
+
+现有 `ConsumptionDomain::Complete` 表示分布式输入域覆盖，`independent_evaluation` 表示无源闭合体只展开一个 seed，`SharedSpec.complete_production` 表示完整发布承诺。三者不能替代表达式求值需求，也不能把公开结果行数当成实际函数调用次数。
+
+#### 通用缺口与优先级
+
+| 缺口 | 需要表达/证明的内容 | 当前证据等级 |
+|---|---|---|
+| G1 消费需求模型 | 完整/有限/零/未知消费，需求列、条件分支与求值作用域；Filter 前的所需输入行数不能简单等于 Limit 的 n | 静态确认未统一建模；不是已实现接口 |
+| G2 表达式效果分类 | 纯确定且不会失败、可能失败、易变、具有副作用分别处理；CanThrow、IsVolatile、HasSideEffects 不互相替代 | 普通链缺统一边界检查；逐函数语义和实际可达差异未全审 |
+| G3 切分安全证明 | 对每个拟物化边界证明完整生产与原生需求等价；结果列/顺序/Spec 一致只覆盖其中一部分 | 已确认的编译期合同缺口；哪些 SQL 产生额外错误需运行复现 |
+| G4 共享 producer 的完成政策 | 需求按所有活跃/可能活跃消费者合并；需要完整消费的读者不能被另一有限读者截断；完成模式受效果分类约束 | 固定上游存在提前停止的源码和回归测试，本项目无等价需求政策；未在 cspark 运行复现 |
+| G5 需求与错误的验证 | 保存最终 LP/PP/Stage 形状、固定 DuckDB 实际结果或异常、cspark 实际结果或异常；次数证明需可计数探针 | 现有 SQL 行数、共享值相等及预期拒绝不能证明精确求值次数 |
+
+固定 DuckDB v2.0.0 `physical_streaming_limit.cpp::Execute` 到达需求后返回 FINISHED；`physical_projection.cpp::Execute` 只计算收到的 chunk，`physical_filter.cpp::ExecuteInternal` 对收到的 chunk 做选择。`plan_limit.cpp` 的实现选择说明不能从 SQL 文本假定所有 Limit 都走同一路径。实际读取 `limit_exceeds_child_cardinality.test`、`case_short_circuit.test`、`top_n_limit_zero.test`、`test_volatile_independence.test` 和 `volatile_aggregate.test`：表达式内 CASE 保护、Limit 零域与 volatile 独立性各有原生边界；精确次数的上游测试使用专用计数函数，行数不能代替计数证据。未运行上游测试。
+
+共享侧更直接的依据是同一版本 `plan_cte.cpp` 按 CTE body 的 HasSideEffects 选择 RUN_TO_COMPLETION 或 STOP_WHEN_UNCONSUMED；`physical_cte.cpp` 记录提前停止，`pipeline_broadcast_exchange.cpp` 在后一模式且无活跃消费者时停止。`test_materialized_cte.test` 以千万行输入、后半部才触发 error 的 CTE 加 LIMIT 5，期望返回前五行且不触发晚错误。这说明物化 CTE 在固定内核中可以按需求停止，不应把“物化”直接解释为无条件算到 EOF。该测试使用的 range/error 不是本项目 PG 准入证明，不能直接宣称是 cspark 运行复现；`lazy_cte_bind.test` 的未使用 CTE 惰性绑定也不等于执行时惰性。
+
+#### 现有证据与需要补的诊断
+
+`physical-row-domains` 验证零列行袋、typed empty、独立 seed 及 scalar 多行错误；`physical-order-demand` 验证顺序/隐藏键和若干切片后计算；闭合输入场景包含可失败表达式与切片。它们没有完整覆盖普通切片前 Project、共享 producer 有限消费及跨区域条件需求。resident 的普通 orders 夹具只有 1000 行；2050 行零列逻辑夹具证明跨 chunk 行数，不证明跨 chunk 晚错误抑制。`cte-inline` 中 random/nextval 的 0A000 与 sequence 未变化是准入拒绝断言，不是已执行 volatile 的次数证明；本轮未重新运行这些测试。
+
+下一轮诊断候选：
+
+1. 普通 `CAST(CASE WHEN i=late THEN 'bad' ELSE '1' END AS bigint)` 在 Limit 前/后及 Filter 前/后的对应形状。
+2. 保持同一原生表达式的 CASE 与布尔条件保护，和跨 Stage 生产者的条件消费分别检查；不按 AND 的文本顺序承诺短路。
+3. MATERIALIZED CTE 分别被有限读者、完整读者、多个不同需求读者及 EXISTS/scalar 消费，检查晚错误与完整生产政策。
+4. Limit 0 与被消除的分支检查最终优化形状；普通 Sort/TopN/Window 检查需求针对键、payload 还是输出，避免把完整行域等同于所有子表达式必须求值。
+
+输入必须跨 chunk，失败点置于足够晚的位置并考虑内核并行/预取；先观察固定 DuckDB 的实际行为，不预设 LIMIT 1 必然只计算一行。无序 Limit 的具体选行不是唯一判据，可用恒定安全输出及异常差异区分。若准入拒绝或优化器已删去目标节点，应单列而非算作按需执行通过。未来新增诊断须经统一 runner，禁止为测试放开随机/序列或引入生产副作用函数。
+
+#### 实施前需确定的边界
+
+建议先确定统一需求/效果/切分合同，再由诊断证据确定实现范围。现有“不做窄链融合”的限制下，可以先对无法证明完整物化安全的形态明确拒绝；若要继续支持这些形态，需要允许最小必要的同一原生求值区域，保留局部早停和条件控制。后一方案改变区域切分策略，应先讨论范围，不能将整条查询包为通用 SingleRegion 后备。
+
+跨 Stage streaming、消费者退订及共享广播 exchange 是更大的调度/发布生命周期改造，不能作为本轮静默修复。保留必要原生求值区域也不承诺解决存储 I/O、取消/重试或任意副作用语义；本轮未集中审计这些路径。自有优化器、成本规则与 AQE 均不在建议实施范围内。
+
 #### 通用缺口与代码顺序
 
 | 优先级 | 通用代码任务 | 源码依据与完成边界 |
