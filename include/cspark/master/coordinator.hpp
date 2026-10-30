@@ -15,17 +15,6 @@ struct RemoteResultFile {
     uint64_t bytes = 0;
     std::string sha256;
 };
-using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentity &)>;
-// Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
-using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;
-
-// Restore a bounded selection marker and recheck every durable receipt. This
-// does not verify Parquet rows/schema or commit a table; callers must do so.
-std::vector<PublishedTableOutput> read_remote_table_outputs(
-    const std::filesystem::path &directory, const Schema &expected_schema,
-    const std::string &expected_query, const Endpoint &expected_catalog,
-    const std::string &expected_request, ConfirmTablePublication confirm);
-
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
@@ -39,10 +28,6 @@ public:
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.
     std::vector<ResultManifest> execute_table(const ExecutionPlan &plan);
-    // Reserves a distinct URI per attempt through prepare; confirm checks its
-    // durable receipt. Final data is not mirrored to the Coordinator.
-    std::vector<PublishedTableOutput> execute_table_remote(const ExecutionPlan &plan,
-        PrepareTablePublication prepare, ConfirmTablePublication confirm);
     // May run concurrently with execute. True means cancellation is accepted
     // (including repeated cancellation); false means publication or failure already
     // won the terminal decision. Callers must preserve that execution outcome.

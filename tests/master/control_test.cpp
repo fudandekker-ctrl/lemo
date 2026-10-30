@@ -233,7 +233,7 @@ void backend_close(const fs::path &root) {
     hooks.check_cancelled = [&] { if (cancelled) throw Cancelled(); };
     hooks.submit_fenced = [](const auto &action) { action(); };
     hooks.prepare_result = [](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {}, [] {}};
+        return PreparedTaskResult{{}, [] {}};
     };
     hooks.event = [](const auto &) {};
     TaskSchedulerQuery scheduler("closing-query",{},resources,hooks,std::move(backend));
@@ -300,8 +300,8 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     callbacks.check_cancelled = [&] { if (cancel_requested) throw Cancelled(); check(++checks < (managed?2000u:200u), "DAG event pump failed to progress"); };
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.prepare_result = [&](const auto &, const auto &worker, const ResultManifest &result) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&, result, worker] {
-            outputs.selected({result, {{worker.endpoint,remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, worker, {std::string(64,'a')}});
+        return PreparedTaskResult{{std::string(64, 'a')}, [&, result, worker] {
+            outputs.selected({result, {{worker.endpoint,remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, worker, {std::string(64,'a')}});
         }};
     };
     callbacks.event = [](const auto &) {};
@@ -330,7 +330,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     if (preselected) {
         ResultManifest result{{"dag",10,0,0},TaskOperation::LocalPlan,
             {{0,"/preselected/part-0",1,100}}};
-        outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
+        outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
     }
     hooks.make_task = [&](const PlanStage &stage, const PlanTask &) {
         const auto id = stage.id;
@@ -464,7 +464,7 @@ void retired_rounds(const fs::path &root, bool executor_loss = false, bool manag
     hooks.prepare_result = [&](const RemoteTask &request, const auto &, const auto &result) {
         check(result.identity == request.spec.identity, "bad result identity");
         accepted.push_back(request.spec.identity);
-        return PreparedTaskResult{{},{std::string(64,'a')},[]{}};
+        return PreparedTaskResult{{std::string(64,'a')},[]{}};
     };
     hooks.event = [](const auto &) {};
     auto owner=managed?std::make_shared<TaskSchedulerImpl>():nullptr;
@@ -538,7 +538,7 @@ void selected_worker_loss(const fs::path &root) {
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{},{std::string(64,'a')},[] {}};
+        return PreparedTaskResult{{std::string(64,'a')},[] {}};
     };
     callbacks.event = [](const auto &) {};
     SchedulingHooks placement;
@@ -677,7 +677,7 @@ void callback_scheduler(const fs::path &root) {
     callbacks.select_fenced = [](const auto &action) { action(); return true; };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { ++selected; }};
     };
     // More pending sends than the eight preparation/I/O workers; no send owns one.
     for (unsigned i = 0; i < 12; ++i) {
@@ -803,7 +803,7 @@ void dispatch_retry(const fs::path &root, bool cancel) {
     callbacks.submit_fenced = [&](const auto &send) { fence.run(send); };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { selected = true; }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { selected = true; }};
     };
     SchedulingHooks hooks;
     hooks.reserve = [](const auto &, const auto &) { return true; };
@@ -948,7 +948,7 @@ void coordinator_dispatch(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &send) { send(); };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { selected = true; }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { selected = true; }};
     };
     auto peer = owner->create_query("dispatch-peer", {}, {}, callbacks, std::make_unique<AsyncBackend>());
     peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
@@ -992,7 +992,7 @@ void callback_concurrency(const fs::path &root) {
         check(active == 1, "stateful confirmation ran concurrently");
         if (++confirm_calls == 1) confirm_gate.wait();
         --confirming;
-        return PreparedTaskResult{{}, hashes, [&] { ++selected; }};
+        return PreparedTaskResult{hashes, [&] { ++selected; }};
     };
     auto incomplete = callbacks; incomplete.confirm_result = {};
     rejects([&] { owner.create_query("incomplete-split", {}, {}, incomplete, std::make_unique<AsyncBackend>()); });
@@ -1015,7 +1015,7 @@ void callback_concurrency(const fs::path &root) {
         NetworkSchedulingCallbacks hooks;
         hooks.check_cancelled = [] {}; hooks.submit_fenced = [](const auto &action) { action(); }; hooks.event = [](const auto &) {};
         hooks.prepare_result = [done](const auto &, const auto &, const auto &) {
-            return PreparedTaskResult{{}, {std::string(64, 'a')}, [done] { done->store(true); }};
+            return PreparedTaskResult{{std::string(64, 'a')}, [done] { done->store(true); }};
         };
         auto other = owner.create_query(name, {}, {}, hooks, std::make_unique<AsyncBackend>());
         other->initialize(); other->submit_tasks({1, 1}, {simulated_task(name, 1, 0)});
@@ -1052,7 +1052,7 @@ void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
         --active;
     };
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { ++selected; }};
     };
     auto query = owner.create_query("serial-prepare", {}, {}, callbacks, std::make_unique<AsyncBackend>());
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
@@ -1070,7 +1070,7 @@ void serial_prepare_callbacks(const fs::path &root, bool explicit_marker) {
     auto peer_callbacks = callbacks;
     peer_callbacks.prepare_attempt = {};
     peer_callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { peer_done.store(true); }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { peer_done.store(true); }};
     };
     auto peer = owner.create_query("serial-peer", {}, {}, peer_callbacks, std::make_unique<AsyncBackend>());
     peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("serial-peer", 1, 0)});
@@ -1095,7 +1095,7 @@ void cancel_result_read(const fs::path &root) {
         ++reads; gate.wait(); return std::vector<std::string>{std::string(64, 'a')};
     };
     callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &hashes) {
-        ++confirms; return PreparedTaskResult{{}, hashes, [&] { ++selected; }};
+        ++confirms; return PreparedTaskResult{hashes, [&] { ++selected; }};
     };
     SchedulingHooks hooks; hooks.release = [&](const auto &, const auto &) { ++releases; };
     auto query = owner.create_query("cancel-read", {}, hooks, callbacks, std::make_unique<AsyncBackend>());
@@ -1179,7 +1179,7 @@ void scheduling_cycle(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { ++selected; }};
     };
     TaskSchedulerQuery query("cycle", {}, hooks, callbacks, std::move(backend));
     query.initialize();
@@ -1207,7 +1207,7 @@ void completed_readiness(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
+        return PreparedTaskResult{{std::string(64, 'a')}, [] {}};
     };
     TaskSchedulerQuery query("completed-ready", {}, hooks, callbacks, std::make_unique<AsyncBackend>());
     query.initialize(); query.submit_tasks({1, 1}, {simulated_task("completed-ready", 1, 0)});
@@ -1276,7 +1276,7 @@ void taskset_offers(const fs::path &root) {
         callbacks.check_cancelled = [] {};
         callbacks.submit_fenced = [](const auto &action) { action(); };
         callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
-            return PreparedTaskResult{{},{std::string(64,'a')},[] {}};
+            return PreparedTaskResult{{std::string(64,'a')},[] {}};
         };
         callbacks.event = [](const auto &) {};
         return owner.create_query(id,{},fifo.scheduling(ticket,ledger),callbacks,std::move(backend));
@@ -1369,7 +1369,7 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
         callbacks.prepare_attempt=[prepare](auto &){if(prepare)prepare->wait();};
         callbacks.prepare_result=[&,result](const auto &,const auto &,const auto &){
             if(result)result->wait();
-            return PreparedTaskResult{{},{std::string(64,'a')},[&selected]{selected.store(true);}};
+            return PreparedTaskResult{{std::string(64,'a')},[&selected]{selected.store(true);}};
         };
         callbacks.event=[&](const auto &){std::lock_guard<std::mutex> lock(events_mutex);event_threads.insert(std::this_thread::get_id());};
         const auto ticket=fifo.admit(id);
@@ -1437,7 +1437,7 @@ void delayed_stage_validation(const fs::path &root, bool split = false) {
     callbacks.event=[](const auto &){};
     callbacks.prepare_result=[&](const RemoteTask &task,const auto &,const auto &){
         if(task.spec.identity.task_id==0 && task.spec.identity.attempt_id==0)gate.wait();
-        return PreparedTaskResult{{},{std::string(64,'a')},[&,id=task.spec.identity]{selected.push_back(id);}};
+        return PreparedTaskResult{{std::string(64,'a')},[&,id=task.spec.identity]{selected.push_back(id);}};
     };
     if (split) {
         callbacks.concurrent_preparation = [&](const RemoteTask &task) {
@@ -1450,7 +1450,7 @@ void delayed_stage_validation(const fs::path &root, bool split = false) {
         };
         callbacks.confirm_result = [&](const RemoteTask &task, const auto &, const auto &, const auto &hashes) {
             check(task.spec.identity.attempt_id == 1, "retired pure read entered stateful confirmation");
-            return PreparedTaskResult{{}, hashes, [&, id = task.spec.identity] { selected.push_back(id); }};
+            return PreparedTaskResult{hashes, [&, id = task.spec.identity] { selected.push_back(id); }};
         };
     }
     auto query=scheduler.create_query("delayed",{}, {},callbacks,std::make_unique<DelayedValidationBackend>(gate));
@@ -1500,7 +1500,7 @@ void sparse_task_events(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [&](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&] { ++selected; }};
+        return PreparedTaskResult{{std::string(64, 'a')}, [&] { ++selected; }};
     };
     NetworkOptions options; options.task_timeout_ms = 10000;
     auto query = owner.create_query("sparse-events", options, {}, callbacks, std::move(backend));
@@ -1593,7 +1593,7 @@ void indexed_status_queries(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
     callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
+        return PreparedTaskResult{{std::string(64, 'a')}, [] {}};
     };
     std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
     std::vector<PushedStatusBackend *> backends;
@@ -1633,7 +1633,7 @@ void pushed_task_status(const fs::path &root) {
     callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};callbacks.event=[](const auto &attempt){
         std::cerr<<"push fixture "<<task_name(attempt.identity)<<' '<<attempt.state<<' '<<attempt.detail<<'\n';
     };
-    callbacks.prepare_result=[&](const auto &,const auto &,const auto &){return PreparedTaskResult{{},{std::string(64,'a')},[&]{++selected;}};};
+    callbacks.prepare_result=[&](const auto &,const auto &,const auto &){return PreparedTaskResult{{std::string(64,'a')},[&]{++selected;}};};
     SchedulingHooks ledger;ledger.release=[&](const auto &,const auto &){++released;};
     NetworkOptions options;options.task_timeout_ms=3000;
     auto query=owner.create_query("push-status",options,ledger,callbacks,std::move(backend));query->initialize();

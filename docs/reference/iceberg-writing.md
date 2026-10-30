@@ -1,6 +1,6 @@
 # Iceberg 写入与恢复 API 参考
 
-本文描述旧 Catalog 路径保留的底层写入、发布和恢复 API；独立 iceberg-cpp 服务的正常操作见[Iceberg 指南](../guides/tables/iceberg.md)，内部 Parquet 表使用[独立事务入口](../guides/tables/internal.md)。底层 API、历史 INSERT fixture 和当前 PG 内部表 INSERT 不可互相推导支持范围。
+本文维护不可覆盖文件发布、格式元数据构建及旧 Catalog 操作的恢复/回收合同。旧 S3/Iceberg 计算与提交原型已经退出，新的业务写入由[内部表入口](../guides/tables/internal.md)提交；独立 iceberg-cpp 服务见[Iceberg 指南](../guides/tables/iceberg.md)。本文保留的恢复接口不能创建或重新执行历史 SQL 写入。
 
 支持范围以各 API 的固定前提为准，不能把历史局部“尚未完成”解释为整个项目现状。早期实现选择、阶段结果和原始命令见[历史快照](../history/iceberg-writing-snapshot-2026-10-27.md)。
 
@@ -32,20 +32,11 @@ CatalogStore 与独立服务现已提供持久写入意图、中止状态和提�
 
 `write_iceberg_data_manifest`编码同一Schema和无分区spec下的一组新增Parquet描述，返回manifest list所需的汇总描述。它拒绝重复路径、负计数和行数累计溢出；新增文件序列号留null，由manifest list继承。Manifest中的表Schema JSON使用DuckDB编码，保留field ID、类型与required语义。调用者必须提供已验证的数据描述，此函数不会重新读取所有引用文件；暂存目录须私有且路径新建。失败时不发布最终对象，暂存残留由调用者管理，不作为共享目录GC依据。
 
-## 本地 append 入口
+## 历史操作恢复入口
 
-```sh
-./build/cspark append-local 127.0.0.1:9000 orders 2 append-001 44 1792600000000 \
-  /absolute/input.sql /absolute/new-write-directory /absolute/.deps/duckdb_extensions
-```
+`resume-write CATALOG WRITE_DIRECTORY EXTENSIONS` 只处理已有、已被 Catalog 确认的 `operation.txt`。日志绑定请求、表基线、Schema、snapshot/time 和原有文件或已发布对象集合；SELECT 文本仅作为历史身份，不执行。恢复核对固定基线、完整生成凭据和内容摘要，按原请求协调提交；已提交操作返回原版本。缺失日志、变化的文件或证据不足时保留现场并拒绝，不另起操作。
 
-参数依次是Catalog地址、已有表名、期望revision、稳定request ID、新snapshot ID、时间戳毫秒、SELECT文件、新写入目录、扩展目录。表须已登记，旧metadata/manifest/数据均在本地，且满足v2、单Schema、无分区限制。写入目录父目录须已存在并可信稳定。时间戳不得早于旧metadata，新snapshot ID不能与历史重复。
-
-C++ `append_local(CatalogClient&, LocalAppendRequest)` 固定读取指定revision，登记写入意图和五个新对象URI，保留旧manifest并新增一个Parquet文件和manifest，生成新list/metadata，完整扫描校验拟提交快照，最后经独立Catalog服务CAS发布。空SELECT也生成一个零行数据文件。当前SELECT由单个DuckDB执行，输出列须精确匹配表Schema；这是直接底层写入入口，不经过 PG INSERT 或分布式任务规划。
-
-`operation.txt`绑定请求ID、表身份、旧revision/metadata、Schema、新snapshot/time和原始SELECT。目录锁防止相同目录并发生成。精确重放已提交写入返回原revision，即使源文件已删除也不执行SELECT；参数变化拒绝。若完整metadata已发布而提交结果不明，重放验证候选快照并重试同一CAS。只有部分文件生成时，明确保留现场并拒绝自动重跑；调用者可通过CatalogClient.abort_write封锁意图，再使用新ID/目录重新发起。冲突不刷新latest，也不删除对象。
-
-暂存文件保留供恢复检查，不能按文件名或超时自动删除。Journal 依赖可信本地目录和 SHA-256 确认；显式孤儿回收按后文引用封存与永久封锁契约执行。提交未送达和成功后丢响应的原始实验见[历史记录](../history/iceberg-writing-snapshot-2026-10-27.md#提交结果不确定的故障验证)。
+旧本地/S3 append、overwrite 和分布式 INSERT CLI，以及对应的便利提交 API 均已删除。恢复实现中的描述值为私有日志类型，不作为新的写入准入接口。
 
 ## 文件发布确认
 
@@ -87,36 +78,9 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 安全边界是可信、稳定、本地目录和使用同一锁的协作进程；不保证抵御不遵守锁的外部恶意重命名/修改。Catalog索引来自可信完整引用声明，尚不提供跨Catalog的外部引用保护。该流程不清理历史快照、不清理未确认产物或staging，也不支持S3/HDFS删除。
 
-## 本地全表 overwrite
+## 历史 overwrite 与 S3 操作
 
-```sh
-./build/cspark overwrite-local 127.0.0.1:9000 orders 3 overwrite-001 45 1792600000001 \
-  /absolute/replacement.sql /absolute/fresh-overwrite-directory /absolute/extensions
-```
-
-参数与 append-local 相同；指定 revision 是严格 CAS 基线，不自动刷新或合并并发提交。SELECT 的输出替换整张表，空结果使当前快照为零行。仍生成一个零行 Parquet 文件，不删除旧数据文件。只支持已有、无分区、未演进的 v2 表；一次覆盖最多 9999 个旧 live 文件。
-
-按 [Iceberg v2 manifest entry 规则](https://iceberg.apache.org/spec/#manifest-entry-fields)，新的数据 manifest 同时记录替换文件的 ADDED 条目与原快照所有 live 文件的 DELETED 条目。删除条目的 snapshot_id 是本次覆盖，data/file sequence number 保留原值（原 ADDED 条目的空值先从旧 manifest 继承）。历史 DELETED 条目不再作为本次删除。新 manifest list 只含此清单；summary 标记 overwrite 并记录新增/删除文件和行数。这里的 DELETED 是数据文件的可见性状态，未生成行级 delete files。
-
-保留全部旧 snapshots、metadata-log、标签及 main 的保留策略。删除条目与历史对象仍进入引用索引，reclaim-local 只删除被放弃写入自己的新输出。operation.txt 使用独立的 CSPARK_OVERWRITE 身份；append 与 overwrite 不能互相重放。部分生成仍要求显式中止后换新 ID/目录。
-
-## S3 append 与全表 overwrite
-
-```sh
-./build/cspark append-s3 127.0.0.1:9000 orders 3 append-s3-001 101 1792600000002 \
-  /absolute/input.sql /absolute/fresh-recovery-directory /absolute/extensions \
-  s3://my-bucket/writes/append-s3-001
-```
-
-全表替换使用同参数的 `overwrite-s3`。表的基线 metadata 必须已经在 S3；操作前缀必须是新的精确 S3 前缀且不以 `/` 结尾。本地恢复目录保存不可变编码产物和操作日志，前缀、模式、基线 revision、SQL 等绑定到日志；凭据仅从进程环境读取。不同后端之间不自动迁移表，部署须保持 S3 URI 对应的存储命名空间稳定。
-
-复用 C++ Parquet/Avro/metadata 编码器，先在本地生成，然后将 operation、data、manifest、list、metadata 五个对象依次条件上传。清单里的数据与清单引用全部是 S3 URI。每次上传确认后登记摘要；远端候选快照扫描校验通过，再遍历历史引用并封存，最后 Catalog CAS。远端 metadata 已存在只表示产物就绪，尚未提交时不改变表头。旧 manifest 长度也经远程对象大小核对。
-
-新操作遇到既存对象直接拒绝，即使内容相同。完整本地 metadata 已生成的 Prepared 重放，先核对已有 Catalog 回执，再条件发布或逐字节确认各远端对象，补齐确认、验证候选快照、封存引用并提交。结果不确定时不删除对象。Committed 重放只返回原提交结果，不再次执行 SELECT。基线过期仍报冲突，不自动刷新到新表头。只有部分文件生成时保留现场并拒绝自动重跑，须显式中止后使用新 ID、目录和前缀。
-
-测试以独立 Catalog 进程、Moto S3 API 和 PyIceberg 读者覆盖追加、覆盖、空覆盖、历史快照、引用集合/摘要、两种 Catalog 提交不确定结果和 S3 metadata PUT 已落盘但返回 503。删去 SELECT 源文件、重启 Catalog 后恢复不增加重复提交；远端同大小内容变化会阻止提交，恢复原字节后可继续。另验证独立 Worker 通过 SQL/Catalog 读取新 S3 表、同基线竞争提交及外部既存对象拒绝。运行 `ctest --test-dir build -R '^s3_table_write$' --output-on-failure`。
-
-此路径仍由单进程 DuckDB 生成数据，非分布式 INSERT；本地恢复副本不可在 Prepared 状态随意删除。单对象 5 GiB 上限，无 multipart 或部分生成自动恢复。`reclaim-local` 拒绝 S3 日志；远端已确认孤儿可使用下述 reclaim-s3。Moto/loopback 结果不证明真实 AWS、TLS、IAM 角色刷新或物理多机环境已验证。
+已有 append/overwrite 操作仍按日志模式恢复，overwrite 保留历史快照与文件，不原地修改旧数据。S3 日志继续绑定 metadata prefix、对象身份与回执；恢复不重新上传源数据或运行计算，只按原有凭据协调已生成文件，或恢复已发布输入对应的元信息阶段。未知发布保留全部证据，不因源端超时认定对象不存在。
 
 ## S3 已确认孤儿对象回收
 
@@ -133,9 +97,9 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 ## 选中 Attempt 的文件交接
 
-`NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前 TableOutput 与历史 WriteTable 终端分别按保存版本读取，详见[执行计划](protocols/execution-plan.md)。
+`NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前仅使用 TableOutput 声明表用途，详见[执行计划](protocols/execution-plan.md)。
 
-本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；远端已发布文件另按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
+本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；旧远端发布计算入口已删除；历史文件仍按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
 
 `read_table_outputs(directory, expected_schema)` 只读取 selected.txt 列出的记录，校验 Schema、Query/Stage、每逻辑 Task 唯一 Attempt、输出用途、规范路径及大小/SHA-256，不扫描目录猜测成功文件。它恢复可信目录中的交接集合，不证明提交授权；导入与事务提交仍由调用者按固定目标和所有权完成。
 
@@ -158,7 +122,7 @@ task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFES
 
 读取者校验预期 Schema、相同 query/Stage、每 Task 唯一 Attempt、表输出用途、规范文件名与目录内绝对路径，再核对两份内容指纹。清单和单 manifest 各最多 8 MiB，总元信息最多 64 MiB、任务最多 10000；拒绝缺失标记、v1、重复项、尾随数据、路径越界、符号链接与内容变化。旧 v1 缺少 manifest 绑定，不能直接补版本号认领；保留原现场，后续动作按其生成制品与入口单独确认。
 
-本清单表示本地执行交接，不代表 Catalog 事务已提交；远端已发布对象走本文后续 published-input API 和原生回执，不用这份本地布局代替远端所有权核验。
+本清单表示本地执行交接，不代表 Catalog 事务已提交；历史远端已发布对象走后述恢复接口和原生回执，不用这份本地布局代替远端所有权核验。
 
 ## 原始 Parquet 导入接口
 
@@ -166,23 +130,13 @@ task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFES
 
 调用方必须使用可信稳定目录，先预留目标对象，再登记持久回执并提交快照。expected_fingerprint 必须来自选中集合的可信绑定，不能由调用方随意重新计算替代原摘要。单文件接口本身不提供集合原子性，不上传 S3、不登记 Catalog；多文件的操作日志、完整生成恢复、回收对象集合仍需由提交器接通。
 
-## 多文件 append/overwrite 提交 API
+## 历史多文件与已发布对象日志
 
-`append_files_local`、`overwrite_files_local`、`append_files_s3`、`overwrite_files_s3` 接受 LocalAppendRequest 与有序 `vector<TableInputFile>`，S3 版本另传 prefix。TableInputFile 保存原始绝对路径、行数及选中时的大小/SHA-256；request.select_sql 必须为空。调用方应从已验证的成功 Attempt 集合构造这些描述，接口本身不证明任务已被选中。历史 insert CLI 与直接调用者都必须验证选中集合；它们不等于当前 PG 内部表写入口。
+`CSPARK_APPEND_FILES` / `CSPARK_OVERWRITE_FILES` 日志保存完整有序的源路径、行数、字节与摘要；已完成生成的恢复只核对保留输出，不再导入源文件。`CSPARK_APPEND_PUBLISHED` / `CSPARK_OVERWRITE_PUBLISHED` 保存 URI、行数、字节和 SHA-256，恢复检查同一请求对原对象的归属、持久回执及真实 Parquet 内容。
 
-操作日志使用 `CSPARK_APPEND_FILES 1` / `CSPARK_OVERWRITE_FILES 1`（S3 保留外层标识），绑定完整有序描述、表基线、请求 ID 和输出位置。每个输入分别发布为 `data-0.parquet` 等，不重编码或合并；数据 manifest 记录全部文件，快照 added-files/rows 使用集合总数。支持空 Parquet；输入集合必须非空、最多 9996 个文件，日志最多 1 MiB，并受 Catalog 预留 URI 总量和 manifest 条目上限约束。
+原四个 S3 append/overwrite 提交 API、`NetworkCoordinator::execute_table_remote`、远端选中清单读取器及 Worker 新任务上传回调均已删除。新 SubmitTask 明确拒绝历史 `publication` 载荷。历史 `request.remote` 解码仅供回收使用；`reconcile-publication`、`release-publication` 及 previous-session 变体继续核对注册代、独占目录归属、Catalog 状态、回执和远端对象，不重新执行任务。
 
-先整体预留全部输出 URI，再逐文件验证/发布/确认，生成 manifest、list、metadata，完整验证引用后执行同一次 revision CAS。完整生成恢复要求原始请求和有序描述相同，仅读取输出目录中的保留副本，重新核对其摘要；无需原 Worker 文件。部分生成仍保留并拒绝自动重跑，需显式放弃后另起请求。精确 Committed 重放不推进 revision；不改变严格并发冲突策略。
-
-reclaim-local/reclaim-s3 从已确认操作日志读取文件数量，只接受该操作的准确编号文件集合，继续遵守全历史引用索引、持久 abort/fence、摘要和条件删除规则，保留日志与 S3 本地恢复副本。对应历史故障与验收范围见[原记录](../history/iceberg-writing-snapshot-2026-10-27.md#多文件-appendoverwrite-提交-api)。
-
-## 已发布远端数据的提交 API
-
-`append_published_s3` / `overwrite_published_s3` 接受有序 `PublishedTableInputFile {uri, rows, fingerprint}`，复用 LocalAppendRequest 和元数据 prefix。调用方先用相同请求、固定基线和 `prefix/table.metadata.json` 建立 Catalog 写入意图，预留每个数据 URI，由 Worker 上传并登记回执，再传入选中的集合。接口校验所有权及准确回执，不会重新预留或上传这些数据对象。它不证明传入 Attempt 的选中资格，调用方必须使用 Coordinator 的选中清单。
-
-原始 URI 直接进入 manifest；Coordinator 仅保留和发布 operation.txt、manifest.avro、list.avro、table.metadata.json。新日志模式 CSPARK_APPEND_PUBLISHED / CSPARK_OVERWRITE_PUBLISHED 记录完整有序 URI/rows/bytes/SHA 集合。每个远端数据文件经过实际内容及 Parquet 语义验证；不可变键前提和两次完整 GET 成本保持不变。
-
-`resume-write` 支持新日志模式，要求日志已被 Catalog 确认、元数据生成完成。恢复重查远端数据并协调元数据回执，使用现有引用封存与 Catalog CAS 提交；已提交请求返回原版本。无需原 Worker 或本地数据副本。部分生成仍保留并拒绝自动续做。reclaim-s3 已支持新日志模式：经 Catalog abort 和 orphan fence 后，对该请求已确认且无历史引用的对象进行远端摘要核验及 ETag 条件删除，包括已确认的未选中 Attempt。保留操作日志和未确认预留；不依赖本地 Parquet。已提交且远端回执核验通过的 Worker 副本支持释放；Aborted 发布仅在已确认、冻结且远端不存在后释放，不确定发布仍保留；受独占锁保护的旧进程副本可显式释放。历史 S3 SQL INSERT fixture 使用此 API；当前业务入口的支持范围以[内部表指南](../guides/tables/internal.md)和[Iceberg 指南](../guides/tables/iceberg.md)为准。
+有效测试直接验证存储条件 PUT、摘要、未知结果、取消与回执协调；Worker 回收测试构造历史制品后调用同一生产生命周期接口。它们不维护旧 SQL 写入或提交入口。本轮只完成静态核对与测试代码迁移，未编译或执行测试。
 
 ## 未生成操作日志时显式放弃
 
@@ -190,7 +144,7 @@ reclaim-local/reclaim-s3 从已确认操作日志读取文件数量，只接受�
 
 此命令以整个请求为单位放弃，不要求目录或 prefix；若请求已拥有远端操作日志，该日志也可作为无引用的已确认对象被回收。旧 reclaim-s3 则保留日志。没有回执的对象即使实际存在也保留，不根据前缀扫描或猜测所有权；请求记录和预留不会删除，重启后重复回收返回 already_absent。失败后请求可能已 Aborted，不能恢复为可提交状态。在途上传、未确认对象及副本释放仍按原身份单独核对，见[恢复指南](../guides/recovery.md)。
 
-S3 INSERT 成功后若提示 Worker cleanup pending，或 resume-write 完成后仍需释放原 Worker 副本，可根据保留的 selected-remote.txt 调用 `release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT`。仅适用于原 Worker 仍存活、查询已关闭且提交和远端内容核验通过的情况；该命令不会关闭查询。旧进程副本使用 release-previous-publication，要求重启前后均使用独占目录锁版本，详见网络协议说明。
+历史操作经原生状态核对后，若仍需释放原 Worker 副本，可依据保留的历史任务身份与 request.remote 调用 `release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT`。仅适用于原 Worker 仍存活、查询已关闭且提交和远端内容核验通过的情况；该命令不会关闭查询。旧进程副本使用 release-previous-publication，要求重启前后均使用独占目录锁版本，详见网络协议说明。
 
 ### 查询失败与原生提交核对
 
@@ -243,14 +197,7 @@ receipt use the guarded quarantine-and-retry procedure below.
 
 ### Intent-only published-input recovery
 
-Published-input writes now save `operation.intent`, containing the exact operation
-journal bytes, before the append writer's Catalog `begin_write` call. If the
-formal journal is missing, replay requires an exact intent match and no later
-metadata generation artifacts. It then reconstructs the same journal in fresh
-staging and continues the original Prepared request. Changed intent or later
-artifacts are retained and rejected. Committed requests missing their journal
-still require explicit Catalog reconciliation; this path does not reconstruct
-a lost completed write. A directory without a published intent remains unknown.
+历史 `operation.intent` 保留原日志身份及元信息候选的重试依据。旧提交 API 已删除；只有 intent、没有被 Catalog 确认的 `operation.txt` 时，`resume-write` 拒绝重建日志，应保留证据并按已存在的 Catalog 请求状态核对或显式放弃。该限制不影响后述已有日志的私有候选恢复。
 
 An unsealed private manifest/list candidate can now be retried when the original
 `operation.intent` matches, its formal file and receipt are absent, and Catalog

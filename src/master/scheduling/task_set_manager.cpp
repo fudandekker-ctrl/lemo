@@ -15,11 +15,11 @@ void release_completed(const SchedulingHooks &hooks, const SchedulingWorker &wor
     else if (hooks.release) hooks.release(worker, task);
 }
 void validate_memory_selection(const RemoteTask &request, const ResultManifest &result,
-    const std::string &publication, const std::vector<std::string> &hashes) {
+    const std::vector<std::string> &hashes) {
     check(result.identity == request.spec.identity && result.operation == request.spec.operation, "selection identity/operation mismatch");
     validate_result_layout(request.spec, result);
     const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
-    check(request.publication ? digest(publication) : publication.empty(), "selection publication digest mismatch");
+    check(!request.publication, "retired table publication cannot be selected");
     check(hashes.size() == result.outputs.size(), "missing output hashes");
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         const auto &file = result.outputs[i];
@@ -27,7 +27,6 @@ void validate_memory_selection(const RemoteTask &request, const ResultManifest &
             output_suffix(request.spec.operation, file.port, file.partition)), "unexpected selected artifact");
         check(digest(hashes[i]), "invalid output hash");
     }
-    if (!publication.empty()) check(hashes.size() == 1 && hashes[0] == publication, "publication hash differs from output hash");
 }
 }
 TaskSetManager::TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> work)
@@ -723,7 +722,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         { auto timer = control->measure(ControlTimings::ResultCheckpoint);
                             check(bool(state.request_snapshot), "missing owned request snapshot");
                             validate_memory_selection(*state.request_snapshot, *status.result,
-                                prepared.publication_sha256, prepared.output_sha256); }
+                                prepared.output_sha256); }
                         { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };

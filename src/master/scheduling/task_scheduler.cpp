@@ -229,7 +229,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
                 auto &task = manager.tasks_[i];
                 if (task.node != n) continue;
                 if (task.active && !task.selected) manager.queue_task(i);
-                if (!task.selected || manager.requests_[i].publication) continue;
+                if (!task.selected) continue;
                 task.selected.reset();
                 task.active = false;
                 task.submitted = false;

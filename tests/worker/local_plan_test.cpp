@@ -1736,55 +1736,6 @@ int main(int argc,char **argv) {
             auto changed = result; changed.table_output = false; bool mismatch = false;
             try { validate_result_layout(writing,changed); } catch (const std::exception &) { mismatch = true; }
             require(mismatch,"ordinary data manifest accepted for table output");
-            for(const bool close_while_publishing : {false,true}) {
-                std::promise<void> entered,release;auto publishing=entered.get_future();
-                auto resume=release.get_future().share();std::atomic<bool> observed_stop{false};
-                const auto root=directory/(close_while_publishing?"publication-close":"publication-cancel");
-                WorkerServer publishing_worker({"127.0.0.1",0},"127.0.0.1",root,
-                    [&](const fs::path &file,const RemoteTableWrite &,const std::atomic<bool> *stop) {
-                        require(fs::is_regular_file(file),"publication entered without recovery payload");
-                        entered.set_value();
-                        require(resume.wait_for(std::chrono::seconds(5))==std::future_status::ready,"publication test gate expired");
-                        observed_stop.store(stop && stop->load());
-                    });
-                // Always let the callback unwind before destroying its Worker.
-                struct Release {std::promise<void> &gate;~Release(){try{gate.set_value();}catch(const std::future_error &){}}} unblock{release};
-                publishing_worker.start();NetworkClient publisher(publishing_worker.endpoint(),3000);
-                RemoteTask remote;remote.spec=writing;remote.spec.identity.query_id="publication-race";
-                remote.files={{{},"",0,{},{},InputOrigin::Unknown}};
-                remote.spec.inputs[0]={};remote.spec.inputs[0].uri="file://"+left_file;
-                remote.publication=RemoteTableWrite{{"127.0.0.1",4321},"publication-race","s3://bucket/publication-race.parquet"};
-                publisher.submit(publishing_worker.incarnation(),remote);
-                require(publishing.wait_for(std::chrono::seconds(5))==std::future_status::ready,"publication callback did not start");
-                const auto key=remote_task_key(remote.spec.identity);
-                const auto session=root/("session-"+publishing_worker.incarnation());
-                const auto recovery=session/"publications"/key;
-                require(fs::is_regular_file(recovery/"request.remote") && fs::is_regular_file(recovery/"data.parquet"),
-                    "publication lacked recoverable identity and payload");
-                if(close_while_publishing)
-                    require(!publisher.close_query(publishing_worker.incarnation(),remote.spec.identity.query_id),
-                        "query close acknowledged an active publisher as drained");
-                else require(publisher.cancel(publishing_worker.incarnation(),remote.spec.identity),"publication cancellation was rejected");
-                require(publisher.capacity(publishing_worker.incarnation()).running==1 && fs::exists(session/"tasks"/key/"output"),
-                    "publication cancellation released its slot or files before callback exit");
-                release.set_value();
-                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-                while(publisher.capacity(publishing_worker.incarnation()).running) {
-                    require(std::chrono::steady_clock::now()<until,"cancelled publisher did not release its slot");
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-                require(observed_stop.load(),"publisher did not observe its cancellation signal");
-                if(!close_while_publishing) {
-                    const auto cancelled=publisher.status(publishing_worker.incarnation(),remote.spec.identity);
-                    require(cancelled.state=="cancelled" && !cancelled.result,"cancelled publisher reported success");
-                }
-                require(publisher.close_query(publishing_worker.incarnation(),remote.spec.identity.query_id),"completed publisher did not drain");
-                bool unavailable=false;
-                try {publisher.download(key+output_suffix(TaskOperation::LocalPlan,0,0),result.outputs[0].bytes,directory/"cancelled-publication.parquet");}
-                catch(const NetworkError &error){unavailable=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
-                require(unavailable && !fs::exists(session/"tasks"/key) && fs::is_regular_file(recovery/"request.remote") &&
-                    fs::is_regular_file(recovery/"data.parquet"),"cancelled publication exposed output or lost recovery evidence");
-            }
             writing.table_output->schema[0].id = 99; mismatch = false;
             try { validate_task_spec(writing); } catch (const std::exception &) { mismatch = true; }
             require(mismatch,"table target ID differs from fragment output");

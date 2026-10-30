@@ -1,5 +1,6 @@
 """Test-local text notation for existing fixtures; the wire is exclusively typed gRPC."""
 from dataclasses import dataclass
+from google.protobuf.json_format import MessageToJson
 from pathlib import Path
 import os
 import re
@@ -70,15 +71,6 @@ def inventory_text(v):
 def manifest_text(v):return convert('encode-manifest',v.SerializeToString())
 def plan_text(v):return convert('encode-plan',v.SerializeToString())
 
-def batch_text(v):
-    lines=['CSPARK_RESULT_BATCH 1 %s %s %s %s' % (v.sequence,v.columns,int(v.end),len(v.rows))]
-    for row in v.rows:
-        cells=['row']
-        for cell in row.cells:
-            cells.append('null' if not cell.HasField('value') else 'value %s %s;' % (len(cell.value),cell.value.hex()))
-        lines.append(' '.join(cells))
-    return '\n'.join(lines)+'\n'
-
 
 def metadata_table(t):
     return _messages().MetadataTable(catalog=t.text(),ns=t.text(),name=t.text())
@@ -148,21 +140,18 @@ def call(connection, command, body='', timeout=5):
                     if verb=='write_result':assert t.number()==1
                     method={'status':'QueryArtifact','query_status':'QueryStatus','cancel':'CancelQuery','release':'ReleaseQuery','write_result':'WriteResult'}[verb];request=m.QueryId(request_id=t.text())
                     if verb=='status':format_response=lambda r:'CSPARK_QUERY 1 %s %s %s %s %s' % (r.state,quote(r.detail),quote(r.key),r.bytes,quote(r.sha256))
-                    elif verb=='query_status':format_response=lambda r:'CSPARK_QUERY_STATUS 1 %s %s %s %s %s' % (quote(r.id),r.state,r.phase,quote(r.sqlstate),quote(r.message))
+                    elif verb=='query_status':format_response=lambda r:MessageToJson(r,preserving_proto_field_name=True)
                     elif verb=='write_result':format_response=lambda r:'CSPARK_WRITE_RESULT 1 %s %s %s %s %s' % (quote(r.operation),quote(r.table_id),quote(r.metadata),r.rows,r.revision)
                     else:format_response=lambda r:r.state
                 elif verb in ('open_result','fetch_batch','close_result'):
                     version=t.number();args=dict(request_id=t.text(),cursor_id=t.text())
                     if verb=='open_result':
                         assert version==1;method='OpenResult';request=m.OpenResultRequest(**args,limits=m.ResultLimits(rows=t.number(),bytes=t.number()))
-                        format_response=lambda r:'CSPARK_RESULT 1 %s %s %s %s\n%s' % (quote(r.token),r.limits.rows,r.limits.bytes,len(r.schema),schema_text(r.schema).split('\n',1)[1])
+                        format_response=lambda r:MessageToJson(r,preserving_proto_field_name=True)
                     elif verb=='close_result':assert version==1;method='CloseResult';request=m.CloseResultRequest(**args);format_response=lambda r:r.state
                     else:
                         assert version in (1,2);method='FetchBatch';request=m.FetchBatchRequest(**args,sequence=t.number())
-                        def format_response(r):
-                            if r.HasField('pending'):return 'CSPARK_RESULT_PENDING 1 %s\n' % r.sequence
-                            if r.HasField('error'):return 'CSPARK_RESULT_ERROR 1 %s %s\n' % (r.error.sqlstate,quote(r.error.message))
-                            return batch_text(r.batch)
+                        format_response=lambda r:MessageToJson(r,preserving_proto_field_name=True)
                         if version==1:
                             t.end();until=time.monotonic()+timeout
                             while True:

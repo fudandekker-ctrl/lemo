@@ -37,7 +37,7 @@ class Proxy:
         kinds={'DescribeNative':'describe_native','ExplainPlan':'explain_plan','ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
         kind=kinds[request.method]
         pending=kind=='fetch_batch' and response.HasField('pending')
-        payload=b'CSPARK_RESULT_PENDING ' if pending else response.SerializeToString(deterministic=True)
+        payload=b'fixture-pending' if pending else response.SerializeToString(deterministic=True)
         with self.lock:
             self.requests.append((kind,body,payload))
             drop=self.drops.get(kind,0)>0 and not pending
@@ -121,7 +121,7 @@ def main():
         submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==2 and submits[0][1]==submits[1][1],submits
         # Lost Fetch response retries the same cursor/sequence, never skips rows.
         mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
-        batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'CSPARK_RESULT_PENDING ')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
+        batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'fixture-pending')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
         # Both Submit responses lost: PG reports unknown connection outcome and
         # cleanup fences that same ID, then the remote lease removes any residue.
         mark=proxy.arm('submit_cursor_plan',2);_,errors,_,_=client.query('SELECT COUNT(*) AS n FROM business.lake')

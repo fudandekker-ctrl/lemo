@@ -37,6 +37,27 @@ struct Reader {
 struct RpcResponse { uint8_t status=0;std::string body; };
 namespace test_rpc {
 inline std::string quote(const std::string &text){std::ostringstream out;out<<std::quoted(text);return out.str();}
+// Decode the same generated responses used by production clients. No legacy text codec.
+template<class Message> Message response(const std::string &bytes) {
+    Message value;wire_text::require(value.ParseFromString(bytes),"invalid typed fixture response");return value;
+}
+inline QueryStatus query_status(const std::string &bytes) {
+    return protobuf::from_wire(response<wire::QueryStatus>(bytes));
+}
+inline ResultDescriptor result_descriptor(const std::string &bytes) {
+    return protobuf::from_wire(response<wire::ResultDescriptor>(bytes));
+}
+inline bool result_pending(const std::string &bytes,uint64_t sequence) {
+    const auto value=response<wire::ResultFetchResponse>(bytes);
+    if(!value.has_pending())return false;
+    wire_text::require(value.sequence()==sequence,"pending response sequence mismatch");return true;
+}
+inline ResultBatch result_batch(const std::string &bytes,const ResultLimits &limits) {
+    const auto value=response<wire::ResultFetchResponse>(bytes);
+    if(value.has_error())throw ResultFetchError(value.error().sqlstate(),value.error().message());
+    wire_text::require(value.has_batch(),"expected result batch");
+    return protobuf::from_wire(value.batch(),limits);
+}
 class EchoService : public wire::Worker::CallbackService {
     NetworkServer &server_;
     std::function<std::string(const std::string &)> handler_;
@@ -56,7 +77,6 @@ inline std::string echo(const RpcClient &client,const std::string &text) {
 }
 }
 class FixtureClient : public RpcClient {
-    std::map<std::string,ResultLimits> limits_;
 public:
     using RpcClient::RpcClient;
     std::string service(const std::string &text) {
@@ -92,24 +112,23 @@ public:
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
             const auto version=in.number(command=="fetch_batch"?2:1);wire_text::require(version>=1,"fixture result version");
-            const auto id=in.text(80),cursor=in.text(80),key=id+":"+cursor;
+            const auto id=in.text(80),cursor=in.text(80);
             if(command=="open_result") {
-                ResultLimits limits{in.number(1024),in.number(1024*1024)};in.end();auto result=client.open_result(id,cursor,limits);limits_[key]=limits;return encode_result_descriptor(result);
+                ResultLimits limits{in.number(1024),in.number(1024*1024)};in.end();auto result=client.open_result(id,cursor,limits);return protobuf::to_wire(result).SerializeAsString();
             }
             if(command=="close_result"){in.end();client.close_result(id,cursor);return "closed";}
             auto sequence=wire_text::integer(in.word(),UINT64_MAX);in.end();
             const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_);
             try {for(;;){auto value=client.fetch_batch(id,cursor,sequence);
-                if(!value.has_pending())return encode_result_batch(protobuf::from_wire(value.batch(),limits_.at(key)),limits_.at(key));
-                if(version==2)return encode_result_pending(sequence);
+                if(!value.has_pending() || version==2)return value.SerializeAsString();
                 if(std::chrono::steady_clock::now()>=until)throw NetworkError("fixture synchronous fetch deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
-            catch(const ResultFetchError &error){return encode_result_error(error);}
+            catch(const ResultFetchError &error){wire::ResultFetchResponse value;value.mutable_error()->set_sqlstate(error.sqlstate);value.mutable_error()->set_message(error.what());return value.SerializeAsString();}
         }
         if(command=="write_result"){wire_text::require(in.number(1)==1,"fixture write result version");auto id=in.text(80);in.end();return encode_write_result(client.write_result(id));}
         if(command=="status" || command=="query_status" || command=="cancel" || command=="release") {
             auto id=in.text(80);in.end();
-            if(command=="query_status")return encode_query_status(client.query_status(id));
+            if(command=="query_status")return protobuf::to_wire(client.query_status(id)).SerializeAsString();
             if(command=="cancel")return client.cancel_query(id)?"accepted":"terminal";
             if(command=="release"){client.release_query(id);return "released";}
             const auto r=client.query_artifact(id);out<<"CSPARK_QUERY 1 "<<r.state()<<' '<<std::quoted(r.detail())<<' '<<std::quoted(r.key())<<' '<<r.bytes()<<' '<<std::quoted(r.sha256());return out.str();
