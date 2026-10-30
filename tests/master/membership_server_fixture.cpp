@@ -9,8 +9,8 @@ int main(int argc,char **argv) {
     try {
         std::signal(SIGINT,stop);std::signal(SIGTERM,stop);
         const cspark::Endpoint endpoint{argv[1],0};
-        cspark::ClusterQueryService server(endpoint,endpoint.host,argv[2],
-            [](const std::string &,uint32_t)->cspark::ExecutionPlan {throw std::invalid_argument("membership fixture does not accept SQL");});
+        cspark::ClusterQueryService server(endpoint,endpoint.host,argv[2],{},60000,
+            [](const cspark::NativeQuery &,uint32_t,const std::string &)->cspark::ExecutionPlan {throw std::invalid_argument("membership fixture does not accept queries");});
         std::cout<<"endpoint="<<server.endpoint().str()<<std::endl;
         while(!stopping)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         return 0;

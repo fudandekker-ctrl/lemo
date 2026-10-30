@@ -19,9 +19,8 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
     check(callbacks_.check_cancelled && callbacks_.submit_fenced &&
-        (callbacks_.prepare_result || (callbacks_.read_result && callbacks_.confirm_result)) && callbacks_.event,
+        callbacks_.read_result && callbacks_.confirm_result && callbacks_.event,
         "incomplete network scheduling callbacks");
-    check(bool(callbacks_.read_result) == bool(callbacks_.confirm_result), "incomplete split result callbacks");
     check(options_.max_attempts > 0 && options_.max_attempts <= 1000 && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&
         options_.task_timeout_ms > 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms > 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
@@ -229,7 +228,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
                 auto &task = manager.tasks_[i];
                 if (task.node != n) continue;
                 if (task.active && !task.selected) manager.queue_task(i);
-                if (!task.selected || manager.requests_[i].publication) continue;
+                if (!task.selected) continue;
                 task.selected.reset();
                 task.active = false;
                 task.submitted = false;
@@ -429,20 +428,6 @@ void TaskSchedulerImpl::run() {
                 query->resource_offers(offers);
             } catch (...) { query->failure_ = std::current_exception(); query->changed_.notify_all(); }
         }
-    }
-}
-std::vector<ResultManifest> TaskSchedulerQuery::run(std::vector<RemoteTask> requests, uint64_t round) {
-    for (const auto &entry : task_sets_) check(entry.second->zombie_, "isolated run cannot consume another task set's events");
-    const uint32_t stage = requests.empty() ? 0 : requests.front().spec.identity.stage_id;
-    if (!round) round = latest_round_[stage] + 1;
-    const auto id = submit_tasks({stage, round}, std::move(requests));
-    while (true) {
-        for (auto &event : poll()) {
-            check(event.task_set == id, "unexpected task set completion");
-            check(event.kind == TaskSetEventKind::Completed, event.detail.empty() ? "FetchFailed requires DAGScheduler" : event.detail);
-            return std::move(event.results);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
 } // namespace cspark

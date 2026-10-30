@@ -27,8 +27,8 @@ This file defines how agents work in this repository. Project architecture, inte
 
 ## Protecting work and artifacts
 
-- Do not overwrite others' changes or remove active processes, installations, builds, query data or reproducibility evidence outside the task's scope. Generated directories such as `.deps/`, `build/` and `runs/` are not automatically disposable.
-- Keep dependency versions and checksums explicit. Follow the relevant deployment guide when upgrading; preserve existing installations and recovery evidence.
+- Protect uncommitted work, active processes, deployed data and dependencies/builds still in use. Assess generated artifacts by ownership and current use, rather than treating every `.deps/`, `build/` or `runs/` directory as either disposable or permanent. For test evidence and worktree retirement, follow the [artifact retention scope](docs/testing/README.md#测试产物的保留边界).
+- Keep dependency versions and checksums explicit. Follow the relevant deployment guide when upgrading; retain the installation and recovery material needed for the actual rollback window, rather than every historical copy.
 - Do not commit credentials or generated query data. Do not push unless authorized.
 
 ## Verification and delivery

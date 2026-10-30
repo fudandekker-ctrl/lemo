@@ -35,7 +35,6 @@ public:
     std::string explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan);
     void submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor=false);
     void submit_write(const std::string &id,uint32_t partitions,const std::string &principal,const StatementPlan &plan);
-    void submit_sql(const std::string &id,uint32_t partitions,const std::string &sql);
     QueryStatus query_status(const std::string &id);
     wire::QueryArtifact query_artifact(const std::string &id);
     bool cancel_query(const std::string &id);

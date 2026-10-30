@@ -27,11 +27,11 @@ std::vector<std::string> execute(const ExecutionPlan &plan,const std::vector<std
     std::sort(rows.begin(),rows.end());return rows;
 }
 NativeQuery owned(const Schema &schema){
-    TableDefinition definition;definition.schema=schema;NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
+    TableDefinition definition;definition.schema=schema;NativeQuery query;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
     query.relational->relations={{1,"orders","s1",definition}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
-    query.native_blocks={block};query.relational->output_schema=schema;return query;
+    query.native_blocks={block};return query;
 }
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+std::to_string(getpid()));try{

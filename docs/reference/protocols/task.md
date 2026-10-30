@@ -4,6 +4,8 @@ Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），
 
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
+表达式构造统一使用 `arithmetic_expression`；旧 `add_expression` / `multiply_expression` 构造接口已删除，已有保存 LocalPlan 的表达式解码与校验保持不变。
+
 内部 RPC 使用生成的 Protobuf TaskSpec、LocalPlan、RemoteTask、ResultManifest；方法定义见[transport](transport.md)。以下版本号描述独立保存格式及 inventory 的能力门禁，不是网络文本信封。
 
 ## 协议对象和版本
@@ -12,7 +14,7 @@ Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），
 |---|---|---|
 | Task | v28 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
-| Remote | v8 | 输入定位、来源分类、发布目标、全部 Exchange 摘要和独立缓存资格 |
+| Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
 当前 Worker 广告 Task 28 / Remote 8；托管集群接受 Task 5..28 / Remote 8 及固定 DuckDB。
@@ -175,7 +177,7 @@ LocalPlan payload 最多 8 MiB，单个列表最多 10000、累计计数最多 1
 
 当前[Task codec](../../../src/protocol/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、引号 LocalPlan、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；object URI 可为 S3/HDFS 或显式共享本地 file:///（[部署契约](../scan-planning.md#显式共享本地文件)），共享本地不携带网络源；v3 起每项再写 range 标志。v4 的 `table_output PORT` 自带目标 Schema；v5 则先写 table_output 0/1，可选 `table_port`/table_schema，再进入共同字段。
 
-Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。普通 LocalPlan 与原生片段的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。合并存储在已有复制循环中核对并保留逐块摘要，历史写出路径仍在发布前计算一次；带原生写入或发布回调的输出保留原按需读取摘要及确认顺序，不套用普通输出缓存。普通输出元数据 RPC 读取绑定成功 Attempt 的摘要并检查文件大小，不重新扫描内容；下游下载、损坏回退和结果保留的实际内容校验保持。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
+Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。普通 LocalPlan 与原生片段的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。合并存储在已有复制循环中核对并保留逐块摘要，历史写出路径仍在发布前计算一次；旧原生写入和 S3 新任务发布回调已删除，历史发布副本只保留回执协调与释放。普通输出元数据 RPC 读取绑定成功 Attempt 的摘要并检查文件大小，不重新扫描内容；下游下载、损坏回退和结果保留的实际内容校验保持。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
 
 写出摘要依据 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockObjectWriter::initialize/commitAndGet`、`BypassMergeSortShuffleWriter::write` 及 `BypassMergeSortShuffleWriterSuite` 的 checksum 文件对照测试：随最终字节更新、关闭/提交成功才采用，部分写失败不发布。保留本项目 SHA256、Attempt/布局绑定及下游摘要失败回退，不采用 Spark 默认 ADLER32，也不将其诊断用途等同于本项目全部输入校验。DuckDB 依据固定 2.0.0 源码的 `ParquetWriter::Finalize`、`AsyncFileWriter::Close` 和 `ManagedAsyncWriteStreamQueue`：等待全部写出（含 footer）成功，以现有 CONCURRENT_SEQUENTIAL 模式保持摘要接纳顺序和后端写并发，等待时响应取消/失败；文件系统按实例注册一次，路径登记按 Writer 释放。上游测试仅阅读，未执行；未迁移 Spark spill/加密或 push-based Shuffle 机制。
 
@@ -472,7 +474,8 @@ Worker先恢复并验证原生图和计算chunk，再由既有 Parquet writer �
 使用 Immediate 模式；目标 NOT NULL 在写出验收。空结果仍生成带目标 Schema 的完整文件。
 
 Result仍使用表用途的v3，Remote仍v7；完整文件与Manifest发布、取消、Attempt选择及内部表
-prepare/seal/commit权威均不变。`NativeTableWriter`仍是已有Hudi落地后回调，不是新的原生chunk sink。
+prepare/seal/commit权威均不变。无提交方的旧 Hudi `NativeTableWriter` 回调已删除；
+该类型化表输出继续沿现有 Parquet 输出与内部表发布链执行。
 实现及待验证项目见[原生 INSERT SELECT](../../work-items/native-insert-select.md)。
 
 ### Task v24 流式整数生成器

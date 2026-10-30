@@ -58,6 +58,14 @@
 
 运行前在任务记录/交付说明中列出：基线与改动行为、精确选中入口或 `--case`、条件追加与排除原因、复用证据及注册核对。运行后补实际结果和未验证范围。实际报告由统一入口生成；交付说明只报告所选范围、结果与限制，不为开发小步新增长期文档。
 
+### 测试产物的保留边界
+
+验证证据通常指实际命令、源码/制品与依赖摘要、配置、结果报告及定位问题所需的日志；不等于每次运行的完整目录。成功测试的临时数据库、复制的模块、Worker 中间输出及可重新生成的输入不作长期证据保留。失败或中断时，仅为尚未解决的问题暂留必要现场；问题关闭后可以回收，不因曾经失败而永久保存。
+
+清理已合入的 worktree 时，先核对未提交改动、活跃进程、在用安装与尚未解决的问题，再按需要保留上述轻量证据。保留方式按实际需要选择；将整个 `runs/`、`build/` 或 `.deps/` 搬回主工作区或压缩归档，不是默认交付步骤。仍在使用的部署、共享依赖、用户数据和明确要求保留的复现输入不属于临时测试现场。
+
+清理由创建现场的夹具负责，而不是 runner 扫描或备份整个目录。`pg_resident`（含共用该脚本的具名专项）、`pg_internal`、`pg_resident_catalog` 和 `console_resident` 在测试成功且进程清理完成后，通过 `test_fixture_cleanup.cleanup_frontend` 删除本次私有 frontend 的 `data/`、`modules/`，并在 `retained-config/` 保存 PG 配置、在 `fixture-cleanup.json` 标记实际移除项。存在 `postmaster.pid`、路径越界或目录为符号链接时拒绝删除；清理异常使入口失败，不能报告完整成功。正文失败、中断以及控制台 `--preview` 不删除现场。此行为不适用于普通部署或尚未接入的其他夹具，也不清理用户输入、Catalog/Worker 数据或安装目录；失败现场按实际诊断需要后续回收。聚焦边界检查入口为 `fixture_cleanup`。
+
 ### 常见选择示例
 
 | 情况 | 选择方式 |
@@ -190,3 +198,5 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
 
 旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。旧 INSERT 上下文及发布组合已删除；旧关系规划测试链已删除；原生 SQL 字符串参考解析器也已删除；只检验其准入白名单的专属用例随该模型退役，当前业务 SQL 的准入由 PG 测试维护。
+
+SQL compatibility 测试链已删除。cluster_service 与显式跨主机 scheduler 场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 沿生产协议续租。源 SQL 解析仅由 PG 测试覆盖。失效的 test_typed_recovery.py 不再保留；独立检查当前活查询的输出失效修复与 master 退出后查询失败，不能把旧磁盘恢复脚本视为当前能力。

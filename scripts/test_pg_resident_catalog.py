@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import subprocess
 import sys
 import tempfile
@@ -36,7 +37,7 @@ class Proxy:
         kinds={'DescribeNative':'describe_native','ExplainPlan':'explain_plan','ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
         kind=kinds[request.method]
         pending=kind=='fetch_batch' and response.HasField('pending')
-        payload=b'CSPARK_RESULT_PENDING ' if pending else response.SerializeToString(deterministic=True)
+        payload=b'fixture-pending' if pending else response.SerializeToString(deterministic=True)
         with self.lock:
             self.requests.append((kind,body,payload))
             drop=self.drops.get(kind,0)>0 and not pending
@@ -120,7 +121,7 @@ def main():
         submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==2 and submits[0][1]==submits[1][1],submits
         # Lost Fetch response retries the same cursor/sequence, never skips rows.
         mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
-        batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'CSPARK_RESULT_PENDING ')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
+        batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'fixture-pending')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
         # Both Submit responses lost: PG reports unknown connection outcome and
         # cleanup fences that same ID, then the remote lease removes any residue.
         mark=proxy.arm('submit_cursor_plan',2);_,errors,_,_=client.query('SELECT COUNT(*) AS n FROM business.lake')
@@ -165,6 +166,7 @@ def main():
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'submit_and_fetch_response_replay':True,'unknown_submit_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG real Catalog fixed context/head race, stable IDs, cached snapshot/schema policy and Submit/Fetch response loss',root)
     finally:
+        body_ok = sys.exc_info()[0] is None
         for client in clients:
             try:client.close()
             except Exception:pass
@@ -179,4 +181,5 @@ def main():
             try:process.wait(timeout=5)
             except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
         for log in logs:log.close()
+        cleanup_frontend(root, frontend, succeeded=body_ok)
 if __name__=='__main__':main()

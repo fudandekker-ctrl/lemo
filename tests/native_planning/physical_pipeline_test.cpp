@@ -182,7 +182,6 @@ void verify_shared_read_identities(const TableCatalog &tables) {
     consumer.order = {{column(2,"k"),true,false},{column(1,"k"),false,false}};
     consumer.has_slice = true; consumer.limit = 3;
     query.native_blocks = {producer,consumer}; query.native_root = 2;
-    query.relational->output_schema = consumer.output_schema;
     auto build = build_native_physical_query(query,tables);
     std::set<p::ValueId> seen;
     size_t reads = 0, boundaries = 0;
@@ -301,7 +300,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
     outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};outer.output_schema=inner.output_schema;
-    query.native_blocks={inner,outer};query.native_root=2;query.native_query_version=20;query.relational->output_schema=outer.output_schema;
+    query.native_blocks={inner,outer};query.native_root=2;query.native_query_version=20;
     auto build=build_native_physical_query(query,tables);
     bool join=false,closed=false;
     for(const auto &entry:build.plan.plan().nodes()) {
@@ -490,7 +489,6 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     series.kind = NativeQueryInputKind::IntegerSeries; series.rows.clear(); series.schema[0].nullable = false;
     test::query_outputs(generator,{{"n",bind_column(1,"v",series.schema,"n")}});
     generator.native_blocks[0].output_schema[0].nullable = true;
-    generator.relational->output_schema = generator.native_blocks[0].output_schema;
     series.generator = NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),integer_expression(3),integer_expression(1),false};
     reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
         [](auto &spec) { spec.function = "range"; },"Generator function");
@@ -787,7 +785,7 @@ void verify_seed_contracts(const TableCatalog &tables) {
     for (const auto &stage:lowered.execution.stages)
         if(stage.native_fragment->sources.empty())
             check(stage.tasks.size()==1 && stage.tasks[0].input_ports.empty(),"source-free evaluation was replicated");
-    NativeQuery scalar;scalar.native_query=true;scalar.native_query_version=20;scalar.relational=LogicalPlan{};
+    NativeQuery scalar;scalar.native_query_version=20;scalar.relational=LogicalPlan{};
     Schema schema={{1,"n",{TypeKind::BigInt},true}};
     NativeQueryBlock inner;inner.parent=2;
     NativeQueryInput values;values.alias="v";values.schema=schema;values.kind=NativeQueryInputKind::Values;
@@ -797,7 +795,7 @@ void verify_seed_contracts(const TableCatalog &tables) {
     NativeQueryBlock outer;outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};outer.output_schema=schema;
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
     outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};
-    scalar.native_blocks={inner,outer};scalar.native_root=2;scalar.relational->output_schema=schema;
+    scalar.native_blocks={inner,outer};scalar.native_root=2;
     auto closed=build_native_physical_query(scalar,{});
     auto complete=p::prepare_physical_plan(std::move(closed.plan));auto partitions=p::lower_physical_partitions(complete);
     bool checked=false;
@@ -876,7 +874,7 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
             {distinct,p::PhysicalNodeKind::OrderedDistinct},{ranged,p::PhysicalNodeKind::Window},
             {duplicate_partitions,p::PhysicalNodeKind::Window}}) {
         auto native=build_native_physical_query(entry.first,tables);
-        check(native.plan.plan().result().columns.size()==entry.first.relational->output_schema.size(),"key construction changed public width");
+        check(native.plan.plan().result().columns.size()==entry.first.native_blocks.at(entry.first.native_root-1).output_schema.size(),"key construction changed public width");
         auto prepared=p::prepare_physical_plan(std::move(native.plan));
         auto partitioned=p::lower_physical_partitions(prepared);
         bool checked=false;

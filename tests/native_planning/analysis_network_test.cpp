@@ -39,7 +39,7 @@ Expression observe(uint32_t id, Expression value) {
 NativeAnalysisRequest request_for_source(const Schema &schema, const SourceSnapshot &snapshot) {
     NativeAnalysisRequest request;
     auto &query = request.query;
-    query.format_version = 3; query.native_query = true;
+
     query.native_query_version = 18; query.native_analysis_only = true; query.native_root = 1;
     query.relational = LogicalPlan{};
     TableDefinition definition({}, schema); definition.snapshot = snapshot;
@@ -50,7 +50,7 @@ NativeAnalysisRequest request_for_source(const Schema &schema, const SourceSnaps
     const auto value = bind_column(1, "s1", schema, "amount");
     block.projections = {{"amount", observe(41, value)}, {"constant", observe(77, integer_expression(7))}};
     block.output_schema = {{1, "amount", {}, true}, {2, "constant", {}, false}};
-    query.native_blocks = {block}; query.relational->output_schema = block.output_schema;
+    query.native_blocks = {block};
     return request;
 }
 std::set<std::string> files_under(const fs::path &root) {
@@ -103,11 +103,9 @@ void run(const fs::path &root) {
     const TableCatalog fixed{{"orders", table}};
     const auto request = request_for_source(schema, snapshot);
     const auto wire = encode_native_analysis(request);
-    std::atomic<unsigned> compiled{0}, lowered{0}, written{0}, described{0}, contexts{0};
+    std::atomic<unsigned> lowered{0}, written{0}, described{0}, contexts{0};
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master",
-        [&](const std::string &, uint32_t) -> ExecutionPlan {
-            ++compiled; throw std::runtime_error("Describe reached SQL compiler");
-        }, {}, 5000,
+        {}, 5000,
         [&](const NativeQuery &, uint32_t, const std::string &) -> ExecutionPlan {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
@@ -144,7 +142,7 @@ void run(const fs::path &root) {
     reference.name = "__cspark_native_aggregate"; reference.integer = 1;
     aggregate.projections = {{"total", observe(91, std::make_shared<const BoundExpression>(reference))}};
     aggregate.output_schema = {{1, "total", {}, true}};
-    wide.query.relational->output_schema = aggregate.output_schema;
+
     const auto wide_result = describe_response(client.describe_native("reader",encode_native_analysis(wide)),"wide-sum",root);
     require(wide_result.fields.size() == 1 && wide_result.fields[0].type.kernel_type == "HUGEINT" &&
             !wide_result.fields[0].type.public_type && wide_result.expressions.size() == 1 &&
@@ -160,7 +158,7 @@ void run(const fs::path &root) {
     auto &block = values.query.native_blocks[0]; block.inputs = {literal};
     block.projections = {{"n", observe(101, bind_column(1, "s1", literal.schema, "n"))}};
     block.output_schema = {{1, "n", {TypeKind::Decimal, 38, 0}, true}};
-    values.query.relational->output_schema = block.output_schema;
+
     const auto values_result = describe_response(client.describe_native("reader",encode_native_analysis(values)),"zero-source-values",root);
     require(values_result.fields.size() == 1 && values_result.fields[0].type.public_type &&
             values_result.fields[0].type.public_type->kind == TypeKind::Decimal &&
@@ -229,7 +227,7 @@ void run(const fs::path &root) {
     require(context.size()==1 && encode_source_binding(context[0])==encode_source_binding(source_binding("orders",table)),
             "Describe integration changed the explicit fixed read-context contract");
     rejected_rpc([&] {client.read_context("forbidden",{"orders"});});
-    require(compiled == 0 && lowered == 0 && written == 0 && contexts == 2,
+    require(lowered == 0 && written == 0 && contexts == 2,
             "Describe invoked execution or implicitly refreshed source contexts");
     check_no_execution(client, root / "master", initial_files);
     require(!fs::exists(absent), "analysis read or generated source data");

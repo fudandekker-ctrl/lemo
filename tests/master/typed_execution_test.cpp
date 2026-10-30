@@ -123,6 +123,28 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
 
+// Explicit test graph: both branches consume one selected Exchange. This
+// fixture does not ask the retired Dataset planner to discover reuse or
+// infer that a later distribution requirement is already satisfied.
+RDDGraph shared_diamond_rdds(const DatasetGraph &data, const ScanPlanningOptions &scan, bool narrow_result) {
+    auto graph = plan_rdds(data,3,scan);
+    const auto shared = graph.operators[1].inputs[0].exchange;
+    const auto duplicate = graph.operators[2].inputs[0].exchange;
+    graph.operators[2].inputs[0].exchange = shared;
+    graph.exchanges.erase(std::remove_if(graph.exchanges.begin(),graph.exchanges.end(),
+        [&](const auto &exchange) { return exchange.id == duplicate; }),graph.exchanges.end());
+    if (narrow_result) {
+        for (auto &input : graph.operators.back().inputs) {
+            const auto id = input.exchange;
+            graph.exchanges.erase(std::remove_if(graph.exchanges.begin(),graph.exchanges.end(),
+                [&](const auto &exchange) { return exchange.id == id; }),graph.exchanges.end());
+            input.kind = DependencyKind::Narrow; input.exchange = 0;
+        }
+    }
+    validate_rdd_graph(graph);
+    return graph;
+}
+
 void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server,
     const fs::path &a,const fs::path &b) {
     const auto data=diamond_fixture(a,b);
@@ -130,17 +152,17 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
     require(local_rows==14,
         "multi-file local UnionAll lost an input");
     ScanPlanningOptions scan;scan.max_partition_bytes=1;
-    const auto rdds=plan_rdds(data,3,scan);
+    const auto rdds=shared_diamond_rdds(data,scan,true);
     require(rdds.exchanges.size()==1 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange &&
         std::all_of(rdds.operators.back().inputs.begin(),rdds.operators.back().inputs.end(),
             [](const auto &input){return input.kind==DependencyKind::Narrow;}),
-        "identical Dataset distribution requirements duplicated a shared Exchange");
+        "explicit shared Exchange fixture has unexpected dependencies");
     for(bool other_source:{false,true}) {
         auto distinct=data;
         if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
         else distinct.operators[2].inputs[0].key_field=18;
         const auto separate=plan_rdds(distinct,3,scan);
-        require(separate.exchanges.size()==(other_source?2u:3u) && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
+        require(separate.exchanges.size()==4 && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
             "different RDD output or Hash key shared an Exchange");
     }
     for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
@@ -150,12 +172,10 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
             repeated.operators[branch].inputs[0].key_field=0;
         }
         const auto shared_layout=plan_rdds(repeated,3,scan);
-        require(shared_layout.exchanges.size()==3 && shared_layout.operators[1].inputs[0].exchange==shared_layout.operators[2].inputs[0].exchange,
-            "identical non-Hash Exchange was not shared");
+        require(shared_layout.exchanges.size()==4 && shared_layout.operators[1].inputs[0].exchange!=shared_layout.operators[2].inputs[0].exchange,
+            "explicit non-Hash requirements were unexpectedly rewritten");
     }
-    auto fused_data=data;
-    for(auto &input:fused_data.operators.back().inputs) {input.distribution=DataDistribution::Preserve;input.key_field=0;}
-    const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
+    const auto fused_plan=compile_rdd_graph(shared_diamond_rdds(data,scan,true));
     require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
     {
         cspark::test::RegisteredCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
@@ -164,9 +184,8 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
             "two reads of one Exchange in a fused Stage lost multiplicity");
     }
     const auto diamond=compile_rdd_graph(rdds);
-    auto unsatisfied=data;unsatisfied.optimizations.hash_satisfaction=false;
-    const auto baseline=compile_rdd_graph(plan_rdds(unsatisfied,3,scan));
-    require(diamond.stages.size()==2 && baseline.stages.size()==4,"diamond did not reuse its proven Hash layout");
+    const auto baseline=compile_rdd_graph(shared_diamond_rdds(data,scan,false));
+    require(diamond.stages.size()==2 && baseline.stages.size()==4,"explicit narrow and wide diamond fixtures have unexpected Stages");
     const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
     require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
     const auto wire=encode_plan(diamond,"diamond");
@@ -285,16 +304,15 @@ int main(int argc, char **argv) {
 
         {
             auto data=diamond_fixture(a,b);
-            // Exercise Exchange equivalence at each requested boundary, without
-            // the independent Hash-satisfaction rule removing those boundaries.
-            data.optimizations.hash_satisfaction=false;
+            // Explicitly retain both result exchanges; no automatic layout
+            // satisfaction or Exchange equivalence is requested.
             const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
             require(local_rows==14,
                 "multi-file local UnionAll lost an input");
             ScanPlanningOptions scan;scan.max_partition_bytes=1;
-            const auto rdds=plan_rdds(data,3,scan);
+            const auto rdds=shared_diamond_rdds(data,scan,false);
             require(rdds.exchanges.size()==3 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange,
-                "identical Dataset distribution requirements duplicated a shared Exchange");
+                "explicit wide diamond lost its selected shared Exchange");
             for(bool other_source:{false,true}) {
                 auto distinct=data;
                 if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
@@ -310,12 +328,10 @@ int main(int argc, char **argv) {
                     repeated.operators[branch].inputs[0].key_field=0;
                 }
                 const auto shared_layout=plan_rdds(repeated,3,scan);
-                require(shared_layout.exchanges.size()==3 && shared_layout.operators[1].inputs[0].exchange==shared_layout.operators[2].inputs[0].exchange,
-                    "identical non-Hash Exchange was not shared");
+                require(shared_layout.exchanges.size()==4 && shared_layout.operators[1].inputs[0].exchange!=shared_layout.operators[2].inputs[0].exchange,
+                    "explicit non-Hash requirements were unexpectedly rewritten");
             }
-            auto fused_data=data;
-            for(auto &input:fused_data.operators.back().inputs) {input.distribution=DataDistribution::Preserve;input.key_field=0;}
-            const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
+            const auto fused_plan=compile_rdd_graph(shared_diamond_rdds(data,scan,true));
             require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
             {
                 cspark::test::RegisteredCoordinator coordinator(root/"diamond-no-satisfaction-fused",{server.endpoint()});

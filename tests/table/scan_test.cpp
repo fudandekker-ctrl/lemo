@@ -174,7 +174,7 @@ NativeQuery scan_query(const TableDefinition &table, ScanShape shape = ScanShape
         const auto name=sum?"total":"n";block.projections.push_back({name,expression});
         block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),name,type,sum});
     }
-    query.relational->output_schema=block.output_schema;validate_native_query(query);return query;
+    validate_native_query(query);return query;
 }
 ExecutionPlan scan_fixture(const TableDefinition &table, ScanShape shape = ScanShape::Rows, uint32_t partitions = 2) {
     return compile_native_query(scan_query(table,shape),{{"orders",table}},partitions);

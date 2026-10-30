@@ -1,5 +1,7 @@
 # frontend–master 类型化查询与结果接口
 
+旧 SubmitSql RPC 与 SQL 字符串编译回调已删除；未升级的客户端调用该旧方法会被拒绝，不回退到查询编译。当前提交接口只接收带 principal 的 NativeQuery/Statement。
+
 内部接口由 `proto/transport.proto` 的 `Cluster` 服务和 `proto/values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
 ## 计划提交与固定来源
@@ -10,7 +12,6 @@
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | request_id、partitions、principal、NativeQuery | accepted |
 | SubmitWritePlan | request_id、partitions、principal、输入 NativeQuery、目标 SourceBinding | accepted |
-| SubmitSql | request_id、partitions、SQL；仅显式 SQL compatibility 配置 | accepted |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | QueryArtifact | request_id | state、detail、key、bytes、sha256 |
@@ -27,96 +28,21 @@ ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可�
 
 ### 原生 Query 值信封
 
-默认PG原生路径使用类型化SubmitCursorPlan、ReadContext、状态/取消和结果接口；以下描述 NativeQuery 的独立值编码，不是RPC文本正文。
-表达式计划为 `CSPARK_NATIVE_QUERY 2 "CSPARK_NATIVE_VALUES 1 ..."`；仍可读取原 v1 信封。
-聚合计划为 `CSPARK_NATIVE_QUERY 3 "CSPARK_NATIVE_VALUES 2 ..."`，在旧 group 字段之后、
-projections 之前追加 aggregation 布尔、groups 数量与表达式、having 布尔与可选表达式。
-聚合调用在 v3 内以白名单 Scalar 名称 count_star/count/sum/min/max/avg 表达，分别为零/一元；
-显式分组列表允许零或多个键。该版本使用 DuckDB 完整聚合语义，不编码 partial 状态。
-v2 复用来源/字段/表达式的值布局，独立校验结构、白名单及声明签名，不调用旧逻辑计划
-的列投影限制或算术类型推断。v1/v2/v3 内部头不能混用，不允许降级重解释。载荷不携带
-PG 对象、业务 SQL、文件或 DuckDB 对象；`NativeQuery.native_query` 保留路线标记。查询信封不允许递归包装或内嵌 INSERT；写入用途由外层 StatementPlan 承载，见[原生 INSERT SELECT](../../work-items/native-insert-select.md)；旧 v1/v2 不接受聚合，
-旧格式编码不变，未知版本、尾随字段与不符形状拒绝。它不是任意 DuckDB AST 的 wire ABI。
+PG 的 PlanHandle 直接读取查询中的 `native_analysis_only`，不保存第二份分析状态。分析 handle 不向执行字段读取器暴露字段，也不能通过缓存执行签名校验；实际查询版本与分析协议版本的准入规则保持不变。
 
-单源计划使用独立 `CSPARK_NATIVE_QUERY 4 "CSPARK_NATIVE_VALUES 3 ..."`。
-内部布局沿用聚合值格式，但 `relations` 必须为 1，`join` 后增加存在布尔且必须为 0，
-其余 filter/group/aggregation/groups/having/projections/Schema 顺序不变。非聚合单源同样使用 v4，
-aggregation 为 0、groups 为空、having 为 0；不允许凭 v4 表达双源或无来源查询。
-PG 优化后变为无来源的图只属于 master 编译产物，不改变值信封的来源合同。
-旧 v1/v2/v3 保留双源与 Join 的原布局，v4 不可降级或与旧内部头混用。
-上述旧私有PG缓存壳不再生成或读取；当前统一使用内部composition查询壳_4。公开历史值codec仍按原合同读取。
-每次 Bind 按缓存 Query 的实际单/双源形状刷新来源，并核对版本、来源/Join/聚合形状和结果 Schema。
-详见[单源接入记录](../../work-items/native-single-source.md)。
+PG C ABI 只通过块内输入传递有作用域语义的 alias，已删除无人读取的顶层 aliases 数组。frontend 与 master 须使用匹配构建；结果签名统一从根查询块读取，不再维护顶层 Schema 镜像。
 
-排序/切片使用 `CSPARK_NATIVE_QUERY 5 "CSPARK_NATIVE_VALUES 4 ..."`。
-内部允许 relations 1 或 2，join 存在标志必须与来源数匹配；aggregation/groups/having 后追加：
-`orders N`，每项 `order descending nulls_first` 与表达式；随后
-`slice has_slice has_limit limit_value offset`，再接原 projections/Schema。
-limit_value/offset 为 0..INT64_MAX，has_limit=0 表示无界且 limit_value 必须为 0；has_slice=0 必须没有 limit 且 offset=0。
-无排序也无切片的 v5 拒绝，以免旧形状任意换版本；旧内部版本不能夹带这些字段。
-PG 缓存签名保留排序数量/方向/NULL顺序及has_slice，不比较当前 bound 数字，允许 NULL 参数模板重绑定。
-公共排序表达式已经过 PG 位置/别名解析，master 不把其中的整数常量重新解释为输出列序号。
-来源、表达式、结果字段及版本预算仍按既有合同校验，见[排序切片记录](../../work-items/native-order-limit.md)。
+生产查询只接受查询块结构的 NativeQuery v9–v23，旧 v1–v8 和 `CSPARK_NATIVE_VALUES` 已退役并明确拒绝。PG C ABI 也必须提供查询块；单表、Join、聚合、排序和切片均使用块内字段，不再维护顶层平面查询构造或编译回退。
 
-frontend Session 仍刷新固定读取上下文；master 授权并复核来源 Schema/快照后，将值描述
-转换为 DuckDB 原生 QueryNode、执行原生规划和自动 Stage 切分。原生标记不能进入旧
-BoundPlan lowering，也不在失败时切换旧路线。该标记由缓存计划决定，Execute 不重新读取 GUC
-改写既有计划用途；正常取消/游标/Query 身份及输出权威不变。
-参数由 PG 按当前 Portal 值导出为类型化常量；结果 Schema 必须与缓存模板一致。
-原生参数沿现有14个PG类型OID映射，包括日期、UUID、BYTEA、TIME/TIMESTAMP/TIMESTAMPTZ、
-FLOAT/DOUBLE及NUMERIC；非文本类型的规范文本值通过已有CAST明确目标类型。
-直接NUMERIC参数的显式固定precision/scale cast可导出分数值，未定标分数参数仍拒绝。
-时间点采用UTC规范表示，二进制值不按字符串终止符截断；边界及验证见
-[公共类型参数记录](../../work-items/native-types-parameters.md)。
-限制和验收见[PG 原生 Query 记录](../../work-items/pg-native-query.md)及
-[表达式和参数记录](../../work-items/pg-native-expressions-parameters.md)及
-[聚合 Gather 记录](../../work-items/pg-native-aggregate-gather.md)。
+frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。master 授权并复核来源 Schema/快照，将查询块构造为 DuckDB QueryNode，再交 Binder/Optimizer 和自动 Stage 切分。来源权限、结果 Schema、取消、游标及 Attempt 权威不变。排序表达式已由 PG 解析，整数常量不重新解释为输出列序号。
 
-请求身份绑定规范化计划、principal 和 partitions；相同内容重发返回 accepted，不重新解析来源或执行。不同计划/配置/身份、跨 SQL/Plan 接口复用身份、未知版本及畸形计划拒绝；释放后的身份不能重新执行。原 status/cancel/release 及结果文件接口暂时保留。
+缓存签名核对块拓扑、Join kind、分组、排序方向/NULL 顺序、切片形状和结果 Schema；不比较当前参数数值，允许 NULL 参数模板重绑定。参数类型与规范值仍沿现有 PG 映射，见[公共类型参数记录](../../work-items/native-types-parameters.md)。
 
-principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的认证证明；此增量不宣称 master 公网访问安全或完整业务权限系统。PG 认证及授权映射须在实际 frontend 链路中另外接通。
-
-### 原生 LEFT 值信封
-
-`CSPARK_NATIVE_QUERY 6 "CSPARK_NATIVE_VALUES 5 ..."` 严格要求双源、Join 条件和
-`NativeJoinKind::Left`。`relations` 后的来源字段不变；`join` 存在标志必须为 1，
-随后新增 `join_kind 1`，再接条件表达式。其余 filter/group/aggregation/groups/having、
-orders/slice/projections/Schema 布局同 Native Values v4，但 v6 不要求存在排序/切片。
-
-旧 Native Query v1..v5 继续只表示既有 Inner/单源语义，不得夹带 Left 类型或降级重解释。
-右 relation 列表达式必须保守 nullable=true，原输入 source.schema 保持原签名；
-ON 和 WHERE 分别存 join_condition/filter，不因绑定而合并。缓存签名比较 Join kind，
-参数值可以改变 ON 真值但不改变 Join 形状。左右来源、结果 Schema 和权限仍按现有生命周期核对。
-见[LEFT 记录](../../work-items/native-left-join.md)。
-
-### 原生 RIGHT/FULL 值信封
-
-`CSPARK_NATIVE_QUERY 7 "CSPARK_NATIVE_VALUES 6 ..."` 严格要求双源、Join 条件，
-`join_kind` 仅 Right(2) 或 Full(3)，其他字段顺序沿 Native Values v5，排序/切片可选。
-旧 v6 / Values5 仍只接受 Left(1)，旧 v1..v5 仍保留 Inner/单源合同；未知 kind、混用内部头或降级拒绝。
-RIGHT 的左来源列表达式、FULL 的两侧列表达式必须 nullable=true，原 source.schema 不变。
-缓存比较实际 Join kind，不能仅因 v7 与结果 Schema 相同而把 RIGHT/FULL 互换。
-Native Query v7 与普通 `CSPARK_BOUND_PLAN 7` 的版本相互独立，不改变后者语义。
-详见[RIGHT/FULL 记录](../../work-items/native-right-full-join.md)。
-
-### 原生多 Join 树值信封
-
-`CSPARK_NATIVE_QUERY 8 "CSPARK_NATIVE_VALUES 7 ..."` 仅用于 3..32 个直接来源，
-保留旧来源、表达式、聚合与排序切片字段，顶层 `join` 为 0、`join_kind` 为 Inner(0)。
-`join_kind` 后新增 `join_tree COUNT ROOT` 及 COUNT 个 `join_node SOURCE LEFT RIGHT KIND HAS_CONDITION`，
-存在条件时紧接条件表达式，再接原 filter 等字段。
-节点按后序从 1 编号，ROOT 必须为末节点，COUNT 为 `2 * 来源数 - 1`。
-叶节点 SOURCE 引用来源 ID，LEFT/RIGHT 为 0、KIND 为 Inner、无条件；
-内部节点 SOURCE 为 0，LEFT/RIGHT 引用更早的不同节点，KIND 为 Inner/Left/Right/Full，条件必须为 BOOLEAN。
-树无共享子节点、孤立节点、重复或缺失来源；ON 仅引用当前子树来源。
-所有受 NULL 扩展影响的来源列表达式保守 nullable=true，来源 Schema 不改写。
-缓存核对来源顺序、完整树拓扑、kind、条件存在标志及结果签名；参数值变化不改变树身份。
-PG 内部缓存使用动态 `_3` 信封保存全部来源绑定和原 Query；旧 `_2` 五槽及 v1..v7 编码保持原合同。
-该版本不扩展普通 BoundPlan、Task wire 或 Worker 算子白名单，见[实施记录](../../work-items/native-multi-join.md)。
+外连接的 ON/WHERE 和 NULL 扩展继续交固定 DuckDB 2.0.0 Binder/Optimizer 处理。收敛入口时核对了固定源码归档中的 `src/optimizer/pushdown/pushdown_left_join.cpp`、`src/optimizer/empty_result_pullup.cpp` 与 `test/sql/join/left_outer/test_left_join_filter_pushdown.test`：不可满足的 LEFT 条件可将右侧替换为 NULL dummy，不能据此丢失保留侧输入。master 继续使用既有完整来源单 Task 兜底，外连接声明改从当前查询块读取；不重写 DuckDB 关系优化规则，也不改变 Attempt 或恢复权威。本轮仅完成源码核对和测试迁移，未编译或运行本项目及上游测试。上游实现见 [DuckDB 2.0.0 LEFT pushdown](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_left_join.cpp)。
 
 ### 原生带作用域查询组合信封
 
-`CSPARK_NATIVE_QUERY 9 "CSPARK_NATIVE_COMPOSITION 1 ..."` 与旧 Native Values 编码独立。
+`CSPARK_NATIVE_QUERY 9 "CSPARK_NATIVE_COMPOSITION 1 ..."` 是现行查询块编码的首个版本。
 顶层保存 1..128 个全局固定来源（不含文件位置）与 1..128 个后序查询块，根为末块。
 每个 SELECT 块保存局部输入、Join 树、投影、WHERE、GROUP/HAVING、普通 DISTINCT 和排序/切片；
 局部输入恰好引用一个全局来源或更早的查询块，并保存该输入的列顺序/类型/别名。
@@ -127,7 +53,7 @@ UNION ALL/UNION DISTINCT 块引用两个更早的分支块，保留 PG 选定的
 decoder 核对无前向/循环引用、输入和结果 Schema、局部列/Join 作用域、块数和表达式预算。
 master 从该描述构造完整 DuckDB QueryNode，交 Binder/Optimizer；不把块边界统一当作执行物化边界。
 PG 内部缓存 `_4` 按 marker、wire、全部来源 binding、原 Query 保存；每次 Portal 重建当前参数值，
-核对块拓扑/类型/结果签名，并递归复查派生表和 CTE 的权限。旧 `_2`/`_3` 及 v1..v8 不改变。
+核对块拓扑/类型/结果签名，并递归复查派生表和 CTE 的权限。旧 `_2`/`_3` 缓存与 NativeQuery v1–v8 不再支持。
 来源经过优化消去仍保留原绑定/权限核验，值参数不进入共享缓存模板。
 
 该信封不开放递归 CTE、lateral/相关子查询、DISTINCT ON、INTERSECT/EXCEPT、窗口或新聚合形式。
@@ -254,8 +180,8 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 列顺序/标签/NULL 扩展语义。受影响 scope 沿共享 Describe 装配共同类型和调用签名，
 不把 PG 本地 Join、Sort 或 Unique 物理实现当成分布式策略。
 
-C ABI 的 `CsparkPgNativeBlock` 尾部追加 distinct_on 数量和表达式数组，
-`CsparkPgQuery` 尾部追加布尔 `native_relations`，用于选择 Query19；它不是新的执行协议或 PG 指针载荷。
+C ABI 的 `CsparkPgNativeBlock` 保存 distinct_on 数量和表达式数组。Query19 的 Binder 类型语义由 `native_binder_types` 选择；冗余的 `native_relations` 及其 PG 特性扫描已删除。
+`CsparkPgQuery` 不再重复保存 outputs 或 native_with_ties：输出数量取根查询块，WITH TIES 及 Query23 选择由各查询块的 with_ties 推导，块级布尔值与版本一致性仍严格校验。
 `CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 
@@ -460,17 +386,18 @@ principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 tr
 成功响应为不含 NUL、最多 512 KiB 的纯文本，前缀为：
 
 ```text
-planning_path native|legacy
+planning_path native
 fallback disabled (explicit path selection)
 worker_capabilities not_checked (validated before dispatch)
 CSPARK_PLAN 1
 ...
 ```
 
-`native|legacy` 在实际响应中为单个路径值。后续为 `describe_plan()` 的真实规划描述，
+查询解释只使用原生路径；后续为 `describe_plan()` 的真实规划描述，
 包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
 所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
 原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。
+PG 的 C ABI 接受现有 SELECT/INSERT Statement 值，完成现有 Statement 校验后，仅将内含 NativeQuery 交给同一个 ExplainPlan RPC。INSERT 标注 `Planning Scope: INSERT source query`；该解释不包含目标写入、发布或提交，也不调用 SubmitWritePlan。源权限照常由 master resolver 核对，目标权限及绑定仍由 PG 的 INSERT 准备路径处理。
 CLI `explain --native-query` 同样按原生载荷标记选择编译器，不重新解析 SQL。
 
 失败沿现有 `CSPARK_RESULT_ERROR` 信封返回：显式 `ClusterQueryError` 保持 SQLSTATE，
@@ -505,7 +432,7 @@ OFFSET/COUNT仍在原scope绑定，公共builder用完整ORDER的原生排名组
 
 ## 分区结果与结果游标
 
-SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是消费 token，bytes/sha256 绑定分区清单，不提供合并文件下载。原整文件交付仍由 SubmitPlan/SubmitSql 明确选择，不因下载失败自动换方式重新执行。
+SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是消费 token，bytes/sha256 绑定分区清单，不提供合并文件下载。原整文件交付仍由 SubmitPlan 明确选择，不因下载失败自动换方式重新执行。
 
 保留清单绑定 Query、结果 Task Attempt、输出序号、owner/incarnation/key/bytes/SHA-256，最多 10000 条/4 MiB；它只证明已发布选择，消费还须核对原 Worker 租约及 payload。保留准备在 Publishing 围栏之前；明确不可用可按原 Attempt 预算失效重算。清单发布后不因消费失败重算，避免已经返回的行重复。
 
@@ -516,6 +443,8 @@ SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是
 | CloseResult | request_id、cursor_id | closed |
 
 每个查询一个消费游标；相同 ID/限制 Open 重放同一 descriptor，不同 ID/限制或关闭后重开拒绝。Fetch 从 0 起，只接受下一序号或最近一次序号；最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
+
+QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有类型化消息，旧独立文本编解码接口已删除。C++ 测试适配器直接序列化生成消息，Python 调试响应使用 Protobuf JSON 表示；这些是测试内部适配，不是新增生产协议。PG 网关仍保留本地有界 ResultError 解码。
 
 ResultBatch 包含 sequence、columns、end 和行。每个单元格的 optional bytes 区分 NULL 与空值；非 NULL 仍按 Schema 使用规范标量表示，文本不再做十六进制消息封装。BLOB、时间及非有限值的计算/PG 映射规则见下文和类型参考。最多 1024 行/1 MiB，最小 byte limit 为 256；按 Protobuf 大小及响应围栏预留空间构造有界批次，超大单行明确失败，不跳过坏行。PG 仍自行检查本地类型是否可表示 NUL 等值。
 

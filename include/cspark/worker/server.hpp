@@ -4,15 +4,13 @@
 #include <atomic>
 
 namespace cspark {
-using TablePublisher = std::function<void(const std::filesystem::path &, const RemoteTableWrite &, const std::atomic<bool> *)>;
 using TableReleaseCheck = std::function<void(const std::filesystem::path &, const RemoteTableWrite &)>;
-using NativeTableWriter = std::function<void(const std::filesystem::path &, const TaskIdentity &, const std::string &, const std::atomic<bool> *)>;
 // Worker identity, admission, attempts, input preparation, execution, publication and cleanup.
 // Uses the common server for network I/O; owns its DuckDB resource instances through WorkerNode.
 class WorkerServer {
 public:
     WorkerServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
-                 TablePublisher publisher = {}, TableReleaseCheck release_check = {}, TableReleaseCheck reconcile = {}, NativeTableWriter native_writer = {});
+                 TableReleaseCheck release_check = {}, TableReleaseCheck reconcile = {});
     ~WorkerServer();
     WorkerServer(const WorkerServer &) = delete;
     WorkerServer &operator=(const WorkerServer &) = delete;

@@ -8,5 +8,4 @@ struct WriteResult {
     int64_t revision = 0;
 };
 std::string encode_write_result(const WriteResult &);
-WriteResult decode_write_result(const std::string &);
 } // namespace cspark

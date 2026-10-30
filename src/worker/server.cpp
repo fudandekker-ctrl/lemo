@@ -179,7 +179,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         RemoteTask request;
         std::string canonical;
         bool cancelled = false;
-        std::atomic<bool> publication_stop{false};
         bool active = false;
         uint32_t metadata_readers = 0;
         std::shared_ptr<DuckDBExecutor> executor;
@@ -213,8 +212,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::thread resource_thread;
     std::string master_observed_request;
     std::unique_ptr<WorkerNode> node;
-    TablePublisher publisher;
-    NativeTableWriter native_writer;
     TableReleaseCheck release_check, reconcile;
     std::mutex release_mutex;
     std::atomic<bool> stopping{false};
@@ -276,10 +273,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::vector<std::thread> execution_threads;
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         TablePublisher publish, TableReleaseCheck release, TableReleaseCheck recover, NativeTableWriter native)
+         TableReleaseCheck release, TableReleaseCheck recover)
         : root(fs::absolute(directory).lexically_normal()), root_lock(lock_worker_root(root)),
           transport(bind, advertise, root),
-          session(transport.incarnation()), publisher(std::move(publish)), native_writer(std::move(native)),
+          session(transport.incarnation()),
           release_check(std::move(release)), reconcile(std::move(recover)) {
         {
             const auto identity = root / "worker.id";
@@ -646,7 +643,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 auto &entry = *item.second;
                 if (entry.request.spec.identity.query_id != query) continue;
                 entry.cancelled = true;
-                entry.publication_stop = true;
+
                 if (entry.executor) entry.executor->request_stop();
                 if (entry.state == "queued") entry.state = "cancelled";
             }
@@ -703,8 +700,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto request = *call.task;
             validate_task_spec(request.spec);
             (void)encode_remote_task(request);
-            require(request.native_write.empty() || bool(native_writer), "native writer unavailable");
-            require(!request.publication || bool(publisher), "table publisher unavailable");
+            require(!request.publication, "retired table publication task");
             auto canonical = encode_remote_task(request);
             const auto key = remote_task_key(request.spec.identity);
             {
@@ -742,7 +738,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (entry.cancelled) { reply(0, "accepted"); return response; }
             if (entry.state != "queued" && entry.state != "running") { reply(0, "terminal"); return response; }
             entry.cancelled = true;
-            entry.publication_stop = true;
+
             if (entry.executor) entry.executor->request_stop();
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
@@ -780,21 +776,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 for (size_t i = 0; i < expected.outputs.size(); ++i) {
                     const auto &file = expected.outputs[i];
                     const auto &block = entry->output_blocks.at(i);
-                    if (entry->request.publication || !entry->request.native_write.empty()) {
-                        // Opaque publication/confirmation keeps its original
-                        // digest ordering. Only immutable ordinary outputs use
-                        // the writer receipt without reading their payload.
-                        const auto fingerprint=fingerprint_output_block(block,check);
-                        require(fingerprint.bytes==file.bytes,"output size changed");
-                        response.hashes.push_back(fingerprint.sha256);
-                    } else {
-                        check();
-                        require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
-                            std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
-                            (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
-                        require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
-                        response.hashes.push_back(block.sha256);
-                    }
+                    check();
+                    require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
+                        std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
+                        (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
+                    require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
+                    response.hashes.push_back(block.sha256);
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -1135,29 +1122,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             node->execute(spec, *executor, pipeline, write_mode, &written_hashes);
         }
         auto result = accept_result(spec);
-        if (!entry->request.native_write.empty()) {
-            PhaseTimer phase{measurement.value.publication_ns};
-            check_cancel();
-            require(result.outputs.size() == 1, "native write requires one output");
-            native_writer(result.outputs[0].path, spec.identity, entry->request.native_write, &entry->publication_stop);
-            check_cancel();
-        }
-        if (entry->request.publication) {
-            PhaseTimer phase{measurement.value.publication_ns};
-            check_cancel();
-            require(result.outputs.size() == 1, "table publication requires one output");
-            // Keep recovery bytes outside ephemeral task cleanup, including on cancellation.
-            const auto recovery = session_root / "publications" / key;
-            fs::create_directories(recovery);
-            const auto source = recovery / "data.parquet";
-            publish_local_file(result.outputs[0].path, source);
-            const auto request_staging = recovery / "request.remote.tmp";
-            { std::ofstream out(request_staging); out << entry->canonical; out.close();
-              require(bool(out), "cannot stage publication request"); }
-            publish_local_file(request_staging, recovery / "request.remote");
-            check_cancel();
-            publisher(source, *entry->request.publication, &entry->publication_stop);
-        }
         std::vector<MaterializedShuffleBlock> blocks;
         {
             PhaseTimer phase{measurement.value.publication_ns};
@@ -1260,7 +1224,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             for (auto &item : entries) {
                 auto &entry = *item.second;
                 if (entry.active || entry.state == "queued") {
-                    entry.cancelled = true; entry.publication_stop = true;
+                    entry.cancelled = true;
                     if (entry.executor) entry.executor->request_stop();
                 }
             }
@@ -1276,8 +1240,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     }
 };
 WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root,
-                           TablePublisher publisher, TableReleaseCheck release, TableReleaseCheck reconcile, NativeTableWriter native_writer)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(publisher), std::move(release), std::move(reconcile), std::move(native_writer))) {}
+                           TableReleaseCheck release, TableReleaseCheck reconcile)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(release), std::move(reconcile))) {}
 WorkerServer::~WorkerServer() = default;
 Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }

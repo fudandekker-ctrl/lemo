@@ -12,6 +12,8 @@
 
 `Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
 
+`RemoteTask` 的 protobuf 字段 5 与名称 `native_write` 保留为退役字段；收到该字段时拒绝。旧 Hudi 写入专用文本 Remote6 不再接受。Remote8 保持既有文本布局，末尾 `native_write` 槽必须为空；非空载荷拒绝。普通类型化表输出继续使用现有执行链；旧 S3 publication 新任务提交已退役，保存载荷的解码仅供历史回执协调和副本释放使用。
+
 内部节点和调用工具必须使用匹配的服务定义；开发阶段不保留旧 TCP 或通用 Call 的网络回退。
 
 ## 客户端生命周期与超时

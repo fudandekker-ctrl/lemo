@@ -8,7 +8,9 @@
 namespace cspark::test {
 // Small typed values for lifecycle tests; no SQL parser or retired task protocol.
 inline Expression field(const ColumnField &value, uint32_t child = 0) {
-    return bind_column(child, {}, {value}, value.name);
+    // LocalPlan columns identify a zero-based child, not a SQL relation binding.
+    return std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Column, value.type, value.nullable, child, value.id, {}, value.name, 0, {}});
 }
 inline LocalPlan identity_fragment(const Schema &schema) {
     LocalPlan plan; plan.inputs = {{0, schema}};
@@ -23,7 +25,7 @@ inline LocalPlan aggregate_fragment(bool final = false, int64_t scale = 1) {
     aggregate.children = {0}; aggregate.schema = final ? total_schema() : partial_sum_schema();
     aggregate.expressions = {field(input[0])};
     auto argument = field(input[1]);
-    if (scale != 1) argument = multiply_expression(argument, integer_expression(scale));
+    if (scale != 1) argument = arithmetic_expression(ExpressionKind::Multiply,argument, integer_expression(scale));
     aggregate.aggregates = {{LocalAggregateKind::Sum, argument}};
     plan.nodes.push_back(aggregate); plan.outputs[0].node = 1;
     return plan;
@@ -42,7 +44,7 @@ inline void execution_error(LocalPlan &plan) {
     for (const auto &column : schema) project.expressions.push_back(field(column));
     const auto overflow = arithmetic_expression(ExpressionKind::Add,
         integer_expression(std::numeric_limits<int64_t>::max()), integer_expression(1));
-    project.expressions.back() = cast_expression(add_expression(field(schema.back()),
+    project.expressions.back() = cast_expression(arithmetic_expression(ExpressionKind::Add,field(schema.back()),
         cast_expression(overflow, schema.back().type)), schema.back().type);
     plan.version = std::max(plan.version, 5u);
     plan.outputs[0].node = project.id; plan.nodes.push_back(std::move(project));
@@ -61,7 +63,7 @@ inline void slow_fragment(LocalPlan &plan, int64_t rows) {
     aggregate.aggregates = {{LocalAggregateKind::Sum, scalar_expression("mod", {field(series.schema[0]), integer_expression(997)})}};
     LocalPlanNode join; join.id = id + 2; join.kind = LocalNodeKind::NestedLoopJoin;
     join.children = {plan.outputs[0].node, aggregate.id}; join.schema = schema;
-    join.predicate = comparison_expression(">=", field(aggregate.schema[0], 1), decimal_expression("0"));
+    join.predicate = comparison_expression(">=", field(aggregate.schema[0], 1), cast_expression(integer_expression(0), aggregate.schema[0].type));
     for (const auto &column : schema) join.expressions.push_back(field(column));
     plan.version = std::max(plan.version, 63u);
     plan.nodes.insert(plan.nodes.end(), {series, aggregate, join}); plan.outputs[0].node = join.id;

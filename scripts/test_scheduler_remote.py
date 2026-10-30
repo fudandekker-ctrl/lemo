@@ -136,7 +136,7 @@ class RemoteScheduler(unittest.TestCase):
                 cli('cluster-drain', address, member['id'])
             ids = [label + '-q' + str(i) for i in range(queries)]
             for query in ids:
-                cli('cluster-submit', address, query, '--sql', 'many', '--partitions', tasks)
+                cli('cluster-submit', address, query, '--native-query','/state/fixture.native','--principal','many', '--partitions', tasks)
             wait(lambda: all(ready_counts().get(query) == tasks for query in ids))
             queued_sample = capture(label + '-queued')
             start_time = time.monotonic()
@@ -272,6 +272,7 @@ class RemoteScheduler(unittest.TestCase):
                   ['nice','-n','19','/release/fixture','/state/master','/state/data.parquet',master],.5,'512m',mounts(master),
                   env=['LD_LIBRARY_PATH=/release'])
             address = endpoint(master,names['master'],'coordinator')
+            docker(master,['exec',names['master'],'/release/fixture','--query-plan','/state/fixture.native'])
             for host in workers:
                 start(host,names[host],config['images'][host],
                       ['nice','-n','19','/release/cspark','join-worker',address,host+':0','/state/worker','--heartbeat-ms','250'],
@@ -284,7 +285,7 @@ class RemoteScheduler(unittest.TestCase):
             for label, queries, tasks in config.get('cases', [('warmup',1,16),('single-128',1,128),('single-512',1,512),
                                           ('single-2048',1,2048),('multi-4x128',4,128)]):
                 run_batch(label,queries,tasks)
-            cli('cluster-submit',address,'cancel-inflight','--sql','slow')
+            cli('cluster-submit',address,'cancel-inflight','--native-query','/state/fixture.native','--principal','slow')
             wait(lambda: any(member['reserved'] for member in members()))
             cli('cluster-cancel',address,'cancel-inflight')
             finish('cancel-inflight','cancelled')

@@ -1805,7 +1805,7 @@ const std::map<p::PhysicalNodeKind, p::CapabilityState> &native_physical_capabil
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     validate_native_query(query);
-    if (!query.native_query || query.native_analysis_only || query.native_query_version < 9)
+    if (query.native_analysis_only || query.native_query_version < 9)
         unavailable("owned scoped native Query is required; no historical adapter");
     auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
     auto &state = session->state();
@@ -1816,7 +1816,7 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     state.logical = plan_native_query(*state.connection, std::move(statement));
     const auto &root_block = query.native_blocks.at(query.native_root - 1);
     if (!root_block.grouping_sets.empty()) state.closed_grouping = root_block;
-    auto plan = state.finish(&query.relational->output_schema);
+    auto plan = state.finish(&root_block.output_schema);
     return {std::move(session), std::move(plan)};
 }
 } // namespace cspark

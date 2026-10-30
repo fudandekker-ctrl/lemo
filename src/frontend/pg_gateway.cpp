@@ -154,7 +154,7 @@ struct Session {
         if(const auto *relations=bound_relations(plan)){for(const auto &r:*relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         if(names.empty()) {
-            require((plan.native_query && plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
+            require((plan.native_query_version>=18 && !plan.native_analysis_only && plan.relational && plan.relational->relations.empty()),
                 "source-less plan requires owned literal/empty relation");
             return; // Submission still checks the principal; there is no source to refresh.
         }
@@ -266,8 +266,9 @@ void *cspark_pg_explain_start(const char *endpoint,const char *wire,const char *
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && wire && principal && *principal && std::strlen(principal)<=256 &&
             std::strlen(wire)<=512*1024 && partitions>=1 && partitions<=10000,"invalid plan explanation input");
-        cspark::decode_native_query(wire);
-        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=std::string(wire),partitions](cspark::ClusterClient &client) {
+        const auto statement=cspark::decode_statement(wire);
+        const auto query=cspark::encode_native_query(statement.query);
+        return new cspark::RpcHandle(endpoint,[principal=std::string(principal),wire=query,partitions](cspark::ClusterClient &client) {
             return client.explain_plan(principal,partitions,wire);
         },true);
     });

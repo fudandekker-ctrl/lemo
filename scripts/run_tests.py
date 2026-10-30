@@ -28,6 +28,7 @@ AUXILIARY = {
     'scheduler_remote': ('system', 'test_scheduler_remote.py'),
     'deployment': ('ut', 'test_deploy_cluster.py'),
     'runner': ('ut', 'test_test_runner.py'),
+    'fixture_cleanup': ('ut', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('ut', 'test_documentation.py'),
     'http_observer': ('ut', 'test_http_observer.py'),
     'profile_summary': ('ut', 'test_profile_summary.py'),

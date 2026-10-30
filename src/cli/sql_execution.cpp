@@ -36,9 +36,4 @@ ExecutionPlan compile_native_query(const NativeQuery &query, const TableCatalog 
                                    uint32_t buckets, const NativePlanningOptions &options) {
     return compile_physical(build_native_physical_query(query, tables, build_options(buckets, options)));
 }
-ExecutionPlan compile_native_entry(const NativeQuery &query, const TableCatalog &tables,
-                                   uint32_t partitions, const NativePlanningOptions &options) {
-    if (!query.native_query) throw physical::PhysicalCapabilityUnavailable("owned native Query is required");
-    return compile_native_query(query, tables, partitions, options);
-}
 } // namespace cspark

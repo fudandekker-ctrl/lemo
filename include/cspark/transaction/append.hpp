@@ -3,52 +3,6 @@
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
-struct LocalAppendRequest {
-    std::string table;
-    int64_t expected_revision;
-    std::string request_id;
-    int64_t snapshot_id;
-    int64_t timestamp_ms;
-    std::string select_sql;
-    std::filesystem::path output_directory;
-    std::filesystem::path extension_directory;
-};
-// Local durable storage, one generated SELECT fragment, existing unpartitioned v2 table.
-// Replaying a fully generated write reconciles commit without rerunning SELECT.
-// A sealed generation can restore its missing final metadata name. Earlier partial
-// generation is retained and rejected, never implicitly restarted.
-CatalogSnapshot append_local(CatalogClient &catalog, const LocalAppendRequest &request);
-// Full-table replacement; retains historical snapshots and files. Same recovery contract.
-CatalogSnapshot overwrite_local(CatalogClient &catalog, const LocalAppendRequest &request);
-// S3 table writes with a durable local recovery directory in request.output_directory.
-// Prefix is an exact fresh S3 object prefix without a trailing slash. Keep local
-// generated files until committed; no remote deletion or automatic partial restart.
-CatalogSnapshot append_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::string &prefix);
-CatalogSnapshot overwrite_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::string &prefix);
-struct TableInputFile {
-    std::filesystem::path source;
-    int64_t rows;
-    FileFingerprint fingerprint;
-};
-// Files must come from the selected successful attempts. The complete ordered
-// descriptors are bound into the journal. select_sql must be empty. Recovery of
-// fully generated output needs the same descriptors, but not the source files.
-CatalogSnapshot append_files_local(CatalogClient &, const LocalAppendRequest &, const std::vector<TableInputFile> &);
-CatalogSnapshot overwrite_files_local(CatalogClient &, const LocalAppendRequest &, const std::vector<TableInputFile> &);
-CatalogSnapshot append_files_s3(CatalogClient &, const LocalAppendRequest &, const std::vector<TableInputFile> &, const std::string &prefix);
-CatalogSnapshot overwrite_files_s3(CatalogClient &, const LocalAppendRequest &, const std::vector<TableInputFile> &, const std::string &prefix);
-struct PublishedTableInputFile {
-    std::string uri;
-    int64_t rows;
-    FileFingerprint fingerprint;
-};
-// Existing S3 objects must be owned and acknowledged by this same write request.
-// Preserves their exact URIs; only journals/manifests/metadata are uploaded here.
-// Uses the same complete-generation recovery contract; explicit reclaim_s3 supports abort.
-CatalogSnapshot append_published_s3(CatalogClient &, const LocalAppendRequest &,
-    const std::vector<PublishedTableInputFile> &, const std::string &prefix);
-CatalogSnapshot overwrite_published_s3(CatalogClient &, const LocalAppendRequest &,
-    const std::vector<PublishedTableInputFile> &, const std::string &prefix);
 // Restore an acknowledged operation journal. Never runs the original SELECT or
 // reads Worker sources: requires completed generation or an already committed write.
 CatalogSnapshot resume_table_write(CatalogClient &, const std::filesystem::path &recovery_directory,

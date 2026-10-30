@@ -19,10 +19,10 @@ int main() {
         db.query("COPY (SELECT i::BIGINT AS n, CASE WHEN i%7=0 THEN NULL ELSE repeat('你好',20) END AS label FROM range(3000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         Schema schema{{1,"n",{},false},{2,"label",{TypeKind::Varchar},true}};
         ResultDescriptor descriptor{"result-123",schema,{17,900}};
-        auto wire=encode_result_descriptor(descriptor);auto decoded=decode_result_descriptor(wire);
+        const auto encoded=protobuf::to_wire(descriptor);const auto decoded=protobuf::from_wire(encoded);
         check(decoded.schema==schema && decoded.token==descriptor.token && decoded.limits.bytes==900);
-        rejects([&]{decode_result_descriptor(wire+"extra");});
-        rejects([&]{decode_result_descriptor("CSPARK_RESULT 2");});
+        auto invalid_descriptor=encoded;invalid_descriptor.set_token("../invalid");
+        rejects([&]{protobuf::from_wire(invalid_descriptor);});
         ResultCursor cursor(instance,file.string(),descriptor);uint64_t count=0,sequence=0,batches=0;
         rejects([&]{cursor.fetch_batch_shared(1);});
         const auto shared=cursor.fetch_batch_shared(0);

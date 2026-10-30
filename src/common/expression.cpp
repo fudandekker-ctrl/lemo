@@ -61,29 +61,6 @@ Expression date_expression(const std::string &value) {
     require(day >= 1 && day <= days[month-1] + (month == 2 && leap ? 1 : 0), "invalid date day");
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DateLiteral, {TypeKind::Date}, false, 0, 0, {}, value, 0, {}});
 }
-Expression multiply_expression(Expression left, Expression right) {
-    require(left && right && numeric(left->type) && numeric(right->type), "multiplication requires numeric operands");
-    if(left->type.kind==TypeKind::Float || right->type.kind==TypeKind::Float)return arithmetic_expression(ExpressionKind::Multiply,left,right);
-    const auto a = decimal_type(left->type), b = decimal_type(right->type);
-    require(a.scale + b.scale <= 38, "multiplication scale exceeds 38");
-    DataType type{TypeKind::Decimal, std::min(38u, a.precision + b.precision), a.scale + b.scale};
-    // Force 128-bit arithmetic for wide results: DuckDB may otherwise choose
-    // an 18-digit intermediate for two <=18-digit operands.
-    const auto calculation_left = type.precision > 18 ? DataType{TypeKind::Decimal,38,a.scale} : a;
-    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Multiply, type,
-        left->nullable || right->nullable, 0, 0, {}, {}, 0, {cast(left, calculation_left), cast(right, b)}});
-}
-Expression add_expression(Expression left, Expression right, bool subtract) {
-    require(left && right && numeric(left->type) && numeric(right->type), "addition/subtraction requires numeric operands");
-    if(left->type.kind==TypeKind::Float || right->type.kind==TypeKind::Float)return arithmetic_expression(subtract?ExpressionKind::Subtract:ExpressionKind::Add,left,right);
-    const auto a = decimal_type(left->type), b = decimal_type(right->type);
-    const auto scale = std::max(a.scale, b.scale);
-    // Never discard fractional digits to fit a wider integer part. The cast
-    // or arithmetic operation raises overflow if the actual value cannot fit.
-    DataType type{TypeKind::Decimal, std::min(38u, std::max(a.precision-a.scale, b.precision-b.scale) + scale + 1), scale};
-    return std::make_shared<const BoundExpression>(BoundExpression{subtract ? ExpressionKind::Subtract : ExpressionKind::Add,
-        type, left->nullable || right->nullable, 0, 0, {}, {}, 0, {cast(left, type), cast(right, type)}});
-}
 Expression comparison_expression(const std::string &op, Expression left, Expression right) {
     require(left && right, "missing comparison operand");
     require(op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" || op == ">=", "unsupported comparison");

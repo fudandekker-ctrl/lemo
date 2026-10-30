@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import shlex
 import shutil
 import signal
@@ -242,6 +243,16 @@ def main():
                                                 'GROUP BY user_id HAVING SUM(amount)>0'))) == Counter([
                     ('1', '11'), (None, '31')])
             insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+            # EXPLAIN plans the current INSERT input without publishing a write.
+            before_explain = head()
+            explain = json.loads(query('EXPLAIN (FORMAT JSON) ' + insert)[0][0])[0]
+            assert explain['Planning Path'] == 'native', explain
+            assert explain['Planning Scope'] == 'INSERT source query', explain
+            assert 'planning_path native' in explain['Distributed Plan'] and 'stage ' in explain['Distributed Plan'], explain
+            assert head() == before_explain
+            empty_registry()
+            failed('EXPLAIN ANALYZE ' + insert, '0A000')
+            assert head() == before_explain
             probe = root / 'portal-probe'
             probe.mkdir()
             shutil.copy2(ROOT / 'tests/frontend/pg_portal_probe.c', probe / 'cspark_portal_probe.c')
@@ -458,6 +469,7 @@ def main():
             assert not master_proxy.errors, master_proxy.errors
             print('PASS resident native reads/INSERT, command counts, parameters, ACL, replay, cancellation and unknown confirmation')
     finally:
+        body_ok = sys.exc_info()[0] is None
         if client:
             try:
                 client.close()
@@ -473,6 +485,7 @@ def main():
                 process.wait(timeout=10)
         for log in logs:
             log.close()
+        cleanup_frontend(root, frontend, succeeded=body_ok)
 
 
 if __name__ == '__main__':

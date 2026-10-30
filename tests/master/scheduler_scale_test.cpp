@@ -121,9 +121,12 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
         callbacks.submit_fenced = [q](const auto &send) { q->fence.run(send); };
         callbacks.concurrent_preparation = [](const auto &) { return true; };
         callbacks.event = [](const auto &) {};
-        callbacks.prepare_result = [q](const auto &task, const auto &, const auto &result) {
+        callbacks.read_result = [](const auto &task, const auto &, const auto &result) {
             require(remote_task_key(task.spec.identity) == remote_task_key(result.identity), "scale result identity mismatch");
-            return PreparedTaskResult{{}, {std::string(64, 'a')}, [q] {
+            return std::vector<std::string>{std::string(64, 'a')};
+        };
+        callbacks.confirm_result = [q](const auto &, const auto &, const auto &, const auto &hashes) {
+            return PreparedTaskResult{hashes, [q] {
                 q->selected_ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - q->admitted).count());
             }};
         };

@@ -19,6 +19,29 @@
 #include <set>
 
 namespace cspark {
+namespace {
+struct LocalAppendRequest {
+    std::string table;
+    int64_t expected_revision;
+    std::string request_id;
+    int64_t snapshot_id;
+    int64_t timestamp_ms;
+    std::string select_sql; // Historical journal identity; recovery never executes it.
+    std::filesystem::path output_directory;
+    std::filesystem::path extension_directory;
+};
+struct TableInputFile {
+    std::filesystem::path source;
+    int64_t rows;
+    FileFingerprint fingerprint;
+};
+struct PublishedTableInputFile {
+    std::string uri;
+    int64_t rows;
+    FileFingerprint fingerprint;
+};
+}
+
 namespace fs = std::filesystem;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(std::string("append: ") + message); }
@@ -130,7 +153,7 @@ struct Lock {
     ~Lock() { if (fd >= 0) ::close(fd); }
 };
 }
-static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequest &request, bool overwrite, const std::string &prefix = {}, const std::vector<TableInputFile> *inputs = nullptr, const std::vector<PublishedTableInputFile> *published = nullptr) {
+static CatalogSnapshot recover_table_write(CatalogClient &catalog, const LocalAppendRequest &request, bool overwrite, const std::string &prefix, const std::vector<TableInputFile> *inputs, const std::vector<PublishedTableInputFile> *published) {
     const auto write_started = std::chrono::steady_clock::now();
     require(request.expected_revision > 0 && request.expected_revision < INT64_MAX &&
         request.snapshot_id > 0 && request.timestamp_ms > 0, "positive revision/snapshot/time required");
@@ -196,19 +219,10 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
             << file.fingerprint.bytes << ' ' << std::quoted(file.fingerprint.sha256) << '\n';
     }
     require(identity.str().size() <= 1048576, "operation journal exceeds 1 MiB");
-    const bool fresh = fs::create_directory(root);
+    require(fs::is_directory(root), "historical recovery directory missing");
     Lock lock(root / "operation.lock");
     const auto journal = root / "operation.txt", intent = root / "operation.intent";
-    const bool resume_journal = !fresh && published && !fs::exists(journal);
-    if (fresh && published) {
-        stage_text(root / "operation.intent.tmp", identity.str());
-        publish_local_file(root / "operation.intent.tmp", intent);
-    } else if (resume_journal) {
-        verify_generation_record(intent, identity.str());
-        for (const auto &name : {"manifest.avro", "list.avro", "table.metadata.json", "manifest.receipt",
-             "list.receipt", "generation.receipt", "manifest.candidate.avro", "list.candidate.avro", "metadata.candidate.json"})
-            require(!fs::exists(root / name), "missing journal with later generation evidence retained");
-    } else if (!fresh) require(local.read_metadata(journal.string()) == identity.str(), "operation parameters changed or journal unavailable");
+    require(local.read_metadata(journal.string()) == identity.str(), "operation parameters changed or journal unavailable");
     const auto commit_measured = [&](bool replay) {
         const auto started = std::chrono::steady_clock::now();
         const auto result = catalog.commit(commit);
@@ -234,7 +248,6 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
     const auto state = catalog.begin_write(commit);
     require(state != WriteState::Aborted, "write was aborted");
     if (state == WriteState::Committed) {
-        require(!fresh && !resume_journal, "committed write journal is missing; recover Catalog result explicitly");
         return commit_measured(true);
     }
     const auto manifest_path = root / "manifest.avro", list_path = root / "list.avro";
@@ -252,11 +265,6 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
         const auto bytes = fingerprint.bytes;
         require(bytes <= static_cast<uint64_t>(INT64_MAX), "published object too large");
         const auto uri = destination(path);
-        if (remote && fresh) {
-            try { publish_reserved_s3_file(catalog, request.request_id, path, uri, fingerprint); }
-            catch (const S3ObjectExists &) { throw std::runtime_error("existing S3 object cannot be adopted by fresh write"); }
-            return;
-        }
         if (remote) {
             // Validate durable identity before sending any object on a recovery.
             for (const auto &record : catalog.published_files(request.request_id))
@@ -264,7 +272,7 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
                     "publication receipt changed");
             try { publish_s3_file(path, uri); }
             catch (const S3ObjectExists &) {
-                require(!fresh && verify_s3_file(path, uri), "existing S3 object cannot be adopted or content differs");
+                require(verify_s3_file(path, uri), "existing S3 object cannot be adopted or content differs");
             }
         }
         catalog.record_published_file(request.request_id, {uri, static_cast<int64_t>(bytes), fingerprint.sha256});
@@ -278,7 +286,7 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
         }
         return result;
     };
-    const bool resume_metadata = !fresh && published && !fs::exists(target) &&
+    const bool resume_metadata = published && !fs::exists(target) &&
         !fs::exists(root / "generation.receipt");
     const bool resume_manifest = resume_metadata && fs::exists(root / "manifest.receipt");
     if (resume_metadata && !resume_manifest) {
@@ -297,7 +305,7 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
             preserve_unsealed_candidate(root, candidate);
         }
     }
-    if (!fresh && !resume_metadata) {
+    if (!resume_metadata) {
         inspect_published();
         if (!fs::exists(target)) restore_generated_metadata(root, publications, target);
         if (inputs) for (size_t i = 0; i < data_paths.size(); ++i) {
@@ -315,19 +323,12 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
         catalog.seal_references(request.request_id, collect_iceberg_references(target_uri, old.table_id, request.extension_directory, io));
         return commit_measured(false);
     }
-    auto staging = root / "staging";
-    if (resume_metadata) {
-        std::string pattern = (root / "resume-metadata-XXXXXX").string();
-        std::vector<char> buffer(pattern.begin(), pattern.end()); buffer.push_back('\0');
-        require(::mkdtemp(buffer.data()) != nullptr, "cannot create metadata recovery staging");
-        staging = buffer.data();
-    } else {
-        require(fs::create_directory(staging), "staging directory already exists");
-    }
-    if (fresh || resume_journal) {
-        stage_text(staging / "operation", identity.str());
-        publish_local_file(staging / "operation", journal);
-    }
+    // Only acknowledged historical PUBLISHED metadata can reach this point.
+    require(published && data_paths.empty(), "historical recovery cannot generate new data files");
+    std::string pattern = (root / "resume-metadata-XXXXXX").string();
+    std::vector<char> buffer(pattern.begin(), pattern.end()); buffer.push_back('\0');
+    require(::mkdtemp(buffer.data()) != nullptr, "cannot create metadata recovery staging");
+    const fs::path staging=buffer.data();
     acknowledge(journal);
     DuckDBExecutor executor((staging / "spill").string());
     executor.query("SET autoinstall_known_extensions=false"); executor.query("SET autoload_known_extensions=false");
@@ -419,17 +420,6 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
         require(file.rows <= INT64_MAX - update.added_rows, "added rows overflow");
         update.added_rows += file.rows;
     }
-    for (size_t i = 0; i < data_paths.size(); ++i) {
-        const auto &path = data_paths[i];
-        if (inputs) {
-            const auto &file = inputs->at(i);
-            data.push_back(import_iceberg_parquet(executor, old.schema, file.source, path, file.rows, file.fingerprint));
-        } else data.push_back(write_iceberg_parquet(executor, request.select_sql, old.schema, staging / "data", path));
-        acknowledge(path);
-        data.back().path = destination(path);
-        require(data.back().rows <= INT64_MAX - update.added_rows, "added rows overflow");
-        update.added_rows += data.back().rows;
-    }
     const auto manifest_candidate = root / "manifest.candidate.avro";
     if (resume_manifest) {
         const auto source = fs::exists(manifest_path) ? manifest_path : manifest_candidate;
@@ -499,38 +489,6 @@ static CatalogSnapshot write_table(CatalogClient &catalog, const LocalAppendRequ
     catalog.seal_references(request.request_id, collect_iceberg_references(target_uri, old.table_id, request.extension_directory, io));
     return commit_measured(false);
 }
-CatalogSnapshot append_local(CatalogClient &catalog, const LocalAppendRequest &request) {
-    return write_table(catalog, request, false);
-}
-CatalogSnapshot overwrite_local(CatalogClient &catalog, const LocalAppendRequest &request) {
-    return write_table(catalog, request, true);
-}
-CatalogSnapshot append_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::string &prefix) {
-    require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, false, prefix);
-}
-CatalogSnapshot overwrite_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::string &prefix) {
-    require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, true, prefix);
-}
-CatalogSnapshot append_files_local(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files) {
-    return write_table(catalog, request, false, {}, &files);
-}
-CatalogSnapshot overwrite_files_local(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files) {
-    return write_table(catalog, request, true, {}, &files);
-}
-CatalogSnapshot append_files_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files, const std::string &prefix) {
-    require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, false, prefix, &files);
-}
-CatalogSnapshot overwrite_files_s3(CatalogClient &catalog, const LocalAppendRequest &request, const std::vector<TableInputFile> &files, const std::string &prefix) {
-    require(!prefix.empty(), "S3 prefix required"); return write_table(catalog, request, true, prefix, &files);
-}
-CatalogSnapshot append_published_s3(CatalogClient &catalog, const LocalAppendRequest &request,
-    const std::vector<PublishedTableInputFile> &files, const std::string &prefix) {
-    return write_table(catalog, request, false, prefix, nullptr, &files);
-}
-CatalogSnapshot overwrite_published_s3(CatalogClient &catalog, const LocalAppendRequest &request,
-    const std::vector<PublishedTableInputFile> &files, const std::string &prefix) {
-    return write_table(catalog, request, true, prefix, nullptr, &files);
-}
 CatalogSnapshot resume_table_write(CatalogClient &catalog, const fs::path &directory, const fs::path &extensions) {
     LocalFileIO local;
     const auto root = local.local_path(directory.string());
@@ -573,7 +531,7 @@ CatalogSnapshot resume_table_write(CatalogClient &catalog, const fs::path &direc
     require(confirmed, "recovery requires acknowledged operation journal");
     // write_table holds the operation lock and rechecks the exact journal against
     // the pinned Catalog baseline before reconciling files or returning a commit.
-    return write_table(catalog, request, mode == "CSPARK_OVERWRITE" || mode == "CSPARK_OVERWRITE_FILES" || mode == "CSPARK_OVERWRITE_PUBLISHED",
+    return recover_table_write(catalog, request, mode == "CSPARK_OVERWRITE" || mode == "CSPARK_OVERWRITE_FILES" || mode == "CSPARK_OVERWRITE_PUBLISHED",
         prefix, files_mode(mode) ? &files : nullptr, published_mode(mode) ? &published : nullptr);
 }
 LocalReclaimResult reclaim_local(CatalogClient &catalog, const std::string &request_id, const fs::path &output_directory) {

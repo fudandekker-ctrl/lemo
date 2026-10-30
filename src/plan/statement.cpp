@@ -9,9 +9,7 @@ void require(bool ok, const char *message) {
 }
 Schema statement_query_schema(const NativeQuery &p) {
     validate_native_query(p);
-    if(p.native_query && !p.native_blocks.empty())return p.native_blocks.at(p.native_root-1).output_schema;
-    require(p.relational.has_value(), "native query has no result schema");
-    return p.relational->output_schema;
+    return p.native_blocks.at(p.native_root-1).output_schema;
 }
 void validate_statement(const StatementPlan &s) {
     const auto output = statement_query_schema(s.query);

@@ -39,7 +39,7 @@
 
 跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
 
-旧 `cluster-sql` / `cluster-submit --sql` 需要显式 `--sql-compat on`，仅作为兼容入口，不用于正常 PG 部署。旧命令、私有 fixture 与历史 SQL 限制见[历史记录](../../history/cluster-snapshot-2026-10-27.md)。
+旧 `--sql-compat`、`SubmitSql` 和 `cluster-submit/cluster-sql --sql` 已删除。业务 SQL 经 PG 提交；显式已编译输入只接受 NativeQuery 和 principal。
 
 ## 部署验收与停止顺序
 
@@ -64,20 +64,18 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 | 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#分区结果与结果游标) |
 | 写入连接中断或提交未知 | 原操作 ID、不可变日志及提交回执 | 按[恢复指南](../recovery.md)核对，不换身份重写或删除文件 |
 
-## 显式 SQL 兼容入口
+## 显式 NativeQuery 提交
 
-此入口只用于需要旧 SQL 服务接口的调试/兼容调用，正常用户仍使用 PG。前提是 master 注册本地来源并显式传 `--sql-compat on`；编译使用已有 resident DSN，无私有 PG 回退。输出目录和文件目标必须新建：
+调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/cspark cluster-submit 127.0.0.1:19090 example-001 --sql 'SELECT COUNT(*) AS n FROM orders'
+./build/cspark cluster-submit 127.0.0.1:19090 example-001 --native-query query.native --principal reader
 ./build/cspark cluster-status 127.0.0.1:19090 example-001
 ./build/cspark cluster-result 127.0.0.1:19090 example-001 runs/result-001.parquet
-./build/cspark cluster-cancel 127.0.0.1:19090 example-001
+./build/cspark cluster-release 127.0.0.1:19090 example-001
 ```
 
-cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；异步 submit 返回 accepted 不表示完成。相同 request ID/SQL/分区数重放幂等，不同内容拒绝；中断客户端不等于远端取消，需保存 ID 再查状态。消费完成再 release，release 会删除该查询的恢复资料。默认 master 没有打开 SQL 兼容入口时应拒绝，不回落到本地业务执行。
-
-历史基线保留旧命令和初次验收；本节才是兼容入口的当前操作说明。
+cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。相同 request ID、NativeQuery、principal、分区数和提交方式重放幂等，不同内容拒绝。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
 
 ## 优化开关使用手册
 
@@ -158,4 +156,4 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。普通 `--table` 仍采用 master 文件传输。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
-调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。此模式与 `--sql` 互斥，不需要开启 SQL compatibility。
+调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。

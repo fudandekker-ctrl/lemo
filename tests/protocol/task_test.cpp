@@ -70,7 +70,7 @@ void remote_envelope_tests(const cspark::TaskSpec &spec) {
         if(value.publication)out << "publication " << std::quoted(value.publication->catalog.str()) << ' '
             << std::quoted(value.publication->request_id) << ' ' << std::quoted(value.publication->uri) << '\n';
         if(version>=5)out << "registration " << std::quoted(value.registration) << '\n';
-        if(version==6)out << "native_write " << std::quoted(value.native_write) << '\n';
+        if(version==6)out << "native_write " << std::quoted(std::string("retired")) << '\n';
         if(version==7){out << "broadcast_inputs " << value.broadcast_inputs.size() << '\n';
             for(const auto &entry:value.broadcast_inputs)out << entry.first << ' ' << std::quoted(entry.second) << '\n';}
         return out.str();
@@ -95,15 +95,18 @@ void remote_envelope_tests(const cspark::TaskSpec &spec) {
     }
     auto bad=task;bad.registration="../lease";
     rejects([&]{cspark::decode_remote_task(wire(bad,5));},"invalid decoded registration");
-    bad=task;bad.native_write="native-context";
-    rejects([&]{cspark::decode_remote_task(wire(bad,6));},"decoded native context on compute task");
+    bad=task;
+    rejects([&]{cspark::decode_remote_task(wire(bad,6));},"retired Remote6 accepted");
     bad=task;bad.publication=cspark::RemoteTableWrite{{"127.0.0.1",1235},"request","s3://bucket/output"};
     rejects([&]{cspark::decode_remote_task(wire(bad,3));},"decoded publication on compute task");
     bad=task;bad.broadcast_inputs={{0,std::string(64,'a')}};
     rejects([&]{cspark::decode_remote_task(wire(bad,7));},"decoded broadcast on legacy task");
     auto broken=cspark::encode_remote_task(task);
-    const auto token=broken.find("partition_count 2");require(token!=std::string::npos,"missing inner spec fixture");
-    broken.replace(token,17,"partition_count 0");
+    const auto &output=spec.output_ports.at(0);
+    const auto prefix="port "+std::to_string(output.port)+" "+std::to_string(unsigned(output.layout))+" ";
+    const auto original=prefix+std::to_string(output.buckets)+" "+std::to_string(output.partition)+" "+std::to_string(output.key_field);
+    const auto token=broken.find(original);require(token!=std::string::npos,"missing inner spec fixture");
+    broken.replace(token,original.size(),prefix+"0 "+std::to_string(output.partition)+" "+std::to_string(output.key_field));
     rejects([&]{cspark::decode_remote_task(broken);},"invalid nested TaskSpec");
 }
 
@@ -683,19 +686,20 @@ void execution_tests(const fs::path &root) {
     sink.input_ports={{0,{0}}};sink.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};sink.table_output=cspark::TableOutput{0,target};
     sink.output_directory=root/"table-write";
     sink = cspark::decode_task_spec(cspark::encode_task_spec(sink));
-    cspark::RemoteTask native;
-    native.spec = sink; native.native_write = "connector 1 opaque";
-    native.files.push_back({{"127.0.0.1", 1234}, "input", fs::file_size(input), {}, {}});
-    const auto encoded_native = cspark::encode_remote_task(native);
-    require(encoded_native.find("CSPARK_REMOTE 6") == 0 &&
-        cspark::decode_remote_task(encoded_native).native_write == native.native_write, "native context lost");
-    rejects([&] { cspark::decode_remote_task(encoded_native + "trailing"); }, "trailing native data");
-    auto invalid_native = native; invalid_native.spec.table_output.reset();
-    rejects([&] { cspark::encode_remote_task(invalid_native); }, "native write on compute task");
-    invalid_native = native; invalid_native.native_write.assign(16385, 'x');
-    rejects([&] { cspark::encode_remote_task(invalid_native); }, "oversize native context");
-    invalid_native = native; invalid_native.publication = cspark::RemoteTableWrite{{"127.0.0.1", 1234}, "request", "s3://bucket/key"};
-    rejects([&] { cspark::encode_remote_task(invalid_native); }, "mixed Catalog and native writes");
+    cspark::RemoteTask table_request;
+    table_request.spec = sink;
+    table_request.files.push_back({{"127.0.0.1", 1234}, "input", fs::file_size(input), {}, {}});
+    table_request.files[0].origin=cspark::InputOrigin::ExchangeOutput;
+    table_request.input_sha256={{0,std::string(64,'a')}};
+    const auto encoded_table = cspark::encode_remote_task(table_request);
+    require(encoded_table.find("CSPARK_REMOTE 8") == 0 &&
+        cspark::encode_remote_task(cspark::decode_remote_task(encoded_table)) == encoded_table,"typed table envelope changed");
+    auto retired_context=encoded_table;
+    retired_context.replace(retired_context.rfind("native_write"),std::string::npos,"native_write \"retired\"\n");
+    rejects([&]{cspark::decode_remote_task(retired_context);},"retired native context in Remote8");
+    auto retired_wire=cspark::protobuf::to_wire(table_request);
+    retired_wire.GetReflection()->MutableUnknownFields(&retired_wire)->AddLengthDelimited(5,"retired");
+    rejects([&]{cspark::protobuf::from_wire(retired_wire);},"retired native context in protobuf");
     cspark::execute_task(sink);
     const auto written = cspark::accept_result(sink);
     require(written.outputs.size() == 1 && written.outputs[0].rows == 13, "table sink row count wrong");

@@ -76,16 +76,8 @@ struct Reader {
     }
 };
 }
-std::string encode_plan_expression(const Expression &value) {
-    std::ostringstream out; expression(out,value);
-    auto wire=out.str(); (void)decode_plan_expression(wire); return wire;
-}
-Expression decode_plan_expression(const std::string &text) {
-    require(!text.empty() && text.size()<=8*1024*1024 && text.find('\0')==std::string::npos,"expression payload limit/NUL");
-    Reader reader(text); auto value=reader.expression(); wire_text::finish(reader.in); return value;
-}
-static std::string encode_local_plan_impl(const LocalPlan &plan, bool compile_only) {
-    if(!compile_only)validate_local_plan(plan);
+static std::string encode_local_plan_impl(const LocalPlan &plan) {
+    validate_local_plan(plan);
     std::ostringstream out;
     out << "CSPARK_LOCAL_PLAN " << plan.version << "\ninputs " << plan.inputs.size() << '\n';
     for (const auto &input : plan.inputs) { out << "input " << input.id << '\n'; schema(out, input.schema); }
@@ -134,9 +126,9 @@ static std::string encode_local_plan_impl(const LocalPlan &plan, bool compile_on
     }
     out << "outputs " << plan.outputs.size() << '\n';
     for (const auto &output : plan.outputs) out << "output " << output.id << ' ' << output.node << ' ' << output.required << '\n';
-    auto result = out.str(); if(compile_only)decode_compile_local_plan(result);else decode_local_plan(result); return result;
+    auto result = out.str(); decode_local_plan(result); return result;
 }
-static LocalPlan decode_local_plan_impl(const std::string &text, bool compile_only) {
+static LocalPlan decode_local_plan_impl(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
     Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(70);
     require(plan.version >= 1 && plan.version <= 70, "unsupported version");
@@ -200,10 +192,8 @@ static LocalPlan decode_local_plan_impl(const std::string &text, bool compile_on
         r.tag("output"); auto id = r.number(); auto node = r.number(); bool required = r.number(1);
         plan.outputs.push_back({id, node, required});
     }
-    wire_text::finish(r.in); if(!compile_only)validate_local_plan(plan); return plan;
+    wire_text::finish(r.in); validate_local_plan(plan); return plan;
 }
-std::string encode_compile_local_plan(const LocalPlan &plan) {return encode_local_plan_impl(plan,true);}
-LocalPlan decode_compile_local_plan(const std::string &text) {return decode_local_plan_impl(text,true);}
-std::string encode_local_plan(const LocalPlan &plan) {return encode_local_plan_impl(plan,false);}
-LocalPlan decode_local_plan(const std::string &text) {return decode_local_plan_impl(text,false);}
+std::string encode_local_plan(const LocalPlan &plan) {return encode_local_plan_impl(plan);}
+LocalPlan decode_local_plan(const std::string &text) {return decode_local_plan_impl(text);}
 } // namespace cspark

@@ -14,11 +14,11 @@ namespace {
 void check(bool value,const std::string &message){if(!value)throw std::runtime_error(message);}
 NativeQuery query(const Schema &schema) {
     TableDefinition binding;binding.schema=schema;
-    NativeQuery result;result.format_version=3;result.native_query=true;result.native_query_version=19;result.native_root=1;result.relational=LogicalPlan{};
+    NativeQuery result;result.native_query_version=19;result.native_root=1;result.relational=LogicalPlan{};
     result.relational->relations={{1,"scan","s1",binding}};
     NativeQueryBlock block;block.inputs={{1,0,"s1",schema}};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=schema;
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
-    result.native_blocks={block};result.relational->output_schema=schema;return result;
+    result.native_blocks={block};return result;
 }
 size_t source_tasks(const ExecutionPlan &plan) {
     size_t tasks=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)

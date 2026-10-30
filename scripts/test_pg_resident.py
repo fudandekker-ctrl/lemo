@@ -14,6 +14,7 @@ import shlex
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
+from test_fixture_cleanup import cleanup_frontend
 import socket
 import struct
 import subprocess
@@ -1316,6 +1317,7 @@ def main():
                 evidence.append({'sql':sql,'rows':len(rows)})
                 return description
             for sql in [
+                'SELECT j.n,(SELECT max(v.m) FROM (VALUES (1,10),(2,20)) v(n,m) WHERE v.n=j.n) FROM ((VALUES (1),(2),(3)) l(n) LEFT JOIN (VALUES (1),(2)) r(n) USING(n)) j ORDER BY j.n',
                 'SELECT (count(*),max(user_id))=ANY(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)),(count(*),max(user_id))<>ALL(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)) FROM business.orders WHERE user_id<4',
                 'SELECT (sum(user_id),count(*))=ANY(SELECT s,n FROM (VALUES (6::bigint,4::bigint),(NULL::bigint,4::bigint)) v(s,n)) FROM business.orders WHERE user_id<4',
                 'SELECT user_id,(row_number() OVER(ORDER BY user_id),count(*) OVER())=ANY(SELECT n,c FROM (VALUES (1::bigint,3::bigint),(3::bigint,NULL::bigint)) v(n,c)) FROM business.orders WHERE user_id<3 ORDER BY user_id',
@@ -1412,6 +1414,7 @@ def main():
                 'SELECT l.user_id,r.amount FROM business.orders l LEFT JOIN business.orders r USING(user_id) WHERE l.user_id<3 ORDER BY 1,2 NULLS LAST',
                 'SELECT user_id,amount FROM business.orders l NATURAL JOIN business.orders r WHERE user_id<4 ORDER BY 1',
                 'SELECT j.user_id FROM (business.orders l FULL JOIN business.orders r USING(user_id)) j WHERE j.user_id<3 ORDER BY 1',
+                'SELECT j.n,CAST(coalesce(j.a,j.b) AS numeric(8,2)) FROM ((VALUES (1,10),(NULL::integer,30)) l(n,a) FULL JOIN (VALUES (1,50),(2,60)) r(n,b) USING(n)) j ORDER BY j.n NULLS LAST,j.a NULLS LAST,j.b NULLS LAST',
                 'SELECT n FROM (VALUES (1::integer),(2),(2147483647)) l(n) FULL JOIN (VALUES (1.25::numeric(8,2)),(2.00::numeric(8,2))) r(n) USING(n) ORDER BY 1',
                 'SELECT DISTINCT ON (n) n,v FROM (VALUES (1,10),(1,20),(2,30),(NULL,1),(NULL,2)) t(n,v) ORDER BY n NULLS LAST,v DESC',
                 'SELECT DISTINCT ON (user_id%3) user_id%3 AS k,amount FROM business.orders WHERE user_id<12 ORDER BY user_id%3,amount DESC NULLS LAST,user_id',
@@ -8343,13 +8346,8 @@ def main():
             assert not (job/'adaptive-revisions').exists()
             assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
             assert not (job/'result-coalescing.plan').exists() and not (job/'adaptive-revisions').exists(),list(job.iterdir())
-            feedback=(job/'optimizer-feedback.txt').read_text()
             original=(job/'execution.plan').read_bytes()
             original_hash=hashlib.sha256(original).hexdigest()
-            # Native compilation does not emit legacy logical-node costing evidence.
-            assert 'availability missing-compilation-evidence nodes 0 omitted_nodes 0' in feedback,feedback
-            assert 'original_plan_sha256 '+original_hash in feedback
-            assert '\nnode ' not in feedback,feedback
             diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
             assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
             events=diagnostic['events'];rule='coalesce'
@@ -8412,7 +8410,7 @@ def main():
                 assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
 
             proof_hashes={name:hashlib.sha256((evidence/name).read_bytes()).hexdigest()
-                          for name in ('execution.plan','optimizer-feedback.txt','aqe-diagnostics.json')}
+                          for name in ('execution.plan','aqe-diagnostics.json')}
             client.socket.sendall(execute_aqe(0)+packet(b'H'))
             aqe_rest,errors,_,kind=client.read_until(b's')
             assert not errors and kind==b'C',(errors,kind)
@@ -8743,6 +8741,7 @@ def main():
                 try:p.wait(timeout=5)
                 except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
             for log in logs:log.close()
+            cleanup_frontend(root, frontend, succeeded=body_ok)
             cleanup_ok=True
         finally:
             timing_finish(body_ok,cleanup_ok)

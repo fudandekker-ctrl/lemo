@@ -22,19 +22,13 @@ bool digest(const std::string &value) {
 }
 std::string metadata(const SelectedTaskOutput &value) {
     std::ostringstream out;
-    out << value.sources.size() << ' ' << value.sha256.size() << ' ' << bool(value.publication) << ' '
+    out << value.sources.size() << ' ' << value.sha256.size() << ' '
         << encode_result_manifest(value.local) << std::quoted(value.worker.endpoint.str())
         << std::quoted(value.worker.incarnation) << std::quoted(value.worker.registration);
     for (const auto &source:value.sources)
         out << std::quoted(source.owner.str()) << std::quoted(source.key) << source.bytes << ' '
             << std::quoted(source.fallback.str()) << std::quoted(source.fallback_key) << static_cast<int>(source.origin);
     for (const auto &hash:value.sha256) out << std::quoted(hash);
-    if (value.publication) {
-        const auto &p=*value.publication;
-        out << std::quoted(remote_task_key(p.identity)) << std::quoted(p.target.catalog.str())
-            << std::quoted(p.target.request_id) << std::quoted(p.target.uri) << p.rows << ' ' << p.bytes
-            << std::quoted(p.sha256) << std::quoted(p.worker.str()) << std::quoted(p.incarnation);
-    }
     return out.str();
 }
 }
@@ -57,22 +51,13 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
     require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
     for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");
-    if (value.publication) {
-        const auto &p=*value.publication;
-        require(is_table_output(planned) && value.sources.empty() && value.local.outputs.size()==1,
-            "invalid table publication");
-        const auto &file=value.local.outputs[0];
-        require(p.identity==id && p.rows==file.rows && p.bytes==file.bytes && p.sha256==value.sha256[0] &&
-            p.worker.str()==value.worker.endpoint.str() && p.incarnation==value.worker.incarnation,"publication identity mismatch");
-    } else {
-        require(value.sources.size()==value.local.outputs.size(),"missing output locations");
-        for (size_t i=0;i<value.sources.size();++i) {
-            const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
-            require(source.owner.str()==value.worker.endpoint.str() && source.key==remote_task_key(id)+
-                output_suffix(planned.operation,file.port,file.partition) && source.bytes==file.bytes &&
-                source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
-            require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
-        }
+    require(value.sources.size()==value.local.outputs.size(),"missing output locations");
+    for (size_t i=0;i<value.sources.size();++i) {
+        const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
+        require(source.owner.str()==value.worker.endpoint.str() && source.key==remote_task_key(id)+
+            output_suffix(planned.operation,file.port,file.partition) && source.bytes==file.bytes &&
+            source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
+        require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
     }
     const auto key=std::make_pair(id.stage_id,id.task_id);
     const auto prior=latest_.find(key);
@@ -118,7 +103,6 @@ std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &
     if (require_ready) require(ready(ref.stage_id),"stage not ready for binding");
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};
-    require(!producer->publication,"table handoff is not an Exchange block");
     const auto found=std::find_if(producer->local.outputs.begin(),producer->local.outputs.end(),
         [&](const auto &file){return file.port==ref.port && file.partition==ref.partition;});
     require(found!=producer->local.outputs.end(),"unknown output port/partition");

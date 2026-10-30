@@ -184,7 +184,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             producers,consumer=[e['source_stage'] for e in inputs],scope['stage']
             original_tasks = _task_counts(companion_plan.read_text()); assert original_tasks[consumer] == 3
             evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
-            for name in ('execution.plan', 'aqe-diagnostics.json', 'optimizer-feedback.txt'):
+            for name in ('execution.plan', 'aqe-diagnostics.json'):
                 assert (companion_job/name).is_file(), name
                 (evidence/name).write_bytes((companion_job/name).read_bytes())
             companion_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.iterdir()}

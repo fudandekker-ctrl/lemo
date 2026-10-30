@@ -328,7 +328,7 @@ class Environment:
 
     def cmake_arguments(self, features):
         return ['-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
-                '-UCSPARK_PQ_LIBRARY', '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
+                '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
                 '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
                 '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
                 '-DCSPARK_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),

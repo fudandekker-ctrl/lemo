@@ -15,11 +15,11 @@ void release_completed(const SchedulingHooks &hooks, const SchedulingWorker &wor
     else if (hooks.release) hooks.release(worker, task);
 }
 void validate_memory_selection(const RemoteTask &request, const ResultManifest &result,
-    const std::string &publication, const std::vector<std::string> &hashes) {
+    const std::vector<std::string> &hashes) {
     check(result.identity == request.spec.identity && result.operation == request.spec.operation, "selection identity/operation mismatch");
     validate_result_layout(request.spec, result);
     const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
-    check(request.publication ? digest(publication) : publication.empty(), "selection publication digest mismatch");
+    check(!request.publication, "retired table publication cannot be selected");
     check(hashes.size() == result.outputs.size(), "missing output hashes");
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         const auto &file = result.outputs[i];
@@ -27,7 +27,6 @@ void validate_memory_selection(const RemoteTask &request, const ResultManifest &
             output_suffix(request.spec.operation, file.port, file.partition)), "unexpected selected artifact");
         check(digest(hashes[i]), "invalid output hash");
     }
-    if (!publication.empty()) check(hashes.size() == 1 && hashes[0] == publication, "publication hash differs from output hash");
 }
 }
 TaskSetManager::TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> work)
@@ -665,7 +664,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(status.result.has_value(), "successful status missing manifest");
                     state.candidate = *status.result;
                     state.candidate_sequence = status.observation_sequence;
-                    if (callbacks_.read_result && !state.output_hashes) {
+                    if (!state.output_hashes) {
                         if (scheduler.result_pool_) {
                             if (!state.reading_result.valid()) {
                                 if (scheduler.result_reads_ >= TaskSchedulerQuery::result_read_limit_) continue;
@@ -686,25 +685,20 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             state.output_hashes = state.reading_result.get();
                         } else state.output_hashes = callbacks_.read_result(request, nodes_[state.node].descriptor(), *status.result);
                     }
-                    const auto make_prepare = [&] {
-                        auto prepare = callbacks_.prepare_result;
-                        if (callbacks_.confirm_result) {
-                            const auto confirm = callbacks_.confirm_result;
-                            prepare = [confirm, hashes = *state.output_hashes](const auto &task, const auto &worker, const auto &result) {
-                                return confirm(task, worker, result, hashes);
-                            };
-                        }
-                        return prepare;
+                    const auto make_confirm = [&] {
+                        return [confirm = callbacks_.confirm_result, hashes = *state.output_hashes](const auto &task, const auto &worker, const auto &result) {
+                            return confirm(task, worker, result, hashes);
+                        };
                     };
                     if (scheduler.result_pool_ && !state.prepared_result) {
                         if (!state.validating.valid()) {
                             if (scheduler.validation_busy_) continue;
-                            auto prepare = make_prepare();
+                            auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
                             const auto result = *status.result;
-                            auto work = scheduler.result_pool_->submit([prepare, request, worker, result, control] {
+                            auto work = scheduler.result_pool_->submit([confirm, request, worker, result, control] {
                                 auto validation_timer = control->measure(ControlTimings::ResultValidate);
-                                return std::make_shared<PreparedTaskResult>(prepare(request, worker, result));
+                                return std::make_shared<PreparedTaskResult>(confirm(request, worker, result));
                             }, completion(i, scheduler));
                             if (work) { state.validating = std::move(*work); scheduler.validation_busy_ = true; }
                             continue;
@@ -714,7 +708,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     } else if (!scheduler.result_pool_ && !state.prepared_result) {
                         auto validation_timer = control->measure(ControlTimings::ResultValidate);
                         state.prepared_result = std::make_shared<PreparedTaskResult>(
-                            make_prepare()(request, nodes_[state.node].descriptor(), *status.result));
+                            make_confirm()(request, nodes_[state.node].descriptor(), *status.result));
                     }
                     auto selection_timer = control->measure(ControlTimings::ResultSelect);
                     const auto &prepared = *state.prepared_result;
@@ -723,7 +717,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         { auto timer = control->measure(ControlTimings::ResultCheckpoint);
                             check(bool(state.request_snapshot), "missing owned request snapshot");
                             validate_memory_selection(*state.request_snapshot, *status.result,
-                                prepared.publication_sha256, prepared.output_sha256); }
+                                prepared.output_sha256); }
                         { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };

@@ -4,9 +4,9 @@ cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp src/
 cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp src/transport/value_wire.cpp)
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads cspark_grpc_wire)
 cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/local_plan_wire.cpp
-  src/protocol/result_wire.cpp src/protocol/result_batch.cpp src/protocol/query_status.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
+  src/protocol/result_wire.cpp src/protocol/result_batch.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
 target_link_libraries(cspark_query_protocol PUBLIC cspark_common cspark_transport)
-cspark_module(cspark_query_plan src/plan/logical.cpp src/plan/source_binding.cpp src/plan/native_query.cpp src/plan/statement.cpp
+cspark_module(cspark_query_plan src/plan/source_binding.cpp src/plan/native_query.cpp src/plan/statement.cpp
   src/plan/native_values.cpp src/plan/native_analysis.cpp)
 target_sources(cspark_query_plan PRIVATE ${CSPARK_ROOT}/src/plan/query_wire.cpp)
 target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol cspark_grpc_wire cspark_transport)

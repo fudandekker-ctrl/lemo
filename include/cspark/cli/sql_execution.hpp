@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/master/planning.hpp"
-#include "cspark/frontend/sql.hpp"
 #include "cspark/native_planning/query.hpp"
 
 namespace cspark {
@@ -9,6 +8,4 @@ ExecutionPlan compile_native_query(const NativeQuery &, const TableCatalog &, ui
     const NativePlanningOptions & = {});
 NativePlanningOptions native_entry_options(JoinStrategy strategy = JoinStrategy::Auto,
                                           ScanPlanningOptions scan = {}, NativeOptimizerOptions optimizer = {});
-ExecutionPlan compile_native_entry(const NativeQuery &query, const TableCatalog &tables,
-                                   uint32_t partitions = 2, const NativePlanningOptions &options = native_entry_options());
 } // namespace cspark

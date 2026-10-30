@@ -28,15 +28,15 @@ Expression numeric(const std::string &text) {
     return std::make_shared<const BoundExpression>(value);
 }
 NativeAnalysisRequest scalar(Expression value) {
-    NativeAnalysisRequest request;auto &query=request.query;query.format_version=3;query.native_query=true;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
+    NativeAnalysisRequest request;auto &query=request.query;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
-    query.native_blocks={block};query.relational->output_schema=block.output_schema;return request;
+    query.native_blocks={block};return request;
 }
 void ties_contracts() {
-    NativeQuery query;query.format_version=3;query.native_query=true;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQuery query;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
     const Schema schema{{1,"s",{},true},{2,"v",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema=schema;
     input.rows={{integer_expression(1),integer_expression(7)},{integer_expression(1),integer_expression(8)},{integer_expression(1),integer_expression(8)},{integer_expression(2),integer_expression(9)},{null_expression(),integer_expression(11)}};
-    const auto s=bind_column(1,"s1",schema,"s"),v=bind_column(1,"s1",schema,"v");NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.projections={{"value",v}};block.output_schema={{1,"value",{},true}};block.order={{s,false,false}};block.has_slice=true;block.limit=1;block.with_ties=true;query.native_blocks={block};query.relational->output_schema=block.output_schema;
+    const auto s=bind_column(1,"s1",schema,"s"),v=bind_column(1,"s1",schema,"v");NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.projections={{"value",v}};block.output_schema={{1,"value",{},true}};block.order={{s,false,false}};block.has_slice=true;block.limit=1;block.with_ties=true;query.native_blocks={block};
     const auto execute=[](const NativeQuery &value){const auto decoded=decode_native_query(encode_native_query(value));const auto plan=compile_native_query(decoded,{},3);require(plan.stages.size()==1 && plan.stages[0].tasks.size()==1,"WITH TIES escaped complete Single domain");d::DuckDB database(nullptr);d::Connection connection(database);auto root=restore_native_task(connection,*plan.stages[0].native_fragment,{});auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));require(!result->HasError(),result->GetError());std::vector<std::string> rows;while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row)rows.push_back(chunk->GetValue(0,row).ToString());require(!result->HasError(),result->GetError());return rows;};
     require(execute(query)==std::vector<std::string>({"7","8","8"}),"WITH TIES lost boundary peers or hidden ORDER key");
     auto offset=query;offset.native_blocks[0].order.push_back({v,false,false});offset.native_blocks[0].offset=1;require(execute(offset)==std::vector<std::string>({"8","8"}),"WITH TIES OFFSET selected wrong peer domain");
@@ -46,7 +46,7 @@ void ties_contracts() {
     auto late=query;late.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(1)},{integer_expression(2),integer_expression(INT64_MIN)}};late.native_blocks[0].projections[0].expression=scalar_expression("abs",{v});require(execute(late)==std::vector<std::string>({"1"}),"WITH TIES evaluated an unselected projection");
     auto distinct=query;distinct.native_blocks[0].distinct=true;distinct.native_blocks[0].order={{v,false,false}};distinct.native_blocks[0].limit=2;require(execute(distinct)==std::vector<std::string>({"7","8"}),"DISTINCT ran after FETCH peers");
     auto distinct_on=query;distinct_on.native_blocks[0].distinct_on={s};distinct_on.native_blocks[0].order.push_back({v,false,false});distinct_on.native_blocks[0].limit=2;require(execute(distinct_on)==std::vector<std::string>({"7","9"}),"DISTINCT ON did not select before FETCH peers");
-    auto set=query;auto branch=set.native_blocks[0];branch.with_ties=false;branch.has_slice=false;branch.limit.reset();branch.order.clear();NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=branch.output_schema;combined.order={{bind_column(1,"set",combined.output_schema,"value"),false,false}};combined.with_ties=true;combined.has_slice=true;combined.limit=1;set.native_blocks={branch,branch,combined};set.native_root=3;set.relational->output_schema=combined.output_schema;require(execute(set)==std::vector<std::string>({"7","7"}),"set-scope FETCH did not retain peers");
+    auto set=query;auto branch=set.native_blocks[0];branch.with_ties=false;branch.has_slice=false;branch.limit.reset();branch.order.clear();NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=branch.output_schema;combined.order={{bind_column(1,"set",combined.output_schema,"value"),false,false}};combined.with_ties=true;combined.has_slice=true;combined.limit=1;set.native_blocks={branch,branch,combined};set.native_root=3;require(execute(set)==std::vector<std::string>({"7","7"}),"set-scope FETCH did not retain peers");
     auto described=query;described.native_analysis_only=true;described.native_blocks[0].projections[0].expression=observe(701,v);const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({described})),{});require(result.expressions.size()==1 && result.expressions[0].id==701,"WITH TIES lost Analyzer observations");
     auto old=query;old.native_query_version=22;fails([&]{(void)encode_native_query(old);},"WITH TIES");
     auto no_order=query;no_order.native_blocks[0].order.clear();fails([&]{(void)encode_native_query(no_order);},"WITH TIES");
@@ -93,7 +93,7 @@ void contracts() {
     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="s1";input.schema={{1,"n",{TypeKind::Decimal,38,0},true}};
     input.infer_numeric_columns={0};input.rows={{observe(1,numeric("1.25"))},{observe(2,numeric("2.500"))},{observe(5,numeric(""))}};
     block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
-    block.projections={{"value",observe(3,bind_column(1,"s1",input.schema,"n"))}};block.output_schema={{1,"value",{TypeKind::Decimal,38,0},true}};values.query.relational->output_schema=block.output_schema;
+    block.projections={{"value",observe(3,bind_column(1,"s1",input.schema,"n"))}};block.output_schema={{1,"value",{TypeKind::Decimal,38,0},true}};
     const auto common=analyze_native_query(values,{});
     require(common.fields[0].type.kernel_type=="DECIMAL(4,3)" && common.expressions.size()==4,"VALUES Binder did not choose common fractional type");
     auto derived=values;NativeQueryBlock consumer;consumer.inputs={{0,1,"s1",block.output_schema}};
@@ -102,7 +102,7 @@ void contracts() {
     addition.children={bind_column(1,"s1",block.output_schema,"value"),numeric("0.125")};
     consumer.projections={{"derived",observe(4,std::make_shared<const BoundExpression>(addition))}};
     consumer.output_schema={{1,"derived",{TypeKind::Decimal,38,0},true}};
-    derived.query.native_blocks.push_back(consumer);derived.query.native_root=2;derived.query.relational->output_schema=consumer.output_schema;
+    derived.query.native_blocks.push_back(consumer);derived.query.native_root=2;
     const auto computed=analyze_native_query(derived,{});
     require(computed.fields[0].type.public_type && computed.fields[0].type.public_type->kind==TypeKind::Decimal &&
         computed.fields[0].type.public_type->scale==3,"derived VALUES arithmetic was narrowed by placeholder schema");
@@ -111,7 +111,7 @@ void contracts() {
     source.query.relational->relations={{1,"missing-source","s1",TableDefinition({},schema)}};
     auto &group=source.query.native_blocks[0];group.inputs={{1,0,"s1",schema}};group.joins={{1,0,0,NativeJoinKind::Inner,{}}};group.join_root=1;
     const auto key=observe(1,bind_column(1,"s1",schema,"k"));group.aggregation=true;group.groups={key};group.projections={{"value",key}};group.output_schema={{1,"value",{},true}};
-    source.query.relational->output_schema=group.output_schema;
+
     const TableCatalog fixed{{"missing-source",TableDefinition({"/this/path/intentionally/does/not/exist.parquet"},schema)}};
     require(analyze_native_query(source,fixed).expressions.size()==1,"GROUP expression structural identity was not observed");
     group.groups.clear();group.aggregates={{"sum",{}, {bind_column(1,"s1",schema,"k")},false,{}}};
@@ -119,10 +119,10 @@ void contracts() {
     const auto sum=std::make_shared<const BoundExpression>(aggregate);group.projections={{"value",observe(2,sum)}};
     const auto opaque=analyze_native_query(source,fixed);
     require(opaque.fields[0].type.kernel_type=="HUGEINT" && !opaque.fields[0].type.public_type,"opaque HUGEINT was silently mapped to a public type");
-    group.projections.push_back({"other",observe(2,sum)});group.output_schema.push_back({2,"other",{},true});source.query.relational->output_schema=group.output_schema;
+    group.projections.push_back({"other",observe(2,sum)});group.output_schema.push_back({2,"other",{},true});
     require(analyze_native_query(source,fixed).expressions.size()==1,"duplicate aggregates lost observer identities");
     auto average=source;auto &average_block=average.query.native_blocks[0];
-    average_block.projections.resize(1);average_block.output_schema.resize(1);average.query.relational->output_schema=average_block.output_schema;
+    average_block.projections.resize(1);average_block.output_schema.resize(1);
     average_block.aggregates[0].function="avg";average_block.aggregates[0].type={};
     require(analyze_native_query(average,fixed).fields[0].type.kernel_type=="DOUBLE","aggregate descriptor nominal type replaced native AVG result");
     auto window=source;auto &window_block=window.query.native_blocks[0];window_block.aggregation=false;window_block.aggregates.clear();
@@ -130,10 +130,10 @@ void contracts() {
     average_window.arguments={bind_column(1,"s1",schema,"k")};window_block.windows={average_window};
     BoundExpression window_reference{ExpressionKind::Scalar,average_window.type,true};window_reference.name="__cspark_native_window";window_reference.integer=1;
     window_block.projections={{"average",observe(7,std::make_shared<const BoundExpression>(window_reference))}};
-    window_block.output_schema={{1,"average",average_window.type,true}};window.query.relational->output_schema=window_block.output_schema;
+    window_block.output_schema={{1,"average",average_window.type,true}};
     require(analyze_native_query(window,fixed).fields[0].type.kernel_type=="DOUBLE","window descriptor nominal type replaced native AVG result");
     auto missing=source;auto &unused=missing.query.native_blocks[0];unused.projections={{"value",integer_expression(1)}};
-    unused.output_schema={{1,"value",{},false}};missing.query.relational->output_schema=unused.output_schema;
+    unused.output_schema={{1,"value",{},false}};
     unused.aggregates[0].arguments={observe(99,bind_column(1,"s1",schema,"k"))};
     fails([&]{(void)analyze_native_query(missing,fixed);},"missing observed type id=99");
     auto distinct=scalar(integer_expression(7));distinct.query.native_query_version=19;
@@ -159,11 +159,11 @@ void contracts() {
     auto rhs=subquery.query.native_blocks[0];rhs.parent=2;
     BoundExpression subquery_reference{ExpressionKind::Scalar,{},true};subquery_reference.name="__cspark_native_subquery";subquery_reference.integer=1;
     auto owner=scalar(observe(5,std::make_shared<const BoundExpression>(subquery_reference))).query.native_blocks[0];
-    owner.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};subquery.query.native_blocks={rhs,owner};subquery.query.native_root=2;subquery.query.relational->output_schema=owner.output_schema;
+    owner.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};subquery.query.native_blocks={rhs,owner};subquery.query.native_root=2;
     require(analyze_native_query(decode_native_analysis(encode_native_analysis(subquery)),{}).expressions[0].kernel_type=="BIGINT","native scalar subquery Binder type lost");
     owner.subqueries[0].kind=NativeQuerySubqueryKind::Exists;
     subquery_reference.type={TypeKind::Boolean};owner.projections={{"value",observe(5,std::make_shared<const BoundExpression>(subquery_reference))}};
-    owner.output_schema={{1,"value",{TypeKind::Boolean},true}};subquery.query.native_blocks[1]=owner;subquery.query.relational->output_schema=owner.output_schema;
+    owner.output_schema={{1,"value",{TypeKind::Boolean},true}};subquery.query.native_blocks[1]=owner;
     require(analyze_native_query(subquery,{}).fields[0].type.kernel_type=="BOOLEAN","native EXISTS Binder type lost");
     BoundExpression rhs_reference{ExpressionKind::Scalar,{},true};rhs_reference.name="__cspark_native_subquery_column";rhs_reference.integer=1;
     BoundExpression predicate{ExpressionKind::Compare,{TypeKind::Boolean},true};predicate.name="=";predicate.children={integer_expression(1),std::make_shared<const BoundExpression>(rhs_reference)};
@@ -186,7 +186,7 @@ void contracts() {
         if(rollup)root.grouping_sets={{0},{}};
         root.projections.insert(root.projections.begin(),{"k",key});
         root.output_schema.insert(root.output_schema.begin(),{1,"k",{},true});root.output_schema[1].id=2;
-        grouped.query.relational->output_schema=root.output_schema;
+
         const auto analyzed=analyze_native_query(grouped,{});
         require(analyzed.fields.size()==2 && std::any_of(analyzed.expressions.begin(),analyzed.expressions.end(),
             [](const auto &type){return type.id==99 && type.kernel_type=="BIGINT";}),
@@ -279,7 +279,7 @@ void contracts() {
     grouped.subqueries[0].kind=NativeQuerySubqueryKind::Any;grouped.having=private_value("__cspark_native_subquery",1,{TypeKind::Boolean});
     // COUNT OVER () covers the full partition. The owned default is explicit
     // ROWS through CURRENT ROW, which would instead produce cumulative counts.
-    NativeQueryWindow group_count;group_count.function="count_star";group_count.type={};group_count.end=NativeWindowBoundary::UnboundedFollowing;grouped.windows={group_count};grouped.projections={{"value",private_value("__cspark_native_window",1)}};grouped.output_schema={{1,"value",{},true}};grouped_owner.relational->output_schema=grouped.output_schema;
+    NativeQueryWindow group_count;group_count.function="count_star";group_count.type={};group_count.end=NativeWindowBoundary::UnboundedFollowing;grouped.windows={group_count};grouped.projections={{"value",private_value("__cspark_native_window",1)}};grouped.output_schema={{1,"value",{},true}};
     require(execute_owned(grouped_owner)==std::vector<std::string>{"1"},"HAVING carrier ran after window evaluation");
     auto grouping_owner=grouped_owner;auto &grouping_scope=grouping_owner.native_blocks[1];grouping_scope.windows.clear();grouping_scope.grouping_sets={{0},{}};
     BoundExpression grouping_value{ExpressionKind::Scalar,{TypeKind::Integer},true};grouping_value.name="__cspark_native_grouping";grouping_value.children={group_key};
@@ -303,7 +303,7 @@ void contracts() {
     BoundExpression add_min{ExpressionKind::Add,{},true};add_min.children={integer_expression(INT64_MIN),private_value("__cspark_native_aggregate",2)};
     BoundExpression absolute_min{ExpressionKind::Scalar,{},true};absolute_min.name="abs";absolute_min.children={std::make_shared<const BoundExpression>(add_min)};
     BoundExpression conditional{ExpressionKind::Case,{},true};conditional.children={std::make_shared<const BoundExpression>(truth),integer_expression(0),std::make_shared<const BoundExpression>(absolute_min)};
-    short_owner.projections.insert(short_owner.projections.begin(),{"safe",std::make_shared<const BoundExpression>(conditional)});short_owner.output_schema={{1,"safe",{},true},{2,"value",{TypeKind::Boolean},true}};short_circuit.relational->output_schema=short_owner.output_schema;
+    short_owner.projections.insert(short_owner.projections.begin(),{"safe",std::make_shared<const BoundExpression>(conditional)});short_owner.output_schema={{1,"safe",{},true},{2,"value",{TypeKind::Boolean},true}};
     require(execute_owned(short_circuit)==std::vector<std::string>{"0|true"},"owner carrier evaluated an unselected CASE scalar branch");
     auto native_owner_aggregate=oracle.Query("SELECT count(*)=ANY(SELECT n FROM (VALUES (2),(NULL::BIGINT)) r(n)) FROM (VALUES (1),(2)) l(n)");
     require(!native_owner_aggregate->HasError(),native_owner_aggregate->GetError());auto aggregate_truth=native_owner_aggregate->Fetch();
@@ -336,12 +336,12 @@ void contracts() {
     auto legacy_values=binder_values;legacy_values.query.native_query_version=20;
     require(analyze_native_query(legacy_values,{}).fields[0].type.kernel_type=="BIGINT","Query20 saved VALUES schema meaning changed");
     value_input.schema[0].type={TypeKind::Decimal,8,3};value_input.rows={{null_expression(value_input.schema[0].type)}};
-    values_owner.inputs={value_input};values_owner.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};values_owner.output_schema[0].type=value_input.schema[0].type;binder_values.query.relational->output_schema=values_owner.output_schema;
+    values_owner.inputs={value_input};values_owner.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};values_owner.output_schema[0].type=value_input.schema[0].type;
     require(analyze_native_query(binder_values,{}).fields[0].type.kernel_type=="DECIMAL(8,3)","Query21 all-NULL VALUES lost explicit numeric declaration");
     auto value_subquery=subquery;value_subquery.query.native_query_version=21;value_subquery.query.native_blocks[0].filter={};
     auto &value_scope=value_subquery.query.native_blocks[1];value_scope.subqueries[0]={NativeQuerySubqueryKind::Scalar,1,{}};subquery_reference.type={};
     value_input.schema={{1,"n",{},true}};value_input.rows={{std::make_shared<const BoundExpression>(subquery_reference)}};value_scope.inputs={value_input};
-    value_scope.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};value_scope.output_schema={{1,"value",{},true}};value_subquery.query.relational->output_schema=value_scope.output_schema;
+    value_scope.projections={{"value",bind_column(1,"s1",value_input.schema,"n")}};value_scope.output_schema={{1,"value",{},true}};
     require(analyze_native_query(value_subquery,{}).fields[0].type.kernel_type=="BIGINT","native subquery in VALUES did not bind in full root");
     auto invalid_scope=subquery;invalid_scope.query.native_blocks[0].parent=1;
     fails([&]{(void)encode_native_analysis(invalid_scope);},"scope");
@@ -349,7 +349,7 @@ void contracts() {
     fails([&]{(void)analyze_native_query(invalid,{});},"analysis");
     fails([&]{(void)compile_native_query(basic.query,{},2);},"analysis template cannot execute");
     auto conflict=scalar(observe(1,integer_expression(7)));conflict.query.native_blocks[0].projections.push_back({"second",observe(1,numeric("1.25"))});
-    conflict.query.native_blocks[0].output_schema.push_back({2,"second",{TypeKind::Decimal,38,0},true});conflict.query.relational->output_schema=conflict.query.native_blocks[0].output_schema;
+    conflict.query.native_blocks[0].output_schema.push_back({2,"second",{TypeKind::Decimal,38,0},true});
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
