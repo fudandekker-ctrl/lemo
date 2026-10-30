@@ -25,7 +25,6 @@ struct NetworkSchedulingCallbacks {
     // Async sends retain this lease until their response callback completes.
     std::function<std::shared_ptr<void>()> acquire_dispatch;
     std::function<void(RemoteTask &)> prepare_attempt;
-    std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> prepare_result;
     std::function<void(const RemoteAttempt &)> event;
     std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
     // Nonblocking cancellation fence for selection on the control thread.
@@ -37,7 +36,7 @@ struct NetworkSchedulingCallbacks {
     // Explicit opt-in: preparation must only touch request-local or separately
     // synchronized data. Legacy/stateful callbacks remain query-serial.
     std::function<bool(const RemoteTask &)> concurrent_preparation;
-    // Optional split result pipeline: independent reads precede query-serial
+    // Required result pipeline: independent reads precede query-serial
     // confirmation. Neither phase may select an Attempt itself.
     std::function<std::vector<std::string>(const RemoteTask &, const SchedulingWorker &, const ResultManifest &)> read_result;
     std::function<PreparedTaskResult(const RemoteTask &, const SchedulingWorker &, const ResultManifest &,

@@ -664,7 +664,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(status.result.has_value(), "successful status missing manifest");
                     state.candidate = *status.result;
                     state.candidate_sequence = status.observation_sequence;
-                    if (callbacks_.read_result && !state.output_hashes) {
+                    if (!state.output_hashes) {
                         if (scheduler.result_pool_) {
                             if (!state.reading_result.valid()) {
                                 if (scheduler.result_reads_ >= TaskSchedulerQuery::result_read_limit_) continue;
@@ -685,25 +685,20 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             state.output_hashes = state.reading_result.get();
                         } else state.output_hashes = callbacks_.read_result(request, nodes_[state.node].descriptor(), *status.result);
                     }
-                    const auto make_prepare = [&] {
-                        auto prepare = callbacks_.prepare_result;
-                        if (callbacks_.confirm_result) {
-                            const auto confirm = callbacks_.confirm_result;
-                            prepare = [confirm, hashes = *state.output_hashes](const auto &task, const auto &worker, const auto &result) {
-                                return confirm(task, worker, result, hashes);
-                            };
-                        }
-                        return prepare;
+                    const auto make_confirm = [&] {
+                        return [confirm = callbacks_.confirm_result, hashes = *state.output_hashes](const auto &task, const auto &worker, const auto &result) {
+                            return confirm(task, worker, result, hashes);
+                        };
                     };
                     if (scheduler.result_pool_ && !state.prepared_result) {
                         if (!state.validating.valid()) {
                             if (scheduler.validation_busy_) continue;
-                            auto prepare = make_prepare();
+                            auto confirm = make_confirm();
                             const auto worker = nodes_[state.node].descriptor();
                             const auto result = *status.result;
-                            auto work = scheduler.result_pool_->submit([prepare, request, worker, result, control] {
+                            auto work = scheduler.result_pool_->submit([confirm, request, worker, result, control] {
                                 auto validation_timer = control->measure(ControlTimings::ResultValidate);
-                                return std::make_shared<PreparedTaskResult>(prepare(request, worker, result));
+                                return std::make_shared<PreparedTaskResult>(confirm(request, worker, result));
                             }, completion(i, scheduler));
                             if (work) { state.validating = std::move(*work); scheduler.validation_busy_ = true; }
                             continue;
@@ -713,7 +708,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     } else if (!scheduler.result_pool_ && !state.prepared_result) {
                         auto validation_timer = control->measure(ControlTimings::ResultValidate);
                         state.prepared_result = std::make_shared<PreparedTaskResult>(
-                            make_prepare()(request, nodes_[state.node].descriptor(), *status.result));
+                            make_confirm()(request, nodes_[state.node].descriptor(), *status.result));
                     }
                     auto selection_timer = control->measure(ControlTimings::ResultSelect);
                     const auto &prepared = *state.prepared_result;
