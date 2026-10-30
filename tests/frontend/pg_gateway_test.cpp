@@ -1,5 +1,6 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/frontend/pg_bridge.h"
+#include "cspark/plan/statement.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"
@@ -49,23 +50,32 @@ int main(){
         // any execution. Errors preserve authorization SQLSTATE across the C ABI.
         {
             const auto address=master.endpoint().str();CsparkPgError failure{};
-            const auto explain=[&](const char *role,std::string &text) {
+            const auto explain=[&](const std::string &payload,const char *role,std::string &text) {
                 std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> handle(
-                    cspark_pg_explain_start(address.c_str(),wire.c_str(),role,2,&failure),cspark_pg_rpc_free);
+                    cspark_pg_explain_start(address.c_str(),payload.c_str(),role,2,&failure),cspark_pg_rpc_free);
                 check(bool(handle),failure.message);pollfd ready{cspark_pg_rpc_wait_fd(handle.get()),POLLIN,0};
                 check(::poll(&ready,1,10000)==1 && (ready.revents&POLLIN),"explanation did not wake");
                 const char *value=nullptr;const auto status=cspark_pg_rpc_poll(handle.get(),&value,&failure);
                 if(value)text=value;return status;
             };
             std::string description;
-            check(explain("reader",description)==1,failure.message);
-            check(resolved==1 && description.find("planning_path legacy\n") == 0 &&
+            check(explain(wire,"reader",description)==1,failure.message);
+            check(resolved==1 && description.find("planning_path native\n") == 0 &&
                 description.find("worker_capabilities not_checked")!=std::string::npos &&
                 description.find("CSPARK_PLAN 1\n")!=std::string::npos &&
                 description.find("stage ")!=std::string::npos,"explanation lost compiled plan");
             std::string rejected;
-            check(explain("forbidden",rejected)==-1 && !strcmp(failure.sqlstate,"42501") && rejected.empty() &&
+            check(explain(wire,"forbidden",rejected)==-1 && !strcmp(failure.sqlstate,"42501") && rejected.empty() &&
                 resolved==1,"explanation lost authorization error or retried planning");
+            auto target=source_binding("target",TableDefinition({},statement_query_schema(plan)));
+            target.snapshot=SourceSnapshot{"table-target",1,"/target-metadata",1};
+            const auto insert=encode_statement({plan,target});
+            std::string input_description;
+            check(explain(insert,"reader",input_description)==1 && resolved==2 && input_description==description,
+                "INSERT explanation did not use its native input query");
+            std::string denied_insert;
+            check(explain(insert,"forbidden",denied_insert)==-1 && !strcmp(failure.sqlstate,"42501") &&
+                denied_insert.empty() && resolved==2,"INSERT explanation bypassed source authorization");
             ClusterClient inspect(master.endpoint(),1000);
             check(inspect.diagnostics().find("CSPARK_QUERIES 1 0")!=std::string::npos,
                 "explanation admitted a Query");
@@ -75,7 +85,7 @@ int main(){
             }
             std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> malformed(
                 cspark_pg_explain_start(address.c_str(),"malformed","reader",2,&failure),cspark_pg_rpc_free);
-            check(!malformed && !strcmp(failure.sqlstate,"0A000") && resolved==1,"malformed explanation reached compiler");
+            check(!malformed && !strcmp(failure.sqlstate,"0A000") && resolved==2,"malformed explanation reached compiler");
             resolved=0;
         }
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(master.endpoint(),worker,50);

@@ -157,12 +157,9 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
     portal->portalPos+=processed;portal->atEnd=state->done;
     return processed;
 }
-/* Inspect the cached handoff, not the current GUC: prepared native plans keep
- * their selected path even if the session subsequently changes the switch. */
-static bool native_wire(const char *wire) {
-    return strncmp(wire,"CSPARK_NATIVE_QUERY ",strlen("CSPARK_NATIVE_QUERY "))==0;
-}
 static void explain_native_plan(const char *wire,ExplainState *es) {
+    ExplainPropertyText("Planning Path","native",es);
+    ExplainPropertyText("Fallback","disabled (explicit path selection)",es);
     void *volatile rpc=NULL;CsparkPgError error;
     if(!cspark_master_endpoint || !*cspark_master_endpoint)cspark_pg_unsupported("cspark.master_endpoint is not configured");
     rpc=cspark_pg_explain_start(cspark_master_endpoint,wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,&error);
@@ -175,11 +172,6 @@ static void explain_native_plan(const char *wire,ExplainState *es) {
         ExplainPropertyText("Distributed Plan",response,es);
     }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();
 }
-static void explain_selected_plan(const char *wire,ExplainState *es) {
-    ExplainPropertyText("Planning Path",native_wire(wire)?"native":"legacy",es);
-    ExplainPropertyText("Fallback","disabled (explicit path selection)",es);
-    if(native_wire(wire))explain_native_plan(wire,es);
-}
 static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamListInfo params,QueryEnvironment *env) {
     Portal volatile portal=NULL;QueryCompletion qc;
     (void)env;
@@ -188,8 +180,9 @@ static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamLis
     ExplainPropertyText("Execution Engine","Cspark Portal (PG Executor bypassed)",es);
     if(stmt->commandType==CMD_INSERT && es->analyze)cspark_pg_unsupported("EXPLAIN ANALYZE INSERT is unsupported");
     if(!es->analyze){
+        if(stmt->commandType==CMD_INSERT)ExplainPropertyText("Planning Scope","INSERT source query",es);
         const char *wire=cspark_pg_adapt_plan(stmt,params);
-        explain_selected_plan(wire,es);
+        explain_native_plan(wire,es);
         ExplainCloseGroup("Query",NULL,true,es);
         return;
     }
@@ -197,7 +190,7 @@ static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamLis
         portal=CreateNewPortal();
         PortalDefineQuery(portal,NULL,text,CMDTAG_SELECT,list_make1(stmt),NULL);
         PortalStart(portal,params,0,InvalidSnapshot);
-        explain_selected_plan(((ResidentState *)portal->engineState)->wire,es);
+        explain_native_plan(((ResidentState *)portal->engineState)->wire,es);
         (void)PortalRun(portal,FETCH_ALL,false,true,None_Receiver,None_Receiver,&qc);
         ExplainPropertyInteger("Actual Rows",NULL,qc.nprocessed,es);
     }PG_FINALLY();{if(portal)PortalDrop(portal,false);}PG_END_TRY();

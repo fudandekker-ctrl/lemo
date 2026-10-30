@@ -218,7 +218,7 @@ PG 原生入口对形状、参数和聚合资格给出阶段与稳定拒绝代�
 Explain 明确标注 Worker 能力尚未检查；版本门槛仍在实际派发前核验。
 `EXPLAIN ANALYZE` 展示当前参数的初始规划，再沿正常 Portal 执行并统计结果；
 它不是 AQE 最终运行计划，也不在执行错误后回退重提。
-普通旧路径 Explain 保持既有行为，不能将它解释成原生 Stage 规划。
+普通业务 Explain 不再按文本 magic 区分 native/legacy。SELECT 与 INSERT 都经现有 Statement 解码；INSERT 只解释其中的输入查询，标注 `Planning Scope: INSERT source query`，不展示目标发布或提交计划，也不执行写入。`EXPLAIN ANALYZE INSERT` 继续明确拒绝。
 接口及大小限制见[frontend–master 协议](../reference/protocols/frontend-master.md#只规划解释-v1)，
 实现与选定验证见[诊断记录](../work-items/native-planning-diagnostics.md)。
 

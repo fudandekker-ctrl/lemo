@@ -16,15 +16,4 @@ std::string encode_write_result(const WriteResult &r) {
         << std::quoted(r.metadata) << ' ' << r.rows << ' ' << r.revision;
     return out.str();
 }
-WriteResult decode_write_result(const std::string &wire) {
-    wire_text::require(wire.size() <= 65536, "write result size");
-    std::istringstream in(wire); std::string magic, version, rows, revision;
-    in >> magic >> version;
-    wire_text::require(magic == "CSPARK_WRITE_RESULT" && version == "1", "write result version");
-    WriteResult r;
-    r.operation = wire_text::quoted(in); r.table_id = wire_text::quoted(in); r.metadata = wire_text::quoted(in);
-    in >> rows >> revision;
-    r.rows = wire_text::integer(rows, UINT64_MAX); r.revision = wire_text::integer(revision, INT64_MAX);
-    wire_text::finish(in); validate(r); return r;
-}
 } // namespace cspark
