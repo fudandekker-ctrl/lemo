@@ -180,8 +180,8 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 列顺序/标签/NULL 扩展语义。受影响 scope 沿共享 Describe 装配共同类型和调用签名，
 不把 PG 本地 Join、Sort 或 Unique 物理实现当成分布式策略。
 
-C ABI 的 `CsparkPgNativeBlock` 尾部追加 distinct_on 数量和表达式数组，
-`CsparkPgQuery` 尾部追加布尔 `native_relations`，用于选择 Query19；它不是新的执行协议或 PG 指针载荷。
+C ABI 的 `CsparkPgNativeBlock` 保存 distinct_on 数量和表达式数组。Query19 的 Binder 类型语义由 `native_binder_types` 选择；冗余的 `native_relations` 及其 PG 特性扫描已删除。
+`CsparkPgQuery` 不再重复保存 outputs 或 native_with_ties：输出数量取根查询块，WITH TIES 及 Query23 选择由各查询块的 with_ties 推导，块级布尔值与版本一致性仍严格校验。
 `CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 

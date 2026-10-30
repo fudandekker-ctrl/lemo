@@ -1112,12 +1112,6 @@ static uint32 native_from_list(FromExpr *from,PlanContext *context,CsparkPgNativ
         CsparkPgExpr *truth=palloc0(sizeof(*truth));truth->kind=CSPARK_PG_BOOLEAN;truth->type=2;truth->value="t";join.condition=truth;nodes[*count]=join;root=++*count;
     }return root;
 }
-static bool native_relation_feature(Node *node,void *unused){
-    (void)unused;if(!node)return false;check_stack_depth();
-    if(IsA(node,Query)){Query *query=(Query *)node;if(query->hasDistinctOn || (query->jointree && list_length(query->jointree->fromlist)>1))return true;return query_tree_walker(query,native_relation_feature,NULL,0);}
-    if(IsA(node,JoinExpr)){JoinExpr *join=(JoinExpr *)node;if(!join->quals || join->usingClause || join->isNatural || join->alias)return true;}
-    return expression_tree_walker(node,native_relation_feature,NULL);
-}
 
 typedef struct NativeComposeBuild {
     PlanContext *context;
@@ -1352,8 +1346,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
     NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.outputs=build.blocks[root-1].outputs;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;out.native_relations=native_relation_feature((Node *)query,NULL);seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
-    for(uint32 i=0;i<build.count;++i)out.native_with_ties|=build.blocks[i].with_ties;
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response.
@@ -1449,7 +1442,7 @@ static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,Range
     for(uint32 i=0;i<input.fields;++i){columns[i].kind=CSPARK_PG_COLUMN;columns[i].relation=1;columns[i].slot=i+1;columns[i].type=input.schema[i].type;columns[i].precision=input.schema[i].precision;columns[i].scale=input.schema[i].scale;targets[i].name=input.schema[i].name;targets[i].expression=&columns[i];}
     CsparkPgNativeJoin leaf;memset(&leaf,0,sizeof(leaf));leaf.source=1;
     CsparkPgNativeBlock block;memset(&block,0,sizeof(block));block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=input.fields;block.schema=input.schema;block.target=targets;
-    CsparkPgQuery query;memset(&query,0,sizeof(query));query.outputs=input.fields;query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_values=1;
+    CsparkPgQuery query;memset(&query,0,sizeof(query));query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_values=1;
     CsparkPgField *fields=palloc0(sizeof(*fields)*input.fields);void *volatile result=cspark_pg_describe_native(&query);
     PG_TRY();{native_read_fields(result,input.fields,fields);}PG_FINALLY();{cspark_pg_native_analysis_result_free(result);}PG_END_TRY();
     r->coltypes=NIL;r->coltypmods=NIL;r->colcollations=NIL;
@@ -1464,8 +1457,7 @@ static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool o
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,NIL,context);
     context->validating=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.outputs=build.blocks[root-1].outputs;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;query.native_relations=native_relation_feature((Node *)scope->query,NULL);seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
-    for(uint32 i=0;i<build.count;++i)query.native_with_ties|=build.blocks[i].with_ties;
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
     return cspark_pg_describe_native(&query);
 }
 static Node *native_apply_expression(Node *node,void *opaque){

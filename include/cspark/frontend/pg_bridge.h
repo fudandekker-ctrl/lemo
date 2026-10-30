@@ -106,14 +106,12 @@ typedef struct CsparkPgNativeBlock {
     uint32_t with_ties;
 } CsparkPgNativeBlock;
 typedef struct CsparkPgQuery {
-    uint32_t sources, outputs;
+    uint32_t sources;
     const char **bindings; /* source_binding wire; repeated entries allow self Join */
     uint32_t native_blocks,native_root;
     const CsparkPgNativeBlock *native_block;
-    uint32_t native_relations; /* v19: CROSS/USING/NATURAL/alias/DISTINCT ON Query semantics. */
     uint32_t native_binder_values; /* Query21 VALUES types come from native cells, not schema hints. */
     uint32_t native_binder_types; /* Source-only public Describe uses v19 Binder types. */
-    uint32_t native_with_ties; /* Query23: recursive FETCH WITH TIES feature. */
 } CsparkPgQuery;
 typedef struct CsparkPgGroupingSet { uint32_t count; const uint32_t *keys; } CsparkPgGroupingSet;
 struct CsparkPgCalendarOffset {
