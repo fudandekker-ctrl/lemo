@@ -38,8 +38,11 @@ void PhysicalPlan::validate() const {
         require(binding.source_ordinal < root_output.columns.size() && binding.target_ordinal < root.columns.size() &&
             targets.insert(binding.target_ordinal).second, "invalid root column slot mapping");
         const auto &column = root.columns[binding.target_ordinal];
-        require(binding.value == column.value && same_value(root_output.columns[binding.source_ordinal], column),
-            "root output changes value/type/nullability/comparison");
+        const auto &internal = root_output.columns[binding.source_ordinal];
+        auto public_view = internal;
+        public_view.nullable = column.nullable;
+        require(binding.value == column.value && (!internal.nullable || column.nullable) && same_value(public_view, column),
+            "root output changes value/type/comparison or narrows nullability");
     }
     for (const auto &key : root.ordering) {
         require(key.value.output == root.root && key.value.ordinal < root_output.columns.size() &&

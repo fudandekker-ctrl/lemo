@@ -189,7 +189,7 @@ struct NodeDescription {
 };
 struct ResultContract {
     OutputRef root;
-    Columns columns;
+    Columns columns; // Public view may widen nullable; producer proofs remain unchanged.
     std::vector<SlotBinding> bindings;
     SortKeys ordering;
     bool ordered_partition_consumption = false;

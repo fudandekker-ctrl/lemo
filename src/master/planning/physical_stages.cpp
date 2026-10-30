@@ -28,13 +28,22 @@ struct StageContext : VisitContext {
         r.output_schema = physical_wire_schema(node.outputs().front().columns);
         for (const auto &input : node.inputs()) {
             const auto &parent = prepared.plan().output(input.producer).columns;
-            require(parent.size() == input.columns.size(), "non-positional physical boundary is not connected");
-            for (const auto &binding : input.bindings)
-                if (binding.source_ordinal != binding.target_ordinal)
-                    throw PhysicalCapabilityUnavailable("Stage boundary slot permutation is not connected");
-            for (size_t i = 0; i < parent.size(); ++i)
-                require(parent[i].value == input.columns[i].value, "physical boundary ValueId/slot differs");
-            r.inputs.push_back({input.port, input.producer, input.columns, physical_wire_schema(input.columns), {}});
+            require(input.bindings.size() == input.columns.size(), "incomplete physical boundary mapping");
+            std::set<uint32_t> targets;
+            for (const auto &binding : input.bindings) {
+                require(binding.source_ordinal < parent.size() && binding.target_ordinal < input.columns.size() &&
+                    targets.insert(binding.target_ordinal).second, "invalid physical boundary slot");
+                const auto &source = parent[binding.source_ordinal];
+                const auto &target = input.columns[binding.target_ordinal];
+                require(binding.value == source.value && source.value == target.value && source.type == target.type &&
+                    source.nullable == target.nullable && source.role == target.role &&
+                    source.comparison.domain == target.comparison.domain &&
+                    source.comparison.collation == target.comparison.collation &&
+                    source.comparison.nulls_equal == target.comparison.nulls_equal &&
+                    source.comparison.nans_equal == target.comparison.nans_equal,
+                    "physical boundary changes value/type/nullability/comparison");
+            }
+            r.inputs.push_back({input.port, input.producer, input.columns, physical_wire_schema(parent), {}, parent, input.bindings});
         }
         for (const auto &required : node.required_inputs()) {
             auto input = std::find_if(r.inputs.begin(), r.inputs.end(), [&](const FragmentInput &i) { return i.port == required.port; });
@@ -194,25 +203,30 @@ struct StageContext : VisitContext {
         }
         task.input_ports.push_back(std::move(read));
     }
+    void public_result(FragmentRequest &requested, OutputRef ref) {
+        const auto &contract = prepared.plan().result();
+        if (!(ref == contract.root)) return;
+        const auto &internal = requested.node.outputs.front().columns;
+        require(contract.bindings.size() == contract.columns.size(), "incomplete public output mapping");
+        requested.output_schema = physical_wire_schema(contract.columns);
+        for (size_t i = 0; i < contract.columns.size(); ++i) {
+            const auto binding = std::find_if(contract.bindings.begin(), contract.bindings.end(),
+                [&](const SlotBinding &b) { return b.target_ordinal == i; });
+            require(binding != contract.bindings.end() && binding->source_ordinal < internal.size() &&
+                binding->value == contract.columns[i].value && internal[binding->source_ordinal].value == binding->value,
+                "invalid public result slot mapping");
+            requested.output_schema[i].name = contract.columns[i].name;
+        }
+        requested.public_result = true;
+        requested.result_bindings = contract.bindings;
+        // Public metadata is a result view. Internal ValueIds and proofs remain unchanged.
+        validate_schema(requested.output_schema);
+    }
     void computation(const PhysicalNode &node) {
         require(next_stage <= 10000, "Stage count limit");
         PlanStage stage; stage.id = next_stage++;
         auto requested = request(node);
-        if (OutputRef{node.id(), node.outputs().front().port} == prepared.plan().result().root) {
-            const auto &contract = prepared.plan().result();
-            require(contract.columns.size() == requested.output_schema.size(), "public output width differs");
-            for (size_t i = 0; i < contract.columns.size(); ++i) {
-                const auto binding = std::find_if(contract.bindings.begin(), contract.bindings.end(),
-                    [&](const SlotBinding &b) { return b.target_ordinal == i; });
-                if (binding == contract.bindings.end() || binding->source_ordinal != i)
-                    throw PhysicalCapabilityUnavailable("non-positional public result mapping is not connected");
-                requested.output_schema[i].name = contract.columns[i].name;
-            }
-            // Public aliases are encoded in the terminal fragment, never run
-            // as result SQL by the coordinator. Duplicate names remain an
-            // explicitly unsupported output Schema in this first slice.
-            validate_schema(requested.output_schema);
-        }
+        public_result(requested, {node.id(), node.outputs().front().port});
         std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
         const OutputRef ref{node.id(), node.outputs().front().port};
         const auto &rdd = partitioned.output(ref);
@@ -271,6 +285,13 @@ struct StageContext : VisitContext {
             producer_node.kind() == PhysicalNodeKind::RangeBounds;
         const bool range_route = spec.mode == ExchangeMode::Range;
         if (!bounds_gather && !bounds_broadcast && !range_route) return false;
+        const auto &mapping = node.inputs().front();
+        const auto &physical = prepared.plan().output(producer).columns;
+        if (mapping.columns.size() != physical.size())
+            throw PhysicalCapabilityUnavailable("Range layout cannot project its producer payload");
+        for (const auto &binding : mapping.bindings)
+            if (binding.source_ordinal != binding.target_ordinal)
+                throw PhysicalCapabilityUnavailable("Range layout cannot permute its producer payload");
         if (range_route) {
             require(producer_node.kind() == PhysicalNodeKind::RangeRoute,
                 "Range Exchange must realize an explicit Route output");
@@ -337,23 +358,43 @@ struct StageContext : VisitContext {
                     (!input.columns[i].nullable || columns[i].nullable),
                     "UnionAll input/output type or nullability differs");
         }
-        // The common identity port accepts the union of branch nullability.
-        // Per-branch coverage groups below permit only this safe widening.
-        for (size_t i = 0; i < columns.size(); ++i)
-            requested.inputs.front().columns[i].nullable = columns[i].nullable;
-        requested.inputs.front().schema = physical_wire_schema(requested.inputs.front().columns);
-        if (ref == prepared.plan().result().root) {
-            const auto &contract = prepared.plan().result();
-            require(contract.columns.size() == requested.output_schema.size(), "UnionAll public output width differs");
-            for (size_t i = 0; i < contract.columns.size(); ++i) {
-                const auto binding = std::find_if(contract.bindings.begin(), contract.bindings.end(),
-                    [&](const SlotBinding &b) { return b.target_ordinal == i; });
-                require(binding != contract.bindings.end() && binding->source_ordinal == i,
-                    "UnionAll public result mapping is not positional");
-                requested.output_schema[i].name = contract.columns[i].name;
+        // One fragment is reused for every branch. It may project/reorder its
+        // producer, but the physical source shape and selected source slots must
+        // agree across branches. Different ValueIds remain branch-local.
+        auto &common = requested.inputs.front();
+        for (const auto &branch : node.inputs()) {
+            const auto &source = prepared.plan().output(branch.producer).columns;
+            if (source.size() != common.source_columns.size())
+                throw PhysicalCapabilityUnavailable("UnionAll branches require one common physical input shape");
+            for (size_t i = 0; i < source.size(); ++i) {
+                auto &canonical = common.source_columns[i];
+                require(source[i].type == canonical.type && source[i].role == canonical.role &&
+                    source[i].comparison.domain == canonical.comparison.domain &&
+                    source[i].comparison.collation == canonical.comparison.collation &&
+                    source[i].comparison.nulls_equal == canonical.comparison.nulls_equal &&
+                    source[i].comparison.nans_equal == canonical.comparison.nans_equal,
+                    "UnionAll producer physical type/comparison differs");
+                canonical.nullable = canonical.nullable || source[i].nullable;
             }
-            validate_schema(requested.output_schema);
+            for (const auto &binding : common.bindings) {
+                const auto selected = std::find_if(branch.bindings.begin(), branch.bindings.end(),
+                    [&](const SlotBinding &b) { return b.target_ordinal == binding.target_ordinal; });
+                if (selected == branch.bindings.end() || selected->source_ordinal != binding.source_ordinal)
+                    throw PhysicalCapabilityUnavailable("UnionAll branches require one common input slot mapping");
+            }
         }
+        // Per-branch coverage groups permit only this safe nullable widening.
+        for (size_t i = 0; i < columns.size(); ++i)
+            common.columns[i].nullable = columns[i].nullable;
+        // The shared file view must also include the Union's conservative
+        // nullable promise, even when every particular branch proves nonnull.
+        for (const auto &binding : common.bindings)
+            common.source_columns[binding.source_ordinal].nullable =
+                common.source_columns[binding.source_ordinal].nullable || common.columns[binding.target_ordinal].nullable;
+        for (const auto &binding : common.bindings)
+            common.columns[binding.target_ordinal].nullable = common.source_columns[binding.source_ordinal].nullable;
+        common.schema = physical_wire_schema(common.source_columns);
+        public_result(requested, ref);
         PlanStage stage; stage.id = next_stage++;
         std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
         require(ports.size() == 1, "UnionAll identity requires one native port");
@@ -389,9 +430,8 @@ struct StageContext : VisitContext {
         const auto producer = node.inputs().front().producer;
         const auto &parent = result.outputs.at(producer);
         auto requested = request(node);
-        // The map side is an identity over each already evaluated parent
-        // partition. Destination bucket reads live in the output mapping.
-        requested.output_schema = physical_wire_schema(prepared.plan().output(producer).columns);
+        // The map side applies the selected input projection to each already
+        // evaluated parent partition. Destination reads live in the output mapping.
         PlanStage stage; stage.id = next_stage++;
         std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
         require(ports.size() == 1, "Exchange map requires one input");
@@ -401,7 +441,11 @@ struct StageContext : VisitContext {
             require(spec.keys.size() == 1 && spec.hash && spec.hash->engine_version == "v2.0.0" &&
                 spec.hash->algorithm == "duckdb_hash" && spec.hash->bucket_mapping == "unsigned_hash_modulo",
                 "unsupported selected Hash writer contract");
-            key = spec.keys.front().ordinal + 1;
+            const auto &columns = node.outputs().front().columns;
+            const auto selected = std::find_if(columns.begin(), columns.end(),
+                [&](const PhysicalColumn &column) { return column.value == spec.keys.front().value; });
+            require(selected != columns.end(), "Hash Exchange output omits its selected key");
+            key = static_cast<uint32_t>(selected - columns.begin()) + 1;
             result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
         }
         const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash :

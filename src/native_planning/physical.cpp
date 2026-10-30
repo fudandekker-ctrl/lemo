@@ -22,6 +22,7 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/result_modifier.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/planner.hpp>
@@ -51,6 +52,7 @@
 #include <atomic>
 #include <limits>
 #include <mutex>
+#include <set>
 
 namespace cspark {
 namespace {
@@ -864,10 +866,27 @@ struct NativePlanningSession::Impl {
         require(request.node.outputs.size() == 1, "fragment request output arity differs");
         validate_schema(request.output_schema);
         const auto expected_schema = p::physical_wire_schema(request.node.outputs.front().columns);
-        require(expected_schema.size() == request.output_schema.size(), "fragment output width differs");
-        for (size_t i = 0; i < expected_schema.size(); ++i)
-            require(expected_schema[i].id == request.output_schema[i].id && expected_schema[i].type == request.output_schema[i].type &&
-                expected_schema[i].nullable == request.output_schema[i].nullable, "fragment output slot/type differs");
+        std::vector<uint32_t> result_slots(request.output_schema.size());
+        require(request.public_result ? request.result_bindings.size() == result_slots.size() :
+            (request.result_bindings.empty() && expected_schema.size() == result_slots.size()),
+            "fragment output slot/type/nullability differs");
+        for (size_t target = 0; target < result_slots.size(); ++target) {
+            uint32_t source = static_cast<uint32_t>(target);
+            if (request.public_result) {
+                const auto binding = std::find_if(request.result_bindings.begin(), request.result_bindings.end(),
+                    [&](const p::SlotBinding &b) { return b.target_ordinal == target; });
+                require(binding != request.result_bindings.end() && binding->source_ordinal < expected_schema.size() &&
+                    binding->value == request.node.outputs.front().columns[binding->source_ordinal].value,
+                    "fragment output slot/type/nullability differs");
+                source = binding->source_ordinal;
+            }
+            const auto &actual = request.output_schema[target];
+            require(source < expected_schema.size() && actual.id == target + 1 && expected_schema[source].type == actual.type &&
+                (expected_schema[source].nullable == actual.nullable ||
+                    (request.public_result && !expected_schema[source].nullable && actual.nullable)),
+                "fragment output slot/type/nullability differs");
+            result_slots[target] = source;
+        }
         p::EncodedPhysicalFragment result;
         NativeLogicalPlan body;
         if (!request.node.regions.empty()) {
@@ -971,12 +990,25 @@ struct NativePlanningSession::Impl {
                     for (size_t i = 0; i < input.columns.size(); ++i) {
                         const auto mapping = std::find_if(info.bindings.begin(), info.bindings.end(),
                             [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
-                                b.port == input.port && b.ordinal == i; });
+                                b.port == input.port && b.value.value == input.columns[i].value; });
                         require(mapping != info.bindings.end() && mapping->value.value == input.columns[i].value,
                             "region input ValueId/slot differs from final physical boundary");
                     }
                 }
-                require(input.schema == p::physical_wire_schema(input.columns), "fragment input schema differs from owned columns");
+                require(input.schema == p::physical_wire_schema(input.source_columns), "fragment source schema differs from producer columns");
+                require(input.bindings.size() == input.columns.size(), "incomplete fragment input mapping");
+                std::set<uint32_t> targets;
+                for (const auto &binding : input.bindings) {
+                    require(binding.source_ordinal < input.source_columns.size() && binding.target_ordinal < input.columns.size() &&
+                        targets.insert(binding.target_ordinal).second, "invalid fragment input mapping");
+                    const auto &source = input.source_columns[binding.source_ordinal];
+                    const auto &target = input.columns[binding.target_ordinal];
+                    require(binding.value == source.value && source.value == target.value && source.type == target.type &&
+                        source.nullable == target.nullable && source.role == target.role &&
+                        source.comparison.domain == target.comparison.domain && source.comparison.collation == target.comparison.collation &&
+                        source.comparison.nulls_equal == target.comparison.nulls_equal && source.comparison.nans_equal == target.comparison.nans_equal,
+                        "fragment input mapping changes value/type/nullability/comparison");
+                }
                 const auto declared = std::find_if(request.node.inputs.begin(), request.node.inputs.end(),
                     [&](const p::InputPort &i) { return i.port == input.port; });
                 require(declared != request.node.inputs.end() && declared->producer == input.producer &&
@@ -988,12 +1020,58 @@ struct NativePlanningSession::Impl {
                 register_native_fragment_source(*connection, native_source_definition(source));
                 result.ports.push_back({input.port, source.port}); inputs.push_back(std::move(source));
             }
-            d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
-            for (const auto &input : inputs)
-                proxy_queries.push_back(connection->TableFunction(native_source_function(input.port))->GetQueryNode());
             const bool compound = request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
                 request.kind == p::PhysicalNodeKind::PartialAggregate || request.kind == p::PhysicalNodeKind::MergeAggregate ||
                 request.kind == p::PhysicalNodeKind::FinalAggregate;
+            d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
+            for (size_t side = 0; side < inputs.size(); ++side) {
+                const auto &input = request.inputs[side];
+                auto query = connection->TableFunction(native_source_function(inputs[side].port))->GetQueryNode();
+                auto &select = query->Cast<d::SelectNode>();
+                select.from_table->alias = d::Identifier("__cspark_boundary_input");
+                select.select_list.clear();
+                const auto target_schema = p::physical_wire_schema(input.columns);
+                const auto source_slot = [&](uint32_t target) {
+                    const auto binding = std::find_if(input.bindings.begin(), input.bindings.end(),
+                        [&](const p::SlotBinding &b) { return b.target_ordinal == target; });
+                    require(binding != input.bindings.end(), "missing consumer target slot"); return binding->source_ordinal;
+                };
+                const auto append = [&](uint32_t source, const std::string &name) {
+                    auto column = d::make_uniq<d::ColumnRefExpression>(d::Identifier(input.schema.at(source).name),
+                        d::Identifier("__cspark_boundary_input"));
+                    column->SetAlias(d::Identifier(name)); select.select_list.push_back(std::move(column));
+                };
+                if (compound) {
+                    const auto &info = get(request.node.regions.front()).info;
+                    const auto &proxy = info.inputs.at(side).proxy;
+                    for (size_t original = 0; original < proxy.names.size(); ++original) {
+                        const auto frozen = std::find_if(info.bindings.begin(), info.bindings.end(),
+                            [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
+                                b.port == input.port && b.ordinal == original; });
+                        require(frozen != info.bindings.end(), "missing frozen compound input slot");
+                        const auto column = std::find_if(input.columns.begin(), input.columns.end(),
+                            [&](const p::PhysicalColumn &c) { return c.value == frozen->value.value; });
+                        require(column != input.columns.end(), "compound region still requires omitted input column");
+                        append(source_slot(static_cast<uint32_t>(column-input.columns.begin())), proxy.names[original]);
+                    }
+                } else for (size_t target = 0; target < target_schema.size(); ++target)
+                    append(source_slot(static_cast<uint32_t>(target)), target_schema[target].name);
+                const auto &order = request.synthetic_order ? request.synthetic_order->keys : input.ordering;
+                if (!order.empty()) {
+                    auto modifier = d::make_uniq<d::OrderModifier>();
+                    for (const auto &key : order) {
+                        require(key.value.output == input.producer && key.value.ordinal < input.source_columns.size() &&
+                            input.source_columns[key.value.ordinal].value == key.value.value,
+                            "Sort key does not reference this producer slot");
+                        modifier->orders.emplace_back(key.descending ? d::OrderType::DESCENDING : d::OrderType::ASCENDING,
+                            key.nulls_first ? d::OrderByNullType::NULLS_FIRST : d::OrderByNullType::NULLS_LAST,
+                            d::make_uniq<d::ColumnRefExpression>(d::Identifier(input.schema[key.value.ordinal].name),
+                                d::Identifier("__cspark_boundary_input")));
+                    }
+                    select.modifiers.push_back(std::move(modifier));
+                }
+                proxy_queries.push_back(std::move(query));
+            }
             if (compound) {
                 const auto &info = get(request.node.regions.front()).info;
                 require(info.inputs.size() == inputs.size(), "compound region input arity");
@@ -1007,24 +1085,18 @@ struct NativePlanningSession::Impl {
                 std::vector<NativeFragmentInput> replacements;
                 for (size_t side = 0; side < inputs.size(); ++side) {
                     auto &query = proxy_queries[side];
-                    auto &select = query->Cast<d::SelectNode>();
-                    select.select_list.clear();
-                    require(info.inputs[side].proxy.names.size() == inputs[side].schema.size(), "compound proxy slot width");
-                    for (size_t i = 0; i < inputs[side].schema.size(); ++i) {
-                        auto column = d::make_uniq<d::ColumnRefExpression>(d::Identifier(inputs[side].schema[i].name));
-                        column->SetAlias(d::Identifier(info.inputs[side].proxy.names[i]));
-                        select.select_list.push_back(std::move(column));
-                    }
                     replacements.push_back({info.inputs[side].proxy, std::move(query)});
                 }
                 body.root = restore_native_fragment(*connection, fragment, replacements);
             } else {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
+                d::vector<d::ColumnBinding> materialized_bindings;
                 if (body.root) {
                     d::LogicalPlanStatement statement(std::move(body.root));
                     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement)); body.root = std::move(bound.plan);
                     require(body.root->children.size() == inputs.size(), "fragment root child arity differs");
+                    materialized_bindings = body.root->GetColumnBindings();
                 }
                 for (size_t side = 0; side < inputs.size(); ++side) {
                     const auto &input = request.inputs[side];
@@ -1032,53 +1104,83 @@ struct NativePlanningSession::Impl {
                     auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
                     auto bound = child_binder->Bind(*query); bound.plan->ResolveOperatorTypes();
                     const auto bindings = bound.plan->GetColumnBindings();
-                    auto make_order = [&](const p::SortKeys &keys) {
-                        d::vector<d::BoundOrderByNode> orders;
-                        for (const auto &key : keys) {
-                            require(key.value.output == input.producer && key.value.ordinal < bindings.size() &&
-                                input.columns[key.value.ordinal].value == key.value.value,
-                                "Sort key does not reference this input slot");
-                            auto expression = d::make_uniq<d::BoundColumnRefExpression>(bound.plan->types[key.value.ordinal],
-                                bindings[key.value.ordinal]);
-                            orders.emplace_back(key.descending ? d::OrderType::DESCENDING : d::OrderType::ASCENDING,
-                                key.nulls_first ? d::OrderByNullType::NULLS_FIRST : d::OrderByNullType::NULLS_LAST,
-                                std::move(expression));
-                        }
-                        auto sort = d::make_uniq<d::LogicalOrder>(std::move(orders));
-                        sort->children.push_back(std::move(bound.plan)); sort->ResolveOperatorTypes(); bound.plan = std::move(sort);
-                    };
-                    // Materialization is not an order proof. Re-establish the
-                    // selected input-order contract inside the consuming region.
-                    if (!input.ordering.empty()) make_order(input.ordering);
                     if (!body.root) {
                         require(inputs.size() == 1, "synthetic fragment must be unary");
-                        if (request.synthetic_order) make_order(request.synthetic_order->keys);
+                        if (request.kind != p::PhysicalNodeKind::UnionAll && request.kind != p::PhysicalNodeKind::SharedRead) {
+                            d::vector<d::unique_ptr<d::Expression>> expressions;
+                            for (const auto &column : request.node.outputs.front().columns) {
+                                const auto target = std::find_if(input.columns.begin(), input.columns.end(),
+                                    [&](const p::PhysicalColumn &c) { return c.value == column.value; });
+                                require(target != input.columns.end(), "synthetic output column absent from mapped input");
+                                const auto index = static_cast<size_t>(target-input.columns.begin());
+                                expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(bound.plan->types[index],bindings[index]));
+                            }
+                            auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
+                            projection->children.push_back(std::move(bound.plan)); projection->ResolveOperatorTypes();
+                            bound.plan = std::move(projection);
+                        }
                         body.root = std::move(bound.plan);
                     } else {
                         const auto before = body.root->children[side]->GetColumnBindings();
-                        require(before.size() == bindings.size(), "fragment proxy boundary width differs");
+                        const auto &info = get(request.node.regions.front()).info;
                         d::BindingReplacementGraph replacements;
                         for (size_t i = 0; i < before.size(); ++i) {
+                            const auto frozen = std::find_if(info.bindings.begin(), info.bindings.end(),
+                                [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
+                                    b.port == input.port && b.ordinal == i; });
+                            require(frozen != info.bindings.end(), "missing frozen input slot");
+                            const auto target = std::find_if(input.columns.begin(), input.columns.end(),
+                                [&](const p::PhysicalColumn &c) { return c.value == frozen->value.value; });
+                            if (target == input.columns.end()) continue;
                             bool duplicate = false;
                             for (size_t j = 0; j < i; ++j) duplicate |= before[j] == before[i];
-                            if (!duplicate) replacements.Add(before[i], bindings[i]);
+                            if (!duplicate) replacements.Add(before[i],bindings[target-input.columns.begin()]);
                         }
+                        struct NeededInput : d::LogicalOperatorVisitor {
+                            std::vector<d::ColumnBinding> omitted;
+                            void VisitOperator(d::LogicalOperator &op) override { VisitOperatorExpressions(op); }
+                            d::unique_ptr<d::Expression> VisitReplace(d::BoundColumnRefExpression &expression,
+                                d::unique_ptr<d::Expression> *) override {
+                                require(expression.Depth() || std::find(omitted.begin(),omitted.end(),expression.Binding()) == omitted.end(),
+                                    "fragment input mapping omits a required column");
+                                return nullptr;
+                            }
+                        } needed;
+                        for (const auto &old : before) if (replacements.Resolve(old) == old &&
+                            std::find(bindings.begin(),bindings.end(),old) == bindings.end()) needed.omitted.push_back(old);
+                        needed.VisitOperator(*body.root);
+                        for (auto &binding : materialized_bindings) binding = replacements.Resolve(binding);
                         body.root->children[side] = std::move(bound.plan);
                         d::ColumnBindingRewrite::ApplyToChild(body.root, side, before, replacements);
                     }
                 }
                 require(bool(body.root), "missing fragment computation"); body.root->ResolveOperatorTypes();
+                const auto actual = body.root->GetColumnBindings();
+                if (!materialized_bindings.empty() && materialized_bindings != actual) {
+                    // Passthrough operators expose their child's new order. Restore
+                    // the frozen output slots before applying a public result view.
+                    d::vector<d::unique_ptr<d::Expression>> expressions;
+                    for (const auto &binding : materialized_bindings) {
+                        const auto found = std::find(actual.begin(),actual.end(),binding);
+                        require(found != actual.end(), "mapped region lost a required output column");
+                        expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(
+                            body.root->types[found-actual.begin()],binding));
+                    }
+                    auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
+                    projection->children.push_back(std::move(body.root)); projection->ResolveOperatorTypes();
+                    body.root=std::move(projection);
+                }
                 d::Planner::VerifyPlan(*connection->context, body.root);
             });
             }
             result.fragment.sources = std::move(inputs);
         }
-        require(bool(body.root) && body.root->types.size() == request.output_schema.size(), "encoded output width differs");
+        require(bool(body.root) && body.root->types.size() == expected_schema.size(), "encoded output width differs");
         const auto types = public_types(body.root->types);
         body.names.clear(); body.types = body.root->types;
-        for (size_t i = 0; i < request.output_schema.size(); ++i) {
-            require(types[i] == request.output_schema[i].type, "encoded output type differs");
-            body.names.emplace_back(request.output_schema[i].name);
+        for (size_t i = 0; i < expected_schema.size(); ++i) {
+            require(types[i] == expected_schema[i].type, "encoded output type differs");
+            body.names.emplace_back(expected_schema[i].name);
         }
         if ((request.kind == p::PhysicalNodeKind::PartitionLocal && body.root->type == d::LogicalOperatorType::LOGICAL_FILTER) || request.kind == p::PhysicalNodeKind::Source || request.kind == p::PhysicalNodeKind::HashPartitionedJoin ||
             request.kind == p::PhysicalNodeKind::BroadcastJoin || request.kind == p::PhysicalNodeKind::SingleJoin) {
@@ -1115,6 +1217,23 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context, body.root);
             });
         }
+        if (request.public_result) {
+            connection->context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*connection->context);
+                d::LogicalPlanStatement statement(std::move(body.root));
+                auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+                bound.plan->ResolveOperatorTypes(); const auto bindings = bound.plan->GetColumnBindings();
+                d::vector<d::unique_ptr<d::Expression>> expressions;
+                for (auto source : result_slots)
+                    expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(bound.plan->types[source],bindings[source]));
+                auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
+                projection->children.push_back(std::move(bound.plan)); projection->ResolveOperatorTypes();
+                body.root = std::move(projection);
+                d::Planner::VerifyPlan(*connection->context,body.root);
+            });
+        }
+        body.types = body.root->types; body.names.clear();
+        for (const auto &field : request.output_schema) body.names.emplace_back(field.name);
         auto fragment = [&] {
             if (request.range) {
                 auto range = *request.range;
@@ -1206,6 +1325,7 @@ struct NativePlanningSession::Impl {
                 if (!public_schema->at(i).nullable && column.nullable)
                     unavailable("public NOT NULL output requires an unconnected expression proof");
                 column.name = public_schema->at(i).name;
+                column.nullable = public_schema->at(i).nullable;
             }
             contract.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), column.value});
         }

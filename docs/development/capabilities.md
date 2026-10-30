@@ -14,6 +14,10 @@
 
 `pg_resident --case physical-runtime-boundaries` 已通过普通 Parquet 主干的运行中取消、事务内超时、Worker 溢出和 Scalar 多行错误；检查错误后查询/Worker 活动清空与同连接复用。资源额度、其他取消时序、HDFS 停止回调和物理多机/恢复未由这些场景覆盖；详见[物理计划运行边界](../design/physical-plan.md#架构阶段收尾与后续事项)。
 
+公共结果描述现在与内部计算证明分开：终端可保留前端名称并安全拓宽 nullable，COUNT/常量的内部非空证明不被抹掉，中间边界和 Gateway 描述精确校验不变。`physical-result-contract` 的 7 个真实 PG 场景已通过；重复公开标签及一般 NOT NULL 证明仍未开放。
+
+显式 SlotBinding 已接通完整生产文件到消费者的列子集/重排，以及公共结果的列子集/重排；原生区域按 ValueId 重绑，删除仍被引用的值会拒绝。默认 LP 构造尚未自动计算最小列需求；闭合区域所需列、Range 恒等输入及 Union 共用源形状等限制仍保留。实际 Worker/合同证据见[列槽映射边界](../design/physical-plan.md#显式列槽映射的实现边界)。
+
 Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值/Cross 使用显式完整 SingleJoin，不作为其他节点的后备。
 
 完整聚合默认不拆状态。显式 `state_aggregates` 只选择已登记 export/combine/finalize 合同的 COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX；不能合并最终标量或混合状态签名，DISTINCT/FILTER/ORDER 不强拆。SUM BIGINT 的 HUGEINT 中间结果仍未接通，不把公开 NUMERIC 类型等同于内部 HUGEINT。
@@ -24,7 +28,7 @@ UnionAll 重编号并拼接各分支分区域，不 Gather、不去重；Distinc
 
 终端排序/TopN 的隐藏键可保留到最终投影后移除，公开结果不包含内部排序列；完整排序键在终端投影输入侧实现，不按可见前缀重新排序。非终端隐藏键裁剪仍明确拒绝。
 
-保留缺口包括重复公开列名/非恒等结果映射、非终端隐藏排序键裁剪、动态/百分比切片、WITH TIES、未证明的公开 NOT NULL、复杂 GroupingSets 来源/表达式、递归/相关物化 CTE、一般 LATERAL/跨 Task Apply，以及未登记的中间类型。动态/存储侧过滤和非缺省扫描大小策略未恢复。自有优化器保持空接口，不恢复自动成本策略、AQE 或窄链融合。
+保留缺口包括重复公开列名、非终端隐藏排序键裁剪、动态/百分比切片、WITH TIES、未证明的公开 NOT NULL、复杂 GroupingSets 来源/表达式、递归/相关物化 CTE、一般 LATERAL/跨 Task Apply，以及未登记的中间类型。动态/存储侧过滤和非缺省扫描大小策略未恢复。自有优化器保持空接口，不恢复自动成本策略、AQE 或窄链融合。
 
 以下表格是表达式/转换/Worker 的语义与源码目录，须与上述新链准入条件共同解释，不能将某个转换器存在或历史验证记录视为其所有组合已通过新物理链。
 

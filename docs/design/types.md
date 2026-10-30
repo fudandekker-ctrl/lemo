@@ -86,6 +86,8 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 
 当前类型能力仍分散在公共校验、PG 映射、原生绑定及格式/结果适配中；尚无统一的逐类型/逐操作能力注册表。后续若收敛注册，须先明确谁维护来源、比较/Hash、状态编码与客户端能力，不改变既有语义或用一个“支持类型”布尔值替代整个链路。具体源码入口见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 
+公共结果描述可以比内部计算证明保守：例如 PG 表达式结果 nullable=true，而 COUNT 在内部已证明非空。`ResultContract` 保留这种公开视图，终端编码仅允许 nullable=false→true，内部 ValueId/类型/比较域/非空证明及中间输入输出不变；禁止无证明的反向收窄。该适配不引入新 kind，也不通过放松 Gateway 描述相等性解决差异。实现与验收见[公共结果边界](physical-plan.md#公共结果边界可空性与名称对齐)。
+
 ## 4. 为什么剩余类型暂不实现
 
 暂缓原因是表示/协议链路尚未闭合，不能据此认定 DuckDB 缺少这些类型。当前正常输入/Shuffle/输出链路使用Parquet；只验证DuckDB内存中的SELECT会漏掉落盘后的损失。固定版本的`runs/integer-types-validation/remaining-types-probe.json`（当前工作区未保留）及[原生类型清单](../work-items/duckdb-type-compute-source-review.md)是下面取舍的依据。

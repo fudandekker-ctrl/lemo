@@ -13,9 +13,11 @@ inline Schema physical_wire_schema(const Columns &columns) {
 struct FragmentInput {
     uint32_t port = 0;
     OutputRef producer;
-    Columns columns;
-    Schema schema;
+    Columns columns; // Consumer slots, addressed by target_ordinal.
+    Schema schema; // Full producer file Schema, addressed by source_ordinal.
     SortKeys ordering; // Required at this materialized input, in producer slots.
+    Columns source_columns;
+    std::vector<SlotBinding> bindings;
 };
 struct PhysicalBroadcastPorts {
     uint32_t build_port = 0, probe_port = 0;
@@ -31,6 +33,8 @@ struct FragmentRequest {
     std::optional<SourceId> source;
     std::optional<OrderSpec> synthetic_order;
     Schema output_schema;
+    bool public_result = false; // Only the selected result boundary may widen nullable.
+    std::vector<SlotBinding> result_bindings; // Node output slots -> public output slots.
     std::vector<NativeHashKey> partition_keys; // physical input port / zero-based slot.
     std::optional<PhysicalBroadcastPorts> broadcast;
     std::optional<NativeTopNContract> topn;

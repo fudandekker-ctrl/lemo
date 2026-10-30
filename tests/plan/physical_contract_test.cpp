@@ -72,7 +72,7 @@ p::EncodedPhysicalFragment fragment(const p::FragmentRequest &request) {
     value.partitioning.scope = NativePartitionScope::RowLocal;
     value.output_schema = request.output_schema;
     const auto port = request.source ? 0 : request.inputs.at(0).port;
-    const auto schema = request.source ? request.output_schema : request.inputs.at(0).schema;
+    const auto schema = request.source ? p::physical_wire_schema(request.node.outputs.front().columns) : request.inputs.at(0).schema;
     value.sources = {{1,"contract-input",schema}};
     encoded.ports = {{port,1}};
     return encoded;
@@ -146,6 +146,173 @@ void narrow_contract() {
     plan.stages.back().native_fragment->sources[0].schema[0].nullable=true;
     rejects([&]{validate_plan(plan);},"ordinary Narrow incorrectly permitted union nullability widening");
 }
+void public_result_contract() {
+    auto draft = narrow_plan();
+    const p::OutputRef root{p::NodeId(3),0};
+    auto contract = draft.plan().result();
+    contract.columns[0].nullable = true;
+    contract.columns[0].name = "public_count";
+    draft.set_result(contract);
+    draft.plan().validate();
+    check(!draft.plan().output(root).columns[0].nullable,
+        "public result widening changed the internal nonnull proof");
+    for (int mismatch=0;mismatch<4;++mismatch) {
+        auto incompatible = draft.clone();
+        auto changed = incompatible.plan().result();
+        if (mismatch==0) changed.columns[0].type={TypeKind::Double};
+        if (mismatch==1) changed.columns[0].value=p::ValueId(99);
+        if (mismatch==2) changed.columns[0].comparison.domain="another-domain";
+        if (mismatch==3) changed.columns[0].role=p::ValueRole::HiddenKey;
+        incompatible.set_result(std::move(changed));
+        rejects([&]{incompatible.plan().validate();},"public result relaxed a non-nullability contract");
+    }
+    const auto prepared = p::prepare_physical_plan(std::move(draft));
+    const auto partitioned = p::lower_physical_partitions(prepared,splits);
+    size_t public_requests = 0, internal_requests = 0;
+    const auto lowered = p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        check(!request.node.outputs.front().columns[0].nullable,
+            "result encoding changed internal physical output nullability");
+        if (request.public_result) {
+            ++public_requests;
+            check(request.node.id==root.node && request.output_schema[0].nullable &&
+                request.output_schema[0].name=="public_count",
+                "terminal request omitted public nullability or alias");
+            check(request.inputs.size()==1 && !request.inputs[0].schema[0].nullable,
+                "terminal public widening changed its input Schema");
+        } else {
+            ++internal_requests;
+            check(!request.output_schema[0].nullable,
+                "public result widening leaked into an intermediate output");
+        }
+        return fragment(request);
+    });
+    check(public_requests==1 && internal_requests==1,"public result marker is not terminal-only");
+    check(!prepared.plan().output(root).columns[0].nullable && prepared.plan().result().columns[0].nullable,
+        "public and internal result contracts were merged");
+    check(lowered.execution.stages.back().native_fragment->output_schema[0].nullable &&
+        !lowered.execution.stages.back().native_fragment->sources[0].schema[0].nullable,
+        "terminal fragment did not retain separate input and public output contracts");
+    validate_plan(lowered.execution);
+
+    p::DraftPhysicalPlan source_draft({p::PlanId(6),0},p::SessionId(6));
+    source(source_draft,1,false,2); result(source_draft,{p::NodeId(1),0});
+    auto source_result = source_draft.plan().result();
+    source_result.columns[0].nullable=true; source_result.columns[0].name="public_source";
+    source_draft.set_result(source_result);
+    const auto source_prepared = p::prepare_physical_plan(std::move(source_draft));
+    const auto source_partitioned = p::lower_physical_partitions(source_prepared,splits);
+    const auto source_lowered = p::lower_physical_stages(source_prepared,source_partitioned,
+        [&](const p::FragmentRequest &request) {
+            check(request.source && request.public_result && request.output_schema[0].nullable &&
+                request.output_schema[0].name=="public_source",
+                "Source root did not use the public result boundary");
+            auto encoded = fragment(request);
+            check(!encoded.fragment.sources[0].schema[0].nullable,
+                "Source root public widening changed the fixed input contract");
+            return encoded;
+        });
+    validate_plan(source_lowered.execution);
+
+    p::DraftPhysicalPlan nullable_draft({p::PlanId(7),0},p::SessionId(7));
+    source(nullable_draft,1,true,2); result(nullable_draft,{p::NodeId(1),0});
+    auto narrowed = nullable_draft.plan().result(); narrowed.columns[0].nullable=false;
+    nullable_draft.set_result(std::move(narrowed));
+    rejects([&]{nullable_draft.plan().validate();},"public result accepted unproved nullable narrowing");
+}
+p::DraftPhysicalPlan mapped_columns_plan(bool public_subset) {
+    p::DraftPhysicalPlan draft({p::PlanId(8),0},p::SessionId(8));
+    auto fields = columns(11,false);
+    fields[0].name = "number";
+    fields.push_back({p::ValueId(12),"label",{TypeKind::Varchar},true,p::ValueRole::Business,
+        {"contract:VARCHAR","",false,false}});
+    fields.push_back({p::ValueId(13),"measure",{TypeKind::Double},false,p::ValueRole::Business,
+        {"contract:DOUBLE","",false,true}});
+    p::FixedSource fixed;
+    fixed.id=p::SourceId(1); fixed.identity="mapped-column-source"; fixed.columns=fields;
+    fixed.ranges={{"/contract-only/mapped-first.parquet",{}},{"/contract-only/mapped-second.parquet",{}}};
+    draft.add_source(std::move(fixed));
+    p::NodeDescription source_node{p::NodeId(1),{},{{0,p::DatasetId(1),fields}},{},{}};
+    draft.add_node(std::make_unique<p::SourceNode>(source_node,p::SourceSpec{p::SourceId(1)}));
+    p::InputPort input;
+    input.port=0; input.producer={p::NodeId(1),0}; input.columns={fields[2],fields[0]};
+    input.bindings={{2,0,p::ValueId(13)},{0,1,p::ValueId(11)}};
+    const p::RegionRef region{p::SessionId(8),p::RegionId(1)};
+    p::NodeDescription node{p::NodeId(3),{input},{{0,p::DatasetId(3),input.columns}},{region},{}};
+    p::LocalRegionSpec spec; spec.steps={{p::LocalStepKind::Project,region}};
+    draft.add_node(std::make_unique<p::PartitionLocalNode>(node,spec));
+    p::ResultContract contract;
+    contract.root={p::NodeId(3),0};
+    contract.columns={fields[0]}; contract.columns[0].name="public_number";
+    contract.columns[0].nullable=true;
+    contract.bindings={{1,0,p::ValueId(11)}};
+    if (!public_subset) {
+        contract.columns.push_back(fields[2]); contract.columns[1].name="public_measure";
+        contract.bindings.push_back({0,1,p::ValueId(13)});
+    }
+    draft.set_result(std::move(contract));
+    return draft;
+}
+void mapped_columns_contract() {
+    for (const bool public_subset : {false,true}) {
+        auto draft=mapped_columns_plan(public_subset);
+        draft.plan().validate();
+        for (int mismatch=0;mismatch<4;++mismatch) {
+            rejects([&] {
+                auto invalid=draft.clone();
+                const auto &node=dynamic_cast<const p::PartitionLocalNode &>(invalid.plan().node(p::NodeId(3)));
+                auto description=node.description();
+                auto &input=description.inputs[0];
+                if (mismatch==0) input.bindings.pop_back();
+                if (mismatch==1) input.bindings[0].value=p::ValueId(99);
+                if (mismatch==2) input.columns[1].type={TypeKind::Double};
+                if (mismatch==3) input.bindings[0].source_ordinal=5;
+                std::vector<p::PhysicalNodePtr> replacements;
+                replacements.push_back(std::make_unique<p::PartitionLocalNode>(description,node.parameters()));
+                invalid.replace_nodes(std::move(replacements));
+            },"mapped input accepted an incomplete or incompatible binding");
+        }
+        const auto prepared=p::prepare_physical_plan(std::move(draft));
+        const auto partitioned=p::lower_physical_partitions(prepared,splits);
+        bool checked=false;
+        const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if (request.node.id==p::NodeId(3)) {
+                checked=true;
+                const auto &input=request.inputs.at(0);
+                check(input.schema.size()==3 && input.source_columns.size()==3 && input.columns.size()==2,
+                    "consumer projection replaced the full producer file Schema");
+                check(input.schema[0].type.kind==TypeKind::BigInt && input.schema[1].type.kind==TypeKind::Varchar &&
+                    input.schema[2].type.kind==TypeKind::Double,
+                    "mapped input changed producer file column order");
+                check(input.bindings.size()==2 && input.bindings[0].source_ordinal==2 &&
+                    input.bindings[0].target_ordinal==0 && input.bindings[1].source_ordinal==0 &&
+                    input.bindings[1].target_ordinal==1,
+                    "consumer slot subset/permutation was not carried to encoding");
+                check(input.columns[0].value==p::ValueId(13) && input.columns[1].value==p::ValueId(11),
+                    "consumer target slots lost their ValueIds");
+                const size_t width=public_subset?1:2;
+                check(request.public_result && request.output_schema.size()==width && request.result_bindings.size()==width,
+                    "public result subset/permutation was not carried to encoding");
+                check(request.result_bindings[0].source_ordinal==1 && request.result_bindings[0].target_ordinal==0 &&
+                    request.output_schema[0].type.kind==TypeKind::BigInt && request.output_schema[0].nullable &&
+                    request.output_schema[0].name=="public_number",
+                    "public first slot did not select and safely widen its internal source");
+                if (!public_subset)
+                    check(request.result_bindings[1].source_ordinal==0 && request.result_bindings[1].target_ordinal==1 &&
+                        request.output_schema[1].type.kind==TypeKind::Double && !request.output_schema[1].nullable &&
+                        request.output_schema[1].name=="public_measure",
+                        "public result permutation changed its second source contract");
+            }
+            return fragment(request);
+        });
+        check(checked,"mapped consumer was never encoded");
+        validate_plan(lowered.execution);
+        const auto &terminal=*lowered.execution.stages.back().native_fragment;
+        check(terminal.sources[0].schema.size()==3 && terminal.output_schema.size()==(public_subset?1u:2u),
+            "terminal fragment confused producer storage width and public result width");
+        check(!prepared.plan().output({p::NodeId(3),0}).columns[1].nullable,
+            "public mapping overwrote an internal nonnull proof");
+    }
+}
 void terminal_projection_contract() {
     p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));
     source(draft,1,false,2);
@@ -183,8 +350,8 @@ void terminal_projection_contract() {
 } // namespace
 int main() {
     try {
-        union_contract(); repeated_branch_contract(); narrow_contract(); terminal_projection_contract();
-        std::cout << "PASS physical UnionAll, Narrow isolation and terminal projection order contracts\n";
+        union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); terminal_projection_contract();
+        std::cout << "PASS physical UnionAll, Narrow isolation, public result, slot mapping and terminal projection contracts\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
