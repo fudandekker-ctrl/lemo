@@ -2,15 +2,15 @@
 
 ## 1. 状态、目标与范围
 
-状态：**28 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有优化器仍原样返回，不新增 AQE、成本选择、窄链融合或上游算法。
+状态：**W01～W07 架构切换阶段已完成；28 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有优化器仍原样返回，不新增 AQE、成本选择、窄链融合或上游算法。
 
-核对环境为 macOS ARM64 / Debug、本机两个注册 Worker；源码为 `0c2ab89` 后的算子接通改动。实际证据由统一 runner 的 `native_physical_pipeline`、`native_physical_contract` 和 `pg_resident --case physical-operators-first-batch` 提供。协议描述测试使用不执行的片段工厂，不能替代查询结果；原 PG 首批入口另由 `physical-pipeline` 覆盖。没有物理多机、故障恢复、完整 SQL 或全部旧测试通过的结论。
+核对环境为 macOS ARM64 / Debug、本机两个注册 Worker；已提交实现基线为 `2098137`（`codex/physical-plan`）；该提交未合入 main，未推送。实际证据由统一 runner 的 `native_physical_pipeline`、`native_physical_contract` 和 `pg_resident --case physical-operators-first-batch` 提供。协议描述测试使用不执行的片段工厂，不能替代查询结果；原 PG 首批入口另由 `physical-pipeline` 覆盖。没有物理多机、故障恢复、完整 SQL 或全部旧测试通过的结论。
 
 目标是在 DuckDB LogicalPlan 与已有 Stage/Task 之间建立显式、完整、可校验的分布式 PhysicalPlan，将散落的物理决策收敛到这一层。沿现有 Dataset/RDD 和原生片段能力演进，不从零重写执行引擎。总体角色见[总体设计](README.md)，关系/字段/Dataset/RDD 的数据视角见[数据分层](data-description.md)，DuckDB 接入见[规划复用](duckdb-distributed-planning.md)。
 
-本改造采用一次性架构切换，以目标结构落地为完成标准。允许直接重做内部接口、图/Task 编码和协议，放弃旧保存计划、历史 reader、混版本运行和中间版本可用性；不建设过渡兼容层或长期双路径。允许现有 SQL 能力、优化、AQE、恢复及其他交互暂时缺失，后续另设独立事项恢复，不作为本改造的阻塞门槛。该范围约束后续各工作包，实际代码定义与未接通状态见下方 W01 边界。
+本改造采用一次性架构切换，以目标结构落地为完成标准。允许直接重做内部接口、图/Task 编码和协议，放弃旧保存计划、历史 reader、混版本运行和中间版本可用性；不建设过渡兼容层或长期双路径。允许现有 SQL 能力、优化、AQE、恢复及其他交互暂时缺失，后续另设独立事项恢复，不作为本改造的阻塞门槛。该范围约束后续各工作包，实际实现和参数限制见下方实现表。
 
-本轮只预留自有优化器空接口，不实现任何可选优化规则；DuckDB 自带关系优化保留。首期不新增复杂优化器：不新增成本搜索、Join 重排、通用表达式等价推理、自动子图物化、跨查询缓存或新的 AQE 策略。DuckDB 关系规划和节点内计算职责保留。下文的类型、输入域、分区、状态和顺序合同描述目标架构应表达的语义，不要求此次完成全部行为恢复或运行证明。
+自有优化器只预留空接口，不实现任何可选优化规则；DuckDB 自带关系优化保留。首期不新增复杂优化器：不新增成本搜索、Join 重排、通用表达式等价推理、自动子图物化、跨查询缓存或新的 AQE 策略。DuckDB 关系规划和节点内计算职责保留。下文的类型、输入域、分区、状态和顺序合同描述目标架构应表达的语义，不要求此次完成全部行为恢复或运行证明。
 
 ### 当前实现与验证边界
 
@@ -39,6 +39,29 @@
 RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支和复制输入；验证器按物理 kind/角色核对，不由分区数量猜测。Union 仅允许 nullable false→true，且字段身份、名称、类型和逐组覆盖必须匹配；普通 Narrow 仍精确保留分区和 Schema。Range 的 Gather/Broadcast/Range Exchange 落实到已选生产输出布局，以保存 Bounds/Route 对同一数据袋的证明，不合并计算区域。
 
 旧 split/stage/partial 直接 Stage 分派、属性准备/Exchange 复用规则和历史保存计划编译入口保持删除。现存 LocalPlan、Dataset/RDD、Worker codec、调度/恢复及旧 AQE 辅助消费者不作为新查询后备。旧测试中仍有已删除接口引用，不从具名聚焦通过外推旧测试全集可编译。
+
+### 架构阶段收尾与后续事项
+
+| 工作包 | 完成边界 |
+|---|---|
+| W01 | 28 类节点、typed Spec、身份/列槽模型、visitor 和结构校验 |
+| W02 | 原生 session、Region 模板、字段/代理绑定及受控编码生命周期 |
+| W03 | 确定性节点构造和必要的 Exchange/Sort 合同满足；优化器为空接口 |
+| W04 | 固定来源、分区域、窄/宽/联合/复制读取与覆盖校验 |
+| W05 | 所选物理节点的 Stage/Task 展开、原生片段编码和端口映射 |
+| W06 | PG/CLI NativeQuery 生产入口接入统一物理链 |
+| W07 | 旧直接 Stage 分派及查询后备退出；独立消费者不作为后备 |
+
+以上完成指架构和选定实现接通，并有开头所列代表性证据；不包含所有参数/类型组合、完整旧测试迁移或生产验证。后续缺口按下表单独推进，不重新算作 W01/W02 未完成，也不授权合并 main。
+
+| 后续事项 | 范围和完成证据 | 状态 |
+|---|---|---|
+| 类型与输出合同 | HUGEINT 中间结果、重复列名/列槽映射和未证明的 NOT NULL；保留值域/溢出语义，补对应合同与 PG 场景 | 未启动 |
+| 算子组合 | 多层 Join/聚合/排序、CTE 多消费者、集合/窗口、GroupingSets/HAVING 等；按具体失败确定最小恢复范围 | 未启动 |
+| 运行边界 | 取消、资源限制、错误传播、输出失效，以及独立的物理多机/恢复证据 | 未启动 |
+| 可选优化 | 自有规则、成本选择、AQE、窄链融合 | 延后，未启动 |
+
+具体已知支持与拒绝仍由上方实现表及[能力矩阵](../development/capabilities.md)维护，不在后续事项中另抄一套能力清单。架构收尾仅复用既有验证证据，文档变更不触发引擎回归。
 
 ### 1.1 两个独立完成标准
 
