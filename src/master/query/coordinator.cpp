@@ -202,6 +202,9 @@ struct NetworkCoordinator::Impl {
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
             dispatch_fence.run(submit, [this] { check_cancelled(); });
         };
+        callbacks.acquire_dispatch = [this] {
+            return dispatch_fence.try_acquire([this] { check_cancelled(); });
+        };
         callbacks.select_fenced = [this](const std::function<void()> &select) {
             std::unique_lock<std::mutex> lock(terminal_mutex, std::try_to_lock);
             if (!lock) return false;

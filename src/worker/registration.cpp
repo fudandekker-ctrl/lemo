@@ -33,68 +33,103 @@ struct WorkerRegistration::Impl {
             const auto jitter=[&](int low,int high) { return std::chrono::milliseconds(std::uniform_int_distribution<int>(low,high)(random)); };
             unsigned failures=0,status_failures=0;int heartbeat_interval=interval;
             auto next_heartbeat=std::chrono::steady_clock::now()+jitter(0,std::min(interval,2000)),retry_status=next_heartbeat;
+            std::future<wire::WorkerRegistrationResponse> registering;
+            std::future<wire::Ack> reporting, sending_status;
+            uint64_t report_revision = 0;
+            std::string report_update, status_registration;
+            std::vector<TaskStatusUpdate> status_batch;
+            const auto ready=[](auto &future) {
+                return future.valid() && future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            };
+            const auto notify=[value=signal] { value->notify(); };
             while (true) {
                 { std::lock_guard<std::mutex> lock(signal->mutex); if (signal->stopping) break;signal->notified=false; }
-                if(std::chrono::steady_clock::now()>=next_heartbeat)try {
-                    const auto resource_revision=worker.resource_revision();
-                    const auto update_id=worker.resource_update_id();
-                    bool report_confirmed=false;
-                    ClusterClient client(coordinator,1000);
-                    if (registration.empty()) {
-                        const auto response=client.register_worker(worker_id,incarnation,endpoint);
+                if (ready(registering) || ready(reporting)) try {
+                    if (registering.valid()) {
+                        const auto response=registering.get();
                         auto next=response.registration();const auto lease=response.lease_ms();
                         require(!next.empty() && lease>=500 && lease<=3600000,"invalid registration reply");
                         heartbeat_interval=std::min(interval,std::max(50,static_cast<int>(lease/4)));
                         registration=std::move(next);worker.set_cluster_registration(registration);
                     } else {
-                        wire::HeartbeatReportRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
-                        *request.mutable_inventory()=protobuf::to_wire(worker.inventory_value());
-                        const auto response=client.call<wire::Ack>(request,&wire::Cluster::Stub::HeartbeatReport).state();
+                        const auto response=reporting.get().state();
                         if (response=="reregister") {
                             registration.clear();worker.set_cluster_registration("");failures=0;
                             throw std::runtime_error("master fenced membership; register again");
                         }
-                        require(response=="accepted","invalid heartbeat reply");report_confirmed=true;
+                        require(response=="accepted","invalid heartbeat reply");
+                        worker.confirm_resource_revision(report_revision,registration,report_update);
                     }
-                    // A duplicate register reply can refer to an earlier
-                    // inventory. Only the acknowledged report proves that the
-                    // current resources/update fence reached this master.
-                    if (report_confirmed) worker.confirm_resource_revision(resource_revision,registration,update_id);
                     failures=0;
                     next_heartbeat=std::chrono::steady_clock::now()+jitter(std::max(1,heartbeat_interval*4/5),std::max(1,heartbeat_interval*6/5));
                 } catch (const std::exception &) {
-                    // A missing ACK is not a revoked registration. Keep its
-                    // identity and pending notices until an explicit fence.
+                    // Missing ACK retains membership and pending status identities.
                     failures=std::min(failures+1,8u);
                     const int ceiling=static_cast<int>(std::min<int64_t>(30000,int64_t(std::max(heartbeat_interval,250))<<(failures-1)));
                     next_heartbeat=std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling);
                 }
+                if (ready(sending_status)) try {
+                    require(sending_status.get().state()=="accepted","invalid task status acknowledgement");
+                    if (registration==status_registration) worker.acknowledge_task_status(status_registration,status_batch);
+                    status_failures=0;
+                    if(status_batch.size()==64)signal->notify();
+                } catch (const std::exception &) {
+                    status_failures=std::min(status_failures+1,6u);
+                    const int ceiling=std::min(5000,std::min(interval,100)*(1<<status_failures));
+                    retry_status=std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling);
+                }
+                if (!registering.valid() && !reporting.valid() && std::chrono::steady_clock::now()>=next_heartbeat) try {
+                    ClusterClient client(coordinator,1000);
+                    if (registration.empty()) {
+                        wire::WorkerRegistrationRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);
+                        request.mutable_endpoint()->set_host(endpoint.host);request.mutable_endpoint()->set_port(endpoint.port);
+                        registering=client.call_lifecycle_async<wire::WorkerRegistrationResponse>(std::move(request),
+                            [](auto &stub,auto *context,auto *request,auto *response,auto done) {
+                                stub.async()->RegisterWorker(context,request,response,std::move(done));
+                            },notify);
+                    } else {
+                        report_revision=worker.resource_revision();report_update=worker.resource_update_id();
+                        wire::HeartbeatReportRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
+                        *request.mutable_inventory()=protobuf::to_wire(worker.inventory_value());
+                        reporting=client.call_lifecycle_async<wire::Ack>(std::move(request),
+                            [](auto &stub,auto *context,auto *request,auto *response,auto done) {
+                                stub.async()->HeartbeatReport(context,request,response,std::move(done));
+                            },notify);
+                    }
+                }
+                catch (const std::exception &) {
+                    next_heartbeat=std::chrono::steady_clock::now()+jitter(heartbeat_interval,heartbeat_interval*2);
+                }
                 bool pending_retry=false;
-                if(!registration.empty()) {
-                    const auto updates=worker.task_status_updates(registration);
-                    if(!updates.empty()) {
-                        if(std::chrono::steady_clock::now()>=retry_status) {
-                        try {
+                if (!sending_status.valid() && !registration.empty()) try {
+                    auto updates=worker.task_status_updates(registration);
+                    if (!updates.empty()) {
+                        if (std::chrono::steady_clock::now()>=retry_status) {
+                            status_registration=registration;status_batch=std::move(updates);
                             wire::TaskStatusUpdatesRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
-                            for(const auto &update:updates)*request.add_updates()=protobuf::to_wire(update);
-                            require(ClusterClient(coordinator,1000).call<wire::Ack>(request,&wire::Cluster::Stub::TaskStatusUpdates).state()=="accepted","invalid task status acknowledgement");
-                            worker.acknowledge_task_status(registration,updates);status_failures=0;
-                            if(updates.size()==64)signal->notify();
-                        }catch(const std::exception &) {
-                            // A lost acknowledgement may follow successful delivery.
-                            // Retain the same revisions; never replay a Task submit.
-                            status_failures=std::min(status_failures+1,6u);
-                            const int ceiling=std::min(5000,std::min(interval,100)*(1<<status_failures));
-                            retry_status=std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling);pending_retry=true;
-                        }
+                            for(const auto &update:status_batch)*request.add_updates()=protobuf::to_wire(update);
+                            sending_status=ClusterClient(coordinator,1000).call_lifecycle_async<wire::Ack>(std::move(request),
+                                [](auto &stub,auto *context,auto *request,auto *response,auto done) {
+                                    stub.async()->TaskStatusUpdates(context,request,response,std::move(done));
+                                },notify);
                         } else pending_retry=true;
                     }
                 }
-                const auto deadline=pending_retry?std::min(next_heartbeat,retry_status):next_heartbeat;
+                catch (const std::exception &) {
+                    retry_status=std::chrono::steady_clock::now()+std::chrono::milliseconds(std::min(interval,1000));
+                    pending_retry=true;
+                }
+                auto deadline=std::chrono::steady_clock::time_point::max();
+                if (!registering.valid() && !reporting.valid()) deadline=next_heartbeat;
+                if (pending_retry) deadline=std::min(deadline,retry_status);
                 std::unique_lock<std::mutex> lock(signal->mutex);
                 signal->wake.wait_until(lock,deadline,[this] { return signal->stopping || signal->notified; });
                 if(signal->stopping)break;
             }
+            // Callbacks only own Signal; drain before the registration owner exits.
+            if (registering.valid()) registering.wait();
+            if (reporting.valid()) reporting.wait();
+            if (sending_status.valid()) sending_status.wait();
         });
     }
     ~Impl() {

@@ -19,7 +19,25 @@
 
 采用框架的 HTTP/2、多路复用、deadline、流控和取消；保留项目有界业务工作池、artifact reader、配额、身份检查和未知结果核对。阻塞磁盘/角色操作不放入 callback reactions。zlib 采用固定源码的 RENAME_ZCONF=OFF 保持共享源码只读，并向其目标传递上游检测的 Z_HAVE_UNISTD_H，等价于生成配置头的功能宏；不改依赖源码。没有引入框架自动业务重试，没有将流结束等同于任务终止或结果提交。
 
-尚未证明：跨平台与物理多机性能、TLS、任意混合版本升级、初始化后未 exec 子进程调用安全、gRPC 内部全部资源的全局硬上限。此次不声称迁移 Spark RPC 或 Shuffle 实现；采用的是 gRPC 自身通信机制。
+尚未证明：跨平台与物理多机性能、TLS、任意混合版本升级、初始化后未 exec 子进程调用安全、gRPC 内部全部资源的全局硬上限。底层采用 gRPC 自身通信机制；异步控制只适配下节所列 Spark 组织方式，不声明迁移其完整 RPC 或 Shuffle 实现。
+
+## 异步控制调用的源码对照与适配
+
+基线 `7a2a356` 的托管调度通过 `AsyncWorkPool` 包装同步 `NetworkClient`，控制线程不等待，但每个远端响应占用一个工作线程；所有 unary 还共用进程级 128 个等待额度。Worker 注册线程依次等待心跳与状态通知。此处只迁移托管任务通信和 Worker 主动成员通信，保留 PG、Catalog、CLI、直接节点探测、Registry 清理和结果文件读取的现有同步入口，不声明所有调用已经异步化。
+
+实际检查的 Spark 上游为 `v4.0.1`：
+
+- [NettyRpcEnv.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rpc/netty/NettyRpcEnv.scala) 的 `postToOutbox/askAbortable`、按地址 Outbox、超时完成，以及独立文件下载 factory。
+- [Outbox.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rpc/netty/Outbox.scala) 的 `RpcOutboxMessage.sendWith/onTimeout/onAbort` 与连接等待、发送队列；[TransportClientFactory.java](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java) 的按对端 client pool；[TransportClient.java](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClient.java) 的异步 `sendRpc`。
+- [Dispatcher.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rpc/netty/Dispatcher.scala)、`Inbox.scala`、`MessageLoop.scala` 的 endpoint 邮箱、共享/独立消息循环；[NettyRpcEnvSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/rpc/netty/NettyRpcEnvSuite.scala) 的端点与消息测试。未运行 Spark 测试，不将其结果作为本项目证据。
+
+实际检查固定 gRPC `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6` 的 `examples/cpp/helloworld/greeter_callback_client.cc`、`include/grpcpp/support/client_callback.h::CallbackUnaryCallImpl` 和 `test/cpp/end2end/client_callback_end2end_test.cc` 的 `CancelRpcBeforeStart`、`UnaryReactor` 与取消终态测试。采用生成 stub 的 `async()` unary 调用，所有请求/响应/context 存活至完成回调；deadline 仍表示未知，不表示服务端动作回滚。
+
+适配保留 gRPC 的连接就绪队列、HTTP/2 和重连，没有复制 Spark 的 Netty 运行时或无界 LinkedList。每端点/类别及每进程/类别有明确在途上限，满时发送前拒绝；普通控制、生命周期和文件分 channel。数值和接口契约只维护于[transport](../reference/protocols/transport.md)，这些上限尚不是容量校准结论。
+
+调度回调只交付 Future、固定 Attempt 的邮箱事件和唤醒提示，状态应用、资源释放与输出选择仍在原控制线程。提交回执丢失时只重试同一请求一次；每次调用都非阻塞尝试取得 `DispatchFence` 共享许可，终态锁忙时按 Busy 延后，许可保留到回执完成，取消关闭入口并排空许可，因此不能在取消已接受后重新开始发送。查询 detach 等待所属异步 Future；未知取消和未知终止仍保留远端占用可能性。Worker 注册线程独立推进心跳与通知 Future，旧注册的通知 ACK 不确认新注册的数据；关闭时排空最多一个注册/心跳及一个通知调用。
+
+直接组件验证包括：128 个挂起请求时同对端生命周期和其他对端继续工作、超额发送前拒绝、deadline 后额度复用、12 个查询同时挂起发送而不耗尽 8 个工作线程、同请求重试、Busy/非法 ACK 分类、关闭围栏拒绝发送及取消排空。真实 Coordinator 取消与网络/成员交接由对应注册入口验收；最终实际运行结果应以 runner 报告为准，不从上述测试清单推断通过。未验证物理多机容量、TLS 或所有 gRPC 内部缓冲的总内存上限。
 
 ## 类型化业务接口与输入完整性
 

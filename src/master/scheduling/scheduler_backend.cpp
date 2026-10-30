@@ -133,4 +133,19 @@ std::function<void()> NetworkSchedulerBackend::send_cancel(size_t index, TaskIde
     const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
     return [node, timeout, identity = std::move(identity)] { NetworkClient(node.endpoint, timeout).cancel(node.incarnation, identity); };
 }
+std::future<int> NetworkSchedulerBackend::submit_async(size_t index, const RemoteTask &task,
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
+    const auto node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).submit_async(node.incarnation, task, std::move(acquire), std::move(completed));
+}
+std::future<RemoteStatus> NetworkSchedulerBackend::status_async(size_t index, const TaskIdentity &identity,
+    std::function<void()> completed) {
+    const auto node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).status_async(node.incarnation, identity, std::move(completed));
+}
+std::future<RemoteStatus> NetworkSchedulerBackend::retire_async(size_t index, const TaskIdentity &identity,
+    bool fetch_status, std::function<void()> completed) {
+    const auto node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).retire_async(node.incarnation, identity, fetch_status, std::move(completed));
+}
 } // namespace cspark

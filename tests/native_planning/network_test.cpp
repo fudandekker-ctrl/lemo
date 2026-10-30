@@ -2924,6 +2924,31 @@ void run(const fs::path &executable,const fs::path &root) {
         try {validate_task_spec(produce.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),produce);}
         catch(const WorkerCapabilityError &){rejected=true;}
         require(rejected,"old Worker accepted a native fragment");
+        std::atomic<unsigned> completed{0}, acquired{0};
+        auto pending = NetworkClient(old.endpoint()).submit_async(old.incarnation(), produce,
+            [&] { ++acquired; return std::make_shared<int>(1); }, [&] { ++completed; });
+        rejected = false;
+        try { (void)pending.get(); } catch (const WorkerCapabilityError &) { rejected = true; }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!completed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        require(rejected && completed == 1 && acquired == 0,
+            "async native capability rejection lost completion or acquired dispatch");
+    }
+    {
+        NetworkServer busy({"127.0.0.1",0},"127.0.0.1",root/"inventory-busy-worker");
+        WorkerFixture busy_rpc(busy,[](uint8_t command,const std::string &) {
+            require(command==worker_rpc::inventory_command,"busy Inventory dispatched native SubmitTask");
+            return RpcResponse{3,"inventory temporarily busy"};
+        });
+        busy.start();
+        std::atomic<unsigned> completed{0}, acquired{0};
+        auto pending = NetworkClient(busy.endpoint()).submit_async(busy.incarnation(), produce,
+            [&] { ++acquired; return std::make_shared<int>(1); }, [&] { ++completed; });
+        const auto outcome = pending.get();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!completed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        require(outcome == 1 && completed == 1 && acquired == 0,
+            "busy native Inventory lost retryable outcome or acquired dispatch");
     }
     left.submit(first.incarnation,produce);left.submit(first.incarnation,produce);
     auto forged=produce;forged.spec.identity.stage_id=8;

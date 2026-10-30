@@ -213,6 +213,11 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
 std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     auto timer = control_timings_->measure(ControlTimings::SchedulerTurn);
     callbacks_.check_cancelled();
+    background_rpc_.erase(std::remove_if(background_rpc_.begin(), background_rpc_.end(), [](auto &work) {
+        if (!reply_ready(work)) return false;
+        try { work.get(); } catch (...) {}
+        return true;
+    }), background_rpc_.end());
     background_.erase(std::remove_if(background_.begin(), background_.end(), [](auto &work) {
         if (!reply_ready(work)) return false;
         try { work.get(); } catch (...) {} // Optional diagnostics cannot change execution.
@@ -313,6 +318,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
     return events;
 }
 void TaskSchedulerQuery::drain_work() {
+    for (auto &work : background_rpc_) if (work.valid()) work.wait();
     for (auto &work : background_) if (work.valid()) work.wait();
     for (auto &entry : task_sets_) for (auto &task : entry.second->tasks_) {
         if (task.preparing.valid()) task.preparing.wait();

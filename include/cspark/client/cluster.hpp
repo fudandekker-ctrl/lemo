@@ -6,13 +6,30 @@
 #include "cspark/protocol/result_batch.hpp"
 #include "cspark/protocol/write_result.hpp"
 #include <transport.grpc.pb.h>
+#include <future>
 namespace cspark {
 class ClusterClient : public RpcClient {
 public:
     using RpcClient::RpcClient;
+    template<class Response, class Request, class Start>
+    std::future<Response> call_lifecycle_async(Request request, Start start, std::function<void()> completed = {}) {
+        auto reply = std::make_shared<std::promise<Response>>();
+        auto result = reply->get_future();
+        try {
+            invoke_rpc_async<Response, wire::Cluster::Stub>(endpoint_, timeout_ms_, std::move(request), std::move(start),
+                [reply, completed](Response response, std::exception_ptr error) {
+                    if (error) reply->set_exception(error); else reply->set_value(std::move(response));
+                    try { if (completed) completed(); } catch (...) {}
+                }, transport_detail::RpcClass::Lifecycle);
+        } catch (...) {
+            reply->set_exception(std::current_exception());
+            try { if (completed) completed(); } catch (...) {}
+        }
+        return result;
+    }
     template<class Response,class Request,class Method>
-    Response call(const Request &request,Method method) {
-        return invoke_rpc<Response,wire::Cluster::Stub>(endpoint_,timeout_ms_,request,method);
+    Response call(const Request &request,Method method, transport_detail::RpcClass kind = transport_detail::RpcClass::Control) {
+        return invoke_rpc<Response,wire::Cluster::Stub>(endpoint_,timeout_ms_,request,method,kind);
     }
     std::string describe_native(const std::string &principal,const std::string &analysis);
     std::string explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan);

@@ -10,9 +10,8 @@ struct RpcLookupTrace {
     int64_t lock_wait_ms = -1, eviction_ms = -1, create_ms = -1;
     std::string evicted_endpoint;
 };
-std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data = false, RpcLookupTrace *trace = nullptr);
-void unary(const Endpoint &endpoint, int timeout_ms,
-    const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call);
+// Private diagnostic overload; the public data/lifecycle channel API is unchanged.
+std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle, RpcLookupTrace *trace);
 
 // gRPC objects are created lazily in the process that makes the call. PG's
 // postmaster never initializes this runtime; backend helpers run after fork.

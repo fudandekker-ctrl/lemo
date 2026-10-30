@@ -44,10 +44,10 @@ QueryStatus ClusterClient::query_status(const std::string &id) {
 }
 wire::QueryArtifact ClusterClient::query_artifact(const std::string &id) {return call<wire::QueryArtifact>(query_id(id),&wire::Cluster::Stub::QueryArtifact);}
 bool ClusterClient::cancel_query(const std::string &id) {
-    const auto state=call<wire::Ack>(query_id(id),&wire::Cluster::Stub::CancelQuery).state();
+    const auto state=call<wire::Ack>(query_id(id),&wire::Cluster::Stub::CancelQuery, transport_detail::RpcClass::Lifecycle).state();
     wire_text::require(state=="accepted" || state=="terminal","invalid cancel acknowledgement");return state=="accepted";
 }
-void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery),"released");}
+void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery, transport_detail::RpcClass::Lifecycle),"released");}
 std::vector<BoundPlan> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources) {
     wire::ReadContextRequest request;request.set_principal(principal);for(const auto &source:sources)request.add_sources(source);
     const auto response=call<wire::ReadContextResponse>(request,&wire::Cluster::Stub::ReadContext);
@@ -75,7 +75,7 @@ wire::FetchBatchResponse ClusterClient::fetch_batch(const std::string &id,const 
 }
 void ClusterClient::close_result(const std::string &id,const std::string &cursor) {
     wire::CloseResultRequest request;request.set_request_id(id);request.set_cursor_id(cursor);
-    accepted(call<wire::Ack>(request,&wire::Cluster::Stub::CloseResult),"closed");
+    accepted(call<wire::Ack>(request,&wire::Cluster::Stub::CloseResult, transport_detail::RpcClass::Lifecycle),"closed");
 }
 WriteResult ClusterClient::write_result(const std::string &id) {return protobuf::from_wire(call<wire::WriteResult>(query_id(id),&wire::Cluster::Stub::WriteResult));}
 std::string ClusterClient::diagnostics() {return call<wire::DiagnosticResponse>(wire::Empty{},&wire::Cluster::Stub::Diagnostics).text();}

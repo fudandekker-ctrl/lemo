@@ -43,6 +43,8 @@ Worker 每 Attempt 最多保留一个待确认的最新状态，sequence 非零�
 
 WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 28 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
 
+Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集。查询关闭确认可以先移除预留，活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。终态通知不替代 inventory，也不授权提前清空活动快照。
+
 资源配置 mode 为 shared/fixed，slots 1..64，threads/memory 正数；fixed 要求明确 spill 额度。在线更新保持 incarnation/registration，不清空未知预留；版本必须单调，更新中停止新预留，缩容可暂时保留超额真实占用。配置回执和恢复仍由 Worker 资源所有者管理。
 
 ## 大规模成员生命周期
