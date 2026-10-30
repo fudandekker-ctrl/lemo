@@ -25,11 +25,12 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
     writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids,port.layout==OutputLayout::Range,mode);
 }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
-std::vector<OutputFile> DuckDBShuffleWriter::finish() {
+std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes) {
     const auto written = writer_->finish();
     std::vector<OutputFile> result;
     for (size_t i = 0; i < written.size(); ++i) {
         const auto partition = partitioned_output(port_.layout) ? static_cast<uint32_t>(i) : port_.partition;
+        if (hashes) hashes->push_back(written[i].sha256);
         result.push_back({partition,committed_ / files_[i].filename(),written[i].rows,written[i].bytes,port_.port});
     }
     return result;

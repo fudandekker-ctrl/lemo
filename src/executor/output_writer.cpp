@@ -1,5 +1,6 @@
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/common/partition_rows.hpp"
+#include "output_fingerprint.hpp"
 #include <type_traits>
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
@@ -21,6 +22,7 @@ struct ParquetOutputWriter::Impl {
     d::Connection &connection;
     d::ThreadContext thread;
     d::ExecutionContext context;
+    std::unique_ptr<executor_detail::OutputFingerprintRegistration> fingerprints;
     d::CopyFunction function;
     d::unique_ptr<d::FunctionData> bind;
     struct Bucket {
@@ -98,8 +100,22 @@ struct ParquetOutputWriter::Impl {
         bind = function.copy_to_bind(*connection.context, input, names, types);
         if (buffered && (!function.prepare_batch || !function.flush_batch))
             throw std::runtime_error("incomplete Parquet batch callbacks");
+        owner.initialize_shared("output-fingerprint-v1",[&] {
+            if (owner.instance_->output_fingerprints_) return;
+            auto registry = std::make_shared<executor_detail::OutputFingerprintRegistry>();
+            d::FileSystem::GetFileSystem(*connection.context).RegisterSubSystem(
+                d::make_uniq<executor_detail::OutputFingerprintFileSystem>(registry));
+            owner.instance_->output_fingerprints_ = std::move(registry);
+        });
+        fingerprints = std::make_unique<executor_detail::OutputFingerprintRegistration>(
+            owner.instance_->output_fingerprints_,files,[this]{check_stopped();});
         buckets.resize(files.size());
         if (key) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
+    }
+    ~Impl() {
+        // Wake out-of-order admissions before DuckDB drains/aborts async IO
+        // during member destruction, including non-cancellation failures.
+        if (fingerprints) fingerprints->abort();
     }
     void check_stopped() const {
         owner.check_stopped();
@@ -205,10 +221,16 @@ struct ParquetOutputWriter::Impl {
             check_stopped();
             function.copy_to_finalize(*connection.context, *bind, *bucket.global);
             check_stopped();
-            result.push_back({bucket.rows, std::filesystem::file_size(files[index])});
+            const auto receipt = fingerprints->receipt(files[index]);
+            if (receipt.bytes != std::filesystem::file_size(files[index]))
+                throw std::runtime_error("output changed after fingerprint close");
+            result.push_back({bucket.rows,receipt.bytes,receipt.sha256});
             bucket.local.reset(); bucket.global.reset();
         }
         connection.Commit();
+        // Finalized files are ordinary readable local files, including while
+        // this writer object is still alive. No write handle remains here.
+        fingerprints.reset();
         finished = true;
         return result;
     }

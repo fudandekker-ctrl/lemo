@@ -22,7 +22,9 @@ bool supports_input_pipeline(const TaskSpec &spec) {
         if (!input.uri.empty() || input.empty || input.range) return false;
     return worker_detail::supports_input_pipeline(*spec.local_plan);
 }
-void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode) {
+void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode, std::vector<std::string> *hashes) {
+    if (hashes) hashes->clear();
+    std::vector<std::string> written_hashes;
     validate_task_spec(spec);
     if (pipeline && !supports_input_pipeline(spec)) throw std::invalid_argument("task does not support input pipeline");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
@@ -102,7 +104,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
                 bindings.push_back(std::move(binding));
             }
             manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
-                executor, temporary, committed, hdfs, pipeline, spec.table_output, mode);
+                executor, temporary, committed, hdfs, pipeline, spec.table_output, mode, &written_hashes);
         } else {
             manifest.outputs = worker_detail::execute_legacy_task(spec, executor, locations, temporary);
         }
@@ -123,6 +125,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
     // connection can still be alive; WorkerServer arbitrates success vs cancellation.
     fs::rename(temporary, committed);
     incomplete.published = true;
+    if (hashes) *hashes = std::move(written_hashes);
     std::cout << task_name(spec.identity) << " committed manifest=" << (committed / "manifest.txt") << '\n';
 }
 } // namespace cspark

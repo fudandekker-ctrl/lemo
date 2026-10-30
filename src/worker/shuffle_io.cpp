@@ -20,7 +20,7 @@ MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value
 }
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
-    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics) {
+    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes) {
     if (metrics) *metrics = {};
     check_cancelled();
     if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
@@ -28,12 +28,18 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     validate_result_layout(spec, manifest);
     std::vector<MaterializedShuffleBlock> blocks;
     std::map<uint32_t, std::vector<size_t>> ports;
+    if (!written_hashes.empty() && written_hashes.size() != manifest.outputs.size())
+        throw std::runtime_error("incomplete written output fingerprints");
     for (const auto &output : manifest.outputs) {
         if (output.path.parent_path() != spec.output_directory ||
             !std::filesystem::is_regular_file(std::filesystem::symlink_status(output.path)) ||
             std::filesystem::file_size(output.path) != output.bytes)
             throw std::runtime_error("materialized output missing or resized");
-        blocks.push_back({output.path, 0, output.bytes});
+        const auto hash = written_hashes.empty() ? fingerprint_local_file(output.path,check_cancelled).sha256 :
+            written_hashes.at(blocks.size());
+        if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw std::runtime_error("invalid written output fingerprint");
+        blocks.push_back({output.path, 0, output.bytes, false, hash});
     }
     if (mode == MaterializedShuffleMode::Direct || spec.operation != TaskOperation::LocalPlan || is_table_output(manifest)) return blocks;
     for (const auto &port : spec.output_ports) {
@@ -66,6 +72,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
                 throw std::runtime_error("Shuffle container size overflow");
             std::ifstream in(output.path, std::ios::binary);
             if (!in) throw std::runtime_error("cannot open Shuffle block");
+            FingerprintStream copied_hash;
             auto remaining = output.bytes;
             while (remaining) {
                 check_cancelled();
@@ -74,6 +81,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
                 if (in.gcount() != count) throw std::runtime_error("Shuffle block truncated during consolidation");
                 out.write(buffer, count);
                 if (!out) throw std::runtime_error("cannot write Shuffle container");
+                copied_hash.append(buffer,static_cast<size_t>(count));
                 if (metrics) {
                     if (static_cast<uint64_t>(count) > UINT64_MAX - metrics->copied_bytes)
                         throw std::runtime_error("Shuffle copy metric overflow");
@@ -82,7 +90,10 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
                 remaining -= static_cast<uint64_t>(count);
             }
             if (in.peek() != EOF) throw std::runtime_error("Shuffle block grew during consolidation");
-            blocks[index] = {committed / name, offset, output.bytes, true};
+            const auto receipt = copied_hash.finish();
+            if (receipt.sha256 != blocks[index].sha256)
+                throw std::runtime_error("Shuffle block changed during consolidation");
+            blocks[index] = {committed / name, offset, output.bytes, true, receipt.sha256};
             offset += output.bytes;
         }
         out.close();

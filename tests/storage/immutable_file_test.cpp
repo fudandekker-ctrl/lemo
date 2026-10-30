@@ -30,6 +30,14 @@ int main() {
         require(fs::create_directory(root), "test directory already exists");
         const auto source = root / "source", target = root / "published";
         std::string original(200000, 'a'); original[65536] = '\0';
+        cspark::FingerprintStream stream;
+        stream.append("a",1); stream.append(nullptr,0); stream.append("bc",2);
+        const auto streamed=stream.finish();
+        require(streamed.bytes==3 && streamed.sha256==cspark::fingerprint_bytes("abc").sha256,"incremental fingerprint mismatch");
+        bool closed=false;try {stream.append("x",1);}catch(const std::exception &){closed=true;}
+        require(closed,"finalized fingerprint accepted more bytes");
+        cspark::FingerprintStream empty;
+        require(empty.finish().sha256==cspark::fingerprint_bytes("").sha256,"empty stream fingerprint mismatch");
         write(source, "abc");
         require(cspark::fingerprint_local_file(source).sha256 ==
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 known vector mismatch");

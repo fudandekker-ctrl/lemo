@@ -52,6 +52,7 @@ endif()
 cspark_module(cspark_executor src/executor/executor.cpp src/executor/native_plan.cpp src/executor/result_stream.cpp src/executor/output_writer.cpp)
 target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_executor PUBLIC cspark_common "${DUCKDB_LIBRARY}" Threads::Threads)
+target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
 target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
 

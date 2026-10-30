@@ -11,7 +11,8 @@ std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vecto
     const std::vector<TaskOutputPort> &outputs, DuckDBExecutor &executor,
     const std::filesystem::path &temporary, const std::filesystem::path &committed,
     const std::shared_ptr<HdfsRangeBridge> &hdfs, const TaskInputPipeline &pipeline,
-    const std::optional<TableOutput> &table_output, PartitionWriteMode mode);
+    const std::optional<TableOutput> &table_output, PartitionWriteMode mode,
+    std::vector<std::string> *hashes = nullptr);
 std::vector<OutputFile> execute_legacy_task(const TaskSpec &spec, DuckDBExecutor &executor,
     const std::vector<std::string> &locations, const std::filesystem::path &temporary);
 } // namespace cspark::worker_detail

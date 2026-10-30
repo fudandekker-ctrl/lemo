@@ -56,7 +56,8 @@ def main():
                     continue
                 # The master uses the remote Worker client, never the Worker implementation.
                 client_api = source_owner == "master" and target == ROOT / "include/cspark/worker/client.hpp"
-                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api:
+                fingerprint_api = source_owner == "executor" and target == ROOT / "include/cspark/storage/immutable_file.hpp"
+                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.

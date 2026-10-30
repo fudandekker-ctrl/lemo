@@ -9,6 +9,28 @@
 #include "sha256.hpp"
 
 namespace cspark {
+struct FingerprintStream::Impl {
+    detail::Sha256 digest;
+    uint64_t bytes = 0;
+    bool finished = false;
+};
+FingerprintStream::FingerprintStream() : impl_(std::make_unique<Impl>()) {}
+FingerprintStream::~FingerprintStream() = default;
+void FingerprintStream::append(const void *data, size_t bytes) {
+    if (impl_->finished || bytes > UINT64_MAX - impl_->bytes || (bytes && !data))
+        throw std::invalid_argument("invalid fingerprint stream append");
+    auto input = static_cast<const char *>(data);
+    for (size_t offset = 0; offset < bytes;) {
+        const auto count = std::min<size_t>(65536, bytes-offset);
+        impl_->digest.update(input+offset,count); offset += count;
+    }
+    impl_->bytes += bytes;
+}
+FileFingerprint FingerprintStream::finish() {
+    if (impl_->finished) throw std::logic_error("fingerprint stream already finished");
+    impl_->finished = true;
+    return {impl_->bytes,detail::finish_hex(impl_->digest)};
+}
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 struct File {

@@ -21,6 +21,7 @@ struct MaterializedShuffleBlock {
     std::filesystem::path file;
     uint64_t offset = 0, bytes = 0;
     bool segmented = false;
+    std::string sha256;
 };
 // Called after local Task acceptance, before any remote artifact is published.
 // Direct preserves final bucket files without copying. Consolidated optionally
@@ -30,7 +31,8 @@ struct MaterializedShuffleBlock {
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
     MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
-    ShuffleMaterializationMetrics *metrics = nullptr);
+    ShuffleMaterializationMetrics *metrics = nullptr,
+    const std::vector<std::string> &written_hashes = {});
 
 class ShuffleFetchFailure : public std::runtime_error {
 public:

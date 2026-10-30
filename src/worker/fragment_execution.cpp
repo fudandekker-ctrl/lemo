@@ -18,7 +18,7 @@ std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vecto
     const std::vector<TaskOutputPort> &outputs, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
     const std::shared_ptr<HdfsRangeBridge> &hdfs, const TaskInputPipeline &pipeline,
-    const std::optional<TableOutput> &table_output, PartitionWriteMode mode) {
+    const std::optional<TableOutput> &table_output, PartitionWriteMode mode, std::vector<std::string> *hashes) {
     std::vector<OutputFile> result;
     for (const auto &port : outputs) {
         executor.check_stopped();
@@ -51,7 +51,7 @@ std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vecto
                 execute_bindings({{bindings.front().port, {input.path.string()}, false}});
             });
         } else execute_bindings(bindings);
-        const auto files = writer->finish();
+        const auto files = writer->finish(hashes);
         result.insert(result.end(), files.begin(), files.end());
     }
     executor.check_stopped();

@@ -800,9 +800,21 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 for (size_t i = 0; i < expected.outputs.size(); ++i) {
                     const auto &file = expected.outputs[i];
                     const auto &block = entry->output_blocks.at(i);
-                    const auto fingerprint = fingerprint_output_block(block,check);
-                    require(fingerprint.bytes == file.bytes, "output size changed");
-                    response.hashes.push_back(fingerprint.sha256);
+                    if (entry->request.publication || !entry->request.native_write.empty()) {
+                        // Opaque publication/confirmation keeps its original
+                        // digest ordering. Only immutable ordinary outputs use
+                        // the writer receipt without reading their payload.
+                        const auto fingerprint=fingerprint_output_block(block,check);
+                        require(fingerprint.bytes==file.bytes,"output size changed");
+                        response.hashes.push_back(fingerprint.sha256);
+                    } else {
+                        check();
+                        require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
+                            std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
+                            (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
+                        require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
+                        response.hashes.push_back(block.sha256);
+                    }
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -1125,6 +1137,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
         resource_record.close();
         require(bool(resource_record), "cannot record task resource settings");
+        std::vector<std::string> written_hashes;
         {
             // Attribute only unhidden pipeline wait to fetch. Keep the outer
             // attempt phases disjoint even though per-file reads overlap compute.
@@ -1147,7 +1160,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     consume(spec.inputs[i]);
                 });
             };
-            node->execute(spec, *executor, pipeline, write_mode);
+            node->execute(spec, *executor, pipeline, write_mode, &written_hashes);
         }
         auto result = accept_result(spec);
         if (!entry->request.native_write.empty()) {
@@ -1176,7 +1189,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<MaterializedShuffleBlock> blocks;
         {
             PhaseTimer phase{measurement.value.publication_ns};
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode);
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
