@@ -197,7 +197,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(base.table_id==target.snapshot->table_id && base.metadata_uri==target.snapshot->metadata_uri &&
                         base.schema==target.source_schema && base.revision==target.snapshot->snapshot_id,"fixed INSERT target changed");
                 cspark::InternalTableFormat{}.plan(base,cspark::LocalFileIO{});
-                auto plan=lower(statement.query,partitions,principal).plan;
+                auto plan=lower(statement.query,partitions,principal);
                 cspark::append_internal_table_sink(plan,base.schema);
                 return cspark::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {

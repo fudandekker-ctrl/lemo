@@ -2,9 +2,12 @@
 
 ## 1. 状态、目标与范围
 
-同步基线：本分支已合入本地 main `69d0ebc`（2026-10-30）。按 main 的清理结果，接口采用 `NativeQuery` / `validate_native_query`，不恢复 BoundPlan、raw SQL 或已删除的历史查询入口；新物理节点/属性/RDD/Stage 源码保留。同步只处理冲突及对应接口接线，未构建/测试，下述实现范围均不作为新基线运行证明。
+同步基线：本分支已合入本地 main `69d0ebc`（2026-10-30）。接口采用 `NativeQuery` / `validate_native_query`，不恢复 BoundPlan、raw SQL 或已删除的历史查询入口；新物理节点/属性/RDD/Stage 源码保留。
 
-状态：**W01～W07 首批源码已写入，普通 PG/CLI NativeQuery 编译入口已在源码中接入统一物理链；尚未编译、测试或部署验证**。静态基线为 2026-10-30 的 `9d51d3a38d64fa45fbeef89522f98d987c012797`，上述改动仍在当前 worktree，未提交。本文是分布式 PhysicalPlan 的唯一设计正文；源码接通不表示原 SQL 能力已恢复。
+状态：**W01～W07 首批源码及普通 PG/CLI NativeQuery 编译入口已接入统一物理链；生产目标已编译，首批 11 个场景已在 macOS ARM64 / Debug、本机两个注册 Worker 的聚焦夹具中运行通过**。源码基线为 `a222b2e` 加当前接线修复；统一 runner 的 `native_physical_pipeline` 覆盖读取、过滤、投影、Inner Hash Join、分组/全局聚合（SUM DOUBLE）、空读取/空全局聚合、排序、带 offset 的 Limit 和 Limit 0，结果与 DuckDB oracle 一致。真实 PG SQL 接入另通过 `pg_resident --case physical-pipeline` 的同类 11 个场景：常驻 PG Portal→生产 master→两个 join-worker，逐条比较值、列名和公开类型，并以 EXPLAIN 核对 native、禁用后备及显式物理计划标记。此证据不覆盖完整 SQL 能力、物理多机、故障恢复或全部旧测试。`SUM(BIGINT)` 因 HUGEINT 中间类型未接通仍明确拒绝，拒绝检查不算查询执行成功。以下各包的未构建描述保留其写入时的证据边界；当前验证状态以本段为准。本文是分布式 PhysicalPlan 的唯一设计正文。
+
+首次运行修复了复制逻辑树后缺少类型解析、事务内 TableFunction 构造重入上下文锁，以及独立 Join 区域输出投影 map 与实际 payload 宽度不一致。Join 边界保存原输出绑定，展开内部 payload 后显式投影回既定列槽；不按位置截断、不放宽 Schema 检查。依据固定 DuckDB v2.0.0 的 LogicalOperator::Copy/ResolveOperatorTypes、TableFunctionRelation/TryBindRelation、LogicalJoin 和 plan_projection.cpp，以及既有 fragment.cpp 的显式投影方式；未审计完整 Join 执行、spill 或恢复机制。
+
 
 目标是在 DuckDB LogicalPlan 与已有 Stage/Task 之间建立显式、完整、可校验的分布式 PhysicalPlan，将散落的物理决策收敛到这一层。沿现有 Dataset/RDD 和原生片段能力演进，不从零重写执行引擎。总体角色见[总体设计](README.md)，关系/字段/Dataset/RDD 的数据视角见[数据分层](data-description.md)，DuckDB 接入见[规划复用](duckdb-distributed-planning.md)。
 

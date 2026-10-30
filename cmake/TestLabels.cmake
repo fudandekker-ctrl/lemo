@@ -18,6 +18,7 @@ cspark_label_tests(core
   pg_adapter consumption result_cursor plan_service typed_execution  executor
   native_join_policy native_plan native_fragment native_analysis native_adaptive  native_source_layout task_protocol local_plan)
 cspark_label_tests(integration
+  native_physical_pipeline
   native_adaptive_network native_adaptive_skew_network
    native_join_network native_auto_join_network native_range_sort_network
   native_scan_policy native_scan_network
@@ -75,6 +76,7 @@ cspark_label_tests(storage
    immutable_file hdfs_transport hdfs_bridge s3_write  s3_scan
   iceberg_scan    )
 cspark_label_tests(plan
+  native_physical_pipeline
   native_query_contract
   native_insert_contract
   pg_native_insert native_table_output_network

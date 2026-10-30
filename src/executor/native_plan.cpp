@@ -108,7 +108,9 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
 namespace cspark {
 void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
     auto &native = *reinterpret_cast<duckdb::DataChunk *>(chunk);
-    if (native.ColumnCount() != schema.size()) throw std::runtime_error("native chunk schema width mismatch");
+    if (native.ColumnCount() != schema.size())
+        throw std::runtime_error("native chunk schema width mismatch: actual=" + std::to_string(native.ColumnCount()) +
+            " expected=" + std::to_string(schema.size()));
     for (size_t column = 0; column < schema.size(); ++column) {
         const auto &field = schema[column];
         if (native.data[column].GetType().ToString() != type_sql(field.type))

@@ -12,6 +12,7 @@
 #include "cspark/frontend/sql.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/native_query.hpp"
+#include "cspark/plan/source_binding.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include <set>

@@ -13,6 +13,7 @@
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -77,7 +78,11 @@ const p::PhysicalColumn &bound_column(const d::vector<d::ColumnBinding> &binding
     throw p::InvalidPhysicalPlan("native column reference is outside its declared input");
 }
 NativeLogicalPlan native_plan(d::unique_ptr<d::LogicalOperator> root, const p::Columns &columns) {
-    require(bool(root) && root->types.size() == columns.size(), "region output width mismatch");
+    require(bool(root), "missing region logical plan");
+    // Copy deserializes the operator tree; derived output types must be
+    // resolved before checking or saving the region signature.
+    root->ResolveOperatorTypes();
+    require(root->types.size() == columns.size(), "region output width mismatch");
     NativeLogicalPlan result;
     result.types = root->types;
     for (size_t i = 0; i < columns.size(); ++i)
@@ -163,7 +168,7 @@ struct NativePlanningSession::Impl {
     p::OutputRef source(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                         const std::vector<uint32_t> &path) {
         auto &get = op.Cast<d::LogicalGet>();
-        if (!get.children.empty() || get.dynamic_filters || !get.table_filters.filters.empty())
+        if (!get.children.empty() || get.dynamic_filters || get.table_filters.HasFilters())
             unavailable("scan-dependent/dynamic-filter source regions are not connected");
         const auto actual = native_fragment_sources(op);
         require(actual.size() == 1, "Source region must have exactly one registered source proxy");
@@ -232,6 +237,11 @@ struct NativePlanningSession::Impl {
             register_native_fragment_source(*connection, proxy);
             info.inputs.push_back({input.port, input.producer, std::move(proxy)});
         }
+        // Relation construction binds its columns and locks ClientContext.
+        // Build parsed proxies before entering the transaction's context lock.
+        d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
+        for (const auto &input : info.inputs)
+            proxy_queries.push_back(connection->TableFunction(native_source_function(input.proxy.port))->GetQueryNode());
         NativeLogicalPlan body;
         connection->context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*connection->context);
@@ -243,7 +253,7 @@ struct NativePlanningSession::Impl {
                 const auto &input = description.inputs[side];
                 const auto before = copied->children[side]->GetColumnBindings();
                 const auto logical_bindings = op.children[side]->GetColumnBindings();
-                auto query = connection->TableFunction(native_source_function(info.inputs[side].proxy.port))->GetQueryNode();
+                auto &query = proxy_queries[side];
                 auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
                 auto child = child_binder->Bind(*query); child.plan->ResolveOperatorTypes();
                 const auto bindings = child.plan->GetColumnBindings();
@@ -282,11 +292,11 @@ struct NativePlanningSession::Impl {
         }
         return description;
     }
-    p::PhysicalValueRef value_ref(d::Expression &expression, d::LogicalOperator &child,
+    p::PhysicalValueRef value_ref(const d::Expression &expression, d::LogicalOperator &child,
                                  p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
         if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF)
             unavailable("physical key requires a materialized direct column");
-        auto &ref = expression.Cast<d::BoundColumnRefExpression>();
+        const auto &ref = expression.Cast<d::BoundColumnRefExpression>();
         if (ref.Depth()) unavailable("correlated physical key");
         const auto bindings = child.GetColumnBindings();
         const auto &columns = draft.plan().output(parent).columns;
@@ -369,13 +379,15 @@ struct NativePlanningSession::Impl {
             if (join.join_type != d::JoinType::INNER) unavailable("only Inner Hash Join is connected");
             p::JoinSpec spec; spec.type = p::JoinType::Inner; spec.predicate = ref; spec.buckets = buckets;
             for (auto &condition : join.conditions) {
-                if (condition.comparison != d::ExpressionType::COMPARE_EQUAL ||
-                    condition.left->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
-                    condition.right->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
-                    condition.left->GetReturnType() != condition.right->GetReturnType() ||
-                    !native_join_hash_type(condition.left->GetReturnType(), true)) continue;
-                auto left = value_ref(*condition.left, *op.children[0], parents[0], draft);
-                auto right = value_ref(*condition.right, *op.children[1], parents[1], draft);
+                if (!condition.IsComparison() || condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL) continue;
+                const auto &lhs = condition.GetLHS();
+                const auto &rhs = condition.GetRHS();
+                if (lhs.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+                    rhs.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+                    lhs.GetReturnType() != rhs.GetReturnType() ||
+                    !native_join_hash_type(lhs.GetReturnType(), true)) continue;
+                auto left = value_ref(lhs, *op.children[0], parents[0], draft);
+                auto right = value_ref(rhs, *op.children[1], parents[1], draft);
                 spec.keys.push_back({left, right, p::EqualityMode::Ordinary});
                 spec.hash = hash(draft.plan().output(left.output).columns[left.ordinal]); break;
             }
@@ -582,6 +594,9 @@ struct NativePlanningSession::Impl {
                 register_native_fragment_source(*connection, native_source_definition(source));
                 result.ports.push_back({input.port, source.port}); inputs.push_back(std::move(source));
             }
+            d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
+            for (const auto &input : inputs)
+                proxy_queries.push_back(connection->TableFunction(native_source_function(input.port))->GetQueryNode());
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
                 if (body.root) {
@@ -591,7 +606,7 @@ struct NativePlanningSession::Impl {
                 }
                 for (size_t side = 0; side < inputs.size(); ++side) {
                     const auto &input = request.inputs[side];
-                    auto query = connection->TableFunction(native_source_function(inputs[side].port))->GetQueryNode();
+                    auto &query = proxy_queries[side];
                     auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
                     auto bound = child_binder->Bind(*query); bound.plan->ResolveOperatorTypes();
                     const auto bindings = bound.plan->GetColumnBindings();
@@ -641,6 +656,33 @@ struct NativePlanningSession::Impl {
         for (size_t i = 0; i < request.output_schema.size(); ++i) {
             require(types[i] == request.output_schema[i].type, "encoded output type differs");
             body.names.emplace_back(request.output_schema[i].name);
+        }
+        if (request.kind == p::PhysicalNodeKind::HashPartitionedJoin) {
+            // A materialized Join region exposes its selected output slots,
+            // independently of the local Join's child payload layout.
+            connection->context->RunFunctionInTransaction([&] {
+                const auto bindings = body.root->GetColumnBindings();
+                auto &join = body.root->Cast<d::LogicalComparisonJoin>();
+                join.left_projection_map.clear();
+                join.right_projection_map.clear();
+                body.root->ResolveOperatorTypes();
+                const auto payload_bindings = body.root->GetColumnBindings();
+                for (const auto &binding : bindings)
+                    require(std::find(payload_bindings.begin(), payload_bindings.end(), binding) != payload_bindings.end(),
+                        "Join output slot is missing from child payload");
+                auto binder = d::Binder::CreateBinder(*connection->context);
+                d::LogicalPlanStatement statement(std::move(body.root));
+                auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+                require(bindings.size() == body.types.size(), "Join output binding width differs");
+                d::vector<d::unique_ptr<d::Expression>> expressions;
+                for (size_t i = 0; i < bindings.size(); ++i)
+                    expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(body.types[i], bindings[i]));
+                auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
+                projection->children.push_back(std::move(bound.plan));
+                projection->ResolveOperatorTypes();
+                body.root = std::move(projection);
+                d::Planner::VerifyPlan(*connection->context, body.root);
+            });
         }
         const auto fragment = serialize_native_fragment(*connection, body);
         result.fragment = native_task_fragment(fragment, std::move(result.fragment.sources), request.output_schema);
