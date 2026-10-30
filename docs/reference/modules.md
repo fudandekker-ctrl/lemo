@@ -172,7 +172,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](../guides/deployment/frontend.md)。
 
-Registry 的 `offers` 提供已扣除上报/预留并集占用的资源快照，`resource_domain` 仅作为一轮共享快照的身份，不被解引用。TaskScheduler 共享并递减 offers；Registry 的 `reserve` 再原子核对当前代次、状态和真实容量，不使用前序 Task 证明或 `can_reserve` 探测。`occupied_count` 由 inventory、预留、释放和 Query 关闭增量维护，不在每次容量检查重建集合。成员替换与未知终止规则保持原契约。
+Registry 的 `offers` 提供已扣除上报/预留并集占用的资源快照，`resource_domain` 仅作为一轮共享快照的身份，不被解引用。TaskScheduler 共享并递减 offers；Registry 的 `reserve` 再原子核对当前代次、状态和真实容量，不使用前序 Task 证明或 `can_reserve` 探测。`occupied_count` 由 inventory、预留、释放和 Query 关闭增量维护，不在每次容量检查重建集合。TaskSetManager 通过独立 `completed` 回执确认终止，及时清除旧活动占用；普通 `release` 保留未知终止语义。inventory 快照序号及短期终止屏蔽防止迟到活动复活，见[集群合同](protocols/cluster.md#task-status-updates)。成员替换与未知终止规则保持原契约。
 
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](../design/frontend.md)。
 

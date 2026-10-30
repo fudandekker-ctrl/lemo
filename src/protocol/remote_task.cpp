@@ -20,7 +20,7 @@ WorkerInventory decode_worker_inventory(const std::string &wire) {
     require(wire.size()<=1024*1024,"inventory too large");
     std::istringstream in(wire);
     std::string magic, version, protocol, slots, threads, memory, count;
-    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && (version == "1" || version == "2" || version == "3" || version == "4"), "invalid inventory version");
+    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "invalid inventory version");
     WorkerInventory result;
     result.worker_id = quoted(in); result.duckdb_version = quoted(in);
     require(bool(in >> protocol), "missing inventory protocol"); result.task_protocol = static_cast<uint32_t>(integer(protocol, UINT32_MAX));
@@ -36,7 +36,7 @@ WorkerInventory decode_worker_inventory(const std::string &wire) {
         auto key = quoted(in); require(valid_key(key) && keys.insert(key).second, "invalid active attempt");
         result.active_attempts.push_back(std::move(key));
     }
-    if (version == "2" || version == "3" || version == "4") {
+    if (version == "2" || version == "3" || version == "4" || version == "5") {
         std::string revision, ready;
         require(bool(in >> revision >> ready), "missing resource revision");
         result.resource_revision = integer(revision, UINT64_MAX);
@@ -46,13 +46,18 @@ WorkerInventory decode_worker_inventory(const std::string &wire) {
             result.resource_config.threads==result.threads && result.resource_config.memory_bytes==result.memory_bytes,
             "inconsistent resource inventory");
     }
-    if (version == "3" || version == "4") {
+    if (version == "3" || version == "4" || version == "5") {
         require(bool(in>>protocol),"missing result lease capability");
         result.result_lease_protocol=static_cast<uint32_t>(integer(protocol,UINT32_MAX));
     }
-    if(version=="4") {
+    if(version=="4" || version=="5") {
         require(bool(in>>protocol),"missing task status capability");
         result.task_status_protocol=static_cast<uint32_t>(integer(protocol,1));
+    }
+    if (version == "5") {
+        require(bool(in >> protocol), "missing inventory snapshot sequence");
+        result.snapshot_sequence = integer(protocol, UINT64_MAX);
+        require(result.snapshot_sequence > 0, "invalid inventory snapshot sequence");
     }
     finish(in); return result;
 }
@@ -187,7 +192,7 @@ std::string encode_remote_task(const RemoteTask &task) {
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "6" || (version == "7" || version == "8")), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "5" || version == "6" || (version == "7" || version == "8")), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");

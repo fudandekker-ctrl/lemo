@@ -20,6 +20,8 @@ struct WorkerInventory {
     WorkerResourceConfig resource_config;
     uint32_t result_lease_protocol = 0; // Missing in inventory v1/v2.
     uint32_t task_status_protocol = 0; // Missing in inventory v1/v2/v3.
+    // Monotonic snapshot order within a Worker incarnation; zero is legacy.
+    uint64_t snapshot_sequence = 0;
 };
 
 WorkerInventory decode_worker_inventory(const std::string &wire);

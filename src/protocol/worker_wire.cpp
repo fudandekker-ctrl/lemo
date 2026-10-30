@@ -329,6 +329,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     *result.mutable_resource_config() = to_wire(value.resource_config);
     result.set_result_lease_protocol(value.result_lease_protocol);
     result.set_task_status_protocol(value.task_status_protocol);
+    result.set_snapshot_sequence(value.snapshot_sequence);
     return result;
 }
 WorkerInventory from_wire(const wire::WorkerInventory &value) {
@@ -347,6 +348,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.resource_config = from_wire(value.resource_config());
     decoded.result_lease_protocol = value.result_lease_protocol();
     decoded.task_status_protocol = value.task_status_protocol();
+    decoded.snapshot_sequence = value.snapshot_sequence();
     if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
         decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 ||
         (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||

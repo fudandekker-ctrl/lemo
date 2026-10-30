@@ -155,6 +155,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     WorkerInventory inventory_value() {
         std::lock_guard<std::mutex> lock(mutex);
         WorkerInventory value;
+        require(inventory_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
+        value.snapshot_sequence=++inventory_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
         value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
@@ -167,10 +169,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::string inventory() {
         const auto value=inventory_value();
         std::ostringstream out;
-        out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
+        out << "CSPARK_WORKER_INVENTORY 5 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
             << " 5 8 \"duckdb_hash_2_0_0\" " << value.slots << ' ' << value.threads << ' ' << value.memory_bytes << ' ' << value.active_attempts.size();
         for (const auto &key:value.active_attempts) out << ' ' << std::quoted(key);
-        out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1";
+        out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1 " << value.snapshot_sequence;
         return out.str();
     }
     struct Entry {
@@ -258,6 +260,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     // Only queries whose task/cache cleanup is still pending stay resident.
     std::set<std::string> closing_queries;
     uint64_t total_executions = 0;
+    uint64_t inventory_sequence = 0;
     WorkerTimings timing_totals;
     // Acquire under mutex; all source-file reads finish before destruction.
     struct MetadataRead {

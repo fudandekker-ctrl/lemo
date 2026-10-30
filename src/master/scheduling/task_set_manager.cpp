@@ -9,6 +9,10 @@ namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
 }
+void release_completed(const SchedulingHooks &hooks, const SchedulingWorker &worker, const TaskIdentity &task) {
+    if (hooks.completed) hooks.completed(worker, task);
+    else if (hooks.release) hooks.release(worker, task);
+}
 void validate_memory_selection(const RemoteTask &request, const ResultManifest &result,
     const std::string &publication, const std::vector<std::string> &hashes) {
     check(result.identity == request.spec.identity && result.operation == request.spec.operation, "selection identity/operation mismatch");
@@ -298,8 +302,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if (status.state == "queued" || status.state == "running") continue;
                 check(status.state == "succeeded" || status.state == "failed" || status.state == "fetch_failed" ||
                     status.state == "cancelled" || status.state == "lost", "invalid retired Attempt status");
-                if (scheduler.scheduling_.release)
-                    scheduler.scheduling_.release(nodes[task.node].descriptor(), request.spec.identity);
+                release_completed(scheduler.scheduling_, nodes[task.node].descriptor(), request.spec.identity);
                 task.active = false; --occupied[task.node];
                 offers.update(task.node, nodes[task.node].alive && nodes[task.node].schedulable, occupied[task.node]);
                 scheduler.pushed_status_.erase(remote_task_key(request.spec.identity));
@@ -318,8 +321,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
             check(status.state == "succeeded" || status.state == "failed" || status.state == "fetch_failed" ||
                 status.state == "cancelled" || status.state == "lost", "invalid retired Attempt status");
             // Even succeeded old-round results are not validated or selected.
-            if (scheduler.scheduling_.release)
-                scheduler.scheduling_.release(nodes[task.node].descriptor(), request.spec.identity);
+            release_completed(scheduler.scheduling_, nodes[task.node].descriptor(), request.spec.identity);
             task.active = false; --occupied[task.node];
             offers.update(task.node, nodes[task.node].alive && nodes[task.node].schedulable, occupied[task.node]);
             scheduler.record(task.history_index, "cancelled", "Stage Attempt retired; late result ignored");
@@ -696,12 +698,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if (callbacks_.select_fenced) {
                         if (!callbacks_.select_fenced(select)) continue;
                     } else callbacks_.submit_fenced(select);
-                    if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(),request.spec.identity);
+                    release_completed(scheduling_, nodes_[state.node].descriptor(),request.spec.identity);
                     state.candidate.reset(); state.prepared_result.reset(); state.output_hashes.reset();
                 } catch (const Cancelled &) { throw; }
                 catch (const NetworkError &) { throw; }
                 catch (const std::exception &error) {
-                    if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
+                    release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity);
                     --occupied[state.node]; state.active = false;
                     offers.update(state.node, nodes_[state.node].alive && nodes_[state.node].schedulable, occupied[state.node]);
                     record(state.history_index, "invalid_result", error.what());
@@ -717,7 +719,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 diagnostics(history_[state.history_index], nodes_[state.node].descriptor(), false);
                 scheduler.attempt_locations_.erase(remote_task_key(request.spec.identity));
                 record(state.history_index, "fetch_failed", status.detail);
-                if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
+                release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity);
                 --occupied[state.node]; state.active = false; state.submitted = false;
                 offers.update(state.node, nodes_[state.node].alive && nodes_[state.node].schedulable, occupied[state.node]);
                 if (next_attempt_.at({request.spec.identity.stage_id, request.spec.identity.task_id}) >= options_.max_attempts)
@@ -727,7 +729,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 diagnostics(history_[state.history_index], nodes_[state.node].descriptor(), false);
                 scheduler.attempt_locations_.erase(remote_task_key(request.spec.identity));
                 record(state.history_index, "failed", status.detail);
-                if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
+                release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity);
                 --occupied[state.node]; state.active = false; state.submitted = false;
                 offers.update(state.node, nodes_[state.node].alive && nodes_[state.node].schedulable, occupied[state.node]);
                 const TaskFailureReason reason{TaskFailureKind::TaskError};
@@ -739,7 +741,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             } else if (status.state == "cancelled") {
                 scheduler.attempt_locations_.erase(remote_task_key(request.spec.identity));
                 record(state.history_index, "cancelled", status.detail);
-                if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
+                release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity);
                 --occupied[state.node]; state.active = false; state.submitted = false;
                 offers.update(state.node, nodes_[state.node].alive && nodes_[state.node].schedulable, occupied[state.node]);
                 fail(TaskFailureKind::Cancelled, "remote task cancelled", i);

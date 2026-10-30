@@ -22,6 +22,14 @@
 - 调度线程事件唤醒并保留原周期兜底；尚未实现 Spark 的单 Executor 定向 offers。查询状态锁忙时跳过，不承诺该情形下严格 FIFO；选择临界区与诊断仍可能有本地文件操作。
 - 失联输出检索、TaskSet 退役和 DAG 依赖推进仍有扫描，没有宣称整个控制面常数复杂度或无锁化。
 
+## 已确认终止的容量归还
+
+Q78 的三机记录暴露了旧心跳占用：TaskSetManager 已选中结果并调用 release，但 Registry 的 active_keys 仍包含上一次心跳中的 Attempt，导致槽位直到下次心跳才可用。固定参考仍是 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次实际重新读取本地固定源码 `CoarseGrainedSchedulerBackend::DriverEndpoint.receive(StatusUpdate)` 的 `TaskState.isFinished`、`freeCores` 归还及 `makeOffers(executorId)`，以及 `TaskSchedulerImpl::statusUpdate/cleanupTaskState`、`TaskSchedulerImplSuite` 的 `failTask` 与终态失效测试。上游测试未执行。
+
+采用终态驱动归还资源；本项目仍由 TaskSetManager 完成原验收/失败分类后，向 Registry 发独立 completed 回执，不把通知当作输出选中。Registry 保留普通 release 的未知终止规则；固定 Worker incarnation/registration 与完整 Attempt 去重。由于本项目额外合并 Worker 活动名单，需要 inventory 单调快照序号和短期终止屏蔽：较旧快照不覆盖新快照，更新快照确认身份缺席后即可删除屏蔽，不累积永久终态历史。旧能力的零序号 inventory 继续保守核对。没有缩短心跳、变更租约或修改派发/恢复权威。
+
+验证范围：cluster_registry 覆盖及时归还、重复/未知回执、在途与乱序心跳、注册替换及未知终止；master_control、scheduler_retry、network_cluster、network_lifecycle、cluster_service 与 membership_wire 覆盖原任务状态、取消/重试及真实协议交接，另做模块边界和文档检查。运行结果及同配置 Q78 实测以本次 runner/运行制品为准，尚未取得结果时不声明性能收益。
+
 ## 与 main 的统一
 
 以 main `39be865` 为整合基线，保留其事件推进、独立准备/结果读取的有界并发及 `DispatchFence`。删除原逐 Task FIFO 前序列表和借用视图，两种资格判定不并存。Query 接纳 ticket、Stage ID 决定 TaskSet 资源供给顺序；同一控制轮次先处理各查询已有Attempt，再统一供给资源。完成事件等待 DAG 消费时，其他就绪 TaskSet 仍可参与接纳；失败与失联事件必须先交 DAG 处理。查询锁忙时仍跳过，不承诺这一情形的严格FIFO。
@@ -34,11 +42,11 @@
 
 ## 复杂度边界
 
-令 R 为 pending Task 数、H 为查询见过的 Worker 实例数、K 为活跃 TaskSet 数、A 为保留 Attempt 数、B 为单 Worker 活跃与预留记录数。
+令 R 为 pending Task 数、H 为查询见过的 Worker 实例数、K 为活跃 TaskSet 数、A 为保留 Attempt 数、B 为单 Worker 活跃与预留记录数，C 为等待新 inventory 确认缺席的终止屏蔽数。
 
 - 删除每 Task 的完整候选副本，候选空间不再为 O(RH)。pending 有序下标与在途下标为 O(T)，历史和索引为 O(A)，查询 Worker 视图仍为 O(H)。每资源域一轮共享 O(W) offers，转换到查询视图时临时使用 O(W+H) 索引与候选。
 - 查询按优先级排序，查询内 K 个 TaskSet 按 Stage ID 排序；pending 在容量耗尽或当前准备/管线额度用尽后停止尝试，不对所有等待任务重新发布候选。自定义放置或实时容量拒绝仍可能扫描 offers，不宣称每次分配最坏 O(1)。
-- 注册表容量读取 O(1)；心跳以活跃身份去重，并遍历预留重建并集数量，平均 O(B)，空间 O(B)。预留/释放仍有成员及预留有序表查找，不是全路径 O(1)。
+- 注册表容量读取 O(1)；心跳以活跃身份去重，清理短期终止屏蔽，并遍历预留重建并集数量，平均 O(B+C)，空间 O(B+C)。预留/释放仍有成员及预留有序表查找，不是全路径 O(1)。
 - Query 路由使用有序索引，O(log(Q+1)) 定位；当前 Attempt 和历史使用哈希索引，平均 O(1) 定位。状态转换、验收、输出失效另计。Q 为已挂接查询数。
 - Stage 缺失任务筛选从 O(tm) 改为 O((t+m) log(m+1))，保留任务定义顺序与稀疏 Task ID。
 
