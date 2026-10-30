@@ -4,7 +4,7 @@
 
 2026-10-29 用户将整个迁移明确设为持续目标。实现基线 `4a71f6a`；目标方案以
 [DuckDB 规划复用设计](../design/duckdb-distributed-planning.md)为准，本文维护剩余阶段与验收证据，
-不另建一份架构规范。新业务原生入口已默认开启；整体交付仍须完成下述验收，当前能力见[能力矩阵](../development/capabilities.md)。
+不另建一份架构规范。新业务原生入口已默认开启；整体实现与所选验收已完成，最终异步增量按用户更新要求保留未跑完范围，当前能力见[能力矩阵](../development/capabilities.md)。
 
 完成指主链路与职责迁移完成，不以新增若干原生算子、一个开关或单条 SQL 成功代替。
 范围是项目已支持的计算能力及已确认的角色合同；不是完整实现所有 PostgreSQL/DuckDB 语法，
@@ -55,17 +55,17 @@ M5C本批范围与证据见[原生AQE](native-adaptive-planning.md)；这不是�
 
 | 阶段 | 当前实现 | 验证状态/边界 |
 |---|---|---|
-| M1 类型与表达式 | 全部准入业务统一公共 Binder；普通除法/AVG/整数 SUM 公开边界、标量、CAST、参数和 Describe 已接 | 所选类型/函数及 generic/custom 专项已通过；最终组合矩阵仍须完成，无约束 NUMERIC 保持明确拒绝 |
+| M1 类型与表达式 | 全部准入业务统一公共 Binder；普通除法/AVG/整数 SUM 公开边界、标量、CAST、参数和 Describe 已接 | 所选类型/函数及 generic/custom 专项已通过；所选组合矩阵已通过，无约束 NUMERIC 保持明确拒绝 |
 | M2 完整域与关系 | 固定 files/URI/typed empty、Join、聚合/分组集合、集合、窗口、VALUES、CROSS/USING/DISTINCT ON、series/ProjectSet 已接 | 准入但无分布证明的图保留同一内核完整 Gather，不回旧计算链 |
 | M3 子查询 | 词法 SubLinks、Mark/Single/Delim、量化 owner 与 VALUES 组合由同一内核构造和去关联 | CTE/set/相关 AVG/EXISTS 的 scope 身份与类型协调专项通过；RowCompareExpr、一般 LATERAL 保持既有未准入边界 |
-| M4 写入与入口 | PG INSERT SELECT、CLI/内部表/metadata/文件/Hudi入口已接原生；Hudi编译前物理→逻辑列投影 | 所选 INSERT、internal、file、Hudi及 Range 表候选验证通过；metadata 与集群交互补验中，提交权威不变 |
+| M4 写入与入口 | PG INSERT SELECT、CLI/内部表/metadata/文件/Hudi入口已接原生；Hudi编译前物理→逻辑列投影 | 所选 INSERT、internal、file、Hudi及 Range 表候选验证通过；metadata 与集群交互已通过，提交权威不变 |
 | M5 分布式规划 | 固定统计 Auto、显式 Hash/Broadcast、安全计算键、扫描分区、已有 Hash 复用、原生状态合并、RangeSort及原生 AQE 已接 | Range 完整行序/表候选/丢输出重算与协议专项通过；min/max 分桶不保证均衡，通用属性/成本优化不作为无限扩功能的前提 |
 | M6 默认入口 | PG 新业务默认 native；CLI PG方言与权限保留；off 拒绝新准备，既有有效 generic native 缓存不重解释 | native-default、公共 Analyzer、scope、CLI门禁专项通过；原生组合长用例在20261030T003959Z-a1633718通过；此前间歇输入下载故障根因仍未关闭 |
 | M7 旧链退出 | PG旧 Query converter、业务物理 planner、GraphBuild 生成和私有旧 cache 壳已实际删除；正常 C++入口只接 native，旧 saved 值显式历史入口隔离 | 静态防回流/模块检查及历史CLI门禁通过；旧 codec、源/目标 metadata binding、旧执行制品恢复保原合同 |
 
 ### 当前交付状态
 
-全部迁移实现与具名验收已完成：59项迁移检查及main增量的Console diagnostics均有通过证据；按最终运行代码与调用路径复用证据，未将历史失败当作通过。Console/Hudi增量已同步并验证，正在执行最后的本地main集成。不推送。
+迁移实现、59项检查及Console/Hudi增量曾在候选dbb2fc9完成验收。最后快进时main新增1c4fedc异步RPC，安全快进拒绝；未覆盖双方工作。现已同步为79e6f04并补充原生异步能力准入。构建通过，追加交互已完成9项通过；用户随后明确要求完成合并、不再跑全部测试，已停止余项并保留interrupted报告。按更新后的验证要求完成本地main集成，不推送。
 
 ### 保留的历史诊断与验证边界
 
@@ -600,3 +600,13 @@ master的Auto统计策略、计算键totality、RangeSort和实际分布复用�
 ### main最新增量验证
 
 候选`dbb2fc9`已同步main `7a2a356`；运行代码增量仅Console在执行关联/清理后发布终态，以及Hudi测试代理原子发布故障marker，其余主C++/PG/proto执行逻辑未变。`20261030T032631Z-231aa58e`的console_diagnostics、console_resident(9.61s)、hudi_cow(97.00s)、module_boundaries及documentation全部通过。最终逐项ledger包含60个具名入口（59迁移检查加Console diagnostics），覆盖与错误/取消/重算等实际断言保留；未重复无变化的完整引擎集合。随后仅文档收尾与安全main集成，不因合并追加引擎回归。
+
+### 并行main的异步RPC增量
+
+最后快进前main从7a2a356推进至1c4fedc（managed控制RPC异步化、Lifecycle独立准入与channel、dispatch fence/退役future生命周期），故先安全同步，不把旧候选验收当新组合验收。79e6f04保全部原生值codec/Describe/Explain、Task28和来源摘要；同步Native submit保原cap检查。新submit_async增加非阻塞同incarnation Inventory→能力检查→dispatch lease→Submit链；两个网络阶段共用原两次attempt预算，Busy仍outcome1、网络错误耗尽outcome2，能力不兼容仍future异常。不更改调度快照或输出选择权威。
+
+实读固定gRPC1.76.0 client_callback.h的CallbackUnaryCallImpl/MaybeFinish及callback示例，沿请求/响应/context持有到完成、admission先释放再调用完成回调的既有模式，使用项目invoke_rpc_async与shared reply/call；没有线程等待Future来模拟异步。core能力反例增加Task5/6 async future拒绝、completed一次、acquire0，及Inventory Busy保可重试结果的检查。新组合选择transport/准入与生命周期、master callback调度、PG分析/INSERT/Portal、原生core/extended/Range/Skew及保留结果交互；不重复未改的全部算子/存储集合。当前补验报告20261030T034222Z-10d99c9b，未结束前不记通过。
+
+### 用户更新验证要求与最终交付
+
+用户明确要求“合并解决掉……不用跑全部的测试了”。据此停止新增异步增量的剩余检查，不以其它测试替代。79e6f04构建已通过；20261030T034222Z-10d99c9b记录interrupted，已完成并通过的9项为：module_boundaries, transport_rpc, transport_endpoint_reuse, transport_depot_churn, transport_depot_cross_process, master_control, cluster_registry, worker_resources, pg_native_insert。其中原生core/extended与PG后续交互未在该最后异步组合上全部执行，不记作通过。原59项及Console/Hudi增量证据属于同步该异步增量前候选；源码不变的部分可按调用链复用，其余运行验证按用户要求保留缺口。源码/冲突/差异静态检查通过，合并保新异步RPC及原生能力门禁、重试预算和既有状态权威。
