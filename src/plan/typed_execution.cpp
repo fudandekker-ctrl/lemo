@@ -299,14 +299,19 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     require(contract.broadcast && task.input_ports.size()==2,"native Broadcast consumer input shape");
                     for(const auto &port:task.input_ports) {
                         const bool build=port.port==contract.broadcast->build_port,probe=port.port==contract.broadcast->probe_port;
-                        require((build && port.kind==PartitionReadKind::Broadcast) || (probe && port.kind==PartitionReadKind::Narrow),
+                        require((build && port.kind==PartitionReadKind::Broadcast) || (probe && (port.kind==PartitionReadKind::Narrow ||
+                            port.kind==PartitionReadKind::Shuffle || port.kind==PartitionReadKind::Gather ||
+                            (port.kind==PartitionReadKind::Broadcast && stage.tasks.size()==1))),
                             "native Broadcast build/probe read contract");
                         require(!port.inputs.empty() && !port.read_group,"native Broadcast grouped/empty input");
                         if(build) {
                             const auto exchange=exchanges.find(port.exchange);
                             require(exchange!=exchanges.end() && (exchange->second.second->kind==ExchangeKind::Broadcast || exchange->second.second->kind==ExchangeKind::Hash),
                                 "native Broadcast build exchange contract");
-                        } else require(!port.exchange,"native Broadcast probe must be Narrow without Exchange");
+                        } else if(port.kind==PartitionReadKind::Narrow)
+                            require(!port.exchange,"native Broadcast Narrow probe has Exchange");
+                        // Common validation proves full coverage, Exchange identity
+                        // and exclusive Shuffle bucket ownership for the probe.
                         for(auto index:port.inputs)require(task.inputs.at(index).producer.has_value(),"native Broadcast requires selected producer blocks");
                     }
                     continue;
@@ -629,7 +634,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const bool complete_narrow = contract.scope == NativePartitionScope::Single && stage.tasks.size() == 1 && !port.read_group;
                 const bool row_narrow = (contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==stage.native_fragment->range->data_port)) && port.kind == PartitionReadKind::Narrow;
-                const bool broadcast=(build || (range_route && port.port==stage.native_fragment->range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
+                const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==stage.native_fragment->range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 const bool skew=contract.scope==NativePartitionScope::SkewJoin &&
                     (port.kind==PartitionReadKind::SkewProbe || port.kind==PartitionReadKind::SkewBuild ||
                      port.kind==PartitionReadKind::SkewPairLeft || port.kind==PartitionReadKind::SkewPairRight);

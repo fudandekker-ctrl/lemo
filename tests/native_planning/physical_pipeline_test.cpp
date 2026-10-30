@@ -218,6 +218,184 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
     });
     check(rejected,label + ": fixture did not exercise selected operator");
 }
+physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const TableCatalog &tables,
+                                               physical::ExchangeMode mode) {
+    namespace p = cspark::physical;
+    PhysicalBuildOptions options; options.join_strategy = JoinStrategy::BroadcastRight;
+    auto build = build_native_physical_query(query,tables,options);
+    const p::BroadcastJoinNode *join = nullptr;
+    for (const auto &entry : build.plan.plan().nodes())
+        if (entry.second->kind() == p::PhysicalNodeKind::BroadcastJoin)
+            join = &dynamic_cast<const p::BroadcastJoinNode &>(*entry.second);
+    check(join != nullptr,"input-read fixture has no Broadcast Join");
+    const auto join_id=join->id();
+    auto description = join->description(); auto spec = join->parameters();
+    auto probe = std::find_if(description.inputs.begin(),description.inputs.end(),
+        [&](const p::InputPort &input) { return input.port == spec.probe_port; });
+    const auto producer = probe->producer;
+    const auto columns = build.plan.plan().output(producer).columns;
+    p::InputPort input; input.port = 0; input.producer = producer; input.columns = columns;
+    for (uint32_t i=0;i<columns.size();++i) input.bindings.push_back({i,i,columns[i].value});
+    p::NodeDescription exchange{p::NodeId(1000),{input},{{0,p::DatasetId(1000),columns}},{},{}};
+    p::ExchangeSpec exchange_spec; exchange_spec.mode = mode;
+    if (mode == p::ExchangeMode::Hash) {
+        const auto key = spec.join.keys.front().left;
+        const auto &column = columns.at(key.ordinal);
+        exchange_spec.buckets = 3; exchange_spec.keys = {key};
+        exchange_spec.hash = p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{column.type},{column.comparison}};
+    }
+    build.plan.add_node(std::make_unique<p::ExchangeNode>(exchange,exchange_spec));
+    probe->producer = {exchange.id,0};
+    for (auto &key : spec.join.keys) {
+        if (key.left.output == producer) key.left.output = probe->producer;
+        if (key.right.output == producer) key.right.output = probe->producer;
+    }
+    std::vector<p::PhysicalNodePtr> replacements;
+    replacements.push_back(std::make_unique<p::BroadcastJoinNode>(description,spec));
+    build.plan.replace_nodes(std::move(replacements));
+    auto prepared = p::prepare_physical_plan(std::move(build.plan));
+    auto partitioned = p::lower_physical_partitions(prepared);
+    const p::OutputRef ref{join_id,0};
+    // Probe domain remains exactly the already selected Exchange domain.
+    const auto &consumer = partitioned.output(ref);
+    check(consumer.partitions == partitioned.output(probe->producer).partitions,
+        "Broadcast probe domain changed");
+    for (auto partition : consumer.partitions) {
+        const auto reads = partitioned.reads(ref,spec.probe_port,partition);
+        check(reads.size()==1 && reads.front().partition==partition && !reads.front().bucket,
+            "Broadcast probe dependency changed its logical partition");
+        const auto replicated = partitioned.reads(ref,spec.build_port,partition);
+        check(replicated.size()==1 && replicated.front().partition==0,
+            "Broadcast build dependency lost its complete domain");
+    }
+    return p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        return encode_native_region(*build.session,request);
+    });
+}
+void verify_input_read_contracts(const NativeQuery &query, const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
+        const auto lowered = broadcast_input_plan(query,tables,mode);
+        const auto found = std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
+            [](const PlanStage &stage) { return stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin; });
+        check(found != lowered.execution.stages.end(),"input-read fixture lost Join Stage");
+        const auto probe_port = found->native_fragment->partitioning.broadcast->probe_port;
+        const auto expected = mode==p::ExchangeMode::Hash ? PartitionReadKind::Shuffle :
+            mode==p::ExchangeMode::Gather ? PartitionReadKind::Gather : PartitionReadKind::Broadcast;
+        for (const auto &task : found->tasks) {
+            const auto read = std::find_if(task.input_ports.begin(),task.input_ports.end(),
+                [&](const PlanInputPort &port) { return port.port==probe_port; });
+            check(read!=task.input_ports.end() && read->kind==expected && read->exchange,
+                "Stage changed selected probe read kind");
+        }
+        auto reject = [&](auto mutate, const char *label) {
+            auto forged = lowered.execution;
+            auto &stage = *std::find_if(forged.stages.begin(),forged.stages.end(),
+                [&](const PlanStage &stage) { return stage.id==found->id; });
+            mutate(stage);
+            bool rejected=false;try { validate_plan(forged); } catch(const std::exception &) { rejected=true; }
+            check(rejected,label);
+        };
+        reject([&](auto &stage) {
+            auto &task=stage.tasks.front();
+            auto &port=*std::find_if(task.input_ports.begin(),task.input_ports.end(),
+                [&](const PlanInputPort &port) { return port.port==probe_port; });
+            port.inputs.pop_back();
+        },"incomplete probe coverage accepted");
+        reject([&](auto &stage) {
+            auto &task=stage.tasks.front();
+            auto &port=*std::find_if(task.input_ports.begin(),task.input_ports.end(),
+                [&](const PlanInputPort &port) { return port.port==probe_port; });
+            port.inputs.push_back(port.inputs.front());
+        },"duplicate probe block accepted");
+        reject([&](auto &stage) {
+            auto &task=stage.tasks.front();
+            auto &port=*std::find_if(task.input_ports.begin(),task.input_ports.end(),
+                [&](const PlanInputPort &port) { return port.port==probe_port; });
+            port.kind=mode==p::ExchangeMode::Hash ? PartitionReadKind::Gather : PartitionReadKind::Shuffle;
+        },"probe read kind differs from selected Exchange accepted");
+    }
+}
+void verify_expression_key_contracts(const TableCatalog &tables) {
+    namespace p=cspark::physical;
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    const auto computed=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
+    NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};
+    call.partitions={computed};call.order={{arithmetic_expression(ExpressionKind::Multiply,
+        test::query_column(query,1,"v"),integer_expression(2)),true,false}};
+    query.native_blocks[0].windows={call};
+    BoundExpression reference{ExpressionKind::Scalar,call.type,true};
+    reference.name="__cspark_native_window";reference.integer=1;
+    test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"n",std::make_shared<const BoundExpression>(reference)}});
+    auto build=build_native_physical_query(query,tables);
+    const p::WindowNode *window=nullptr;
+    for (const auto &entry:build.plan.plan().nodes())
+        if(entry.second->kind()==p::PhysicalNodeKind::Window) window=&dynamic_cast<const p::WindowNode &>(*entry.second);
+    check(window && window->inputs()[0].columns.size()>=4,"computed Window keys were not materialized");
+    const auto &input=window->inputs()[0];const auto &spec=window->parameters();
+    check(spec.partition_keys.size()==1 && spec.order.size()==1 &&
+        spec.partition_keys[0].value!=spec.order[0].value.value,"independent key occurrences were merged");
+    auto invalid=spec;invalid.partition_keys[0].ordinal=static_cast<uint32_t>(input.columns.size());
+    bool rejected=false;
+    try { p::WindowNode forged(window->description(),invalid); }
+    catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+    check(rejected,"computed key outside materialized input accepted");
+    const auto &result=build.plan.plan().result();
+    check(result.columns.size()==2 && result.columns[0].name=="k" && result.columns[1].name=="n",
+        "internal computed keys escaped public result");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));
+    auto partitioned=p::lower_physical_partitions(prepared);
+    bool checked=false;
+    p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if(request.kind==p::PhysicalNodeKind::Window) {
+            auto forged=request;forged.inputs[0].bindings.pop_back();
+            bool rejected=false;try { encode_native_region(*build.session,forged); }
+            catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+            check(rejected,"encoder accepted missing computed-key binding");checked=true;
+        }
+        return encode_native_region(*build.session,request);
+    });
+    check(checked,"computed Window key encoder not exercised");
+    auto duplicate_partitions=query;
+    auto duplicate_call=call;duplicate_call.function="row_number";duplicate_call.partitions.push_back(computed);
+    duplicate_partitions.native_blocks[0].windows.push_back(duplicate_call);
+    auto second_reference=reference;second_reference.integer=2;
+    test::query_outputs(duplicate_partitions,{{"k",test::query_column(query,1,"k")},
+        {"n",std::make_shared<const BoundExpression>(reference)},
+        {"n2",std::make_shared<const BoundExpression>(second_reference)}});
+    auto ranged=query;
+    ranged.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Range;
+    ranged.native_blocks[0].windows[0].start=NativeWindowBoundary::Preceding;
+    ranged.native_blocks[0].windows[0].start_expression=integer_expression(2);
+    auto scan=test::scan_query_fixture("l",tables.at("l"));
+    auto grouped=aggregate_query(tables.at("l"),true);
+    grouped.native_blocks[0].groups={computed};
+    test::query_outputs(grouped,{{"bucket",computed},{"total",test::aggregate_reference({TypeKind::Double},1)}});
+    auto sorted=scan;sorted.native_blocks[0].order={{computed,false,true}};
+    auto distinct=scan;distinct.native_blocks[0].distinct_on={computed};
+    distinct.native_blocks[0].order={{computed,false,true},{test::query_column(scan,1,"v"),true,false}};
+    for (auto entry:std::vector<std::pair<NativeQuery,p::PhysicalNodeKind>>{
+            {grouped,p::PhysicalNodeKind::CompleteAggregate},{sorted,p::PhysicalNodeKind::Sort},
+            {distinct,p::PhysicalNodeKind::OrderedDistinct},{ranged,p::PhysicalNodeKind::Window},
+            {duplicate_partitions,p::PhysicalNodeKind::Window}}) {
+        auto native=build_native_physical_query(entry.first,tables);
+        check(native.plan.plan().result().columns.size()==entry.first.relational->output_schema.size(),"key construction changed public width");
+        auto prepared=p::prepare_physical_plan(std::move(native.plan));
+        auto partitioned=p::lower_physical_partitions(prepared);
+        bool checked=false;
+        p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if(request.kind==entry.second) {
+                auto forged=request;forged.inputs[0].bindings.clear();
+                bool rejected=false;try { encode_native_region(*native.session,forged); }
+                catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"computed-key consumer accepted missing bindings");checked=true;
+            }
+            return encode_native_region(*native.session,request);
+        });
+        check(checked,"computed-key contract consumer not exercised");
+    }
+
+}
 void verify_frozen_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
     auto sort = test::scan_query_fixture("l",tables.at("l"));
@@ -427,6 +605,8 @@ int main() {
         zero.native_blocks[0].has_slice = true;
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
+        verify_expression_key_contracts(tables);
+        verify_input_read_contracts(join,tables);
         verify_frozen_computation_contracts(tables);
         reject_public_result_tampering(tables);
         reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
@@ -546,6 +726,17 @@ int main() {
                 }
                 check(actual==expected,"mapped physical execution differs from oracle");
                 std::cout<<"PASS physical mapping "<<mode<<std::endl;
+            }
+            for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
+                const auto lowered=broadcast_input_plan(join,tables,mode);
+                test::RegisteredCoordinator coordinator(root/("probe-read-"+std::to_string(static_cast<int>(mode))),
+                    {first.endpoint(),second.endpoint()});
+                const auto output=coordinator.execute(lowered.execution);
+                auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+                auto expected=rows(db,"SELECT l.k,l.v AS lv,r.v AS rv FROM "+left+" l JOIN "+right+" r ON l.k=r.k");
+                std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+                check(actual==expected,"exchanged Broadcast probe differs from oracle");
+                std::cout<<"PASS Broadcast probe read "<<static_cast<int>(mode)<<std::endl;
             }
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;

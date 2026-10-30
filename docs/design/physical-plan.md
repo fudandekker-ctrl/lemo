@@ -67,7 +67,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | PartitionLocal | 有限 | Filter/Project 构造接通；默认构造仍传完整输入，显式槽位映射可选列/重排；已声明有序的行保持链保留全部键，普通无序节点仍不推断文件顺序 |
 | Exchange | 接通选定布局 | Hash/Gather/Broadcast/Range；Hash writer 单键，Range 依赖显式 Bounds/Route，末端 Exchange 结果仍需计算节点 |
 | HashPartitionedJoin | 接通所选合同，部分变体缺独立验证 | 首个可用直接等值/NOT DISTINCT 键分桶，完整连接条件保留；多条件 SQL 不因此被简化为单条件 |
-| BroadcastJoin | 有限 | 显式合法 BroadcastRight；PP probe Any 与 Stage probe Narrow 还有能力收窄，需统一读取合同 |
+| BroadcastJoin | 有限 | 显式合法 BroadcastRight；build 完整复制，probe 按既定 RDD 域消费；支持所选 Narrow/Shuffle/Gather，已复制 probe 仅一次完整消费 |
 | SingleJoin | 接通所选完整域 | Cross/非等值及无可用 Hash 键的显式 Single 实现；完整 predicate 由 DuckDB 执行 |
 | ClosedSubquery | 有限 | Scalar/Mark/Single/Delim 闭合域；无外部叶 seed、一般 Apply 及更广相关形态未通用接入；Delim 不能由 EXISTS 示例推导全部已验证 |
 | CompleteAggregate | 接通普通所选合同 | 全局 Single 或按首组键聚集，原生计算保留全部组键；依赖直接物化键和可支持中间类型 |
@@ -82,7 +82,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | Sort | 有限 | 全局 Single 和选定桶内排序；排序键在行保持链内部存活，在最终公共输出裁剪；更广 LP/codec 形态仍受准入限制 |
 | TopN | 有限 | 完整域 GlobalFinal；局部候选是优化，动态/剪枝形态未统一构造 |
 | Limit | 有限 | 常量 limit/offset、完整 Single 及 required_order；动态/百分比、WITH TIES 等尚未通用接入 |
-| Window | 接通所选完整域，多规格已拆链 | 完整 Single、partition/order 输入合同和原始列序恢复；计算键物化、函数/范围 codec 和非空证明仍有限 |
+| Window | 接通所选完整域，多规格已拆链 | 完整 Single、partition/order 输入合同和原始列序恢复；非易变计算键已在输入物化；函数/范围 codec 和非空证明仍有限 |
 | RangeBounds | 有限、显式选项 | 同一已求值数据袋的单键 min/max，非通用采样或成本选择 |
 | RangeRoute | 有限、显式选项 | 固定边界广播和桶路由，当前消费者/末端形态受限；普通 Single Sort 已有正确实现 |
 | SharedBoundary | 有限 | 非相关物化 CTE producer 一次；无保留读者的求值边界未接通 |
@@ -97,12 +97,12 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | P1 | 闭合 producer→输入槽→原生 binding→结果槽映射 | 显式输入/结果子集与重排基础已实现：完整文件 Schema、消费者投影和公共结果分离，按 binding/ValueId 重绑。重复公共标签及受限闭合/Range/Union 变体仍未开放，不能误归因于 Join 内部身份 |
 | P1 | 统一后续列需求和顺序消费 | 排序相关需求已统一：行保持链保留完整键，`input_order` 明确消费要求，关系域/CTE producer 恢复原输入签名并停止继承顺序，公共输出最后裁列。消费者仍重建排序；Hash 属性传播省 Exchange 属另一项优化 |
 | P1 | 全族核对 typed Spec 与冻结 Region 语义 | 状态阶段/签名、GroupingSets 已有逐项核对，TopN 的编码合同也会在 Stage 与所选合同精确比对；Sort/Limit/Window 已保存只读 typed Spec 快照，并在编码前按输入端口、ValueId、类型及比较证明归一核对。合法 producer/槽位重绑可通过；排序键/方向/NULL/范围、切片值/角色/必要顺序及窗口分组/排序/函数/帧/排除变化均拒绝。其他族仍按各自现有检查，不能外推为全部 Spec 字段已统一冻结 |
-| P2 | 统一必要的表达式键物化 | `value_ref` 只接 depth=0 的 BoundColumnRef；Aggregate/Sort/Distinct/Window 共用。DuckDB 常已插投影，但不能据代表 SQL 假设所有 LP 形态都已物化；必要构造应保留求值次数、错误与 NULL 语义，不成为可选优化规则 |
-| P2 | 对齐 PP 输入要求与 Stage 读取适配 | Broadcast probe 在 PP 是 Any，Stage 又限 Narrow；其他形态也需统一检查。将合法输入形态/必要边界明示于 PP，Stage 只展开，不在末层新增隐含能力限制 |
+| P2 | 统一必要的表达式键物化 | 普通 Aggregate/Sort/TopN/Distinct/Window 的剩余计算键已统一在直接输入物化，并恢复原输出绑定/宽度；`value_ref` 继续只接 depth=0 的直接列，越界/缺绑定仍拒绝。构造不跨 Filter/Limit、不恢复原生优化删除的键、不做表达式 CSE；Window/Distinct 易变计算键及未登记类型/codec 仍拒绝。GroupingSets/闭合区域专用路径不据此获得通用输入能力 |
+| P2 | 对齐 PP 输入要求与 Stage 读取适配 | 普通计算节点已统一消费经校验的 RDD reads；不再按 Join/Range 角色重选逻辑分区，Broadcast probe 不再限 Narrow。build/元数据仍读完整 replicated partition 0，probe 保留原域，Stage 保留所选 Exchange 读取种类；执行校验保留精确覆盖及桶唯一消费。专用 Union occurrence 和 Range 布局适配继续独立校验，不据此声称所有布局组合已开放 |
 | P2 | 统一零列行域、typed empty、一次 seed | `cut_region`/fragment 要求非空 Schema，ClosedSubquery 无外部叶拒绝。必须区分零列但有行、有 Schema 的零行和一次求值；不能以任意空文件/DummyScan 替代 |
 | P2 | GroupingSets/闭合区域消费已有物理子图 | 用明确输入边界替代单直接来源特例，保留 set occurrence、合成 NULL、基数守卫及不可跨任务内部状态；不因此引入 Expand 或自动 partial 优化 |
 
-P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需字段沿行保持链的传递已完成；重复公共标签、任意表达式键物化、最小列裁剪优化及受限布局的更广映射仍未开放。HUGEINT/UHUGEINT 的无损表示、复杂/递归类型不是这种局部接线；继续单列类型合同，不提前转 Decimal38 或借 DOUBLE 绕过。
+P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需字段沿行保持链的传递已完成；重复公共标签、易变 Window/Distinct 计算键、未登记键类型/codec、最小列裁剪优化及受限布局的更广映射仍未开放。HUGEINT/UHUGEINT 的无损表示、复杂/递归类型不是这种局部接线；继续单列类型合同，不提前转 Decimal38 或借 DOUBLE 绕过。
 
 **不列为正确性欠账：** 完整 Single 的 Join/去重/集合/窗口实现，Join 用一个必要等式分桶但保留全谓词、聚合按首组键分桶，均可满足当前语义。复合 Hash、自动广播、自动 partial、Hash Distinct/Window、局部 TopN、自动 Range、大小驱动源分区、Exchange 复用、成本选择和 AQE 是可选策略/实现，保持延后；不为“凑齐算子”强加这些算法。固定来源 provider、可变端口上限 128、未登记 LP/函数形态等限制应明示，不能外推全 SQL 支持。
 
@@ -111,6 +111,28 @@ P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需
 审计实际另读固定 DuckDB v2.0.0 的 logical_get/empty/comparison_join、CTE bindings 与 materialized CTE 列裁剪，以及 count.cpp 和 `test/sql/aggregate/aggregates/test_count.test`，用于确认字段/COUNT 的原生语义；未运行上游测试，未重新核查全部 Spark 分布实现。后续机制实现仍须按对应任务核查固定上游源码与测试。
 
 上述审计是静态结论；后续按通用合同实施并验证，不按 SQL 新增实现分支。
+
+### 必要的表达式键物化
+
+固定 DuckDB 关系优化及多规格窗口拆分完成后，原生桥接统一检查 Aggregate groups、Order/TopN orders、Distinct targets/selection order，以及 Window partition/order。已有直接列引用保留；其余所需表达式在紧邻该消费者的输入 Projection 中成为 owned 列，消费者改用直接绑定。此步骤属于必要的物理构造，不由自有优化器开关控制，不穿越 Filter/Limit 或关系域，不恢复已被 DuckDB 删除的表达式，也不做通用表达式去重。
+
+投影保留原输入并追加内部键，消费者之后以 Projection 恢复原输出绑定、列序和宽度；父节点用 BindingReplacementGraph/ColumnBindingRewrite 更新，公共 ResultContract 不暴露新增列。Window 同规格函数按表达式对应同一组已计算键，保留分区列表的排列和重复 occurrence，不要求列表长度相同；易变 Window/Distinct 计算键明确拒绝，因为原生排序、partition hash 和 RANGE collection 的求值次数不能由单次共享推断。RANGE 端点中的相同 ORDER 操作数同步替换为键列，原始边界运算、offset、方向和类型校验保留；不将帧端点整体提前求值。
+
+本构造仅处理现有普通消费者和原生 codec 已准入表达式。相关引用、未登记函数/中间类型，以及 GroupingSets/闭合区域专用来源和状态路径的限制继续保留；不代表任意表达式或复杂类型均已支持。
+
+本地验证覆盖四类计算键消费者的完整编码及缺失绑定/越界键反例、公开输出宽度、计算 RANGE 边界和等价重复分区列表。真实 PG/双 Worker `physical-expression-keys` 的 11 个场景通过；受影响的 `physical-operators-first-batch` 23 个及 `physical-order-demand` 15 个场景通过（包含已有预期错误）。未运行上游测试、全库回归或易变键的实际执行验收。
+
+### PP 输入合同与 Stage 读取方式
+
+PP 定义消费域和分布要求，prepare 满足必要布局，RDD 派生并校验精确分区域。普通计算节点的 Stage 逐端口调用 `PartitionedPhysicalPlan::reads`，按其已声明的父逻辑分区取已选生产坐标；不再自行按 Broadcast Join 或 Range Route 的角色推断 partition 0/同号分区。`replicated_input` 仍要求唯一完整 Broadcast 域，普通同域读取保留生产输出的 Narrow/Shuffle/Gather 种类和 Exchange 身份。UnionAll 的 occurrence 拼域和 Range writer 布局仍有专用展开，不把它们当成普通同域计算。
+
+Broadcast probe 的 PP 要求保持 Any，RDD 输出域精确沿用 probe；Stage 不额外限制为 Narrow。执行合同接受原有 Narrow、Shuffle 和 Gather 读取；若 probe 本身来自逻辑单分区 Broadcast，只允许一个完整消费者，不能把 probe 当 build 重复到多个任务。原有完整块覆盖、重复块拒绝、Exchange 身份/种类和 Shuffle 桶唯一归属校验继续生效；不更改 Worker 协议、布局选择、AQE 或恢复状态。
+
+已知独立限制：显式 BroadcastRight 仍固定选择优化后逻辑 Join 的右侧。DuckDB 关系优化可能将 Left Join 调成 Right Join，导致固定 build 侧不能保留未匹配行而被拒绝；本轮保留这项安全拒绝，不修改原生优化配置或自动选择 build 侧。它与 probe 读取方式无关，归入后续显式策略与 Join 方向接线。
+
+合同验证覆盖直接接在 Broadcast probe 前的 Hash/Gather/Broadcast Exchange：RDD 域不变、build 固定完整域、Stage 读取方式保持所选合同，缺块/重复块/错误 Exchange 读取种类均拒绝；三种输入均经双 Worker 执行与 DuckDB 对照。`native_physical_contract`、`native_physical_pipeline` 通过；`physical-input-reads` 的 7 个真实 SQL 正例及上述 2 个已知拒绝边界通过，`physical-operators-first-batch` 的 23 个既有场景（含预期错误）通过。
+
+追加的旧 `typed_execution` 测试未通过：停在旧 Dataset/RDD 自动 Exchange 复用断言，未完成整项验证；其所检验的自动复用路径未在本轮修改，不为通过该断言恢复优化。未运行全库或上游测试，未外推任意 SQL/布局组合或恢复行为。
 
 ### 物理规格与原生片段的一致性
 
@@ -889,3 +911,15 @@ DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_oper
 固定 DuckDB v2.0.0，归档摘要同本章前文。实际读取 `bound_result_modifier.cpp` 的 BoundOrderByNode Copy/Equals、`serialize_logical_operator.cpp` 的 LogicalOrder/LogicalLimit/LogicalWindow 字段及 `bound_window_expression.cpp` 的窗口相等与序列化；另读 `test/sql/order/test_order_by.test` 的隐藏排序键和 Limit/Offset、`test/sql/window/test_rownumber_orderby.test` 的帧边界、`test_window_rows.test` 的 exclusion 场景。采用其排序表达式/方向/NULL、切片和完整窗口帧语义，统计信息不参与计算相等。
 
 实际读取 Spark v4.0.1 `ValidateRequirements.scala` 的递归分布/顺序检查、`EnsureRequirements.scala` 的必要排序插入，以及 `PlannerSuite.scala` 的顺序前缀、同 ExprId 不同 qualifier 与不匹配反例。采用绑定语义与要求独立核验；本项目的 LP 区域/PP 双快照是 cspark 编译边界的适配，并非复制 Spark 同名机制。未运行上游测试，未审计完整排序/窗口 spill、优化器、AQE 或恢复机制。
+
+### 10.9 输入读取合同的补充依据
+
+实际读取固定 Spark v4.0.1 的 [BroadcastHashJoinExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala) requiredChildDistribution、outputPartitioning 和 doExecute：build 需 Broadcast，streamed/probe 无特定分布要求，执行逐 probe 分区配完整 build。读取 [EnsureRequirements.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 的分布满足/必要交换插入，以及 [BroadcastJoinSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/joins/BroadcastJoinSuite.scala) 的条件 Join 和固定 build side 相关测试片段。采用完整 build 与 probe 域不被隐式重选的语义；不迁移 Spark 内存 HashedRelation、分区属性扩展、调度或故障恢复。
+
+本项目实际核对 PP properties/prepare、RDD domain/reads/replicated marker、Stage input 及 typed_execution 的覆盖、重复块、桶归属和 Exchange 身份校验。cspark 的 build 仍是选中输出的文件完整读取，由 Worker 内 DuckDB 完成 Join；已复制 probe 仅一个完整消费者是本项目逻辑单分区文件表示的适配。未运行上游测试，未核对全部 Spark Shuffle/取消/恢复机制。
+
+### 10.10 表达式键物化的固定源码依据
+
+实际读取本地固定 DuckDB v2.0.0 归档（摘要同本章前文）的 `plan_aggregate.cpp::ExtractAggregateExpressions`、`plan_distinct.cpp`、`plan_order.cpp`：采用输入投影、直接键引用和输出恢复；每个所需键 occurrence 独立，不添加 CSE。读取 `plan_window.cpp` 的分组/非易变 CSE、`physical_window.cpp` 的统一排序定义、`common/sort/hashed_sort.cpp` 的附加 payload 及 partition hash、`window_executor.cpp` 的 RANGE collection 注册与 `window_shared_expressions.cpp` 的非易变共享。因本项目跨物化边界使用列绑定，需显式修复 RANGE 端点 ORDER 操作数；未复制原生排序算法或扩大 Worker 协议。
+
+实际读取上游 `test_group_on_expression.test`、`test_volatile_independence.test`、`remove_redundant_order_keys_side_effects.test`、`functions_that_error_are_not_reordered.test` 和 `window_expression_comparison.test` 的相关场景。采用只处理优化后保留键、守住条件/切片边界和易变独立性的约束；Distinct ON 的 ORDER 会复制到各 FIRST 聚合，提前共享易变键可能减少求值，因此对不能证明安全的易变 Window/Distinct 键保留拒绝。未运行上游测试，未审计完整 spill、UDF/所有表达式副作用或全部 Window 优化路径。

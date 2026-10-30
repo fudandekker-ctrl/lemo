@@ -243,24 +243,19 @@ struct StageContext : VisitContext {
                 const auto in = std::find_if(node.inputs().begin(), node.inputs().end(),
                     [&](const InputPort &i) { return i.port == port.physical_port; });
                 const auto &parent = result.outputs.at(in->producer);
-                if (requested.broadcast && port.physical_port == requested.broadcast->build_port) {
+                // RDD owns same-partition and replicated-domain mappings.
+                // An already exchanged probe is not implicitly a Narrow read.
+                const auto reads = partitioned.reads(ref, port.physical_port, partition);
+                require(reads.size() == 1 && !reads.front().bucket,
+                    "compute input requires one declared logical parent partition");
+                const auto dependency = std::find_if(rdd.inputs.begin(), rdd.inputs.end(),
+                    [&](const PhysicalRDDDependency &d) { return d.port == port.physical_port; });
+                require(dependency != rdd.inputs.end(), "missing declared RDD input dependency");
+                if (dependency->replicated_input)
                     require(parent.read_kind == PartitionReadKind::Broadcast &&
                         parent.partitions.size() == 1 && parent.partitions.count(0),
-                        "Broadcast build requires one complete replicated domain");
-                    input(task, port.native_port, parent, 0);
-                } else if (requested.range && requested.range->role == NativeRangeRole::Route &&
-                           port.physical_port == requested.range->bounds_port) {
-                    require(parent.read_kind == PartitionReadKind::Broadcast &&
-                        parent.partitions.size() == 1 && parent.partitions.count(0),
-                        "Range Route requires one complete Broadcast bounds domain");
-                    input(task, port.native_port, parent, 0);
-                } else {
-                    if (requested.broadcast)
-                        require(port.physical_port == requested.broadcast->probe_port &&
-                            parent.read_kind == PartitionReadKind::Narrow,
-                            "Broadcast probe requires an unchanged narrow input domain");
-                    input(task, port.native_port, parent, partition);
-                }
+                        "replicated input requires one complete Broadcast domain");
+                input(task, port.native_port, parent, reads.front().partition);
             }
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};

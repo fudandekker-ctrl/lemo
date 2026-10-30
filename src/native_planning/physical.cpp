@@ -785,6 +785,125 @@ struct NativePlanningSession::Impl {
         }
         return replacements;
     }
+    // Mandatory input construction: each remaining key occurrence becomes an
+    // explicit column at its consumer boundary, without expression CSE/pushdown.
+    d::BindingReplacementGraph materialize_keys(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
+        const auto before = op->GetColumnBindings();
+        for (size_t side=0;side<op->children.size();++side) {
+            const auto child_before=op->children[side]->GetColumnBindings();
+            const auto replacements=materialize_keys(op->children[side],binder);
+            if (!replacements.Empty()) d::ColumnBindingRewrite::ApplyToChild(op,side,child_before,replacements);
+        }
+        op->ResolveOperatorTypes();
+        std::vector<d::unique_ptr<d::Expression> *> keys;
+        const auto orders=[&](d::vector<d::BoundOrderByNode> &items) {
+            for (auto &item : items) keys.push_back(&item.expression);
+        };
+        const auto kind=op->type;
+        if (kind==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+            for (auto &group : op->Cast<d::LogicalAggregate>().groups) keys.push_back(&group);
+        } else if (kind==d::LogicalOperatorType::LOGICAL_ORDER_BY) orders(op->Cast<d::LogicalOrder>().orders);
+        else if (kind==d::LogicalOperatorType::LOGICAL_TOP_N) orders(op->Cast<d::LogicalTopN>().orders);
+        else if (kind==d::LogicalOperatorType::LOGICAL_DISTINCT) {
+            auto &distinct=op->Cast<d::LogicalDistinct>();
+            for (auto &target : distinct.distinct_targets) keys.push_back(&target);
+            if (distinct.order_by) orders(distinct.order_by->orders);
+        } else if (kind==d::LogicalOperatorType::LOGICAL_WINDOW && !op->expressions.empty()) {
+            auto &window=op->expressions.front()->Cast<d::BoundWindowExpression>();
+            for (auto &partition : window.PartitionsMutable()) keys.push_back(&partition);
+            orders(window.OrderByMutable());
+        }
+        const auto direct=[](const d::Expression &expression) {
+            return expression.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF;
+        };
+        const bool needs=std::any_of(keys.begin(),keys.end(),[&](const auto *key) { return !direct(**key); });
+        if (needs) {
+            require(op->children.size()==1,"key materialization requires one input");
+            const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
+            const auto child_before=op->children[0]->GetColumnBindings();
+            const auto input_types=op->children[0]->types;
+            const auto table=binder.GenerateTableIndex();
+            d::vector<d::unique_ptr<d::Expression>> window_partitions;
+            if (kind==d::LogicalOperatorType::LOGICAL_WINDOW)
+                for (const auto &partition : op->expressions.front()->Cast<d::BoundWindowExpression>().Partitions())
+                    window_partitions.push_back(partition->Copy());
+            d::vector<d::unique_ptr<d::Expression>> expressions;
+            for (size_t i=0;i<child_before.size();++i)
+                expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(input_types[i],child_before[i]));
+            for (auto *key : keys) {
+                if (direct(**key)) continue;
+                if ((kind==d::LogicalOperatorType::LOGICAL_WINDOW || kind==d::LogicalOperatorType::LOGICAL_DISTINCT) &&
+                    (*key)->IsVolatile())
+                    unavailable("volatile Window/Distinct key materialization is not connected");
+                const auto type=(*key)->GetReturnType();
+                const d::ColumnBinding binding(table,d::ProjectionIndex(expressions.size()));
+                // RANGE endpoints embed their ORDER operand. Keep the live
+                // endpoint bound to the same materialized value, not a second AST.
+                const bool window_order=kind==d::LogicalOperatorType::LOGICAL_WINDOW &&
+                    std::any_of(op->expressions.front()->Cast<d::BoundWindowExpression>().OrderBy().begin(),
+                        op->expressions.front()->Cast<d::BoundWindowExpression>().OrderBy().end(),
+                        [&](const d::BoundOrderByNode &order) { return &order.expression==key; });
+                if (window_order) {
+                    for (auto &item : op->expressions) {
+                        auto &window=item->Cast<d::BoundWindowExpression>();
+                        const auto range=[](d::WindowBoundary bound) {
+                            return bound==d::WindowBoundary::EXPR_PRECEDING_RANGE ||
+                                bound==d::WindowBoundary::EXPR_FOLLOWING_RANGE;
+                        };
+                        const d::BoundColumnRefExpression value(type,binding);
+                        if (range(window.WindowStart()) && window.StartExpr())
+                            window.StartExprMutable()=d::ExpressionIterator::ReplaceExpression(*window.StartExpr(),**key,value);
+                        if (range(window.WindowEnd()) && window.EndExpr())
+                            window.EndExprMutable()=d::ExpressionIterator::ReplaceExpression(*window.EndExpr(),**key,value);
+                    }
+                }
+                expressions.push_back(std::move(*key));
+                *key=d::make_uniq<d::BoundColumnRefExpression>(type,binding);
+            }
+            // split_windows already formed identical non-volatile key specs.
+            // Their shared sort/partition definition uses the same computed slots.
+            if (kind==d::LogicalOperatorType::LOGICAL_WINDOW) {
+                const auto &first=op->expressions.front()->Cast<d::BoundWindowExpression>();
+                for (size_t i=1;i<op->expressions.size();++i) {
+                    auto &window=op->expressions[i]->Cast<d::BoundWindowExpression>();
+                    require(window.OrderBy().size()==first.OrderBy().size(),"Window order group width changed");
+                    // Partition equivalence ignores order and duplicate counts.
+                    for (auto &partition : window.PartitionsMutable()) {
+                        const auto found=std::find_if(window_partitions.begin(),window_partitions.end(),
+                            [&](const auto &original) { return d::Expression::Equals(*partition,*original); });
+                        require(found!=window_partitions.end(),"Window partition group changed");
+                        partition=first.Partitions()[found-window_partitions.begin()]->Copy();
+                    }
+                    for (size_t j=0;j<first.OrderBy().size();++j)
+                        window.OrderByMutable()[j].expression=first.OrderBy()[j].expression->Copy();
+                }
+            }
+            auto projection=d::make_uniq<d::LogicalProjection>(table,std::move(expressions));
+            projection->children.push_back(std::move(op->children[0]));projection->ResolveOperatorTypes();
+            d::BindingReplacementGraph inputs;
+            const auto projected=projection->GetColumnBindings();
+            for (size_t i=0;i<child_before.size();++i)
+                if (std::find(child_before.begin(),child_before.begin()+i,child_before[i])==child_before.begin()+i)
+                    inputs.Add(child_before[i],projected[i]);
+            op->children[0]=std::move(projection);
+            d::ColumnBindingRewrite::ApplyToChild(op,0,child_before,inputs);
+            op->ResolveOperatorTypes();
+            // Only the consumer's original columns escape this construction.
+            // Hidden keys remain available within its native region.
+            d::vector<d::unique_ptr<d::Expression>> restore;
+            for (size_t i=0;i<visible.size();++i)
+                restore.push_back(d::make_uniq<d::BoundColumnRefExpression>(visible_types[i],inputs.Resolve(visible[i])));
+            auto result=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(restore));
+            result->children.push_back(std::move(op));result->ResolveOperatorTypes();op=std::move(result);
+        }
+        const auto after=op->GetColumnBindings();
+        require(before.size()==after.size(),"key materialization changes output width");
+        d::BindingReplacementGraph replacements;
+        for (size_t i=0;i<before.size();++i)
+            if (!(before[i]==after[i]) && std::find(before.begin(),before.begin()+i,before[i])==before.begin()+i)
+                replacements.Add(before[i],after[i]);
+        return replacements;
+    }
     struct OrderDemand {
         d::BindingReplacementGraph replacements;
         d::vector<d::BoundOrderByNode> order;
@@ -1395,6 +1514,15 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context, logical.root);
             });
         }
+        connection->context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection->context);
+            d::LogicalPlanStatement statement(std::move(logical.root));
+            auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
+            logical.root=std::move(bound.plan);
+            materialize_keys(logical.root,*binder);
+            logical.root->ResolveOperatorTypes();
+            d::Planner::VerifyPlan(*connection->context,logical.root);
+        });
         auto public_bindings = logical.root->GetColumnBindings();
         if (has_order(*logical.root)) {
             connection->context->RunFunctionInTransaction([&] {

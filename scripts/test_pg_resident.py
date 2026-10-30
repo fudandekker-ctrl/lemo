@@ -68,7 +68,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
+    'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
     'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
@@ -86,7 +86,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -327,6 +327,7 @@ def main():
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
         if args.case=='optimizer':master_args.extend(['--native-optimizer-rule','join-order=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
         if args.case=='optimizer-next':master_args.extend(['--native-optimizer-rule','join-order=on'])
+        if args.case=='physical-input-reads':master_args.extend(['--join-strategy','broadcast-right'])
         for name,path in native_files.items():master_args.extend(['--table',name+'='+str(path)])
         # The full lifecycle fixture observes Shuffle -> AQE broadcast below.
         # Initial Auto MapJoin would remove that transition before execution.
@@ -341,7 +342,7 @@ def main():
         master_process=children[-1]
         timing_phase('worker_start')
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
-        if args.case in ('physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+        if args.case in ('physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
@@ -500,6 +501,70 @@ def main():
                 assert message is not None,(sql,type(failure).__name__,str(failure))
                 record=native_oracle(sql,reference=reference,error=('XX000',message));record['native_error_type']=type(failure).__name__;record['native_error']=str(failure);return record
             return native_oracle(sql,reference=reference,ordered=ordered,integer_slots=integer_slots)
+        if args.case=='physical-expression-keys':
+            scenarios=[
+                ('computed_group','SELECT user_id%4 AS bucket,SUM(amount::double precision) AS total FROM business.orders GROUP BY user_id%4 ORDER BY bucket', ['bucket','total']),
+                ('hidden_order_slice','SELECT user_id FROM business.orders ORDER BY amount::double precision+user_id DESC NULLS LAST,user_id LIMIT 9 OFFSET 2', ['user_id']),
+                ('computed_distinct_on','SELECT DISTINCT ON (user_id%4) user_id,amount FROM business.orders ORDER BY user_id%4,amount::double precision*-1 ASC NULLS LAST,user_id', ['user_id','amount']),
+                ('computed_window_keys','SELECT user_id,ROW_NUMBER() OVER (PARTITION BY user_id%3 ORDER BY amount::double precision+user_id NULLS LAST,user_id) AS ranked FROM business.orders ORDER BY user_id', ['user_id','ranked']),
+                ('shared_computed_window_spec','SELECT user_id,ROW_NUMBER() OVER (PARTITION BY user_id%3 ORDER BY amount::double precision+user_id NULLS LAST,user_id) AS row_no,RANK() OVER (PARTITION BY user_id%3 ORDER BY amount::double precision+user_id NULLS LAST,user_id) AS rank_no FROM business.orders ORDER BY user_id', ['user_id','row_no','rank_no']),
+                ('computed_range_frame','SELECT user_id,SUM(amount::double precision) OVER (ORDER BY amount::double precision+user_id RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) AS total FROM business.orders WHERE user_id<8 ORDER BY user_id', ['user_id','total']),
+                ('equivalent_partition_lists','SELECT user_id,ROW_NUMBER() OVER (PARTITION BY user_id%3 ORDER BY amount,user_id) AS row_no,RANK() OVER (PARTITION BY user_id%3,user_id%3 ORDER BY amount,user_id) AS rank_no FROM business.orders ORDER BY user_id', ['user_id','row_no','rank_no']),
+                ('heterogeneous_computed_windows','SELECT user_id,ROW_NUMBER() OVER (PARTITION BY user_id%3 ORDER BY amount::double precision+user_id NULLS LAST,user_id) AS forward_rank,ROW_NUMBER() OVER (PARTITION BY user_id%2 ORDER BY amount::double precision-user_id DESC NULLS FIRST,user_id) AS reverse_rank FROM business.orders ORDER BY user_id', ['user_id','forward_rank','reverse_rank']),
+                ('nullable_repeated_keys','SELECT user_id FROM business.orders ORDER BY CASE WHEN user_id%3=0 THEN NULL ELSE user_id%2 END NULLS FIRST,CASE WHEN user_id%3=0 THEN NULL ELSE user_id%2 END NULLS LAST,user_id LIMIT 12 OFFSET 1', ['user_id']),
+                ('failable_case_window',"SELECT user_id,ROW_NUMBER() OVER (ORDER BY CASE WHEN user_id=0 THEN 0::bigint ELSE CAST(CASE WHEN user_id=0 THEN 'bad' ELSE '1' END AS bigint) END,user_id) AS ranked FROM business.orders WHERE user_id<8 ORDER BY user_id LIMIT 5", ['user_id','ranked']),
+                ('empty_computed_group','SELECT user_id%4 AS bucket,SUM(amount::double precision) AS total FROM business.orders WHERE user_id<0 GROUP BY user_id%4 ORDER BY bucket', ['bucket','total']),
+            ]
+            records=[]
+            for name,sql,names in scenarios:
+                print('RUN physical-expression-keys '+name,flush=True)
+                explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+sql)[0][0])[0]
+                (root/'last-physical-plan.json').write_text(json.dumps({'sql':sql,'explain':explanation},indent=2)+'\n')
+                record=native_oracle(sql,reference=sql.replace('business.orders','read_parquet('+literal(file)+')'),ordered=True)
+                assert record['field_names']==names,(name,record['field_names'])
+                assert explanation['Planning Path']=='native' and explanation['Fallback'].startswith('disabled'),explanation
+                assert 'strategy "explicit physical plan / materialized regions"' in explanation['Distributed Plan'],explanation
+                record.update(name=name,explain=explanation);records.append(record)
+                (root/'physical-expression-keys.json').write_text(json.dumps({'status':'running','scenarios':records},indent=2)+'\n')
+                print('PASS physical-expression-keys '+name,flush=True)
+            (root/'physical-expression-keys.json').write_text(json.dumps({'status':'passed','scenarios':records,'scope':'resident PG, production master, two registered Workers; computed relational keys, hidden output slots, NULL and evaluation boundaries'},indent=2)+'\n')
+            print('PASS resident PG physical-expression-keys',root)
+            return
+        if args.case=='physical-input-reads':
+            scenarios=[
+                ('sliced_probe','SELECT q.user_id,r.amount AS right_amount FROM (SELECT user_id FROM business.orders ORDER BY amount DESC NULLS LAST,user_id LIMIT 7 OFFSET 2) q JOIN business.orders r ON q.user_id=r.user_id ORDER BY q.user_id,r.amount', ['user_id','right_amount']),
+                ('grouped_probe','SELECT q.user_id,q.largest,r.amount AS right_amount FROM (SELECT user_id,MAX(amount) AS largest FROM business.orders GROUP BY user_id) q JOIN business.orders r ON q.user_id=r.user_id ORDER BY q.user_id,r.amount', ['user_id','largest','right_amount']),
+                ('union_probe','SELECT q.user_id,r.amount AS right_amount FROM (SELECT user_id FROM business.orders WHERE user_id<3 UNION ALL SELECT user_id FROM business.orders WHERE user_id<5) q JOIN business.orders r ON q.user_id=r.user_id ORDER BY q.user_id,r.amount', ['user_id','right_amount']),
+                ('chained_broadcasts','SELECT l.user_id,r.amount AS middle_amount,s.amount AS last_amount FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id JOIN business.orders s ON l.user_id=s.user_id WHERE l.user_id<6 ORDER BY l.user_id,r.amount,s.amount', ['user_id','middle_amount','last_amount']),
+                ('empty_probe','SELECT l.user_id,r.amount AS right_amount FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<0 ORDER BY l.user_id,r.amount', ['user_id','right_amount']),
+                ('empty_build','SELECT l.user_id,r.amount AS right_amount FROM business.orders l JOIN (SELECT user_id,amount FROM business.orders WHERE user_id<0) r ON l.user_id=r.user_id WHERE l.user_id<6 ORDER BY l.user_id,r.amount', ['user_id','right_amount']),
+                ('duplicate_build','SELECT l.user_id,r.amount AS right_amount FROM business.orders l JOIN (SELECT user_id,amount FROM business.orders WHERE user_id<3 UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<3) r ON l.user_id=r.user_id WHERE l.user_id<6 ORDER BY l.user_id,r.amount', ['user_id','right_amount']),
+            ]
+            records=[]
+            for name,sql,names in scenarios:
+                print('RUN physical-input-reads '+name,flush=True)
+                explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+sql)[0][0])[0]
+                (root/'last-physical-plan.json').write_text(json.dumps({'sql':sql,'explain':explanation},indent=2)+'\n')
+                record=native_oracle(sql,reference=sql.replace('business.orders','read_parquet('+literal(file)+')'),ordered=True)
+                assert record['field_names']==names,(name,record['field_names'])
+                assert explanation['Planning Path']=='native' and explanation['Fallback'].startswith('disabled'),explanation
+                assert 'strategy "explicit physical plan / materialized regions"' in explanation['Distributed Plan'],explanation
+                record.update(name=name,explain=explanation);records.append(record)
+                (root/'physical-input-reads.json').write_text(json.dumps({'status':'running','scenarios':records},indent=2)+'\n')
+                print('PASS physical-input-reads '+name,flush=True)
+            # Known fixed-build/optimized orientation limitation, not a read adapter failure.
+            known_rejections=[]
+            for rejected_sql in [
+                'SELECT l.user_id,r.amount AS right_amount FROM business.orders l LEFT JOIN (SELECT user_id,amount FROM business.orders WHERE user_id<0) r ON l.user_id=r.user_id WHERE l.user_id<6 ORDER BY l.user_id,r.amount',
+                'SELECT l.user_id,r.amount AS right_amount FROM business.orders l LEFT JOIN (SELECT user_id,amount FROM business.orders WHERE user_id<3 UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<3) r ON l.user_id=r.user_id WHERE l.user_id<6 ORDER BY l.user_id,r.amount',
+            ]:
+                db.execute(rejected_sql.replace('business.orders','read_parquet('+literal(file)+')')).fetchall()
+                rejected_rows,errors,_,_=client.query(rejected_sql)
+                assert not rejected_rows and errors and errors[0]['C']=='0A000' and 'broadcast side cannot preserve unmatched rows' in errors[0]['M'],errors
+                known_rejections.append({'sql':rejected_sql,'classification':'unrestored fixed BroadcastRight/optimized outer-join orientation','sqlstate':'0A000','message':errors[0]['M']})
+            (root/'physical-input-reads.json').write_text(json.dumps({'status':'passed','scenarios':records,'known_rejections':known_rejections,'scope':'resident PG, production master, two registered Workers; explicit BroadcastRight with derived probe/build domains'},indent=2)+'\n')
+            print('PASS resident PG physical-input-reads',root)
+            return
         if args.case=='physical-order-demand':
             scenarios=[
                 ('derived_hidden_slice','SELECT chosen FROM (SELECT user_id AS chosen FROM business.orders ORDER BY amount DESC NULLS LAST,user_id LIMIT 9 OFFSET 2) q ORDER BY chosen',True,['chosen']),

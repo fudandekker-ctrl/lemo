@@ -20,9 +20,13 @@
 
 Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值/Cross 使用显式完整 SingleJoin，不作为其他节点的后备。
 
+普通计算 Stage 现统一展开 RDD 已声明的父逻辑分区，Broadcast probe 保留既定 Narrow/Shuffle/Gather 输入；已复制 probe 仅允许一个完整消费者。执行校验保留块覆盖、重复和 Exchange/桶归属检查，见[读取合同](../design/physical-plan.md#pp-输入合同与-stage-读取方式)。显式 BroadcastRight 与 DuckDB 优化后的 Outer Join 左右方向仍可能冲突并拒绝，未自动切换 build 侧；这项能力缺口不以读取校验放宽绕过。
+
 完整聚合默认不拆状态。显式 `state_aggregates` 只选择已登记 export/combine/finalize 合同的 COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX；不能合并最终标量或混合状态签名，DISTINCT/FILTER/ORDER 不强拆。SUM BIGINT 的 HUGEINT 中间结果仍未接通，不把公开 NUMERIC 类型等同于内部 HUGEINT。
 
 UnionAll 重编号并拼接各分支分区域，不 Gather、不去重；Distinct/DistinctOn、SetOperation 和 Window 目前选择完整 Single。固定 `range_sort` 使用既有单键 min/max 路由，受末端排序和可见键限制；状态阶段和 Range 通过编译 API 显式选择，PG 默认不自动启用，未新增对应 SQL 语法或 CLI 开关。
+
+普通 Aggregate/Sort/TopN/Distinct/Window 的剩余计算键已接入必要的输入投影，消费后恢复原列序/宽度；RANGE 端点的 ORDER 操作数同步重绑。构造不跨 Filter/Limit，不做表达式去重；易变 Window/Distinct 计算键、未登记类型和专用闭合来源仍受限制，见[表达式键物化](../design/physical-plan.md#必要的表达式键物化)。
 
 同一原生 Window 内不同 partition/order/frame 规格会拆成连续 Window 节点，并以投影恢复原始列序；实际范围 offset 和 exclusion 参与分组判断。仍使用完整 Single 执行域，函数和范围表达式仍受现有原生 codec 准入限制，不代表所有窗口 SQL 均已支持。
 
