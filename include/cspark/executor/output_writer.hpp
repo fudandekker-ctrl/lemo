@@ -8,6 +8,7 @@ namespace cspark {
 struct WrittenPartition {
     uint64_t rows = 0;
     uint64_t bytes = 0;
+    std::string sha256;
 };
 // Task-local, single-threaded writer. Chunks are borrowed only during append.
 // Uses pinned DuckDB Parquet callbacks and Hash or validated direct Range buckets.

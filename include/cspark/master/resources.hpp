@@ -47,6 +47,10 @@ struct SchedulingHooks {
     // caller owns its version. Includes draining/updating registrations as
     // unavailable so their live output ownership is not mistaken for loss.
     std::function<std::optional<std::vector<SchedulingCandidate>>(uint64_t &)> membership_snapshot = {};
+    // Confirmed remote termination, unlike abandoning a local reservation.
+    // The sequence fences inventory captured before termination; zero is legacy.
+    // Does not select output or renew membership. Optional for static backends.
+    std::function<void(const SchedulingWorker &, const TaskIdentity &, uint64_t)> completed = {};
 };
 
 } // namespace cspark

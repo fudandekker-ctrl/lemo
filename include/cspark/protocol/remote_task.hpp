@@ -20,6 +20,9 @@ struct WorkerInventory {
     WorkerResourceConfig resource_config;
     uint32_t result_lease_protocol = 0; // Missing in inventory v1/v2.
     uint32_t task_status_protocol = 0; // Missing in inventory v1/v2/v3.
+    // Shared observation order with RemoteStatus and TaskStatusUpdate within
+    // a Worker incarnation; zero is legacy.
+    uint64_t snapshot_sequence = 0;
 };
 
 WorkerInventory decode_worker_inventory(const std::string &wire);
@@ -62,6 +65,8 @@ struct RemoteStatus {
     std::string detail;
     std::optional<ResultManifest> result;
     std::optional<uint32_t> failed_input;
+    // Same Worker observation order as inventory snapshots and status notices.
+    uint64_t observation_sequence = 0;
 };
 
 // Advisory, acknowledged state notification. Full results/errors are fetched

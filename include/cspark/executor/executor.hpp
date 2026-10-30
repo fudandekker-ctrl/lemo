@@ -14,6 +14,7 @@
 #include <string>
 
 namespace cspark {
+namespace executor_detail { struct OutputFingerprintRegistry; }
 struct DuckDBPlan;
 
 struct ExecutorResources {
@@ -58,12 +59,14 @@ public:
 private:
     friend class DuckDBExecutor;
     friend class ParquetResultStream;
+    friend class ParquetOutputWriter;
     duckdb_database database_ = nullptr;
     ExecutorResources resources_;
     // A failed SET/RESET may mutate engine configuration before throwing.
     bool spill_configuration_uncertain_ = false;
     mutable std::mutex configuration_mutex_;
     std::set<std::string> initialized_;
+    std::shared_ptr<executor_detail::OutputFingerprintRegistry> output_fingerprints_;
 };
 
 // One active query per executor. request_cancel()/request_stop() may be called concurrently.

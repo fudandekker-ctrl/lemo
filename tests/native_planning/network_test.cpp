@@ -12,6 +12,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
+#include "cspark/worker/task_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../rpc_fixture.hpp"
@@ -1207,11 +1208,29 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
         }
         scans.push_back(scan+"])");sources.push_back(std::move(fixed));
     }
+    const Schema decimal_source{{1,"k",{},true},{2,"v",{TypeKind::Decimal,7,2},true},{3,"unused",{TypeKind::Varchar},true}};
+    NativeSourceFiles decimal_input{{3,"composition-decimal-cte",decimal_source},{}};
+    std::string decimal_scan="read_parquet([";
+    for(uint32_t file=0;file<3;++file) {
+        const auto path=root/("composition-decimal-"+std::to_string(file)+".parquet");
+        oracle.query("COPY (SELECT k::BIGINT k,v::DECIMAL(7,2) v,'unused'::VARCHAR unused FROM "
+            "(VALUES (1,1.25),(1,1.25),(2,NULL),(NULL,2.50),(3,-3.75)) t(k,v)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        if(file)decimal_scan+=",";decimal_scan+=sql_string(path.string());decimal_input.files.push_back(path);
+    }
+    decimal_input.statistics=TableStatistics{0,0}; // Deliberately false estimates must not prove totality.
+    sources.push_back(std::move(decimal_input));scans.push_back(decimal_scan+"])");
+    auto wide_schema=decimal_source;wide_schema[1].type={TypeKind::Decimal,38,2};
+    const auto wide_path=root/"composition-wide-decimal.parquet";
+    oracle.query("COPY (SELECT k,v::DECIMAL(38,2) v,unused FROM "+scans.back()+") TO "+sql_string(wide_path.string())+" (FORMAT PARQUET)");
+    NativeSourceFiles wide_input{{4,"composition-wide-decimal",wide_schema},{wide_path}};
+    wide_input.statistics=TableStatistics{0,0};
+    sources.push_back(std::move(wide_input));scans.push_back("read_parquet("+sql_string(wide_path.string())+")");
+
     const std::string a="cspark_fragment_input_1()",b="cspark_fragment_input_2()";
     const Schema key{{1,"k",{},true}},pair{{1,"k",{},true},{2,"v",{},true}},
         group{{1,"k",{},true},{2,"n",{},true},{3,"total",{},true}},
         joined{{1,"k",{},true},{2,"av",{},true},{3,"bv",{},true}};
-    struct Case {std::string sql;Schema output;bool ordered=false,shared=false;};
+    struct Case {std::string sql;Schema output;bool ordered=false,shared=false,retained=false;};
     const std::vector<Case> cases{
         {"SELECT d.k FROM (SELECT k,abs(k-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM "+a+") d",key},
         {"SELECT d.k,d.safe_value AS v FROM (SELECT k,abs(k-9223372036854775807::BIGINT-2::BIGINT) AS safe_value FROM "+a+") d WHERE d.k>1",pair},
@@ -1243,8 +1262,25 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
         {"SELECT k FROM "+a+" UNION SELECT k FROM "+b+" ORDER BY k NULLS LAST LIMIT 5 OFFSET 1",key,true},
         {"SELECT u.k FROM ((SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 3) UNION ALL (SELECT k FROM "+b+
             " ORDER BY k DESC NULLS LAST LIMIT 2)) u ORDER BY u.k NULLS LAST",key,true},
-        {"WITH x AS MATERIALIZED (SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 4) SELECT k FROM x UNION ALL SELECT k FROM x ORDER BY k NULLS LAST LIMIT 5 OFFSET 1",key,true,true}
+        {"WITH x AS MATERIALIZED (SELECT k FROM "+a+" ORDER BY k NULLS LAST LIMIT 4) SELECT k FROM x UNION ALL SELECT k FROM x ORDER BY k NULLS LAST LIMIT 5 OFFSET 1",key,true,true},
+        {"WITH x AS MATERIALIZED (SELECT k,sum(CASE WHEN k>0 THEN v ELSE NULL END) AS total FROM cspark_fragment_input_3() GROUP BY k) "
+            "SELECT l.k,l.total AS av,r.total AS bv FROM x l JOIN x r ON l.k IS NOT DISTINCT FROM r.k",
+            {{1,"k",{},true},{2,"av",{TypeKind::Decimal,38,2},true},{3,"bv",{TypeKind::Decimal,38,2},true}},false,true},
+        {"WITH x AS MATERIALIZED (SELECT k,sum(CASE WHEN k>0 THEN CAST(v AS DECIMAL(38,0)) ELSE NULL END) AS total "
+            "FROM cspark_fragment_input_3() GROUP BY k) SELECT l.k,l.total AS av,r.total AS bv FROM x l JOIN x r ON l.k IS NOT DISTINCT FROM r.k",
+            {{1,"k",{},true},{2,"av",{TypeKind::Decimal,38,0},true},{3,"bv",{TypeKind::Decimal,38,0},true}},false,true},
+        {"WITH raw AS MATERIALIZED (SELECT k,v FROM cspark_fragment_input_3()), "
+            "x AS MATERIALIZED (SELECT k,sum(v) AS total FROM raw GROUP BY k) "
+            "SELECT l.k,l.total AS av,r.total AS bv FROM x l JOIN x r ON l.k IS NOT DISTINCT FROM r.k",
+            {{1,"k",{},true},{2,"av",{TypeKind::Decimal,38,2},true},{3,"bv",{TypeKind::Decimal,38,2},true}},false,true},
+        {"WITH x AS MATERIALIZED (SELECT k,sum(CAST(v AS DECIMAL(5,0))) AS total FROM cspark_fragment_input_3() GROUP BY k) "
+            "SELECT l.k,l.total AS av,r.total AS bv FROM x l JOIN x r ON l.k IS NOT DISTINCT FROM r.k",
+            {{1,"k",{},true},{2,"av",{TypeKind::Decimal,38,0},true},{3,"bv",{TypeKind::Decimal,38,0},true}},false,false,true},
+        {"WITH x AS MATERIALIZED (SELECT k,sum(v) AS total FROM cspark_fragment_input_4() GROUP BY k) "
+            "SELECT l.k,l.total AS av,r.total AS bv FROM x l JOIN x r ON l.k IS NOT DISTINCT FROM r.k",
+            {{1,"k",{},true},{2,"av",{TypeKind::Decimal,38,2},true},{3,"bv",{TypeKind::Decimal,38,2},true}},false,false,true}
     };
+
     for(uint32_t number=0;number<cases.size();++number) {
         const auto &item=cases[number];duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
         for(const auto &input:sources)register_native_fragment_source(connection,native_source_definition(input.source));
@@ -1281,11 +1317,13 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
         }
         // Shared materialized producers retain one complete source domain even
         // when independently filtered consumers reference their rows twice.
-        if(item.shared)for(const auto &file:sources[0].files) {
+        if(item.shared)for(const auto &fixed:active)for(const auto &file:fixed.files) {
             size_t count=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
                 if(input.file==file)++count;
             require(count==1,"shared CTE source domain was duplicated or lost");
         }
+        if(item.retained)require(plan.strategy_reason.find("retained demand-sensitive or unproved CTE producer")!=std::string::npos,
+            "wide decimal SUM without overflow proof must retain demand semantics");
         plan=decode_plan(encode_plan(plan,"composition"),"composition");
         cspark::test::RegisteredCoordinator coordinator(root/("composition-job-"+std::to_string(number)),{first.endpoint,second.endpoint});
         fs::path result;
@@ -1294,7 +1332,7 @@ void composition_stages(const fs::path &root,const Worker &first,const Worker &s
             throw std::runtime_error("composition execution case "+std::to_string(number)+" ["+item.sql+"]: "+error.what());
         }
         auto expected=item.sql;
-        for(uint32_t side=0;side<2;++side) {
+        for(uint32_t side=0;side<sources.size();++side) {
             const auto name="cspark_fragment_input_"+std::to_string(side+1)+"()";
             for(size_t at=0;(at=expected.find(name,at))!=std::string::npos;at+=scans[side].size())expected.replace(at,name.size(),scans[side]);
         }
@@ -1571,7 +1609,7 @@ void window_stages(const fs::path &root,const Worker &first,const Worker &second
     cases.push_back({"SELECT k,count(*) FILTER (WHERE k%2=0) OVER "+bounded+" AS n FROM "+input,pair});
     cases.push_back({"SELECT k,stddev_pop(v) FILTER (WHERE k%2=0) OVER "+whole+" AS spread,var_samp(v) FILTER (WHERE k%2=0) OVER "+whole+" AS variance FROM "+input,statistics});
     cases.push_back({"SELECT k,bool_and(v>1) FILTER (WHERE k%2=0) OVER "+whole+" AS a,bool_or(v>1) OVER "+whole+" AS b FROM "+input,booleans});
-    cases.push_back({"WITH q AS MATERIALIZED (SELECT k,v,unused FROM "+input+") SELECT k,lead(v,1,99) OVER "+whole+" AS n FROM q",pair,false});
+    cases.push_back({"WITH q AS MATERIALIZED (SELECT k,v,unused FROM "+input+") SELECT k,lead(v,1,99) OVER "+whole+" AS n FROM q",pair,true});
     cases.push_back({"SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" EXCEPT ALL SELECT k,first_value(v) OVER "+whole+" AS n FROM "+input+" WHERE false",pair,true,false,false,false,1,true});
     cases.push_back({"SELECT l.k,r.k AS rk,lag(r.v,1,99) OVER (PARTITION BY l.v ORDER BY l.k,r.k) AS n FROM "+input+" l JOIN "+input+" r ON l.v=r.v",joined});
     // Real NULL group and ROLLUP subtotal share g=NULL but have n=6/18.
@@ -1956,7 +1994,13 @@ void set_operation_stages(const fs::path &root,const Worker &first,const Worker 
             require(stage.native_fragment->format_version==11 && native_task_protocol(*stage.native_fragment)==18 &&
                 stage.native_fragment->partitioning.scope==NativePartitionScope::Single && stage.tasks.size()==1,
                 "set operation lost complete Task18 domain");
-            for(const auto &port:stage.tasks[0].input_ports)require(port.kind==PartitionReadKind::Gather,"set operation input is not complete Gather");
+            for(const auto &port:stage.tasks[0].input_ports) {
+                const bool direct=item.objects && port.kind==PartitionReadKind::Source &&
+                    std::all_of(port.inputs.begin(),port.inputs.end(),[&](const auto index){
+                        return stage.tasks[0].inputs.at(index).uri.rfind("file://",0)==0;
+                    });
+                require(port.kind==PartitionReadKind::Gather || direct,"set operation lost complete fixed input domain");
+            }
         }
         require(set_stage,"set operation capability missing");
         for(uint32_t side=0;side<2;++side) {
@@ -2072,9 +2116,16 @@ void object_source_stages(const fs::path &root,const Worker &first,const Worker 
             require(input.file.empty(),"object source became a coordinator file input");
             if(input.uri.empty())continue;
             ++actual_uris[input.uri];
-            require(stage.native_fragment && stage.native_fragment->sources.size()==1,
-                "object leaf lost its fixed source contract");
-            const auto &definition=stage.native_fragment->sources[0];
+            require(stage.native_fragment.has_value(),"object leaf lost its native source contract");
+            const auto index=static_cast<uint32_t>(&input-task.inputs.data());
+            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &port) {
+                return std::find(port.inputs.begin(),port.inputs.end(),index)!=port.inputs.end();
+            });
+            require(port!=task.input_ports.end() && port->kind==PartitionReadKind::Source,"object leaf lost its fixed source read");
+            const auto source=std::find_if(stage.native_fragment->sources.begin(),stage.native_fragment->sources.end(),
+                [&](const auto &source){return source.port==port->port;});
+            require(source!=stage.native_fragment->sources.end(),"object leaf source port missing");
+            const auto &definition=*source;
             require(std::any_of(fixed.begin(),fixed.end(),[&](const auto &source) {
                 return source.source.port==definition.port && source.source.identity==definition.identity && source.source.schema==definition.schema;
             }),"object source identity/Schema changed");
@@ -2880,8 +2931,30 @@ void raw_sql_stages(const fs::path &root,const Worker &first,const Worker &secon
     cspark::test::RegisteredCoordinator coordinator(root/"raw-sql-outer-object",{first.endpoint,second.endpoint});const auto actual=coordinator.execute(plan);
     require(scalar(oracle,"WITH expected AS ("+sql+"),actual AS (SELECT * FROM read_parquet("+sql_string(actual.string())+")) SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"raw SQL outer object fallback lost rows");
 }
+void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
+    uint32_t stage = 0;
+    for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+        for (bool empty : {false, true}) {
+            auto fragment = compile("SELECT 42::BIGINT AS k" + std::string(empty ? " WHERE false" : ""),
+                {}, {{1,"k",{},false}});
+            auto request = task(root,"native-writer-receipt",stage++,std::move(fragment),{},{});
+            request.spec.input_ports.clear();
+            std::vector<std::string> hashes{"stale receipt"};
+            execute_task(request.spec,&executor,{},mode,&hashes);
+            const auto result = accept_result(request.spec);
+            require(hashes.size()==result.outputs.size(),"native writer receipt was not propagated");
+            for (size_t i=0;i<hashes.size();++i) {
+                const auto actual = fingerprint_local_file(result.outputs[i].path);
+                require(actual.bytes==result.outputs[i].bytes && actual.sha256==hashes[i],
+                    "native writer receipt differs from closed Parquet bytes");
+                require(result.outputs[i].rows==(empty ? 0u : 1u),"native receipt fixture row count changed");
+            }
+        }
+    }
+}
 void run(const fs::path &executable,const fs::path &root) {
     DuckDBExecutor oracle((root/"oracle-spill").string());
+    native_writer_receipts(root,oracle);
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
     for(size_t i=0;i<2;++i) {
         const auto path=i?b:a;

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -9,6 +10,20 @@ namespace cspark {
 struct FileFingerprint {
     uint64_t bytes;
     std::string sha256;
+};
+// Incremental fingerprint of an ordered byte stream. Not copyable or thread safe.
+// A receipt is usable only after the caller successfully closes its output.
+class FingerprintStream {
+public:
+    FingerprintStream();
+    ~FingerprintStream();
+    FingerprintStream(const FingerprintStream &) = delete;
+    FingerprintStream &operator=(const FingerprintStream &) = delete;
+    void append(const void *data, size_t bytes);
+    FileFingerprint finish();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 // Fingerprint deterministic metadata before reserving/publishing its immutable object.
 FileFingerprint fingerprint_bytes(std::string_view bytes);

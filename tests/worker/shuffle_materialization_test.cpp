@@ -60,6 +60,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     for (size_t i=0;i<blocks.size();++i) {
         const auto &block=blocks[i]; const auto &output=manifest.outputs[i];
         const auto digest=block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes) : fingerprint_local_file(block.file);
+        require(block.sha256==digest.sha256,"materialized block fingerprint receipt mismatch");
         hashes.push_back(digest.sha256);
         identities<<output.partition<<':'<<output.rows<<':'<<block.bytes<<':'<<digest.sha256<<';';
         const auto key="block-"+std::to_string(i);

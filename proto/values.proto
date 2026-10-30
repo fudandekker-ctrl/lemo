@@ -302,6 +302,7 @@ message RemoteStatus {
   string detail = 3;
   ResultManifest result = 4;
   optional uint32 failed_input = 5;
+  uint64 observation_sequence = 6;
 }
 message WorkerResourceConfig {
   string mode = 1;
@@ -341,6 +342,7 @@ message WorkerInventory {
   WorkerResourceConfig resource_config = 12;
   uint32 result_lease_protocol = 13;
   uint32 task_status_protocol = 14;
+  uint64 snapshot_sequence = 15;
 }
 message TaskStatusUpdate {
   uint64 sequence = 1;

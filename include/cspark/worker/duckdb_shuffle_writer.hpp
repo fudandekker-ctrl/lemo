@@ -13,7 +13,7 @@ public:
         const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false,
         PartitionWriteMode mode = PartitionWriteMode::Immediate);
     void append(duckdb_data_chunk chunk);
-    std::vector<OutputFile> finish();
+    std::vector<OutputFile> finish(std::vector<std::string> *hashes = nullptr);
     void request_stop();
 private:
     TaskOutputPort port_;

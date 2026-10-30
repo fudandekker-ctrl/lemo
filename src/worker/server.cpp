@@ -155,6 +155,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     WorkerInventory inventory_value() {
         std::lock_guard<std::mutex> lock(mutex);
         WorkerInventory value;
+        require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
+        value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
         value.task_protocol=28; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
@@ -167,10 +169,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::string inventory() {
         const auto value=inventory_value();
         std::ostringstream out;
-        out << "CSPARK_WORKER_INVENTORY 4 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
+        out << "CSPARK_WORKER_INVENTORY 5 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
             << " 28 8 \"duckdb_hash_2_0_0\" " << value.slots << ' ' << value.threads << ' ' << value.memory_bytes << ' ' << value.active_attempts.size();
         for (const auto &key:value.active_attempts) out << ' ' << std::quoted(key);
-        out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1";
+        out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1 " << value.snapshot_sequence;
         return out.str();
     }
     struct Entry {
@@ -202,7 +204,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::string stable_worker_id, cluster_registration;
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
     std::map<std::string,PendingStatus> pending_status;
-    uint64_t next_status_sequence = 0;
+    uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
     uint32_t execution_slots = WorkerNode::execution_slots;
@@ -413,9 +415,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto &registration=entry.request.registration;
         if(registration.empty() || (!cluster_registration.empty() && registration!=cluster_registration) ||
             closing_queries.count(entry.request.spec.identity.query_id))return;
-        require(next_status_sequence<UINT64_MAX,"task status sequence exhausted");
+        require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.request.spec.identity)]={registration,
-            {++next_status_sequence,entry.request.spec.identity,entry.state}};
+            {++next_observation_sequence,entry.request.spec.identity,entry.state}};
         if(task_status_callback)task_status_callback();
     }
     bool reap_query(const std::string &query) {
@@ -778,9 +780,21 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 for (size_t i = 0; i < expected.outputs.size(); ++i) {
                     const auto &file = expected.outputs[i];
                     const auto &block = entry->output_blocks.at(i);
-                    const auto fingerprint = fingerprint_output_block(block,check);
-                    require(fingerprint.bytes == file.bytes, "output size changed");
-                    response.hashes.push_back(fingerprint.sha256);
+                    if (entry->request.publication || !entry->request.native_write.empty()) {
+                        // Opaque publication/confirmation keeps its original
+                        // digest ordering. Only immutable ordinary outputs use
+                        // the writer receipt without reading their payload.
+                        const auto fingerprint=fingerprint_output_block(block,check);
+                        require(fingerprint.bytes==file.bytes,"output size changed");
+                        response.hashes.push_back(fingerprint.sha256);
+                    } else {
+                        check();
+                        require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
+                            std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
+                            (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
+                        require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
+                        response.hashes.push_back(block.sha256);
+                    }
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -799,7 +813,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto found = entries.find(rest);
             if (found == entries.end()) throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"unknown task attempt"});
             const auto &entry = *found->second;
-            response.status = {entry.state, entry.executions, entry.detail, entry.result, entry.failed_input};
+            require(next_observation_sequence<UINT64_MAX,"Worker observation sequence exhausted");
+            response.status = {entry.state, entry.executions, entry.detail, entry.result, entry.failed_input,
+                ++next_observation_sequence};
             return response;
         }
         throw std::runtime_error("unknown RPC command");
@@ -1093,6 +1109,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
         resource_record.close();
         require(bool(resource_record), "cannot record task resource settings");
+        std::vector<std::string> written_hashes;
         {
             // Attribute only unhidden pipeline wait to fetch. Keep the outer
             // attempt phases disjoint even though per-file reads overlap compute.
@@ -1115,7 +1132,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     consume(spec.inputs[i]);
                 });
             };
-            node->execute(spec, *executor, pipeline, write_mode);
+            node->execute(spec, *executor, pipeline, write_mode, &written_hashes);
         }
         auto result = accept_result(spec);
         if (!entry->request.native_write.empty()) {
@@ -1144,7 +1161,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<MaterializedShuffleBlock> blocks;
         {
             PhaseTimer phase{measurement.value.publication_ns};
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode);
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);

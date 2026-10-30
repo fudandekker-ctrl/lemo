@@ -1,8 +1,10 @@
 #include "cspark/executor/output_writer.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <future>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -51,6 +53,11 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
             const auto output = writer.finish();
             uint64_t written=0;for(const auto &file:output)written+=file.rows;
             require(written==rows,"buffered drain lost rows");
+            for (size_t i=0;i<files.size();++i) {
+                const auto receipt=fingerprint_local_file(files[i]);
+                require(output[i].bytes==receipt.bytes && output[i].sha256==receipt.sha256,
+                    "streamed buffered fingerprint differs from finalized bytes");
+            }
         } catch(const Cancelled &) {cancelled=true;}
         catch(const std::exception &) {if(!deny_spill)throw;failed=true;}
         if (cancel) {
@@ -87,6 +94,36 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
         "OR b IS DISTINCT FROM from_hex(lpad(hex(id),8,'0'))").rows==0,"buffered spill changed NULLs or typed payload");
     std::cout<<"PASS buffered "<<name<<" rows="<<rows<<" peak_temp_bytes="<<peak_temp<<'\n';
 }
+void concurrent_fingerprints(const fs::path &root) {
+    auto instance=std::make_shared<DuckDBInstance>((root/"concurrent-spill").string(),ExecutorResources{8,512ULL*1024*1024});
+    std::vector<std::future<void>> tasks;
+    for(unsigned worker=0;worker<8;++worker)tasks.push_back(std::async(std::launch::async,[&,worker] {
+        DuckDBExecutor db(instance);const Schema fields{{1,"k",{},false}};
+        for(unsigned round=0;round<8;++round) {
+            std::vector<fs::path> files;
+            for(unsigned bucket=0;bucket<3;++bucket)files.push_back(root/("concurrent-"+std::to_string(worker)+"-"+std::to_string(round)+"-"+std::to_string(bucket)+".parquet"));
+            ParquetOutputWriter writer(db,fields,files,0);
+            db.query("SELECT i::BIGINT k FROM range(8192) t(i)",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+            const auto result=writer.finish();uint64_t rows=0;
+            for(size_t i=0;i<files.size();++i) {
+                const auto receipt=fingerprint_local_file(files[i]);
+                require(result[i].sha256==receipt.sha256 && result[i].bytes==receipt.bytes,"concurrent output fingerprint mismatch");
+                rows+=db.query("SELECT * FROM read_parquet("+sql_string(files[i].string())+")").rows;
+            }
+            require(rows==8192,"concurrent writer release changed readable output");
+        }
+    }));
+    for(auto &task:tasks)task.get();
+    // A single incompressible payload spans multiple async drain requests.
+    DuckDBExecutor db(instance);const auto file=root/"large-stream.parquet";
+    ParquetOutputWriter writer(db,{{1,"v",{TypeKind::Varchar},false}},{file});
+    db.query("SELECT md5(i::VARCHAR)||md5((i+999999)::VARCHAR) v FROM range(1048576) t(i)",
+        [&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+    const auto output=writer.finish();const auto receipt=fingerprint_local_file(file);
+    require(output[0].rows==1048576 && output[0].bytes>16ULL*1024*1024 && output[0].bytes==receipt.bytes && output[0].sha256==receipt.sha256,
+        "multi-request async output fingerprint mismatch");
+
+}
 void range_and_failure(const fs::path &root) {
     DuckDBExecutor executor((root/"range-spill").string());
     const Schema fields{{1,"p",{},false},{2,"v",{TypeKind::Varchar},true}};
@@ -102,6 +139,7 @@ void range_and_failure(const fs::path &root) {
         require(executor.query("WITH a AS MATERIALIZED ("+actual+"),e AS MATERIALIZED ("+expected+") "
             "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
             "buffered Range output changed rows or empty buckets");
+        require(result[i].sha256==fingerprint_local_file(paths[i]).sha256,"Range/empty output fingerprint mismatch");
         count+=result[i].rows;
     }
     require(count==5000,"buffered Range lost rows");
@@ -123,6 +161,7 @@ int main() {
         run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
         run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
         range_and_failure(root);
+        concurrent_fingerprints(root);
         fs::remove_all(root);
     }catch(const std::exception &error){std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
 }

@@ -30,7 +30,7 @@
 |---|---|---|
 | Filter | 安全合并、直接Project下推、InnerJoin谓词拆分下推 | 外连接/半反连接下推、一般约束传播；须有三值逻辑、null-rejecting和错误求值证明 |
 | Project/裁剪 | 身份投影消除、合并、需求传播、计算Join键准备；可关闭的安全规范化 | 更多表达式组合、跨Union/窗口/共享边界裁剪；保持字段映射与共享消费者需求 |
-| Join形状 | 安全InnerJoin重关联、规则重排；受限Left Join保留侧重关联见[Q75合同](../work-items/q75-left-join-reassociation.md)；另有opt-in有界CBO左深搜索 | 外连接消除、更多搜索形状；规则重排与成本搜索分别管理，不能跨语义屏障 |
+| Join形状 | 安全InnerJoin重关联、规则重排；受限Left/Anti Join保留侧重关联（Anti仅带过滤C），Left合同见[Q75合同](../work-items/q75-left-join-reassociation.md)；另有opt-in有界CBO左深搜索 | 外连接消除、更多搜索形状；规则重排与成本搜索分别管理，不能跨语义屏障 |
 | Sort/Limit | TopK、范围排序策略；opt-in相邻相同直接字段排序清理 | 一般排序满足/Limit下推；必须保留SQL排序、OFFSET及求值边界 |
 | 表达式 | 已有纯度/可失败性判断；Worker DuckDB仍处理任务内优化 | 通用常量折叠、NULL传播、布尔化简、CAST消除，先统一表达式语义依据；不要重复实现另一套默认类型语义 |
 
@@ -58,6 +58,10 @@
 | `push-join-predicates` | 对 InnerJoin 条件及其上方单消费者 Filter，按完整 AND 项的字段引用分为左右单侧和剩余条件。单侧条件放到对应输入，跨侧及常量条件保留在 Join；OR 不拆分。先按 Join 输出表达式恢复输入字段，严格核对类型、NULL 和局部字段身份。 |
 | `prune-columns` | 从结果及共享根的完整 Schema 反向传播需求，裁剪 Project/InnerJoin 的未使用安全输出；先清理消费者表达式，再缩窄生产者。Filter 的谓词列仍保留，Schema 随子节点更新。聚合保留全部分组/聚合参数；其他算子作为完整输入需求边界。另在 Join/聚合输入增加必要的直接投影，以缩小 Exchange 输入；不修改来源 Schema 或固定读取域。 |
 | `reorder-inner-joins` | 展开单消费者 InnerJoin 和直接字段投影，按原叶序优先挑选存在连接条件的下一关系；只有无连接条件的中间 Join 数量严格减少才接纳。最多16个叶关系、32层展开、100000表达式处理预算，中间 Schema 不超过10000列；保持根 Schema、重复行和所有谓词。不是成本 Join 重排，也不保证消除非等值 Join。 |
+
+`reassociate-join` 还覆盖 `(A LEFT ANTI JOIN B) INNER JOIN C` 的受限交换：上层等值条件只引用 A/C、C 含安全 Filter 时，改为 `(A INNER JOIN C) LEFT ANTI JOIN B`，让日期/维表过滤先于反连接 Shuffle；不增加物化边界。沿用单消费者、纯直接字段映射、完整类型/NULL、共享根及严格可失败性门禁，保持重复行和 NULL-safe 等值语义。保持既有 CAST 和 Worker 错误验收门禁，不额外放宽常量转换。原输出表达式仍在两个 Join 后求值。不是通用反连接重排或成本搜索。
+
+依据 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [PushLeftSemiLeftAntiThroughJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushDownLeftSemiAntiJoin.scala) 与 `LeftSemiAntiJoinPushDownSuite`：采用仅一侧字段参与条件的交换约束；Spark 默认把 Semi/Anti 向下推，本项目仅对带过滤 C 使用等价关系的反向，未移植其 Aggregate/Window/Union 下推。上游测试仅阅读。`join_reassociation` 用真实 Worker 覆盖旧 LEFT 和新增 ANTI 的重复/NULL/空输入、镜像方向、Hash/Auto 与输出类型；`bound_plan` 覆盖关闭开关和共享/Limit/可失败边界拒绝。
 
 Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter/InnerJoin 区域；LIMIT、排序、聚合、外连接、子查询和显式共享根等均阻断该区域。算术、窄化 CAST 及其他未证明安全的可失败表达式保留原求值边界；沿用现有 `movable` 的安全整数常量和固定 substring 前缀证明，不扩大 Worker 的错误验收豁免。裁列保留所有需要验收的输出表达式；常量输出及 COUNT(*) 仍保留至少一个输入字段以保持行袋基数。多消费者需求取并集，公共输出及共享根不裁窄。
 

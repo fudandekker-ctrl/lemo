@@ -5,6 +5,7 @@ from collections import Counter
 import getpass
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -103,7 +104,9 @@ def main():
         query('SET cspark.batch_rows=1; SET cspark.batch_bytes=512')
         assert Counter(map(tuple,query('SELECT amount,key,label FROM business.lake')))==Counter([('10','1','你好'),('20','2','two'),(None,None,'null')])
         wire=query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
-        assert 'field 2 "amount"' in wire and 'field 3 "key"' in wire and 'field 4 "label"' in wire and first_uri in wire
+        composition=shlex.split(wire)[2]
+        assert wire.startswith('CSPARK_NATIVE_QUERY ') and composition.startswith('CSPARK_NATIVE_COMPOSITION '),wire
+        assert 'field 2 "amount"' in composition and 'field 3 "key"' in composition and 'field 4 "label"' in composition and first_uri in composition
         (root/'compiled-fixed.bound').write_text(wire)
         query('PREPARE fixed AS SELECT SUM(amount) AS total FROM business.lake');assert query('EXECUTE fixed')==[['30']]
         table.overwrite(pa.Table.from_pylist([{'amount':99,'key':9,'label':'new'}],schema=arrow));second_uri=table.metadata_location

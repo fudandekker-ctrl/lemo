@@ -23,6 +23,7 @@ from test_environment import Environment, EnvironmentError, default_jobs, digest
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
 AUXILIARY = {
+    'tpcds_remote': ('system', 'test_tpcds_remote.py'),
     'membership_remote': ('system', 'test_membership_remote.py'),
     'scheduler_remote': ('system', 'test_scheduler_remote.py'),
     'deployment': ('ut', 'test_deploy_cluster.py'),
@@ -59,7 +60,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for remote in ('membership_remote', 'scheduler_remote'):
+    for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote'):
         if remote not in names:
             auxiliary.discard(remote)
     if suite == 'tooling':

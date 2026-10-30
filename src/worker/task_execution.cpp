@@ -22,7 +22,9 @@ bool supports_input_pipeline(const TaskSpec &spec) {
         if (!input.uri.empty() || input.empty || input.range) return false;
     return worker_detail::supports_input_pipeline(*spec.local_plan);
 }
-void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode) {
+void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode, std::vector<std::string> *hashes) {
+    if (hashes) hashes->clear();
+    std::vector<std::string> written_hashes;
     validate_task_spec(spec);
     if (spec.operation != TaskOperation::LocalPlan)
         throw std::invalid_argument("unsupported task operation");
@@ -105,9 +107,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
             }
             if (spec.native_fragment)
                 manifest.outputs = worker_detail::execute_native_fragment(*spec.native_fragment, bindings,
-                    spec.output_ports.front(), executor, temporary, committed, spec.table_output, mode);
+                    spec.output_ports.front(), executor, temporary, committed, spec.table_output, mode, &written_hashes);
             else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
-                executor, temporary, committed, hdfs, pipeline, spec.table_output, mode);
+                executor, temporary, committed, hdfs, pipeline, spec.table_output, mode, &written_hashes);
         }
         if (hdfs) {
             const auto stats = hdfs->stats();
@@ -126,6 +128,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
     // connection can still be alive; WorkerServer arbitrates success vs cancellation.
     fs::rename(temporary, committed);
     incomplete.published = true;
+    if (hashes) *hashes = std::move(written_hashes);
     std::cout << task_name(spec.identity) << " committed manifest=" << (committed / "manifest.txt") << '\n';
 }
 } // namespace cspark

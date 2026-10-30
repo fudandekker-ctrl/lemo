@@ -256,6 +256,7 @@ wire::RemoteStatus to_wire(const RemoteStatus &value) {
     result.set_detail(value.detail);
     if (value.result) *result.mutable_result() = to_wire(*value.result);
     if (value.failed_input) result.set_failed_input(*value.failed_input);
+    result.set_observation_sequence(value.observation_sequence);
     return result;
 }
 RemoteStatus from_wire(const wire::RemoteStatus &value) {
@@ -265,6 +266,7 @@ RemoteStatus from_wire(const wire::RemoteStatus &value) {
     decoded.detail = value.detail();
     if (value.has_result()) decoded.result = from_wire(value.result());
     if (value.has_failed_input()) decoded.failed_input = value.failed_input();
+    decoded.observation_sequence = value.observation_sequence();
     return decoded;
 }
 wire::WorkerResourceConfig to_wire(const WorkerResourceConfig &value) {
@@ -343,6 +345,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     *result.mutable_resource_config() = to_wire(value.resource_config);
     result.set_result_lease_protocol(value.result_lease_protocol);
     result.set_task_status_protocol(value.task_status_protocol);
+    result.set_snapshot_sequence(value.snapshot_sequence);
     return result;
 }
 WorkerInventory from_wire(const wire::WorkerInventory &value) {
@@ -361,6 +364,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.resource_config = from_wire(value.resource_config());
     decoded.result_lease_protocol = value.result_lease_protocol();
     decoded.task_status_protocol = value.task_status_protocol();
+    decoded.snapshot_sequence = value.snapshot_sequence();
     if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
         decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 ||
         (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||

@@ -12,6 +12,9 @@ struct NativeSourceFiles {
     std::vector<std::string> object_uris;
     std::optional<NativeScanPartitionPlan> partitions;
     std::optional<TableStatistics> statistics; // Compile-only fixed bag evidence; no selectivity inference.
+    // Internal shared-CTE output bound proved from fixed footers and operator
+    // semantics. Never populate this from optimizer cardinality estimates.
+    std::optional<uint64_t> proven_row_upper_bound;
 };
 std::vector<std::vector<PlanInput>> native_source_partition_groups(const NativeSourceFiles &);
 // Lower source-local pipelines or recursively split native equi Join trees.

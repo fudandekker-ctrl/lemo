@@ -43,6 +43,9 @@ private:
         std::chrono::steady_clock::time_point seen;
         std::map<std::string, Reservation> reservations;
         std::unordered_set<std::string> active_keys;
+        // Suppress stale activity until an inventory after terminal observation
+        // proves absence; pre-submit empty snapshots cannot retire this fence.
+        std::unordered_map<std::string, uint64_t> completed_keys;
         uint32_t occupied_count = 0;
         std::set<std::string> closing_queries;
         std::string last_cleanup_query;
@@ -74,6 +77,7 @@ private:
     static void erase_reservation(Record &, const std::string &);
     static void erase_query_reservations(Record &, const std::string &);
     void release(const SchedulingWorker &, const TaskIdentity &);
+    void completed(const SchedulingWorker &, const TaskIdentity &, uint64_t);
     bool valid(const SchedulingWorker &);
     void finish_query(const SchedulingWorker &, const std::string &, bool);
 };
