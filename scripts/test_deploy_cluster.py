@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import deploy_cluster as deploy
@@ -117,10 +118,15 @@ class DeploymentContracts(unittest.TestCase):
         self.assertFalse(any(action == 'start' for action, _ in seen))
 
     def test_prepare_uses_native_runner_without_python_test_dependencies(self):
-        args = runner.parser().parse_args(['--tests', 'worker_resources', '--prepare-target', 'cspark_pg', '--prepare-only'])
-        self.assertEqual(args.prepare_target, ['cspark_pg'])
+        with patch.object(deploy.platform, 'system', return_value='Linux'), patch.object(deploy, 'command') as invoke:
+            deploy.prepare(SimpleNamespace(source=ROOT, build=Path('build'), pg_deps=ROOT / '.deps/pg',
+                                           duckdb_root=ROOT / '.deps/duckdb', build_jobs=2))
+        self.assertEqual(invoke.call_count, 2)
         commands, _ = runner.source_tests(ROOT)
-        self.assertEqual(runner.features_for({'main': ['worker_resources'], 'metadata': [], 'auxiliary': []}, commands), {'native'})
+        for call in invoke.call_args_list:
+            args = runner.parser().parse_args(call.args[0][2:])
+            self.assertEqual(args.prepare_target, ['cspark', 'cspark_pg'])
+            self.assertEqual(runner.features_for({'main': args.tests, 'metadata': [], 'auxiliary': []}, commands), {'native'})
         self.assertIn('deployment', runner.AUXILIARY)
 
     def test_prepare_target_records_module_digest(self):

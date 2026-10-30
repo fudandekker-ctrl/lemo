@@ -22,7 +22,6 @@ class InternalIcebergProvider final : public CatalogProvider {
     MetadataTableDescription table_layout(const MetadataTable &, const std::string &) const override;
     void manage(const std::string &, const std::string &, const std::string &, const std::string &,
                 const MetadataProperties &) override;
-    void legacy_manage(const std::string &, const std::string &, const std::string &) override;
   private:
     CatalogManager &manager_;
     std::filesystem::path root_;

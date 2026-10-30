@@ -1,4 +1,8 @@
 #include "cspark/transport/server.hpp"
+#include "../../protocol/worker_wire.hpp"
+#include "../../plan/query_wire.hpp"
+#include "../../protocol/result_wire.hpp"
+#include "../../transport/grpc_detail.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning_error.hpp"
@@ -28,14 +32,50 @@
 namespace cspark {
 using namespace cluster_protocol;
 namespace fs = std::filesystem;
-struct ClusterQueryService::Impl {
+struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
+    struct Request {
+        std::string id, principal, sql, cursor;
+        uint32_t partitions=0;
+        std::optional<BoundPlan> plan, target;
+        std::vector<std::string> names;
+        ResultLimits limits;
+        uint64_t sequence=0;
+    };
+    struct Response {
+        std::string state;
+        wire::ReadContextResponse context;
+        wire::QueryStatus status;
+        wire::QueryArtifact artifact;
+        wire::ResultDescriptor descriptor;
+        wire::FetchBatchResponse fetch;
+        wire::WriteResult write;
+        wire::SourcesResponse sources;
+        wire::ObservationsResponse observations;
+        wire::DiagnosticResponse diagnostics;
+    };
+    struct FetchResult {
+        std::shared_ptr<const wire::ResultBatch> batch;
+        std::optional<ResultFetchError> error;
+    };
+    static Response pending(uint64_t sequence) {
+        Response response;response.fetch.set_sequence(sequence);response.fetch.set_pending(true);return response;
+    }
+    static Response fetched(const FetchResult &value,uint64_t sequence) {
+        Response response;response.fetch.set_sequence(sequence);
+        if(value.error) {
+            response.fetch.mutable_error()->set_sqlstate(value.error->sqlstate);
+            response.fetch.mutable_error()->set_message(value.error->what());
+        } else *response.fetch.mutable_batch()=*value.batch;
+        return response;
+    }
+
     static uint64_t now_ms() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     }
     struct Query {
         std::string id, sql, state="queued", detail, key, sha256;
         std::optional<BoundPlan> bound_plan, insert_target;
-        std::optional<WriteResult> write_result;
+        std::optional<cspark::WriteResult> write_result;
         std::string sqlstate="XX000";
         bool publishing=false, partitioned_result=false;
         std::vector<RemoteResultFile> remote_files;
@@ -44,9 +84,8 @@ struct ClusterQueryService::Impl {
         Schema result_schema;
         std::string cursor_id;
         std::shared_ptr<ResultCursor> cursor;
-        uint32_t fetch_version=0;
         uint64_t fetching_sequence=0;
-        std::shared_future<std::shared_ptr<const std::string>> fetching;
+        std::shared_future<std::shared_ptr<const FetchResult>> fetching;
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t result_reserved=0;
@@ -79,7 +118,7 @@ struct ClusterQueryService::Impl {
     bool stopping=false;
     std::map<std::string,std::shared_ptr<Query>> queries;
     std::deque<std::shared_ptr<Query>> queue;
-    std::deque<std::pair<std::string,std::string>> observations;
+    std::deque<std::pair<std::string,wire::QueryObservation>> observations;
     std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
     std::unique_ptr<AsyncWorkPool> fetch_pool;
     struct QueryCaller { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
@@ -108,7 +147,8 @@ struct ClusterQueryService::Impl {
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
-                [this](const std::string &request) { return handle(request); }, ServerOptions{32768,1024,12,4096});
+                ServerOptions{32768,1024,12});
+            server->add_service(this);
             options.advertise_host=advertise;
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });
@@ -217,16 +257,14 @@ struct ClusterQueryService::Impl {
         input.seekg(size-static_cast<std::streamoff>(bytes));
         std::string value(bytes,'\0'); input.read(value.data(),bytes);value.resize(input.gcount());return value;
     }
-    std::string observation(const Query &q) {
-        std::ostringstream out;
-        out << std::quoted(q.id) << ' ' << std::quoted(q.state) << ' ' << std::quoted(q.phase)
-            << ' ' << q.created_ms << ' ' << q.started_ms << ' ' << q.finished_ms
-            << ' ' << std::quoted(q.detail) << ' ' << std::quoted(q.execution_plan.substr(0,32768))
-            << ' ' << std::quoted(diagnostic(root/q.id/"events.log",32768))
-            << ' ' << std::quoted(diagnostic(root/q.id/"coordinator-timings.json",8192))
-            << ' ' << std::quoted(diagnostic(root/q.id/"stage-statistics.txt",8192))
-            << ' ' << std::quoted(diagnostic(root/q.id/"task-timings.log",32768));
-        return out.str();
+    wire::QueryObservation observation(const Query &q) {
+        wire::QueryObservation out;out.set_id(q.id);out.set_state(q.state);out.set_phase(q.phase);
+        out.set_created_ms(q.created_ms);out.set_started_ms(q.started_ms);out.set_finished_ms(q.finished_ms);
+        out.set_detail(q.detail);out.set_execution_plan(q.execution_plan.substr(0,32768));
+        out.set_events(diagnostic(root/q.id/"events.log",32768));
+        out.set_coordinator_timings(diagnostic(root/q.id/"coordinator-timings.json",8192));
+        out.set_stage_statistics(diagnostic(root/q.id/"stage-statistics.txt",8192));
+        out.set_task_timings(diagnostic(root/q.id/"task-timings.log",32768));return out;
     }
     void retain_failure_diagnostics(const Query &q) noexcept {
         if(q.state!="failed")return;
@@ -288,7 +326,7 @@ struct ClusterQueryService::Impl {
         const auto snapshot=q;
         q.releasing=true;
         guard.unlock();
-        std::string observed;
+        wire::QueryObservation observed;
         try {
             {std::ofstream marker(root/".released-ids"/snapshot.id);marker<<snapshot.id<<'\n';
                 marker.close();require(bool(marker),"cannot mark released query");}
@@ -367,49 +405,43 @@ struct ClusterQueryService::Impl {
             }
         }
     }
-    static std::shared_ptr<const std::string> fetch_response(const std::shared_ptr<ResultCursor> &cursor,uint64_t sequence) {
-        try {return cursor->fetch_shared(sequence);}
-        catch(const ResultFetchError &e) {return std::make_shared<const std::string>(encode_result_error(e));}
-        catch(const Cancelled &e) {return std::make_shared<const std::string>(encode_result_error(ResultFetchError("57014",e.what())));}
+    static std::shared_ptr<const FetchResult> fetch_response(const std::shared_ptr<ResultCursor> &cursor,uint64_t sequence) {
+        try {return std::make_shared<const FetchResult>(FetchResult{cursor->fetch_batch_shared(sequence),{}});}
+        catch(const ResultFetchError &e) {return std::make_shared<const FetchResult>(FetchResult{{},e});}
+        catch(const Cancelled &e) {return std::make_shared<const FetchResult>(FetchResult{{},ResultFetchError("57014",e.what())});}
     }
-    std::string handle(const std::string &request) {
-        std::string response;
-        Reader in(request); const auto command=in.word();
-        if(command=="task_status_updates") {
-            const auto id=in.text(80),incarnation=in.text(80),registration=in.text(80),wire=in.text(65536);in.end();
-            const auto updates=decode_task_status_updates(wire);
-            const auto worker=registry.task_status_sender(id,incarnation,registration);
-            task_scheduler->status_updates(worker,updates);return "accepted";
-        }
-        if (handle_membership_request(registry,request,response)) return response;
+    Response handle(const std::string &command,const Request &call) {
+        Response response;
         if(command=="read_context") {
-            require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
-            const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");
-            const auto count=in.number(129);require(count>0,"empty read context");std::vector<std::string> names;
-            for(uint32_t i=0;i<count;++i){auto name=in.text(256);require(!name.empty() && std::find(names.begin(),names.end(),name)==names.end(),"invalid/duplicate source");names.push_back(name);}
-            in.end();auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
-            std::vector<std::string> encoded;
-            for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i] && !bindings[i].relational,"read context source mismatch");encoded.push_back(encode_bound_plan(bindings[i]));}
-            return encode_read_context(encoded);
+            require(bool(read_context),"read context unavailable");
+            const auto &principal=call.principal;require(!principal.empty() && principal.size()<=256,"invalid frontend principal");
+            const auto &names=call.names;require(!names.empty() && names.size()<=129,"invalid read context source count");
+            std::set<std::string> distinct;
+            for(const auto &name:names)require(!name.empty() && name.size()<=256 && distinct.insert(name).second,"invalid/duplicate source");
+            auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
+            for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i] && !bindings[i].relational,"read context source mismatch");
+                *response.context.add_bindings()=protobuf::to_wire(bindings[i]);}
+            return response;
         }
         if (command=="submit" || command=="submit_plan" || command=="submit_write_plan" || command=="submit_cursor_plan") {
             const bool writing=command=="submit_write_plan";
             const bool partitioned=command=="submit_cursor_plan";
             const bool typed=command!="submit";
             require(!writing || bool(write_resolver),"write submission unavailable");
-            if (typed) require(in.number(1)==1 && bool(plan_resolver),"plan submission unavailable/version mismatch");
+            if (typed) require(bool(plan_resolver),"plan submission unavailable");
             else require(bool(compiler),"SQL submission unavailable");
-            const auto id=in.text(80); identity(id);
-            const auto partitions=in.number(10000); require(partitions>0,"zero partitions");
+            const auto id=call.id; identity(id);
+            const auto partitions=call.partitions; require(partitions>0 && partitions<=10000,"invalid partitions");
             std::string sql,wire,principal;
             std::optional<BoundPlan> plan,target;
             if (typed) {
-                principal=in.text(256);require(!principal.empty(),"empty frontend principal");
-                if(writing){auto statement=decode_statement(in.text(512*1024));require(bool(statement.insert_target),"missing INSERT target");
-                    wire=encode_statement(statement);plan=std::move(statement.query);target=std::move(statement.insert_target);}
-                else {plan=decode_bound_plan(in.text(512*1024));wire=encode_bound_plan(*plan);}
-            } else { sql=in.text();require(!sql.empty(),"empty SQL"); }
-            in.end();
+                principal=call.principal;require(!principal.empty() && principal.size()<=256,"invalid frontend principal");
+                require(call.plan.has_value(),"missing query plan");plan=call.plan;validate_bound_plan(*plan);
+                require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
+                if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
+                    wire=encode_statement(StatementPlan{*plan,target});}
+                else wire=encode_bound_plan(*plan);
+            } else {sql=call.sql;require(!sql.empty() && sql.size()<=1024*1024,"invalid SQL");}
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
             const auto found=queries.find(id);
             if (found!=queries.end()) {
@@ -428,32 +460,30 @@ struct ClusterQueryService::Impl {
                 else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
                 queries.emplace(id,q);wake.notify_all();
             }
-            return "accepted";
+            response.state="accepted";return response;
         }
         if(command=="write_result") {
-            require(in.number(1)==1,"write result version");const auto id=in.text(80);identity(id);in.end();
+            const auto id=call.id;identity(id);
             std::lock_guard<std::mutex> guard(mutex);auto found=queries.find(id);
             require(found!=queries.end(),"unknown write query");renew(*found->second);
             require(found->second->state=="succeeded" && found->second->write_result,"write not committed");
-            return encode_write_result(*found->second->write_result);
+            response.write=protobuf::to_wire(*found->second->write_result);return response;
         }
         if(command=="sources") {
-            in.end();std::ostringstream out;out << "CSPARK_SOURCES 1 " << catalog_sources.size();
-            for(const auto &s:catalog_sources)out << '\n' << std::quoted(s.source) << ' ' << std::quoted(s.endpoint) << ' ' << std::quoted(s.table);
-            return out.str();
+            for(const auto &s:catalog_sources){auto *item=response.sources.add_sources();item->set_source(s.source);item->set_endpoint(s.endpoint);item->set_table(s.table);}
+            return response;
         }
         if(command=="observe") {
-            in.end();std::lock_guard<std::mutex> guard(mutex);
+            std::lock_guard<std::mutex> guard(mutex);
             std::vector<const Query *> live;for(const auto &entry:queries)live.push_back(entry.second.get());
             std::sort(live.begin(),live.end(),[](auto a,auto b){return a->created_ms>b->created_ms;});
             if(live.size()>16)live.resize(16);
-            std::ostringstream out;out << "CSPARK_OBSERVATIONS 2 " << now_ms() << ' ' << live.size()+observations.size();
-            for(const auto *q:live)out << '\n' << observation(*q);
-            for(auto it=observations.rbegin();it!=observations.rend();++it)out << '\n' << it->second;
-            return out.str();
+            response.observations.set_observed_at_ms(now_ms());
+            for(const auto *q:live)*response.observations.add_queries()=observation(*q);
+            for(auto it=observations.rbegin();it!=observations.rend();++it)*response.observations.add_queries()=it->second;
+            return response;
         }
         if (command=="diagnostics") {
-            in.end();
             std::ostringstream out;
             out << scheduling_queue.describe() << '\n' << registry.describe();
             std::lock_guard<std::mutex> guard(mutex);
@@ -461,16 +491,13 @@ struct ClusterQueryService::Impl {
             out << "\nCSPARK_QUERIES 1 " << queries.size();
             for (const auto &item : queries) out << '\n' << std::quoted(item.first) << ' ' << item.second->state
                 << ' ' << std::quoted(item.second->detail);
-            return out.str();
+            response.diagnostics.set_text(out.str());return response;
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
-            const auto version=in.number(command=="fetch_batch"?2:1);
-            require(version>=1,"result version");const auto id=in.text(80);identity(id);
-            const auto cursor_id=in.text(80);identity(cursor_id);
-            ResultLimits limits;uint64_t sequence=0;
-            if(command=="open_result") {limits.rows=in.number(1024);limits.bytes=in.number(1024*1024);limits.validate();}
-            else if(command=="fetch_batch")sequence=wire_text::integer(in.word(),UINT64_MAX);
-            in.end();std::shared_ptr<ResultCursor> cursor;
+            const auto id=call.id;identity(id);const auto cursor_id=call.cursor;identity(cursor_id);
+            const auto limits=call.limits;const auto sequence=call.sequence;
+            if(command=="open_result")limits.validate();
+            std::shared_ptr<ResultCursor> cursor;
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 require(!stopping,"Coordinator stopping");
@@ -498,42 +525,35 @@ struct ClusterQueryService::Impl {
                 }
                 require(q.cursor && q.cursor_id==cursor_id,"unknown result cursor");cursor=q.cursor;
                 if(command=="fetch_batch") {
-                    if(!q.fetch_version)q.fetch_version=static_cast<uint32_t>(version);
-                    require(q.fetch_version==version,"result fetch version changed for cursor");
-                    if(version==2) {
-                        if(cursor->closed())return encode_result_error(ResultFetchError("57014","cursor closed"));
-                        if(q.fetching.valid()) {
-                            require(q.fetching_sequence==sequence,"another result sequence is pending");
-                            if(q.fetching.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
-                                return encode_result_pending(sequence);
-                            auto ready=q.fetching;q.fetching={};return *ready.get();
-                        }
-                        auto work=fetch_pool->submit([cursor,sequence] {return fetch_response(cursor,sequence);});
-                        if(work) {
-                            q.fetching_sequence=sequence;q.fetching=work->share();
-                            if(q.fetching.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
-                                auto ready=q.fetching;q.fetching={};return *ready.get();
-                            }
-                        }
-                        return encode_result_pending(sequence);
+                    if(cursor->closed())return fetched(FetchResult{{},ResultFetchError("57014","cursor closed")},sequence);
+                    if(q.fetching.valid()) {
+                        require(q.fetching_sequence==sequence,"another result sequence is pending");
+                        if(q.fetching.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
+                            return pending(sequence);
+                        auto ready=q.fetching;q.fetching={};return fetched(*ready.get(),sequence);
                     }
+                    auto work=fetch_pool->submit([cursor,sequence] {return fetch_response(cursor,sequence);});
+                    if(work) {
+                        q.fetching_sequence=sequence;q.fetching=work->share();
+                        if(q.fetching.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+                            auto ready=q.fetching;q.fetching={};return fetched(*ready.get(),sequence);
+                        }
+                    }
+                    return pending(sequence);
                 }
             }
-            if(command=="open_result")return encode_result_descriptor(cursor->descriptor());
-            if(command=="fetch_batch") {
-                return *fetch_response(cursor,sequence);
-            }
-            cursor->close();return "closed";
+            if(command=="open_result"){response.descriptor=protobuf::to_wire(cursor->descriptor());return response;}
+            cursor->close();response.state="closed";return response;
         }
         require(command=="status" || command=="query_status" || command=="cancel" || command=="release","unknown command");
-        const auto id=in.text(80); identity(id); in.end();
+        const auto id=call.id; identity(id);
         std::unique_lock<std::mutex> guard(mutex);
         const auto found=queries.find(id);
         if(command=="cancel" && found==queries.end()) {
-            if(fs::exists(root/".released-ids"/id))return "terminal";
-            std::ofstream marker(root/".cancelled-ids"/id);marker<<id<<'\n';require(bool(marker),"cannot mark cancelled request");return "accepted";
+            if(fs::exists(root/".released-ids"/id)){response.state="terminal";return response;}
+            std::ofstream marker(root/".cancelled-ids"/id);marker<<id<<'\n';require(bool(marker),"cannot mark cancelled request");{response.state="accepted";return response;}
         }
-        if (command=="release" && found==queries.end() && fs::exists(root/".released-ids"/id)) return "released";
+        if (command=="release" && found==queries.end() && fs::exists(root/".released-ids"/id)) {response.state="released";return response;}
         require(found!=queries.end(),"unknown query"); auto &q=*found->second;
         if(command=="status" || command=="query_status")renew(q);
         if (command=="release") {
@@ -541,14 +561,186 @@ struct ClusterQueryService::Impl {
             require(!q.execution,"query cleanup still in progress");
             require(!q.cursor || q.cursor->closed(),"query result cursor still open");
             release(found,guard);
-            return "released";
+            {response.state="released";return response;}
         }
-        if (command=="cancel") return cancel_execution(q, guard) ? "accepted" : "terminal";
-        if(command=="query_status")return encode_query_status({q.id,q.state,q.phase,
-            q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});
-        std::ostringstream out;
-        out << "CSPARK_QUERY 1 " << q.state << ' ' << std::quoted(q.detail) << ' ' << std::quoted(q.key) << ' ' << q.bytes << ' ' << std::quoted(q.sha256);
-        return out.str();
+        if (command=="cancel") {response.state=cancel_execution(q,guard)?"accepted":"terminal";return response;}
+        if(command=="query_status"){response.status=protobuf::to_wire(cspark::QueryStatus{q.id,q.state,q.phase,
+            q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});return response;}
+        response.artifact.set_state(q.state);response.artifact.set_detail(q.detail);response.artifact.set_key(q.key);
+        response.artifact.set_bytes(q.bytes);response.artifact.set_sha256(q.sha256);return response;
+    }
+    grpc::ServerUnaryReactor *SubmitPlan(grpc::CallbackServerContext *context,
+        const wire::SubmitPlanRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
+            const auto value=handle("submit_plan",call);response->set_state(value.state);
+        },false);
+    }
+    grpc::ServerUnaryReactor *SubmitCursorPlan(grpc::CallbackServerContext *context,
+        const wire::SubmitPlanRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
+            const auto value=handle("submit_cursor_plan",call);response->set_state(value.state);
+        },false);
+    }
+    grpc::ServerUnaryReactor *SubmitWritePlan(grpc::CallbackServerContext *context,
+        const wire::SubmitWritePlanRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->query());call.target=protobuf::from_wire(request->target());
+            const auto value=handle("submit_write_plan",call);response->set_state(value.state);
+        },false);
+    }
+    grpc::ServerUnaryReactor *SubmitSql(grpc::CallbackServerContext *context,
+        const wire::SubmitSqlRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.partitions=request->partitions();call.sql=request->sql();
+            const auto value=handle("submit",call);response->set_state(value.state);
+        },false);
+    }
+    grpc::ServerUnaryReactor *ReadContext(grpc::CallbackServerContext *context,
+        const wire::ReadContextRequest *request, wire::ReadContextResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.principal=request->principal();call.names={request->sources().begin(),request->sources().end()};
+            const auto value=handle("read_context",call);*response=value.context;
+        },false);
+    }
+    grpc::ServerUnaryReactor *QueryStatus(grpc::CallbackServerContext *context,
+        const wire::QueryId *request, wire::QueryStatus *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();
+            const auto value=handle("query_status",call);*response=value.status;
+        },true);
+    }
+    grpc::ServerUnaryReactor *QueryArtifact(grpc::CallbackServerContext *context,
+        const wire::QueryId *request, wire::QueryArtifact *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();
+            const auto value=handle("status",call);*response=value.artifact;
+        },true);
+    }
+    grpc::ServerUnaryReactor *CancelQuery(grpc::CallbackServerContext *context,
+        const wire::QueryId *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();
+            const auto value=handle("cancel",call);response->set_state(value.state);
+        },true);
+    }
+    grpc::ServerUnaryReactor *ReleaseQuery(grpc::CallbackServerContext *context,
+        const wire::QueryId *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();
+            const auto value=handle("release",call);response->set_state(value.state);
+        },true);
+    }
+    grpc::ServerUnaryReactor *WriteResult(grpc::CallbackServerContext *context,
+        const wire::QueryId *request, wire::WriteResult *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();
+            const auto value=handle("write_result",call);*response=value.write;
+        },false);
+    }
+    grpc::ServerUnaryReactor *OpenResult(grpc::CallbackServerContext *context,
+        const wire::OpenResultRequest *request, wire::ResultDescriptor *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.cursor=request->cursor_id();call.limits={request->limits().rows(),request->limits().bytes()};
+            const auto value=handle("open_result",call);*response=value.descriptor;
+        },false);
+    }
+    grpc::ServerUnaryReactor *FetchBatch(grpc::CallbackServerContext *context,
+        const wire::FetchBatchRequest *request, wire::FetchBatchResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.cursor=request->cursor_id();call.sequence=request->sequence();
+            const auto value=handle("fetch_batch",call);*response=value.fetch;
+        },false);
+    }
+    grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
+        const wire::CloseResultRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;call.id=request->request_id();call.cursor=request->cursor_id();
+            const auto value=handle("close_result",call);response->set_state(value.state);
+        },true);
+    }
+    grpc::ServerUnaryReactor *Diagnostics(grpc::CallbackServerContext *context,
+        const wire::Empty *request, wire::DiagnosticResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;
+            const auto value=handle("diagnostics",call);*response=value.diagnostics;
+        },false);
+    }
+    grpc::ServerUnaryReactor *Sources(grpc::CallbackServerContext *context,
+        const wire::Empty *request, wire::SourcesResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;
+            const auto value=handle("sources",call);*response=value.sources;
+        },false);
+    }
+    grpc::ServerUnaryReactor *Observe(grpc::CallbackServerContext *context,
+        const wire::Empty *request, wire::ObservationsResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            Request call;
+            const auto value=handle("observe",call);*response=value.observations;
+        },false);
+    }
+    grpc::ServerUnaryReactor *RegisterWorker(grpc::CallbackServerContext *context,
+        const wire::WorkerRegistrationRequest *request, wire::WorkerRegistrationResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");response->set_registration(registry.register_worker(request->worker_id(),request->incarnation(),protobuf::from_wire(request->endpoint())));response->set_lease_ms(registry.lease_ms());
+        },false);
+    }
+    grpc::ServerUnaryReactor *Heartbeat(grpc::CallbackServerContext *context,
+        const wire::HeartbeatRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");registry.heartbeat(request->worker_id(),request->incarnation(),request->registration());response->set_state("accepted");
+        },false);
+    }
+    grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *context,
+        const wire::HeartbeatReportRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");response->set_state(registry.heartbeat_report(request->worker_id(),request->incarnation(),request->registration(),protobuf::from_wire(request->inventory()))?"accepted":"reregister");
+        },true);
+    }
+    grpc::ServerUnaryReactor *DrainWorker(grpc::CallbackServerContext *context,
+        const wire::DrainWorkerRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");identity(request->worker_id());registry.drain(request->worker_id(),request->enabled());response->set_state("accepted");
+        },true);
+    }
+    grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
+        const wire::TaskStatusUpdatesRequest *request, wire::Ack *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");require(request->updates_size()<=64,"too many status updates");std::vector<TaskStatusUpdate> updates;
+            for(const auto &update:request->updates())updates.push_back(protobuf::from_wire(update));
+            (void)encode_task_status_updates(updates);
+            const auto worker=registry.task_status_sender(request->worker_id(),request->incarnation(),request->registration());
+            task_scheduler->status_updates(worker,updates);response->set_state("accepted");
+        },true);
+    }
+    grpc::ServerUnaryReactor *Members(grpc::CallbackServerContext *context,
+        const wire::Empty *request, wire::MembersResponse *response) override {
+        return server->dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");for(const auto &member:registry.members()) {
+                auto *m=response->add_members();m->set_worker_id(member.worker_id);m->set_incarnation(member.worker.incarnation);
+                m->set_registration(member.worker.registration);*m->mutable_endpoint()=protobuf::to_wire(member.worker.endpoint);
+                m->set_state(member.state);m->set_slots(member.worker.slots);m->set_threads(member.inventory.threads);
+                m->set_memory_bytes(member.inventory.memory_bytes);m->set_reserved(member.reserved);m->set_occupied(member.occupied);
+            }
+        },false);
     }
     void dispatch() {
         // These are query callers (planning, waiting for scheduler events, final

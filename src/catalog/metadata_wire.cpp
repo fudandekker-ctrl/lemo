@@ -1,0 +1,225 @@
+#include "metadata_wire.hpp"
+namespace cspark::protobuf {
+wire::MetadataTable to_wire(const MetadataTable &value) {
+    wire::MetadataTable result;
+    result.set_catalog(value.catalog);
+    result.set_ns(value.ns);
+    result.set_name(value.name);
+    return result;
+}
+MetadataTable from_wire(const wire::MetadataTable &value) {
+    MetadataTable result;
+    result.catalog=value.catalog();
+    result.ns=value.ns();
+    result.name=value.name();
+    return result;
+}
+wire::MetadataCatalog to_wire(const MetadataCatalog &value) {
+    wire::MetadataCatalog result;
+    result.set_id(value.id);
+    result.set_name(value.name);
+    result.set_type(value.type);
+    result.set_warehouse(value.warehouse);
+    result.set_configuration_version(value.configuration_version);
+    result.set_managed(value.managed);
+    return result;
+}
+MetadataCatalog from_wire(const wire::MetadataCatalog &value) {
+    MetadataCatalog result;
+    result.id=value.id();
+    result.name=value.name();
+    result.type=value.type();
+    result.warehouse=value.warehouse();
+    result.configuration_version=value.configuration_version();
+    result.managed=value.managed();
+    return result;
+}
+wire::MetadataNamespace to_wire(const MetadataNamespace &value) {
+    wire::MetadataNamespace result;
+    result.set_catalog(value.catalog);
+    result.set_name(value.name);
+    for(const auto &item:value.properties)(*result.mutable_properties())[item.first]=item.second;
+    return result;
+}
+MetadataNamespace from_wire(const wire::MetadataNamespace &value) {
+    MetadataNamespace result;
+    result.catalog=value.catalog();
+    result.name=value.name();
+    for(const auto &item:value.properties())result.properties.emplace(item.first,item.second);
+    return result;
+}
+wire::MetadataTableInfo to_wire(const MetadataTableInfo &value) {
+    wire::MetadataTableInfo result;
+    *result.mutable_table()=to_wire(value.table);
+    result.set_table_id(value.table_id);
+    result.set_format(value.format);
+    result.set_ownership(value.ownership);
+    result.set_metadata(value.metadata);
+    result.set_location(value.location);
+    result.set_revision(value.revision);
+    result.set_snapshot(value.snapshot);
+    result.set_schema_id(value.schema_id);
+    for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
+    return result;
+}
+MetadataTableInfo from_wire(const wire::MetadataTableInfo &value) {
+    MetadataTableInfo result;
+    result.table=from_wire(value.table());
+    result.table_id=value.table_id();
+    result.format=value.format();
+    result.ownership=value.ownership();
+    result.metadata=value.metadata();
+    result.location=value.location();
+    result.revision=value.revision();
+    result.snapshot=value.snapshot();
+    result.schema_id=value.schema_id();
+    for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
+    return result;
+}
+wire::MetadataPartitionField to_wire(const MetadataPartitionField &value) {
+    wire::MetadataPartitionField result;
+    result.set_source_id(value.source_id);
+    result.set_field_id(value.field_id);
+    result.set_name(value.name);
+    result.set_transform(value.transform);
+    return result;
+}
+MetadataPartitionField from_wire(const wire::MetadataPartitionField &value) {
+    MetadataPartitionField result;
+    result.source_id=value.source_id();
+    result.field_id=value.field_id();
+    result.name=value.name();
+    result.transform=value.transform();
+    return result;
+}
+wire::MetadataPartitionSpec to_wire(const MetadataPartitionSpec &value) {
+    wire::MetadataPartitionSpec result;
+    result.set_spec_id(value.spec_id);
+    for(const auto &item:value.fields)*result.add_fields()=to_wire(item);
+    return result;
+}
+MetadataPartitionSpec from_wire(const wire::MetadataPartitionSpec &value) {
+    MetadataPartitionSpec result;
+    result.spec_id=value.spec_id();
+    for(const auto &item:value.fields())result.fields.push_back(from_wire(item));
+    return result;
+}
+wire::MetadataLayout to_wire(const MetadataLayout &value) {
+    wire::MetadataLayout result;
+    result.set_default_spec_id(value.default_spec_id);
+    for(const auto &item:value.specs)*result.add_specs()=to_wire(item);
+    return result;
+}
+MetadataLayout from_wire(const wire::MetadataLayout &value) {
+    MetadataLayout result;
+    result.default_spec_id=value.default_spec_id();
+    for(const auto &item:value.specs())result.specs.push_back(from_wire(item));
+    return result;
+}
+wire::MetadataCatalogDescription to_wire(const MetadataCatalogDescription &value) {
+    wire::MetadataCatalogDescription result;
+    *result.mutable_catalog()=to_wire(value.catalog);
+    result.set_kind(value.kind);
+    for(const auto &item:value.capabilities)result.add_capabilities(item);
+    return result;
+}
+MetadataCatalogDescription from_wire(const wire::MetadataCatalogDescription &value) {
+    MetadataCatalogDescription result;
+    result.catalog=from_wire(value.catalog());
+    result.kind=value.kind();
+    for(const auto &item:value.capabilities())result.capabilities.push_back(item);
+    return result;
+}
+wire::MetadataTableDescription to_wire(const MetadataTableDescription &value) {
+    wire::MetadataTableDescription result;
+    *result.mutable_table()=to_wire(value.table);
+    result.set_source_identity(value.source_identity);
+    result.set_definition_version(value.definition_version);
+    *result.mutable_layout()=to_wire(value.layout);
+    for(const auto &item:value.capabilities)result.add_capabilities(item);
+    return result;
+}
+MetadataTableDescription from_wire(const wire::MetadataTableDescription &value) {
+    MetadataTableDescription result;
+    result.table=from_wire(value.table());
+    result.source_identity=value.source_identity();
+    result.definition_version=value.definition_version();
+    result.layout=from_wire(value.layout());
+    for(const auto &item:value.capabilities())result.capabilities.push_back(item);
+    return result;
+}
+wire::MetadataRead to_wire(const MetadataRead &value) {
+    wire::MetadataRead result;
+    *result.mutable_table()=to_wire(value.table);
+    result.set_read_id(value.read_id);
+    result.set_table_id(value.table_id);
+    result.set_metadata(value.metadata);
+    result.set_snapshot(value.snapshot);
+    result.set_revision(value.revision);
+    result.set_schema_id(value.schema_id);
+    for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
+    for(const auto &item:value.files)result.add_files(item);
+    return result;
+}
+MetadataRead from_wire(const wire::MetadataRead &value) {
+    MetadataRead result;
+    result.table=from_wire(value.table());
+    result.read_id=value.read_id();
+    result.table_id=value.table_id();
+    result.metadata=value.metadata();
+    result.snapshot=value.snapshot();
+    result.revision=value.revision();
+    result.schema_id=value.schema_id();
+    for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
+    for(const auto &item:value.files())result.files.push_back(item);
+    return result;
+}
+wire::MetadataFile to_wire(const MetadataFile &value) {
+    wire::MetadataFile result;
+    result.set_query(value.query);
+    result.set_stage(value.stage);
+    result.set_task(value.task);
+    result.set_attempt(value.attempt);
+    result.set_path(value.path);
+    result.set_rows(value.rows);
+    result.set_bytes(value.bytes);
+    result.set_sha256(value.sha256);
+    return result;
+}
+MetadataFile from_wire(const wire::MetadataFile &value) {
+    MetadataFile result;
+    result.query=value.query();
+    result.stage=value.stage();
+    result.task=value.task();
+    result.attempt=value.attempt();
+    result.path=value.path();
+    result.rows=value.rows();
+    result.bytes=value.bytes();
+    result.sha256=value.sha256();
+    return result;
+}
+wire::MetadataWrite to_wire(const MetadataWrite &value) {
+    wire::MetadataWrite result;
+    *result.mutable_table()=to_wire(value.table);
+    result.set_operation(value.operation);
+    result.set_query(value.query);
+    result.set_table_id(value.table_id);
+    result.set_base_metadata(value.base_metadata);
+    result.set_overwrite(value.overwrite);
+    result.set_schema_id(value.schema_id);
+    for(const auto &item:value.schema)*result.add_schema()=to_wire(item);
+    return result;
+}
+MetadataWrite from_wire(const wire::MetadataWrite &value) {
+    MetadataWrite result;
+    result.table=from_wire(value.table());
+    result.operation=value.operation();
+    result.query=value.query();
+    result.table_id=value.table_id();
+    result.base_metadata=value.base_metadata();
+    result.overwrite=value.overwrite();
+    result.schema_id=value.schema_id();
+    for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
+    return result;
+}
+}

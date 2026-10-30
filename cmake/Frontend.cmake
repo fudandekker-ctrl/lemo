@@ -1,15 +1,19 @@
+include(${CMAKE_CURRENT_LIST_DIR}/Grpc.cmake)
 # Shared source ownership for full and frontend-only builds (root source directory).
-cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp)
-cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp)
-target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
-cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp
-  src/protocol/result_batch.cpp src/protocol/query_status.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
-target_link_libraries(cspark_query_protocol PUBLIC cspark_common)
+cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp)
+cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp src/transport/value_wire.cpp)
+target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads cspark_grpc_wire)
+cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/local_plan_wire.cpp
+  src/protocol/result_wire.cpp src/protocol/result_batch.cpp src/protocol/query_status.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
+target_link_libraries(cspark_query_protocol PUBLIC cspark_common cspark_transport)
 cspark_module(cspark_query_plan src/plan/logical.cpp src/plan/bound_plan.cpp src/plan/bound_graph.cpp src/plan/bound_subquery.cpp src/plan/bound_graph_view.cpp src/plan/statement.cpp
   src/plan/bound_aggregation.cpp src/plan/bound_relational.cpp)
-target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol)
+target_sources(cspark_query_plan PRIVATE ${CSPARK_ROOT}/src/plan/query_wire.cpp)
+target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol cspark_grpc_wire cspark_transport)
+cspark_module(cspark_cluster_client src/client/cluster.cpp)
+target_link_libraries(cspark_cluster_client PUBLIC cspark_query_plan cspark_transport)
 cspark_module(cspark_frontend_runtime src/frontend/pg_adapter.cpp src/frontend/pg_operator_graph.cpp src/frontend/pg_gateway.cpp)
-target_link_libraries(cspark_frontend_runtime PUBLIC cspark_query_plan cspark_transport)
+target_link_libraries(cspark_frontend_runtime PUBLIC cspark_cluster_client)
 
 set(CSPARK_PG_FRONTEND_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/pg-portal" CACHE PATH "Pinned PG 17.4 runtime")
 if(NOT EXISTS "${CSPARK_PG_FRONTEND_DEPS}/install/bin/pg_config")
@@ -45,8 +49,8 @@ if(APPLE)
 endif()
 install(TARGETS cspark_pg LIBRARY DESTINATION lib)
 # Enforce the production dependency closure in both build entry points.
-set(frontend_allowed cspark_pg cspark_frontend_runtime cspark_query_plan
-  cspark_query_protocol cspark_transport cspark_common Threads::Threads)
+set(frontend_allowed cspark_pg cspark_frontend_runtime cspark_cluster_client cspark_query_plan
+  cspark_query_protocol cspark_transport cspark_common Threads::Threads cspark_grpc_wire)
 set(frontend_pending cspark_pg)
 set(frontend_seen "")
 while(frontend_pending)
@@ -55,6 +59,9 @@ while(frontend_pending)
     continue()
   endif()
   list(APPEND frontend_seen "${current}")
+  if(current STREQUAL "cspark_grpc_wire")
+    continue() # Audited external transport dependency closure.
+  endif()
   if(NOT current IN_LIST frontend_allowed)
     message(FATAL_ERROR "Production frontend has unexpected dependency: ${current}")
   endif()

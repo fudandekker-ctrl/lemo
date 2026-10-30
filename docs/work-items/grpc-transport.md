@@ -1,0 +1,79 @@
+# 内部通信统一迁移到 gRPC
+
+## 范围与状态
+
+初始传输替换基线为 `c15b1ce`；类型化业务接口的实现基线为 `e72d387`。内部网络统一使用 gRPC，包括业务方法、结构化计划/Task/结果/元信息，以及 artifact 文件流；不保留 command/body 或 status/body 信封。PG 客户端、S3/HDFS、表格式本机适配，以及 Task/Attempt、成员、输出选择、事务和恢复权威保持。保存计划、检查点、事务日志和本地 C ABI 的独立格式不是网络消息。
+
+契约唯一维护于[transport](../reference/protocols/transport.md)。旧内部端点不兼容，需要协调升级；不长期保留第二套 transport。
+
+## 固定上游与实际检查
+
+采用 gRPC `v1.76.0` / `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`。`scripts/bootstrap_grpc.py` 核对固定提交的官方归档 SHA-256 及解包源码 provenance，依赖版本取自所需 submodule gitlink，不使用系统任意版本。BoringSSL同一固定提交的Gitiles归档存在动态tar元数据，改用官方GitHub镜像同一提交的固定SHA归档，源码树等价核验见下节。保留main的可选完整归档树摘要校验能力，但当前BoringSSL pin仅配置固定归档SHA，不启用摘要替代。依赖属于每个 checkout，主 C++17 与独立 metadata C++23 分别编译。
+
+已检查固定源码：
+
+- `examples/cpp/route_guide/route_guide_callback_server.cc`：`CallbackService`、只读短操作的 `DefaultReactor::Finish`、`ServerWriteReactor`、`StartWrite`→`OnWriteDone`→下一项、`Finish` 和 `OnDone` 删除生命周期。
+- `test/cpp/end2end/client_callback_end2end_test.cc`：UnaryReactor、ResponseStream 取消、TryCancel 及终态回调；`test/cpp/end2end/end2end_test.cc`：服务建立、deadline/取消和代理 ClientContext。
+- `include/grpcpp/support/server_callback.h` 的 Finish/OnDone/OnCancel 约束、`include/grpc/impl/channel_arg_names.h` 的 retry 开关，以及 `cmake/protobuf.cmake`、`cmake/abseil-cpp.cmake`：module provider、生成器目标及依赖归属。
+- `doc/fork_support.md`：该文针对 Python/core 的 pre-fork 限制与 after-fork 使用方式；不把它当作任意 C++ fork 安全证明。PG 须以实际 backend 路径验证。
+
+采用框架的 HTTP/2、多路复用、deadline、流控和取消；保留项目有界业务工作池、artifact reader、配额、身份检查和未知结果核对。阻塞磁盘/角色操作不放入 callback reactions。zlib 采用固定源码的 RENAME_ZCONF=OFF 保持共享源码只读，并向其目标传递上游检测的 Z_HAVE_UNISTD_H，等价于生成配置头的功能宏；不改依赖源码。没有引入框架自动业务重试，没有将流结束等同于任务终止或结果提交。
+
+尚未证明：跨平台与物理多机性能、TLS、任意混合版本升级、初始化后未 exec 子进程调用安全、gRPC 内部全部资源的全局硬上限。此次不声称迁移 Spark RPC 或 Shuffle 实现；采用的是 gRPC 自身通信机制。
+
+## 类型化业务接口与输入完整性
+
+`Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 由明确的方法/请求/响应组成。values.proto 表达 Schema、表达式、LocalPlan、BoundPlan、Task、清单与资源；不把旧文本放回新的 bytes 字段。gRPC 仅传送本身有字节语义的文件块、结果单元格及明确不透明的连接器上下文。具体职责和限制只维护在[transport](../reference/protocols/transport.md)及各角色协议。
+
+采用固定 gRPC 的类型化 Stub/CallbackService、ClientContext 总 deadline、TryCancel、DefaultReactor/Finish 生命周期；阻塞工作继续进入原有有界池，生命周期控制与普通控制适度隔离。channel 默认缓存 128 项，可在首次使用前配置；淘汰不撤销在途引用。客户端不添加框架业务重放，服务端不把 deadline 当作回滚。
+
+实际重新检查 gRPC 固定提交的 `examples/cpp/route_guide/route_guide_callback_server.cc`、`include/grpcpp/support/server_callback.h`，以及 `test/cpp/end2end/client_callback_end2end_test.cc` 中的类型化调用、取消及终态测试。没有迁移 Spark RPC，也没有检查 gRPC TLS/认证或物理多机性能实现。
+
+Shuffle 对照 Spark 4.0.1 的 `core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala` 及同路径测试 Suite：损坏块不能作为成功输入，FetchFailed 必须保留块/生产者身份并交原调度恢复。这里沿用已有不可变文件 SHA-256、输入索引和 DAGScheduler 失效路径，不引入 Spark 的 Netty、checksum 诊断 RPC 或另一个 Attempt 权威。所有 Exchange 输入的摘要从 Tracker 经 SubmitTask 到 Reader，缓存资格另行表达；在下载、流水消费及缓存之前校验。保存 Remote v8 和已有检查点读取代码也核对全部输入摘要；这不恢复已退出 master 的查询接管能力。当前运行时仍按既有 DAG/Attempt 处理 FetchFailed，进程重启恢复不在此次验收范围。
+
+BoringSSL 固定提交未升级，整合时保留 main 已核验的官方 GitHub 镜像归档与统一归档树校验实现，撤去本分支重复的内容摘要实现；主 C++17 与独立 C++23 仍分别编译，不复用另一活动 checkout 的构建对象。
+
+类型化迁移的聚焦验证已覆盖普通 Shuffle 同长度损坏拒绝、无摘要输入拒绝、控制队列隔离、缓存引用淘汰、结果游标、成员上报/重连、Worker 资源、PG Catalog 响应丢失、元信息事务/故障和工具适配。模块边界、文档链接与 runner 契约检查通过；迭代报告按各自制品解释。最终验收使用完整注册集合，因为这次改变公共 transport、计划/Task/结果表示及全部角色消费者，无法仅凭局部入口限定交互影响。
+
+以下历史报告只证明原传输制品，不能合并声称新协议已经全仓通过。
+
+## 类型化迁移最终验证
+
+环境为 macOS ARM64、本机回环、多进程 PG/master/Worker；主程序 C++17、独立 Metadata C++23 分别构建。全部准备、注册与执行经 `scripts/run_tests.py`，构建作业和测试资源槽位均为 4，未改变数据量、故障强度和超时。
+
+- 完整集合报告：`runs/test-runner/20261029T163103Z-fbd5764a/report.json`。116 个主入口中 115 通过，独立 Metadata 2/2、辅助入口 7/7 通过；共 124/125。transport_rpc 在原 60 秒限制内以 46.89 秒通过。覆盖计划/Task/结果、PG 类型和查询语义、成员与资源、响应丢失、Shuffle、原生 Catalog/Metadata、HDFS/S3/Iceberg/Hudi、Console 及模块/部署/文档/runner 检查。
+- 唯一失败为 cluster_service 在等待四个全局预留时错过观测窗口。保留的事件显示两组任务确有约 0.29 秒同时运行；逐次启动 CLI 查询会错过这一短窗口。仅将该小段提交/成员观测改为复用同一类型化连接，保留原 500000000 行 range 工作量、Worker SIGKILL、重试、旧 Attempt 排除及全部断言。
+- 最终专项报告：`runs/test-runner/20261029T164642Z-114bb2ba/report.json`，cluster_service 以 22.44 秒通过。所用 cspark、cluster_service_fixture、aggregate_contract_fixture 的 SHA-256 均与完整报告一致；最后没有改变生产实现，因此复用完整集合中其他 124 项证据，没有重跑全套。不能将这两个报告描述成“一次完整回归全绿”。
+
+剩余边界：没有验证物理多机或万级节点性能、Linux 发布包、TLS/认证、混合版本升级，也没有启用已退役的 master 重启查询接管测试。固定上游及采用/保留差异见上文；本次不声称迁移 Spark RPC 或整个 Shuffle 实现。交付分支为 `codex/typed-grpc`，实现已提交，合并与后续验证见下文；未推送。
+
+## 初始传输替换的历史验证
+
+环境为 macOS ARM64，本机 loopback，多进程 master/Worker/PG 及独立 C++23 元信息服务；主构建 Debug，独立服务 Release。全部准备、注册与执行均经 `scripts/run_tests.py`，构建作业 8，最终回归测试资源槽位 4，保持原数据量、故障与超时。
+
+- 完整集合：113 个主入口中 112 个通过，`transport_rpc` 在并行负载下超过原 60 秒；独立 metadata 2/2 通过；辅助检查 6/7 通过，deployment 的旧准备契约断言失败。原始报告为 `runs/test-runner/20261029T122154Z-933e0baa/report.json`。主机同时存在其他工作树的高负载作业，没有停止或修改这些作业；不将超时单独归因为框架或主机。
+- 最终变更仅针对两项问题：不涉及业务锁/IO 的 health 直接以 DefaultReactor 完成，角色业务 handler 继续走原有界池；部署准备显式选择 native 制品与 module-boundaries 注册，不再借用已经需要 grpcio 的 Worker Python fixture。
+- 最终专项：`transport_rpc`、`network_lifecycle`、`cluster_registry`、`network_cluster`、`pg_network_frontend`、`console_resident`、`metadata_runtime` 和 deployment 全部通过，报告为 `runs/test-runner/20261029T124019Z-580039fb/report.json`。deployment 内含 9 个契约用例；transport 保留 60000 次串行调用、并发隔离、队列上限、deadline、未知结果不重放、4 条阻塞文件流下的控制请求、取消排空、owner 清理等待及重连，完整入口 42.65 秒通过，原 60 秒期限不变。
+- 另有 `worker_resources`、`worker_local_plan`、`pg_resident_catalog`、`internal_tables` 的聚焦通过证据。事务提交前后丢失响应仍核对原操作事实，没有改变提交或恢复权威。
+
+没有在最后 health/部署准备调整后重跑整个集合：其余业务 RPC、文件流、角色 codec、规划、执行与事务逻辑相对完整回归制品没有变化，复用原报告对应证据；新 health 路径及启动/注册/重连消费者在最终专项制品中验证。不要把两个报告合称为“最终代码一次完整回归全绿”。报告各自保留源码与制品摘要。
+
+未验证物理多机、Linux 发布包或吞吐/峰值内存收益。旧 CSP1 节点需要协调升级；PG 客户端协议、外部存储协议与表格式本机子进程接口不变。迁移提交为 `9df9e62`，未推送。
+
+## 与 main 整合
+
+保留 main 的成员 lease/report 围栏、Worker 资源和暂存清理、artifact 批量原子登记。原下载连接池由 gRPC data channel 复用承接；成员压力工具切换同一 gRPC 服务。检查固定上游 `src/core/server/server.cc` 的 ConnectionQuota 和 `channel_arg_names.h`，以公开 incoming connection 参数保留服务连接额度，POSIX backlog 由框架读取系统配置。新增本地真实 master/双模拟 Worker 检查；远端万级 gRPC 尚未验证。
+
+整合制品验证：`runs/test-runner/20261029T145317Z-0c3c4237/report.json`，主入口 10/10（transport_rpc、worker_local_plan、worker_node、worker_resources、cluster_registry、cluster_membership_scale、cluster_membership_gc、membership_wire、cluster_service、pg_network_frontend），独立 metadata_runtime 1/1，deployment/documentation/resident_binding/runner 4/4 辅助入口通过。新 membership_wire 覆盖反向 inventory、lease 注册、report 心跳、重连与过期身份拒绝；不代表万级容量验证。main 未改动的规划/执行代码复用其已有验证，不额外重跑完整业务集合。
+
+## 固定提交的归档校验
+
+BoringSSL 仍固定 `c63fadbde60a2224c22189d14c4001bbd2a3a629`。Gitiles 的动态归档包含生成时刻的 tar 时间戳，两次获取的归档摘要不同，不适合作为固定下载摘要；改用官方 GitHub 镜像同一提交的 codeload 归档，SHA-256 为 `b717df72df0023933a729bac00fa422a222949cfa84eb8500f3a9af34441fb6e`。实际读取官方提交 JSON，并对归档逐文件计算 Git blob、文件模式、符号链接及目录 tree，Gitiles 和 GitHub 归档重构出的根树均为 `57f4b84b333d2a25f062fb271861813c64edc092`，与官方提交完全一致。此调整不升级提交、不跳过校验，也不修改 gRPC/BoringSSL 运行机制；bootstrap 仍只接纳固定归档 SHA-256，并记录展开源码 provenance。
+
+## 类型化接口与最新 main 整合（2026-10-30）
+
+类型化实现提交为 `a487d0e`。整合 main 至 `0b34bc5`，保留其有序 TaskSet/有界事件派发、Shuffle 直接文件/分段容器及可选分区缓冲、共享 grouping-sets 输入和归档校验；不恢复通用 Call 或文本网络信封。分段输出按原 MaterializedShuffleBlock 计算摘要，类型化响应只传摘要值；主角色、输出选择和事务权威不变。新调度夹具采用既有测试专用类型化适配器，分段消费夹具补齐选中输出摘要。固定 BoringSSL 提交沿 main 的官方镜像固定归档 SHA 校验，撤去分支重复实现。
+
+整合报告：`runs/test-runner/20261029T235915Z-e7ed4d26/report.json`，21 个主入口、独立 metadata_runtime 及 deployment/documentation/runner 3 个辅助入口全部通过，共 25/25。主入口为 transport_rpc、worker_local_plan、shuffle_materialization、partitioned_output_types、master_control、scheduler_scale、scheduler_retry、cluster_registry、membership_wire、cluster_service、consumption、result_cursor、plan_service、network_cluster、network_lifecycle、typed_execution、bound_plan、pg_gateway、pg_network_frontend、console_resident、module_boundaries。transport_rpc 为 46.56 秒，保持原 60 秒期限；调度规模和 Shuffle 制品测试保留原负载与故障。构建与测试并发均为 4，主 C++17 和独立 C++23 在本 worktree 各自构建。
+
+此次只补齐新调度/Shuffle 存储与类型化 RPC 的交互、最新 grouping-sets 计划及冲突改动的证据；未受影响的 SQL/存储集合复用前述完整验收与各 main 提交的独立边界，不因合并重复完整集合。测试完成后只补充本验收记录。运行环境仍为 macOS ARM64、本机多进程；不外推到物理万级集群、Linux 发布或混合版本。整合结果仅保存在本地，未推送。

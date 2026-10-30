@@ -187,6 +187,14 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
                 require(index < producer.output_sha256.size() && broadcast->second == producer.output_sha256[index],
                     "broadcast digest differs from selected producer receipt");
             }
+            const auto proof = attempt.request->input_sha256.find(static_cast<uint32_t>(i));
+            require(attempt.request->input_sha256.empty() || proof!=attempt.request->input_sha256.end(),
+                "selected Exchange input lacks digest");
+            if (proof != attempt.request->input_sha256.end()) {
+                const auto index = static_cast<size_t>(&output - producer.selected->outputs.data());
+                require(index < producer.output_sha256.size() && proof->second == producer.output_sha256[index],
+                    "Exchange digest differs from selected producer receipt");
+            }
             const auto &ref = *input.producer;
             require(producer.identity.stage_id == ref.stage_id && producer.identity.task_id == ref.task_id &&
                     output.partition == ref.partition && output.port == ref.port && file.owner.str() == producer.worker.str() &&

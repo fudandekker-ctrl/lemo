@@ -1,4 +1,5 @@
 #include "cspark/master/result_cursor.hpp"
+#include "../../protocol/result_wire.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/transport/endpoint.hpp"
 
@@ -9,7 +10,7 @@ ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector
     AcquireFile acquire, ReleaseFile release)
     : instance_(std::move(instance)),files_(std::move(files)),acquire_(std::move(acquire)),release_(std::move(release)),descriptor_(std::move(descriptor)) {
     wire_text::require(!files_.empty() && files_.size() <= 10000,"invalid result file count");
-    encode_result_descriptor(descriptor_);
+    (void)protobuf::to_wire(descriptor_);
 }
 ResultCursor::~ResultCursor() {
     // Destroy the stream before releasing its partition, just as explicit
@@ -20,10 +21,7 @@ void ResultCursor::release_file() {
     if(active_file_ && release_)release_(*active_file_);
     active_file_.reset();
 }
-std::string ResultCursor::fetch(uint64_t sequence) {
-    return *fetch_shared(sequence);
-}
-std::shared_ptr<const std::string> ResultCursor::fetch_shared(uint64_t sequence) {
+std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64_t sequence) {
     std::lock_guard<std::mutex> guard(mutex_);
     if(stopping_)throw Cancelled();
     if(last_ && sequence==next_-1)return last_;
@@ -31,9 +29,9 @@ std::shared_ptr<const std::string> ResultCursor::fetch_shared(uint64_t sequence)
     if(!failure_state_.empty())throw ResultFetchError(failure_state_,failure_);
     try {
         ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor_.schema.size();
-        // Reserve a conservative maximum framing length, including uint64 sequence
-        // and row counts. Each encoded row is computed once; no quadratic copying.
-        size_t bytes=128;
+        // Bound sequence/column/EOF and the enclosing typed fetch response.
+        // Each row size is computed once; there is no repeated batch copying.
+        size_t bytes=32;
         while(batch.rows.size()<descriptor_.limits.rows) {
             while(!pending_ && file_index_<files_.size()) {
                 if(stopping_)throw Cancelled();
@@ -51,14 +49,14 @@ std::shared_ptr<const std::string> ResultCursor::fetch_shared(uint64_t sequence)
                 }
             }
             if(!pending_) {batch.end=true;break;}
-            const auto size=encode_result_row(*pending_).size();
+            const auto size=protobuf::to_wire(*pending_).ByteSizeLong()+8;
             if(bytes+size>descriptor_.limits.bytes) {
                 wire_text::require(!batch.rows.empty(),"one result row exceeds negotiated batch bytes");break;
             }
             bytes+=size;batch.rows.push_back(std::move(*pending_));pending_.reset();
         }
         if(stopping_)throw Cancelled();
-        auto response=std::make_shared<const std::string>(encode_result_batch(batch,descriptor_.limits));
+        auto response=std::make_shared<const wire::ResultBatch>(protobuf::to_wire(batch));
         wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
         last_=std::move(response);++next_;ended_=batch.end;
         if(ended_)std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});

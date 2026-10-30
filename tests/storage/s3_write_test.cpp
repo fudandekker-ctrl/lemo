@@ -1,3 +1,4 @@
+#include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/master/coordinator.hpp"
@@ -28,13 +29,12 @@ int main(int argc, char **argv) {
             std::filesystem::create_directory(root);
             cspark::CatalogStore store(root / "catalog.sqlite");
             bool lose_worker_ack = mode == "worker-reconcile";
-            cspark::NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog",
-                [&](const std::string &request) {
-                    if (lose_worker_ack && request.find(" record-published-file-v2 ") != std::string::npos) {
-                        lose_worker_ack = false; return std::string("lost before record");
-                    }
-                    return cspark::handle_catalog_request(store, request);
-                });
+            cspark::NetworkServer upstream({"127.0.0.1",0},"127.0.0.1",root/"catalog-upstream");
+            cspark::CatalogRpcService catalog_service(upstream,store);upstream.start();
+            cspark::NetworkServer catalog_server({"127.0.0.1",0},"127.0.0.1",root/"catalog");
+            cspark::CatalogFaultProxy proxy(catalog_server,upstream.endpoint(),[&](const std::string &method,bool after) {
+                if(lose_worker_ack && method=="RecordPublishedFile" && !after){lose_worker_ack=false;throw std::runtime_error("lost before record");}
+            });
             catalog_server.start();
             store.begin_write({"write", "table", "orders", 0, std::string(argv[3]) + ".metadata", cspark::raw_schema()});
             if (mode != "worker-unreserved") store.reserve_files("write", {argv[3]});
@@ -361,16 +361,14 @@ int main(int argc, char **argv) {
             std::filesystem::create_directory(root);
             cspark::CatalogStore store(root / "catalog.sqlite");
             bool lose_record = mode == "reserved-reconcile";
-            cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server",
-                [&](const std::string &request) {
-                    if (lose_record && request.find(" record-published-file-v2 ") != std::string::npos) {
-                        lose_record = false; return std::string("lost before recording");
-                    }
-                    auto response = cspark::handle_catalog_request(store, request);
-                    if (mode == "reserved-ack-lost" && request.find(" record-published-file-v2 ") != std::string::npos)
-                        return std::string("invalid acknowledgement response");
-                    return response;
-                });
+            cspark::NetworkServer upstream({"127.0.0.1",0},"127.0.0.1",root/"catalog-upstream");
+            cspark::CatalogRpcService catalog_service(upstream,store);upstream.start();
+            cspark::NetworkServer server({"127.0.0.1",0},"127.0.0.1",root/"server");
+            cspark::CatalogFaultProxy proxy(server,upstream.endpoint(),[&](const std::string &method,bool after) {
+                if(method!="RecordPublishedFile")return;
+                if(lose_record && !after){lose_record=false;throw std::runtime_error("lost before recording");}
+                if(mode=="reserved-ack-lost" && after)throw std::runtime_error("invalid acknowledgement response");
+            });
             server.start(); cspark::CatalogClient catalog(server.endpoint());
             catalog.begin_write({"write", "table", "orders", 0, std::string(argv[3]) + ".metadata", cspark::raw_schema()});
             if (mode != "reserved-missing") catalog.reserve_files("write", {argv[3]});

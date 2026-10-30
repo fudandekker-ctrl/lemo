@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import duckdb
+from grpc_transport import channel, call as typed_call, _messages
 
 binary=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
@@ -149,10 +150,19 @@ try:
     cli('cluster-cancel',address,'queue-head');finish(address,'queue-head','cancelled')
     cli('cluster-submit',address,'after-queue-cancel','--sql','fast');finish(address,'after-queue-cancel')
     for m in initial: cli('cluster-resume',address,m['id'])
-    # Two simultaneous queries share capacity. Occupancy is a union of active and reserved keys.
-    cli('cluster-submit',address,'parallel-a','--sql','slow')
-    cli('cluster-submit',address,'parallel-b','--sql','slow')
-    observed=wait(lambda: reserved(address,4))
+    # Reuse one typed connection so CLI process startup cannot hide the brief
+    # four-reservation overlap. The real SQL workload and kill boundary stay intact.
+    with channel(address) as live:
+        m=_messages()
+        for query in ('parallel-a','parallel-b'):
+            typed_call(live,'Cluster','SubmitSql',m.SubmitSqlRequest(request_id=query,partitions=2,sql='slow'))
+        def simultaneous():
+            rows=typed_call(live,'Cluster','Members').members
+            if sum(row.reserved for row in rows)!=4:return None
+            return [dict(id=row.worker_id,inc=row.incarnation,registration=row.registration,
+                         endpoint=row.endpoint.host+':'+str(row.endpoint.port),slots=row.slots,
+                         occupied=row.occupied,reserved=row.reserved,state=row.state) for row in rows]
+        observed=wait(simultaneous)
     assert all(m['occupied']<=m['slots'] for m in observed),observed
     old=next(m for m in observed if m['endpoint']==e1)
     # Kill while tasks are in flight; remaining Worker must retry without selecting dead attempts.

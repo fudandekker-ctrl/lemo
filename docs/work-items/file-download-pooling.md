@@ -1,5 +1,7 @@
 # 文件下载连接复用修复
 
+> 本文旧 CSP1 连接和远端测试记录属于历史制品。当前传输采用 [gRPC](../reference/protocols/transport.md)，原有连接计数和万级远端结果不能直接证明新传输的性能或规模；本地 `membership_wire` 仅验证真实 master 与 gRPC 模拟 Worker 的协议交互。
+
 2026-10-29，基线 main `88bd403`。范围仅为通用 transport 文件下载的连接生命周期，不改变 Task 重试、Shuffle 输出选择、Worker 配额或发布权威。
 
 ## 失败与复现

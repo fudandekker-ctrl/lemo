@@ -10,11 +10,12 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 
 ## 构建与演示
 
-需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v2.0.0 和 PostgreSQL 17.4，安装脚本校验摘要。普通查询运行时需要已部署的常驻 PG frontend；Python 用于 bootstrap/部署和测试 fixture，不在正常编译/执行热路径。PG 模块不链接 DuckDB。
+需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v2.0.0、PostgreSQL 17.4 和 gRPC 1.76.0，安装脚本校验摘要。普通查询运行时需要已部署的常驻 PG frontend；Python 用于 bootstrap/部署和测试 fixture，不在正常编译/执行热路径。PG 模块不链接 DuckDB。
 
 ```sh
 python3 scripts/bootstrap_duckdb.py --cpp
 python3 scripts/bootstrap_pg.py
+python3 scripts/bootstrap_grpc.py --destination .deps/test-runner/grpc-1.76.0
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ./build/cspark self-test runs/demo

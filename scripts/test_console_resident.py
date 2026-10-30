@@ -195,7 +195,7 @@ def main():
         connection=PgLibrary(fixture.config['install']).connect(fixture.config)
         try:assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
         finally:connection.close()
-        assert rpc(fixture.catalog,command=1)
+        assert rpc(fixture.catalog)
         passed.append('Web shutdown leaves catalog, frontend, master and Workers alive and queryable')
         report={'status':'passed','cases':passed,'artifacts':str(fixture.root)}
         (fixture.root/'result.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print(json.dumps(report,ensure_ascii=False))

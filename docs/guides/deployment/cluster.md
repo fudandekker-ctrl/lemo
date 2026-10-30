@@ -27,6 +27,8 @@
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
+内部 gRPC channel 缓存默认保留 128 项。需要调整时，在各进程启动环境设置 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY`（1..131072）；配置及淘汰语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
+
 按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
 
 ```sh
@@ -59,7 +61,7 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 | Worker 不在线或被拒绝 | members、Worker 启动日志、相互可达地址、Task/Remote/依赖版本 | 修正部署或升级匹配制品，不通过降低版本检查让未知节点进入 |
 | 查询等待容量 | cluster-status 与 cluster-diagnostics 的等待原因、成员 slots/reserved/occupied | 区分排队、drain 与未知在途任务，不强行释放尚未确认终止的预留 |
 | 来源/Schema 不匹配 | master 来源注册、Foreign Table 映射及缓存 PREPARE | 按固定 Schema 同步映射并重新准备，不静默改读 latest 或改写来源类型 |
-| 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#结果游标-v1已接入) |
+| 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#分区结果与结果游标) |
 | 写入连接中断或提交未知 | 原操作 ID、不可变日志及提交回执 | 按[恢复指南](../recovery.md)核对，不换身份重写或删除文件 |
 
 ## 显式 SQL 兼容入口
@@ -179,14 +181,14 @@ SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整
 
 ## FIFO 与执行诊断
 
-真实集群在 Registry 同一把容量锁下检查前序就绪任务、成员资格并预留，防止槽位在探测与预留之间释放时后序查询插队。master 按查询接纳顺序裁决已就绪任务，查询内按就绪登记顺序；仅排队或编译中的前序查询不占槽，不抢占在途任务。前序任务在可用节点上无法执行时，后续查询可以使用剩余容量。普通重试保留查询优先级，输入丢失的依赖修复经原查询协调器重新提交任务子集，不改变固定计划。输入失效时该任务集先退役并停止新派发，后台核对旧在途执行；DAG 可以组织必要上游修复，其他查询及无关分支继续使用可用容量。未知终止仍保留预留。
+master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，再让各 TaskSet 的 pending 队列消费共享资源 offers。顺序不再按单个 Task 的全局就绪登记时间确定。同一注册表一轮共享容量快照，预留时仍原子核对当前成员资格和容量；资源变化可以使快照过期，但不能超额预留。仅排队或编译中的前序查询不占槽，不抢占在途任务；无可用资源的 TaskSet 允许后续使用剩余容量。查询状态锁忙时跳过该查询，避免其准备工作阻塞其他查询，此时不保证严格先后。普通重试保留查询优先级；输入失效使原 TaskSet 退役，DAG 在原查询内提交新的缺失任务子集，未知终止仍保留预留。
 
 ```sh
 ./build/cspark cluster-diagnostics 127.0.0.1:19090
 ./build/cspark cluster-release 127.0.0.1:19090 example-001
 ```
 
-`diagnostics` 返回 FIFO 接纳序号、就绪数量、累计派发数和等待原因（`no_ready_tasks` / `waiting_capacity` / `fifo_predecessor`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 ready-to-reserve 的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
+`diagnostics` 返回 FIFO 接纳序号、TaskSet pending 总数、累计派发数和等待状态（`no_ready_tasks` / `waiting_capacity`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 任务自进入 pending 至预留成功的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
 
 查询目录 `stages.log` 记录依赖等待、就绪、提交、完成、失效、失败及取消；`stage-rounds/` 标记消费过的轮次。恢复时仍须重验原有 Attempt 检查点与输出；Stage 日志不能作为结果证据。`events.log` 保留原有列并追加 `round=N` 关联执行轮次；恢复的旧 Attempt 没有新轮次证据时为 0。成功与失败 Attempt 不合计为有效数据统计。
 
@@ -196,7 +198,7 @@ SF10 三机本地副本的较新对照及 Worker 多文件绑定优化见[完整
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v8、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
 
@@ -215,7 +217,7 @@ Worker 初次加入或收到master明确的重新注册要求时清空本地 adm
 
 ## 服务边界与关闭
 
-当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述就绪任务 FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
+当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述 TaskSet FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
 
 Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。查询目录可保留计划与诊断，但旧续跑工具已撤下；未完成查询需重新提交，不提供 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
 

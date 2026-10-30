@@ -1286,12 +1286,14 @@ int main(int argc, char **argv) {
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,10,1),(1,10,1),(NULL,NULL,2)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (2,5,1),(3,20,2),(NULL,NULL,2)) t(k,v,g)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT * FROM read_parquet("+sql_string(left.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-            for(bool condition:{false,true})for(unsigned empty_side=0;empty_side<3;++empty_side){
-                auto bound=relational_nested_loop_fixture(condition);const auto schema=bound.graph->sources.front().definition.schema;
+            for(bool scalar:{false,true})for(bool condition:{false,true})for(unsigned empty_side=0;empty_side<3;++empty_side){
+                auto bound=scalar?relational_scalar_cross_fixture(condition):relational_nested_loop_fixture(condition);const auto schema=bound.graph->sources.front().definition.schema;
                 const auto l=empty_side==1?empty:left,r=empty_side==2?empty:right;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
-                require(compiled.bindings[2].decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin,"nested loop decision");
+                const auto join=std::find_if(compiled.bindings.begin(),compiled.bindings.end(),[](const auto &b){return b.node==3;});
+                require(join!=compiled.bindings.end() && join->decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin,"nested loop decision");
+                require(join->decision.inputs[scalar?0:1].distribution==DataDistribution::Broadcast,"nested broadcast side");
                 auto wire=encode_plan(compiled.plan,"nested");require(encode_plan(decode_plan(wire,"nested"),"nested")==wire,"nested saved plan");
                 for(unsigned fault=0;fault<2;++fault){
                     auto malformed=compiled.plan;bool changed=false;
@@ -1305,10 +1307,13 @@ int main(int argc, char **argv) {
                     try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
                     require(rejected,"malformed nested pair coverage accepted");
                 }
-                NetworkCoordinator coordinator(root/("nested-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
+                NetworkCoordinator coordinator(root/("nested-"+std::to_string(scalar)+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-                const auto expected="SELECT a.v probe,b.v build,a.k k FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a CROSS JOIN read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b"+(condition?" WHERE a.v>b.v":"");
+                const auto left_sql="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"])";
+                const auto expected="SELECT a.v probe,b.v build,a.k k FROM "+
+                    (scalar?"(SELECT max(k) k,max(v) v,max(tag) tag FROM "+left_sql+")":left_sql)+
+                    " a CROSS JOIN read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b"+(condition?" WHERE a.v>b.v":"");
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"nested duplicate/NULL/empty pair coverage");
             }
         }
@@ -1402,21 +1407,25 @@ int main(int argc, char **argv) {
             }
         }
         {
-            for(bool empty:{false,true}){
-                auto bound=relational_window_fixture(2);auto &graph=bound.graph->operators;graph.version=12;auto &n=graph.nodes.back();
-                n.kind=LocalNodeKind::GroupingSets;n.aggregates.resize(3);n.schema.resize(2);
-                const auto source=graph.inputs.front().schema;n.schema={source[0],source[2]};n.schema[0].id=1;n.schema[1].id=2;
-                n.schema.insert(n.schema.end(),{{3,"total",{TypeKind::Decimal,38,2},true},{4,"nonnull",{},false},{5,"rows",{},false},{6,"gid",{},false}});
-                n.grouping_sets={{0,1},{0},{},{0,1},{}};n.grouping_functions={{0,1}};validate_bound_plan(bound);
+            for(bool computed:{false,true})for(bool distinct:{false,true})for(bool empty:{false,true}){
+                auto bound=relational_grouping_fixture(computed,distinct);const auto source=bound.graph->operators.inputs.front().schema;
                 const auto file=root/(empty?"set-empty.parquet":"set-left.parquet");ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},source)}},3,JoinStrategy::Auto,scan);
+                if(computed) {
+                    size_t unions=0;
+                    for(const auto &stage:compiled.plan.stages)if(stage.local_plan)
+                        for(const auto &node:stage.local_plan->nodes)unions+=node.kind==LocalNodeKind::UnionAll;
+                    require(unions==2,"grouping input Union was duplicated across grouping domains");
+                }
                 auto wire=encode_plan(compiled.plan,"grouping");require(encode_plan(decode_plan(wire,"grouping"),"grouping")==wire,"grouping saved plan");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;if(port.inputs.size()>1)port.inputs.pop_back();changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"grouping accepted incomplete domain");
-                NetworkCoordinator coordinator(root/(empty?"grouping-empty":"grouping-data"),{server.endpoint()});
+                NetworkCoordinator coordinator(root/(std::string(empty?"grouping-empty":"grouping-data")+(computed?"-shared":"-direct")+(distinct?"-distinct":"-all")),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-                const auto expected="SELECT k,d,sum(v),count(v),count(*),grouping(k,d) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"]) GROUP BY GROUPING SETS ((k,d),(k),(),(k,d),())";
+                std::string files;
+                for(unsigned i=0;i<(computed?6u:3u);++i){if(i)files+=',';files+=sql_string(file.string());}
+                const auto expected="SELECT k,d,sum("+std::string(distinct?"DISTINCT ":"")+"v),count("+(distinct?"DISTINCT ":"")+"v),count(*),grouping(k,d) FROM read_parquet(["+files+"]) GROUP BY GROUPING SETS ((k,d),(k),(),(k,d),())";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"grouping NULL/subtotal/duplicate/empty mismatch");
             }
         }

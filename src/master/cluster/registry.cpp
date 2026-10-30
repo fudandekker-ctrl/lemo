@@ -8,7 +8,7 @@ using namespace cluster_protocol;
 namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
-    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol==5 && inventory.remote_protocol==7 &&
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol==5 && inventory.remote_protocol==8 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
@@ -72,6 +72,7 @@ void ClusterRegistry::expire_locked() {
         record.member.state="lost"; ++membership_revision_;
         record.reservations.clear(); record.closing_queries.clear();
         record.member.inventory.active_attempts.clear();
+        record.active_keys.clear(); record.occupied_count=0;
         record.seen=now;
         deadlines_.emplace(now+std::chrono::milliseconds(std::max(lease_ms_*2,60000)),id);
     }
@@ -105,8 +106,7 @@ void ClusterRegistry::maintain() {
             if (!current) continue; // Replacement owns a separate cleanup ledger.
             current->cleanup_running=false;
             if (closed) {
-                for (auto it=current->reservations.begin();it!=current->reservations.end();)
-                    if (it->second.query==query) it=current->reservations.erase(it); else ++it;
+                erase_query_reservations(*current, query);
                 current->closing_queries.erase(query);
             }
             if (!current->closing_queries.empty()) {
@@ -122,9 +122,26 @@ void ClusterRegistry::maintain() {
     }
 }
 uint32_t ClusterRegistry::occupied(const Record &record) {
-    std::set<std::string> keys(record.member.inventory.active_attempts.begin(),record.member.inventory.active_attempts.end());
-    for (const auto &reservation:record.reservations) keys.insert(reservation.first);
-    return static_cast<uint32_t>(keys.size());
+    return record.occupied_count;
+}
+void ClusterRegistry::update_inventory(Record &record, WorkerInventory inventory) {
+    std::unordered_set<std::string> active(inventory.active_attempts.begin(), inventory.active_attempts.end());
+    uint32_t count = static_cast<uint32_t>(active.size());
+    for (const auto &reservation : record.reservations)
+        if (!active.count(reservation.first)) ++count;
+    record.active_keys = std::move(active);
+    record.occupied_count = count;
+    record.member.inventory = std::move(inventory);
+}
+void ClusterRegistry::erase_reservation(Record &record, const std::string &key) {
+    if (record.reservations.erase(key) && !record.active_keys.count(key)) --record.occupied_count;
+}
+void ClusterRegistry::erase_query_reservations(Record &record, const std::string &query) {
+    for (auto it = record.reservations.begin(); it != record.reservations.end();) {
+        if (it->second.query != query) { ++it; continue; }
+        if (!record.active_keys.count(it->first)) --record.occupied_count;
+        it = record.reservations.erase(it);
+    }
 }
 ClusterRegistry::Record *ClusterRegistry::find_locked(const SchedulingWorker &worker) {
     const auto indexed=registrations_.find(worker.registration);
@@ -191,7 +208,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     }
     record.member.worker.slots=inventory.slots;
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
-    record.member.worker_id=id; record.member.inventory=inventory;
+    record.member.worker_id=id; update_inventory(record, inventory);
     record.member.state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; ++membership_revision_;
     renew_locked(record);
@@ -227,10 +244,9 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     const std::string state=record->draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     if (record->member.worker.slots!=inventory.slots || record->member.state!=state) ++membership_revision_;
     record->member.worker.slots=inventory.slots;record->member.state=state;
-    for (auto it=record->reservations.begin();it!=record->reservations.end();)
-        if (closed.count(it->second.query)) it=record->reservations.erase(it); else ++it;
+    for (const auto &query : closed) erase_query_reservations(*record, query);
     for (const auto &query:closed) record->closing_queries.erase(query);
-    record->member.inventory=std::move(inventory); renew_locked(*record);
+    update_inventory(*record, std::move(inventory)); renew_locked(*record);
 }
 bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &incarnation,
     const std::string &registration,WorkerInventory inventory) {
@@ -244,7 +260,7 @@ bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &
     const std::string state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     if (record.member.worker.slots!=inventory.slots || record.member.state!=state) ++membership_revision_;
     record.member.worker.slots=inventory.slots;record.member.state=state;
-    record.member.inventory=std::move(inventory); record.reports=true;
+    update_inventory(record, std::move(inventory)); record.reports=true;
     renew_locked(record); schedule_cleanup_locked(record); return true;
 }
 void ClusterRegistry::drain(const std::string &id,bool enabled) {
@@ -274,29 +290,14 @@ bool ClusterRegistry::reserve(const SchedulingWorker &worker,const TaskIdentity 
     std::lock_guard<std::mutex> lock(mutex_); expire_locked(); auto *record=find_locked(worker);
     if (!record || record->member.state!="alive") return false;
     if (record->reservations.count(key)) return true;
-    if (occupied(*record)>=record->member.worker.slots) return false;
-    record->reservations.emplace(key,Reservation{task.query_id}); return true;
-}
-bool ClusterRegistry::reserve_prioritized(const SchedulingWorker &worker,const TaskIdentity &task,const std::vector<SchedulingPredecessor> &predecessors) {
-    const auto key=remote_task_key(task);
-    std::lock_guard<std::mutex> lock(mutex_);expire_locked();auto *target=find_locked(worker);
-    if(!target || target->member.state!="alive")return false;
-    if(target->reservations.count(key))return true;
-    // Reject a full target before scanning predecessor proofs, under the same
-    // lock as membership, priority and the final reservation (no advisory race).
-    if(occupied(*target)>=target->member.worker.slots)return false;
-    // No capacity release, inventory refresh, drain/resume or registration can
-    // occur between this precedence check and committing the new reservation.
-    for(const auto &prior:predecessors)for(const auto &item:records_){
-        const auto &record=item.second;if(record.member.state!="alive")continue;
-        const auto excluded=std::any_of(prior.unavailable.begin(),prior.unavailable.end(),[&](const auto &w){return same(w,record.member.worker);});
-        if(!excluded && (record.reservations.count(remote_task_key(prior.identity)) || occupied(record)<record.member.worker.slots))return false;
-    }
-    target->reservations.emplace(key,Reservation{task.query_id});return true;
+    if (!record->active_keys.count(key) && occupied(*record)>=record->member.worker.slots) return false;
+    record->reservations.emplace(key,Reservation{task.query_id});
+    if (!record->active_keys.count(key)) ++record->occupied_count;
+    return true;
 }
 void ClusterRegistry::release(const SchedulingWorker &worker,const TaskIdentity &task) {
     std::lock_guard<std::mutex> lock(mutex_); auto *record=find_locked(worker);
-    if (record) record->reservations.erase(remote_task_key(task));
+    if (record) erase_reservation(*record, remote_task_key(task));
 }
 bool ClusterRegistry::valid(const SchedulingWorker &worker) {
     std::lock_guard<std::mutex> lock(mutex_); expire_locked(); const auto *record=find_locked(worker);
@@ -306,8 +307,7 @@ void ClusterRegistry::finish_query(const SchedulingWorker &worker,const std::str
     std::lock_guard<std::mutex> lock(mutex_); auto *record=find_locked(worker);
     if (!record || record->member.state=="lost") return;
     if (!closed) { record->closing_queries.insert(query); schedule_cleanup_locked(*record); return; }
-    for (auto it=record->reservations.begin();it!=record->reservations.end();)
-        if (it->second.query==query) it=record->reservations.erase(it); else ++it;
+    erase_query_reservations(*record, query);
     record->closing_queries.erase(query);
 }
 SchedulingHooks ClusterRegistry::scheduling() {
@@ -333,7 +333,15 @@ SchedulingHooks ClusterRegistry::scheduling() {
                 (record->reservations.count(remote_task_key(t)) || occupied(*record)<record->member.worker.slots);
         }
     };
-    hooks.reserve_prioritized=[this](const auto &worker,const auto &task,const auto &predecessors){return reserve_prioritized(worker,task,predecessors);};
+    hooks.resource_domain = this;
+    hooks.offers = [this] {
+        std::lock_guard<std::mutex> lock(mutex_); expire_locked();
+        std::vector<SchedulingCandidate> offers;
+        offers.reserve(records_.size());
+        for (const auto &entry : records_) if (entry.second.member.state == "alive")
+            offers.push_back({entry.second.member.worker, true, occupied(entry.second)});
+        return offers;
+    };
     hooks.membership_snapshot=[this](uint64_t &revision) -> std::optional<std::vector<SchedulingCandidate>> {
         std::lock_guard<std::mutex> lock(mutex_);expire_locked();
         if (revision==membership_revision_) return std::nullopt;
@@ -359,28 +367,5 @@ std::string ClusterRegistry::describe() {
         for (const auto &query : record.closing_queries) out << "\n  closing " << std::quoted(query);
     }
     return out.str();
-}
-bool handle_membership_request(ClusterRegistry &registry,const std::string &request,std::string &response) {
-    Reader in(request); const auto command=in.word(); std::ostringstream out;
-    if (command=="heartbeat_report") {
-        const auto id=in.text(80), incarnation=in.text(80), registration=in.text(80), inventory=in.text(1024*1024); in.end();
-        out << (registry.heartbeat_report(id,incarnation,registration,decode_worker_inventory(inventory)) ? "accepted" : "reregister");
-    } else if (command=="register" || command=="register_with_lease") {
-        const auto id=in.text(80), incarnation=in.text(80), endpoint=in.text(256); in.end();
-        out << std::quoted(registry.register_worker(id,incarnation,Endpoint::parse(endpoint)));
-        if (command=="register_with_lease") out << ' ' << registry.lease_ms();
-    } else if (command=="heartbeat") {
-        const auto id=in.text(80), incarnation=in.text(80), registration=in.text(80); in.end();
-        registry.heartbeat(id,incarnation,registration); out << "accepted";
-    } else if (command=="drain" || command=="resume") {
-        const auto id=in.text(80); identity(id); in.end(); registry.drain(id,command=="drain"); out << "accepted";
-    } else if (command=="members") {
-        in.end(); const auto members=registry.members(); out << "CSPARK_MEMBERS 1 " << members.size();
-        for (const auto &m:members) out << '\n' << std::quoted(m.worker_id) << ' ' << std::quoted(m.worker.incarnation)
-            << ' ' << std::quoted(m.worker.registration) << ' ' << std::quoted(m.worker.endpoint.str()) << ' ' << m.state
-            << ' ' << m.worker.slots << ' ' << m.inventory.threads << ' ' << m.inventory.memory_bytes
-            << ' ' << m.reserved << ' ' << m.occupied;
-    } else return false;
-    response=out.str(); return true;
 }
 } // namespace cspark

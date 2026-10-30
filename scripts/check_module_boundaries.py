@@ -7,14 +7,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "common": {"common"},
+    "client": {"client", "common", "plan", "protocol", "transport"},
     "transport": {"transport", "common"},
     "protocol": {"protocol", "common", "transport", "storage"},
     "plan": {"plan", "common", "protocol", "storage"},
     "executor": {"executor", "common"},
     "storage": {"storage", "common", "executor"},
-    "frontend": {"frontend", "plan", "common", "protocol", "transport"},
+    "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"master", "plan", "common", "protocol", "storage", "transport", "executor"},
-    "worker": {"worker", "common", "protocol", "storage", "transport", "executor"},
+    "worker": {"worker", "client", "common", "protocol", "storage", "transport", "executor"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "transaction": {"transaction", "table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
@@ -78,6 +79,22 @@ def main():
     for source in (ROOT / "src/frontend/pg").glob("*.c"):
         if "CSPARK_CLUSTER" in source.read_text():
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
+    # The materialized Shuffle core and row routing must not acquire an engine
+    # dependency through either a direct or a transitive public include.
+    pending = [ROOT / "include/cspark/worker/shuffle_io.hpp", ROOT / "src/worker/shuffle_io.cpp",
+               ROOT / "include/cspark/common/partition_rows.hpp", ROOT / "src/common/partition_rows.cpp"]
+    seen = set()
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/executor)', text):
+            errors.append(f"Shuffle core reaches engine dependency: {source.relative_to(ROOT)}")
+        for name in INCLUDE.findall(text):
+            if name.startswith("cspark/") and (ROOT / "include" / name).is_file():
+                pending.append(ROOT / "include" / name)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
     for name in ("src/master/planning/compute_graph.cpp", "src/master/planning/output.cpp", "src/worker/fragment_execution.cpp"):
@@ -102,6 +119,7 @@ def main():
         occurrences = references.count(source)
         isolated_foundations = {
             "src/common/schema.cpp", "src/catalog/metadata_client.cpp",
+            "src/catalog/metadata_rpc_client.cpp", "src/catalog/metadata_wire.cpp", "src/transport/value_wire.cpp",
             "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp",
             "src/transport/endpoint.cpp", "src/transport/client.cpp", "src/transport/server.cpp", "src/transport/rpc_pool.cpp",
         }

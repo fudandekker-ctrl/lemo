@@ -1,4 +1,5 @@
-#include "cspark/protocol/cluster.hpp"
+#include "cspark/client/cluster.hpp"
+#include "../protocol/worker_wire.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/worker/registration.hpp"
 #include "../protocol/cluster_detail.hpp"
@@ -37,20 +38,18 @@ struct WorkerRegistration::Impl {
                 if(std::chrono::steady_clock::now()>=next_heartbeat)try {
                     const auto resource_revision=worker.resource_revision();
                     const auto update_id=worker.resource_update_id();
-                    std::ostringstream body;bool report_confirmed=false;
+                    bool report_confirmed=false;
+                    ClusterClient client(coordinator,1000);
                     if (registration.empty()) {
-                        body << "register_with_lease " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(endpoint.str());
-                        std::istringstream response(RpcClient(coordinator,1000).service(cluster_request(body.str())));
-                        std::string next;int lease=0;
-                        response >> std::quoted(next) >> lease;
-                        require(bool(response) && !next.empty() && lease>=500 && lease<=3600000,"invalid registration reply");
-                        response>>std::ws;require(response.eof(),"trailing registration reply");
-                        heartbeat_interval=std::min(interval,std::max(50,lease/4));
+                        const auto response=client.register_worker(worker_id,incarnation,endpoint);
+                        auto next=response.registration();const auto lease=response.lease_ms();
+                        require(!next.empty() && lease>=500 && lease<=3600000,"invalid registration reply");
+                        heartbeat_interval=std::min(interval,std::max(50,static_cast<int>(lease/4)));
                         registration=std::move(next);worker.set_cluster_registration(registration);
                     } else {
-                        body << "heartbeat_report " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(registration)
-                             << ' ' << std::quoted(worker.inventory());
-                        const auto response=RpcClient(coordinator,1000).service(cluster_request(body.str()));
+                        wire::HeartbeatReportRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
+                        *request.mutable_inventory()=protobuf::to_wire(worker.inventory_value());
+                        const auto response=client.call<wire::Ack>(request,&wire::Cluster::Stub::HeartbeatReport).state();
                         if (response=="reregister") {
                             registration.clear();worker.set_cluster_registration("");failures=0;
                             throw std::runtime_error("master fenced membership; register again");
@@ -76,9 +75,9 @@ struct WorkerRegistration::Impl {
                     if(!updates.empty()) {
                         if(std::chrono::steady_clock::now()>=retry_status) {
                         try {
-                            std::ostringstream body;body<<"task_status_updates "<<std::quoted(worker_id)<<' '<<std::quoted(incarnation)<<' '
-                                <<std::quoted(registration)<<' '<<std::quoted(encode_task_status_updates(updates));
-                            require(RpcClient(coordinator,1000).service(cluster_request(body.str()))=="accepted","invalid task status acknowledgement");
+                            wire::TaskStatusUpdatesRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
+                            for(const auto &update:updates)*request.add_updates()=protobuf::to_wire(update);
+                            require(ClusterClient(coordinator,1000).call<wire::Ack>(request,&wire::Cluster::Stub::TaskStatusUpdates).state()=="accepted","invalid task status acknowledgement");
                             worker.acknowledge_task_status(registration,updates);status_failures=0;
                             if(updates.size()==64)signal->notify();
                         }catch(const std::exception &) {

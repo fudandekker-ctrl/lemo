@@ -171,7 +171,7 @@ def pack(args):
 def prepare(args):
     check(platform.system() == 'Linux', 'prepare must run in the Linux build environment')
     runner = args.source.resolve() / 'scripts/run_tests.py'
-    base = [sys.executable, str(runner), '--tests', 'worker_resources', '--prepare-target', 'cspark_pg',
+    base = [sys.executable, str(runner), '--tests', 'module_boundaries', '--prepare-target', 'cspark', '--prepare-target', 'cspark_pg',
             '--build-dir', str(args.build), '--build-type', 'Release', '--build-jobs', str(args.build_jobs),
             '--jobs', '1', '--pg-deps', str(args.pg_deps.resolve()), '--duckdb-root', str(args.duckdb_root.resolve())]
     command(base + ['--list'], cwd=args.source)

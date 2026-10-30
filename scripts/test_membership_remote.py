@@ -8,15 +8,15 @@ import os
 from pathlib import Path
 import re
 import shlex
-import socket
-import struct
 import subprocess
 import tarfile
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADER = struct.Struct('!4sBQ')
+from grpc_transport import _messages
+from rpc_fixture import channel, call
+from bootstrap_grpc import archive_verified
 
 def run(argv, **kwargs):
     return subprocess.run(list(map(str, argv)), check=True, **kwargs)
@@ -39,28 +39,22 @@ def transfer(config, source, source_args, target, target_args):
         sender.stdout.close()
         if sender.wait()!=0 or result.returncode:raise RuntimeError('owned artifact transfer failed')
 
-def read_exact(stream, size):
-    parts=[]
-    while size:
-        part=stream.recv(size)
-        if not part:raise EOFError('master closed frame')
-        parts.append(part);size-=len(part)
-    return b''.join(parts)
-
 def rpc(endpoint, body):
-    with socket.create_connection(endpoint,timeout=5) as stream:
-        data=('CSPARK_CLUSTER 1 '+body).encode();stream.sendall(HEADER.pack(b'CSP1',6,len(data))+data)
-        magic,status,size=HEADER.unpack(read_exact(stream,13))
-        if magic!=b'CSP1' or size>8*1024*1024:raise ValueError('invalid master frame')
-        text=read_exact(stream,size).decode()
-        if status:raise RuntimeError(text)
-        return text
+    with channel('%s:%s' % endpoint) as connection:
+        response = call(connection, 6, 'CSPARK_CLUSTER 1 ' + body)
+    if response.status: raise RuntimeError(response.body.decode())
+    return response.body.decode()
 
 class RemoteMembership(unittest.TestCase):
     def test_capped_remote_membership(self):
         self.assertIn('CSPARK_MEMBERSHIP_REMOTE_CONFIG',os.environ,'explicit remote configuration required')
         config=json.loads(Path(os.environ['CSPARK_MEMBERSHIP_REMOTE_CONFIG']).read_text())
         master,load=config['master'],config['load'];remote=config['root'];out=ROOT/config['output']
+        generated = Path(_messages().__file__)
+        pins = json.loads((ROOT/'scripts/grpc-sources.json').read_text())
+        archive_cache = ROOT/'.deps/grpc-downloads'
+        for pin in pins:
+            self.assertTrue(archive_verified(archive_cache/pin['archive'], pin), 'prepare pinned gRPC archives locally first')
         self.assertTrue(remote.startswith('/tmp/cspark-membership-') and len(remote.split('/'))==3)
         self.assertTrue(out.resolve().is_relative_to((ROOT/'runs').resolve()))
         out.mkdir(parents=True,exist_ok=False)
@@ -97,16 +91,27 @@ class RemoteMembership(unittest.TestCase):
                 row=sample(name);self.assertEqual(row['members'].get('alive',0),alive,'healthy members expired: '+name)
                 time.sleep(5)
         try:
+            # The isolated load image must already contain the pinned Python runtime.
+            docker(load,['run','--rm','--read-only','--network','none','--cpus','0.75','--memory','768m',
+                         '--pids-limit','128',config.get('load_image',config['build_image']),'python3','-c',
+                         "import importlib.metadata as m; assert m.version('grpcio')=='1.76.0'; assert m.version('protobuf')=='6.33.0'"])
             # New owned roots; existing checkouts, builds and containers are read-only.
             for host in {master,load}:
                 ssh(config,host,['sh','-c','test ! -e '+remote+' && mkdir -m 700 '+remote+' && mkdir '+remote+'/source '+remote+'/deps '+remote+'/release '+remote+'/state '+remote+'/load'],timeout=20)
             files=sorted(set(run(['git','ls-files','-co','--exclude-standard'],cwd=ROOT,text=True,capture_output=True).stdout.splitlines()))
             manifest={name:digest(ROOT/name) for name in files if (ROOT/name).is_file()}
+            manifest['scripts/transport_pb2.py']=digest(generated)
+            manifest['scripts/values_pb2.py']=digest(generated.with_name('values_pb2.py'))
             (out/'source-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
             bundle=out/'source.tar.gz'
             with tarfile.open(bundle,'w:gz') as archive:
-                for name in manifest:archive.add(ROOT/name,arcname=name,recursive=False)
+                for name in manifest:archive.add(generated.parent/Path(name).name if name in ('scripts/transport_pb2.py','scripts/values_pb2.py') else ROOT/name,arcname=name,recursive=False)
             with bundle.open('rb') as stream:ssh(config,load,['tar','-xzf','-','-C',remote+'/source'],stdin=stream,timeout=120)
+            grpc_bundle=out/'grpc-sources.tar'
+            with tarfile.open(grpc_bundle,'w') as archive:
+                for pin in pins:archive.add(archive_cache/pin['archive'],arcname=pin['archive'],recursive=False)
+            with grpc_bundle.open('rb') as stream:
+                ssh(config,load,['sh','-c','mkdir '+remote+'/deps/grpc-downloads && tar -xf - -C '+remote+'/deps/grpc-downloads'],stdin=stream,timeout=300)
             dep=config['dependency_source'];pg=dep+'/source/.deps/pg-portal';duck=dep+'/unified-source/.deps/duckdb-2.0.0'
             transfer(config,master,['tar','-cf','-','-C',duck,'duckdb.h','libduckdb.so','duckdb-shared-libs-linux-amd64.tar.gz','v2.0.0-source.tar.gz','source/src/include'],
                      load,['sh','-c','mkdir '+remote+'/deps/duckdb && tar -xf - -C '+remote+'/deps/duckdb'])
@@ -118,7 +123,7 @@ class RemoteMembership(unittest.TestCase):
                          '--mount','type=bind,src='+remote+'/source,dst=/work','--mount','type=bind,src='+remote+'/deps,dst=/deps,readonly',
                          '-w','/work',config['build_image'],'sleep','infinity']);started.append((load,'build'))
             build_args=['python3','scripts/run_tests.py','--tests','cluster_registry','--prepare-only','--prepare-target','cluster_membership_server_fixture',
-                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg','--build-jobs','1','--jobs','1','--build-type','Release']
+                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg','--cache-from','/deps/grpc-downloads','--build-jobs','1','--jobs','1','--build-type','Release']
             for extra in (['--list'],[]):
                 with (out/('prepare-list.log' if extra else 'prepare.log')).open('w') as stream:
                     ssh(config,load,['docker','exec',names['build'],'nice','-n','15',*[arg for arg in build_args if not extra or arg!='--prepare-only'],*extra],stdout=stream,stderr=subprocess.STDOUT,timeout=1800)
@@ -142,7 +147,7 @@ class RemoteMembership(unittest.TestCase):
             phase('ramp-1000',1000)
             docker(load,['run','-d','--name',names['load'],*runtime,'--cpus','0.75','--memory','768m','--memory-swap','768m',
                          '--mount','type=bind,src='+remote+'/source/scripts,dst=/scripts,readonly','--mount','type=bind,src='+remote+'/load,dst=/state',
-                         config['build_image'],'python3','/scripts/membership_wire_load.py','--master',master,'--port',str(endpoint[1]),'--bind',load,
+                         '-e','CSPARK_GRPC_PYTHON=/scripts',config.get('load_image',config['build_image']),'python3','/scripts/membership_wire_load.py','--master',master,'--port',str(endpoint[1]),'--bind',load,
                          '--count','12000','--rate','200','--root','/state','--prefix',config['name']]);started.append((load,'load'))
             deadline=time.monotonic()+30
             while 'READY' not in docker(load,['logs',names['load']]):

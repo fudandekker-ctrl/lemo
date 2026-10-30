@@ -3,8 +3,6 @@
 import argparse
 import json
 import os
-import socket
-import struct
 import shlex
 import re
 from pathlib import Path
@@ -63,9 +61,23 @@ def main():
                     replay_query='typed-lost-submit-reply'
                     request=request.replace(query,replay_query,1)
                     payload=(quote(worker.session)+'\n'+request).encode()
-                    host,port=worker.endpoint.split(':')
-                    with socket.create_connection((host,int(port)),timeout=5) as connection:
-                        connection.sendall(b'CSP1'+bytes([2])+struct.pack('>Q',len(payload))+payload)
+                    import grpc
+                    from grpc_transport import ProxyServer, forward, channel
+                    from rpc_fixture import call
+                    def lose_reply(message, context, upstream):
+                        reply = forward(upstream,message)
+                        context.abort(grpc.StatusCode.UNAVAILABLE, 'lost accepted submit response')
+                    proxy = ProxyServer(worker.endpoint, lose_reply)
+                    proxy.start()
+                    try:
+                        with channel(proxy.endpoint) as connection:
+                            try:
+                                call(connection, 2, payload)
+                                raise AssertionError('lost reply was delivered')
+                            except grpc.RpcError as error:
+                                assert error.code() == grpc.StatusCode.UNAVAILABLE
+                    finally:
+                        proxy.close()
                     worker.call(2,request)
                     key='q'+replay_query.encode().hex()+'-'+selected[0].stem
                     deadline=time.monotonic()+5

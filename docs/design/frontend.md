@@ -1,6 +1,6 @@
 # PG frontend 整体设计
 
-更新日期：2026-10-26。本文细化[总体设计](README.md)的前端职责。当前目标由用户确认：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
+本文细化[总体设计](README.md)的前端职责。主链路为：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
 
 ## 1. 目标和边界
 
@@ -19,6 +19,14 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 可缓存标记/描述与运行句柄分开，复制和缓存重建须验证。PlannedStmt 保存 externalExecution 与 externalBindings（编译期稳定表结构描述、全局排序要求及 converter 输出签名），不保存运行句柄；PortalStart 只从这些描述转换，不再次读取远端 head。Bind/Describe 不提交任务，首次实际 Execute 获取一次执行读取上下文、刷新固定版本并提交一次，分批/限行消费保持同一查询。
 
 SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固定输出 Schema，完成描述构造后释放；不为读取 Schema 再对 wire 做一轮整图编解码。wire 复制和 PG 描述分配由 PG_TRY/PG_FINALLY 保证清理，运行对象仍按 Portal 独立建立，不跨缓存计划保存。
+
+### 来源描述与执行读取的生命周期
+
+绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema，master 再校验固定身份。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
+
+PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`cspark_pg_context_free` 不执行元信息 release；Session 清理的 cancel/close_result/release 也不携带来源 read_id。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
+
+绑定失败、断线或 backend 被杀不能作为来源持有已释放的证据；提交结果未知仍按原 Query 身份核对，不通过换请求刷新版本来继续同一次执行。PG 本地事务结束不承担内部/外部来源的文件回收职责。
 
 ## 3. 分层与所有权
 
@@ -55,7 +63,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 通用去关联及关系降低由 master 拥有。adapter 从 PG 已绑定 Plan 导出原子查询生产者、Scalar/Exists/Any/All/TrueOnly 消费、完整类型化捕获、共享定义归属，以及聚合/FILTER、去重、切片、ProjectSet 和已确定的求值需求。master 统一完成域传播、NULL-safe 回接、空全局聚合恢复、量词三值逻辑、聚合分解/复用和错误守卫；这些必须降低不受可选优化开关控制。编译期表示见 [BoundPlan v7](../reference/protocols/bound-plan.md#v7-原始语义与编译期元数据)，实现与验证状态见[全量迁移记录](../work-items/adapter-semantic-migration.md)。
 
-类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。以下历史增量描述用于解释已采用 SQL 语义；具体关系变换的当前所有者为 master，不沿用旧 adapter 实现位置。
+类型/Schema 推导、PG 表示规范化和权限检查保留前端职责。以下描述已采用 SQL 语义；通用关系变换由 master 完成，adapter 保留原绑定及消费边界。
 
 有限消费者的关系改写由 master 在可选优化前统一处理：延迟错误 VALUES 的前缀裁剪、标量守卫投影与 Sort/Limit 的调整，以及窗口有限消费的需求证明检查。adapter 保留原表达式和关系边界，不在出站图中预先执行这些变换。共享生产者不能按单个消费者裁剪；OFFSET 跳过行上的显式兼容错误检查仍须保留。实施范围与剩余迁移见[全量迁移记录](../work-items/adapter-semantic-migration.md)。
 
@@ -65,7 +73,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 普通 FROM 派生表和安全 CTE 沿原路径转换：`QueryScope` 区分每层 rtable 与真实来源身份；子查询先定型，再按 resno 更新外层 Var 并重解算术、聚合与 CAST。CTE 采用 PG 17.4 inline_cte 同样的词法层级匹配/外层层级调整，默认不可变多引用或显式 NOT MATERIALIZED 的非易变 SELECT 可安全内联；显式 MATERIALIZED 的不可变 SELECT 保留查询内共享根，不将共享执行误当普通复制。来源签名在 PG 扁平 rtable 形成后重新对应，执行时继续复核固定 Schema 和权限。
 
-计划导出接通 SubqueryScan 的独立 subplan 与位置引用。C 层子图结果携带输出位置的排序属性，C++ 现有 View 携带真实 Schema、类型/可空性及字段映射；作用域、节点、表达式深度仍有上限。PG 辅助 Sort 只提供属性，不强迫 C++ 采用 MergeJoin/有序聚合；排序经过投影按字段位置重绑定，在内层 LIMIT/派生边界重建公共 Sort，最外层 SQL 排序仍由原始查询要求独立固定。BoundPlan v4、LocalPlan、Dataset/RDD 和现有 master/Worker 不变，不新增优化器、物化权威或 AQE 规则。逻辑属性到未来物化结果的对应仍由后端演进，当前不声称完整逻辑/物理分层。实现、真实用例与限制见作用域和派生关系交付。
+计划导出接通 SubqueryScan 的独立 subplan 与位置引用。C 层子图结果携带输出位置的排序属性，C++ 现有 View 携带真实 Schema、类型/可空性及字段映射；作用域、节点、表达式深度仍有上限。PG 辅助 Sort 只提供属性，不强迫 C++ 采用 MergeJoin/有序聚合；排序经过投影按字段位置重绑定，在内层 LIMIT/派生边界重建公共 Sort，最外层 SQL 排序仍由原始查询要求独立固定。该交接沿用 BoundPlan、LocalPlan 与 Dataset/RDD 主链路；存在未降低语义时使用 BoundPlan v7，具体版本由[协议参考](../reference/protocols/bound-plan.md)维护，不新增物化权威或 AQE 规则。逻辑属性到未来物化结果的对应仍由后端演进，当前不声称完整逻辑/物理分层。实现、真实用例与限制见作用域和派生关系交付。
 
 跨 ABI 只传自有值描述，跨服务不传 PG 指针/OID 内存结构。PG 已接受某种 SQL 不代表 C++ 能执行，转换后须校验公共计划能力；C++ 已有算子也不代表 PG 描述已接通。普通函数和数值类型推导继续共用公共契约，禁止建立仅供 Describe 的另一套公式。
 
@@ -81,7 +89,7 @@ UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperat
 
 ### 3.2 自有计划到物理执行与 AQE
 
-frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的图入口先完成必须的聚合、窗口、去重、系列、切片、子查询及消费需求降低，清理编译期元数据并验证可执行图，再对计划副本执行有界关系规则，独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。 Spark v4.0.1 的独立计划类型、输出属性重写、logicalLink 与 AQE 物化关联已完成[源码对照](../history/architecture-snapshot-2026-10-27.md#spark-planning-source-review)；演进沿现有降低边界保持身份与来源关联，不要求 adapter 改为 Query 直接导出。
+frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的图入口先完成必须的聚合、窗口、去重、系列、切片、子查询及消费需求降低，清理编译期元数据并验证可执行图，再对计划副本执行有界关系规则，独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。公共关系图复用 LocalPlan 容器的实现事实与逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。 Spark v4.0.1 的独立计划类型、输出属性重写、logicalLink 与 AQE 物化关联已完成[源码对照](../history/architecture-snapshot-2026-10-27.md#spark-planning-source-review)；演进沿现有降低边界保持身份与来源关联，不要求 adapter 改为 Query 直接导出。
 
 关系、物理属性和字段映射的有效契约见[数据分层](data-description.md)，当前源码链路见[前端参考](../reference/frontend.md)。前端继续沿 Portal/PlannedStmt → C 描述 → BoundPlan 路径；公共关系图复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不要求另建 AST。原首个 Join 切片方案保留为[历史基线](../history/architecture-snapshot-2026-10-27.md#plan-layering-current)，不规定后续实施顺序。
 
@@ -94,6 +102,20 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 每次 Execute 不超过限行，保留未消费批次，明确 EOF；重复 Execute 不重新提交。描述类型在 Parse/Describe 前固定，执行时核对全部来源 Schema/字段身份。权限在执行准备及首次提交前显式复核。
 
 等待循环处理 CHECK_FOR_INTERRUPTS，不在信号处理器中 RPC。PortalFailed、Close、事务/子事务回滚、断线及退出均执行远端清理；失败不能照搬 PG Executor 的“靠本地事务回收”假设。先摘除句柄，再幂等取消/关闭/释放，错误不覆盖原错误。backend SIGKILL 由 master 租约兜底。
+
+### Portal、辅助线程与错误出口
+
+| 边界 | 所有者与要求 |
+|---|---|
+| 缓存计划 → Portal | PG 保存可复制标记/描述；PortalStart 建立本 Portal 的 owned 计划、参数副本及结果描述，不缓存 Session 指针 |
+| Portal → 首次执行 | 实际正向取数或写执行前检查权限与允许的事务模式，再创建 Session；取数次数为零不等于 SQL 的 LIMIT 0，两者不能用同一副作用假设替代 |
+| PG backend → 网络辅助线程 | 窄 C ABI 转自有值并捕获异常；辅助线程不调用 PG API、继承屏蔽信号，完成通知只唤醒 backend，不携带 RPC 成功权威 |
+| 执行错误 → PG | 结构化 SQLSTATE 在原边界保持；未知错误不按文本猜类型，计算、提交未知和消费失败分别报告 |
+| Portal 结束/失败 → 清理 | 先摘除本地句柄，再等待辅助工作退出并幂等取消/关闭/释放；清理错误不替换原错误，来源 pin 另按元信息合同处理 |
+
+结果批次重放只覆盖当前游标最近序号，不提供客户端事务级 exactly-once 或跨断线恢复。SELECT 消费错误不重跑已成功执行；内部 INSERT 中断可能处于原生提交结果未知，须保留 operation 核对，不能由 PG ROLLBACK 宣称业务回滚。
+
+现有关系/函数 ACL 检查和 PG 缓存依赖分别承担权限与失效，不构成任意 UDF/远程身份系统已完成的证明。参数、两种 Describe、缓存失效与来源刷新须保持同一类型签名；尚未闭合的会话语义、函数替换/撤权组合仍由[类型语义迁移](../reference/type-semantics-differences.md#semantic-baseline-migration)及[函数准入](../reference/sql-foundations.md#函数内联与尚未实现的扩展)界定。
 
 ## 5. 旁路与范围
 

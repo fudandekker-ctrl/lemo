@@ -19,6 +19,9 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path);
 // This does not interrupt a filesystem read already in progress.
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
                                       const std::function<void()> &check_cancelled);
+// Hash one exact immutable segment, with the same stability/cancellation checks.
+FileFingerprint fingerprint_local_segment(const std::filesystem::path &path, uint64_t offset, uint64_t bytes,
+                                         const std::function<void()> &check_cancelled = {});
 struct LocalFileReceipt {
     std::filesystem::path path;
     uint64_t bytes;

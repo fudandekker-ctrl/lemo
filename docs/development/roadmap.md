@@ -16,6 +16,18 @@
 
 上述后续方向没有排定日期或隐含优先级。共同基础契约先于依赖它的优化与组合能力；独立专项可在范围明确后分别推进。
 
+## 跨模块设计契约的待闭合项
+
+以下为 `f710057aa22a` 的[主链路静态核对](../reference/modules.md#跨模块主链路核对)揭示的设计问题；不把缺少统一合同直接认定为已复现缺陷，也不预选新运行时、调度器或恢复机制。先沿各责任文档完善交接及失败语义，再讨论必要实现。
+
+| 问题与源码边界 | 尚需明确的设计 | 责任入口 |
+|---|---|---|
+| 来源版本与读取持有 | 已核对：版本值与持有分离；独立 Iceberg pin 持久且无过期，CLI 尽力释放，resident 按既有边界保守保留。已形成待讨论候选：绑定观察与执行持有分开、master 组合层拥有稳定获取身份、来源端关闭围栏、未知退出保守保留。接口兼容、服务级清理责任及跨重启核对入口仍待决定，自动租约不纳入该候选，详见[生命周期目标](../design/metadata.md#自动释放的目标与尚未闭合处) | [元信息固定读取](../design/metadata.md#固定读取与执行交接)、[frontend](../design/frontend.md) |
+| 分层计划与能力交接 | 已明确[规划准入关口](../design/data-description.md#规划阶段的准入与失败边界)：必须降低、关系改写、实际分区域及最终执行图分别校验。已补[能力交接](../design/data-description.md#计划执行与交付能力的交接)：严格成员匹配、内层版本、结果交付能力及状态通知分别核对；当前没有全查询能力预检或自动节点重选。跨层需求汇总、能力声明粒度及路由/降级仍待设计，不能宣称已有混部路由 | [数据分层](../design/data-description.md)、[集群协议](../reference/protocols/cluster.md) |
+| AQE 多对象安装 | 已明确候选快照、生命周期预检、输出/Stage/有效计划分步安装的可见性；安装异常终结查询，不继续派发半安装图。逐步失败注入及退出状态覆盖尚未验证，更强原子安装另作决策，不把串行调用等同事务 | [master 激活契约](../design/master.md#aqe-激活异常与独立快照契约) |
+| 跨层资源与等待 | 已补[资源获取与等待表](../design/worker.md#跨层资源获取与等待关系)，区分缓存回退、完整暂存等待、网络联合许可、计算/输出重叠和结果容量拒绝；明确成员域撤销不等于物理退出。候选输出/URI 旁路的预算覆盖、整条等待图与压力/取消验收仍有缺口，不能由局部限额推出整体活性 | [Worker](../design/worker.md)、[Shuffle](../design/distributed-execution.md)、[结果协议](../reference/protocols/frontend-master.md) |
+| 可信身份与配置演进 | 当前 PG ACL、入口 principal 白名单、成员代次与能力门禁分别检查。须明确受信任内部部署前提、各身份的核验者和撤权/配置变更生效边界；若扩展到不受信任部署或滚动混部，再单独设计认证、版本协商及对应验证 | [frontend](../design/frontend.md)、[传输契约](../reference/protocols/transport.md)、[成员协议](../reference/protocols/cluster.md) |
+
 <a id="type-semantics-stages"></a>
 ## 类型、计算语义与扩展的渐进顺序
 
@@ -61,6 +73,23 @@
 - [ ] 方案确定后实施 DuckDB 约束与 Worker 接入，区分历史 fixed、新策略和不具备该能力的制品，不能仅靠配置名声明支持。
 - [ ] 按 [Worker 验收边界](../design/worker.md#56-验证边界)完成真实资源约束验证：单 Task 不借额、先重后轻的到达顺序、满槽并发与超额接纳、辅助连接合并计费、OOM/spill 耗尽及取消后其他 Task 继续执行；证明资源退出后才复用份额。
 - [ ] 验证通过后更新使用指南、能力状态与证据范围；分别报告线程并发、DuckDB 管理内存、进程 RSS 和外围资源，未验证项不作隔离承诺。
+
+## Shuffle 元数据内存规模已知问题
+
+2026-10-30 按 `f710057` 源码静态核对，尚未量化实际分配字节、峰值 RSS 或可承载规模；以下是待评估的控制面内存问题，不是已经复现的 OOM，也不包含 DuckDB 计算内存。
+
+对于 M 个生产 Task、R 个输出桶的 Hash/Range Exchange，逻辑上存在 M×R 个潜在块关系。当前实现将关系展开为逐块描述，并在多个位置持有：
+
+| 位置 | 数量级与开销来源 |
+|---|---|
+| [消费计划构建](../../src/master/planning/compute_graph.cpp) | 逐桶、逐生产者构造 `PlanInput/ProducerPartition`，消费输入引用可达 O(M×R)；执行计划的多份持有进一步放大容器和引用开销 |
+| [选中输出](../../include/cspark/master/output_tracker.hpp)与[物化状态](../../src/master/query/materialization.cpp) | 输出清单、远端位置、摘要及 `MaterializedBlock` 列表可达 O(M×R)，部分身份和文件描述重复保存 |
+| [任务派发](../../src/master/query/coordinator.cpp) | 将消费输入展开为 `TaskSpec.inputs` 和 `RemoteTask.files`，任务请求及 Attempt 快照再次持有相应描述 |
+| [统计汇总](../../src/master/query/stage_statistics.cpp) | 单输出端口的持久汇总约为 O(M+R)，但构建时输出路径去重集合可达 O(M×R)；不能把汇总大小当作构建峰值 |
+
+后续先核对固定 Spark 上游对应的 Shuffle 元数据、读取描述及失效处理源码与测试，再评估消费关系按 Exchange/桶表达并按需解析、块元数据紧凑存储及不可变描述共享；这些是候选方向，尚未确定实施方案。逻辑上的多对多关系不等于每层都必须保存完整文件级对象，也不预先承诺消除所有 O(M×R) 信息。
+
+验收应分别增长 M、R 和并发查询数，测量计划建立、派发、Stage 完成、AQE 修订及查询清理的对象数量、分配字节和峰值内存；同时覆盖完整输入域、空桶、选中 Attempt、generation、摘要校验、FetchFailed、取消与释放，保留现有状态权威和正确性约束。该项没有隐含实施授权或排期。
 
 ## 从路线图到交付
 
