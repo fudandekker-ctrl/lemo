@@ -8,11 +8,7 @@
 
 固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。本地来源仍经完整文件 RPC 下载，范围读取不表示已经减少对应网络文件传输；S3/HDFS URI 使用原读取适配。
 
-## 独立来源分区 helper
-
-`master/planning/source_partitions.cpp::plan_source_partitions` 保留显式分区合同，使用 `ScanPlanningOptions` 的 128 MiB 大小目标、4 MiB 每文件打开开销及最小分区提示。固定来源逐文件统计优先；本地大小缺失可探测文件系统，未知远端对象单独一组。满足 footer、行组和预算条件时按连续行组压缩字节组成范围；单个大行组不任意拆分，不足两个有效范围、同名 `file_row_number` 列或元数据预算不足时保留完整文件。
-
-该 helper 及 `native_scan_policy`、`dataset`、`scan` 中的有效合同检查继续保留，生产 NativeQuery 编译不调用它，也不通过旧回调注入扫描策略。[历史工作项](../work-items/native-source-scans.md) 只说明原制品的验收，不能作为现行生产已接通该策略的证据。未来如接入，应沿现有 `SourceSplitProvider` 独立实现和验证。
+按字节打包和行组拆分的旧独立 helper、配置与专属测试已删除。未来如接入自动扫描策略，应沿现有 `SourceSplitProvider` 实现，并独立验证完整覆盖与重复来源语义。此前实现与验收仅见[历史工作项](../work-items/native-source-scans.md)，不代表当前生产能力。
 
 ## 来源快照固定
 

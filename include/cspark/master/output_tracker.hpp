@@ -37,7 +37,8 @@ public:
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<SelectedTaskOutput> stage_outputs(uint32_t stage) const;
-    std::optional<TrackedOutputBlock> block(const ProducerPartition &ref, bool require_ready = true) const;
+    // Requires a complete Stage; use selected() to inspect partial selections.
+    std::optional<TrackedOutputBlock> block(const ProducerPartition &ref) const;
     // Invalidates a whole producing task atomically, preserving valid siblings.
     // Exact identity makes duplicate/stale invalidation a no-op.
     bool invalidate(const TaskIdentity &producer);

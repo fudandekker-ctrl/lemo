@@ -56,7 +56,10 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     check(tracker.register_selected(first) && tracker.epoch()==1);
     rejects([&]{tracker.complete(stage);});
     rejects([&]{tracker.block(ref);});
-    check(tracker.block(ref,false)->producer==first.local.identity);
+    check(tracker.selected(stage,ref.task_id)->local.identity==first.local.identity);
+    ShuffleManager shuffle(plan);
+    ShuffleBlockResolver resolver(shuffle,tracker);
+    rejects([&]{resolver.block(ref);});
     check(!tracker.register_selected(first) && tracker.epoch()==1);
     auto bad=first;bad.sha256[0]=std::string(64,'c');
     rejects([&]{tracker.register_selected(bad);});
@@ -143,7 +146,9 @@ void tracker_ports() {
     rejects([&]{shuffle.exchange(1);});
     check(tracker.ready(0)); // Manager release never substitutes for Attempt selection/invalidations.
     check(tracker.invalidate(manifest.identity) && tracker.selected_count(0)==0);
-    check(!tracker.block({0,0,0,5},false) && !tracker.block({0,0,0,9},false));
+    check(!tracker.selected(0,0));
+    rejects([&]{tracker.block({0,0,0,5});});
+    rejects([&]{tracker.block({0,0,0,9});});
 }
 
 void tracker_table_handoff() {
@@ -1031,32 +1036,6 @@ void adaptive_join_coalescing() {
 }
 int main() {
     try {
-        {
-            const auto path=std::filesystem::temp_directory_path()/("cspark-scan-policy-"+std::to_string(getpid())+".parquet");
-            TableDefinition source({path,path},{{1,"k",{},true}});
-            source.file_statistics[path.string()]=TableStatistics{8,160};
-            source.file_row_groups[path.string()]={{0,4,80},{4,4,80}};
-            ScanPlanningOptions scan;scan.max_partition_bytes=100;scan.open_cost_bytes=0;
-            const auto ranges=plan_source_partitions(source,scan);
-            check(ranges.target_bytes==100 && ranges.groups.size()==4 && !ranges.reason.empty());
-            unsigned lower=0,upper=0;
-            for(const auto &group:ranges.groups) {
-                check(group.size()==1 && group[0].range && group[0].file==path);
-                lower+=*group[0].range==ParquetReadRange{0,4};upper+=*group[0].range==ParquetReadRange{4,8};
-            }
-            check(lower==2 && upper==2); // Preserve repeated physical-file occurrences.
-            auto collision=source;collision.schema[0].name="FILE_ROW_NUMBER";
-            const auto whole=plan_source_partitions(collision,scan);
-            check(whole.groups.size()==2 && !whole.groups[0][0].range && !whole.groups[1][0].range);
-            auto unknown=source;unknown.file_statistics.clear();unknown.file_row_groups.clear();
-            const auto unknown_plan=plan_source_partitions(unknown,scan);
-            check(unknown_plan.groups.size()==2 && !unknown_plan.groups[0][0].range);
-            auto invalid=source;invalid.file_row_groups[path.string()][1].row_start=5;
-            rejects([&]{(void)plan_source_partitions(invalid,scan);});
-            TableDefinition empty({},source.schema);empty.empty_source=true;
-            const auto empty_plan=plan_source_partitions(empty,scan);
-            check(empty_plan.groups.size()==1 && empty_plan.groups[0].size()==1 && empty_plan.groups[0][0].empty);
-        }
         {
             using adaptive_comparison_detail::Comparison;
             LocalPlanNode node;node.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(2),decimal_expression("0.005")};

@@ -300,7 +300,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
-`master/planning/source_partitions.cpp` 保留显式来源分区 helper，供专用合同/扫描测试使用；生产固定范围 provider 仍归 `physical_rdd.cpp`，入口不再传递 ScanPlanningOptions 或解析未接通的扫描 CLI 参数。`master/planning/dataset.cpp` 中的运行中 AQE 变换及 `plan/typed_execution.cpp` 的 ExecutionPlan 校验继续保留。旧字段来源追踪只服务已退役图校验，已随图校验删除。见[物理计划设计](../design/physical-plan.md)。
+旧独立来源分区 helper、专属类型、配置与测试已删除；生产固定范围 provider 仍归 `physical_rdd.cpp`，入口不解析扫描大小 CLI 参数。`master/planning/dataset.cpp` 中的运行中 AQE 变换及 `plan/typed_execution.cpp` 的 ExecutionPlan 校验继续保留。旧字段来源追踪只服务已退役图校验，已随图校验删除。见[物理计划设计](../design/physical-plan.md)。
 新 `physical_reuse.cpp` 校验并安装证明充分的代表引用，任务展开沿引用裁剪重复独占分支。
 
 旧关系规划器的估计接口与独立测试模型已删除。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。

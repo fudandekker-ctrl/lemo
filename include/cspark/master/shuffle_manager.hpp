@@ -32,9 +32,9 @@ class ShuffleBlockResolver {
 public:
     ShuffleBlockResolver(const ShuffleManager &manager, const OutputTracker &outputs)
         : manager_(manager), outputs_(outputs) {}
-    // Also accepts narrow/result blocks without an explicit Exchange for legacy
-    // plans. Table handoffs remain forbidden by OutputTracker.
-    std::optional<TrackedOutputBlock> block(const ProducerPartition &ref, bool require_ready = true) const;
+    // Also accepts narrow/result blocks without an explicit Exchange.
+    // Requires a complete Stage; table handoffs remain forbidden.
+    std::optional<TrackedOutputBlock> block(const ProducerPartition &ref) const;
     // Whole Parquet blocks only. No arbitrary byte slicing or new partitioning.
     std::vector<TrackedOutputBlock> range(uint32_t exchange,
         const std::vector<uint32_t> &producers, const std::vector<uint32_t> &buckets) const;

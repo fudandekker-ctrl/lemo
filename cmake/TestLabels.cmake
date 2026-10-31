@@ -20,7 +20,6 @@ cspark_label_tests(core
   native_plan native_fragment_codec native_analysis native_adaptive  native_source_layout task_protocol local_plan)
 cspark_label_tests(integration
   native_physical_pipeline
-  native_scan_policy
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
   native_fragment_network  native_analysis_network
   partitioned_output
@@ -106,9 +105,6 @@ cspark_label_tests(master pg_native_generators )
 cspark_label_tests(worker pg_native_generators )
 cspark_label_tests(plan pg_native_generators )
 cspark_label_tests(protocol pg_native_generators )
-cspark_label_tests(master native_scan_policy )
-cspark_label_tests(plan native_scan_policy )
-cspark_label_tests(table native_scan_policy )
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
 set(CSPARK_TEST_PARALLEL_JOBS 8 CACHE STRING "Test runner resource slots; independent of build jobs")

@@ -872,7 +872,7 @@ LoweringResult lower_physical_stages(
 
 `NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build→prepare→partition→stage，回调借用当前 session 且不保存到运行层。当前 main 已删除 raw SQL 编译入口，只有 NativeQuery 进入物理链。原 `compile_native_query` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
 
-`SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；可调用现有 `plan_source_partitions`，不能刷新 latest 或更改行袋。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是既有 RDD 模块中新链的派生值类型，不填造旧 RDDOperator 必填的 LocalPlan；旧类型删除归入口切换后的 W07。
+`SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。默认使用现有 `fixed_source_partitions`；旧独立扫描策略 helper 已删除。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是既有 RDD 模块中新链的派生值类型，不填造旧 RDDOperator 必填的 LocalPlan；旧类型删除归入口切换后的 W07。
 
 `FragmentRequest` 必须包含 PlanId/Revision、已选节点与拓扑、RegionId 集合、逐入口 Source/Shuffle/Gather 绑定、值到片段位置映射、输出端口/Schema 和布局合同。工厂只做原生区域组合、字段重绑定、资格核验与编码；不能返回新物理方案、增加 Exchange 或决定 Task 数。不能组合的片段报错，不靠工厂调用旧 `lower_native_query` 修复。
 

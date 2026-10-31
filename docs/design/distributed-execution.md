@@ -73,6 +73,8 @@ flowchart TD
 | [ShuffleReader / ReadBudget / Cache](../../src/worker/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
 | [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
 
+`OutputTracker::block` 与 `ShuffleBlockResolver::block` 始终要求生产 Stage 完整就绪；没有跳过检查的参数。部分选中输出的观察使用 `selected()`，不授权下游绑定。
+
 正常读取按如下顺序交接：生产端完整候选及服务发布 → 调度选择完整 Attempt → Tracker 登记 → 依赖就绪及消费任务绑定 → Worker 下载/长度与选中摘要核对 → LocalPlan 消费。普通远程文件先写下载临时文件，成功后改名；完整字节和内容摘要都合格才接受输入。缓存命中只省重复下载，不改变逻辑消费次数或输出权威。
 
 备用位置只用于同一选中块：Reader 支持 RemoteFile 的主/备用地址，但正常中间输出不自动创建 master 镜像，也未部署自动多副本服务。存在 fallback 字段不表示每块都具备备用副本。读取失败先保留输入索引交给 DAG，DAG 对照当前生产者及失效关系，Shuffle 层不自行选择另一个 Attempt；已完成下游不因上游随后失效而回滚。

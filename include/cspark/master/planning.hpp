@@ -1,7 +1,6 @@
 #pragma once
 #include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/logical.hpp"
-#include "cspark/plan/native_scan.hpp"
 #include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
 #include <set>
@@ -12,16 +11,6 @@ namespace cspark {
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
 void plan_table_output(ExecutionPlan &plan, const Schema &target);
-
-struct ScanPlanningOptions {
-    uint64_t max_partition_bytes = 128ULL * 1024 * 1024;
-    uint64_t open_cost_bytes = 4ULL * 1024 * 1024;
-    uint32_t minimum_partitions = 0; // Hint; zero preserves fixed-size planning.
-    void validate() const;
-};
-NativeScanPartitionPlan plan_source_partitions(const TableDefinition &source, const ScanPlanningOptions &options);
-uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
-    const std::map<std::string, TableStatistics> &file_statistics = {});
 
 // Spark ShufflePartitionsUtil's contiguous, size-based read arrangement.
 std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &sizes,
@@ -79,10 +68,4 @@ std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const Executio
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
     AdaptiveDecisionDiagnostic *diagnostic = nullptr, const NativeAdaptiveInspector &inspector = {});
-// Pack whole local files by stored bytes plus an estimated per-file open cost.
-// Adapter metadata supports remote objects without master-side filesystem probes.
-// Unknown sizes stay in dedicated partitions; this does not split files.
-std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
-    uint64_t target_bytes = 128ULL * 1024 * 1024, uint64_t open_cost_bytes = 4ULL * 1024 * 1024,
-    const std::map<std::string, TableStatistics> &file_statistics = {});
 } // namespace cspark

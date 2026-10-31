@@ -184,7 +184,8 @@ bool run_cluster_cli(int argc,char **argv) {
                 native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
                 return cspark::compile_native_query(plan,fixed,partitions,native_options);
             };
-        // Physical coalesce uses explicit read revisions; legacy native Join rewrites remain disconnected.
+        // Physical coalesce uses explicit read revisions. This entry does not
+        // inject the native Join inspector required for Join AQE candidates.
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {

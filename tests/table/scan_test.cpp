@@ -1,9 +1,11 @@
+// Read the platform declaration before DuckDB defines its internal __restrict macro.
+#include <spawn.h>
 #include "../registered_cluster_fixture.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/native_planning/query.hpp"
-#include "cspark/master/planning.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/table.hpp"
@@ -16,7 +18,6 @@
 #include <thread>
 #include <sstream>
 #include <iostream>
-#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char **environ;
@@ -240,14 +241,6 @@ int main(int argc, char **argv) {
             TableDefinition empty_source;
             collect_local_row_groups(empty_source);
             check(empty_source.file_row_groups.empty(),"empty bulk footer collection changed source");
-            const auto partitions = plan_source_partitions(discovered, {1,0,0});
-            uint64_t covered = 0; size_t ranges = 0;
-            for (const auto &partition : partitions.groups)
-                for (const auto &input : partition) {
-                    check(input.range && input.range->begin==covered, "configured small scan did not use contiguous ranges");
-                    covered=input.range->end;++ranges;
-                }
-            check(covered==5000 && ranges==groups.size(), "configured small scan lost range coverage");
         }
         CatalogStore store(root / "catalog.sqlite");
         NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog");
@@ -447,7 +440,7 @@ int main(int argc, char **argv) {
         empty_request=decode_remote_task(encode_remote_task(empty_request));
         check(empty_request.spec.inputs[0].empty && empty_request.files[0].key.empty(), "empty source protocol lost marker");
         empty_request.spec.inputs[0].path = "/unexpected.parquet";
-        rejects([&] { encode_remote_task(empty_request); }, "invalid empty");
+        rejects([&] { encode_remote_task(empty_request); }, "invalid native empty input");
         size_t query_index = 0;
         for (const auto &sql : {"SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id"}) {
             cspark::test::RegisteredCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});

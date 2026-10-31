@@ -83,7 +83,7 @@ Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务按需结果分
 
 `coordinator-serve` 的生产扫描使用固定范围 provider，默认每个固定来源文件/对象出现次数对应一个完整读取分区；空来源为一个有 Schema 的空分区。扫描分区数与 Shuffle 的 `--partitions` 分开。
 
-未接通的 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 已移除，传入时按未知 Coordinator 选项拒绝。独立 `ScanPlanningOptions` / `plan_source_partitions` helper 及范围协议继续保留，其适用范围见[扫描规划](../scan-planning.md)。不从实时 Worker 数动态重规划，也不宣称按字节或行组自动分区已在生产入口接通。
+未接通的 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 已移除，传入时按未知 Coordinator 选项拒绝。旧独立扫描规划 helper 及其配置已删除，固定范围协议继续保留，其适用范围见[扫描规划](../scan-planning.md)。不从实时 Worker 数动态重规划，也不宣称按字节或行组自动分区已在生产入口接通。
 
 Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-queries/` 下，以编码查询身份命名的空文件表示，不在常驻内存中累积历史查询集合；内存集合只跟踪仍待任务或缓存清理的查询，排空后移除。关闭在原有互斥边界内先建立标记，再取消和清理任务；写入失败返回错误，调用方可重试。同一 incarnation 内重复关闭幂等，任务清理后仍拒绝该查询的所有迟到 Submit。标记不按 TTL 删除，每个历史查询保留一条磁盘目录项；它们不是重启恢复状态，新 incarnation 先拒绝旧 RPC，再使用自己的空围栏目录，旧 session 保留既有清理规则。
 

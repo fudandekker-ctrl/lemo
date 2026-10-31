@@ -74,7 +74,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
 cspark_module(cspark_master_planning src/master/planning/physical_reuse.cpp src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
-  src/master/planning/dataset.cpp src/master/planning/source_partitions.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
+  src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
     src/master/query/result_cursor.cpp
@@ -249,7 +249,7 @@ if(BUILD_TESTING)
   add_executable(aggregate_contract_fixture tests/plan/aggregate_contract_fixture.cpp)
   target_link_libraries(aggregate_contract_fixture PRIVATE cspark_table cspark_query_plan cspark_metadata_client)
   add_executable(scan_test tests/table/scan_test.cpp)
-  target_link_libraries(scan_test PRIVATE cspark_transaction cspark_master)
+  target_link_libraries(scan_test PRIVATE cspark_transaction cspark_master cspark_entry)
   target_compile_options(scan_test PRIVATE -Wall -Wextra -Wpedantic)
   set(CSPARK_METADATA_BINARY "${CMAKE_SOURCE_DIR}/.deps/metadata-build/cspark-metadata" CACHE FILEPATH "Isolated C++23 metadata service")
   if(CSPARK_S3_TEST_PYTHON AND EXISTS "${CSPARK_METADATA_BINARY}")
@@ -375,10 +375,6 @@ if(BUILD_TESTING)
   target_compile_options(catalog_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME catalog COMMAND catalog_test)
   set_tests_properties(catalog PROPERTIES TIMEOUT 30)
-  add_executable(native_scan_policy_test tests/native_planning/scan_policy_test.cpp)
-  target_link_libraries(native_scan_policy_test PRIVATE cspark_entry)
-  add_test(NAME native_scan_policy COMMAND native_scan_policy_test)
-  set_tests_properties(native_scan_policy PROPERTIES TIMEOUT 60)
 
   add_executable(native_insert_contract_test tests/cli/native_insert_contract_test.cpp)
   target_link_libraries(native_insert_contract_test PRIVATE cspark_entry)

@@ -6,7 +6,7 @@
 
 正常查询由 NativeQuery 经 DuckDB LogicalPlan 构造 PhysicalPlan，再通过 `master/planning/physical_rdd.cpp` 和 `physical_stages.cpp` 展开为 ExecutionPlan。`plan/rdd.hpp` 的 PhysicalRDDGraph 保存已选物理输出的分区、来源切片与窄/宽依赖，不重新构造 LocalPlan 或选择分布策略。
 
-旧 DatasetGraph/RDDGraph、plan_rdds、compile_rdd_graph 及其 StagePlanner 已删除。来源显式分区 helper 保留于 `master/planning/source_partitions.cpp`，不再通过旧逻辑图注入生产查询。ExecutionPlan、Stage/Task、逐端口 Schema、输入块覆盖和任务级片段覆盖保持原合同；LocalPlan 的单输出任务及历史解码合同保留；历史多输出值可解码但不能由 Worker 执行。测试用固定 ExecutionPlan 表达多输入、独立 Exchange 桶域、共享读取及故障合同，不再维护测试规划器。
+旧 DatasetGraph/RDDGraph、plan_rdds、compile_rdd_graph 及其 StagePlanner 已删除。旧独立来源分区 helper、配置与专属测试已删除；生产来源分区沿现有固定范围 provider 展开。ExecutionPlan、Stage/Task、逐端口 Schema、输入块覆盖和任务级片段覆盖保持原合同；LocalPlan 的单输出任务及历史解码合同保留；历史多输出值可解码但不能由 Worker 执行。测试用固定 ExecutionPlan 表达多输入、独立 Exchange 桶域、共享读取及故障合同，不再维护测试规划器。
 
 Worker 的 `execute_local_output` 直接通过固定 DuckDB 查询和批次回调执行任务内子树，
 表达式可失败本身不要求另起查询或插入私有 Parquet 屏障。任务输出、广播/共享缓存、

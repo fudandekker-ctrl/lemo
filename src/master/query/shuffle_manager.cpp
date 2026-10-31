@@ -35,14 +35,14 @@ void ShuffleManager::release() {
     require(state_ == State::Retiring, "retire consumers before release");
     exchanges_.clear(); ports_.clear(); state_ = State::Released;
 }
-std::optional<TrackedOutputBlock> ShuffleBlockResolver::block(const ProducerPartition &ref, bool require_ready) const {
+std::optional<TrackedOutputBlock> ShuffleBlockResolver::block(const ProducerPartition &ref) const {
     manager_.require_active();
     if (const auto *layout = manager_.layout(ref.stage_id,ref.port)) {
         require(layout->producers.count(ref.task_id), "unknown producing task");
         require(partitioned_exchange(layout->kind) ? ref.partition < layout->buckets : ref.partition == 0,
             "bucket outside Exchange layout");
     }
-    return outputs_.block(ref,require_ready);
+    return outputs_.block(ref);
 }
 std::vector<TrackedOutputBlock> ShuffleBlockResolver::range(uint32_t id,
     const std::vector<uint32_t> &producers, const std::vector<uint32_t> &buckets) const {

@@ -98,9 +98,9 @@ std::vector<SelectedTaskOutput> OutputTracker::stage_outputs(uint32_t id) const 
     for (const auto &task:stage(id).tasks) result.push_back(stages_.at(id).tasks.at(task.id));
     return result;
 }
-std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &ref,bool require_ready) const {
+std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &ref) const {
     require(!is_table_output(stage(ref.stage_id)),"table handoff is not an Exchange block");
-    if (require_ready) require(ready(ref.stage_id),"stage not ready for binding");
+    require(ready(ref.stage_id),"stage not ready for binding");
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};
     const auto found=std::find_if(producer->local.outputs.begin(),producer->local.outputs.end(),

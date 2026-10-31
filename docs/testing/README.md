@@ -106,12 +106,12 @@
 | 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 由现行 `native_physical_pipeline`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
 | Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | `worker_execution` 保留有效检查；计时回复改用当前 typed Worker RPC，移除文本协议版本夹具 |
 | 原 native 网络文件的 Worker/RPC 合同 | `native_fragment_network` 由 `tests/worker/native_fragment_network_test.cpp` 拥有，保留两个独立进程、跨 chunk/重复/NULL、摘要与传输计量、同 Attempt 幂等/冲突、能力/忙碌拒绝、坏载荷/Schema 拒绝、重试、连接隔离、取消后复用与关闭，以及即时/缓冲 Writer 摘要 |
-| 服务消费/显式来源分区 | `plan_service` 使用现行 compile_native_query，保持 132 行、两分区及消费预算/丢失结果不重算合同；`native_scan_policy` 分开检查专用 RDD 分区 helper 与原生固定文件出现次数，不声称已接生产 row-group 策略 |
+| 服务消费/固定来源分区 | `plan_service` 使用现行 compile_native_query，保持 132 行、两分区及消费预算/丢失结果不重算合同；固定来源分区与覆盖校验由现行物理计划合同测试维护，旧独立扫描策略测试已删除 |
 | Buffered Writer 类型专项 | `partitioned_output_types` 名称和命令参数不变，改由 `worker_execution_test` 提供 |
 
 2026-10-31 进一步撤销旧文件的 extended/subquery/table-output/adaptive/skew/join/range/scan/generator 九个网络别名，它们调用已删除的直接 Stage 构造或已退出的策略注入，不能作为当前链路验收入口。算子结构和行袋按 `native_physical_pipeline` / `native_physical_contract`、`native_fragment_codec`、`task_protocol` 和对应 PG 专项选择；AQE 变换值合同归 `dataset` / `native_adaptive`，正常入口仍未自动注入旧 native Inspector。移除旧激活测试不代表新 PP 已恢复完整 AQE 网络激活或全部旧故障矩阵；运行中重试与 FetchFailed 继续由 `scheduler_retry` / `network_cluster` 的实际覆盖场景验证。
 
-旧 DatasetGraph/RDDGraph 编译测试已退出：`typed_execution` 直接使用固定 ExecutionPlan，保留多端口/独立桶数、读组缺失拒绝、深 DAG 重复子引用、共享生产者一次重算、表输出和结果行袋、广播读取、两文件读取、Union 空分支及现有 AQE 值变换执行。旧自动 Stage 融合数量/图模型展开断言删除；生产结构与分区映射继续由 `native_physical_contract` / `native_physical_pipeline` 维护。`dataset` 保留物化代际、输出追踪、来源分区及 AQE 合同，未整项删除。生产执行图校验、Worker LocalPlan、扫描 helper 及运行中 AQE 实现不因旧编译器退出而删除。
+旧 DatasetGraph/RDDGraph 编译测试已退出：`typed_execution` 直接使用固定 ExecutionPlan，保留多端口/独立桶数、读组缺失拒绝、深 DAG 重复子引用、共享生产者一次重算、表输出和结果行袋、广播读取、两文件读取、Union 空分支及现有 AQE 值变换执行。旧自动 Stage 融合数量/图模型展开断言删除；生产结构与分区映射继续由 `native_physical_contract` / `native_physical_pipeline` 维护。`dataset` 保留物化代际、输出追踪及 AQE 合同，未整项删除。生产执行图校验、Worker LocalPlan 及运行中 AQE 实现继续保留；旧扫描 helper 与其专属断言已删除，页脚统计与范围读取合同保留。
 
 ### 层级含义与注册
 
@@ -213,7 +213,7 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 
 旧 PG 图适配、BoundPlan codec/优化/lowering 和两个兼容测试库已删除，不再保留第二套查询编译器供测试使用。当前 PG adapter、原生算子/分析和来源布局测试直接使用 NativeQuery/SourceBinding；原混合文件的原生格式往返/拒绝合同迁至 `native_query_contract`，Parquet footer 统计场景迁至扫描测试；服务消费与固定快照场景调用当前原生编译器。Dataset/RDD、物理 Stage、AQE、Shuffle 和生命周期场景构造现有合同值；只验证旧规划器、旧格式和旧规则诊断的专属注册随实现删除。迁移后的场景是否通过须以实际执行为准。
 
-测试专用 native_entry_fixture 与 raw SQL 准入器已删除。PG/native 计划说明、策略重放使用生产 master 的 ExplainPlan、cluster-sql 与注册 Worker；扫描策略合同由 native_scan_policy 覆盖。Join/扫描/AQE 组件测试直接构造 NativeQuery，不维护另一个 SQL 准入器。Worker 资源与故障 RPC 继续使用 worker_server_fixture，执行同一生产 Worker；它只提供故障宿主。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
+测试专用 native_entry_fixture 与 raw SQL 准入器已删除。PG/native 计划说明、策略重放使用生产 master 的 ExplainPlan、cluster-sql 与注册 Worker；固定来源分区合同由现行物理计划测试覆盖，不提供独立的扫描策略测试入口。Join/扫描/AQE 组件测试直接构造 NativeQuery，不维护另一个 SQL 准入器。Worker 资源与故障 RPC 继续使用 worker_server_fixture，执行同一生产 Worker；它只提供故障宿主。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
 
 本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
 
