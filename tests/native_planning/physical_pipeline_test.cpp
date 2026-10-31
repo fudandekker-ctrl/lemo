@@ -264,6 +264,74 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
     check(rejected,"grouped finalization overrode an explicit state-aggregate selection");
 }
 
+NativeQuery aggregate_demand_query(const TableCatalog &tables, bool shared, const std::string &right="r",
+                                 uint32_t precision=38, bool sorted=false) {
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    auto &producer=query.native_blocks[0]; producer.aggregation=true; producer.materialized=shared;
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    const DataType decimal{TypeKind::Decimal,precision,0};
+    producer.groups={key}; producer.aggregates={{"sum",decimal,{value}}};
+    BoundExpression checked{ExpressionKind::Cast,decimal,true};
+    checked.children={test::aggregate_reference(decimal,1)};
+    test::query_outputs(query,{{"k",key},{"total",std::make_shared<const BoundExpression>(checked)}});
+    const auto schema=producer.output_schema;
+    NativeQueryBlock consumer; consumer.inputs={{0,1,"a",schema}};
+    if (shared) consumer.inputs.push_back({0,1,"b",schema});
+    else {
+        auto fixed=TableDefinition({},tables.at(right).schema); fixed.snapshot=tables.at(right).snapshot;
+        query.relational->relations.push_back({2,right,"r",fixed});
+        consumer.inputs.push_back({2,0,"b",fixed.schema});
+    }
+    const auto akey=bind_column(1,"a",schema,"k"), atotal=bind_column(1,"a",schema,"total");
+    const auto &other=consumer.inputs[1].schema;
+    const auto bkey=bind_column(2,"b",other,"k"), bvalue=bind_column(2,"b",other,shared?"total":"v");
+    consumer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,NativeJoinKind::Inner,comparison_expression(shared?"<":"=",akey,bkey)}};
+    consumer.join_root=3; consumer.projections={{"k",akey},{"total",atotal},{"other",bvalue}};
+    for (const auto &projection:consumer.projections)
+        consumer.output_schema.push_back({static_cast<uint32_t>(consumer.output_schema.size()+1),
+            projection.name,projection.expression->type,true});
+    if(sorted) {consumer.order={{akey,false,false},{bkey,false,false}};consumer.has_slice=true;consumer.limit=3;}
+    query.native_blocks.push_back(consumer);query.native_root=2;return query;
+}
+void verify_aggregate_demand_contracts(const NativeQuery &query,const TableCatalog &tables,bool ordered) {
+    namespace p=physical;
+    auto build=build_native_physical_query(query,tables);
+    size_t domains=0;bool topn=false;
+    for(const auto &entry:build.plan.plan().nodes()) {
+        topn|=entry.second->kind()==p::PhysicalNodeKind::TopN;
+        if(entry.second->kind()!=p::PhysicalNodeKind::SingleRegion)continue;
+        const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+        if(node.parameters().semantic_families!=std::vector<std::string>{"aggregate_demand"})continue;
+        ++domains;check(!node.inputs().empty(),"aggregate demand lost its finite business inputs");
+        auto logical=build.session->copy_region(node.parameters().computation);
+        size_t owners=0,reads=0;
+        std::function<void(duckdb::LogicalOperator &)> inspect=[&](duckdb::LogicalOperator &op){
+            owners+=op.type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+            reads+=op.type==duckdb::LogicalOperatorType::LOGICAL_CTE_REF;
+            check(op.type!=duckdb::LogicalOperatorType::LOGICAL_TOP_N,"sorting was absorbed by a demand owner");
+            for(auto &child:op.children)inspect(*child);
+        };
+        inspect(*logical.root);
+        if(query.native_blocks[0].materialized)check(owners==1 && reads==2,"shared aggregate producer/read occurrences changed");
+    }
+    check(domains==1 && (!ordered || topn),"aggregate demand did not select one owner below its order shell");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));auto partitioned=p::lower_physical_partitions(prepared);
+    p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request){
+        if(request.kind==p::PhysicalNodeKind::SingleRegion && request.selected_node) {
+            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*request.selected_node);
+            if(node.parameters().semantic_families==std::vector<std::string>{"aggregate_demand"}) {
+                check(partitioned.output({node.id(),0}).partitions==std::vector<uint32_t>{0},"aggregate demand is not one controlled domain");
+                auto spec=node.parameters();spec.closure_reason+=" forged";
+                auto changed=request;changed.selected_node=std::make_shared<p::SingleRegionNode>(node.description(),spec);
+                bool rejected=false;try{(void)encode_native_region(*build.session,changed);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"aggregate demand accepted a changed owner proof");
+            }
+        }
+        return encode_native_region(*build.session,request);
+    });
+}
+
 NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::string &source) {
     auto query = test::scan_query_fixture(source,tables.at(source));
     const auto scan = query.native_blocks.front();
@@ -1480,6 +1548,42 @@ int main() {
         verify_nested_grouping_states(tables);
         auto global=global_finalize_query(tables,"l");
         verify_global_aggregate_finalize(global,tables);
+        auto demand_join=aggregate_demand_query(tables,false);
+        verify_aggregate_demand_contracts(demand_join,tables,false);
+        scenarios.push_back({"aggregate_demand_join",demand_join,
+            "SELECT a.k,a.total,b.v FROM (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
+                " GROUP BY k) a JOIN "+right+" b ON a.k=b.k"});
+        auto demand_shared=aggregate_demand_query(tables,true,"r",38,true);
+        verify_aggregate_demand_contracts(demand_shared,tables,true);
+        scenarios.push_back({"aggregate_demand_shared",demand_shared,
+            "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
+                " GROUP BY k) SELECT a.k,a.total,b.total FROM g a JOIN g b ON a.k<b.k ORDER BY a.k,b.k LIMIT 3",true});
+        auto complete_shared=aggregate_demand_query(tables,true);
+        auto &complete_reader=complete_shared.native_blocks.back();
+        complete_reader.inputs.resize(1);
+        complete_reader.joins={{1,0,0,NativeJoinKind::Inner,{}}};complete_reader.join_root=1;
+        complete_reader.projections.resize(2);complete_reader.output_schema.resize(2);
+        verify_grouped_aggregate_finalize(complete_shared,tables);
+        {
+            auto ordinary=build_native_physical_query(complete_shared,tables);
+            size_t shared=0;
+            for(const auto &entry:ordinary.plan.plan().nodes()) {
+                shared+=entry.second->kind()==physical::PhysicalNodeKind::SharedBoundary;
+                if(entry.second->kind()==physical::PhysicalNodeKind::SingleRegion)
+                    check(dynamic_cast<const physical::SingleRegionNode &>(*entry.second).parameters().semantic_families!=
+                        std::vector<std::string>{"aggregate_demand"},"complete shared consumer acquired a demand closure");
+            }
+            check(shared==1,"complete shared producer lost its ordinary boundary");
+        }
+        scenarios.push_back({"aggregate_complete_shared",complete_shared,
+            "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
+                " GROUP BY k) SELECT k,total FROM g"});
+        auto unreached_aggregate=aggregate_demand_query(tables,true,"r",1);
+        unreached_aggregate.native_blocks.back().has_slice=true;
+        unreached_aggregate.native_blocks.back().limit=0;
+        scenarios.push_back({"aggregate_demand_unreached_cast",unreached_aggregate,
+            "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(1,0) total FROM "+left+
+                " GROUP BY k) SELECT a.k,a.total,b.total FROM g a JOIN g b ON a.k<b.k LIMIT 0"});
         auto grouped=grouped_finalize_query(tables,"l");
         verify_grouped_aggregate_finalize(grouped,tables);
         scenarios.push_back({"grouped_finalize",grouped,
@@ -1729,6 +1833,17 @@ int main() {
                     product_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
                 }
                 check(oracle_failed && product_failed,"global finalization lost its checked final CAST error");
+            }
+            {
+                auto demanded=aggregate_demand_query(tables,false,"r",1);
+                bool reference_error=false,product_error=false;
+                try{(void)rows(db,"SELECT a.k,a.total,b.v FROM (SELECT k,sum(v)::DECIMAL(1,0) total FROM "+left+
+                    " GROUP BY k) a JOIN "+right+" b ON a.k=b.k");}
+                catch(const std::exception &error){reference_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
+                auto plan=compile_native_query(demanded,tables,3);
+                test::RegisteredCoordinator coordinator(root/"aggregate-demand-error",{first.endpoint(),second.endpoint()});
+                try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
+                check(reference_error && product_error,"consumed aggregate cast error was suppressed");
             }
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;

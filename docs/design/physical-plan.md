@@ -47,6 +47,12 @@
 
 源码对照包括固定 `AvgRewriteRule::ShouldRewrite` 在 AVG 与同参数 SUM/COUNT 共存时的分组改写、`test/optimizer/avg_rewrite_profitability.test` 的不同 NULL 模式反例，以及 `src/execution/physical_plan/plan_aggregate.cpp` 的分组列/分区输入核对。cspark 只保留既有 LP 的聚合与收尾计算区域，Worker 继续选择本地物理算法；未迁移上游优化规则，未运行上游测试。`native_physical_pipeline` 覆盖多文件重复组、NULL 键、复合计算键、空/全 NULL、超过 BIGINT 的 AVG 累计、三分区展开、分组键/片段键篡改拒绝及有限消费拒绝；原始 Q17 由 TPC-DS 入口单独观察。
 
+Join 或物化 CTE 的消费者不能保证完整消费分组收尾时，不能把 Unknown/Prefix 需求提升为 Complete。对于已识别的有符号整数 SUM 收尾，LP→PP 可选择显式 `SingleRegion(ClosedEvaluation, aggregate_demand)`：要求区域根是完整消费的 Join 或物化 CTE，保留可失败收尾及控制其启动、停止的本地消费者，外部纯业务输入仍通过既有 PP 子图提供。内部宽值不成为传输列，CTE producer 和每个 read occurrence 不复制；普通完整消费的分组仍使用 Hash CompleteAggregate，共享域仍沿既有 Shared 路径。含易变、副作用、顺序或未闭合绑定的候选不准入，不以普通构造失败作为选择条件。
+
+为使排序保持显式 PP，物化 CTE 的作用域可穿过直接列引用投影，以及确实会完整读取输入的 Order/正数、零 offset、无动态剪枝 TopN 外壳；保持原绑定和输出类型，不跨表达式投影、Filter、Join 或 Limit，不改变 producer/read、Join 顺序或表达式。显式聚合状态与私有 GroupingSets 状态不走此归一化。编码重新验证区域家族和冻结证明；Stage/RDD 复用既有 ClosedEvaluation 的完整 Single 输入合同。该有限适配不提供任意部分消费子图的自动闭合。
+
+源码依据为固定 DuckDB v2.0.0 的 `src/execution/physical_plan/plan_cte.cpp`、`src/execution/operator/set/physical_cte.cpp`：纯 CTE 的 `STOP_WHEN_UNCONSUMED` 与 consumer 注销控制 producer 生命周期；`logical_materialized_cte.hpp` 的输出绑定/类型来自 continuation。已读取 `test/sql/cte/materialized/test_materialized_cte.test` 的多次读取、LIMIT、排序和 Join 场景；保留原生消费和报错机制，未运行上游测试。项目 `native_physical_pipeline` 覆盖 Join 收尾、共享双读/外层 TopN、未启动与实际消费的越界 CAST 及冻结证明拒绝；原始 Q75/Q78/Q83 由 TPC-DS 入口独立观察。
+
 区域编码在 Binder 分配的新索引上重绑，普通区域按 child 边界，封闭/状态/Range 区域仅递归替换已声明代理叶。会话内代理身份与片段 wire 端口分开：先在原会话复制模板，再于独立编码连接逐代理重绑为本片段 1…N；同步生成输入绑定及 Hash/Broadcast/Range 端口。单片段真实输入仍最多 128，不以累计编译身份消耗 wire 预算；原来源、固定 Schema 和会话模板不被重注册覆盖。复制树后解析类型；构造 TableFunction 的取锁调用在事务外。Source/Filter/Join 的内部 payload 通过显式输出投影恢复所选列槽，不截断批次。外连接 NULL 扩展创建新的 ValueId，保留侧不变。状态阶段和 GroupingSets 参数冻结到区域，prepare 只可重绑 producer，不可改变阶段、签名、set occurrence 或值槽。
 
 有序 Project/Filter 通过 `LocalRegionSpec.input_order` 要求完整 Single 输入和全部排序键，输出必须保留这些值及原有证明；公共结果的裁剪使用 ResultContract 显式映射。顺序字段沿行保持链传递，并在关系域边界停止；完整构造与来源依据见[字段需求与顺序传递](#内部字段需求与顺序传递)。

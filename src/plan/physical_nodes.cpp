@@ -580,7 +580,8 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
     if (spec.reason == SingleRegionReason::SourceFree) require(node.inputs.empty(), "source-free region has inputs");
     else require(!spec.closure_reason.empty(), "closed region has no closure reason");
     if (spec.reason == SingleRegionReason::ClosedEvaluation)
-        require(spec.semantic_families == std::vector<std::string>{"evaluation_demand"},
+        require((spec.semantic_families == std::vector<std::string>{"evaluation_demand"} ||
+            spec.semantic_families == std::vector<std::string>{"aggregate_demand"}),
             "closed evaluation family is not connected");
     if (spec.reason == SingleRegionReason::ClosedNativeRegion) {
         require((spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||

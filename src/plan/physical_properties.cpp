@@ -131,7 +131,8 @@ public:
     void visit(const SingleRegionNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
         if (spec.reason == SingleRegionReason::ClosedEvaluation &&
-            spec.semantic_families == std::vector<std::string>{"evaluation_demand"}) {
+            (spec.semantic_families == std::vector<std::string>{"evaluation_demand"} ||
+            spec.semantic_families == std::vector<std::string>{"aggregate_demand"})) {
             complete(node, context(ctx)); return;
         }
         if (spec.reason == SingleRegionReason::ClosedNativeRegion &&

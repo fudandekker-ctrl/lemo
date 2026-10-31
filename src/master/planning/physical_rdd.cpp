@@ -73,7 +73,8 @@ public:
             spec.semantic_families == std::vector<std::string>{"compressed_aggregate"} ||
             spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"})) ||
             (spec.reason == SingleRegionReason::ClosedEvaluation &&
-            spec.semantic_families == std::vector<std::string>{"evaluation_demand"})) {
+            (spec.semantic_families == std::vector<std::string>{"evaluation_demand"} ||
+            spec.semantic_families == std::vector<std::string>{"aggregate_demand"}))) {
             auto &c = get(context);
             for (size_t side = 0; side < node.inputs().size(); ++side)
                 require(c.parent(node,side).partitions == std::vector<uint32_t>{0},

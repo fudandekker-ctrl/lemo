@@ -491,7 +491,8 @@ public:
             spec.semantic_families == std::vector<std::string>{"compressed_aggregate"} ||
             spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"});
         const bool evaluation = spec.reason == SingleRegionReason::ClosedEvaluation &&
-            spec.semantic_families == std::vector<std::string>{"evaluation_demand"};
+            (spec.semantic_families == std::vector<std::string>{"evaluation_demand"} ||
+            spec.semantic_families == std::vector<std::string>{"aggregate_demand"});
         if (!closed_native && !evaluation && (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty()))
             throw PhysicalCapabilityUnavailable("Stage SingleRegion family is not connected");
         get(c).computation(node);

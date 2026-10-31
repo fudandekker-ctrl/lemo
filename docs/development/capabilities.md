@@ -24,7 +24,7 @@ Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类�
 
 普通计算 Stage 现统一展开 RDD 已声明的父逻辑分区，Broadcast probe 保留既定 Narrow/Shuffle/Gather 输入；已复制 probe 仅允许一个完整消费者。执行校验保留块覆盖、重复和 Exchange/桶归属检查，见[读取合同](../design/physical-plan.md#pp-输入合同与-stage-读取方式)。显式 BroadcastRight 与 DuckDB 优化后的 Outer Join 左右方向仍可能冲突并拒绝，未自动切换 build 侧；这项能力缺口不以读取校验放宽绕过。
 
-完整聚合默认不拆状态。显式 `state_aggregates` 只选择已登记 export/combine/finalize 合同的 COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX；不能合并最终标量或混合状态签名，DISTINCT/FILTER/ORDER 不强拆。全局及所选分组 AVG/SUM 的 HUGEINT 可保留在[聚合与收尾投影区域](../design/physical-plan.md#global-aggregate-finalize)内部；分组的可失败收尾要求完整消费证明，跨 Task 宽整数仍未接通，不把公开 NUMERIC 类型等同于内部 HUGEINT。
+完整聚合默认不拆状态。显式 `state_aggregates` 只选择已登记 export/combine/finalize 合同的 COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX；不能合并最终标量或混合状态签名，DISTINCT/FILTER/ORDER 不强拆。全局及所选分组 AVG/SUM 的 HUGEINT 可保留在[聚合与收尾投影区域](../design/physical-plan.md#global-aggregate-finalize)内部；分组的可失败收尾要求完整消费证明；Join/物化 CTE 的局部消费者仅在显式 `aggregate_demand` 求值域内保留未知消费，不能提升需求或提前物化收尾。跨 Task 宽整数仍未接通，不把公开 NUMERIC 类型等同于内部 HUGEINT。
 
 UnionAll 重编号并拼接各分支分区域，不 Gather、不去重；Distinct/DistinctOn、SetOperation 和 Window 目前选择完整 Single。固定 `range_sort` 使用既有单键 min/max 路由，受末端排序和可见键限制；状态阶段和 Range 通过编译 API 显式选择，PG 默认不自动启用，未新增对应 SQL 语法或 CLI 开关。
 

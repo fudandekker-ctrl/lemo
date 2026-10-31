@@ -287,12 +287,91 @@ bool sensitive_finalize_projection(d::LogicalOperator &op) {
     return false;
 }
 
+bool contains_sensitive_aggregate_finalize(d::LogicalOperator &op) {
+    if (grouped_aggregate_finalize_family(op) && sensitive_finalize_projection(op)) return true;
+    for (auto &child : op.children) if (contains_sensitive_aggregate_finalize(*child)) return true;
+    return false;
+}
+bool needs_aggregate_demand_closure(d::LogicalOperator &op) {
+    if (grouped_aggregate_finalize_family(op) && sensitive_finalize_projection(op)) {
+        const auto demand = evaluation.outputs.find(&op);
+        if (demand == evaluation.outputs.end() || demand->second.kind != native_query_detail::DemandKind::Complete)
+            return true;
+    }
+    for (auto &child : op.children) if (needs_aggregate_demand_closure(*child)) return true;
+    return false;
+}
+
+// A CTE wrapper exposes precisely its continuation's bindings. Only move its
+// scope through direct-reference projections and reached blocking order shells;
+// no expression, producer, reader, Join or Limit is reordered or duplicated.
+bool normalize_aggregate_demand_scope(d::unique_ptr<d::LogicalOperator> &root) {
+    using K = d::LogicalOperatorType;
+    bool changed = false;
+    for (auto &child : root->children) changed |= normalize_aggregate_demand_scope(child);
+    if (root->type != K::LOGICAL_MATERIALIZED_CTE || root->children.size() != 2 ||
+        root->HasSideEffects() || root->HasVolatileExpressions() ||
+        contains_private_aggregate_state(*root) ||
+        !needs_aggregate_demand_closure(*root->children[0])) return changed;
+    const auto &next = *root->children[1];
+    bool transparent = next.type == K::LOGICAL_ORDER_BY;
+    if (next.type == K::LOGICAL_TOP_N) {
+        const auto &top = next.Cast<d::LogicalTopN>();
+        transparent = top.limit > 0 && !top.offset && !top.unpruned_offset.IsValid() && !top.dynamic_filter;
+    } else if (next.type == K::LOGICAL_PROJECTION) {
+        transparent = true;
+        for (const auto &expression : next.expressions)
+            transparent &= expression->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                !expression->Cast<d::BoundColumnRefExpression>().Depth();
+    }
+    if (!transparent || next.children.size() != 1) return changed;
+    const auto bindings = root->GetColumnBindings();
+    auto owner = std::move(root);
+    auto shell = std::move(owner->children[1]);
+    owner->children[1] = std::move(shell->children[0]);
+    shell->children[0] = std::move(owner);
+    root = std::move(shell);
+    root->ResolveOperatorTypes();
+    require(root->GetColumnBindings() == bindings, "CTE demand scope changed output bindings");
+    (void)normalize_aggregate_demand_scope(root->children[0]);
+    return true;
+}
+
+bool aggregate_demand_closure(d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    if (op.type != K::LOGICAL_COMPARISON_JOIN && op.type != K::LOGICAL_ANY_JOIN &&
+        op.type != K::LOGICAL_CROSS_PRODUCT && op.type != K::LOGICAL_MATERIALIZED_CTE) return false;
+    if (op.HasSideEffects() || op.HasVolatileExpressions() || has_order(op)) return false;
+    if (op.type == K::LOGICAL_MATERIALIZED_CTE &&
+        !contains_sensitive_aggregate_finalize(*op.children[0])) return false;
+    bool selected = false;
+    std::function<bool(d::LogicalOperator &)> inspect = [&](d::LogicalOperator &node) {
+        if (grouped_aggregate_finalize_family(node) && sensitive_finalize_projection(node)) {
+            selected = true; return true;
+        }
+        try { (void)public_types(node.types); }
+        catch (const std::invalid_argument &) { return false; }
+        for (auto &child : node.children) if (!inspect(*child)) return false;
+        return true;
+    };
+    return inspect(op) && selected && closed_input(op,true,true);
+}
+
 p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
                              bool grouping_private_state = false, bool grouping_private_input = false,
                              bool evaluation_domain = false, bool compression_domain = false,
-                             bool aggregate_finalize_domain = false, bool grouped_finalize_domain = false) {
+                             bool aggregate_finalize_domain = false, bool grouped_finalize_domain = false,
+                             bool aggregate_demand_domain = false) {
+    require(!aggregate_demand_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
+        !evaluation_domain && !compression_domain && !aggregate_finalize_domain && !grouped_finalize_domain &&
+        aggregate_demand_closure(op)), "unproven aggregate demand domain");
+    if (aggregate_demand_domain) {
+        const auto demand = evaluation.outputs.find(&op);
+        require(demand != evaluation.outputs.end() && demand->second.kind == native_query_detail::DemandKind::Complete,
+            "aggregate demand owner is not completely consumed");
+    }
     require(!grouped_finalize_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
         !evaluation_domain && !compression_domain && !aggregate_finalize_domain && grouped_aggregate_finalize_family(op)),
         "unproven grouped aggregate finalization domain");
@@ -472,7 +551,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             // the compression Projection (and identity aliases) in this body.
             const bool retained_compression=grouping && input_domain && compressed_boundary(node);
             const bool selected_grouped_input=grouped_finalize_domain && &node==grouped_input;
-            const bool eligible=!retained_state && !retained_compression && !position.empty() &&
+            const bool retained_demand=aggregate_demand_domain && contains_sensitive_aggregate_finalize(node);
+            const bool eligible=!retained_state && !retained_compression && !retained_demand && !position.empty() &&
                 (!grouped_finalize_domain || selected_grouped_input) &&
                 (grouping ? input_domain : has_fixed_input(node));
             const bool subtree=selected_grouped_input ||
@@ -697,12 +777,13 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         for (const auto &order : grouping->order) grouping_functions(order.expression);
         regions.at(ref.region).info.grouping_sets = spec;
         draft.add_node(std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec)));
-    } else if(evaluation_domain) {
+    } else if(evaluation_domain || aggregate_demand_domain) {
         p::SingleRegionSpec spec;
         spec.reason = p::SingleRegionReason::ClosedEvaluation;
         spec.computation = ref;
-        spec.closure_reason = "retain finite consumption and all local shared consumers";
-        spec.semantic_families = {"evaluation_demand"};
+        spec.closure_reason = aggregate_demand_domain ? "retain aggregate activation and all local consumers" :
+            "retain finite consumption and all local shared consumers";
+        spec.semantic_families = {aggregate_demand_domain ? "aggregate_demand" : "evaluation_demand"};
         auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
         freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
     } else if(private_grouping || compression_domain || aggregate_finalize_domain) {

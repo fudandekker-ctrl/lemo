@@ -1071,6 +1071,11 @@ struct NativePlanningSession::Impl {
             return result;
         }
         if (auto private_state = build_private_states(op, draft, path)) return *private_state;
+        const auto demand = evaluation.outputs.find(&op);
+        if (!state_aggregates && demand != evaluation.outputs.end() &&
+            demand->second.kind == native_query_detail::DemandKind::Complete &&
+            needs_aggregate_demand_closure(op) && aggregate_demand_closure(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, true);
         if (global_aggregate_finalize_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, true);
         if (!state_aggregates && grouped_aggregate_finalize_family(op))
@@ -1350,9 +1355,12 @@ struct NativePlanningSession::Impl {
                 const auto &spec = selected->parameters();
                 if (spec.reason == p::SingleRegionReason::SourceFree)
                     supported = actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN && request.inputs.empty();
-                else if (spec.reason == p::SingleRegionReason::ClosedEvaluation)
-                    supported = spec.semantic_families == std::vector<std::string>{"evaluation_demand"} &&
+                else if (spec.reason == p::SingleRegionReason::ClosedEvaluation) {
+                    if (spec.semantic_families == std::vector<std::string>{"aggregate_demand"})
+                        supported = aggregate_demand_closure(*body.root);
+                    else supported = spec.semantic_families == std::vector<std::string>{"evaluation_demand"} &&
                         (actual == d::LogicalOperatorType::LOGICAL_LIMIT || actual == d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+                }
                 else if (spec.reason == p::SingleRegionReason::ClosedNativeRegion) {
                     if (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"})
                         supported = private_grouping_state_family(*body.root);
@@ -1759,6 +1767,15 @@ struct NativePlanningSession::Impl {
         if (closed_grouping) {
             connection->context->RunFunctionInTransaction([&] {
                 if (native_query_detail::normalize_grouping_cte_scopes(logical.root)) {
+                    logical.root->ResolveOperatorTypes();
+                    d::Planner::VerifyPlan(*connection->context,logical.root);
+                }
+            });
+        }
+        if (!state_aggregates && !closed_grouping) {
+            evaluation = native_query_detail::evaluation_demands(*logical.root);
+            connection->context->RunFunctionInTransaction([&] {
+                if (normalize_aggregate_demand_scope(logical.root)) {
                     logical.root->ResolveOperatorTypes();
                     d::Planner::VerifyPlan(*connection->context,logical.root);
                 }
