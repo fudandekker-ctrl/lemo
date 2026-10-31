@@ -227,7 +227,7 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
 }
 
 PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const PhysicalPreparationOptions &options) {
-    (void)options; // Preparation enforces selected layouts; it does not select bucket counts.
+    // Optional proofs never disable mandatory requirement enforcement.
     const auto &original = draft.plan(); original.validate();
     DraftPhysicalPlan result(original.identity(), original.session());
     for (const auto &source : original.sources()) result.add_source(source.second);
@@ -254,9 +254,27 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
                 ordering_satisfies(children.at(r.port).ordering, r.ordering), "unsatisfied prepared input contract");
         }
         for (auto &output : node->derive_output_properties(children)) {
+            // Discard optional knowledge, never a required input contract or an actual Exchange fact.
+            if (!options.reuse_hash_partitioning &&
+                (node->kind() == PhysicalNodeKind::PartitionLocal ||
+                 node->kind() == PhysicalNodeKind::HashPartitionedJoin)) {
+                if (output.second.partitioning.kind == PartitioningKind::Hash)
+                    output.second.partitioning = {};
+                output.second.proven_alternatives.clear();
+            }
+            // The optional proof stops before shared materialization; its remapping is a separate rule.
+            if (node->kind() == PhysicalNodeKind::SharedBoundary || node->kind() == PhysicalNodeKind::SharedRead) {
+                const auto parent_kind=result.plan().node(node->inputs().front().producer.node).kind();
+                if (parent_kind==PhysicalNodeKind::PartitionLocal || parent_kind==PhysicalNodeKind::HashPartitionedJoin) {
+                    if(output.second.partitioning.kind==PartitioningKind::Hash)output.second.partitioning={};
+                    output.second.proven_alternatives.clear();
+                }
+            }
             OutputRef ref{node->id(), output.first};
+            const bool retained_hash = output.second.partitioning.kind == PartitioningKind::Hash &&
+                (node->kind() == PhysicalNodeKind::PartitionLocal || node->kind() == PhysicalNodeKind::HashPartitionedJoin);
             require(properties.emplace(ref, std::move(output.second)).second, "duplicate physical property");
-            evidence.push_back({original.identity(), ref, rule, parents});
+            evidence.push_back({original.identity(), ref, retained_hash ? "RetainSingleKeyHash" : rule, parents});
         }
         result.add_node(std::move(node));
     };
@@ -270,8 +288,15 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         return NodeDescription{NodeId(next_node++), {input},
             {{0, DatasetId(next_dataset++), source.columns}}, {}, {{}, "physical requirement enforcement"}};
     };
-    auto satisfy = [&](OutputRef producer, InputRequirement requirement) {
-        if (!distribution_satisfies(properties.at(producer), requirement.distribution)) {
+    auto satisfy = [&](OutputRef producer, InputRequirement requirement, bool allow_hash_reuse = false) {
+        const auto kind=result.plan().node(producer.node).kind();
+        const bool optional_hash=properties.at(producer).partitioning.kind==PartitioningKind::Hash &&
+            (kind==PhysicalNodeKind::PartitionLocal || kind==PhysicalNodeKind::HashPartitionedJoin);
+        // This rule only removes Join-input exchanges. Aggregates and other
+        // clustered consumers retain their existing mandatory preparation.
+        const bool keep_exchange=optional_hash && !allow_hash_reuse &&
+            requirement.distribution.kind==DistributionKind::Clustered;
+        if (keep_exchange || !distribution_satisfies(properties.at(producer), requirement.distribution)) {
             ExchangeSpec spec;
             const auto &r = requirement.distribution;
             if (r.kind == DistributionKind::Single) { spec.mode = ExchangeMode::Gather; spec.buckets = 1; }
@@ -311,7 +336,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             auto found = std::find_if(description.inputs.begin(), description.inputs.end(),
                 [&](const InputPort &input) { return input.port == r.port; });
             require(found != description.inputs.end(), "requirement refers to unknown input port");
-            found->producer = satisfy(found->producer, r);
+            found->producer = satisfy(found->producer, r, node.kind()==PhysicalNodeKind::HashPartitionedJoin);
         }
         append(rebound(node, std::move(description)), "DeriveSelectedPhysicalContract");
         done.insert(item.first);

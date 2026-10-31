@@ -60,7 +60,7 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/adaptive.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp src/native_planning/physical.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/adaptive.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp src/native_planning/physical.cpp src/native_planning/exchange_reuse.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
@@ -73,7 +73,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/local_plan.cpp src/worker/native_fragment.cpp src/worker/server.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
-cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp src/master/planning/native_join.cpp
+cspark_module(cspark_master_planning src/master/planning/physical_reuse.cpp src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp src/master/planning/native_join.cpp
   src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
@@ -468,7 +468,7 @@ if(BUILD_TESTING)
   add_test(NAME native_source_layout COMMAND native_source_layout_test)
   set_tests_properties(native_source_layout PROPERTIES TIMEOUT 30)
   add_executable(native_adaptive_test tests/native_planning/adaptive_test.cpp)
-  target_link_libraries(native_adaptive_test PRIVATE cspark_duckdb_planning)
+  target_link_libraries(native_adaptive_test PRIVATE cspark_entry)
   add_test(NAME native_adaptive COMMAND native_adaptive_test)
   set_tests_properties(native_adaptive PROPERTIES TIMEOUT 30)
   add_executable(native_analysis_test tests/native_planning/analysis_test.cpp)

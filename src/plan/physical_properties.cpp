@@ -31,6 +31,30 @@ SortKeys output_order(const PhysicalNode &node, SortKeys keys) {
     for (auto &key : keys) key.value = output_value(node, key.value.value);
     return keys;
 }
+// A direct retained ValueId is established by native lowering, never by display names.
+// Keep only ordinary single-key modulo layouts; composite/AQE layouts are separate rules.
+void retain_hash(const PhysicalNode &node, const OutputProperties &input, OutputProperties &output) {
+    auto retain = [&](PartitioningGuarantee layout) {
+        if (layout.kind != PartitioningKind::Hash || layout.keys.size() != 1 || !layout.hash ||
+            !layout.partitions || !layout.bucket_groups.empty()) return;
+        const auto &columns = node.outputs().front().columns;
+        const auto found = std::find_if(columns.begin(), columns.end(), [&](const PhysicalColumn &column) {
+            return column.value == layout.keys.front().value;
+        });
+        if (found == columns.end() || layout.hash->key_types.size() != 1 ||
+            layout.hash->comparisons.size() != 1 || !found->type.EqualsIncludingCollation(layout.hash->key_types.front()) ||
+            !same_comparison(found->comparison, layout.hash->comparisons.front())) return;
+        layout.keys = {{{node.id(), node.outputs().front().port},
+            static_cast<uint32_t>(found - columns.begin()), found->value}};
+        if (output.partitioning.kind == PartitioningKind::Unknown) output.partitioning = std::move(layout);
+        else if (!same_keys(output.partitioning.keys, layout.keys) &&
+            std::none_of(output.proven_alternatives.begin(), output.proven_alternatives.end(),
+                [&](const PartitioningGuarantee &p) { return same_keys(p.keys, layout.keys); }))
+            output.proven_alternatives.push_back(std::move(layout));
+    };
+    retain(input.partitioning);
+    for (const auto &layout : input.proven_alternatives) retain(layout);
+}
 struct ContractContext : VisitContext {
     const ChildProperties *children = nullptr;
     InputRequirements requirements;
@@ -159,9 +183,12 @@ public:
             if (c.children) c.output.ordering.keys = output_order(node, order);
         } else {
             c.requirements = {any(node.inputs().front().port)};
-            if (c.children && single(child(node, c))) establish_single(c);
+            if (c.children) {
+                if (single(child(node, c))) establish_single(c);
+                else retain_hash(node, child(node, c), c.output);
+            }
         }
-        // Only the declared ordered computation proves order; no Hash or file-read inference.
+        // Hash retention does not imply ordering or a file-read guarantee.
     }
     void visit(const ExchangeNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
@@ -200,6 +227,7 @@ public:
             auto r = any(node.inputs()[side].port);
             r.co_partition_group = 1;
             r.distribution.kind = DistributionKind::Clustered;
+            r.distribution.key_match = KeyMatch::ProvenSingleKeyAlternative;
             r.distribution.keys = {side ? spec.keys.front().right : spec.keys.front().left};
             r.distribution.partitions = spec.buckets;
             r.distribution.hash = spec.hash;
@@ -210,7 +238,10 @@ public:
                 require(distribution_satisfies(c.children->at(r.port), r.distribution),
                     "Join input properties do not satisfy the selected common layout");
             if (spec.buckets == 1) establish_single(c);
-            // No automatic Join-output Hash propagation in the first slice.
+            else if (spec.type == JoinType::Inner) {
+                // Spark ShuffledJoin: alternatives from both inputs, not a composite key.
+                for (const auto &input : node.inputs()) retain_hash(node, c.children->at(input.port), c.output);
+            }
         }
     }
     void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &ctx) override {
@@ -354,6 +385,16 @@ bool same_hash_contract(const HashContract &a, const HashContract &b) {
     return true;
 }
 bool distribution_satisfies(const OutputProperties &output, const DistributionRequirement &requirement) {
+    if (requirement.kind == DistributionKind::Clustered &&
+        requirement.key_match == KeyMatch::ProvenSingleKeyAlternative && requirement.keys.size() == 1) {
+        auto exact = requirement; exact.key_match = KeyMatch::Exact;
+        if (distribution_satisfies(output, exact)) return true;
+        for (const auto &alternative : output.proven_alternatives) {
+            OutputProperties candidate; candidate.partitioning = alternative;
+            if (distribution_satisfies(candidate, exact)) return true;
+        }
+        return false;
+    }
     const auto &p = output.partitioning;
     if (requirement.kind == DistributionKind::Any) return true;
     if (requirement.bounds && p.bounds != requirement.bounds) return false;

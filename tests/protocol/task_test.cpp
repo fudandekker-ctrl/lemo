@@ -240,6 +240,18 @@ void protocol_tests(const fs::path &root) {
             if(which==4)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native Broadcast identity/scope");
         }
+        auto retained=reused;retained.native_fragment->format_version=21;
+        retained.native_fragment->partitioning={cspark::NativePartitionScope::HashJoin,{{1,1},{2,1}}};
+        retained.native_fragment->output_lineage={{1,{1,1}}};
+        const auto retained_wire=cspark::encode_task_spec(retained);
+        require(retained_wire.rfind("CSPARK_TASK 30\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(retained_wire))==retained_wire,"Hash lineage Task30 roundtrip");
+        require(!cspark::task_protocol_compatible(retained,29) && cspark::task_protocol_compatible(retained,30),
+            "Hash lineage dispatched to old Worker29");
+        auto downgraded_retained=retained_wire;downgraded_retained.replace(0,std::string("CSPARK_TASK 30").size(),"CSPARK_TASK 29");
+        rejects([&]{cspark::decode_task_spec(downgraded_retained);},"Hash lineage Task downgrade accepted");
+        auto missing_retained=retained;missing_retained.native_fragment->output_lineage.clear();
+        rejects([&]{cspark::encode_task_spec(missing_retained);},"Hash lineage missing proof accepted");
         auto nested=broadcast;nested.native_fragment->format_version=20;nested.native_fragment->join_keys=false;
         nested.native_fragment->partitioning={cspark::NativePartitionScope::PartitionedNestedLoopJoin,{},cspark::NativeBroadcastJoin{2,1}};
         const auto nested_wire=cspark::encode_task_spec(nested);

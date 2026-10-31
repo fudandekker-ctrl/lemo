@@ -1745,6 +1745,7 @@ struct NativePlanningSession::Impl {
             }
             if (request.kind == p::PhysicalNodeKind::TopN)
                 return serialize_native_topn_fragment(encoding_connection, body, NativeTopNRole::Global);
+            if (request.hash_lineage) return serialize_native_hash_lineage_fragment(encoding_connection, body);
             if (!request.broadcast) return serialize_native_fragment(encoding_connection, body);
             auto native_port = [&](uint32_t physical) {
                 const auto port = std::find_if(result.ports.begin(), result.ports.end(),

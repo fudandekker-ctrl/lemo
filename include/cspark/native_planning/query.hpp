@@ -23,6 +23,8 @@ struct NativePlanningOptions {
     JoinStrategy join_strategy = JoinStrategy::Auto;
     NativeOptimizerOptions optimizer;
     bool auto_broadcast = true;
+    bool reuse_hash_partitioning = true;
+    bool exchange_reuse = true; // Candidate analysis; sharing is not installed yet.
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
     bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
     bool state_aggregates = false; // Explicit phase construction; no optimizer rule.

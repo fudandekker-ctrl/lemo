@@ -193,7 +193,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20), "native Stage requires format 2 through 20");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21), "native Stage requires format 2 through 21");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -281,6 +281,46 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             }
         }
         require(plan.partition_rule == PartitionRule::DuckDBHash, "native Stage requires DuckDB hash rule");
+        using NativeLayout=std::pair<uint32_t,std::set<uint32_t>>;
+        std::function<NativeLayout(const PlanTask &,uint32_t,uint32_t,unsigned)> native_layout;
+        native_layout=[&](const PlanTask &task,uint32_t port_id,uint32_t field,unsigned depth)->NativeLayout {
+            require(depth<256,"native Hash lineage depth limit");
+            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port_id;});
+            require(port!=task.input_ports.end() && !port->inputs.empty() && !port->read_group,
+                "native Hash lineage missing/grouped read");
+            if(port->kind==PartitionReadKind::Shuffle) {
+                const auto exchange=exchanges.find(port->exchange);
+                require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Hash &&
+                    exchange->second.second->key_field==field,"native keyed operator hash key mismatch");
+                NativeLayout result{exchange->second.second->buckets,{}};
+                for(auto index:port->inputs) {
+                    const auto &ref=task.inputs.at(index).producer;
+                    require(ref.has_value(),"native Hash lineage requires producer");
+                    result.second.insert(ref->partition);
+                }
+                return result;
+            }
+            require(port->kind==PartitionReadKind::Narrow && !port->exchange,
+                "native keyed operator requires Shuffle or proved Narrow reads");
+            std::optional<NativeLayout> result;
+            for(auto index:port->inputs) {
+                const auto &ref=task.inputs.at(index).producer;
+                require(ref.has_value() && ref->port==0,"native Hash lineage requires native producer");
+                const auto *parent=stages.at(ref->stage_id);
+                const auto &fragment=*parent->native_fragment;
+                const auto lineage=std::find_if(fragment.output_lineage.begin(),fragment.output_lineage.end(),
+                    [&](const auto &value){return value.output==field;});
+                require(lineage!=fragment.output_lineage.end(),"native Hash lineage output is unproved");
+                const auto actual=native_layout(*tasks.at({ref->stage_id,ref->task_id}),
+                    lineage->source.port,lineage->source.field,depth+1);
+                require(actual.second==std::set<uint32_t>{ref->task_id},
+                    "native Narrow producer changed logical bucket identity");
+                require(!result || *result==actual,"native Narrow read mixed bucket ownership");
+                result=actual;
+            }
+            return *result;
+        };
+
         for (const auto &stage : plan.stages) {
             for (const auto &exchange : stage.exchanges)
                 require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Broadcast || (exchange.kind==ExchangeKind::Range && stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Route),
@@ -326,8 +366,13 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 std::optional<std::pair<uint32_t, std::set<uint32_t>>> layout;
                 for (const auto &key : contract.keys) {
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });
-                    require(port != task.input_ports.end() && port->kind == PartitionReadKind::Shuffle,
-                        "native keyed operator requires Shuffle reads");
+                    require(port != task.input_ports.end(), "native keyed operator missing input");
+                    if (contract.scope==NativePartitionScope::HashJoin && port->kind==PartitionReadKind::Narrow) {
+                        const auto actual=native_layout(task,key.port,key.field,0);
+                        require(!layout || *layout==actual,"native Join bucket ownership mismatch");layout=actual;
+                        continue;
+                    }
+                    require(port->kind==PartitionReadKind::Shuffle,"native keyed operator requires Shuffle reads");
                     const auto exchange = exchanges.find(port->exchange);
                     require(exchange != exchanges.end() && exchange->second.second->kind == ExchangeKind::Hash &&
                         exchange->second.second->key_field == key.field, "native keyed operator hash key mismatch");
@@ -342,6 +387,10 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     const auto actual = std::make_pair(buckets, owned);
                     require(!layout || *layout == actual, "native Join bucket ownership mismatch"); layout = actual;
                 }
+                if (contract.scope==NativePartitionScope::HashJoin && (!stage.native_fragment->output_lineage.empty() ||
+                    std::any_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Narrow;})))
+                    require(layout && layout->second==std::set<uint32_t>{task.id},
+                        "native Hash output changed logical bucket identity");
             }
         }
     }
@@ -633,6 +682,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = contract.scope == NativePartitionScope::Single && stage.tasks.size() == 1 && !port.read_group;
                 const bool row_narrow = (contract.scope == NativePartitionScope::RowLocal ||
+                    (contract.scope == NativePartitionScope::HashJoin && !port.read_group) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==stage.native_fragment->range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==stage.native_fragment->range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 const bool skew=contract.scope==NativePartitionScope::SkewJoin &&

@@ -116,13 +116,13 @@ Submit 前在某节点拒绝，仅证明未向该节点提交本次任务，不�
 普通 PG/CLI NativeQuery 编译入口源码已按 W06 接入 `DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task`。实现与未验证边界由[物理计划设计](physical-plan.md)统一维护；本次没有构建或运行，不能沿用此前旧路径验收作为新路径能力证据。
 
 - `native_planning/physical.cpp` 持有原生会话、来源/区域/值槽和首批节点工厂。
-- `master/planning/physical.cpp` 满足已选合同；自有优化器接口为空，不实现可选规则。
+- `master/planning/physical.cpp` 执行必要合同准备，并在独立开关控制下接入初始自动广播及已有单键 Hash 利用；关闭可选优化不关闭必要准备，见[优化器合同](../reference/optimizer-framework.md)。
 - `physical_rdd.cpp` 具体化源出现次数、分区域和读取映射；`physical_stages.cpp` 展开任务并调用编码回调。
 - 旧 Dataset/RDD 结构仍服务显式历史与专用消费者；`prepare_dataset_physical`、`prepare_exchange_reuse` 和 ExchangeEquivalence 已删除，历史路径不再消除/复用 Exchange。它们不作为普通原生入口后备。
 
 ## 完整生产计算的等价描述
 
-本节描述后续恢复 Exchange 复用时必须满足的等价条件；对应旧选择实现已在 W07 删除，当前新链没有实现复用优化，不代表下面的机制仍已接入。
+本节描述后续恢复 Exchange 复用时必须满足的等价条件；对应旧选择实现已在 W07 删除；当前新链接回已有 Hash/Broadcast Exchange 的保守证明、显式代表引用与正常执行裁剪，实际范围和未验收故障边界见[复用合同](../reference/optimizer-framework.md#exchange-复用候选证明)，不是下列旧机制的全量恢复。
 
 单个 `Dataset` 的 Schema、来源和 ID 不足以证明两份结果相同。关系语义来自 `DatasetGraph` 中的 `DatasetOperator.computation` 及其完整输入祖先；Dataset 物理准备在 RDD 具体化之后继续核对固定来源范围、分区域和 Exchange 布局。两份输出的字段相同、估计行数相同，甚至来自同表，都不是生产等价证明。
 

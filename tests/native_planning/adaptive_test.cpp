@@ -1,6 +1,6 @@
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/adaptive.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/task.hpp"
 #include <functional>
 #include <iostream>
@@ -39,16 +39,16 @@ void contracts() {
         auto bad_version=skew;bad_version.format_version=17;rejects([&]{(void)inspect_native_adaptive_join(bad_version);});
         auto bad=original;bad.payload="invalid-payload";rejects([&]{(void)inspect_native_adaptive_join(bad);});
         bad=original;bad.output_schema[0].type={TypeKind::Boolean};rejects([&]{(void)inspect_native_adaptive_join(bad);});
-        bad=broadcast;std::swap(bad.partitioning.broadcast->probe_port,bad.partitioning.broadcast->build_port);rejects([&]{(void)inspect_native_adaptive_join(bad);});
+        bad=broadcast;bad.partitioning.broadcast->probe_port=bad.partitioning.broadcast->build_port;rejects([&]{(void)inspect_native_adaptive_join(bad);});
     }
     const auto fixed=sources();
     for(unsigned shape=0;shape<6;++shape){
         auto query=shape==0?test::scan_query_fixture("left_source",fixed.at("left_source")):
             test::join_query_fixture(fixed,"left_source","right_source",shape==1?NativeJoinKind::Left:NativeJoinKind::Inner);
         const auto key=test::query_column(query,1,"k");test::query_outputs(query,{{"k",key}});auto &block=query.native_blocks[0];
-        if(shape==2){block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{}, {}}};test::query_outputs(query,{{"k",key},{"count",test::aggregate_reference({},1,false)}});}
+        if(shape==2){block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{}, {}}};test::query_outputs(query,{{"k",key},{"count",test::aggregate_reference({},1)}});}
         if(shape==3){block.order={{key,false,false}};block.has_slice=true;block.limit=1;}
-        if(shape==4){NativeQueryWindow window;window.function="row_number";window.type={};block.windows={window};BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;test::query_outputs(query,{{"k",key},{"row_number",std::make_shared<const BoundExpression>(reference)}});}
+        if(shape==4){NativeQueryWindow window;window.function="row_number";window.type={};block.windows={window};BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_window";reference.integer=1;test::query_outputs(query,{{"k",key},{"row_number",std::make_shared<const BoundExpression>(reference)}});}
         if(shape==5)block.joins.back().condition=comparison_expression("=",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),test::query_column(query,2,"k"));
         const auto plan=compile_native_query(query,fixed,3);
         check(!inspect_native_adaptive_join(*plan.stages.back().native_fragment),"global/outer/computed native graph was admitted: "+std::to_string(shape));

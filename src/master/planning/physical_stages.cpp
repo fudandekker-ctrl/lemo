@@ -13,12 +13,24 @@ struct StageContext : VisitContext {
     const NativeFragmentFactory &factory;
     LoweringResult result;
     uint32_t next_stage = 1, next_exchange = 1;
+    std::set<OutputRef> hash_lineage_outputs;
     StageContext(const PreparedPhysicalPlan &p, const PartitionedPhysicalPlan &r, const NativeFragmentFactory &f)
         : prepared(p), partitioned(r), factory(f) {
         result.identity = p.plan().identity(); result.session = p.plan().session(); result.result = p.plan().result();
         result.execution.partition_rule = PartitionRule::DuckDBHash;
         result.execution.partition_count = 1;
         result.execution.strategy_reason = "explicit physical plan / materialized regions";
+        // Only consumers that actually omit an Exchange need persisted lineage.
+        // Ordinary terminal Joins keep their existing fragment/protocol contract.
+        std::vector<OutputRef> pending;
+        for(const auto &entry:p.plan().nodes()) if(entry.second->kind()==PhysicalNodeKind::HashPartitionedJoin)
+            for(const auto &input:entry.second->inputs()) pending.push_back(input.producer);
+        while(!pending.empty()) {
+            const auto ref=pending.back();pending.pop_back();const auto &node=p.plan().node(ref.node);
+            if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin)continue;
+            if(!hash_lineage_outputs.insert(ref).second)continue;
+            for(const auto &input:node.inputs())pending.push_back(input.producer);
+        }
         for (const auto &source : p.plan().sources())
             if (source.second.snapshot) result.execution.snapshots.push_back(*source.second.snapshot);
     }
@@ -234,6 +246,7 @@ struct StageContext : VisitContext {
         require(next_stage <= 10000, "Stage count limit");
         PlanStage stage; stage.id = next_stage++;
         auto requested = request(node);
+        requested.hash_lineage = hash_lineage_outputs.count({node.id(),node.outputs().front().port}) != 0;
         public_result(requested, {node.id(), node.outputs().front().port});
         std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
         const OutputRef ref{node.id(), node.outputs().front().port};
@@ -509,20 +522,40 @@ public:
 };
 } // namespace
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
-        const PartitionedPhysicalPlan &partitioned, const NativeFragmentFactory &factory) {
+        const PartitionedPhysicalPlan &partitioned, const NativeFragmentFactory &factory,
+        const PhysicalExchangeReusePlan *reuse, const ExchangeReuseProofVerifier &verify) {
     require(bool(factory), "missing native fragment factory"); validate_physical_rdd_graph(prepared, partitioned.graph());
+    if(reuse)validate_physical_exchange_reuse(prepared,partitioned,*reuse,verify);
     StageContext context(prepared, partitioned, factory); PhysicalLoweringVisitor visitor;
     std::set<NodeId> done;
     std::vector<std::pair<NodeId, bool>> stack{{prepared.plan().result().root.node, false}};
     while (!stack.empty()) {
         auto item = stack.back(); stack.pop_back(); if (done.count(item.first)) continue;
         const auto &node = prepared.plan().node(item.first);
+        const OutputRef ref{node.id(),node.outputs().front().port};
+        const auto alias=reuse ? reuse->references().find(ref) : std::map<OutputRef,OutputRef>::const_iterator{};
+        if(reuse && alias!=reuse->references().end()) {
+            if(!item.second) {
+                stack.push_back({item.first,true});
+                if(!done.count(alias->second.node))stack.push_back({alias->second.node,false});
+            } else {
+                auto output=context.result.outputs.at(alias->second);
+                output.rdd=partitioned.output(ref).id; // Logical occurrence retains its own Dataset/RDD identity.
+                context.result.outputs.emplace(ref,std::move(output));
+                context.result.reused_exchanges.emplace(ref,alias->second);
+                PhysicalStageTrace trace;trace.node=node.id();trace.stage=context.result.outputs.at(ref).stage;
+                trace.reused_exchange=alias->second;context.result.traces.push_back(std::move(trace));
+                done.insert(item.first);
+            }
+            continue; // Do not expand the duplicate producer's original ancestors.
+        }
         if (!item.second) {
             stack.push_back({item.first, true});
             for (auto input = node.inputs().rbegin(); input != node.inputs().rend(); ++input)
                 if (!done.count(input->producer.node)) stack.push_back({input->producer.node, false});
         } else { node.accept(visitor, context); done.insert(item.first); }
     }
+    for(const auto &entry:prepared.plan().nodes())if(!done.count(entry.first))context.result.pruned_nodes.insert(entry.first);
     const auto &root = context.result.outputs.at(prepared.plan().result().root);
     if (root.read_kind != PartitionReadKind::Narrow)
         throw PhysicalCapabilityUnavailable("terminal Exchange requires an explicit physical result computation");

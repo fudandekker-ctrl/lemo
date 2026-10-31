@@ -45,7 +45,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 入口组合层编译 NativeQuery，master 负责显式 PhysicalPlan 的必要属性准备、固定来源分区域和 Stage/Task 展开；不在 Stage 选择 Join/聚合策略，不自动做 Exchange 复用；旧 BoundPlan lowering 已删除 |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 入口组合层编译 NativeQuery，master 负责显式 PhysicalPlan 的必要属性准备、固定来源分区域和 Stage/Task 展开；不在 Stage 临时选择 Join/聚合策略；已有 Exchange 的代表引用由物理准备层独立选择并验证；旧 BoundPlan lowering 已删除 |
 | compute-master：调度 | `src/master/scheduling/` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 与共享 FIFO |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/coordinator_checkpoint.hpp` | 内存 AQE 计划状态、结果标记读取与表输出发布围栏；旧查询目录锁、执行上下文恢复、Attempt 文件读写及 AQE 磁盘修订链已移除 |
@@ -68,6 +68,8 @@
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
 普通 NativeQuery 编译组合由 `cli/sql_execution.hpp/.cpp` 的 compile_native_query 提供，属于 cspark_entry；调用桥接 build、master 的初始广播选择/转换 optimizer/prepare/RDD/Stage，再以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。旧 `native_planning/stage.hpp`、split/stage/partial 直接 Stage 实现已删除，来源绑定只返回 NativeTaskSource。
+
+`native_planning/exchange_reuse.cpp` 在同一原生桥接模块内产生 owned Exchange 等价候选及字段映射；入口层独立开关调用；`master/planning/physical_reuse.cpp` 校验并安装代表引用，Stage 展开沿选中引用裁剪重复独占分支，不增加桥接层到角色库的依赖，见[候选证明](optimizer-framework.md#exchange-复用候选证明)。
 
 native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立历史/专用消费者仍有 LocalPlan/RDD/codec，不作为普通 Query/SQL 的后备。详见[物理计划当前边界](../design/physical-plan.md)。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
@@ -296,7 +298,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
-`plan/rdd.hpp::rdd_field_origins` 是既有 RDD 的纯字段来源推导，不包含分发策略或角色实现。旧属性满足及 Exchange 复用选择已在 W07 删除；新 `physical_rdd.cpp` 只具体化 Prepared 的显式布局，旧 `rdd.cpp` 仅落实独立 Dataset 消费者已声明的输入。见[物理计划设计](../design/physical-plan.md)。
+`plan/rdd.hpp::rdd_field_origins` 是既有 RDD 的纯字段来源推导，不包含分发策略或角色实现。旧属性满足及 Exchange 复用选择已在 W07 删除；新 `physical_rdd.cpp` 只具体化 Prepared 的显式布局，`physical_reuse.cpp` 选择证明充分的代表引用，任务展开沿引用前进；旧 `rdd.cpp` 仅落实独立 Dataset 消费者已声明的输入。见[物理计划设计](../design/physical-plan.md)。
 
 旧关系规划器的估计接口与独立测试模型已删除。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
 

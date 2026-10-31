@@ -13,6 +13,13 @@ struct NativeHashKey {
 inline bool operator==(const NativeHashKey &a, const NativeHashKey &b) {
     return a.port == b.port && a.field == b.field;
 }
+struct NativeOutputLineage {
+    uint32_t output = 0;
+    NativeHashKey source;
+};
+inline bool operator==(const NativeOutputLineage &a, const NativeOutputLineage &b) {
+    return a.output == b.output && a.source == b.source;
+}
 struct NativeBroadcastJoin {
     uint32_t build_port = 0, probe_port = 0;
 };
@@ -85,6 +92,7 @@ struct NativeTaskFragment {
     bool generators = false; // Format 16: streaming builtin integer series.
     bool join_keys = false; // Formats17/18: ordinary Join qualification; 18 adds strict Inner Skew domain.
     std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
+    std::vector<NativeOutputLineage> output_lineage; // Format21: direct retained columns only.
 };
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);

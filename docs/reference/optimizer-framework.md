@@ -4,7 +4,41 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，不接入 Exchange 复用或新 AQE 规则，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。现有 AQE 辅助代码的选中输出与摘要证明保留，不表示已接入新物理链。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由 master 安装代表引用；不接入新 AQE 规则，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。现有 AQE 辅助代码的选中输出与摘要证明保留，不表示已接入新物理链。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+
+## 可选优化的独立开关
+
+每项可选优化必须能独立关闭；关闭后仍由必要物理准备生成合法的保守计划。不能关闭输入要求、Exchange 补齐、冻结计算核验或实际分区域校验，也不能让 RDD/Stage 重新选择策略。开关作用于新查询，不撤销运行中的已选计划。
+
+## Exchange 复用候选证明
+
+`analyze_native_exchange_reuse` 在必要准备及实际分区具体化后，为同一编译会话的已有 Hash/Broadcast Exchange 形成等价候选及字段映射；master `select_physical_exchange_reuse` 将重新验证的候选安装为只读 `PhysicalExchangeReusePlan`。`NativePlanningOptions::exchange_reuse` / master `--exchange-reuse on|off` 默认开启，独立于默认开启的 `reuse_hash_partitioning`。开启命中后，任务展开沿代表 Exchange 引用前进，复用其实际 Stage/Exchange/输出坐标，不生成重复独占祖先的任务；仍被其他路径使用的祖先保持执行。诊断为 `exchange-reuse applied=N pruned-nodes=M`，只计实际访问的共享引用。关闭输出 disabled、跳过候选及共享安装，各分支保持原独立执行；必要准备与正确性校验始终保留。
+
+首批证明覆盖固定来源、单步直接列/常量 Project、无顺序要求的 Filter，以及固定内核比较工厂和 AND/OR 的可证明表达式。来源比较完整身份、已有快照、文件/URI/行范围及重复次数、物理文件 Schema/列位置和实际扫描分区切分；没有快照不编造快照，也不提供外部文件稳定性的额外保证。生产计算、输入槽及域、完整输出类型/NULL/比较语义/角色、Hash版本/算法/映射/桶数/键位置均参与规范化。只有原生输入绑定、字段显示名和局部编号可消除；不使用统计、SQL文本、RegionId、原生整段payload或摘要碰撞来证明等价。规范化记录按完整值比较，固定类型及常量使用固定 DuckDB 编码。
+
+未支持算子/表达式、易变或可失败表达式、有副作用的生产图、未知祖先及预算耗尽均不形成候选；损坏的绑定或外来编译会话仍拒绝。默认累计证明记录上限16MiB、表达式100000步、深度64。Gather/完整聚合、Join生产者、排序/切片/窗口、共享CTE、Range、跨桶数/源重打包和跨查询缓存未准入。这些只是首项证明范围，不是永久语义限制；完整聚合与可失败纯表达式需后续补完整求值边界证明。
+
+分析结果携带 PlanIdentity/SessionId，候选保留代表方和请求方各自的 OutputRef/ValueId，按输出位置保留重复字段；`remap_exchange_reuse_properties` 严格校验类型/NULL/比较域，重绑主分区、全部候选分区和排序键。可修改的诊断记录不能直接授权共享：选择和最终展开都通过同步原生 proof 回调，针对当时实际 PreparedPhysicalPlan/PartitionedPhysicalPlan 重新计算等价性，并核对类型、NULL、字段覆盖、Hash/桶域、输出属性和有效依赖无环。外来会话、旧来源版本/范围、缺少证明及篡改映射均拒绝。回调只在编译栈上借用会话，不进入返回计划或 Task。
+
+原冻结 PhysicalPlan 和 RDD 合同图保留，用来校验全部原始计算和消费者输入；选中的代表引用是 master 的显式物理选择，Stage 展开只落实选择。引用方保留自己的逻辑 RDD/字段/绑定，实际输出坐标来自代表；重复引用为虚拟叶，不新增投影/物化 Stage。文件 Schema 已按位置编码且必须严格相同，所以原生消费者模板和冻结 SlotBinding 无需放宽或交换 ValueId。LoweringResult 记录实际共享引用及被裁剪节点，保存的执行图只包含被访问的真实 Stage/Task 和代表生产者依赖，编码/解码继续核验完整输入域与桶归属。不扩展Task协议、选中 Attempt、输出生命周期、AQE或恢复权威。
+
+共享输出沿现有 Query-owned `DAGScheduler` → `TaskSchedulerQuery` / `StageExecutionState` → `StageOutputTracker` / `OutputTracker` 恢复，不引入复用专属恢复权威。消费者固定读取代表生产者的选中 Attempt；FetchFailed 先匹配原 Task 的真实输入索引，再按远端 key/owner 核对当前选中输出，仅使匹配的生产者任务失效。补算只提交缺失任务，保留健康任务及已经取得输入的运行中消费者；同一生产者运行中的补算不重复启动，后续损失在该轮收集后按缺失集合继续处理。消费者旧 TaskSet/Stage round 事件忽略，旧输出的迟到失效或 FetchFailed 不得撤销替代 Attempt。取消沿既有派发/选择栅栏和 Query 清理执行，补算前取消不得发送新 Attempt，补算中取消不得产生最终完成结果；远端取消确认边界仍由原 Coordinator 负责。开关仅影响初始物理共享，关闭不绕开原恢复及取消检查。
+
+故障测试分层：`native_physical_pipeline` 的 `exchange_reuse_recovery.hpp` 使用实际编译并保存重读后的 Hash/Broadcast 图，在测试 Worker backend 控制输出丢失、旧失败事件跨补算轮次重放、精确任务补算及补算前/中取消；复用开关均执行，校验替代输出权威、健康生产者任务不重做、清理和冻结图不变。它模拟输出/状态，不是实际网络删文件实验。双 Worker 的真实 DuckDB 执行另验证开关、行袋与保存重读；`master_control` 的两个共享消费者同时/迟到 FetchFailed、补算期间取消及受管/独立事件驱动验证既有调度闭环；`typed_execution` 的真实共享 diamond 文件丢失验证 FetchFailed 后只补缺失任务及结果行袋。后两者是通用共享执行恢复证据，不声称它们经由原生优化器选出候选。
+
+上游依据：Spark **v4.0.1** [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) 的查询内规范化与独立开关、[ReusedExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala) 的引用方属性映射、[QueryPlan](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/QueryPlan.scala) 的sameResult保守充分条件，以及[ReuseExchangeAndSubquerySuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/ReuseExchangeAndSubquerySuite.scala)/PlannerSuite的已有Exchange和属性引用断言；旧实现依据为 `8629f103`、`79a8c439`。DuckDB v2.0.0 沿固定源归档的 Expression/BoundColumnRef/BoundConstant/BoundConjunction/BoundComparison、LogicalOperator的副作用/易变接口适配，使用内核比较工厂而非按函数名称猜测。故障对照另实际读取 Spark v4.0.1 [DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 `FetchFailed`、`cancelRunningIndependentStages` / `failJobAndIndependentStages`，以及 [DAGSchedulerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的 late/extremely late fetch failures 与共享 Stage 取消场景。采用精确输出失效、缺失任务补算、运行轮次去重、陈旧事件隔离和取消清理约束，通过本项目已有 C++ 状态所有者适配；Broadcast 仍是本项目文件 Exchange，与 Spark 广播对象物化不同。查询内共享不引入 Spark 跨 Job 共享生命周期、Barrier、push-based Shuffle 或 Executor 丢失策略。未运行上游测试，未迁移完整Spark规范化、子查询复用或全部Spark运行恢复机制。当前验证入口为 `native_physical_pipeline` 的 `exchange_reuse_contracts.hpp` 及双 Worker Hash/Broadcast 复用执行场景：开关组合、重复行/NULL/别名、Stage/Task减少、计划保存重读、活跃祖先保留，以及篡改/陈旧引用拒绝。
+
+## 已有单键 Hash 分区利用
+
+`PhysicalPreparationOptions::reuse_hash_partitioning` / `NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。关闭时 PartitionLocal / HashPartitionedJoin 不公布新增 Hash 属性和候选，恢复保守准备；真实 HashExchange 的事实与必要检查保持生效。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
+
+从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project 和 Inner HashJoin 传播。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
+
+实际省略 Exchange 的依赖链上，本地/Inner Join 片段携带格式21直接输出列来源证明，Task最低能力30；保存格式和 Protobuf 均保留它。Task校验沿来源和实际 Shuffle 读取追踪桶归属，Worker从原生树重新推导列来源，拒绝伪造字段、计算列或不支持算子的传播。关闭此优化不生成该附加证明；普通末端 Join 和旧任务最低能力不变。已有 AQE inspector 在恢复核验后保守拒绝带此证明的上游片段，不新增对省略 Shuffle 链的运行期改选。不新增 Stage 融合、中间结果等价复用、排序保证、Outer/Broadcast/非等值 Join 输出传播、聚合、Union、复合键、外部分桶或 AQE 桶域适配。
+
+迁移依据为旧提交 `9f56c573` 的真实 HashExchange → Filter/直接 Project/Inner Join 证明，以及 Spark **v4.0.1** 的 [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[partitioning.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)、[AliasAwareOutputExpression](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala)、[ShuffledJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledJoin.scala) 和 [PlannerSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala)。采用先满足后补交换、保留直接列和 Inner 两侧候选机制；沿本项目 owned ValueId、固定桶数及 DuckDB Hash/比较语义适配，不迁移 Spark JVM 对象、一般表达式别名枚举、桶数重选或旧 Stage 融合。未运行上游测试，也未迁移上游全部分区优化。
+
+验证入口：`native_physical_contract` 的候选/键/Hash合同边界，`native_physical_pipeline` 的连续 Join 开关对照及双 Worker 行袋，`task_protocol` 的格式21/Task30编解码和降级拒绝；真实验证结果以本次 runner 报告为准。
 
 ## 初始自动广播的选择合同
 

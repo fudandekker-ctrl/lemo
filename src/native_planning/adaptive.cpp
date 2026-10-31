@@ -25,7 +25,7 @@ std::optional<NativeAdaptiveJoinProof> inspect_native_adaptive_join(const Native
     config.SetOptionByName(d::Identifier("autoinstall_known_extensions"),d::Value::BOOLEAN(false));
     d::DuckDB database(nullptr,&config);d::Connection connection(database);
     auto graph=restore_native_task_plan(connection,fragment);
-    if(fragment.partitioning.scope!=NativePartitionScope::HashJoin || fragment.sources.size()!=2 || fragment.topn ||
+    if(!fragment.output_lineage.empty() || fragment.partitioning.scope!=NativePartitionScope::HashJoin || fragment.sources.size()!=2 || fragment.topn ||
         fragment.state_codec || fragment.composition || fragment.window || fragment.any_join || fragment.set_operations ||
         fragment.values || fragment.subqueries || fragment.generators)return {};
     auto *node=graph.root.get();using O=d::LogicalOperatorType;

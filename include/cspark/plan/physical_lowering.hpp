@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/plan/rdd.hpp"
+#include <set>
 
 namespace cspark::physical {
 // Stable wire slots are positional; ValueId stays in the owning physical plan.
@@ -26,6 +27,7 @@ struct PhysicalBroadcastPorts {
 // is an encoding request, never an invitation to choose a new physical plan.
 enum class UnionFragmentPhase { BranchProjection, Concatenate };
 struct FragmentRequest {
+    bool hash_lineage = false;
     PlanIdentity identity;
     SessionId session;
     PhysicalNodeKind kind;
@@ -54,6 +56,40 @@ struct EncodedPhysicalFragment {
     std::vector<FragmentPortBinding> ports;
 };
 using NativeFragmentFactory = std::function<EncodedPhysicalFragment(const FragmentRequest &)>;
+struct ExchangeReuseField {
+    PhysicalValueRef representative, requested;
+};
+struct ExchangeReuseCandidate {
+    OutputRef requested, representative;
+    std::vector<ExchangeReuseField> fields;
+    OutputProperties properties;
+};
+struct ExchangeReuseAnalysis {
+    PlanIdentity identity{PlanId(0),0};
+    SessionId session{0};
+    bool enabled = true;
+    std::vector<ExchangeReuseCandidate> candidates;
+    std::map<OutputRef,std::string> skipped;
+};
+// Borrowed compiler proof checker, consumed synchronously; never stored in a plan or Task.
+using ExchangeReuseProofVerifier = std::function<bool(const PreparedPhysicalPlan &,
+    const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &)>;
+class PhysicalExchangeReusePlan {
+public:
+    const ExchangeReuseAnalysis &proof() const noexcept { return proof_; }
+    const std::map<OutputRef,OutputRef> &references() const noexcept { return references_; }
+private:
+    friend PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &,
+        const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseProofVerifier &);
+    explicit PhysicalExchangeReusePlan(ExchangeReuseAnalysis proof) : proof_(std::move(proof)) {}
+    ExchangeReuseAnalysis proof_;
+    std::map<OutputRef,OutputRef> references_;
+};
+PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &,
+    const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseProofVerifier &);
+void validate_physical_exchange_reuse(const PreparedPhysicalPlan &, const PartitionedPhysicalPlan &,
+    const PhysicalExchangeReusePlan &, const ExchangeReuseProofVerifier &);
+
 struct PhysicalStageOutput {
     RddId rdd;
     uint32_t stage = 0, port = 0;
@@ -69,6 +105,7 @@ struct PhysicalStageTrace {
     std::vector<RegionRef> regions;
     std::vector<FragmentPortBinding> ports;
     std::optional<UnionFragmentPhase> union_phase;
+    std::optional<OutputRef> reused_exchange;
 };
 struct LoweringResult {
     PlanIdentity identity;
@@ -77,9 +114,12 @@ struct LoweringResult {
     ResultContract result;
     std::map<OutputRef, PhysicalStageOutput> outputs;
     std::vector<PhysicalStageTrace> traces;
+    std::map<OutputRef,OutputRef> reused_exchanges;
+    std::set<NodeId> pruned_nodes;
 };
 // Implemented in master/planning. Factory borrows the native session only for
 // this call; returned plans/fragments own their bytes and contain no callbacks.
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &,
-    const PartitionedPhysicalPlan &, const NativeFragmentFactory &);
+    const PartitionedPhysicalPlan &, const NativeFragmentFactory &,
+    const PhysicalExchangeReusePlan *reuse = nullptr, const ExchangeReuseProofVerifier &verify = {});
 } // namespace cspark::physical

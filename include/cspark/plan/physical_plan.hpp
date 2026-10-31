@@ -5,8 +5,10 @@
 
 namespace cspark::physical {
 
-// All layouts are already selected in node Specs. Reserved for rule controls.
-struct PhysicalPreparationOptions {};
+// Optional property reuse; mandatory requirement enforcement is always active.
+struct PhysicalPreparationOptions {
+    bool reuse_hash_partitioning = true;
+};
 
 enum class JoinSelectionPolicy { Auto, Shuffle, BroadcastRight };
 struct PhysicalOptimizerOptions {

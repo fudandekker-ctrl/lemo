@@ -817,6 +817,37 @@ size_t range_functions(d::LogicalOperator &root) {
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;
 }
+std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding) {
+    using O=d::LogicalOperatorType;
+    if(node.type==O::LOGICAL_COMPARISON_JOIN) {
+        if(node.Cast<d::LogicalComparisonJoin>().join_type!=d::JoinType::INNER) return {};
+        for(auto &child:node.children) {
+            const auto bindings=child->GetColumnBindings();
+            if(std::find(bindings.begin(),bindings.end(),binding)!=bindings.end())
+                return retained_source_key(*child,binding);
+        }
+        return {};
+    }
+    if(node.type==O::LOGICAL_PROJECTION) {
+        const auto bindings=node.GetColumnBindings();const auto found=std::find(bindings.begin(),bindings.end(),binding);
+        if(found==bindings.end())return {};
+        const auto &expression=*node.expressions.at(found-bindings.begin());
+        if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};
+        const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
+        if(ref.Depth())return {};
+        return retained_source_key(*node.children.at(0),ref.Binding());
+    }
+    if(node.type==O::LOGICAL_FILTER && node.children.size()==1)
+        return retained_source_key(*node.children[0],binding);
+    return source_key(node,binding);
+}
+std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root) {
+    std::vector<NativeOutputLineage> result;
+    const auto bindings=root.GetColumnBindings();
+    for(size_t i=0;i<bindings.size();++i)
+        if(const auto key=retained_source_key(root,bindings[i]))result.push_back({static_cast<uint32_t>(i),*key});
+    return result;
+}
 std::optional<NativeHashKey> range_output_key(d::LogicalOperator &node,d::ColumnBinding binding) {
     if(node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY && node.children.size()==1)return range_output_key(*node.children[0],binding);
     if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION && node.children.size()==1){const auto bindings=node.GetColumnBindings();const auto found=std::find(bindings.begin(),bindings.end(),binding);if(found==bindings.end())return {};const auto &expression=*node.expressions[found-bindings.begin()];if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};return range_output_key(*node.children[0],expression.Cast<d::BoundColumnRefExpression>().Binding());}
@@ -905,6 +936,14 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
 }
 
 NativeFragment serialize_native_fragment(d::Connection &connection,NativeLogicalPlan &plan) {return serialize_fragment(connection,plan,{});}
+NativeFragment serialize_native_hash_lineage_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    auto result=serialize_native_fragment(connection,plan);
+    require(result.partitioning && (result.partitioning->scope==NativePartitionScope::RowLocal ||
+        result.partitioning->scope==NativePartitionScope::HashJoin),"Hash lineage requires local or Inner Join graph");
+    result.output_lineage=retained_lineage(*plan.root);
+    require(!result.output_lineage.empty(),"Hash lineage has no direct retained output");
+    return result;
+}
 NativeFragment serialize_native_range_fragment(d::Connection &connection,NativeLogicalPlan &plan,const NativeRangeContract &range) {return serialize_fragment(connection,plan,range);}
 
 NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
@@ -1023,6 +1062,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
+        if(!fragment.output_lineage.empty())require(fragment.output_lineage==retained_lineage(*root),
+            "native output lineage differs from actual computation");
         rebind_owned_sources(connection, root, by_port, fragment.types);
     });
     return root;

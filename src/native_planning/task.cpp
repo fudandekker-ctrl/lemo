@@ -31,6 +31,14 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
+    result.output_lineage=fragment.output_lineage;
+    for(auto &lineage:result.output_lineage) {
+        const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
+        const auto field=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &f){return f.id==lineage.source.field;});
+        const auto output=std::find_if(fragment.output_schema.begin(),fragment.output_schema.end(),[&](const auto &f){return f.id==lineage.output;});
+        lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
+        lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
+    }
     result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==18) && fragment.state_codec);
     result.topn=fragment.topn;result.range=fragment.range;
     result.composition=fragment.composition;
@@ -92,6 +100,16 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin)result.format_version=18;
     if(fragment.range){result.format_version=19;result.range=fragment.range;}
     if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)result.format_version=20;
+    if(!fragment.output_lineage.empty()) {
+        result.format_version=21;result.output_lineage=fragment.output_lineage;
+        for(auto &lineage:result.output_lineage) {
+            const auto source=std::find_if(result.sources.begin(),result.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
+            if(source==result.sources.end() || lineage.source.field>=source->schema.size() || lineage.output>=result.output_schema.size())
+                throw std::invalid_argument("native output lineage signature mismatch");
+            lineage.source.field=source->schema[lineage.source.field].id;
+            lineage.output=result.output_schema[lineage.output].id;
+        }
+    }
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||

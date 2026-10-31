@@ -22,10 +22,23 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     default: throw physical::InvalidPhysicalPlan("unknown Join selection policy");
     }
     auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
-    auto prepared = physical::prepare_physical_plan(std::move(draft));
+    physical::PhysicalPreparationOptions preparation;
+    preparation.reuse_hash_partitioning = options.reuse_hash_partitioning;
+    auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
     auto partitioned = physical::lower_physical_partitions(prepared);
+    ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
+    const auto reuse = analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options);
+    const auto verify = [&](const physical::PreparedPhysicalPlan &actual,
+                            const physical::PartitionedPhysicalPlan &partitions, const ExchangeReuseAnalysis &proof) {
+        return verify_native_exchange_reuse(*build.session,actual,partitions,proof,reuse_options);
+    };
+    const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
-        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); });
+        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); }, &selected, verify);
+    lowered.execution.strategy_reason += reuse.enabled ?
+        " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
+            " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
+        " / exchange-reuse disabled";
     validate_plan(lowered.execution); return std::move(lowered.execution);
 }
 } // namespace

@@ -423,6 +423,52 @@ void mapped_columns_contract() {
             "public mapping overwrote an internal nonnull proof");
     }
 }
+void retained_hash_contract() {
+    const auto fields = columns(1,true);
+    p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+        {fields[0].type},{fields[0].comparison}};
+    p::OutputProperties input;
+    input.partitioning.kind=p::PartitioningKind::Hash;
+    input.partitioning.partitions=3; input.partitioning.hash=hash;
+    input.partitioning.keys={{{p::NodeId(1),0},0,p::ValueId(1)}};
+    auto other=input.partitioning; other.keys[0].value=p::ValueId(2);
+    input.proven_alternatives={other};
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    auto retained=columns(2,true); retained[0].name="renamed";
+    p::InputPort port;port.port=0;port.producer={p::NodeId(1),0};
+    port.columns={fields[0],columns(2,true)[0]};port.bindings={{0,0,p::ValueId(1)},{1,1,p::ValueId(2)}};
+    p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),retained}},{region},{}};
+    p::LocalRegionSpec spec;spec.steps={{p::LocalStepKind::Project,region}};
+    p::PartitionLocalNode project(description,spec);
+    auto output=project.derive_output_properties({{0,input}}).at(0);
+    check(output.partitioning.keys.size()==1 && output.partitioning.keys[0].value==p::ValueId(2),
+        "Project lost a retained alternative when the primary key was dropped");
+    spec.steps={{p::LocalStepKind::Filter,region}};
+    p::PartitionLocalNode filter(description,spec);
+    check(filter.derive_output_properties({{0,input}}).at(0).partitioning.keys[0].value==p::ValueId(2),
+        "Filter lost direct Hash key");
+    p::DistributionRequirement requirement;requirement.kind=p::DistributionKind::Clustered;
+    requirement.keys=other.keys;requirement.hash=hash;requirement.partitions=3;
+    requirement.key_match=p::KeyMatch::ProvenSingleKeyAlternative;
+    check(p::distribution_satisfies(input,requirement),"single-key alternative not considered");
+    requirement.key_match=p::KeyMatch::Exact;
+    check(!p::distribution_satisfies(input,requirement),"exact matching used an alternative");
+    requirement.key_match=p::KeyMatch::ProvenSingleKeyAlternative;requirement.partitions=4;
+    check(!p::distribution_satisfies(input,requirement),"alternative ignored bucket count");
+    requirement.partitions=3;requirement.hash->algorithm="another_hash";
+    check(!p::distribution_satisfies(input,requirement),"alternative ignored hash contract");
+    requirement.hash=hash;requirement.keys.push_back(input.partitioning.keys[0]);
+    check(!p::distribution_satisfies(input,requirement),"alternatives became composite keys");
+    description.outputs[0].columns=columns(4,true);
+    p::PartitionLocalNode computed(description,spec);
+    check(computed.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "computed or dropped key retained Hash");
+    description.outputs[0].columns=retained;
+    input.partitioning.bucket_groups={{0,{0,1}}}; input.proven_alternatives.clear();
+    p::PartitionLocalNode mapped(description,spec);
+    check(mapped.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "AQE mapping retained ordinary modulo guarantee");
+}
 void ordered_local_contract() {
     p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));
     source(draft,1,false,2);
@@ -624,6 +670,7 @@ void broadcast_selection_contract() {
 int main() {
     try {
         native_type_boundaries();
+        retained_hash_contract();
         statistics_contract();
         broadcast_selection_contract();
         const p::RegionRef ref{p::SessionId(1),p::RegionId(1)};
