@@ -1004,9 +1004,9 @@ W00/W01 的退出标准是全部概念和目录定义完整，而不是所有节
 | 受影响行为 | 现有入口候选，实施前核对注册 | 关键场景 |
 |---|---|---|
 | 模型/属性/RDD | `dataset`、`bound_plan`、`native_fragment` | 图完整性、端口/字段、单边/双边布局、键/类型/Hash/桶数不符、幂等、完整输入覆盖 |
-| 原生链路/Join | `native_raw_query`、`native_source_layout`、`native_plan`、`native_join_network`、`pg_native_query` | 跨 chunk、多 Worker、空输入/NULL/重复行、Hash/Broadcast 合法侧、未知/损坏片段拒绝 |
-| 聚合/顺序/复杂区域 | `native_extended_network`、`native_range_sort_network`、`native_subquery_network` 与对应已注册 PG 专项 | 状态合并、全局排序/offset、窗口 peer/帧、共享次数、集合行袋、现有错误边界 |
-| 已启用复用/AQE与恢复 | `native_adaptive`、`native_adaptive_network`、`native_adaptive_skew_network`，按影响选择 `scheduler_retry` / `network_cluster` 场景 | 既有优化保持、选中输出/generation 固定、FetchFailed/取消/迟到事件、修订计划和激活失败 |
+| 原生链路/Join | `native_fragment_codec`、`native_source_layout`、`native_plan`、`native_physical_pipeline`、`pg_native_query` | 跨 chunk、多 Worker、空输入/NULL/重复行、Hash/Broadcast 合法侧、未知/损坏片段拒绝 |
+| 聚合/顺序/复杂区域 | `native_physical_pipeline`、`native_physical_contract`、`task_protocol` 与对应已注册 PG 专项 | 状态合并、全局排序/offset、窗口 peer/帧、共享次数、集合行袋、现有错误边界 |
+| 已启用复用/AQE与恢复 | `native_adaptive`、`dataset` 的变换合同，按当前实际接通的运行行为选择 `scheduler_retry` / `network_cluster` 场景 | 值合同与选中输出/generation 固定、实际运行中 FetchFailed/取消/迟到事件；不将退役直接 Stage 的激活测试算作新 PP 已接通 AQE |
 | 编码/依赖/文档 | 相关 codec、`module_boundaries`、`documentation` | 历史 reader、未知版本拒绝、区域生命周期、无反向依赖、目标与现状区分 |
 
 新增计划断言应观察具体物理节点、Exchange、阶段/字段映射及下层不重选策略；结果检查保留行袋、类型、顺序和错误边界。复用优化需要单独观察实际生产次数/读映射；无 ORDER BY 的顺序不要求一致。DuckDB 是已采用计算语义的 oracle，PG 兼容例外依现有合同，Spark 是机制与反例参考。

@@ -1,0 +1,308 @@
+// Read the platform declaration before DuckDB's internal __restrict macro.
+#include <spawn.h>
+#include "cspark/native_planning/task.hpp"
+#include "cspark/executor/executor.hpp"
+#include "cspark/worker/server.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/worker/task_execution.hpp"
+#include "cspark/transport/server.hpp"
+#include "cspark/storage/immutable_file.hpp"
+#include "../rpc_fixture.hpp"
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/common/types/data_chunk.hpp>
+#include <chrono>
+#include <csignal>
+#include <cerrno>
+#include <cstdlib>
+#include <fcntl.h>
+#include <fstream>
+#include <iostream>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+extern char **environ;
+namespace {
+namespace fs=std::filesystem;
+using namespace cspark;
+using namespace std::chrono_literals;
+void require(bool condition,const std::string &message) {if(!condition)throw std::runtime_error(message);}
+template<class F> void rejects(F action) {
+    try {action();} catch(const std::exception &) {return;}
+    throw std::runtime_error("invalid action accepted");
+}
+Schema columns() {return {{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};}
+NativeTaskSource source(std::string identity="source@11") {return {1,std::move(identity),columns()};}
+NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSource> &sources,Schema output) {
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    for(const auto &item:sources) {
+        NativeFragmentSource input{item.port,item.identity,{},{}};
+        // This fixture uses only BIGINT/VARCHAR. Production conversion is in the bridge.
+        for(const auto &field:item.schema) {
+            input.names.push_back(field.name);
+            input.types.push_back(field.type.kind==TypeKind::Varchar?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT);
+        }
+        register_native_fragment_source(connection,input);
+    }
+    duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
+    auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
+    return native_task_fragment(serialize_native_fragment(connection,plan),sources,std::move(output));
+}
+struct Worker {
+    pid_t pid=-1;
+    fs::path root;
+    Endpoint endpoint;
+    std::string incarnation;
+    Worker(const fs::path &executable,fs::path directory):root(std::move(directory)) {
+        fs::create_directories(root);
+        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string()};
+        std::vector<char *> argv;for(auto &argument:arguments)argv.push_back(argument.data());argv.push_back(nullptr);
+        posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,(root/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+        posix_spawn_file_actions_adddup2(&actions,STDOUT_FILENO,STDERR_FILENO);
+        const int status=posix_spawn(&pid,executable.c_str(),&actions,nullptr,argv.data(),environ);
+        posix_spawn_file_actions_destroy(&actions);
+        require(status==0,"cannot start native Worker process");
+        try {
+            const auto deadline=std::chrono::steady_clock::now()+10s;
+            while(std::chrono::steady_clock::now()<deadline) {
+                std::ifstream ready(root/"ready");std::string address;
+                if(ready>>address>>incarnation) {
+                    endpoint=Endpoint::parse(address);
+                    if(NetworkClient(endpoint).health()==incarnation)return;
+                }
+                std::this_thread::sleep_for(10ms);
+            }
+            throw std::runtime_error("native Worker did not become ready");
+        } catch(...) {stop();throw;}
+    }
+    void stop() {
+        if(pid<=0)return;
+        kill(pid,SIGKILL);while(waitpid(pid,nullptr,0)<0 && errno==EINTR){}pid=-1;
+    }
+    ~Worker(){stop();}
+};
+RemoteTask task(const fs::path &root,std::string query,uint32_t stage,NativeTaskFragment fragment,
+    std::vector<TaskInput> inputs,std::vector<RemoteFile> files) {
+    RemoteTask result;result.spec.identity={std::move(query),stage,0,0};result.spec.operation=TaskOperation::LocalPlan;
+    result.spec.native_fragment=std::move(fragment);result.spec.inputs=std::move(inputs);result.files=std::move(files);
+    result.spec.output_directory=root/("requested-"+std::to_string(stage));
+    TaskInputPort port;port.port=1;
+    for(uint32_t i=0;i<result.spec.inputs.size();++i)port.inputs.push_back(i);
+    result.spec.input_ports={port};result.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+    return result;
+}
+RemoteStatus await(const Worker &worker,const TaskIdentity &identity,bool running=false) {
+    NetworkClient client(worker.endpoint,1000);
+    const auto deadline=std::chrono::steady_clock::now()+15s;
+    while(std::chrono::steady_clock::now()<deadline) {
+        auto status=client.status(worker.incarnation,identity);
+        if(status.state!="queued" && status.state!="running")return status;
+        if(running && status.state=="running")return status;
+        std::this_thread::sleep_for(5ms);
+    }
+    throw std::runtime_error("native Worker task deadline");
+}
+ResultManifest success(const Worker &worker,const RemoteTask &request) {
+    auto status=await(worker,request.spec.identity);
+    require(status.state=="succeeded" && status.result.has_value(),"native task failed: "+status.state+" "+status.detail);
+    validate_result_layout(request.spec,*status.result);
+    require(status.executions==1,"native attempt executed more than once");
+    return *status.result;
+}
+std::string key(const ResultManifest &result) {
+    return remote_task_key(result.identity)+output_suffix(result.operation,result.outputs.at(0).port,result.outputs.at(0).partition);
+}
+int64_t scalar(DuckDBExecutor &executor,const std::string &sql) {
+    int64_t result=-1;
+    executor.query(sql,[&](duckdb_data_chunk chunk) {
+        result=reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).GetValue<int64_t>();return true;
+    });
+    return result;
+}
+void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
+    uint32_t stage = 0;
+    for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+        for (bool empty : {false, true}) {
+            auto fragment = compile("SELECT 42::BIGINT AS k" + std::string(empty ? " WHERE false" : ""),
+                {}, {{1,"k",{},false}});
+            auto request = task(root,"native-writer-receipt",stage++,std::move(fragment),{},{});
+            request.spec.input_ports.clear();
+            std::vector<std::string> hashes{"stale receipt"};
+            execute_task(request.spec,&executor,{},mode,&hashes);
+            const auto result = accept_result(request.spec);
+            require(hashes.size()==result.outputs.size(),"native writer receipt was not propagated");
+            for (size_t i=0;i<hashes.size();++i) {
+                const auto actual = fingerprint_local_file(result.outputs[i].path);
+                require(actual.bytes==result.outputs[i].bytes && actual.sha256==hashes[i],
+                    "native writer receipt differs from closed Parquet bytes");
+                require(result.outputs[i].rows==(empty ? 0u : 1u),"native receipt fixture row count changed");
+            }
+        }
+    }
+}
+void run(const fs::path &executable,const fs::path &root) {
+    DuckDBExecutor oracle((root/"oracle-spill").string());
+    native_writer_receipts(root,oracle);
+    const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
+    for(size_t i=0;i<2;++i) {
+        const auto path=i?b:a;
+        oracle.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE i END::BIGINT k,"
+            "CASE WHEN i%11=0 THEN NULL ELSE i*3 END::BIGINT v,'row-'||i::VARCHAR AS unused "
+            "FROM range("+std::to_string(i*6000)+","+std::to_string((i+1)*6000)+") t(i) "
+            "UNION ALL SELECT 2::BIGINT,6::BIGINT,'row-2') TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+    }
+    NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
+    depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
+    Worker first(executable,root/"first"),second(executable,root/"second");
+    NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
+    require(left.inventory(first.incarnation).task_protocol==WorkerInventory{}.task_protocol && right.inventory(second.incarnation).task_protocol==WorkerInventory{}.task_protocol,
+        "native capability missing");
+    auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
+        {source()},columns());
+    auto produce=task(root,"native-network",0,producer,{{a,fs::file_size(a)},{b,fs::file_size(b)}},
+        {{depot.endpoint(),"source-a",fs::file_size(a),{},{},InputOrigin::CoordinatorSource},
+         {depot.endpoint(),"source-b",fs::file_size(b),{},{},InputOrigin::CoordinatorSource}});
+    for (uint32_t old_protocol : {5u,6u}) {
+        NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-worker");
+        WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {
+            require(command==worker_rpc::inventory_command,"native task sent to an old Worker");
+            return RpcResponse{0,"CSPARK_WORKER_INVENTORY 1 \"old\" \"v2.0.0\" "+std::to_string(old_protocol)+" 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+        });old.start();require(NetworkClient(old.endpoint()).inventory(old.incarnation()).remote_protocol==8,"old capability fixture must use typed Remote8");
+        bool rejected=false;
+        try {validate_task_spec(produce.spec);NetworkClient(old.endpoint()).submit(old.incarnation(),produce);}
+        catch(const WorkerCapabilityError &){rejected=true;}
+        require(rejected,"old Worker accepted a native fragment");
+        std::atomic<unsigned> completed{0}, acquired{0};
+        auto pending = NetworkClient(old.endpoint()).submit_async(old.incarnation(), produce,
+            [&] { ++acquired; return std::make_shared<int>(1); }, [&] { ++completed; });
+        rejected = false;
+        try { (void)pending.get(); } catch (const WorkerCapabilityError &) { rejected = true; }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!completed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        require(rejected && completed == 1 && acquired == 0,
+            "async native capability rejection lost completion or acquired dispatch");
+    }
+    {
+        NetworkServer busy({"127.0.0.1",0},"127.0.0.1",root/"inventory-busy-worker");
+        WorkerFixture busy_rpc(busy,[](uint8_t command,const std::string &) {
+            require(command==worker_rpc::inventory_command,"busy Inventory dispatched native SubmitTask");
+            return RpcResponse{3,"inventory temporarily busy"};
+        });
+        busy.start();
+        std::atomic<unsigned> completed{0}, acquired{0};
+        auto pending = NetworkClient(busy.endpoint()).submit_async(busy.incarnation(), produce,
+            [&] { ++acquired; return std::make_shared<int>(1); }, [&] { ++completed; });
+        const auto outcome = pending.get();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!completed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        require(outcome == 1 && completed == 1 && acquired == 0,
+            "busy native Inventory lost retryable outcome or acquired dispatch");
+    }
+    left.submit(first.incarnation,produce);left.submit(first.incarnation,produce);
+    auto forged=produce;forged.spec.identity.stage_id=8;
+    forged.spec.native_fragment->partitioning.scope=NativePartitionScope::Single;
+    left.submit(first.incarnation,forged);
+    auto rejected_contract=await(first,forged.spec.identity);
+    require(rejected_contract.state=="failed" && !rejected_contract.result,
+        "Worker accepted partition metadata inconsistent with native payload");
+    auto produced=success(first,produce);
+    require(produced.outputs[0].rows>2048,"native producer did not cross chunk boundaries");
+    auto conflicting=produce;conflicting.spec.native_fragment->sources[0].identity="another-identity";
+    rejects([&]{left.submit(first.incarnation,conflicting);});
+    auto intermediate=source("selected-stage-0@attempt-0");
+    const Schema output{{1,"renamed",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};
+    auto consumer=compile("SELECT k AS renamed,v,unused FROM cspark_fragment_input_1() WHERE v IS NOT NULL ORDER BY renamed NULLS FIRST",
+        {intermediate},output);
+    const auto &file=produced.outputs[0];
+    auto consume=task(root,"native-network",1,consumer,{{file.path,file.bytes}},
+        {{first.endpoint,key(produced),file.bytes,{},{},InputOrigin::ExchangeOutput}});
+    const auto produced_hashes=left.output_hashes(first.incarnation,produced);
+    require(produced_hashes.size()==produced.outputs.size() && produced.outputs.size()==1,
+        "selected native producer metadata coverage mismatch");
+    consume.input_sha256.emplace(0,produced_hashes[0]);
+    right.submit(second.incarnation,consume);auto consumed=success(second,consume);
+    auto wrong=consumed;wrong.identity.attempt_id++;
+    rejects([&]{validate_result_layout(consume.spec,wrong);});
+    const auto downloaded=root/"result.parquet";
+    right.download(key(consumed),consumed.outputs[0].bytes,downloaded);
+    const auto input="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
+    const auto expected="SELECT k AS renamed,v+1 AS v,upper(unused) AS unused FROM "+input+
+        " WHERE (k%2=0 OR k IS NULL) AND v IS NOT NULL";
+    require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) "
+        "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+        "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"cross-Worker bag/schema result mismatch");
+    require(right.timings().exchange_bytes>=file.bytes && left.timings().source_bytes>=fs::file_size(a)+fs::file_size(b),
+        "native input transfer bypassed Worker fetch accounting");
+
+    // Invalid native payload passes value-level framing, fails at Worker restore and publishes nothing.
+    auto bad=produce;bad.spec.identity.stage_id=2;bad.spec.native_fragment->payload.resize(bad.spec.native_fragment->payload.size()/2);
+    right.submit(second.incarnation,bad);auto failed=await(second,bad.spec.identity);
+    require(failed.state=="failed" && !failed.result,"bad native payload published a result");
+    rejects([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");});
+    auto retry=produce;retry.spec.identity.stage_id=2;retry.spec.identity.attempt_id=1;
+    right.submit(second.incarnation,retry);success(second,retry);
+    auto schema_failure=produce;schema_failure.spec.identity.stage_id=7;
+    schema_failure.spec.native_fragment->sources[0].schema[1].type={TypeKind::Varchar,0,0};
+    right.submit(second.incarnation,schema_failure);
+    auto wrong_schema=await(second,schema_failure.spec.identity);
+    require(wrong_schema.state=="failed" && !wrong_schema.result,"native schema mismatch published a result");
+    const auto reordered=root/"reordered.parquet";
+    oracle.query("COPY (SELECT v,k,unused FROM read_parquet("+sql_string(a.string())+")) TO "+
+        sql_string(reordered.string())+" (FORMAT PARQUET)");
+    depot.publish("reordered",reordered);
+    auto wrong_fields=produce;wrong_fields.spec.identity.stage_id=9;
+    wrong_fields.spec.inputs={{reordered,fs::file_size(reordered)}};wrong_fields.spec.input_ports={{1,{0}}};
+    wrong_fields.files={{depot.endpoint(),"reordered",fs::file_size(reordered),{},{},InputOrigin::CoordinatorSource}};
+    right.submit(second.incarnation,wrong_fields);
+    const auto mismapped=await(second,wrong_fields.spec.identity);
+    require(mismapped.state=="failed" && !mismapped.result && mismapped.detail.find("physical schema mismatch")!=std::string::npos,
+        "same-type reordered field rejection mismatch: state="+mismapped.state+" detail="+mismapped.detail);
+    auto empty=produce;empty.spec.identity.stage_id=8;
+    empty.spec.inputs={TaskInput{{},0,{},true}};empty.spec.input_ports={{1,{0}}};empty.files={RemoteFile{}};
+    right.submit(second.incarnation,empty);
+    require(success(second,empty).outputs[0].rows==0,"native empty input produced a row");
+
+    // Same port, different source identities, same shared Worker database and concurrent task connections.
+    auto another_source=source("other-source@19");
+    auto other=compile("SELECT k,v,unused FROM cspark_fragment_input_1()",{another_source},columns());
+    auto one=produce;one.spec.identity.stage_id=3;
+    auto two=produce;two.spec.identity.stage_id=4;two.spec.native_fragment=std::move(other);
+    right.submit(second.incarnation,one);right.submit(second.incarnation,two);
+    success(second,one);auto two_result=success(second,two);
+    require(two_result.outputs[0].rows==12002,"concurrent connection source contracts interfered");
+
+    auto cancelled=produce;cancelled.spec.identity.stage_id=5;
+    cancelled.spec.native_fragment=compile("SELECT a.k FROM cspark_fragment_input_1() a CROSS JOIN cspark_fragment_input_1() b CROSS JOIN cspark_fragment_input_1() c",
+        {source()},{{1,"k",{},true}});
+    right.submit(second.incarnation,cancelled);
+    require(await(second,cancelled.spec.identity,true).state=="running","cancellation fixture was not running");
+    right.cancel(second.incarnation,cancelled.spec.identity);
+    const auto stopped=await(second,cancelled.spec.identity);
+    require(stopped.state=="cancelled" && !stopped.result,"cancelled native attempt published a result");
+    auto after=produce;after.spec.identity.stage_id=6;
+    right.submit(second.incarnation,after);success(second,after);
+    require(left.close_query(first.incarnation,"native-network") && right.close_query(second.incarnation,"native-network"),
+        "native query did not close/drain");
+    rejects([&]{left.submit(first.incarnation,produce);});
+    rejects([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");});
+    std::cout<<"PASS two native Worker processes, exchange files, deduplication, failure/retry, connection isolation and cancel\n";
+}
+} // namespace
+int main(int argc,char **argv) {
+    if(argc==3 && std::string(argv[1])=="--worker-buffered") {
+        try {
+            require(setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
+            fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
+            {std::ofstream ready(root/"ready");ready<<server.endpoint().str()<<' '<<server.incarnation()<<'\n';}
+            server.wait();return 0;
+        } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+    }
+    const auto root=fs::temp_directory_path()/("cspark-native-network-"+std::to_string(getpid()));
+    try {
+        require(fs::create_directory(root),"fresh native network directory required");
+        require(argc==1,"unknown native Worker contract arguments");
+        run(fs::canonical(argv[0]),root);
+        fs::remove_all(root);return 0;
+    } catch(const std::exception &error){std::cerr<<error.what()<<"; evidence: "<<root<<'\n';return 1;}
+}

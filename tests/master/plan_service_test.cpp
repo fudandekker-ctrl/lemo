@@ -1,7 +1,7 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/query_service.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
@@ -36,14 +36,22 @@ int main() {
     try {
         fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+        // Two physical files retain the former 33-occurrence bag without
+        // depending on the retired source-partition callback to pack it.
+        std::vector<fs::path> scan_files;
+        for(unsigned copies:{16u,17u}) {
+            const auto file=root/("scan-"+std::to_string(copies)+".parquet");
+            db.query("COPY (SELECT user_id,amount FROM read_parquet("+sql_string(source.string())+") CROSS JOIN range("+std::to_string(copies)+")) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+            scan_files.push_back(file);
+        }
         auto plan=test::scan_query_fixture("orders",TableDefinition({source},raw_schema()));
         auto &block=plan.native_blocks[0];block.aggregation=true;
         block.aggregates={{"sum",{TypeKind::Decimal,38,0},{bind_column(1,"s",raw_schema(),"amount")}}};
         BoundExpression reference{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};
         reference.name="__cspark_native_aggregate";reference.integer=1;
-        const auto sum=std::make_shared<const BoundExpression>(reference);
+        const auto sum_expression=std::make_shared<const BoundExpression>(reference);
         const auto boundary=std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Cast,{TypeKind::Decimal,38,0},true,0,0,{},{},0,{sum}});
+            ExpressionKind::Cast,{TypeKind::Decimal,38,0},true,0,0,{},{},0,{sum_expression}});
         block.projections={{"total",boundary}};block.output_schema={{1,"total",{TypeKind::Decimal,38,0},true}};
 
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolutions{0};
@@ -57,10 +65,8 @@ int main() {
                     return compile_native_query(broken,{{"orders",TableDefinition({root/"broken.parquet"},raw_schema())}},partitions);
                 }
                 check(principal=="reader","unrecognized frontend principal");
-                const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
-                NativePlanningOptions options;
-                options.source_partitioner=[](const TableDefinition &source){return plan_source_partitions(source,{});};
-                return compile_native_query(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions,options);
+                const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?scan_files:std::vector<fs::path>{source};
+                return compile_native_query(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
             },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<SourceBinding>{source_binding("orders",TableDefinition({source},raw_schema()))};
