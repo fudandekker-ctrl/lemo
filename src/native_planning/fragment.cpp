@@ -721,9 +721,15 @@ NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadc
     auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2,"native Broadcast requires ordinary equi Join");
     auto &join=op->Cast<d::LogicalComparisonJoin>();using J=d::JoinType;
-    require(join.join_type==J::INNER || join.join_type==J::LEFT || join.join_type==J::SEMI || join.join_type==J::ANTI,"native Broadcast right build is illegal for this Join");
-    std::vector<uint32_t> probe,build;
-    require(row_local(*op->children[0],probe) && row_local(*op->children[1],build) && probe.size()==1 && build.size()==1 && probe[0]!=build[0] && roles.probe_port==probe[0] && roles.build_port==build[0],"native Broadcast build/probe source mismatch");
+    std::vector<uint32_t> left,right;
+    require(row_local(*op->children[0],left) && row_local(*op->children[1],right) && left.size()==1 && right.size()==1 && left[0]!=right[0],
+        "native Broadcast requires distinct row-local inputs");
+    const bool build_left=roles.build_port==left[0] && roles.probe_port==right[0];
+    const bool build_right=roles.build_port==right[0] && roles.probe_port==left[0];
+    require(build_left || build_right,"native Broadcast build/probe source mismatch");
+    require(build_left ? (join.join_type==J::INNER || join.join_type==J::RIGHT) :
+        (join.join_type==J::INNER || join.join_type==J::LEFT || join.join_type==J::SEMI || join.join_type==J::ANTI),
+        "native Broadcast build side is illegal for this Join");
     auto contract=partition_contract(root,true);require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Broadcast requires proven direct equi keys");
     contract.scope=NativePartitionScope::BroadcastJoin;contract.broadcast=roles;return contract;
 }

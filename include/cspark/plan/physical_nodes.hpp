@@ -98,6 +98,7 @@ PhysicalOutputProperties derive_physical_output_properties(const PhysicalNode &,
 bool same_hash_contract(const HashContract &, const HashContract &);
 // Frozen region computation equality, normalized through declared input bindings.
 // Producer identities and source positions may change; semantic values may not.
+// Also proves a HashJoin -> BroadcastJoin distribution-only implementation change.
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected);
 bool distribution_satisfies(const OutputProperties &, const DistributionRequirement &);
 bool ordering_satisfies(const OrderingGuarantee &, const SortKeys &);

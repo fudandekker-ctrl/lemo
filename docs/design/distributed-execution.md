@@ -387,4 +387,4 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 ### 测试源码覆盖与未验证范围
 
-测试源码入口：[dataset](../../tests/master/dataset_test.cpp) 的 Exchange 登记、块范围、Broadcast 完整域与 retire/release；[worker_local_plan](../../tests/worker/local_plan_test.cpp) 的摘要回退、输入索引、取消、缓存和管线；[shuffle_materialization](../../tests/worker/shuffle_materialization_test.cpp) 的 Direct/Consolidated 布局与结果保留。分桶和 Writer 场景另见后续专节，运行中恢复还需相应 network_cluster/scheduler_retry 场景。上述说明测试意图，不代表当前制品已执行通过，也不构成规模性能、完整故障矩阵或物理多机验收。
+测试源码入口：[dataset](../../tests/master/dataset_test.cpp) 的 Exchange 登记、块范围、Broadcast 完整域与 retire/release；[worker_execution](../../tests/worker/execution_contract_test.cpp) 的摘要回退、输入索引、取消、缓存和管线；[shuffle_materialization](../../tests/worker/shuffle_materialization_test.cpp) 的 Direct/Consolidated 布局与结果保留。分桶和 Writer 场景另见后续专节，运行中恢复还需相应 network_cluster/scheduler_retry 场景。上述说明测试意图，不代表当前制品已执行通过，也不构成规模性能、完整故障矩阵或物理多机验收。

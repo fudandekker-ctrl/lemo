@@ -1,5 +1,5 @@
 #include "../registered_cluster_fixture.hpp"
-#include "../rpc_fixture.hpp"
+#include "cspark/transport/server.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/executor.hpp"
@@ -12,6 +12,7 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
@@ -946,6 +947,19 @@ void reader_contract(const std::filesystem::path &directory) {
 }
 
 }
+namespace {
+class TimingReply final : public cspark::wire::Worker::CallbackService {
+    cspark::NetworkServer &server_;
+public:
+    cspark::wire::WorkerTimings value;
+    explicit TimingReply(cspark::NetworkServer &server) : server_(server) { server_.add_service(this); }
+    ~TimingReply() { server_.stop(); server_.join(); }
+    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *context,
+        const cspark::wire::Empty *, cspark::wire::WorkerTimings *reply) override {
+        return server_.dispatch(context,[this,reply] { *reply=value; });
+    }
+};
+}
 int main(int argc,char **argv) {
     using namespace cspark;
     namespace fs = std::filesystem;
@@ -1519,21 +1533,19 @@ int main(int argc,char **argv) {
             require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"math exact integers/DECIMAL/nonfinite/NULL/duplicate mismatch");
         }
         normal_shuffle_digest_contract(executor,directory);
-        const std::vector<std::pair<std::string,bool>> timing_replies{
-            {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 30 0 0 1 0 0 0 0",true},
-            {"CSPARK_WORKER_TIMINGS 4 1 10 2 8 0 30 0 0 1 0 0 0 0",false},
-            {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 41 0 0 1 0 0 0 0",false},
-            {"CSPARK_WORKER_TIMINGS 4 1 10 5 4 1 6 7 0 1 2 0 0 0",true},
-            {"CSPARK_WORKER_TIMINGS 3 1 10 5 4 1 6 7 0 1 2 0 0 0",false},
-            {"CSPARK_WORKER_TIMINGS 4 1 10 5 4 1 21 0 0 1 2 0 0 0",false},
-            {"CSPARK_WORKER_TIMINGS 4 1 9 5 4 1 6 7 0 1 2 0 0 0",false}};
-        for(size_t i=0;i<timing_replies.size();++i) {
-            NetworkServer timings({"127.0.0.1",0},"127.0.0.1",directory/("timings-"+std::to_string(i)));
-            const auto reply=timing_replies[i].first;
-            WorkerFixture rpc_fixture(timings,[reply](uint8_t,const std::string &) {return RpcResponse{0,reply};});
+        // Current typed Worker RPC: parallel classified sums may exceed wall
+        // time, but remain bounded by the production client's four-reader limit.
+        for (unsigned scenario=0;scenario<4;++scenario) {
+            NetworkServer timings({"127.0.0.1",0},"127.0.0.1",directory/("timings-"+std::to_string(scenario)));
+            TimingReply reply(timings);
+            reply.value.set_completed_attempts(1); reply.value.set_total_ns(10);
+            reply.value.set_input_fetch_ns(2); reply.value.set_task_execute_ns(8);
+            reply.value.set_source_fetch_ns(scenario==1 ? 41 : 30);
+            if(scenario==2)reply.value.set_publication_ns(1);
+            if(scenario==3)reply.value.set_unknown_fetch_ns(11);
             timings.start();bool accepted=false;
-            try {NetworkClient(timings.endpoint()).timings();accepted=true;}catch(const std::exception &) {}
-            require(accepted==timing_replies[i].second,"parallel fetch timing version/bounds validation");
+            try { NetworkClient(timings.endpoint()).timings(); accepted=true; } catch(const std::exception &) {}
+            require(accepted==(scenario==0),"parallel fetch timing bounds validation");
         }
         const auto left_file = (directory / "left.parquet").string();
         const auto right_file = (directory / "right.parquet").string();

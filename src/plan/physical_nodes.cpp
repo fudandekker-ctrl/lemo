@@ -164,7 +164,9 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
 }
 
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
-    if (frozen.kind() != selected.kind()) return false;
+    const bool broadcast_conversion = frozen.kind() == PhysicalNodeKind::HashPartitionedJoin &&
+        selected.kind() == PhysicalNodeKind::BroadcastJoin;
+    if (frozen.kind() != selected.kind() && !broadcast_conversion) return false;
     const auto key_input = [](const PhysicalNode &node, const PhysicalValueRef &key) {
         std::pair<uint32_t,const PhysicalColumn *> result{0,nullptr};
         for (const auto &input : node.inputs()) {
@@ -251,6 +253,33 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         // Hash codec and bucket counts are independently checked layout contracts.
         return true;
     };
+    if (broadcast_conversion) {
+        const auto &a = dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters();
+        const auto &broadcast = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
+        const auto &b = broadcast.join;
+        if (!same_join(a,b) || a.buckets != b.buckets || !same_hash_contract(a.hash,b.hash) ||
+            frozen.id() != selected.id() || frozen.inputs().size() != selected.inputs().size() ||
+            frozen.outputs().size() != selected.outputs().size()) return false;
+        for (size_t i=0;i<frozen.inputs().size();++i) {
+            const auto &before=frozen.inputs()[i], &after=selected.inputs()[i];
+            if (before.port!=after.port || before.kind!=after.kind || before.columns.size()!=after.columns.size() ||
+                before.bindings.size()!=after.bindings.size() || before.domain!=ConsumptionDomain::CoPartitioned ||
+                after.domain!=(after.port==broadcast.build_port ? ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition)) return false;
+            for(size_t j=0;j<before.columns.size();++j)
+                if(!same_column(before.columns[j],after.columns[j]))return false;
+            for(size_t j=0;j<before.bindings.size();++j) {
+                const auto &x=before.bindings[j], &y=after.bindings[j];
+                if(x.source_ordinal!=y.source_ordinal || x.target_ordinal!=y.target_ordinal || x.value!=y.value)return false;
+            }
+        }
+        for(size_t i=0;i<frozen.outputs().size();++i) {
+            const auto &before=frozen.outputs()[i], &after=selected.outputs()[i];
+            if(before.port!=after.port || before.dataset!=after.dataset || before.columns.size()!=after.columns.size())return false;
+            for(size_t j=0;j<before.columns.size();++j)
+                if(!same_column(before.columns[j],after.columns[j]))return false;
+        }
+        return true;
+    }
     if (frozen.kind() == PhysicalNodeKind::HashPartitionedJoin)
         return same_join(dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters(),
             dynamic_cast<const HashPartitionedJoinNode &>(selected).parameters());

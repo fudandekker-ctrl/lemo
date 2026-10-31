@@ -1,0 +1,507 @@
+#include "cspark/native_planning/range.hpp"
+#include "cspark/native_planning/fragment.hpp"
+#include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/optimizer.hpp"
+#include "cspark/native_planning/distribution.hpp"
+#include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/state.hpp"
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/function/scalar_function.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/common/enums/optimizer_type.hpp>
+#include <duckdb/main/appender.hpp>
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/tableref/emptytableref.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
+#include <duckdb/parser/statement/select_statement.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/expression/window_range_info.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <algorithm>
+#include <functional>
+#include <cmath>
+#include <limits>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+namespace d = duckdb;
+using cspark::NativeFragment;
+using cspark::NativeFragmentInput;
+using cspark::NativeFragmentSource;
+using Rows = std::vector<std::vector<std::string>>;
+void require(bool ok, const std::string &message) { if (!ok) throw std::runtime_error(message); }
+void execute(d::Connection &connection, const std::string &sql) {
+    auto result = connection.Query(sql);
+    require(!result->HasError(), result->HasError() ? result->GetError() : "query failed");
+}
+d::unique_ptr<d::SQLStatement> parse(d::Connection &connection, const std::string &sql) {
+    d::Parser parser(*connection.context); parser.ParseQuery(sql);
+    require(parser.statements.size() == 1, "fixture requires one statement");
+    return std::move(parser.statements[0]);
+}
+d::unique_ptr<d::QueryNode> query(d::Connection &connection, const std::string &sql) {
+    auto statement = parse(connection, sql);
+    return std::move(statement->Cast<d::SelectStatement>().node);
+}
+Rows collect(d::QueryResult &result) {
+    require(!result.HasError(), result.HasError() ? result.GetError() : "query failed");
+    Rows rows;
+    while (auto chunk = result.Fetch()) {
+        if (!chunk->size()) break;
+        for (d::idx_t row = 0; row < chunk->size(); ++row) {
+            std::vector<std::string> values;
+            for (d::idx_t column = 0; column < chunk->ColumnCount(); ++column) {
+                auto value = chunk->GetValue(column, row);
+                values.push_back(value.IsNull() ? "<NULL>" : value.ToString());
+            }
+            rows.push_back(std::move(values));
+        }
+    }
+    require(!result.HasError(), result.HasError() ? result.GetError() : "fetch failed");
+    return rows;
+}
+void fails(const std::function<void()> &action, const std::string &message) {
+    try { action(); }
+    catch (const std::exception &error) {
+        require(std::string(error.what()).find(message) != std::string::npos,
+            "unexpected error (wanted " + message + "): " + error.what());
+        return;
+    }
+    throw std::runtime_error("expected failure: " + message);
+}
+NativeFragmentSource source_a() {
+    return {1, "orders@snapshot-11", {"k", "v", "unused"},
+        {d::LogicalType::BIGINT, d::LogicalType::BIGINT, d::LogicalType::VARCHAR}};
+}
+NativeFragmentSource source_b() {
+    return {2, "dimension@snapshot-7", {"k", "label"}, {d::LogicalType::BIGINT, d::LogicalType::VARCHAR}};
+}
+struct BindingCounter : d::LogicalOperatorVisitor {
+    size_t columns = 0, positions = 0, scanned_columns = 0;
+    void VisitOperator(d::LogicalOperator &op) override {
+        if (op.type == d::LogicalOperatorType::LOGICAL_GET)
+            scanned_columns += op.Cast<d::LogicalGet>().GetColumnIds().size();
+        d::LogicalOperatorVisitor::VisitOperator(op);
+    }
+    d::unique_ptr<d::Expression> VisitReplace(d::BoundColumnRefExpression &,
+        d::unique_ptr<d::Expression> *) override { ++columns; return nullptr; }
+    d::unique_ptr<d::Expression> VisitReplace(d::BoundReferenceExpression &,
+        d::unique_ptr<d::Expression> *) override { ++positions; return nullptr; }
+};
+struct TestIdentity {
+    template <class INPUT, class RESULT>
+    static RESULT Operation(INPUT value) { return value; }
+};
+void register_test_function(d::Connection &connection) {
+    connection.context->RunFunctionInTransaction([&] {
+        d::ScalarFunction function(d::Identifier("cspark_missing_on_receiver"), {d::LogicalType::BIGINT},
+            d::LogicalType::BIGINT, d::ScalarFunction::UnaryFunction<int64_t, int64_t, TestIdentity>);
+        d::CreateScalarFunctionInfo info(std::move(function));
+        d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context, info);
+    });
+}
+NativeFragment compile(const std::string &sql, bool optimize = true, bool custom_function = false,
+    const NativeFragmentSource &source = source_a()) {
+    // Every return destroys the planner, its connection and its entire database.
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    cspark::register_native_fragment_source(connection, source);
+    cspark::register_native_fragment_source(connection, source_b());
+    if (!optimize) execute(connection, "PRAGMA disable_optimizer");
+    if (custom_function) register_test_function(connection);
+    auto plan = cspark::plan_native_query(connection, parse(connection, sql));
+    BindingCounter counter; counter.VisitOperator(*plan.root);
+    require(counter.positions == 0, "planner returned position-bound expressions");
+    if (sql.find("WHERE false") == std::string::npos) require(counter.columns > 0, "missing native column bindings");
+    if (optimize && sql.find("upper(y.label)") != std::string::npos)
+        require(counter.scanned_columns < 5, "native optimizer did not prune source columns");
+    return cspark::serialize_native_fragment(connection, plan);
+}
+void setup(d::Connection &connection) {
+    execute(connection, "CREATE TABLE a(k BIGINT, v BIGINT, unused VARCHAR)");
+    execute(connection, "INSERT INTO a VALUES (1,10,'x'),(1,10,'x'),(2,NULL,'y'),(NULL,30,'z'),(3,40,'q')");
+    execute(connection, "CREATE TABLE b(k BIGINT,label VARCHAR)");
+    execute(connection, "INSERT INTO b VALUES (1,'one'),(1,'uno'),(2,'two'),(NULL,'nil'),(4,'four')");
+}
+std::vector<NativeFragmentInput> bind_inputs(d::Connection &connection, bool with_b = false,
+    const std::string &a_query = "SELECT k,v,unused FROM a") {
+    std::vector<NativeFragmentInput> inputs;
+    inputs.push_back({source_a(), query(connection, a_query)});
+    if (with_b) inputs.push_back({source_b(), query(connection, "SELECT k,label FROM b")});
+    return inputs;
+}
+Rows run(d::Connection &connection, const NativeFragment &fragment,
+    const std::vector<NativeFragmentInput> &inputs) {
+    auto root = cspark::restore_native_fragment(connection, fragment, inputs);
+    BindingCounter counter; counter.VisitOperator(*root);
+    require(counter.positions == 0, "receiver bound positions before local execution");
+    auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+    return collect(*result);
+}
+void values_runtime_contracts() {
+    d::DuckDB database(nullptr),other_database(nullptr);
+    d::Connection owner(database),receiver(other_database);
+    bool feature=false;
+    for(const auto &sql:std::vector<std::string>{
+        "SELECT * FROM (VALUES (1::BIGINT,1.500::DECIMAL(12,3)),(NULL,0.125),(1,1.500)) v(k,n)",
+        "SELECT * FROM (VALUES (1::BIGINT),(NULL)) v(k) WHERE false",
+        "WITH v AS (SELECT * FROM (VALUES (1::BIGINT),(2),(NULL)) q(k)) SELECT k FROM (SELECT k FROM v) nested"}) {
+        auto plan=cspark::plan_native_query(owner,parse(owner,sql));
+        const auto fragment=cspark::serialize_native_fragment(owner,plan);
+        require(cspark::native_fragment_sources(*plan.root).empty(),"VALUES became a fixed source proxy");
+        require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"VALUES cross-instance bag or NULL/decimal mismatch");
+        if(fragment.values) {
+            feature=true;
+            auto schema=cspark::native_intermediate_schema(plan.types);
+            for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names.at(i);
+            const auto task=cspark::native_task_fragment(fragment,{},schema);
+            require(task.format_version==14 && cspark::native_task_protocol(task)==21,"actual VALUES graph lost Task21");
+            const auto decoded=cspark::decode_native_task_fragment(cspark::encode_native_task_fragment(task));
+            require(decoded.values && decoded.sources.empty(),"VALUES Task codec lost zero-source capability");
+            auto old=fragment;old.values=false;
+            fails([&]{(void)cspark::restore_native_fragment(receiver,old,{});},"VALUES graph capability mismatch");
+        }
+    }
+    for(const auto &predicate:{"IN","NOT IN"}) {
+        const std::string sql="SELECT k,k "+std::string(predicate)+" (1,3,7,11,17,23,29,31,37,41,43,47,NULL,7) FROM (VALUES (1),(2),(7),(NULL)) v(k) ORDER BY k NULLS LAST";
+        auto plan=cspark::plan_native_query(owner,parse(owner,sql));
+        const auto fragment=cspark::serialize_native_fragment(owner,plan);
+        require(fragment.values,"optimized constant IN collection lost VALUES capability");
+        require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"optimized constant IN collection lost NULL/duplicate semantics across instances");
+    }
+    require(feature,"VALUES capability fixture was optimized away");
+}
+void roundtrip_contracts() {
+    const std::string sql = "SELECT x.k AS renamed, x.v+1 AS adjusted, upper(y.label) AS tag "
+        "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
+        "WHERE x.v>5 ORDER BY renamed,tag";
+    for (bool optimize : {true, false}) {
+        auto fragment = compile(sql, optimize);
+        require(fragment.names == std::vector<std::string>({"renamed", "adjusted", "tag"}), "result aliases lost");
+        d::DuckDB database(nullptr); d::Connection receiver(database);
+        setup(receiver);
+        cspark::register_native_fragment_source(receiver, source_a());
+        cspark::register_native_fragment_source(receiver, source_b());
+        const Rows expected{{"1", "11", "ONE"}, {"1", "11", "ONE"}, {"1", "11", "UNO"}, {"1", "11", "UNO"}};
+        require(run(receiver, fragment, bind_inputs(receiver, true)) == expected, "native join/alias/bag roundtrip mismatch");
+        require(run(receiver, fragment, bind_inputs(receiver, true)) == expected, "fresh rebuild was not repeatable");
+        require(run(receiver, fragment, bind_inputs(receiver, true, "SELECT k,v,unused FROM a WHERE false")).empty(),
+            "empty replacement input produced rows");
+    }
+    auto nulls = compile("SELECT upper(unused) AS value FROM cspark_fragment_input_1() WHERE k IS NULL OR v IS NULL ORDER BY value");
+    auto repeated = compile("SELECT x.v FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_1() y ON x.k=y.k WHERE x.k=1");
+    auto upstream = compile("SELECT v FROM cspark_fragment_input_1() WHERE v>5 ORDER BY v");
+    d::DuckDB database(nullptr); d::Connection receiver(database); setup(receiver);
+    cspark::register_native_fragment_source(receiver, source_a());
+    fails([&] { execute(receiver, "SELECT * FROM cspark_fragment_input_1()"); }, "must be replaced before execution");
+    require(run(receiver, nulls, bind_inputs(receiver)) == Rows({{"Y"}, {"Z"}}), "NULL filter/function mismatch");
+    require(run(receiver, repeated, bind_inputs(receiver)) == Rows({{"10"}, {"10"}, {"10"}, {"10"}}), "self join lost multiplicity");
+    require(run(receiver, upstream, bind_inputs(receiver, false, "SELECT k,v,unused FROM a WHERE k=1")) ==
+        Rows({{"10"}, {"10"}}), "upstream input query was not honored");
+}
+void intermediate_batches_contract() {
+    auto producer = compile("SELECT k,v+1 AS v,unused FROM cspark_fragment_input_1() WHERE k%2=0");
+    auto intermediate = source_a(); intermediate.identity = "upstream-fragment@revision-1";
+    auto consumer = compile("SELECT k AS renamed,v,upper(unused) FROM cspark_fragment_input_1() WHERE v IS NOT NULL ORDER BY renamed",
+        true, false, intermediate);
+    d::DuckDB receiving_database(nullptr); d::Connection receiver(receiving_database);
+    execute(receiver, "CREATE TABLE intermediate(k BIGINT,v BIGINT,unused VARCHAR)");
+    cspark::register_native_fragment_source(receiver, intermediate);
+    size_t batches = 0, rows = 0;
+    {
+        d::DuckDB producing_database(nullptr); d::Connection producing(producing_database);
+        execute(producing, "CREATE TABLE a AS SELECT i::BIGINT k,CASE WHEN i%11=0 THEN NULL ELSE i*3 END::BIGINT v,"
+            "'row-'||i::VARCHAR AS unused FROM range(12000) t(i)");
+        cspark::register_native_fragment_source(producing, source_a());
+        auto root = cspark::restore_native_fragment(producing, producer, bind_inputs(producing));
+        auto result = producing.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+        require(!result->HasError(), result->HasError() ? result->GetError() : "producer failed");
+        d::Appender append(receiver, d::Identifier("intermediate"));
+        while (auto chunk = result->Fetch()) {
+            if (!chunk->size()) break;
+            ++batches; rows += chunk->size();
+            for (d::idx_t row = 0; row < chunk->size(); ++row)
+                append.AppendRow(chunk->GetValue(0,row), chunk->GetValue(1,row), chunk->GetValue(2,row));
+        }
+        require(!result->HasError(), "producer fetch failed");
+        append.Close();
+    } // All producing instances, result chunks and variable-length values are now gone.
+    require(rows == 6000 && batches > 1, "producer did not exercise multiple chunks");
+    std::vector<NativeFragmentInput> inputs;
+    inputs.push_back({intermediate, query(receiver, "SELECT k,v,unused FROM intermediate")});
+    auto actual = run(receiver, consumer, inputs);
+    Rows expected;
+    for (size_t i = 0; i < 12000; i += 2) if (i%11)
+        expected.push_back({std::to_string(i), std::to_string(i*3+1), "ROW-"+std::to_string(i)});
+    require(actual == expected, "intermediate batches lost NULLs, values or variable-length ownership");
+}
+struct PackedState {
+    std::string bytes;
+    d::LogicalType type;
+};
+PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
+    const auto tail=" FROM cspark_fragment_input_1()"+filter;
+    auto exported=cspark::plan_native_query(connection,parse(connection,"SELECT "+call+" EXPORT_STATE"+tail));
+    auto packed=cspark::plan_native_query(connection,parse(connection,
+        "SELECT cspark_native_state_pack_v1("+call+" EXPORT_STATE)"+tail));
+    const auto fragment=cspark::serialize_native_fragment(connection,packed);
+    require(fragment.state_codec,"packed aggregate did not record state codec");
+    bool any_input=false;
+    for(const auto &entry:cspark::native_distribution_requirements(*packed.root,5))
+        for(const auto &child:entry.children)any_input=any_input || child.kind==cspark::NativeDistributionKind::Any;
+    require(any_input,"partial aggregate unexpectedly requires complete group input");
+    auto root=cspark::restore_native_fragment(connection,fragment,bind_inputs(connection));
+    auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+    require(!result->HasError(),result->HasError()?result->GetError():"state producer failed");
+    auto chunk=result->Fetch();require(chunk && chunk->size()==1,"state producer cardinality");
+    const auto value=chunk->GetValue(0,0);require(!value.IsNull(),"state envelope was NULL");
+    return {d::StringValue::Get(value),exported.types[0]};
+}
+NativeFragment decode_state(d::Connection &connection,const PackedState &state) {
+    auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
+    d::vector<d::unique_ptr<d::ParsedExpression>> args;
+    args.push_back(d::ConstantExpression::FromValue(d::Value::BLOB_RAW(state.bytes)));
+    args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(state.type)));
+    auto unpack=d::make_uniq<d::FunctionExpression>(d::Identifier(cspark::native_state_unpack),std::move(args));
+    d::vector<d::unique_ptr<d::ParsedExpression>> finalize;finalize.push_back(std::move(unpack));
+    node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(finalize)));
+    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
+    auto plan=cspark::plan_native_query(connection,std::move(statement));
+    return cspark::serialize_native_fragment(connection,plan);
+}
+void aggregate_state_contracts() {
+    std::vector<NativeFragment> values,invalid;
+    {
+        d::DuckDB database(nullptr);d::Connection owner(database);setup(owner);
+        cspark::register_native_fragment_source(owner,source_a());
+        execute(owner,"PRAGMA disable_optimizer");
+        const auto average=pack_state(owner,"avg(v)");
+        const auto count=pack_state(owner,"count(v)");
+        values.push_back(decode_state(owner,average));values.push_back(decode_state(owner,count));
+        values.push_back(decode_state(owner,pack_state(owner,"avg(v)"," WHERE false")));
+        values.push_back(decode_state(owner,pack_state(owner,"count(v)"," WHERE false")));
+        auto wrong=average;wrong.type=count.type;invalid.push_back(decode_state(owner,wrong));
+        wrong=average;wrong.bytes[0]='X';invalid.push_back(decode_state(owner,wrong));
+        wrong=average;wrong.bytes.resize(wrong.bytes.size()/2);invalid.push_back(decode_state(owner,wrong));
+        wrong=average;wrong.bytes+="trailing";invalid.push_back(decode_state(owner,wrong));
+    } // All producer connections, chunks, bind data and instances are gone.
+    d::DuckDB database(nullptr);d::Connection receiver(database);
+    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}}};
+    for(size_t i=0;i<values.size();++i)require(run(receiver,values[i],{})==expected[i],"cross-instance aggregate state changed value/empty semantics");
+    fails([&]{run(receiver,invalid[0],{});},"function/type mismatch");
+    fails([&]{run(receiver,invalid[1],{});},"envelope version/build/size mismatch");
+    fails([&]{run(receiver,invalid[2],{});},"");
+    fails([&]{run(receiver,invalid[3],{});},"trailing native aggregate state bytes");
+    auto downgraded=values[0];downgraded.state_codec=false;
+    fails([&]{run(receiver,downgraded,{});},"state format mismatch");
+    require(run(receiver,values[0],{})==expected[0],"state rejection poisoned receiver");
+}
+void rejection_contracts() {
+    auto fragment = compile("SELECT v+1 AS value FROM cspark_fragment_input_1() WHERE k=1");
+    d::DuckDB database(nullptr); d::Connection receiver(database); setup(receiver);
+    cspark::register_native_fragment_source(receiver, source_a());
+    fails([&] { cspark::restore_native_fragment(receiver, fragment, {}); }, "missing native fragment input");
+    auto duplicate = bind_inputs(receiver); duplicate.push_back({source_a(), query(receiver, "SELECT * FROM a")});
+    fails([&] { cspark::restore_native_fragment(receiver, fragment, duplicate); }, "duplicate native fragment input");
+    auto stale = bind_inputs(receiver); stale[0].source.identity = "orders@snapshot-12";
+    fails([&] { cspark::restore_native_fragment(receiver, fragment, stale); }, "source identity mismatch");
+    fails([&] { run(receiver, fragment, bind_inputs(receiver, false, "SELECT k,v::VARCHAR AS v,unused FROM a")); },
+        "input type mismatch");
+    fails([&] { run(receiver, fragment, bind_inputs(receiver, false, "SELECT v,k,unused FROM a")); },
+        "input field mapping mismatch");
+    auto bad = fragment; bad.engine_version = "v0.0.0";
+    fails([&] { run(receiver, bad, bind_inputs(receiver)); }, "version mismatch");
+    bad = fragment; bad.format_version = 2;
+    fails([&] { run(receiver, bad, bind_inputs(receiver)); }, "version mismatch");
+    bad = fragment; bad.payload += "trailing";
+    fails([&] { run(receiver, bad, bind_inputs(receiver)); }, "trailing native fragment payload");
+    bad = fragment; bad.payload.resize(bad.payload.size()/2);
+    fails([&] { run(receiver, bad, bind_inputs(receiver)); }, "");
+    bad = fragment; bad.types[0] = d::LogicalType::VARCHAR;
+    fails([&] { run(receiver, bad, bind_inputs(receiver)); }, "result type mismatch");
+    for (bool schema : {false, true}) {
+        d::DuckDB wrong_database(nullptr); d::Connection wrong(wrong_database);
+        auto expected = source_a();
+        if (schema) expected.types[1] = d::LogicalType::VARCHAR;
+        else expected.identity = "orders@snapshot-12";
+        cspark::register_native_fragment_source(wrong, expected);
+        fails([&] { cspark::restore_native_fragment(wrong, fragment, {}); },
+            schema ? "source schema mismatch" : "source identity mismatch");
+    }
+    d::DuckDB missing_database(nullptr); d::Connection missing(missing_database);
+    fails([&] { cspark::restore_native_fragment(missing, fragment, {}); }, "cspark_fragment_input_1");
+    auto function = compile("SELECT cspark_missing_on_receiver(v) FROM cspark_fragment_input_1()", true, true);
+    fails([&] { run(receiver, function, bind_inputs(receiver)); }, "cspark_missing_on_receiver");
+    auto failing = compile("SELECT CAST(unused AS BIGINT) FROM cspark_fragment_input_1()");
+    fails([&] { run(receiver, failing, bind_inputs(receiver)); }, "Conversion Error");
+    require(run(receiver, fragment, bind_inputs(receiver)) == Rows({{"11"}, {"11"}}), "failure poisoned receiver state");
+    auto aggregate=compile("SELECT count(*) FROM cspark_fragment_input_1()");
+    require(aggregate.partitioning && aggregate.partitioning->scope==cspark::NativePartitionScope::Single,"aggregate scope not Single");
+    aggregate.partitioning->scope=cspark::NativePartitionScope::RowLocal;
+    fails([&]{run(receiver,aggregate,bind_inputs(receiver));},"partition contract mismatch");
+    execute(receiver, "SELECT 1");
+    fails([&] { cspark::plan_native_query(receiver, parse(receiver, "CREATE TABLE forbidden(i INT)")); }, "SELECT only");
+    fails([&] { cspark::plan_native_query(receiver, parse(receiver, "SELECT $1")); }, "unresolved parameters");
+}
+
+void distribution_contracts() {
+    using K = cspark::NativeDistributionKind;
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    cspark::register_native_fragment_source(connection, source_a());
+    cspark::register_native_fragment_source(connection, source_b());
+    execute(connection, "PRAGMA disable_optimizer");
+    const std::string from = " FROM cspark_fragment_input_1() x ";
+    const std::string right = " cspark_fragment_input_2() y ON ";
+    for (const auto &join : {"JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "SEMI JOIN", "ANTI JOIN"}) {
+        for (const auto &condition : {"x.k=y.k", "x.k IS NOT DISTINCT FROM y.k", "x.k=y.k AND x.v>y.k"}) {
+            auto plan = cspark::plan_native_query(connection, parse(connection, "SELECT x.v" + from + join + right + condition));
+            auto before = cspark::serialize_native_fragment(connection, plan).payload;
+            auto requirements = cspark::native_distribution_requirements(*plan.root, 7);
+            size_t joins = 0;
+            for (const auto &entry : requirements) {
+                auto *op = plan.root.get();
+                for (auto index : entry.path) op = op->children[index].get();
+                if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) continue;
+                ++joins;
+                require(entry.children.size() == 2, "missing two-sided requirements");
+                for (size_t side = 0; side < 2; ++side) {
+                    const auto &distribution = entry.children[side];
+                    require(distribution.kind == K::Hash && distribution.buckets == 7 && distribution.key_field,
+                        "missing compatible Hash requirement");
+                    auto &comparison = op->Cast<d::LogicalComparisonJoin>();
+                    const auto &expression = side ? comparison.conditions[0].GetRHS() : comparison.conditions[0].GetLHS();
+                    const auto &binding = expression.Cast<d::BoundColumnRefExpression>().Binding();
+                    require(op->children[side]->GetColumnBindings()[*distribution.key_field] == binding,
+                        "Hash key does not refer to child output binding");
+                }
+            }
+            require(joins == 1, "fixture did not test a native Join");
+            require(before == cspark::serialize_native_fragment(connection, plan).payload, "analysis modified native graph");
+        }
+    }
+    for (const auto &condition : {"x.k<y.k", "x.k+1=y.k", "x.unused=y.label", "x.k IS DISTINCT FROM y.k"}) {
+        auto plan = cspark::plan_native_query(connection, parse(connection, "SELECT x.v" + from + "JOIN" + right + condition));
+        for (const auto &entry : cspark::native_distribution_requirements(*plan.root, 3)) {
+            auto *op = plan.root.get();
+            for (auto index : entry.path) op = op->children[index].get();
+            if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) continue;
+            for (const auto &child : entry.children)
+                require(child.kind == K::Single && !child.key_field, "unsafe partitioned Join requirement");
+        }
+    }
+    auto reordered = cspark::plan_native_query(connection, parse(connection,
+        "SELECT x.v FROM (SELECT v,k FROM cspark_fragment_input_1()) x JOIN "
+        "cspark_fragment_input_2() y ON x.k=y.k"));
+    bool remapped = false;
+    for (const auto &entry : cspark::native_distribution_requirements(*reordered.root, 3)) {
+        if (entry.children.size() != 2 || entry.children[0].kind != K::Hash) continue;
+        require(entry.children[0].key_field == 1 && entry.children[1].key_field == 0,
+            "projection output position confused with original source position");
+        remapped = true;
+    }
+    require(remapped, "reordered child Join not analyzed");
+    auto mark = cspark::plan_native_query(connection, parse(connection,
+        "SELECT x.k IN (SELECT k FROM cspark_fragment_input_2())" + from));
+    bool marked = false;
+    for (const auto &entry : cspark::native_distribution_requirements(*mark.root, 3)) {
+        auto *op = mark.root.get();
+        for (auto index : entry.path) op = op->children[index].get();
+        if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+            op->Cast<d::LogicalComparisonJoin>().join_type != d::JoinType::MARK) continue;
+        marked = true;
+        require(entry.children[0].kind == K::Single && entry.children[1].kind == K::Single,
+            "MARK Join loses cross-partition NULL semantics");
+    }
+    require(marked, "MARK fixture did not retain native MARK Join");
+    execute(connection, "PRAGMA enable_optimizer");
+    auto plan = cspark::plan_native_query(connection, parse(connection,
+        "SELECT x.v" + from + "JOIN" + right + "x.k=y.k ORDER BY x.v LIMIT 5"));
+    size_t hash = 0, single = 0;
+    for (const auto &entry : cspark::native_distribution_requirements(*plan.root, 5))
+        for (const auto &child : entry.children) {
+            if (child.kind == K::Hash) ++hash;
+            if (child.kind == K::Single) ++single;
+        }
+    require(hash == 2 && single > 0, "optimized Join/global limit requirements missing");
+    fails([&] { cspark::native_distribution_requirements(*plan.root, 0); }, "bucket count");
+    fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
+}
+
+void join_key_capability_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource left{1,"broad-left",{{1,"k",{TypeKind::Double},true}}},right{2,"broad-right",left.schema};
+    register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
+    const auto sql="SELECT a.k AS ak,b.k AS bk FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k IS NOT DISTINCT FROM b.k";
+    auto graph=plan_native_query(owner,parse(owner,sql));const auto fragment=serialize_native_fragment(owner,graph);
+    require(fragment.join_keys && fragment.partitioning->scope==NativePartitionScope::HashJoin,"same-type DOUBLE Join lost format17 eligibility");
+    const auto sources=native_fragment_sources(*graph.root);
+    // Raw fragment restore requires caller registration before deserialization;
+    // production restore_native_task performs this registration itself.
+    for(const auto &source:sources)register_native_fragment_source(receiver,source);
+    const auto broadcast=serialize_native_broadcast_fragment(owner,graph,{fragment.partitioning->keys[1].port,fragment.partitioning->keys[0].port});
+    require(broadcast.join_keys && broadcast.partitioning->scope==NativePartitionScope::BroadcastJoin,"native Broadcast proof missing");
+    const std::string rows="SELECT k FROM (VALUES (0.0::DOUBLE),('-0.0'::DOUBLE),('NaN'::DOUBLE),(NULL::DOUBLE),(1.25::DOUBLE),(1.25::DOUBLE)) v(k)";
+    const auto inputs=[&]{std::vector<NativeFragmentInput> result;for(const auto &source:sources)result.push_back({source,query(receiver,rows)});return result;};
+    const auto execute_fragment=[&](const NativeFragment &value){try{auto root=restore_native_fragment(receiver,value,inputs());auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));auto actual=collect(*result);std::sort(actual.begin(),actual.end());return actual;}catch(const std::exception &error){throw std::runtime_error("Join key fixture scope="+std::to_string(unsigned(value.partitioning->scope))+" join_keys="+std::to_string(value.join_keys)+": "+error.what());}};
+    const auto expected_sql="SELECT a.k,b.k FROM ("+rows+") a JOIN ("+rows+") b ON a.k IS NOT DISTINCT FROM b.k";auto expected=collect(*receiver.Query(expected_sql));std::sort(expected.begin(),expected.end());
+    require(execute_fragment(fragment)==expected && execute_fragment(broadcast)==expected,"broad/Broadcast kernel equality changed NULL/NaN/signed-zero/duplicate bag");
+    auto missing=fragment;missing.join_keys=false;fails([&]{(void)execute_fragment(missing);},"partition contract mismatch");
+    const auto left_broadcast=serialize_native_broadcast_fragment(owner,graph,{fragment.partitioning->keys[0].port,fragment.partitioning->keys[1].port});
+    require(execute_fragment(left_broadcast)==expected,"left broadcast changed the result bag");
+    auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
+    auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
+}
+void optimizer_contract(){
+    cspark::NativeOptimizerOptions options;duckdb::DBConfig config;
+    cspark::apply_native_optimizer_options(config,options,false);
+    require(config.IsOptimizerDisabled(duckdb::OptimizerType::WINDOW_SELF_JOIN) &&
+        config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
+        !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
+    const std::vector<std::pair<std::string,duckdb::OptimizerType>> rules{
+        {"filter-pushdown",duckdb::OptimizerType::FILTER_PUSHDOWN},{"unused-columns",duckdb::OptimizerType::UNUSED_COLUMNS},
+        {"join-order",duckdb::OptimizerType::JOIN_ORDER},{"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
+        {"top-n",duckdb::OptimizerType::TOP_N}};
+    for(const auto &[name,type]:rules){
+        cspark::set_native_optimizer_rule(options,name,false);cspark::apply_native_optimizer_options(config,options,false);
+        require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
+        cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options,false);
+        require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
+    }
+    cspark::apply_native_optimizer_options(config,options,true);
+    require(config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER) &&
+        config.IsOptimizerDisabled(duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE),"explicit on bypassed right-build protection");
+    require(cspark::describe_native_optimizer_options(options,true).find("mandatory right-build protection")!=std::string::npos,
+        "effective native optimizer protection was hidden");
+    bool rejected=false;try{cspark::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
+    require(rejected,"legacy rule was falsely mapped to a native optimizer stage");
+}
+
+}
+int main() {
+    try {
+        values_runtime_contracts();
+        roundtrip_contracts();
+        intermediate_batches_contract();
+        aggregate_state_contracts();
+        rejection_contracts();
+        distribution_contracts();
+        join_key_capability_contracts();
+        optimizer_contract();
+        std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";
+        return 0;
+    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

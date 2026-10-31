@@ -266,6 +266,27 @@ struct NativePlanningSession::Impl {
         for (const auto &uri : fixed.object_uris) binding.ranges.push_back({uri, {}});
         draft.add_source(std::move(binding));
         draft.add_node(std::make_unique<p::SourceNode>(description, p::SourceSpec{source_id}));
+        p::PhysicalEstimate estimate;
+        estimate.origin = "fixed-source";
+        if (fixed.statistics) {
+            if (fixed.statistics->rows_known) {
+                estimate.rows = fixed.statistics->rows;
+                estimate.row_upper = fixed.statistics->rows;
+            }
+            if (fixed.statistics->data_bytes_known) {
+                estimate.bytes = fixed.statistics->data_bytes;
+                estimate.stored_bytes = fixed.statistics->data_bytes;
+            }
+        }
+        // Source columns may already have been pruned by DuckDB. Scale using
+        // the complete physical source schema, not a SQL alias or source count.
+        p::Columns full_columns;
+        for (const auto &field : definition.schema) {
+            p::PhysicalColumn column; column.type = field.type; full_columns.push_back(column);
+        }
+        estimate = p::project_physical_estimate(estimate, full_columns, columns, false);
+        estimate.origin = "fixed-source/spark-4.0.1-size-only";
+        draft.set_estimate({id, 0}, std::move(estimate));
         source_bindings.push_back({source_id, definition, std::move(positions)});
         NativeLogicalPlan body;
         connection->context->RunFunctionInTransaction([&] {
@@ -641,6 +662,10 @@ struct NativePlanningSession::Impl {
         } else semantic_order[result] = {};
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
         cut_region(op, description, path); freeze_computation(*node); draft.add_node(std::move(node));
+        const auto estimate = draft.plan().estimates().find(parent);
+        if (estimate != draft.plan().estimates().end())
+            draft.set_estimate(result, p::project_physical_estimate(estimate->second, parent_output.columns,
+                columns, op.type == d::LogicalOperatorType::LOGICAL_FILTER));
         return result;
     }
     p::OutputRef extended(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,

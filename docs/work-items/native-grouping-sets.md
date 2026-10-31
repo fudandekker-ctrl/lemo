@@ -26,7 +26,7 @@ Spark v4.0.1 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis
 
 ## Verification scope
 
-`tests/native_planning/fragment_test.cpp::grouping_sets_contracts` adds raw native round trips for ordinary groups, GROUPING SETS, ROLLUP, CUBE, actual NULL keys, and repeated empty sets over empty input. It also checks owned v14 codec preservation, ordinary GROUPING without explicit sets, absence of unproved partial aggregate states, and every compiled fragment's output types after independent receiver restoration. Complete DAG/network and PG frontend cases are maintained by the integration owner.
+The retired raw-stage fixture is no longer a current verification entry. Grouping input and state contracts are maintained in `tests/native_planning/grouping_input_contracts.hpp` and `private_state_contracts.hpp`, called by `native_physical_pipeline`; ordinary/grouping-set result scenarios and independent fragment restoration are checked through the production physical compiler. The old fixture's v14 codec and direct Stage-count assertions are not current capability requirements.
 
 This work item records implementation and source inspection. Execution evidence is recorded below; source inspection is not runtime acceptance.
 

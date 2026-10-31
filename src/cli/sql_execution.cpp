@@ -11,8 +11,17 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     PhysicalBuildOptions result; result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; return result;
 }
-ExecutionPlan compile_physical(NativePhysicalBuild build) {
-    auto draft = physical::optimize_physical_plan(std::move(build.plan)); // No rules implemented.
+ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options) {
+    physical::PhysicalOptimizerOptions optimizer;
+    optimizer.auto_broadcast = options.auto_broadcast;
+    optimizer.auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes;
+    switch (options.join_strategy) {
+    case JoinStrategy::Auto: optimizer.join_policy = physical::JoinSelectionPolicy::Auto; break;
+    case JoinStrategy::Shuffle: optimizer.join_policy = physical::JoinSelectionPolicy::Shuffle; break;
+    case JoinStrategy::BroadcastRight: optimizer.join_policy = physical::JoinSelectionPolicy::BroadcastRight; break;
+    default: throw physical::InvalidPhysicalPlan("unknown Join selection policy");
+    }
+    auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
     auto prepared = physical::prepare_physical_plan(std::move(draft));
     auto partitioned = physical::lower_physical_partitions(prepared);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
@@ -34,6 +43,6 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOp
 }
 ExecutionPlan compile_native_query(const NativeQuery &query, const TableCatalog &tables,
                                    uint32_t buckets, const NativePlanningOptions &options) {
-    return compile_physical(build_native_physical_query(query, tables, build_options(buckets, options)));
+    return compile_physical(build_native_physical_query(query, tables, build_options(buckets, options)), options);
 }
 } // namespace cspark

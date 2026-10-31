@@ -62,11 +62,12 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--aqe on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
-        cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;
+        cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;
+        int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         std::set<std::string> shared_tables;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
@@ -75,6 +76,15 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--auto-broadcast") {
+                require(value=="on" || value=="off","--auto-broadcast requires on|off");
+                auto_broadcast=value=="on";
+            }
+            else if(option=="--auto-broadcast-threshold-bytes") {
+                size_t parsed=0;
+                auto_broadcast_threshold_bytes=std::stoll(value,&parsed);
+                require(parsed==value.size(),"--auto-broadcast-threshold-bytes requires an integer byte count");
+            }
             else if(option=="--native-optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--native-optimizer-rule requires NAME=on|off");
                 const auto state=value.substr(equal+1);require(state=="on" || state=="off","--native-optimizer-rule requires NAME=on|off");
@@ -163,9 +173,11 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 return fixed;
             };
-        const auto lower = [fixed_sources,scan,strategy,native_optimizer](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [fixed_sources,scan,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
-                const auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                native_options.auto_broadcast=auto_broadcast;
+                native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
                 return cspark::compile_native_query(plan,fixed,partitions,native_options);
             };
         // Physical-plan AQE is reserved; no native adaptive rewrite is injected.

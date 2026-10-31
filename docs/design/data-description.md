@@ -163,7 +163,7 @@ LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物�
 
 ### 初始自动 MapJoin
 
-正常查询通过 `native_planning/query.hpp` 的 NativePlanningOptions 注入 master 的 `select_native_join_build` 策略，执行当前原生规划器的 Join 选择。旧 BoundPlan→Dataset 的自动 MapJoin 实现及测试已删除；其历史阈值、规则名和适用形状不能作为当前 NativeQuery 的合同。当前默认值与选择边界见[规划复用设计](duckdb-distributed-planning.md)及[集群配置](../guides/deployment/cluster.md)。
+当前 Auto 先构造 Hash Join，再依据可选规模选择并安装合法侧广播；缺少合格统计或关闭自动规则时保持 Hash。显式 Shuffle 保持 Hash，BroadcastRight 构造右广播；保留的 `select_native_join_build` 未接入正常查询。来源及简单 Filter/Project 的可选物理规模交接已实现，自动广播规则默认开启，转换只改变输入分布实现并接受冻结计算证明校验。统计单位见[统计信息策略](../reference/optimizer-statistics.md#原生物理计划的统计交接)，选择合同及显式策略优先见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)。旧 BoundPlan→Dataset 的自动 MapJoin 实现及测试已删除，其历史阈值与规则名不作为当前合同。
 
 ## 来源统计与中间关系估计
 
