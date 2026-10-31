@@ -1,4 +1,6 @@
 #include "../task_plan_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
@@ -38,11 +40,13 @@ int main(int argc, char **argv) {
             const auto incarnation = client.health();
             cspark::RemoteTask task;
             task.spec.identity = {"hdfs-rpc-cancel", 0, 0, 0};
-            task.spec.operation = cspark::TaskOperation::LocalPlan;
-            task.spec.inputs = {{{}, 0, argv[3]}};
-            task.spec.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
-            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-            task.spec.output_directory = root / "remote-output";
+            cspark::TableDefinition source({},cspark::raw_schema());source.object_uris={argv[3]};
+            const auto query=cspark::test::scan_query_fixture("hdfs_input",source);
+            const auto plan=cspark::compile_native_query(query,{{"hdfs_input",source}},1);
+            if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1 || !plan.stages.front().native_fragment)
+                throw std::runtime_error("HDFS cancellation fixture must compile to one native task");
+            task.spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+                task.spec.identity,root / "remote-output");
             task.files.resize(1);
             client.submit(incarnation, task);
             const auto marker = root / "cancel-rpc.started";
