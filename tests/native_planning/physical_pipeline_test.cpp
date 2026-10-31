@@ -110,6 +110,60 @@ void verify_fragment_local_ports(const TableCatalog &tables) {
     check(repeated,"fragment port fixture did not encode a materialized input");
 }
 
+NativeQuery global_finalize_query(const TableCatalog &tables, const std::string &source) {
+    auto query=test::scan_query_fixture(source,tables.at(source));
+    auto &block=query.native_blocks[0]; block.aggregation=true;
+    const auto value=test::query_column(query,1,"v");
+    const DataType decimal{TypeKind::Decimal,38,0};
+    block.aggregates={{"avg",{TypeKind::Double},{value}}, {"sum",decimal,{value}},
+        {"count",{TypeKind::BigInt},{value}}};
+    // An explicit declared boundary must remain a Cast node even when the
+    // owned reference has the same nominal type; Binder still returns HUGEINT.
+    BoundExpression checked{ExpressionKind::Cast,decimal,true};
+    checked.children={test::aggregate_reference(decimal,2)};
+    test::query_outputs(query,{{"mean",test::aggregate_reference({TypeKind::Double},1)},
+        {"total",std::make_shared<const BoundExpression>(checked)},
+        {"n",test::aggregate_reference({TypeKind::BigInt},3)}});
+    return query;
+}
+void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables) {
+    namespace p=physical;
+    auto build=build_native_physical_query(query,tables);
+    size_t closures=0;
+    for (const auto &entry:build.plan.plan().nodes()) {
+        if (entry.second->kind()!=p::PhysicalNodeKind::SingleRegion) continue;
+        const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+        if (node.parameters().semantic_families!=std::vector<std::string>{"global_aggregate_finalize"}) continue;
+        ++closures;
+        check(node.inputs().size()==1,"global finalization did not retain one complete input");
+        auto logical=build.session->copy_region(node.parameters().computation);
+        auto *aggregate=logical.root.get();
+        while (aggregate->type==duckdb::LogicalOperatorType::LOGICAL_PROJECTION) aggregate=aggregate->children[0].get();
+        const auto &types=aggregate->types;
+        check(std::find(types.begin(),types.end(),duckdb::LogicalType::HUGEINT)!=types.end(),
+            "global AVG/SUM no longer exercises a native wide intermediate");
+    }
+    check(closures==1,"global wide aggregate was not closed with its final projection");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));
+    auto partitions=p::lower_physical_partitions(prepared);
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind==p::PhysicalNodeKind::SingleRegion && request.selected_node) {
+            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*request.selected_node);
+            if (node.parameters().semantic_families==std::vector<std::string>{"global_aggregate_finalize"}) {
+                check(partitions.output({node.id(),0}).partitions==std::vector<uint32_t>{0},
+                    "global aggregate result is not Single");
+                auto spec=node.parameters(); spec.closure_reason+=" forged";
+                auto forged=request; forged.selected_node=std::make_shared<p::SingleRegionNode>(node.description(),spec);
+                bool rejected=false;
+                try { (void)encode_native_region(*build.session,forged); }
+                catch (const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"global aggregate accepted a changed finalization proof");
+            }
+        }
+        return encode_native_region(*build.session,request);
+    });
+}
+
 NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::string &source) {
     auto query = test::scan_query_fixture(source,tables.at(source));
     const auto scan = query.native_blocks.front();
@@ -1217,6 +1271,12 @@ int main() {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
+        const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
+        write(allnull,"(1,NULL),(2,NULL)");
+        write(wide_a,"(1,9223372036854775807),(2,NULL)");
+        write(wide_b,"(1,9223372036854775807)");
+        tables.emplace("allnull",TableDefinition({allnull},schema));
+        tables.emplace("wide",TableDefinition({wide_a,wide_b},schema));
         auto empty = TableDefinition({}, schema);
         empty.empty_source = true;
         tables.emplace("empty", empty);
@@ -1318,6 +1378,25 @@ int main() {
         test::verify_evaluation_demand_contracts();
         test::verify_grouping_input_contracts(tables);
         verify_nested_grouping_states(tables);
+        auto global=global_finalize_query(tables,"l");
+        verify_global_aggregate_finalize(global,tables);
+        scenarios.push_back({"global_finalize",global,
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM "+left});
+        scenarios.push_back({"global_finalize_allnull",global_finalize_query(tables,"allnull"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM read_parquet("+sql_string(allnull.string())+")"});
+        scenarios.push_back({"global_finalize_empty",global_finalize_query(tables,"empty"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM "+left+" WHERE false"});
+        scenarios.push_back({"global_finalize_wide",global_finalize_query(tables,"wide"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM read_parquet(["+
+                sql_string(wide_a.string())+","+sql_string(wide_b.string())+"])"});
+        auto final_cast=global; const DataType narrow{TypeKind::Decimal,1,0};
+        final_cast.native_blocks[0].projections[1].expression=cast_expression(
+            test::aggregate_reference({TypeKind::Decimal,38,0},2),narrow);
+        final_cast.native_blocks[0].output_schema[1].type=narrow;
+        auto undemanded_cast=final_cast; undemanded_cast.native_blocks[0].has_slice=true;
+        undemanded_cast.native_blocks[0].limit=0;
+        scenarios.push_back({"global_finalize_zero_demand",undemanded_cast,
+            "SELECT avg(v),sum(v)::DECIMAL(1,0),count(v) FROM "+left+" LIMIT 0"});
         auto compressed=compressed_aggregate_query(tables,"l");
         verify_compressed_aggregate(compressed,tables);
         scenarios.push_back({"compressed_aggregate",compressed,"SELECT channel,sum(amount) FROM (SELECT CASE WHEN k>1 THEN 'store_chan01' ELSE NULL END channel,v::DOUBLE amount FROM "+left+
@@ -1517,6 +1596,20 @@ int main() {
                 std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
                 check(actual==expected,"exchanged Broadcast probe differs from oracle");
                 std::cout<<"PASS Broadcast probe read "<<static_cast<int>(mode)<<std::endl;
+            }
+            {
+                bool oracle_failed=false,product_failed=false;
+                try { (void)rows(db,"SELECT avg(v),sum(v)::DECIMAL(1,0),count(v) FROM "+left); }
+                catch (const std::exception &error) {
+                    oracle_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
+                }
+                const auto plan=compile_native_query(final_cast,tables,3);
+                test::RegisteredCoordinator coordinator(root/"global-finalize-cast-error",{first.endpoint(),second.endpoint()});
+                try { (void)coordinator.execute(plan); }
+                catch (const std::exception &error) {
+                    product_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
+                }
+                check(oracle_failed && product_failed,"global finalization lost its checked final CAST error");
             }
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;

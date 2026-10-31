@@ -137,7 +137,8 @@ public:
         if (spec.reason == SingleRegionReason::ClosedNativeRegion &&
             (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
             spec.semantic_families == std::vector<std::string>{"grouping_sets_input"} ||
-            spec.semantic_families == std::vector<std::string>{"compressed_aggregate"})) {
+            spec.semantic_families == std::vector<std::string>{"compressed_aggregate"} ||
+            spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"})) {
             complete(node, context(ctx)); return;
         }
         if (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty())

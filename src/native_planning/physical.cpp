@@ -1071,6 +1071,8 @@ struct NativePlanningSession::Impl {
             return result;
         }
         if (auto private_state = build_private_states(op, draft, path)) return *private_state;
+        if (global_aggregate_finalize_family(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, false, true);
         if (compressed_aggregate_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, true);
         if (evaluation.closures.count(&op)) {
@@ -1356,6 +1358,8 @@ struct NativePlanningSession::Impl {
                         supported = closed_input(*body.root,true,true,true);
                     else if (spec.semantic_families == std::vector<std::string>{"compressed_aggregate"})
                         supported = compressed_aggregate_family(*body.root);
+                    else if (spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"})
+                        supported = global_aggregate_finalize_family(*body.root);
                 }
                 break;
             }

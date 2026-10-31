@@ -226,11 +226,56 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     return valid && private_type && compress && restore && closed_input(op, true, true);
 }
 
+// A global aggregate produces exactly one row, including on empty input.
+// Keep its native wide SUM and already-bound final projection together; no
+// wide value is published or recast at an intermediate materialization edge.
+bool global_aggregate_finalize_family(d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    if (op.type != K::LOGICAL_PROJECTION || op.children.size() != 1 || op.HasSideEffects()) return false;
+    auto *input = &op;
+    while (input->type == K::LOGICAL_PROJECTION && input->children.size() == 1) {
+        for (const auto &expression : input->expressions) if (expression->IsVolatile()) return false;
+        for (const auto &type : input->types) {
+            if (type == d::LogicalType::HUGEINT) continue;
+            try { (void)public_types({type}); }
+            catch (const std::invalid_argument &) { return false; }
+        }
+        input = input->children[0].get();
+    }
+    auto &aggregate = *input;
+    if (aggregate.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || aggregate.children.size() != 1) return false;
+    const auto &global = aggregate.Cast<d::LogicalAggregate>();
+    if (!global.groups.empty() || !global.grouping_functions.empty() || global.grouping_sets.size() > 1) return false;
+    try { (void)public_types(op.types); (void)public_types(aggregate.children[0]->types); }
+    catch (const std::invalid_argument &) { return false; }
+    bool wide_sum = false;
+    for (const auto &expression : aggregate.expressions) {
+        if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE || expression->IsVolatile()) return false;
+        if (expression->GetReturnType() != d::LogicalType::HUGEINT) {
+            try { (void)public_types({expression->GetReturnType()}); }
+            catch (const std::invalid_argument &) { return false; }
+            continue;
+        }
+        const auto &call = expression->Cast<d::BoundAggregateExpression>();
+        const auto name = call.Function().GetName().GetIdentifierName();
+        if ((name != "sum" && name != "sum_no_overflow") || call.GetChildren().size() != 1) return false;
+        const auto input_type = call.GetChildren()[0]->GetReturnType().id();
+        if (input_type != d::LogicalTypeId::TINYINT && input_type != d::LogicalTypeId::SMALLINT &&
+            input_type != d::LogicalTypeId::INTEGER && input_type != d::LogicalTypeId::BIGINT) return false;
+        wide_sum = true;
+    }
+    return wide_sum && closed_input(op, true, true);
+}
+
 p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
                              bool grouping_private_state = false, bool grouping_private_input = false,
-                             bool evaluation_domain = false, bool compression_domain = false) {
+                             bool evaluation_domain = false, bool compression_domain = false,
+                             bool aggregate_finalize_domain = false) {
+    require(!aggregate_finalize_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
+        !evaluation_domain && !compression_domain && global_aggregate_finalize_family(op)),
+        "unproven global aggregate finalization domain");
     require(!compression_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
         !evaluation_domain && compressed_aggregate_family(op)), "unproven compressed aggregate domain");
     require(!evaluation_domain || (!grouping && !grouping_private_state && !grouping_private_input && evaluation_closure(op)),
@@ -610,14 +655,16 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.semantic_families = {"evaluation_demand"};
         auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
         freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
-    } else if(private_grouping || compression_domain) {
+    } else if(private_grouping || compression_domain || aggregate_finalize_domain) {
         p::SingleRegionSpec spec;
         spec.reason=p::SingleRegionReason::ClosedNativeRegion;
         spec.computation=ref;
-        spec.closure_reason=compression_domain ? "native string compression aggregate and restore" :
+        spec.closure_reason=aggregate_finalize_domain ? "native global aggregate and final projection" :
+            compression_domain ? "native string compression aggregate and restore" :
             grouping_private_state ? "private native GroupingSets state cascade" :
             "complete native GroupingSets input domain";
-        spec.semantic_families={compression_domain ? "compressed_aggregate" :
+        spec.semantic_families={aggregate_finalize_domain ? "global_aggregate_finalize" :
+            compression_domain ? "compressed_aggregate" :
             grouping_private_state ? "grouping_sets_state" : "grouping_sets_input"};
         auto closed_node=std::make_unique<p::SingleRegionNode>(description,std::move(spec));
         freeze_computation(*closed_node);draft.add_node(std::move(closed_node));
