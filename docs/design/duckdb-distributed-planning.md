@@ -287,8 +287,8 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 | BoundPlan v1–v7 | 生产退役；reader/validator 与旧 lowering 仅属于测试 fixture |
 | 新编译请求 | 新版本/新 kind 明确区分 native-query 与 legacy-bound，不能修改旧版本含义 |
 | `BoundOperatorGraph`、自有表达式/RBO | 按行为迁移并退出生产新查询路径；旧输入必要转换集中在兼容入口 |
-| DatasetGraph | 保留分布式输出/端口及属性职责，逐步将 computation 换成原生片段引用 |
-| RDDGraph、Stage/Task | 保留分区、依赖、Attempt 和输出合同；增加片段 kind 需协商新协议 |
+| 旧 DatasetGraph | 已删除；物理输出/端口、DatasetId 和属性职责归 PhysicalPlan |
+| PhysicalRDDGraph、Stage/Task | 保留分区、依赖、Attempt 和输出合同；旧 RDDGraph 编译模型已删除，协议不变 |
 | LocalPlan | 旧任务读取/执行兼容；新原生片段不先降回 LocalPlan 再重新构建 DuckDB 图 |
 | `DuckDBPlan` | 保留 Worker-local factory 的生命周期边界，增加受控原生片段重建入口 |
 

@@ -69,7 +69,7 @@
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
 普通 NativeQuery 编译组合由 `cli/sql_execution.hpp/.cpp` 的 compile_native_query 提供，属于 cspark_entry；调用桥接 build、master 的初始广播选择/转换 optimizer/prepare/RDD/Stage，再以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。旧 `native_planning/stage.hpp`、split/stage/partial 直接 Stage 实现已删除，来源绑定只返回 NativeTaskSource。
 
-native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立历史/专用消费者仍有 LocalPlan/RDD/codec，不作为普通 Query/SQL 的后备。旧 RDD 编译器仅保留现有调用所需的 compile_rdd_graph；无消费者的 compile_rdd_boundaries、FragmentCompilation/FragmentBoundary 及专用边界收集分支已删除。详见[物理计划当前边界](../design/physical-plan.md)。
+native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立任务仍保留 LocalPlan/ExecutionPlan 编解码和执行合同；旧 DatasetGraph/RDDGraph、plan_rdds/compile_rdd_graph 及专用校验/边界收集实现已删除，不作为普通 Query/SQL 的后备。详见[物理计划当前边界](../design/physical-plan.md)。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
 不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
 `native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
@@ -138,7 +138,7 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 `native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 
-W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧 RDD/Stage 类型保留给独立历史/专用消费者；实现和验证范围仍归[物理计划设计](../design/physical-plan.md)。
+W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧图模型已退出，ExecutionPlan/Stage/Task 值继续用于实际派发和固定任务夹具；实现和验证范围仍归[物理计划设计](../design/physical-plan.md)。
 
 W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，只使用 DuckDB 类型值及无损边界编码，不创建连接或执行算子。 Union 分支的 BranchProjection/Concatenate 是同一所选物理节点的显式片段展开；阶段标记仅在编译期请求和 trace 中存在，分支完整 Schema 与投影后中间 Schema 分开，不新增 Worker wire 格式或调度状态。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。生产入口已切换，细节、源码对照与验证范围归[物理计划设计](../design/physical-plan.md)。
 
@@ -294,11 +294,11 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 ## Dataset/RDD 框架收敛
 
-`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 导出 NativeQuery，经 native_planning 的统一 Binder/Planner/Optimizer 构造分布式 PhysicalPlan，再由 master 展开 RDD/Stage/Task；SourceBinding 独立承载来源元数据。旧 PG 图适配、BoundPlan codec、关系优化/lowering 及其私有头文件和测试库均已删除。生产不提供历史保存查询的执行边界。既有 LocalPlan/ExecutionPlan/Task 值及 Worker 读取契约继续保留，不因此改变输出选择或 Attempt 权威。
+`plan/rdd.hpp` 定义生产 `PhysicalRDDGraph`、固定来源切片、逐端口读取及依赖域；共享 `DependencyKind` 保留。DatasetId 是物理输出身份，Dataset/RDD/Stage/Task 职责继续存在。旧 DatasetGraph/RDDGraph 及 LocalPlan Stage 编译器已清退，正常 PG 导出 NativeQuery，经 DuckDB LP、PhysicalPlan，再由 master 展开 PhysicalRDD/Stage/Task；SourceBinding 独立承载来源元数据。ExecutionPlan/Task 和独立 LocalPlan 读取合同不变，输出选择、Attempt 及恢复权威不变。
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
-`plan/rdd.hpp::rdd_field_origins` 是既有 RDD 的纯字段来源推导，不包含分发策略或角色实现。旧属性满足及 Exchange 复用选择已在 W07 删除；新 `physical_rdd.cpp` 只具体化 Prepared 的显式布局，旧 `rdd.cpp` 仅落实独立 Dataset 消费者已声明的输入。见[物理计划设计](../design/physical-plan.md)。
+`master/planning/source_partitions.cpp` 保留显式来源分区 helper，供专用合同/扫描测试使用；生产固定范围 provider 仍归 `physical_rdd.cpp`。`master/planning/dataset.cpp` 中的运行中 AQE 变换及 `plan/typed_execution.cpp` 的 ExecutionPlan 校验继续保留。旧字段来源追踪只服务已退役图校验，已随图校验删除。见[物理计划设计](../design/physical-plan.md)。
 
 旧关系规划器的估计接口与独立测试模型已删除。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
 

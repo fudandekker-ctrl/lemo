@@ -4,15 +4,9 @@
 
 ## 原生规划与类型化执行图
 
-`plan/dataset.hpp` 定义 Dataset、DatasetOperator 和 DatasetGraph，保存表式数据身份、Schema、固定来源及数据转换。Dataset 不保存执行分区、Task 或 Attempt。输入的 Preserve/Hash/Gather/Broadcast 是分布要求，不是已经展开的父分区或物理块。
+正常查询由 NativeQuery 经 DuckDB LogicalPlan 构造 PhysicalPlan，再通过 `master/planning/physical_rdd.cpp` 和 `physical_stages.cpp` 展开为 ExecutionPlan。`plan/rdd.hpp` 的 PhysicalRDDGraph 保存已选物理输出的分区、来源切片与窄/宽依赖，不重新构造 LocalPlan 或选择分布策略。
 
-`plan/rdd.hpp` 定义 RDD、RDDOperator、RDDDependency 和 RDDExchange。RDD 保存执行分区、源 Split、记录描述和对应 Dataset 身份；依赖保存父 RDD 与子分区映射。算子和类型仍使用既有 LocalPlan，不增加 SQL 支持范围。
-
-生产查询由 NativeQuery 进入 `native_planning`，直接生成原生 Stage/Task 图。`build_bound_dataset` / `build_logical_dataset` 仅属于旧规划测试；独立 Dataset/RDD API 与类型化 Stage 构造仍保留，框架职责收敛不属于此次 SQL Task 删除。源文件分组及行组范围只在 `master/planning/rdd.cpp` 中生成；修改执行并行度无需修改 Dataset 图。`build_bound_rdds` / `build_logical_rdds` 是同一链路的组合入口，不是另一种模型。
-
-旧 `PartitionedDataset`、v1/v2 双形态图及旧图编译器已移除；当前类型化 ExecutionPlan 继续按已支持格式读取；历史 SQL Task 及其执行计划不再解码，也不恢复旧 Dataset 编译路径。
-
-StagePlanner 沿 RDD 窄依赖组织计算，仅在 Exchange 与结果处形成阶段，不按 Join、Aggregate、多输出或语义验收切 Stage。多个父分区在任务内先分别执行，再按袋语义合并，不能把其原始输入拼在一起改变分区计算域。不同 Task 的分区映射可产生不同片段形状，以任务片段覆盖 Stage 默认片段，输出端口、Schema 和 required 契约必须一致。
+旧 DatasetGraph/RDDGraph、plan_rdds、compile_rdd_graph 及其 StagePlanner 已删除。来源显式分区 helper 保留于 `master/planning/source_partitions.cpp`，不再通过旧逻辑图注入生产查询。ExecutionPlan、Stage/Task、逐端口 Schema、输入块覆盖和任务级片段覆盖保持原合同；LocalPlan 继续作为独立任务的受支持计算描述。测试用固定 ExecutionPlan 表达多端口、共享读取及故障合同，不再维护测试规划器。
 
 Worker 的 `execute_local_output` 直接通过固定 DuckDB 查询和批次回调执行任务内子树，
 表达式可失败本身不要求另起查询或插入私有 Parquet 屏障。任务输出、广播/共享缓存、
@@ -27,7 +21,7 @@ Shuffle、spill 和最终结果的用途应分别说明，不能把所有物化�
 
 Auto 的非等值 Inner/Cross Join 可广播经全局 Aggregate 证明至多一行的左输入，并保留另一侧分区；Single属性本身不构成标量证明。物理片段镜像输入与表达式绑定以保留现有右侧完整Broadcast合同。Cross Join裁列保留条件和checked表达式；边界与证据见[Q23标量广播](../../work-items/q23-scalar-cross-broadcast.md)。
 
-Gather 表达的完整域要求可以由已有分布满足，保存图不要求保留 Gather 标签。`typed_execution.cpp` 在匹配/窗口算子处接受单个消费者 Task 的完整读取：Gather/Broadcast 继续核对完整发布块；无 Exchange 的 Narrow 必须精确读取同一生产 Stage/端口的全部输出块且无重复；Source 在唯一消费者 Task 中读取该端口声明的完整固定输入域时也可满足完整域；该证明不推导来源 RDD 分布。混合 Gather/Narrow 逐端口检查，普通单文件或单任务不构成来源 Single 证明；未满足完整域的算子仍须分区键证明，后续完整覆盖和 DAG 校验保留。StagePlanner 继续沿已有物化路径保护单分区计算：Keyed算子RDD只有一个分区时，即使Gather已变成Narrow，也不将其计算克隆进多分区消费者Stage。该修复不改变 wire 版本，反例及验收见[既有失败修复](../../work-items/existing-five-failures.md)。
+Gather 表达的完整域要求可以由已有分布满足，保存图不要求保留 Gather 标签。`typed_execution.cpp` 在匹配/窗口算子处接受单个消费者 Task 的完整读取：Gather/Broadcast 继续核对完整发布块；无 Exchange 的 Narrow 必须精确读取同一生产 Stage/端口的全部输出块且无重复；Source 在唯一消费者 Task 中读取该端口声明的完整固定输入域时也可满足完整域；该证明不推导来源 RDD 分布。混合 Gather/Narrow 逐端口检查，普通单文件或单任务不构成来源 Single 证明；未满足完整域的算子仍须分区键证明，后续完整覆盖和 DAG 校验保留。生产 PhysicalPlan 的要求/保证及 PhysicalRDD 域校验继续保护完整域计算；单分区不是将完整计算克隆进多分区消费者的许可。该修复不改变 wire 版本，反例及验收见[既有失败修复](../../work-items/existing-five-failures.md)。
 
 普通已支持聚合可选择 partial/merge；complete-only、DISTINCT 与统计函数保留完整组。`supports_partial_merge` 表示当前实现是否具备正确合并状态，不能把均值、方差等最终标量直接相加。多键和多参数 COUNT 的状态布局保留全部键及正确偏移。
 

@@ -189,8 +189,8 @@ PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
 | 实际提交与来源解析 | runtime 的 run 首次创建 session；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Session::execute 先 refresh 再 submit_cursor_plan；[query_service.cpp](../../src/master/query/query_service.cpp) 的 execute_query 调用 plan_resolver。正常部署由 [cli/cluster.cpp](../../src/cli/cluster.cpp) 注入鉴权及固定来源解析，再调用 lower_bound_plan；master 不依赖 frontend 重新编译 SQL |
 | 关系图到已选分布要求 | `master/planning/bound_plan.cpp`（已删除的历史实现） 的 v4 入口委托 plan_bound_graph；`relational_optimizer.cpp`（已删除的历史实现） 拥有有界关系改写，`relational.cpp`（已删除的历史实现） 分开纯物理决策与来源核对/片段构造；`graph_builder.hpp`（已删除的历史实现） 将局部计算与 DatasetInput 组装为 DatasetGraph |
 | 聚合的当前物理展开 | `bound_aggregation.cpp`（已删除的历史实现） 的 append_aggregation 构造参数验收、partial/merge、COUNT 归一化和 HAVING/投影。v4 当前对至多一个分组表达式且含聚合状态的节点走此分支；其他分组图在 relational.cpp 中选择完整组 Hash 或 Gather，不应误报为统一的 partial/final 规划 |
-| Dataset 到 RDD | [rdd.cpp](../../src/master/planning/rdd.cpp) 的 plan_rdds 根据已选 DataDistribution 生成分区域、Narrow/Hash/Gather/Broadcast 依赖与 RDDExchange，源读取在此拆分；现有相同 Exchange 复用是已实现资产，不等于已支持物化 CTE |
-| RDD 到 Stage/Task | [compute_graph.cpp](../../src/master/planning/compute_graph.cpp) 的 compile_rdd_graph/StagePlanner 从依赖及结果根构造 Stage，沿窄依赖组织片段、展开分区读取；[plan.hpp](../../include/cspark/plan/plan.hpp) 同时允许 Stage 模板和 PlanTask::local_plan 覆盖，不能假设所有 Task 片段形状相同 |
+| Dataset 到 RDD | `master/planning/rdd.cpp`（已删除的历史实现） 的 plan_rdds 根据已选 DataDistribution 生成分区域、Narrow/Hash/Gather/Broadcast 依赖与 RDDExchange，源读取在此拆分；现有相同 Exchange 复用是已实现资产，不等于已支持物化 CTE |
+| RDD 到 Stage/Task | `master/planning/compute_graph.cpp`（已删除的历史实现） 的 compile_rdd_graph/StagePlanner 从依赖及结果根构造 Stage，沿窄依赖组织片段、展开分区读取；[plan.hpp](../../include/cspark/plan/plan.hpp) 同时允许 Stage 模板和 PlanTask::local_plan 覆盖，不能假设所有 Task 片段形状相同 |
 | 定义到运行绑定 | [typed_execution.cpp](../../src/plan/typed_execution.cpp) 的 plan_task_spec 选择 Task 覆盖或 Stage 模板；[coordinator.cpp](../../src/master/query/coordinator.cpp) 组织 DAG/调度，并通过 OutputTracker 为生产者引用绑定当前有效输出。Attempt、位置、预留和重试仍属于运行管理，不写回关系定义 |
 | Worker 到 DuckDB | [worker.cpp](../../src/worker/worker.cpp) 的 WorkerNode::execute → [task_execution.cpp](../../src/worker/task_execution.cpp) → [fragment_execution.cpp](../../src/worker/fragment_execution.cpp) → [local_plan.cpp](../../src/worker/local_plan.cpp)；本地构造 DuckDB 逻辑对象后由 [native_plan.cpp](../../src/executor/native_plan.cpp) 的 DuckDBExecutor::query 调用 PendingQuery 执行，输出仍受本任务 Schema、布局与发布契约约束 |
 
@@ -290,7 +290,7 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 
 验收应同时检查结构关联和实际结果；原始 TPC-DS SQL/来源类型保持，现有 27/99 仅作为旧制品回归基线。源码对照不能替代未来实现后的聚焦测试、范围回归和原始 99 条验收。
 
-**Join→Project 首批实现（基线 e16e308）：** `relational_planning.hpp`（已删除的历史实现） 的 RelationalBinding 记录输出 Schema、字段坐标及直接列输出的输入身份；计算表达式只有结果字段映射，不伪称输入恒等别名。compile_bound_graph 沿用 plan_bound_graph→plan_rdds，读取 RDD.dataset_id；[compute_graph.cpp](../../src/master/planning/compute_graph.cpp) 的同一个 StagePlanner 在 collect/leaf 时记录 RDD→实际局部节点边界，过滤未进入最终计划的临时 Stage，并分别保留每个 Task 的坐标。模板复用与任务覆盖使用真实片段，Narrow 合并可以有多个副本及 UnionAll 边界。
+**Join→Project 首批实现（基线 e16e308）：** `relational_planning.hpp`（已删除的历史实现） 的 RelationalBinding 记录输出 Schema、字段坐标及直接列输出的输入身份；计算表达式只有结果字段映射，不伪称输入恒等别名。compile_bound_graph 沿用 plan_bound_graph→plan_rdds，读取 RDD.dataset_id；`master/planning/compute_graph.cpp`（已删除的历史实现） 的同一个 StagePlanner 在 collect/leaf 时记录 RDD→实际局部节点边界，过滤未进入最终计划的临时 Stage，并分别保留每个 Task 的坐标。模板复用与任务覆盖使用真实片段，Narrow 合并可以有多个副本及 UnionAll 边界。
 
 `relational.cpp`（已删除的历史实现） 组合这些关联并核对 Schema、端口、字段身份以及 Join/Project 的直接子输入引用；同类型相反来源不能仅靠 Schema 相同通过。未对应逻辑绑定的聚合状态等物理中间结果不标逻辑节点。每项关联只代表某个 Task 内的局部值或输入，不能推断整个逻辑关系已物化。正常 lower_bound_plan 的 v4 分支先编译/校验再返回原 ExecutionPlan；需要编译诊断的 master 调用者可保留 RelationalCompilation，普通入口在返回后不持久保留该附带信息。因此本切片没有接入运行时 AQE 重规划、generation/Attempt 绑定或跨恢复逻辑身份，也没有改变公共 wire、PG/Worker、计划编码和调度权威。逻辑/物理仍复用 LocalPlan 存储，后续独立类型演进继续按实际需求处理。当前实现与最终验证统一见本轮记录。
 

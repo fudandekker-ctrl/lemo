@@ -42,7 +42,7 @@ if(NOT APPLE)
 endif()
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_storage_base cspark_transport)
-cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp
+cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp
   src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_query_plan cspark_protocol)
 
@@ -74,7 +74,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
 cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
-  src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
+  src/master/planning/dataset.cpp src/master/planning/source_partitions.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
     src/master/query/result_cursor.cpp

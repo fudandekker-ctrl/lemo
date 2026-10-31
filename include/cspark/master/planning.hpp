@@ -1,7 +1,6 @@
 #pragma once
 #include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/logical.hpp"
-#include "cspark/plan/rdd.hpp"
 #include "cspark/plan/native_scan.hpp"
 #include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
@@ -82,7 +81,4 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes = 128ULL * 1024 * 1024, uint64_t open_cost_bytes = 4ULL * 1024 * 1024,
     const std::map<std::string, TableStatistics> &file_statistics = {});
-// Historical Dataset inputs are expanded without property selection or reuse.
-RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
-ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark

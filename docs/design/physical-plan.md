@@ -963,7 +963,7 @@ W00/W01 的退出标准是全部概念和目录定义完整，而不是所有节
 | `distribution.cpp::native_distribution_requirements/native_partitioned_group_key` 与 Dataset 双重满足判断 | W02 值适配 + W03 唯一合同准备 | 无两套相互独立的满足/策略权威；独立结构校验可保留 |
 | `stage.cpp::native_hash_join_stages` | W04/W05 | 普通生产调用退出，不能在某些 Join 形状下继续绕过物理图 |
 | `dataset.cpp::prepare_dataset_physical/prepare_exchange_reuse` | W03 唯一 prepare | 替换旧图依赖；复用未恢复可删除入口，不为其保存旧图 |
-| `rdd.cpp::plan_rdds`、`compute_graph.cpp::compile_rdd_graph` | W04/W05 | 只接受带来源映射的派生产物；不能从旧逻辑图重新做物理选择 |
+| 旧 `plan_rdds` / `compile_rdd_graph` | physical_rdd.cpp / physical_stages.cpp | 旧图模型与编译器已删除；只展开 Prepared 的显式物理布局 |
 | `compile_native_query` 直接产 ExecutionPlan | W02 构建接口 + W06 组合入口 | 统一委托新链或删除旧签名，raw SQL 不能成为另一条分布式路径 |
 | 原生 AQE Inspector/任务图改写入口 | W07 断开/后续恢复 | 不能接受新图后仍只修改任务图、绕过新物理权威；暂不接入允许，无需本次恢复 |
 

@@ -104,7 +104,7 @@ def main():
                 pending.append(ROOT / "include" / name)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
-    for name in ("src/master/planning/compute_graph.cpp", "src/master/planning/output.cpp", "src/worker/fragment_execution.cpp"):
+    for name in ("src/master/planning/physical_stages.cpp", "src/master/planning/output.cpp", "src/worker/fragment_execution.cpp"):
         source = ROOT / name
         text = source.read_text()
         if re.search(r"(?:\.|->)legacy\b|\blocal_sql\b", text):

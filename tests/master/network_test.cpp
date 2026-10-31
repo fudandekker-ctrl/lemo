@@ -1,3 +1,5 @@
+// Read the platform declaration before DuckDB defines its internal __restrict macro.
+#include <spawn.h>
 #include "../task_plan_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
@@ -13,7 +15,6 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
-#include "cspark/plan/dataset.hpp"
 #include "cspark/table/table.hpp"
 
 #include <arpa/inet.h>
@@ -27,7 +28,6 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
-#include <spawn.h>
 #include <poll.h>
 #include <sstream>
 #include <set>

@@ -9,7 +9,6 @@
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/local_plan.hpp"
-#include "typed_graph_fixture.hpp"
 #include "cspark/executor/executor.hpp"
 #include <algorithm>
 #include <array>
@@ -86,36 +85,6 @@ ExecutionPlan fixture(const std::vector<fs::path> &left, const fs::path &right) 
     ExecutionPlan plan; plan.partition_count=1; plan.partition_rule=PartitionRule::FileRoundRobin;
     plan.stages={a,b,c,d}; plan.result_stage=3; plan.result_port=7; return plan;
 }
-RDDGraph graph_fixture(const std::vector<fs::path> &left,const fs::path &right) {
-    const auto manual=fixture(left,right);
-    const auto schema=manual.stages[0].local_plan->inputs[0].schema;
-    auto dataset=[&](uint32_t id,Schema fields,std::vector<uint32_t> partitions) {
-        RDD d;d.id=id;d.schema=std::move(fields);d.partitions=std::move(partitions);return d;
-    };
-    auto a=dataset(10,schema,{0,1}),b=dataset(20,schema,{0});
-    for(size_t i=0;i<left.size();++i)a.source_partitions.push_back({static_cast<uint32_t>(i),{{left[i],{}}}});
-    b.source_partitions={{0,{{right,{}}}}};
-    auto filter=*manual.stages[1].local_plan;
-    LocalPlanNode f;f.id=2;f.kind=LocalNodeKind::Filter;f.children={1};f.schema=schema;
-    // Keep all fixture rows; this exercises a separate narrow Filter definition.
-    f.predicate=boolean_expression(ExpressionKind::Or,{null_test_expression(column(0,schema[0]),false),
-        comparison_expression(">=",column(0,schema[0]),integer_expression(0))});
-    filter.nodes.push_back(f);filter.outputs[0].node=2;
-    RDDOperator fo;fo.id=1;fo.local_plan=filter;fo.inputs={{10,DependencyKind::Narrow,4,{},0}};fo.outputs={{10,11}};
-    auto project=*manual.stages[0].local_plan;
-    LocalPlanNode p;p.id=3;p.kind=LocalNodeKind::Project;p.children={1};p.schema=schema;
-    p.expressions={column(0,schema[0]),column(0,schema[1])};project.nodes.push_back(p);project.outputs[0].node=3;
-    RDDOperator po;po.id=2;po.local_plan=project;po.inputs={{11,DependencyKind::Narrow,4,{},0}};po.outputs={{10,12},{11,13}};
-    RDDOperator jo;jo.id=3;jo.local_plan=*manual.stages[2].local_plan;
-    jo.inputs={{12,DependencyKind::HashExchange,2,{},20},{20,DependencyKind::HashExchange,3,{},21}};jo.outputs={{6,30}};
-    RDDOperator ag;ag.id=4;ag.local_plan=*manual.stages[3].local_plan;ag.inputs={{30,DependencyKind::Narrow,8,{},0}};ag.outputs={{7,40}};
-    RDDGraph graph;graph.result_rdd=40;
-    graph.rdds={a,b,dataset(11,schema,{0,1}),dataset(12,schema,{0,1}),
-        dataset(13,project.nodes[1].schema,{0,1}),dataset(30,manual.stages[2].local_plan->nodes.back().schema,{0,1,2}),
-        dataset(40,manual.stages[3].local_plan->nodes.back().schema,{0,1,2})};
-    graph.operators={fo,po,jo,ag};graph.exchanges={{20,12,ExchangeKind::Hash,3,17},{21,20,ExchangeKind::Hash,3,17}};
-    return graph;
-}
 void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,const fs::path &b,const fs::path &right,bool duplicate_right=false) {
     const auto right_input=duplicate_right?"["+sql_string(right.string())+","+sql_string(right.string())+"]":sql_string(right.string());
     const auto reference="SELECT l.k, SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+right_input+") r ON l.k=r.k GROUP BY l.k";
@@ -123,69 +92,48 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
 
-// Explicit test graph: both branches consume one selected Exchange. This
-// fixture does not ask the retired Dataset planner to discover reuse or
-// infer that a later distribution requirement is already satisfied.
-RDDGraph shared_diamond_rdds(const DatasetGraph &data, const ScanPlanningOptions &scan, bool narrow_result) {
-    auto graph = plan_rdds(data,3,scan);
-    const auto shared = graph.operators[1].inputs[0].exchange;
-    const auto duplicate = graph.operators[2].inputs[0].exchange;
-    graph.operators[2].inputs[0].exchange = shared;
-    graph.exchanges.erase(std::remove_if(graph.exchanges.begin(),graph.exchanges.end(),
-        [&](const auto &exchange) { return exchange.id == duplicate; }),graph.exchanges.end());
-    if (narrow_result) {
-        for (auto &input : graph.operators.back().inputs) {
-            const auto id = input.exchange;
-            graph.exchanges.erase(std::remove_if(graph.exchanges.begin(),graph.exchanges.end(),
-                [&](const auto &exchange) { return exchange.id == id; }),graph.exchanges.end());
-            input.kind = DependencyKind::Narrow; input.exchange = 0;
-        }
+// Fixed runtime fixture: two ports read disjoint pieces of one selected Exchange.
+// This describes one test topology and performs no planning or optimization.
+ExecutionPlan diamond_plan(const fs::path &a,const fs::path &b) {
+    const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+    LocalPlan source;source.inputs={{0,schema}};
+    LocalPlanNode input;input.schema=schema;source.nodes={input};source.outputs={{0,0,true},{9,0,true}};
+    auto producer=typed(0,source);producer.exchanges={{20,0,ExchangeKind::Hash,3,17}};
+    for(const auto &file:{a,b}) {
+        PlanTask task;task.id=producer.tasks.size();task.inputs={{file,{}}};
+        task.input_ports={{0,{0},PartitionReadKind::Source,0}};
+        task.output_ports={{0,OutputLayout::Hash,3,0,17},{9,OutputLayout::Single,1,0,0}};
+        producer.tasks.push_back(task);
     }
-    validate_rdd_graph(graph);
-    return graph;
+    LocalPlan local;local.inputs={{0,schema},{1,schema}};
+    auto right=input;right.id=1;right.input_port=1;
+    LocalPlanNode inputs;inputs.id=2;inputs.kind=LocalNodeKind::UnionAll;inputs.children={0,1};inputs.schema=schema;
+    local.nodes={input,right,inputs};
+    for(uint32_t branch=0;branch<2;++branch) {
+        LocalPlanNode filter;filter.id=3+branch;filter.kind=LocalNodeKind::Filter;filter.children={2};filter.schema=schema;
+        filter.predicate=comparison_expression(branch?"<=":">=",column(0,schema[0]),integer_expression(branch?2:1));
+        local.nodes.push_back(filter);
+    }
+    LocalPlanNode united;united.id=5;united.kind=LocalNodeKind::UnionAll;united.children={3,4};united.schema=schema;
+    local.nodes.push_back(united);local.outputs={{0,5,true}};
+    auto consumer=typed(1,local);
+    for(uint32_t bucket=0;bucket<3;++bucket) {
+        PlanTask task;task.id=bucket;
+        for(uint32_t port=0;port<2;++port) {
+            PlanInputPort read{port,{},PartitionReadKind::Shuffle,20};read.read_group=0;
+            read.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ProducerPartition{0,port,bucket,0}});
+            task.input_ports.push_back(read);
+        }
+        task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks.push_back(task);
+    }
+    ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);return plan;
 }
-
 void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server,
     const fs::path &a,const fs::path &b) {
-    const auto data=diamond_fixture(a,b);
-    const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
-    require(local_rows==14,
-        "multi-file local UnionAll lost an input");
-    ScanPlanningOptions scan;scan.max_partition_bytes=1;
-    const auto rdds=shared_diamond_rdds(data,scan,true);
-    require(rdds.exchanges.size()==1 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange &&
-        std::all_of(rdds.operators.back().inputs.begin(),rdds.operators.back().inputs.end(),
-            [](const auto &input){return input.kind==DependencyKind::Narrow;}),
-        "explicit shared Exchange fixture has unexpected dependencies");
-    for(bool other_source:{false,true}) {
-        auto distinct=data;
-        if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
-        else distinct.operators[2].inputs[0].key_field=18;
-        const auto separate=plan_rdds(distinct,3,scan);
-        require(separate.exchanges.size()==4 && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
-            "different RDD output or Hash key shared an Exchange");
-    }
-    for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
-        auto repeated=data;
-        for(size_t branch=1;branch<3;++branch) {
-            repeated.operators[branch].inputs[0].distribution=distribution;
-            repeated.operators[branch].inputs[0].key_field=0;
-        }
-        const auto shared_layout=plan_rdds(repeated,3,scan);
-        require(shared_layout.exchanges.size()==4 && shared_layout.operators[1].inputs[0].exchange!=shared_layout.operators[2].inputs[0].exchange,
-            "explicit non-Hash requirements were unexpectedly rewritten");
-    }
-    const auto fused_plan=compile_rdd_graph(shared_diamond_rdds(data,scan,true));
-    require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
-    {
-        cspark::test::RegisteredCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
-        const auto result=coordinator.execute(fused_plan);
-        require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
-            "two reads of one Exchange in a fused Stage lost multiplicity");
-    }
-    const auto diamond=compile_rdd_graph(rdds);
-    const auto baseline=compile_rdd_graph(shared_diamond_rdds(data,scan,false));
-    require(diamond.stages.size()==2 && baseline.stages.size()==4,"explicit narrow and wide diamond fixtures have unexpected Stages");
+    const auto diamond=diamond_plan(a,b);
+    auto missing_group=diamond;missing_group.stages.back().tasks.front().input_ports.back().read_group.reset();
+    bool rejected=false;try{validate_plan(missing_group);}catch(const std::exception &){rejected=true;}
+    require(rejected,"incomplete cloned dependency accepted");
     const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
     require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
     const auto wire=encode_plan(diamond,"diamond");
@@ -280,6 +228,22 @@ int main(int argc, char **argv) {
             try{validate_plan(invalid);}catch(const std::invalid_argument &e){rejected=std::string(e.what()).find("global operator")!=std::string::npos;}
             require(rejected,"distributed per-partition sort was accepted as global ordering");
         }
+        {
+            auto deep=*plan.stages[1].local_plan;
+            const auto schema=deep.inputs.front().schema;uint32_t previous=deep.nodes.front().id;
+            for(uint32_t level=2;level<=65;++level) {
+                LocalPlanNode project;project.id=level;project.kind=LocalNodeKind::Project;project.children={previous};project.schema=schema;
+                for(const auto &field:schema)project.expressions.push_back(column(0,field));
+                deep.nodes.push_back(project);previous=level;
+            }
+            LocalPlanNode united;united.id=66;united.kind=LocalNodeKind::UnionAll;united.children={previous,previous};united.schema=schema;
+            deep.nodes.push_back(united);deep.outputs={{0,66,true}};std::reverse(deep.nodes.begin(),deep.nodes.end());
+            auto stage=typed(0,deep);
+            for(const auto &file:{a,b}) {PlanTask task;task.id=stage.tasks.size();task.inputs={{file,{}}};task.input_ports={{4,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks.push_back(task);}
+            ExecutionPlan repeated;repeated.stages={stage};repeated.result_stage=0;repeated.result_port=0;validate_plan(repeated);
+            const auto wire=encode_plan(repeated,"deep");const auto restored=decode_plan(wire,"deep");
+            require(encode_plan(restored,"deep")==wire && restored.stages[0].local_plan->nodes.size()==66,"deep DAG roundtrip changed repeated child identity");
+        }
         const auto encoded=encode_plan(plan,"roundtrip");
         require(encoded.find("CSPARK_EXECUTION_PLAN 3")==0 && encode_plan(decode_plan(encoded,"roundtrip"),"roundtrip")==encoded,"plan v3 roundtrip");
         auto rejects=[&](const std::function<void(ExecutionPlan &)> &change) {
@@ -302,98 +266,6 @@ int main(int argc, char **argv) {
         }
         diamond_execution(db,root,server,a,b);
 
-        {
-            auto data=diamond_fixture(a,b);
-            // Explicitly retain both result exchanges; no automatic layout
-            // satisfaction or Exchange equivalence is requested.
-            const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
-            require(local_rows==14,
-                "multi-file local UnionAll lost an input");
-            ScanPlanningOptions scan;scan.max_partition_bytes=1;
-            const auto rdds=shared_diamond_rdds(data,scan,false);
-            require(rdds.exchanges.size()==3 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange,
-                "explicit wide diamond lost its selected shared Exchange");
-            for(bool other_source:{false,true}) {
-                auto distinct=data;
-                if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
-                else distinct.operators[2].inputs[0].key_field=18;
-                const auto separate=plan_rdds(distinct,3,scan);
-                require(separate.exchanges.size()==4 && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
-                    "different RDD output or Hash key shared an Exchange");
-            }
-            for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
-                auto repeated=data;
-                for(size_t branch=1;branch<3;++branch) {
-                    repeated.operators[branch].inputs[0].distribution=distribution;
-                    repeated.operators[branch].inputs[0].key_field=0;
-                }
-                const auto shared_layout=plan_rdds(repeated,3,scan);
-                require(shared_layout.exchanges.size()==4 && shared_layout.operators[1].inputs[0].exchange!=shared_layout.operators[2].inputs[0].exchange,
-                    "explicit non-Hash requirements were unexpectedly rewritten");
-            }
-            const auto fused_plan=compile_rdd_graph(shared_diamond_rdds(data,scan,true));
-            require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
-            {
-                cspark::test::RegisteredCoordinator coordinator(root/"diamond-no-satisfaction-fused",{server.endpoint()});
-                const auto result=coordinator.execute(fused_plan);
-                require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
-                    "two reads of one Exchange in a fused Stage lost multiplicity");
-            }
-            const auto diamond=compile_rdd_graph(rdds);
-            require(diamond.stages.size()==4,"diamond-no-satisfaction did not share its Exchange producer");
-            const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
-            require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond-no-satisfaction lost multi-output producer partitions");
-            const auto wire=encode_plan(diamond,"diamond-no-satisfaction");
-            require(encode_plan(decode_plan(wire,"diamond-no-satisfaction"),"diamond-no-satisfaction")==wire,"diamond-no-satisfaction roundtrip changed shared dependencies");
-            for(bool loss:{false,true}) {
-                bool removed=false;SchedulingHooks hooks;
-                hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
-                    if(loss && id.stage_id!=shared->id && !removed) {
-                        const auto key=remote_task_key({id.query_id,shared->id,0,0});
-                        require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/
-                            output_file_name(TaskOperation::LocalPlan,0,0)),"cannot remove shared diamond output");
-                        removed=true;
-                    }
-                    return true;
-                };
-                const auto job=root/(loss?"diamond-no-satisfaction-loss":"diamond-no-satisfaction");
-                std::string query;
-                {
-                    cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
-                    const auto result=coordinator.execute(diamond);
-                    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
-                    const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
-                    const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
-                    require(db.query("WITH actual AS MATERIALIZED ("+actual+"), expected AS MATERIALIZED ("+expected+") "
-                        "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL "
-                        "(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"diamond-no-satisfaction lost branch multiplicity or NULL semantics");
-                    size_t original=0,repaired=0;
-                    for(const auto &attempt:coordinator.attempts())if(attempt.identity.stage_id==shared->id) {
-                        if(attempt.identity.attempt_id==0)++original;
-                        else {require(attempt.identity.task_id==0 && attempt.identity.attempt_id==1,"shared loss recomputed an unaffected partition");++repaired;}
-                    }
-                    require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
-                }
-                const auto checkpoint=live_plan_diagnostics(job,query);
-                require(encode_plan(checkpoint.plan,"diamond-no-satisfaction")==wire && fs::is_regular_file(job/"result.parquet"),
-                    "diamond-no-satisfaction repair changed the saved graph or lost publication");
-            }
-        }
-        {
-            auto multiple = plan;
-            auto &stage = multiple.stages.back();
-            stage.local_plan->outputs.push_back({99,stage.local_plan->outputs.front().node,true});
-            for (auto &task : stage.tasks) { auto port = task.output_ports.front(); port.port = 99; task.output_ports.push_back(port); }
-            const auto before = encode_plan(multiple,"multiple-required");
-            bool rejected = false;
-            try { plan_table_output(multiple,stage_output_schema(stage,plan.result_port)); }
-            catch (const std::invalid_argument &) { rejected = true; }
-            require(rejected && encode_plan(multiple,"multiple-required") == before,
-                "table planning discarded required roots or changed a rejected plan");
-        }
-        // Table output is a purpose of the existing partition tasks, not a
-        // SQL computation or a new Gather Stage. Preserve target IDs and NULL
-        // acceptance independently of inferred fragment nullability.
         for (bool loss : {false,true}) {
             auto writing = plan;
             auto target = stage_output_schema(plan.stages.back(),plan.result_port);
@@ -490,20 +362,6 @@ int main(int argc, char **argv) {
             const auto diagnostics=live_plan_diagnostics(job,query);
             require(diagnostics.plan.result_port==7 && fs::is_regular_file(job/"result.parquet"),"typed query lost ports or result");
         }
-        auto graph=graph_fixture({a,b},r);
-        auto automatic=compile_rdd_graph(graph);
-        require(automatic.stages.size()==3,"Narrow Join/Aggregate must share a Stage");
-        size_t fused=0,multiple=0;
-        for(const auto &stage:automatic.stages) {
-            bool join=false,aggregate=false,filter=false,project=false;
-            for(const auto &node:stage.local_plan->nodes) {
-                join|=node.kind==LocalNodeKind::InnerJoin;aggregate|=node.kind==LocalNodeKind::Aggregate;
-                filter|=node.kind==LocalNodeKind::Filter;project|=node.kind==LocalNodeKind::Project;
-            }
-            fused+=join && aggregate;
-            multiple+=stage.local_plan->outputs.size()==2 && filter && project;
-        }
-        require(fused==1 && multiple==1,"dependency-based fusion or multi-output planning missing");
         // Split the bucket containing the repeated matching key, rather than
         // accidentally exercising only an empty partition under this hash ABI.
         uint32_t hot_bucket=0,matched_buckets=0;
@@ -513,13 +371,6 @@ int main(int argc, char **argv) {
             }
         require(matched_buckets==1,"fixture cannot locate the matching-key hash bucket");
         for(bool both_sides:{false,true}) {
-            auto candidate_graph=graph;
-            if(both_sides) {
-                // Repeated physical files are distinct bag inputs and must not
-                // be deduplicated when forming the Cartesian split pairing.
-                candidate_graph.rdds[1].partitions={0,1};
-                candidate_graph.rdds[1].source_partitions.push_back({1,{{r,{}}}});
-            }
             // Preserve AQE coverage on the explicit pre-existing materialized
             // topology. Fixed-graph Stage planning no longer creates its cuts.
             auto candidate=fixture({a,b},r);
@@ -584,84 +435,46 @@ int main(int argc, char **argv) {
                 "split Join aggregation result is missing");
         }
         {
-            cspark::test::RegisteredCoordinator coordinator(root/"automatic",{server.endpoint()});
-            equivalent(db,coordinator.execute(automatic),a,b,r);
+            auto broadcast=fixture({a,b},r);
+            broadcast.stages[1].exchanges={{21,10,ExchangeKind::Broadcast,1,0}};
+            broadcast.stages[1].tasks[0].output_ports={{10,OutputLayout::Single,1,0,0}};
+            for(auto &task:broadcast.stages[2].tasks) {
+                task.input_ports[1].kind=PartitionReadKind::Broadcast;
+                task.inputs[task.input_ports[1].inputs.front()].producer->partition=0;
+            }
+            validate_plan(broadcast);
+            cspark::test::RegisteredCoordinator coordinator(root/"fixed-broadcast",{server.endpoint()});
+            equivalent(db,coordinator.execute(broadcast),a,b,r);
         }
-        auto invalid=graph;invalid.operators[2].inputs[0].partition_map={{0,{0}},{1,{0}},{2,{2}}};
-        bool rejected=false;try{compile_rdd_graph(invalid);}catch(const std::exception &){rejected=true;}
-        require(rejected,"duplicate/missing Shuffle bucket mapping accepted");
-        invalid=graph;invalid.operators[0].inputs[0].rdd_id=12;rejected=false;
-        try{compile_rdd_graph(invalid);}catch(const std::exception &){rejected=true;}
-        require(rejected,"cyclic Dataset/Operator graph accepted");
-        invalid=graph;invalid.exchanges[1].buckets=5;
-        invalid.operators[2].inputs[1].partition_map={{0,{0,3}},{1,{1,4}},{2,{2}}};rejected=false;
-        try{compile_rdd_graph(invalid);}catch(const std::exception &){rejected=true;}
-        require(rejected,"incompatible Join layouts accepted despite individually complete coverage");
-        auto broadcast=graph;broadcast.exchanges[1]={21,20,ExchangeKind::Broadcast,1,0};
-        broadcast.operators[2].inputs[1].kind=DependencyKind::Broadcast;
         {
-            const auto broadcast_plan=compile_rdd_graph(broadcast);
-            require(broadcast_plan.stages.size()==3,"Broadcast preparation introduced a non-Exchange Stage");
-            cspark::test::RegisteredCoordinator coordinator(root/"automatic-broadcast",{server.endpoint()});
-            equivalent(db,coordinator.execute(broadcast_plan),a,b,r);
-        }
-        // Non-one-to-one NarrowDependency maps three parent partitions into one
-        // consumer without joining rows from different parent Join partitions.
-        auto combined=graph;
-        combined.rdds.back().partitions={7};
-        combined.operators.back().inputs[0].partition_map={{7,{0,1,2}}};
-        auto coalesced=compile_rdd_graph(combined);
-        require(coalesced.stages.size()==3,"Narrow grouping unexpectedly created a Stage");
-        const auto grouped_wire=encode_plan(coalesced,"grouped-rdd");
-        require(grouped_wire.find("CSPARK_EXECUTION_PLAN 9")==0 &&
-            encode_plan(decode_plan(grouped_wire,"grouped-rdd"),"grouped-rdd")==grouped_wire,"dependency read groups lost in saved plan");
-        auto missing_group=coalesced;
-        auto &grouped_task=missing_group.stages.front().tasks.front();
-        require(grouped_task.input_ports.size()>2,"fixture did not clone dependency inputs");
-        grouped_task.input_ports.back().read_group.reset();
-        bool incomplete_group=false;try{validate_plan(missing_group);}catch(const std::exception &){incomplete_group=true;}
-        require(incomplete_group,"incomplete cloned dependency accepted");
-        {
-            cspark::test::RegisteredCoordinator coordinator(root/"coalesced-join",{server.endpoint()});
-            equivalent(db,coordinator.execute(coalesced),a,b,r);
-        }
-        // Rowwise narrow chains can combine parent ranges directly, without
-        // manufacturing one materialized Stage for every Dataset.
-        auto rowwise=graph;
-        rowwise.rdds.erase(rowwise.rdds.begin()+1); // right source
-        rowwise.rdds.resize(3); // source, Filter, Project
-        rowwise.rdds.back().partitions={7};
-        rowwise.operators.resize(2);rowwise.operators.back().outputs.resize(1);
-        rowwise.operators.back().local_plan.nodes.erase(rowwise.operators.back().local_plan.nodes.begin()+1); // count root
-        rowwise.operators.back().local_plan.outputs.resize(1);
-        rowwise.operators.back().inputs[0].partition_map={{7,{0,1}}};
-        rowwise.exchanges.clear();rowwise.result_rdd=12;
-        const auto pipelined=compile_rdd_graph(rowwise);
-        require(pipelined.stages.size()==1 && pipelined.stages[0].tasks.size()==1 &&
-            pipelined.stages[0].tasks[0].inputs.size()==2,"rowwise narrow mapping was unnecessarily materialized");
-        {
+            const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+            LocalPlan local;local.inputs={{4,schema}};LocalPlanNode input;input.id=1;input.input_port=4;input.schema=schema;
+            LocalPlanNode filter;filter.id=2;filter.kind=LocalNodeKind::Filter;filter.children={1};filter.schema=schema;
+            filter.predicate=boolean_expression(ExpressionKind::Or,{null_test_expression(column(0,schema[0]),false),comparison_expression(">=",column(0,schema[0]),integer_expression(0))});
+            LocalPlanNode project;project.id=3;project.kind=LocalNodeKind::Project;project.children={2};project.schema=schema;
+            project.expressions={column(0,schema[0]),column(0,schema[1])};local.nodes={input,filter,project};local.outputs={{0,3,true}};
+            auto stage=typed(0,local);PlanTask task;task.id=7;task.inputs={{a,{}},{b,{}}};task.input_ports={{4,{0,1},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
+            ExecutionPlan rowwise;rowwise.stages={stage};rowwise.result_stage=0;rowwise.result_port=0;validate_plan(rowwise);
             cspark::test::RegisteredCoordinator coordinator(root/"rowwise",{server.endpoint()});
-            auto result=coordinator.execute(pipelined);
-            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==7,"coalesced narrow rows lost");
-        }
-        auto ranged=graph;
-        ranged.rdds.resize(3); // sources A/B and filtered A
-        RDD united;united.id=50;united.schema=ranged.rdds[0].schema;united.partitions={0,1,2};
-        ranged.rdds.push_back(united);ranged.operators.resize(1);ranged.exchanges.clear();ranged.result_rdd=50;
-        RDDOperator un;un.id=8;un.local_plan.inputs={{1,united.schema},{2,united.schema}};
-        LocalPlanNode ul;ul.id=0;ul.input_port=1;ul.schema=united.schema;
-        auto ur=ul;ur.id=1;ur.input_port=2;
-        LocalPlanNode root_union;root_union.id=2;root_union.kind=LocalNodeKind::UnionAll;root_union.children={0,1};root_union.schema=united.schema;
-        un.local_plan.nodes={ul,ur,root_union};un.local_plan.outputs={{0,2,true}};
-        un.inputs={{11,DependencyKind::Narrow,1,{{0,{0}},{1,{1}},{2,{}}},0},
-            {20,DependencyKind::Narrow,2,{{0,{}},{1,{}},{2,{0}}},0}};un.outputs={{0,50}};
-        ranged.operators.push_back(un);
-        auto range_plan=compile_rdd_graph(ranged);
-        require(range_plan.stages.size()==1 && range_plan.stages[0].tasks.size()==3,"RangeDependency-style Union was not pipelined");
-        {
-            cspark::test::RegisteredCoordinator coordinator(root/"narrow-union",{server.endpoint()});
-            auto result=coordinator.execute(range_plan);
-            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,"range mapping lost UnionAll inputs");
+            const auto result=coordinator.execute(rowwise);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==7,"multi-file rowwise input lost rows");
+            LocalPlan united;united.inputs={{1,schema},{2,schema}};
+            input.id=0;input.input_port=1;auto right=input;right.id=1;right.input_port=2;
+            LocalPlanNode root_union;root_union.id=2;root_union.kind=LocalNodeKind::UnionAll;root_union.children={0,1};root_union.schema=schema;
+            united.nodes={input,right,root_union};united.outputs={{0,2,true}};
+            auto union_stage=typed(0,united);
+            for(uint32_t i=0;i<3;++i) {
+                PlanTask read;read.id=i;
+                read.inputs={i<2?PlanInput{i==0?a:b,{}}:PlanInput{{},{},{},true},i==2?PlanInput{r,{}}:PlanInput{{},{},{},true}};
+                read.input_ports={{1,{0},PartitionReadKind::Source,0},{2,{1},PartitionReadKind::Source,0}};
+                read.output_ports={{0,OutputLayout::Single,1,0,0}};union_stage.tasks.push_back(read);
+            }
+            ExecutionPlan union_plan;union_plan.stages={union_stage};union_plan.result_stage=0;union_plan.result_port=0;validate_plan(union_plan);
+            cspark::test::RegisteredCoordinator unions(root/"union-empty-branches",{server.endpoint()});
+            const auto union_result=unions.execute(union_plan);
+            const auto expected="SELECT * FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(r.string())+"])";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(union_result.string())+")";
+            require(db.query("("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")").rows==0,"Union empty branches changed the complete input bag");
         }
         std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, live loss handling and memory state\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<" root="<<root<<'\n';return 1;}
