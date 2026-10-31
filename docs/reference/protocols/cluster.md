@@ -79,11 +79,11 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 
 Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务按需结果分区共享暂存预算，默认 8589934592，0 拒绝非空分区消费。PG 游标正常提交仅发布远端清单，首次消费某分区才申请完整大小并下载，EOF/Close 关闭流并确认删除副本后归还额度；删除失败保留到查询清理。容量不足在 fetch 时明确失败，不等待其他消费者，也不倒退执行成功事实。每查询同时只有一个下载分区；旧整文件下载、spill、源镜像、元数据和历史会话不计入此预算。diagnostics 返回 CSPARK_RESULT_STAGING 1 CAPACITY RESERVED，不能作为实测物理磁盘指标。详见[结果交付契约](frontend-master.md)。
 
-## 扫描规划配置
+## 扫描分区边界
 
-`coordinator-serve` 可指定 `--scan-max-bytes BYTES`（默认 134217728）、`--scan-open-cost-bytes BYTES`（默认 4194304）、`--scan-min-partitions N`（默认 0，最多 10000）。配置应用于 NativeQuery 的固定来源规划，服务启动后捕获固定值；旧 SQL 编译回调及独立 `sql`/`explain` 命令均已删除。
+`coordinator-serve` 的生产扫描使用固定范围 provider，默认每个固定来源文件/对象出现次数对应一个完整读取分区；空来源为一个有 Schema 的空分区。扫描分区数与 Shuffle 的 `--partitions` 分开。
 
-扫描期望并行度与 Shuffle 的 --partitions 分开；目标大小与文件分组/已有行组范围共用，但不是实际任务数或磁盘/网络字节硬上限。未知元数据回退、不可拆文件、默认行组元数据收集门槛与恢复规则见 [执行计划](execution-plan.md)。未从实时 Worker 数动态重规划，不宣称性能收益已验证。
+未接通的 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 已移除，传入时按未知 Coordinator 选项拒绝。独立 `ScanPlanningOptions` / `plan_source_partitions` helper 及范围协议继续保留，其适用范围见[扫描规划](../scan-planning.md)。不从实时 Worker 数动态重规划，也不宣称按字节或行组自动分区已在生产入口接通。
 
 Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-queries/` 下，以编码查询身份命名的空文件表示，不在常驻内存中累积历史查询集合；内存集合只跟踪仍待任务或缓存清理的查询，排空后移除。关闭在原有互斥边界内先建立标记，再取消和清理任务；写入失败返回错误，调用方可重试。同一 incarnation 内重复关闭幂等，任务清理后仍拒绝该查询的所有迟到 Submit。标记不按 TTL 删除，每个历史查询保留一条磁盘目录项；它们不是重启恢复状态，新 incarnation 先拒绝旧 RPC，再使用自己的空围栏目录，旧 session 保留既有清理规则。
 

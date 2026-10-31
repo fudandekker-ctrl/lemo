@@ -394,8 +394,7 @@ def main():
                 elif key=='--table':
                     name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
                 else:
-                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe',
-                                   '--scan-max-bytes','--scan-open-cost-bytes','--scan-min-partitions'),key
+                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'),key
                     policy.extend([key,str(value)])
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
@@ -406,8 +405,7 @@ def main():
                 # Source and authorization configuration is shared; every replay
                 # starts from production policy defaults, then its explicit options.
                 arguments=list(master_args[:4]);arguments[3]=directory
-                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe',
-                             '--scan-max-bytes','--scan-open-cost-bytes','--scan-min-partitions'}
+                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'}
                 for option,value in zip(master_args[4::2],master_args[5::2]):
                     if option not in policy_keys:arguments.extend([option,value])
                 arguments.extend(policy)

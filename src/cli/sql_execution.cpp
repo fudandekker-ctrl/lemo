@@ -29,13 +29,8 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     validate_plan(lowered.execution); return std::move(lowered.execution);
 }
 } // namespace
-NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOptions scan,
+NativePlanningOptions native_entry_options(JoinStrategy strategy,
                                           NativeOptimizerOptions optimizer) {
-    scan.validate();
-    const ScanPlanningOptions defaults;
-    if (scan.max_partition_bytes != defaults.max_partition_bytes || scan.open_cost_bytes != defaults.open_cost_bytes ||
-        scan.minimum_partitions != defaults.minimum_partitions)
-        throw physical::PhysicalCapabilityUnavailable("scan size policy is not connected to the fixed-range provider");
     NativePlanningOptions options; options.join_strategy = strategy; options.optimizer = std::move(optimizer);
     // Source splitting has its own fixed-range provider seam. No old scan or
     // Join policy is injected into the native logical builder.

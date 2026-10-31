@@ -72,7 +72,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
-        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;cspark::ScanPlanningOptions scan;std::set<std::string> roles;
+        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
@@ -116,13 +116,6 @@ bool run_cluster_cli(int argc,char **argv) {
             }
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
-            else if(option=="--scan-max-bytes" || option=="--scan-open-cost-bytes" || option=="--scan-min-partitions") {
-                uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);
-                require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && (option!="--scan-min-partitions" || bytes<=10000),"invalid scan planning option");
-                if(option=="--scan-max-bytes")scan.max_partition_bytes=bytes;
-                else if(option=="--scan-open-cost-bytes")scan.open_cost_bytes=bytes;
-                else scan.minimum_partitions=static_cast<uint32_t>(bytes);
-            }
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
                 require(option=="--table" || option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
@@ -141,7 +134,6 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
-        scan.validate();
         for(auto &entry:tables)entry.second=shared_tables.count(entry.first) ?
             cspark::discover_shared_parquet_table(entry.second.files) :
             cspark::discover_parquet_table(entry.second.files);
@@ -173,9 +165,9 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 return fixed;
             };
-        const auto lower = [fixed_sources,scan,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
-                auto native_options=cspark::native_entry_options(strategy,scan,native_optimizer);
+                auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
                 return cspark::compile_native_query(plan,fixed,partitions,native_options);
