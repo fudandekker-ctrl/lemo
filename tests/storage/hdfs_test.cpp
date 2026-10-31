@@ -7,6 +7,7 @@
 #include "cspark/protocol/task.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/iceberg_write.hpp"
+#include "cspark/native_planning/task.hpp"
 #include <fstream>
 #include <cstdlib>
 #include <charconv>
@@ -143,8 +144,10 @@ int main(int argc, char **argv) {
                 cspark::sql_string(argv[6]) + " (FORMAT PARQUET)");
             return 0;
         }
-        if (std::string(argv[5]) == "task" || std::string(argv[5]) == "cancel-task") {
-            const bool cancel = std::string(argv[5]) == "cancel-task";
+        if (std::string(argv[5]) == "task" || std::string(argv[5]) == "cancel-task" ||
+            std::string(argv[5]) == "native-task" || std::string(argv[5]) == "cancel-native-task") {
+            const bool cancel = std::string(argv[5]) == "cancel-task" || std::string(argv[5]) == "cancel-native-task";
+            const bool native = std::string(argv[5]) == "native-task" || std::string(argv[5]) == "cancel-native-task";
             setenv("CSPARK_HDFS_ENDPOINT", argv[1], 1);
             setenv("CSPARK_HDFS_AUTHORITY", argv[2], 1);
             setenv("CSPARK_HDFS_USER", argv[4], 1);
@@ -163,7 +166,19 @@ int main(int argc, char **argv) {
             filter.children={0};filter.schema=schema;
             filter.predicate=cspark::comparison_expression("=",cspark::scalar_expression("mod",{cspark::test::field(schema[0]),cspark::integer_expression(7)}),cspark::integer_expression(0));
             spec.local_plan->nodes.push_back(filter);spec.local_plan->outputs[0].node=1;
-            spec.input_ports={{0,{0}}};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+            if (native) {
+                duckdb::DuckDB database(nullptr);
+                duckdb::Connection connection(database);
+                const cspark::NativeTaskSource source{1, "hdfs-test", schema};
+                cspark::register_native_fragment_source(connection, cspark::native_source_definition(source));
+                auto statements = connection.ExtractStatements("SELECT id, value FROM " +
+                    cspark::native_source_function(1) + "() WHERE id % 7 = 0");
+                auto plan = cspark::plan_native_query(connection, std::move(statements.at(0)));
+                spec.native_fragment = cspark::native_task_fragment(
+                    cspark::serialize_native_fragment(connection, plan), {source}, schema);
+                spec.local_plan.reset();
+            }
+            spec.input_ports={{native ? 1u : 0u,{0}}};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
             spec.output_directory = root / "output";
             spec = cspark::decode_task_spec(cspark::encode_task_spec(spec));
             if (spec.inputs[0].uri != argv[3]) throw std::runtime_error("logical HDFS URI lost in protocol");
@@ -185,6 +200,8 @@ int main(int argc, char **argv) {
                 if (pending.wait_for(std::chrono::seconds(3)) != std::future_status::ready || !pending.get())
                     throw std::runtime_error("task cancellation did not terminate I/O");
                 if (std::filesystem::exists(spec.output_directory)) throw std::runtime_error("cancelled task published output");
+                if (std::filesystem::exists(spec.output_directory.string() + ".tmp"))
+                    throw std::runtime_error("cancelled task retained temporary output");
                 executor.request_stop(); // Handler must already be detached and its bridge released.
             } else {
                 cspark::execute_task(spec, &executor);
