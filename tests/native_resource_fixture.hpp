@@ -1,7 +1,5 @@
 #pragma once
-#include "native_query_fixture.hpp"
-#include "cspark/native_planning/physical.hpp"
-#include "cspark/native_planning/task.hpp"
+#include "native_task_fragment_fixture.hpp"
 #include <stdexcept>
 
 namespace cspark::test {
@@ -32,18 +30,32 @@ inline NativeQuery resource_query_fixture(int64_t rows = 0, bool grouped = false
     }
     return query;
 }
+// Preserve an already described computation, then consume the same independent
+// generated workload as the old slow-task fixture before returning its rows.
+inline NativeQuery delayed_query_fixture(NativeQuery query, int64_t rows) {
+    if (query.native_blocks.size()!=1 || query.native_root!=1 || rows<=0)
+        throw std::invalid_argument("delay fixture requires one fixed query block");
+    query.native_query_version=22;
+    const auto output=query.native_blocks.front().output_schema;
+    query.native_blocks.push_back(resource_query_fixture(rows).native_blocks.front());
+    NativeQueryBlock result;
+    result.inputs={{0,1,"data",output},{0,2,"delay",query.native_blocks[1].output_schema}};
+    result.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,NativeJoinKind::Inner,comparison_expression(">=",
+            bind_column(2,"delay",result.inputs[1].schema,"value"),integer_expression(42))}};
+    result.join_root=3;
+    for(const auto &field:output)result.projections.push_back({field.name,bind_column(1,"data",output,field.name)});
+    result.output_schema=output;query.native_blocks.push_back(std::move(result));query.native_root=3;
+    return query;
+}
 // Source-free Worker workloads must stay inside one Task: splitting generator
 // and aggregation would move the memory/cancellation fault to another Attempt.
 // Copy the production-bound native tree unchanged and use the production codec;
 // no fixture lowering, LocalPlan conversion or distribution selection occurs here.
 inline NativeTaskFragment resource_fragment_fixture(int64_t rows = 0, bool grouped = false) {
     const auto query = resource_query_fixture(rows,grouped);
-    auto build = build_native_physical_query(query,{});
-    auto logical = build.session->copy_logical_plan();
-    if (!native_fragment_sources(*logical.root).empty())
-        throw std::invalid_argument("resource fixture must be source-free");
-    duckdb::DuckDB database(nullptr);
-    duckdb::Connection connection(database);
-    return native_task_fragment(serialize_native_fragment(connection,logical),{},query.native_blocks.front().output_schema);
+    auto fragment = fixed_task_fragment(query,{});
+    if (!fragment.sources.empty()) throw std::invalid_argument("resource fixture must be source-free");
+    return fragment;
 }
 } // namespace cspark::test

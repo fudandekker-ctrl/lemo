@@ -1,4 +1,3 @@
-#include "../task_plan_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
@@ -480,9 +479,11 @@ int main(int argc,char **argv) {
             rejects([&] { registry.heartbeat(stable,old_incarnation,lease); });
             worker.set_cluster_registration(next);
             RemoteTask task; task.spec.identity={"stale",0,0,0}; task.spec.operation=TaskOperation::LocalPlan;
-            task.spec.local_plan=cspark::test::identity_fragment(raw_schema());
-            cspark::test::slow_fragment(*task.spec.local_plan,200000000);
-            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+            const TableDefinition source({"/fixture/input.parquet"},raw_schema());
+            const auto workload=test::delayed_query_fixture(test::scan_query_fixture("stale_input",source),200000000);
+            task.spec.native_fragment=test::fixed_task_fragment(workload,{{"stale_input",source}});
+            task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
+            task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
             task.spec.output_directory="/remote/output";
             // Use a real input so rejection is specifically membership admission, before execution.
             const auto data=root/"a.parquet"; DuckDBExecutor db((root/"db").string());
