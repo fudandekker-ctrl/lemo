@@ -126,7 +126,23 @@ NativeQuery global_finalize_query(const TableCatalog &tables, const std::string 
         {"n",test::aggregate_reference({TypeKind::BigInt},3)}});
     return query;
 }
-void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables) {
+NativeQuery limited_global_finalize_query(const TableCatalog &tables, const std::string &source,
+                                        uint64_t limit=100, uint64_t offset=0, uint32_t precision=38) {
+    auto query=test::scan_query_fixture(source,tables.at(source));
+    auto &producer=query.native_blocks.front();producer.aggregation=true;
+    const DataType decimal{TypeKind::Decimal,38,0},output{TypeKind::Decimal,precision,0};
+    producer.aggregates={{"sum",decimal,{test::query_column(query,1,"v")}}};
+    test::query_outputs(query,{{"total",test::aggregate_reference(decimal,1)}});
+    producer.has_slice=true;producer.limit=limit;producer.offset=offset;
+    NativeQueryBlock consumer;consumer.inputs={{0,1,"a",producer.output_schema}};
+    consumer.joins={{1,0,0,NativeJoinKind::Inner,{}}};consumer.join_root=1;
+    BoundExpression cast{ExpressionKind::Cast,output,true};
+    cast.children={bind_column(1,"a",producer.output_schema,"total")};
+    consumer.projections={{"total",std::make_shared<const BoundExpression>(cast)}};
+    consumer.output_schema={{1,"total",output,true}};
+    query.native_blocks.push_back(consumer);query.native_root=2;return query;
+}
+void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables, bool require_limit=false) {
     namespace p=physical;
     auto build=build_native_physical_query(query,tables);
     size_t closures=0;
@@ -138,7 +154,13 @@ void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatal
         check(node.inputs().size()==1,"global finalization did not retain one complete input");
         auto logical=build.session->copy_region(node.parameters().computation);
         auto *aggregate=logical.root.get();
-        while (aggregate->type==duckdb::LogicalOperatorType::LOGICAL_PROJECTION) aggregate=aggregate->children[0].get();
+        bool retained_limit=false;
+        while (aggregate->type==duckdb::LogicalOperatorType::LOGICAL_PROJECTION ||
+            aggregate->type==duckdb::LogicalOperatorType::LOGICAL_LIMIT) {
+            retained_limit|=aggregate->type==duckdb::LogicalOperatorType::LOGICAL_LIMIT;
+            aggregate=aggregate->children[0].get();
+        }
+        check(!require_limit || retained_limit,"global finalization did not retain its intervening Limit");
         const auto &types=aggregate->types;
         check(std::find(types.begin(),types.end(),duckdb::LogicalType::HUGEINT)!=types.end(),
             "global AVG/SUM no longer exercises a native wide intermediate");
@@ -1548,6 +1570,21 @@ int main() {
         verify_nested_grouping_states(tables);
         auto global=global_finalize_query(tables,"l");
         verify_global_aggregate_finalize(global,tables);
+        auto limited_global=limited_global_finalize_query(tables,"l");
+        verify_global_aggregate_finalize(limited_global,tables,true);
+        scenarios.push_back({"global_finalize_through_limit",limited_global,
+            "SELECT total::DECIMAL(38,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 100) a"});
+        scenarios.push_back({"global_finalize_limit_allnull",limited_global_finalize_query(tables,"allnull"),
+            "SELECT total::DECIMAL(38,0) FROM (SELECT sum(v) total FROM read_parquet("+
+                sql_string(allnull.string())+") LIMIT 100) a"});
+        scenarios.push_back({"global_finalize_limit_empty",limited_global_finalize_query(tables,"empty"),
+            "SELECT total::DECIMAL(38,0) FROM (SELECT sum(v) total FROM "+left+" WHERE false LIMIT 100) a"});
+        auto skipped_finalizer=limited_global_finalize_query(tables,"l",100,1,1);
+        verify_global_aggregate_finalize(skipped_finalizer,tables,true);
+        scenarios.push_back({"global_finalize_offset_skips_cast",skipped_finalizer,
+            "SELECT total::DECIMAL(1,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 100 OFFSET 1) a"});
+        scenarios.push_back({"global_finalize_zero_skips_cast",limited_global_finalize_query(tables,"l",0,0,1),
+            "SELECT total::DECIMAL(1,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 0) a"});
         auto demand_join=aggregate_demand_query(tables,false);
         verify_aggregate_demand_contracts(demand_join,tables,false);
         scenarios.push_back({"aggregate_demand_join",demand_join,
@@ -1833,6 +1870,16 @@ int main() {
                     product_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
                 }
                 check(oracle_failed && product_failed,"global finalization lost its checked final CAST error");
+            }
+            {
+                auto consumed=limited_global_finalize_query(tables,"l",100,0,1);
+                bool reference_error=false,product_error=false;
+                try{(void)rows(db,"SELECT total::DECIMAL(1,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 100) a");}
+                catch(const std::exception &error){reference_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
+                const auto plan=compile_native_query(consumed,tables,3);
+                test::RegisteredCoordinator coordinator(root/"global-limit-cast-error",{first.endpoint(),second.endpoint()});
+                try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
+                check(reference_error && product_error,"positive global Limit suppressed the final cast error");
             }
             {
                 auto demanded=aggregate_demand_query(tables,false,"r",1);

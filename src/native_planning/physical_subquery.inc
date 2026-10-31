@@ -227,13 +227,23 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
 }
 
 // Keep native wide SUM and its already-bound final projections together.
-// Global finalization owns one row; grouped finalization retains Hash grouping
+// Global finalization owns at most one row after slicing; grouped retains Hash
 // and separately proves complete consumption of any fallible projections.
 bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
     using K = d::LogicalOperatorType;
     if (op.type != K::LOGICAL_PROJECTION || op.children.size() != 1 || op.HasSideEffects()) return false;
     auto *input = &op;
-    while (input->type == K::LOGICAL_PROJECTION && input->children.size() == 1) {
+    while (input->children.size() == 1 && (input->type == K::LOGICAL_PROJECTION ||
+        (!grouped && input->type == K::LOGICAL_LIMIT))) {
+        if (input->type == K::LOGICAL_LIMIT) {
+            const auto &limit = input->Cast<d::LogicalLimit>();
+            const auto constant = [](const d::BoundLimitNode &value) {
+                return value.Type() == d::LimitNodeType::CONSTANT_VALUE || value.Type() == d::LimitNodeType::UNSET;
+            };
+            // Keep the original control in place: offset may suppress the
+            // aggregate's one row before a fallible final projection runs.
+            if (limit.unpruned_offset.IsValid() || !constant(limit.limit_val) || !constant(limit.offset_val)) return false;
+        }
         for (const auto &expression : input->expressions) if (expression->IsVolatile()) return false;
         for (const auto &type : input->types) {
             if (type == d::LogicalType::HUGEINT) continue;
