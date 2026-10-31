@@ -20,11 +20,13 @@ Expression bind_column(uint32_t relation, const std::string &qualifier, const Sc
 Expression integer_expression(int64_t value);
 Expression decimal_expression(const std::string &value);
 Expression date_expression(const std::string &value);
+// Helpers that choose result types are implemented by the backend DuckDB
+// binding library. Explicit casts/literals and wire metadata remain engine-free.
 DataType common_numeric_type(DataType left, DataType right);
 Expression cast_expression(Expression value, DataType target);
 Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right);
 Expression case_expression(std::vector<Expression> children); // WHEN,value,...,ELSE
-// Whitelisted scalar signatures are shared by inference, wire validation and execution.
+// Whitelisted scalar identities, arities and versions are engine-free metadata.
 enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, PartitionHash, RangeBucket, ScalarSubqueryValue, RegressionPair, SliceBounds, DeferredError, BoundSubquery, BoundParameter };
 // Error categories are data until the owning consumer demands its candidate.
 enum class DeferredErrorCode : int64_t { None = 0, ScalarCardinality = 1, NegativeOffset = 2, NegativeLimit = 3, SeriesZeroStep = 4 };

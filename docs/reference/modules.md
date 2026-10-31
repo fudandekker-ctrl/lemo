@@ -126,7 +126,7 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
-| `duckdb/` | `cspark_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换；仅依赖 common 和现有 DuckDB，不持有连接或角色状态 |
+| `duckdb/` | `cspark_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换，以及调用原生 Binder 的表达式描述构造/签名校验；仅依赖 common 和现有 DuckDB。执行时借用绑定上下文，独立构造时使用私有元数据上下文；不持有角色运行状态 |
 | `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；保存 DuckDB LogicalType 值，不持有连接/算子对象、物理工作生成策略或物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |

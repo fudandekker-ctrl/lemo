@@ -1,4 +1,5 @@
 #include "cspark/protocol/local_plan.hpp"
+#include "cspark/duckdb/expression.hpp"
 #include <functional>
 #include <iostream>
 
@@ -483,7 +484,8 @@ int main() {
             auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"NULL-safe equality wire");
             typed.version=25;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"old plan accepted NULL-safe equality");
             auto malformed=std::make_shared<BoundExpression>(*value);malformed->nullable=true;typed.version=26;typed.nodes[2].predicate=malformed;
-            bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"nullable NULL-safe equality admitted");
+            validate_local_plan(typed);
+            bad=false;try{validate_duckdb_expression_signature(malformed);}catch(const std::exception &){bad=true;}require(bad,"nullable NULL-safe equality admitted by backend");
         }
         {
             auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"你好",0,{}});
@@ -610,10 +612,12 @@ int main() {
                 window.nodes.back().aggregates[0].distinct=true;bool rejected=false;try{validate_local_plan(window);}catch(const std::exception &){rejected=true;}require(rejected,"window covariance distinct admitted");
             }
         }
+        size_t rejection_case=0;
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
+            ++rejection_case;
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }
-            require(rejected, "malformed local plan accepted");
+            if(!rejected) throw std::runtime_error("malformed local plan accepted: "+std::to_string(rejection_case));
         };
         rejects([](auto &p) { p.nodes[2].children[0] = 40; });
         rejects([](auto &p) { p.nodes[2].children.pop_back(); });
@@ -621,7 +625,9 @@ int main() {
         rejects([](auto &p) { auto field = p.inputs[0].schema[0]; field.id = 999; p.nodes[2].expressions[0] = column(0, field); });
         rejects([](auto &p) { p.outputs[1].id = p.outputs[0].id; });
         rejects([](auto &p) { p.inputs.push_back({99, p.inputs[0].schema}); });
-        rejects([](auto &p) { p.nodes[0].schema[0].type = {}; });
+        // Aggregate type legality is checked when the Worker binds DuckDB.
+        auto deferred_sum=plan; deferred_sum.nodes[0].schema[0].type={};
+        validate_local_plan(deferred_sum);
         rejects([](auto &p) { p.nodes[2].schema[0].nullable = false; });
         {
             LocalPlan sets;sets.version=12;sets.inputs={{3,schema}};sets.nodes={left};
@@ -884,8 +890,9 @@ int main() {
             try{validate_local_expression(std::make_shared<const BoundExpression>(malformed),{});}catch(const std::exception &){bad=true;}
             require(bad,"unknown scalar function accepted");
             malformed=*joined;malformed.nullable=true;bad=false;
-            try{validate_local_expression(std::make_shared<const BoundExpression>(malformed),{});}catch(const std::exception &){bad=true;}
-            require(bad,"invalid scalar nullability accepted");
+            validate_local_expression(std::make_shared<const BoundExpression>(malformed),{});
+            try{validate_duckdb_expression_signature(std::make_shared<const BoundExpression>(malformed));}catch(const std::exception &){bad=true;}
+            require(bad,"invalid scalar nullability accepted by backend");
             LocalPlan scalar;scalar.inputs={{1,{{1,"dummy",{},false}}}};
             LocalPlanNode input;input.id=1;input.input_port=1;input.schema=scalar.inputs[0].schema;
             LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
@@ -973,7 +980,7 @@ int main() {
             auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"FLOAT wire roundtrip");
             plan.version=21;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted FLOAT schema");
             auto value=column(0,schema[0]);require(sum_type(value->type)==DataType{TypeKind::Double},"FLOAT SUM must accumulate in DOUBLE");
-            require(common_numeric_type(value->type,{TypeKind::Integer})==value->type && common_numeric_type(value->type,{TypeKind::Decimal,18,2})==DataType{TypeKind::Double},"FLOAT numeric promotion");
+            require(common_numeric_type(value->type,{TypeKind::Integer})==value->type && common_numeric_type(value->type,{TypeKind::Decimal,18,2})==value->type,"FLOAT numeric promotion");
             require(arithmetic_expression(ExpressionKind::Add,value,value)->type==value->type,"FLOAT arithmetic widened unexpectedly");
             require(!expression_requires_acceptance(cast_expression(value,{TypeKind::Double})),"FLOAT exact widening considered fallible");
             require(expression_requires_acceptance(cast_expression(integer_expression(1),value->type)),"FLOAT narrowing not checked");

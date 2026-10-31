@@ -226,6 +226,49 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     return valid && private_type && compress && restore && closed_input(op, true, true);
 }
 
+// DuckDB's mixed DISTINCT rewrite shares the business input through a CTE,
+// then cross-products one-row global aggregate branches. Keep the wide SUM
+// and every consumer inside that native domain until the checked public CAST.
+bool shared_global_aggregate_finalize(d::LogicalOperator &root) {
+    using K = d::LogicalOperatorType;
+    if (root.type != K::LOGICAL_MATERIALIZED_CTE || root.HasSideEffects() || root.HasVolatileExpressions()) return false;
+    bool wide_sum = false;
+    std::function<bool(d::LogicalOperator &)> scalar = [&](d::LogicalOperator &node) {
+        if (node.type == K::LOGICAL_PROJECTION && node.children.size() == 1)
+            return scalar(*node.children[0]);
+        if (node.type == K::LOGICAL_MATERIALIZED_CTE && node.children.size() == 2) {
+            if (!node.Cast<d::LogicalMaterializedCTE>().correlated_columns.empty() ||
+                !closed_input(*node.children[0],true)) return false;
+            return scalar(*node.children[1]);
+        }
+        if (node.type == K::LOGICAL_CROSS_PRODUCT && node.children.size() == 2)
+            return scalar(*node.children[0]) && scalar(*node.children[1]);
+        if (node.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || node.children.size() != 1) return false;
+        const auto &aggregate = node.Cast<d::LogicalAggregate>();
+        if (!aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1)
+            return false;
+        try { check_materialized_types(node.children[0]->types); }
+        catch (const UnsupportedTypeEncoding &) { return false; }
+        for (const auto &value : aggregate.expressions) {
+            if (value->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
+            if (value->GetReturnType() != d::LogicalType::HUGEINT) {
+                try { check_materialized_types({value->GetReturnType()}); }
+                catch (const UnsupportedTypeEncoding &) { return false; }
+                continue;
+            }
+            const auto &call = value->Cast<d::BoundAggregateExpression>();
+            const auto name = call.Function().GetName().GetIdentifierName();
+            if ((name != "sum" && name != "sum_no_overflow") || call.GetChildren().size() != 1) return false;
+            const auto type = call.GetChildren()[0]->GetReturnType().id();
+            if (type != d::LogicalTypeId::TINYINT && type != d::LogicalTypeId::SMALLINT &&
+                type != d::LogicalTypeId::INTEGER && type != d::LogicalTypeId::BIGINT) return false;
+            wide_sum = true;
+        }
+        return true;
+    };
+    return scalar(root) && wide_sum;
+}
+
 // Keep native wide SUM and its already-bound final projections together.
 // Global finalization owns at most one row after slicing; grouped retains Hash
 // and separately proves complete consumption of any fallible projections.
@@ -253,6 +296,11 @@ bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
         input = input->children[0].get();
     }
     auto &aggregate = *input;
+    if (!grouped && shared_global_aggregate_finalize(aggregate)) {
+        try { check_materialized_types(op.types); }
+        catch (const UnsupportedTypeEncoding &) { return false; }
+        return closed_input(op,true,true);
+    }
     if (aggregate.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || aggregate.children.size() != 1) return false;
     const auto &aggregate_op = aggregate.Cast<d::LogicalAggregate>();
     if (grouped != !aggregate_op.groups.empty() || !aggregate_op.grouping_functions.empty() || aggregate_op.grouping_sets.size() > 1) return false;

@@ -2,6 +2,7 @@
 #include <cmath>
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/duckdb/types.hpp"
+#include "cspark/duckdb/expression.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include <set>
@@ -645,11 +646,15 @@ private:
 
     d::unique_ptr<d::Expression> expression(const Expression &e, const std::vector<Tree> &children) {
         d::unique_ptr<d::Expression> result;
-        connection_.context->RunFunctionInTransaction([&] { result = expression_internal(e, children); });
+        connection_.context->RunFunctionInTransaction([&] {
+            DuckDBExpressionBinding binding(*connection_.context);
+            result = expression_internal(e, children);
+        });
         return result;
     }
     d::unique_ptr<d::Expression> expression_internal(const Expression &e, const std::vector<Tree> &children) {
         using K = ExpressionKind;
+        validate_duckdb_expression_signature(e);
         if (e->kind == K::Column) {
             if(column_overrides_ && e->relation_id==0){auto found=column_overrides_->find(e->column_id);
                 require(found!=column_overrides_->end(),"missing shifted value binding");
@@ -936,9 +941,14 @@ private:
             if(is_statistical_aggregate(aggregate.kind))
                 argument=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(argument),d::LogicalType::DOUBLE);
             if (aggregate.kind == LocalAggregateKind::Sum) {
-                // Preserve the encoded LocalPlan compatibility contract; the
-                // Worker must not infer a second aggregate result type.
+                // Validate the declared result with the native aggregate binder,
+                // including the explicit LocalPlan public SUM cast.
                 require(result_type.has_value(), "SUM output type contract missing");
+                connection_.context->RunFunctionInTransaction([&] {
+                    DuckDBExpressionBinding binding(*connection_.context);
+                    require(decode_duckdb_type(sum_type((*aggregate.argument)->type)).EqualsIncludingCollation(*result_type),
+                        "DuckDB SUM result contract");
+                });
                 argument = d::BoundCastExpression::AddCastToType(*connection_.context, std::move(argument), *result_type);
             }
             args.push_back(std::move(argument));

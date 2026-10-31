@@ -2334,6 +2334,33 @@ int main(int argc,char **argv) {
             try { execute_task(failing, &executor, {}, mode); } catch (const std::exception &) { rejected = true; }
             require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
         }
+        // Wire decoding accepts complete declarations; native binding rejects
+        // forged arithmetic and SUM signatures before any output is published.
+        for (unsigned fault=0;fault<3;++fault) {
+            auto invalid=failing;
+            invalid.identity.attempt_id=10+fault;
+            invalid.output_directory=directory/("bad-signature-"+std::to_string(fault));
+            if (fault==2) {
+                invalid=task; invalid.identity.attempt_id=12;
+                invalid.output_directory=directory/"bad-sum-signature";
+                invalid.local_plan->nodes[0].schema[0].type={TypeKind::BigInt};
+            } else {
+                auto forged=std::make_shared<BoundExpression>(*(fault==1?scalar_expression("abs",{column(0,join.schema[0])}):big));
+                if (fault==0) forged->type={TypeKind::Double};
+                else forged->nullable=!forged->nullable;
+                invalid.local_plan->nodes[0].schema[0].type=forged->type;
+                invalid.local_plan->nodes[0].schema[0].nullable=forged->nullable;
+                invalid.local_plan->nodes[0].expressions={forged};
+            }
+            invalid.local_plan->version=69;
+            validate_local_plan(*invalid.local_plan);
+            rejected=false;
+            try { execute_task(invalid,&executor); } catch(const std::exception &error) {
+                rejected=std::string(error.what()).find(fault==2?"DuckDB SUM result contract":"DuckDB expression result contract")!=std::string::npos;
+            }
+            require(rejected && !fs::exists(invalid.output_directory) &&
+                !fs::exists(invalid.output_directory.string()+".tmp"),"forged type signature published output");
+        }
         require(executor.query("SELECT 42").rows == 1, "adapter cleanup");
         std::cout << "PASS typed local Worker adapter: multiple ports, Join/SUM, NULL, empty, duplicates\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }

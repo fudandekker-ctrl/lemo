@@ -1,6 +1,6 @@
 # 类型系统详细设计与当前收口
 
-更新日期：2026-10-26；实现基线`3ca934e`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。公共类型19种；整数类型切片最低 LocalPlan v44，当前计划最高版本见[能力矩阵](../development/capabilities.md)。剩余类型依赖和暂缓理由见下文。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
+更新日期：2026-10-31；本轮实现基线`1edbe380`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。公共类型19种；整数类型切片最低 LocalPlan v44，当前计划最高版本见[能力矩阵](../development/capabilities.md)。剩余类型依赖和暂缓理由见下文。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
 
 ## 1. 语义基准与职责
 
@@ -40,7 +40,11 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 `duckdb/types.hpp` 的 `decode_duckdb_type/encode_duckdb_type` 是唯一标量编码边界：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
 
-保留的 LocalPlan、NativeQuery、Dataset/RDD 专用消费者和 Catalog 值仍是接入/交接描述，不作为另一套 DuckDB LP。LocalPlan 在 Worker 构图时恢复原生 Schema，SUM 使用已校验的声明输出类型，不在 Worker 再推导。公共表达式构造器及 LocalPlan decoder 中既有算术/SUM检查保留为输入合同和PG兼容处理；本次不改变这些兼容语义，也不声称它们已全部删除。
+保留的 LocalPlan、NativeQuery、Dataset/RDD 专用消费者和 Catalog 值仍是接入/交接描述，不作为另一套 DuckDB LP。通用表达式构造器的数值共同类型、比较、算术和 SUM 定型实现归 `duckdb/expression.cpp`，调用固定 DuckDB 的类型接口与 FunctionBinder，不在 common/protocol 复制精度、scale 或提升公式。CASE、COALESCE、IN 和 extremum 的候选共同域也复用该接口。PG adapter 导出已绑定的声明和显式 CAST，仍不链接 DuckDB。
+
+LocalPlan decoder 保留结构、版本、kind/参数编码、字段引用及声明一致性检查；具体标量/算术参数与结果、SUM 结果是否合法由 Worker 的 DuckDB 绑定检查。用户已确认允许该错误时点后移；非法声明仍在输出发布前拒绝，不通过隐式结果 CAST 掩盖不匹配。旧保存计划若与固定内核签名不符也明确拒绝，不改写其声明后继续执行。Worker 借用已有事务绑定上下文；独立描述构造器使用禁止外部访问和自动加载扩展的私有元数据上下文，不执行行计算。
+
+显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、LocalPlan 的 SIGN/整数 FLOOR/CEIL/TRUNC 公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换；与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](physical-plan.md#global-aggregate-finalize)。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 
@@ -50,7 +54,7 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 1. Catalog固定Schema、字段身份和来源引用；Reader检查实际文件Schema，不以第一个文件的类型掩盖后续不一致。原生来源类型与PG可见类型分别表达。
 2. PG绑定到准确的OID/typmod；外表声明与来源映射不符时拒绝，重新准备不能绕过检查。分析期Describe与执行期Portal必须给出一致结果类型，不通过Describe提交计算任务。
-3. 对没有直接PG等价物的5种整数，在原生Input之后生成显式无损拓宽Project；infer与实际构图共用映射。来源Schema不变，字段身份和NULL保持，后续PG业务表达式使用拓宽后的计算域。
+3. 对没有直接PG等价物的5种整数，在原生Input之后生成显式无损拓宽Project；infer与实际构图共用映射。来源Schema不变，字段身份和NULL保持，后续PG业务表达式使用拓宽后的计算域。原生计算结果为 TINYINT（如 SIGN）时同样保留显式 SMALLINT CAST；不能只修改 PG 结果 OID 而省略实际计划转换。
 4. 公共表达式固定类型、CAST和结果Schema，master保持这些合同并决定分布；Worker核对原生绑定/输入/输出Schema。不能让Worker按同名SQL函数重新猜测语义。
 5. Task输出、Shuffle和最终Parquet必须无损保存所声明类型。ResultStream使用有类型Schema及规范结果单元格，PG构造原生Datum，再按客户端文本/二进制格式输出。传输文本不是业务类型降为VARCHAR的许可。
 

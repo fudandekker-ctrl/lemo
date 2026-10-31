@@ -1486,7 +1486,17 @@ static Node *native_apply_expression(Node *node,void *opaque){
     }else if(IsA(value,MinMaxExpr)){
         MinMaxExpr *expression=(MinMaxExpr *)value;expression->minmaxtype=cspark_pg_output_type(observed->field.type);foreach(cell,expression->args)lfirst(cell)=native_declared_boundary(context->pstate,lfirst(cell),&observed->field);
     }
-    return native_declared_boundary(context->pstate,value,&observed->field);
+    value=native_declared_boundary(context->pstate,value,&observed->field);
+    if(observed->field.type==14){
+        /* TINYINT has a SMALLINT PG declaration. Changing funcresulttype
+         * alone does not cast the native value; retain an explicit boundary
+         * even when both PG metadata nodes already have the same OID. */
+        RelabelType *boundary=makeNode(RelabelType);boundary->arg=(Expr *)value;
+        boundary->resulttype=INT2OID;boundary->resulttypmod=-1;
+        boundary->resultcollid=InvalidOid;boundary->relabelformat=COERCE_EXPLICIT_CAST;boundary->location=-1;
+        return (Node *)boundary;
+    }
+    return value;
 }
 typedef struct NativeSetClone {QueryScope *owner;Query *replacement,*observed;uint32 matches;} NativeSetClone;
 typedef struct NativeSetCloneLinks {QueryScope *scope;NativeSetClone *clone;uint32 next;unsigned depth;} NativeSetCloneLinks;

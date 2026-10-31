@@ -126,6 +126,11 @@ NativeQuery global_finalize_query(const TableCatalog &tables, const std::string 
         {"n",test::aggregate_reference({TypeKind::BigInt},3)}});
     return query;
 }
+NativeQuery mixed_global_finalize_query(const TableCatalog &tables, const std::string &source) {
+    auto query=global_finalize_query(tables,source);
+    query.native_blocks.front().aggregates.back().distinct=true;
+    return query;
+}
 NativeQuery limited_global_finalize_query(const TableCatalog &tables, const std::string &source,
                                         uint64_t limit=100, uint64_t offset=0, uint32_t precision=38) {
     auto query=test::scan_query_fixture(source,tables.at(source));
@@ -161,9 +166,12 @@ void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatal
             aggregate=aggregate->children[0].get();
         }
         check(!require_limit || retained_limit,"global finalization did not retain its intervening Limit");
-        const auto &types=aggregate->types;
-        check(std::find(types.begin(),types.end(),duckdb::LogicalType::HUGEINT)!=types.end(),
-            "global AVG/SUM no longer exercises a native wide intermediate");
+        std::function<bool(const duckdb::LogicalOperator &)> has_wide = [&](const auto &op) {
+            if (std::find(op.types.begin(),op.types.end(),duckdb::LogicalType::HUGEINT)!=op.types.end()) return true;
+            for (const auto &child:op.children) if (has_wide(*child)) return true;
+            return false;
+        };
+        check(has_wide(*aggregate),"global AVG/SUM no longer exercises a native wide intermediate");
     }
     check(closures==1,"global wide aggregate was not closed with its final projection");
     auto prepared=p::prepare_physical_plan(std::move(build.plan));
@@ -1651,6 +1659,16 @@ int main() {
         scenarios.push_back({"global_finalize_wide",global_finalize_query(tables,"wide"),
             "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM read_parquet(["+
                 sql_string(wide_a.string())+","+sql_string(wide_b.string())+"])"});
+        verify_global_aggregate_finalize(mixed_global_finalize_query(tables,"l"),tables);
+        scenarios.push_back({"mixed_global_finalize",mixed_global_finalize_query(tables,"l"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM "+left});
+        scenarios.push_back({"mixed_global_finalize_allnull",mixed_global_finalize_query(tables,"allnull"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM read_parquet("+sql_string(allnull.string())+")"});
+        scenarios.push_back({"mixed_global_finalize_empty",mixed_global_finalize_query(tables,"empty"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM "+left+" WHERE false"});
+        scenarios.push_back({"mixed_global_finalize_wide",mixed_global_finalize_query(tables,"wide"),
+            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM read_parquet(["+
+                sql_string(wide_a.string())+","+sql_string(wide_b.string())+"])"});
         auto final_cast=global; const DataType narrow{TypeKind::Decimal,1,0};
         final_cast.native_blocks[0].projections[1].expression=cast_expression(
             test::aggregate_reference({TypeKind::Decimal,38,0},2),narrow);
@@ -1859,14 +1877,16 @@ int main() {
                 check(actual==expected,"exchanged Broadcast probe differs from oracle");
                 std::cout<<"PASS Broadcast probe read "<<static_cast<int>(mode)<<std::endl;
             }
-            {
+            for (bool mixed:{false,true}) {
+                auto checked_final=final_cast;
+                checked_final.native_blocks.front().aggregates.back().distinct=mixed;
                 bool oracle_failed=false,product_failed=false;
-                try { (void)rows(db,"SELECT avg(v),sum(v)::DECIMAL(1,0),count(v) FROM "+left); }
+                try { (void)rows(db,"SELECT avg(v),sum(v)::DECIMAL(1,0),count("+std::string(mixed?"DISTINCT ":"")+"v) FROM "+left); }
                 catch (const std::exception &error) {
                     oracle_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
                 }
-                const auto plan=compile_native_query(final_cast,tables,3);
-                test::RegisteredCoordinator coordinator(root/"global-finalize-cast-error",{first.endpoint(),second.endpoint()});
+                const auto plan=compile_native_query(checked_final,tables,3);
+                test::RegisteredCoordinator coordinator(root/(mixed?"mixed-global-finalize-cast-error":"global-finalize-cast-error"),{first.endpoint(),second.endpoint()});
                 try { (void)coordinator.execute(plan); }
                 catch (const std::exception &error) {
                     product_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;

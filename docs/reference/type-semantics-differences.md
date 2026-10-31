@@ -39,7 +39,7 @@
 | 除以零 | 报错 | 浮点除法可返回 Infinity；0/0 为 NaN | 非恒定表达式已验证 Infinity；公共 DOUBLE 及协议保留非有限值。PG 常量折叠仍可能先报错，见下述限制 |
 | SUM(INTEGER) | BIGINT | HUGEINT | 既有 cspark 公共边界保留 DECIMAL(38,0)：原生分析及计算仍为 HUGEINT，仅当最终公开 target 包含整数 SUM 且 Analyzer 实际 kernel 类型为 HUGEINT 时，才加显式 checked CAST，超 38 位报错；其他 HUGEINT 不映为公共类型 |
 | SUM(BIGINT/DECIMAL) | NUMERIC | 整数通常 HUGEINT，DECIMAL 为 DECIMAL(38,s) | 整数 SUM 按上述公开 checked CAST 承接；DECIMAL SUM 保持 DuckDB DECIMAL(38,s)。存在溢出上限，不宣称支持 PG 无约束 NUMERIC |
-| DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 默认由原生 Binder 按固定 DuckDB 规则推导；显式历史计划的扩宽助手保留旧合同 |
+| DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 默认及兼容描述构造器均调用固定 DuckDB Binder 定型；旧声明与内核不符时在 Worker 绑定拒绝 |
 | CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | CASE/COALESCE、CAST 和共同结果类型由原生 Binder 决定；来源 Schema 不变，PG I/O CAST 与公共域仍按能力矩阵准入 |
 
 本次实测例子（使用固定安装，不来自记忆）：
@@ -48,6 +48,7 @@
 - DECIMAL(18,2) 的 1/3：PG 返回 NUMERIC `0.33333333333333333333`；DuckDB 返回 DOUBLE `0.3333333333333333`。
 - DuckDB DECIMAL(18,2)+DECIMAL(18,2) 的结果为 DECIMAL(18,2)，乘法为 DECIMAL(18,4)。旧 `add_expression` / `multiply_expression` 会根据自己的扩宽规则推导其他精度。
 - DuckDB DECIMAL 的 1/0、0/0 分别返回 DOUBLE Infinity、NaN。
+- 固定 2.0.0 的共同类型接口将 FLOAT 与 DECIMAL 合并为 FLOAT；已删除历史助手强制提升到 DOUBLE 的规则。PG 原绑定已给出的显式 CAST 继续保留。
 
 ## 2. 结果 Schema 映射——已沿 converter 设计补齐
 
