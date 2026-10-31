@@ -13,21 +13,17 @@ bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b)
         a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
 }
 bool same_column(const PhysicalColumn &a, const PhysicalColumn &b) {
-    return a.value == b.value && a.type == b.type && a.nullable == b.nullable &&
+    return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable &&
         a.role == b.role && same_comparison(a.comparison, b.comparison);
 }
 void check_columns(const Columns &columns) {
     for (const auto &column : columns) {
         require(bool(column.value), "zero ValueId");
-        require(static_cast<unsigned>(column.type.kind) <= static_cast<unsigned>(TypeKind::Last),
-            "invalid value type");
-        if (column.type.kind == TypeKind::Decimal)
-            require(column.type.precision && column.type.precision <= 38 &&
-                column.type.scale <= column.type.precision, "invalid decimal value type");
+        require(column.type.IsComplete(), "invalid/incomplete value type");
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::RowWitness),
             "invalid column role");
         if (column.role == ValueRole::AggregateState)
-            require(column.type.kind == TypeKind::Blob, "aggregate state wire type must be BLOB");
+            require(column.type.id() == duckdb::LogicalTypeId::BLOB, "aggregate state wire type must be BLOB");
     }
 }
 const InputPort &input_port(const NodeDescription &node, uint32_t port) {
@@ -74,7 +70,7 @@ void check_hash(const HashContract &hash, const std::vector<PhysicalValueRef> &k
     for (size_t i = 0; i < keys.size(); ++i) {
         const auto &column = check_ref(keys[i], node);
         require(column.role != ValueRole::AggregateState, "aggregate state is not a hash key");
-        require(hash.key_types[i] == column.type && same_comparison(hash.comparisons[i], column.comparison),
+        require(hash.key_types[i].EqualsIncludingCollation(column.type) && same_comparison(hash.comparisons[i], column.comparison),
             "hash type/comparison differs from key");
     }
 }
@@ -169,7 +165,9 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
 }
 
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
-    if (frozen.kind() != selected.kind()) return false;
+    const bool broadcast_conversion = frozen.kind() == PhysicalNodeKind::HashPartitionedJoin &&
+        selected.kind() == PhysicalNodeKind::BroadcastJoin;
+    if (frozen.kind() != selected.kind() && !broadcast_conversion) return false;
     const auto key_input = [](const PhysicalNode &node, const PhysicalValueRef &key) {
         std::pair<uint32_t,const PhysicalColumn *> result{0,nullptr};
         for (const auto &input : node.inputs()) {
@@ -256,6 +254,33 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         // Hash codec and bucket counts are independently checked layout contracts.
         return true;
     };
+    if (broadcast_conversion) {
+        const auto &a = dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters();
+        const auto &broadcast = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
+        const auto &b = broadcast.join;
+        if (!same_join(a,b) || a.buckets != b.buckets || !same_hash_contract(a.hash,b.hash) ||
+            frozen.id() != selected.id() || frozen.inputs().size() != selected.inputs().size() ||
+            frozen.outputs().size() != selected.outputs().size()) return false;
+        for (size_t i=0;i<frozen.inputs().size();++i) {
+            const auto &before=frozen.inputs()[i], &after=selected.inputs()[i];
+            if (before.port!=after.port || before.kind!=after.kind || before.columns.size()!=after.columns.size() ||
+                before.bindings.size()!=after.bindings.size() || before.domain!=ConsumptionDomain::CoPartitioned ||
+                after.domain!=(after.port==broadcast.build_port ? ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition)) return false;
+            for(size_t j=0;j<before.columns.size();++j)
+                if(!same_column(before.columns[j],after.columns[j]))return false;
+            for(size_t j=0;j<before.bindings.size();++j) {
+                const auto &x=before.bindings[j], &y=after.bindings[j];
+                if(x.source_ordinal!=y.source_ordinal || x.target_ordinal!=y.target_ordinal || x.value!=y.value)return false;
+            }
+        }
+        for(size_t i=0;i<frozen.outputs().size();++i) {
+            const auto &before=frozen.outputs()[i], &after=selected.outputs()[i];
+            if(before.port!=after.port || before.dataset!=after.dataset || before.columns.size()!=after.columns.size())return false;
+            for(size_t j=0;j<before.columns.size();++j)
+                if(!same_column(before.columns[j],after.columns[j]))return false;
+        }
+        return true;
+    }
     if (frozen.kind() == PhysicalNodeKind::HashPartitionedJoin)
         return same_join(dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters(),
             dynamic_cast<const HashPartitionedJoinNode &>(selected).parameters());
@@ -290,7 +315,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         for (size_t i = 0; i < a->states.size(); ++i) {
             const auto &x = a->states[i]; const auto &y = b.states[i];
             if (x.engine_version != y.engine_version || x.function_identity != y.function_identity ||
-                x.codec != y.codec || x.arguments != y.arguments || x.state_columns.size() != y.state_columns.size()) return false;
+                x.codec != y.codec || !same_duckdb_types(x.arguments, y.arguments) || x.state_columns.size() != y.state_columns.size()) return false;
             for (size_t j = 0; j < x.state_columns.size(); ++j)
                 if (x.state_columns[j].name != y.state_columns[j].name || !same_column(x.state_columns[j],y.state_columns[j])) return false;
         }
@@ -305,7 +330,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const GeneratorNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const GeneratorNode &>(selected).parameters();
         return a.function == b.function && a.parameters == b.parameters && a.seed == b.seed &&
-            a.result_type == b.result_type && a.inclusive_end == b.inclusive_end && a.ordinality == b.ordinality;
+            a.result_type.EqualsIncludingCollation(b.result_type) && a.inclusive_end == b.inclusive_end && a.ordinality == b.ordinality;
     }
     if (frozen.kind() == PhysicalNodeKind::SingleRegion) {
         const auto &a = dynamic_cast<const SingleRegionNode &>(frozen).parameters();
@@ -433,7 +458,7 @@ void validate_parameters(const JoinSpec &spec, const NodeDescription &node, Phys
         const auto &right = check_ref(key.right, node);
         require(key.left.output == node.inputs[0].producer && key.right.output == node.inputs[1].producer,
             "Join key side mismatch");
-        require(left.type == right.type && same_comparison(left.comparison, right.comparison),
+        require(left.type.EqualsIncludingCollation(right.type) && same_comparison(left.comparison, right.comparison),
             "Join equality key domains differ");
         require(static_cast<unsigned>(key.equality) <= static_cast<unsigned>(EqualityMode::NotDistinct),
             "invalid Join equality mode");
@@ -532,7 +557,7 @@ void validate_parameters(const UnionAllSpec &, const NodeDescription &node, Phys
     for (const auto &input : node.inputs) {
         require(input.columns.size() == output.size(), "Union output width mismatch");
         for (size_t i = 0; i < output.size(); ++i)
-            require(input.columns[i].type == output[i].type &&
+            require(input.columns[i].type.EqualsIncludingCollation(output[i].type) &&
                 (!input.columns[i].nullable || output[i].nullable), "Union output type/nullability mismatch");
     }
 }
@@ -587,7 +612,7 @@ void validate_parameters(const RouteSpec &spec, const NodeDescription &node, Phy
     check_output_value(spec.bucket_output, node, ValueRole::Bucket);
     for (const auto &column : node.outputs.front().columns)
         if (column.value == spec.bucket_output)
-            require(column.type == DataType{TypeKind::BigInt} && !column.nullable,
+            require(column.type == duckdb::LogicalType::BIGINT && !column.nullable,
                 "Range bucket must be a non-null BIGINT");
 }
 void validate_parameters(const SharedSpec &spec, const NodeDescription &, PhysicalNodeKind) {

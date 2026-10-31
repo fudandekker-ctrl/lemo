@@ -1,6 +1,7 @@
 #include "cspark/plan/physical_lowering.hpp"
 #include <functional>
 #include <iostream>
+#include <type_traits>
 
 namespace {
 using namespace cspark;
@@ -12,8 +13,51 @@ void rejects(const std::function<void()> &action, const char *message) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error(message);
 }
+void native_type_boundaries() {
+    static_assert(std::is_same<decltype(p::PhysicalColumn::type), duckdb::LogicalType>::value,
+        "physical values must retain native types");
+    static_assert(std::is_same<decltype(p::HashContract::key_types), std::vector<duckdb::LogicalType>>::value,
+        "Hash proofs must retain native types");
+    for (unsigned kind = 0; kind <= unsigned(TypeKind::Last); ++kind) {
+        if (kind == unsigned(TypeKind::Decimal)) continue;
+        const DataType encoded{static_cast<TypeKind>(kind)};
+        check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "scalar type encoding changed");
+    }
+    for (uint32_t width = 1; width <= 38; ++width) {
+        for (uint32_t scale = 0; scale <= width; ++scale) {
+            const DataType encoded{TypeKind::Decimal, width, scale};
+            check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "decimal encoding lost precision/scale");
+        }
+    }
+    rejects([] { decode_duckdb_type({TypeKind::BigInt,1,0}); }, "invalid scalar parameters accepted");
+    rejects([] { decode_duckdb_type({TypeKind::Decimal,257,0}); }, "decimal width narrowed before validation");
+    rejects([] { decode_duckdb_type({TypeKind::Decimal,3,4}); }, "decimal scale accepted");
+    rejects([] { encode_duckdb_type(duckdb::LogicalType(duckdb::LogicalType::BIGINT).WithAlias("business_id")); },
+        "wire silently discarded a type alias");
+    rejects([] { encode_duckdb_type(duckdb::LogicalType::VARCHAR_COLLATION("nocase")); },
+        "wire silently discarded collation");
+    check(!same_duckdb_types({duckdb::LogicalType::VARCHAR},
+        {duckdb::LogicalType::VARCHAR_COLLATION("nocase")}), "native signature ignored collation");
+    const Schema encoded{{7,"amount",{TypeKind::Decimal,18,3},false},
+                         {9,"payload",{TypeKind::Blob},true}};
+    const auto decoded = decode_duckdb_schema(encoded);
+    check(encode_duckdb_schema(decoded) == encoded, "schema encoding lost field identity or nullability");
+    for (const auto &type : {duckdb::LogicalType(duckdb::LogicalType::HUGEINT),
+                             duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT)}) {
+        // Complete native types can live in an owned physical plan, even when
+        // the existing materialized/wire format cannot represent them.
+        p::Columns fields{{p::ValueId(1),"native",type,true,p::ValueRole::Business,{}}};
+        p::NodeDescription description{p::NodeId(1),{},{{0,p::DatasetId(1),fields}},{},{}};
+        p::EmptyNode node(description,{});
+        check(node.outputs()[0].columns[0].type == type, "physical plan narrowed native type");
+        rejects([&] { p::physical_wire_schema(fields); }, "unsupported materialized type accepted");
+    }
+    p::Columns fields{{p::ValueId(1),"unknown",duckdb::LogicalTypeId::ANY,true,p::ValueRole::Business,{}}};
+    p::NodeDescription description{p::NodeId(1),{},{{0,p::DatasetId(1),fields}},{},{}};
+    rejects([&] { p::EmptyNode node(description,{}); }, "incomplete physical type accepted");
+}
 p::Columns columns(uint64_t value, bool nullable) {
-    return {{p::ValueId(value), "k", {TypeKind::BigInt}, nullable, p::ValueRole::Business, {"contract:BIGINT", "", false, false}}};
+    return {{p::ValueId(value), "k", duckdb::LogicalType::BIGINT, nullable, p::ValueRole::Business, {"contract:BIGINT", "", false, false}}};
 }
 void source(p::DraftPhysicalPlan &draft, uint64_t id, bool nullable, size_t ranges) {
     auto fields = columns(id, nullable);
@@ -273,7 +317,7 @@ void public_result_contract() {
     for (int mismatch=0;mismatch<4;++mismatch) {
         auto incompatible = draft.clone();
         auto changed = incompatible.plan().result();
-        if (mismatch==0) changed.columns[0].type={TypeKind::Double};
+        if (mismatch==0) changed.columns[0].type=duckdb::LogicalType::DOUBLE;
         if (mismatch==1) changed.columns[0].value=p::ValueId(99);
         if (mismatch==2) changed.columns[0].comparison.domain="another-domain";
         if (mismatch==3) changed.columns[0].role=p::ValueRole::HiddenKey;
@@ -337,9 +381,9 @@ p::DraftPhysicalPlan mapped_columns_plan(bool public_subset) {
     p::DraftPhysicalPlan draft({p::PlanId(8),0},p::SessionId(8));
     auto fields = columns(11,false);
     fields[0].name = "number";
-    fields.push_back({p::ValueId(12),"label",{TypeKind::Varchar},true,p::ValueRole::Business,
+    fields.push_back({p::ValueId(12),"label",duckdb::LogicalType::VARCHAR,true,p::ValueRole::Business,
         {"contract:VARCHAR","",false,false}});
-    fields.push_back({p::ValueId(13),"measure",{TypeKind::Double},false,p::ValueRole::Business,
+    fields.push_back({p::ValueId(13),"measure",duckdb::LogicalType::DOUBLE,false,p::ValueRole::Business,
         {"contract:DOUBLE","",false,true}});
     p::FixedSource fixed;
     fixed.id=p::SourceId(1); fixed.identity="mapped-column-source"; fixed.columns=fields;
@@ -378,7 +422,7 @@ void mapped_columns_contract() {
                 auto &input=description.inputs[0];
                 if (mismatch==0) input.bindings.pop_back();
                 if (mismatch==1) input.bindings[0].value=p::ValueId(99);
-                if (mismatch==2) input.columns[1].type={TypeKind::Double};
+                if (mismatch==2) input.columns[1].type=duckdb::LogicalType::DOUBLE;
                 if (mismatch==3) input.bindings[0].source_ordinal=5;
                 std::vector<p::PhysicalNodePtr> replacements;
                 replacements.push_back(std::make_unique<p::PartitionLocalNode>(description,node.parameters()));
@@ -426,6 +470,52 @@ void mapped_columns_contract() {
         check(!prepared.plan().output({p::NodeId(3),0}).columns[1].nullable,
             "public mapping overwrote an internal nonnull proof");
     }
+}
+void retained_hash_contract() {
+    const auto fields = columns(1,true);
+    p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+        {fields[0].type},{fields[0].comparison}};
+    p::OutputProperties input;
+    input.partitioning.kind=p::PartitioningKind::Hash;
+    input.partitioning.partitions=3; input.partitioning.hash=hash;
+    input.partitioning.keys={{{p::NodeId(1),0},0,p::ValueId(1)}};
+    auto other=input.partitioning; other.keys[0].value=p::ValueId(2);
+    input.proven_alternatives={other};
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    auto retained=columns(2,true); retained[0].name="renamed";
+    p::InputPort port;port.port=0;port.producer={p::NodeId(1),0};
+    port.columns={fields[0],columns(2,true)[0]};port.bindings={{0,0,p::ValueId(1)},{1,1,p::ValueId(2)}};
+    p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),retained}},{region},{}};
+    p::LocalRegionSpec spec;spec.steps={{p::LocalStepKind::Project,region}};
+    p::PartitionLocalNode project(description,spec);
+    auto output=project.derive_output_properties({{0,input}}).at(0);
+    check(output.partitioning.keys.size()==1 && output.partitioning.keys[0].value==p::ValueId(2),
+        "Project lost a retained alternative when the primary key was dropped");
+    spec.steps={{p::LocalStepKind::Filter,region}};
+    p::PartitionLocalNode filter(description,spec);
+    check(filter.derive_output_properties({{0,input}}).at(0).partitioning.keys[0].value==p::ValueId(2),
+        "Filter lost direct Hash key");
+    p::DistributionRequirement requirement;requirement.kind=p::DistributionKind::Clustered;
+    requirement.keys=other.keys;requirement.hash=hash;requirement.partitions=3;
+    requirement.key_match=p::KeyMatch::ProvenSingleKeyAlternative;
+    check(p::distribution_satisfies(input,requirement),"single-key alternative not considered");
+    requirement.key_match=p::KeyMatch::Exact;
+    check(!p::distribution_satisfies(input,requirement),"exact matching used an alternative");
+    requirement.key_match=p::KeyMatch::ProvenSingleKeyAlternative;requirement.partitions=4;
+    check(!p::distribution_satisfies(input,requirement),"alternative ignored bucket count");
+    requirement.partitions=3;requirement.hash->algorithm="another_hash";
+    check(!p::distribution_satisfies(input,requirement),"alternative ignored hash contract");
+    requirement.hash=hash;requirement.keys.push_back(input.partitioning.keys[0]);
+    check(!p::distribution_satisfies(input,requirement),"alternatives became composite keys");
+    description.outputs[0].columns=columns(4,true);
+    p::PartitionLocalNode computed(description,spec);
+    check(computed.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "computed or dropped key retained Hash");
+    description.outputs[0].columns=retained;
+    input.partitioning.bucket_groups={{0,{0,1}}}; input.proven_alternatives.clear();
+    p::PartitionLocalNode mapped(description,spec);
+    check(mapped.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "AQE mapping retained ordinary modulo guarantee");
 }
 void ordered_local_contract() {
     p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));
@@ -526,8 +616,111 @@ void closed_seed_contract() {
     spec.reject_multiple_rows=false;
     rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"closed seed dropped scalar cardinality guard");
 }
+void statistics_contract() {
+    auto one = columns(1, true), two = one;
+    two.push_back(one.front());
+    p::PhysicalEstimate input; input.rows = 7; input.row_upper = 7;
+    input.bytes = 240; input.stored_bytes = 240; input.origin = "fixed-source";
+    auto projected = p::project_physical_estimate(input, two, one, false);
+    check(projected.rows == 7 && projected.bytes == 160 && projected.stored_bytes == 240,
+        "projection did not distinguish source storage and scaled estimate");
+    const auto filtered = p::project_physical_estimate(projected, one, one, true);
+    check(!filtered.rows && filtered.row_upper == 7 && filtered.bytes == 160,
+        "filter invented an exact count or selectivity");
+    p::PhysicalEstimate unknown;
+    check(!p::project_physical_estimate(unknown, one, one, false).bytes,
+        "missing bytes became a small candidate");
+    input.bytes = UINT64_MAX;
+    check(!p::project_physical_estimate(input, one, two, false).bytes,
+        "overflow became a small candidate");
+    input.bytes = 0; input.rows = 0;
+    check(p::project_physical_estimate(input, one, one, false).bytes == 1,
+        "known zero lost Spark size-only minimum");
+    one.front().type = duckdb::LogicalType::VARCHAR;
+    check(!p::project_physical_estimate(input, one, two, false).bytes,
+        "missing variable width was invented");
+    using T=duckdb::LogicalType;
+    const std::vector<std::pair<T,uint64_t>> widths{
+        {T::BOOLEAN,1},{T::TINYINT,1},{T::UTINYINT,1},{T::SMALLINT,2},{T::USMALLINT,2},
+        {T::INTEGER,4},{T::UINTEGER,4},{T::FLOAT,4},{T::DATE,4},
+        {T::BIGINT,8},{T::UBIGINT,8},{T::DOUBLE,8},{T::TIMESTAMP,8},{T::TIMESTAMP_TZ,8},{T::TIME,8},
+        {T::DECIMAL(18,2),8},{T::DECIMAL(38,2),16},{T::UUID,16}};
+    const auto base=columns(1,true);
+    p::PhysicalEstimate native_input;native_input.bytes=16; // 8-byte row overhead + BIGINT.
+    for(const auto &entry:widths){
+        auto native=base;native.front().type=entry.first;
+        check(p::project_physical_estimate(native_input,base,native,false).bytes==8+entry.second,
+            "native logical type changed the existing planning width estimate");
+    }
+    auto draft = narrow_plan();
+    const p::OutputRef output{p::NodeId(1),0};
+    draft.set_estimate(output, projected);
+    rejects([&]{draft.set_estimate({p::NodeId(999),0}, projected);}, "estimate accepted absent output");
+    auto copied = draft.clone();
+    check(copied.plan().estimates().at(output).bytes == 160, "clone lost planning statistics");
+    std::vector<p::PhysicalNodePtr> replacements;
+    replacements.push_back(copied.plan().node(output.node).with_inputs({}));
+    copied.replace_nodes(std::move(replacements));
+    check(copied.plan().estimates().empty(), "replacement retained stale estimates");
+    auto prepared = p::prepare_physical_plan(std::move(draft));
+    check(prepared.plan().estimates().at(output).bytes == 160, "preparation lost planning statistics");
+    check(p::PhysicalOptimizerOptions{}.auto_broadcast, "automatic broadcast default is disabled");
+}
+void broadcast_selection_contract() {
+    p::BroadcastSelectionInput input;
+    input.hash_keys_supported = true; input.ports = {{7,9}};
+    p::PhysicalOptimizerOptions options;
+    const auto choose = [&](p::JoinType type, std::optional<uint64_t> left,
+                            std::optional<uint64_t> right) {
+        input.type = type; input.bytes = {{left,right}};
+        return p::select_broadcast_join(input, options);
+    };
+    check(options.auto_broadcast && options.auto_broadcast_threshold_bytes == 10*1024*1024,
+        "Spark automatic broadcast defaults changed");
+    check(!choose(p::JoinType::Inner, {}, {}).build_port, "unknown sizes selected broadcast");
+    check(choose(p::JoinType::Inner, 100, {}).build_port == 7, "known left requires right statistics");
+    check(choose(p::JoinType::Inner, {}, 100).build_port == 9, "known right requires left statistics");
+    check(choose(p::JoinType::Inner, 100, 200).build_port == 7, "smaller left not selected");
+    check(choose(p::JoinType::Inner, 200, 100).build_port == 9, "smaller right not selected");
+    check(choose(p::JoinType::Inner, 100, 100).build_port == 9, "equal sizes did not prefer right");
+    const uint64_t threshold = options.auto_broadcast_threshold_bytes;
+    check(choose(p::JoinType::Inner, threshold, {}).build_port == 7, "threshold equality was excluded");
+    check(!choose(p::JoinType::Inner, threshold+1, UINT64_MAX).build_port, "oversized inputs selected broadcast");
+    check(choose(p::JoinType::Left, 1, 100).build_port == 9, "Left Join broadcast its preserved side");
+    check(!choose(p::JoinType::Left, 1, {}).build_port, "Left Join used illegal small side");
+    check(choose(p::JoinType::Right, 100, 1).build_port == 7, "Right Join broadcast its preserved side");
+    for (auto type : {p::JoinType::LeftSemi,p::JoinType::LeftAnti})
+        check(choose(type, 1, 100).build_port == 9, "semi/anti Join chose an illegal side");
+    for (auto type : {p::JoinType::Full,p::JoinType::Cross,p::JoinType::RightSemi,p::JoinType::RightAnti})
+        check(!choose(type, 1, 1).build_port, "unsupported broadcast Join selected a side");
+    options.auto_broadcast = false;
+    check(choose(p::JoinType::Inner, 1, 1).reason == "automatic-disabled", "off switch did not suppress Auto");
+    options.join_policy = p::JoinSelectionPolicy::BroadcastRight;
+    options.auto_broadcast_threshold_bytes = -1;
+    check(choose(p::JoinType::Inner, {}, {}).build_port == 9,
+        "explicit broadcast depended on automatic switch, threshold or statistics");
+    rejects([&]{choose(p::JoinType::Full, 1, 1);}, "explicit broadcast bypassed Join legality");
+    options.join_policy = p::JoinSelectionPolicy::Shuffle;
+    options.auto_broadcast = true;
+    check(choose(p::JoinType::Inner, 1, 1).reason == "explicit-shuffle", "explicit Shuffle lost precedence");
+    options.join_policy = p::JoinSelectionPolicy::Auto;
+    check(choose(p::JoinType::Inner, 0, 0).reason == "threshold-disabled", "negative threshold did not disable Auto");
+    options.auto_broadcast_threshold_bytes = 0;
+    check(choose(p::JoinType::Inner, 0, {}).build_port == 7, "known zero bytes became unknown");
+    check(!choose(p::JoinType::Inner, 1, 1).build_port, "zero threshold admitted positive bytes");
+    input.hash_keys_supported = false;
+    check(choose(p::JoinType::Inner, 0, 0).reason == "unsupported-hash-keys", "unsupported keys admitted broadcast");
+    options.join_policy = p::JoinSelectionPolicy::BroadcastRight;
+    rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "explicit broadcast bypassed key support");
+    input.ports = {{7,7}};
+    rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
+}
 int main() {
     try {
+        native_type_boundaries();
+        retained_hash_contract();
+        statistics_contract();
+        broadcast_selection_contract();
         const p::RegionRef ref{p::SessionId(1),p::RegionId(1)};
         p::NodeDescription demand{p::NodeId(1),{},{{0,p::DatasetId(1),columns(1,true)}},{ref},{}};
         p::SingleRegionSpec spec;

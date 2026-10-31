@@ -53,7 +53,7 @@ uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
 uint64_t wall_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
-// Optional local diagnostics: preserve real phase intervals, including pipeline
+// Optional local diagnostics: preserve real phase intervals, including fetch and execution
 // nesting, so parallel Worker elapsed time can be unioned rather than summed.
 struct AttemptIntervals {
     struct Span { const char *phase; uint64_t begin, end; };
@@ -158,7 +158,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=29; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=30; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:entries) if(item.second->active || item.second->state=="queued")value.active_attempts.push_back(item.first);
@@ -699,6 +699,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(call.task.has_value(), "missing task");
             auto request = *call.task;
             validate_task_spec(request.spec);
+            require(request.spec.output_ports.size() == 1, "task execution requires one output port");
             (void)encode_remote_task(request);
             require(!request.publication, "retired table publication task");
             auto canonical = encode_remote_task(request);
@@ -1055,7 +1056,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
         } input_cleanup{folder / "inputs", entry->staging_lease};
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
-        const bool pipelined = cached_inputs.empty() && entry->request.broadcast_inputs.empty() && supports_input_pipeline(spec);
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->request.files.size(); ++i) {
             check_cancel();
@@ -1076,7 +1076,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             fetch_ns += elapsed;
             if (succeeded) fetch_bytes += file.bytes;
         };
-        if (!pipelined) {
+        {
             PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, finished);
         }
@@ -1098,28 +1098,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(bool(resource_record), "cannot record task resource settings");
         std::vector<std::string> written_hashes;
         {
-            // Attribute only unhidden pipeline wait to fetch. Keep the outer
-            // attempt phases disjoint even though per-file reads overlap compute.
-            uint64_t pipeline_ns = 0, consume_ns = 0;
-            struct PipelineAccounting {
-                WorkerTimings &value;
-                uint64_t &pipeline, &consume;
-                ~PipelineAccounting() {
-                    const auto wait = pipeline - consume;
-                    value.input_fetch_ns += wait;
-                    value.task_execute_ns -= wait;
-                }
-            } accounting{measurement.value, pipeline_ns, consume_ns};
             PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
-            TaskInputPipeline pipeline;
-            if (pipelined) pipeline = [&](const TaskInputConsumer &consume) {
-                PhaseTimer pipeline_phase{pipeline_ns, std::chrono::steady_clock::now(), &intervals, "pipeline"};
-                ShuffleReader{}.fetch_pipeline(reads, read_budget, check_cancel, finished, [&](uint32_t i) {
-                    PhaseTimer compute_phase{consume_ns, std::chrono::steady_clock::now(), &intervals, "pipeline_consume"};
-                    consume(spec.inputs[i]);
-                });
-            };
-            node->execute(spec, *executor, pipeline, write_mode, &written_hashes);
+            node->execute(spec, *executor, write_mode, &written_hashes);
         }
         auto result = accept_result(spec);
         std::vector<MaterializedShuffleBlock> blocks;

@@ -13,18 +13,16 @@ cspark_label_tests(core
   partitioned_output_types
   partition_rows
   transport_rpc transport_endpoint_reuse transport_depot_churn transport_depot_cross_process
-  internal_transaction module_boundaries worker_node worker_local_plan master_control cluster_registry cluster_membership_scale
+  internal_transaction module_boundaries worker_node worker_execution master_control cluster_registry cluster_membership_scale
   catalog_gc immutable_file console_diagnostics catalog_service catalog native_insert_contract
   stage_statistics dataset result_batch result_stream pg_gateway
   pg_adapter consumption result_cursor plan_service typed_execution  executor
-  native_join_policy native_plan native_fragment native_analysis native_adaptive  native_source_layout task_protocol local_plan)
+  native_plan native_fragment_codec native_analysis native_adaptive  native_source_layout task_protocol local_plan)
 cspark_label_tests(integration
   native_physical_pipeline
-  native_adaptive_network native_adaptive_skew_network
-   native_join_network native_auto_join_network native_range_sort_network
-  native_scan_policy native_scan_network
+  native_scan_policy
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
-  native_fragment_network native_extended_network native_analysis_network  native_subquery_network native_table_output_network native_generator_network
+  native_fragment_network  native_analysis_network
   partitioned_output
   shuffle_materialization
   membership_wire
@@ -41,7 +39,7 @@ cspark_label_tests(system
   )
 cspark_label_tests(master
   native_insert_contract
-  pg_native_insert native_table_output_network
+  pg_native_insert
   native_analysis_network
   membership_wire
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_native_sql_udf pg_native_with_ties pg_native_lifecycle pg_native_analyzer pg_native_set_scope pg_native_default pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
@@ -51,14 +49,14 @@ cspark_label_tests(master
   network_dag_recovery
   )
 cspark_label_tests(worker
-  pg_native_insert native_table_output_network
+  pg_native_insert
   native_fragment_network
   partitioned_output
   partitioned_output_types
   partition_rows
   shuffle_materialization
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_native_sql_udf pg_native_with_ties pg_native_lifecycle pg_native_analyzer pg_native_set_scope pg_native_default pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
-      worker_node worker_local_plan worker_resources  typed_execution executor native_plan
+      worker_node worker_execution worker_resources  typed_execution executor native_plan
   task_protocol local_plan scheduler_retry
    network_cluster network_lifecycle network_dag_recovery
   )
@@ -69,7 +67,7 @@ cspark_label_tests(frontend
   pg_resident pg_resident_uuid pg_resident_blob pg_resident_timestamp pg_resident_temporal pg_resident_integer_types pg_resident_catalog
   console_resident   )
 cspark_label_tests(table
-  pg_native_insert native_table_output_network
+  pg_native_insert
       internal_transaction  pg_internal external_catalog catalog_gc catalog_service catalog native_insert_contract
     iceberg_scan
   pg_resident_catalog )
@@ -81,13 +79,13 @@ cspark_label_tests(plan
   native_physical_pipeline
   native_query_contract
   native_insert_contract
-  pg_native_insert native_table_output_network
-  native_adaptive native_fragment native_fragment_network native_analysis native_analysis_network  native_source_layout
+  pg_native_insert
+  native_adaptive native_fragment_codec native_fragment_network native_analysis native_analysis_network  native_source_layout
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_native_sql_udf pg_native_with_ties pg_native_lifecycle pg_native_analyzer pg_native_set_scope pg_native_default pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
        dataset   typed_execution native_plan task_protocol local_plan
    )
 cspark_label_tests(protocol
-  pg_native_insert native_table_output_network
+  pg_native_insert
   native_analysis_network
   membership_wire
   transport_rpc transport_endpoint_reuse transport_depot_churn transport_depot_cross_process
@@ -103,35 +101,14 @@ cspark_label_tests(frontend pg_native_query pg_native_values pg_native_relations
 cspark_label_tests(master pg_native_query pg_native_values pg_native_relations pg_native_subqueries)
 cspark_label_tests(plan pg_native_query pg_native_values pg_native_relations pg_native_subqueries)
 cspark_label_tests(protocol pg_native_query pg_native_values pg_native_relations pg_native_subqueries)
-cspark_label_tests(master native_subquery_network)
-cspark_label_tests(worker native_subquery_network)
-cspark_label_tests(plan native_subquery_network)
-cspark_label_tests(protocol native_subquery_network)
 cspark_label_tests(frontend pg_native_generators)
-cspark_label_tests(master pg_native_generators native_generator_network)
-cspark_label_tests(worker pg_native_generators native_generator_network)
-cspark_label_tests(plan pg_native_generators native_generator_network)
-cspark_label_tests(protocol pg_native_generators native_generator_network)
-cspark_label_tests(master native_scan_policy native_scan_network)
-cspark_label_tests(plan native_scan_policy native_scan_network)
-cspark_label_tests(table native_scan_policy native_scan_network)
-cspark_label_tests(worker native_scan_network)
-cspark_label_tests(protocol native_scan_network)
-cspark_label_tests(master  native_join_network native_auto_join_network native_range_sort_network)
-cspark_label_tests(worker  native_join_network native_auto_join_network native_range_sort_network)
-cspark_label_tests(plan  native_join_network native_auto_join_network native_range_sort_network)
-cspark_label_tests(protocol  native_join_network native_auto_join_network native_range_sort_network)
-cspark_label_tests(master native_adaptive_network native_adaptive_skew_network)
-cspark_label_tests(worker native_adaptive_network native_adaptive_skew_network)
-cspark_label_tests(plan native_adaptive_network native_adaptive_skew_network)
-cspark_label_tests(protocol native_adaptive_network native_adaptive_skew_network)
-cspark_label_tests(master native_join_policy)
-cspark_label_tests(plan native_join_policy)
-cspark_label_tests(master native_extended_network)
-cspark_label_tests(worker native_extended_network)
-cspark_label_tests(plan native_extended_network)
-cspark_label_tests(protocol native_extended_network)
-cspark_label_tests(recovery native_extended_network)
+cspark_label_tests(master pg_native_generators )
+cspark_label_tests(worker pg_native_generators )
+cspark_label_tests(plan pg_native_generators )
+cspark_label_tests(protocol pg_native_generators )
+cspark_label_tests(master native_scan_policy )
+cspark_label_tests(plan native_scan_policy )
+cspark_label_tests(table native_scan_policy )
 include("${CMAKE_CURRENT_LIST_DIR}/TestResources.cmake")
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
 set(CSPARK_TEST_PARALLEL_JOBS 8 CACHE STRING "Test runner resource slots; independent of build jobs")

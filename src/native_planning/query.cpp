@@ -5,6 +5,7 @@
 #include "cspark/plan/native_range.hpp"
 #include "cspark/plan/native_subquery.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/duckdb/types.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/protocol/local_plan.hpp"
 #include <duckdb/catalog/catalog.hpp>
@@ -54,7 +55,7 @@ namespace cspark {
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
-d::LogicalType value_type(DataType type) {return native_source_definition({1,"value",{{1,"v",type,true}}}).types[0];}
+d::LogicalType value_type(DataType type) {return decode_duckdb_type(type);}
 d::unique_ptr<d::ParsedExpression> range_calendar(const LocalCalendarOffset &value,
     const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &factor) {
     require(value.infinity==0,"native RANGE interval infinity is unsupported");

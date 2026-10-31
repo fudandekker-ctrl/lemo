@@ -21,6 +21,16 @@
 | DuckDB Hash表内存、CPU/I/O成本 | 当前未实现 | 不能把压缩字节或有效载荷当作内存保证 |
 | AQE实际输出规模 | 既有有效 Attempt 输出的 rows/bytes | 沿现有输出验收和候选回退；不提供 Shuffle 列统计 |
 
+## 原生物理计划的统计交接
+
+`PhysicalPlan::estimates()` 按当前计划的 `OutputRef` 保存可选规模信息。Source 从固定 `TableDefinition.statistics` 读取独立已知的 rows 与 stored bytes；`stored_bytes` 始终表示整个固定来源袋，重复文件不在桥接层去重。没有统计不生成零值，来源列裁剪不改变来源行数。
+
+Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnlyStatsPlanVisitor.visitUnaryNode` 与 `EstimationUtils.getSizePerRow`：以八字节通用行开销和类型宽度比例传递 `bytes` 估计，最小为一；这不是 logical bytes、实际传输或 Hash 内存保证。Filter 不估计选择率，清除精确 rows，只保留 row_upper；Project 不改变行数。当前仅连接定长类型宽度，UUID/无符号数/Time 按本项目类型适配；变长宽度保持未知，不照搬 Spark 默认长度。缺输入、宽度未覆盖或乘法溢出分别记录 missing-input、unsupported-width、overflow，不回绕为小值。NDV、列分布和复杂 Join/聚合/Union 中间规模尚未传播。
+
+估计随 clone、必要准备保留；替换物理节点会使既有估计失效，必须重新建立。插入的 Exchange/Sort 不自动获得来源估计。统计不参与分布满足证明，不传入 Worker 协议，也不向 DuckDB Binder 声称零行。自动广播选择按可选估计 bytes 逐侧生成候选；默认开启，未知侧不参与。选择规则、阈值、显式优先与未应用物理改写的边界统一见[选择合同](optimizer-framework.md#初始自动广播的选择合同)。
+
+源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；未运行上游测试，不表示完整统计估计器或自动广播执行转换已迁移。
+
 ## 获取边界
 
 默认本地 Parquet 发现会读取页脚列统计，不读数据页、不做去重扫描。列统计最多256列，每个来源最多10000个列块元信息条目；预算不足放弃这次部分列事实、记录 budget-exceeded，保留已有行数/字节及已提供统计。重复路径保留袋重数，但同一文件页脚缓存复用。远程URI/不支持来源标记 unsupported-source，不自动远程采集。
@@ -36,7 +46,7 @@
 3. 没有总行数仍可用精确NULL计数估计 IS NULL；NULL0可证明相应过滤为空/保留。AND只有部分条件已知时保留可证明子集上界，不冒充独立性点估计；OR缺项保留父上界。
 4. 点估计仅在相关输入存在时使用均匀范围/NDV及独立性假设；Join中间结果的NDV上界可在均匀max-NDV模型中作为假设，输出仅标estimated，不升级为精确计数或证明。这些是假设，不能证明某个值实际存在。非NULL比例不能拿上界计数当实测分母/分子。
 5. Project沿用直接字段事实；外连接先利用零匹配/空侧证明，再保守推导NULL扩展；单个直接分组字段可由精确NDV和NULL计数得到组数，即使输入总行数未知。
-6. 变长宽度缺失使logical bytes未知；CBO Join顺序和候选比较不把upper行数当点估计。缺信息、溢出或预算不足保留原方案/Hash。旧auto-mapjoin要求来源rows和stored bytes均已知。扫描打包对未知本地大小可探测文件系统，未知远端对象单独分区。
+6. 变长宽度缺失使logical bytes未知；CBO Join顺序和候选比较不把upper行数当点估计。缺信息、溢出或预算不足保留原方案/Hash。现行自动广播使用 PhysicalPlan 的 size-only 字节估算，准入与阈值见[选择合同](optimizer-framework.md#初始自动广播的选择合同)；旧 fixed-source auto-mapjoin 策略已删除。扫描打包对未知本地大小可探测文件系统，未知远端对象单独分区。
 
 依赖顺序是来源身份/Schema → 各指标独立可用性 → 关系证明/估计 → CBO策略与顺序 → AQE实际输出反馈。统计只影响策略，不证明分布满足，也不改变公共计划协议、Catalog持久化或Attempt输出权威。不为补齐信息追加业务数据扫描，也不要求所有指标同时存在。
 

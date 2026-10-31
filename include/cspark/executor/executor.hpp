@@ -1,7 +1,7 @@
 #pragma once
 
 #include "cspark/common/cancellation.hpp"
-#include "cspark/common/schema.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <duckdb.h>
 
 #include <atomic>
@@ -115,5 +115,6 @@ private:
 
 std::string sql_string(const std::string &value);
 void validate_chunk(duckdb_data_chunk chunk, const Schema &schema);
+void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema);
 
 } // namespace cspark

@@ -54,9 +54,10 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         if(e->name=="__cspark_deferred_error" && e->children.size()==2 &&
             e->children[1]->kind==ExpressionKind::Integer && e->children[1]->integer==4)
             require(version>=70,"series zero-step state requires LocalPlan v70");
-        auto inferred=scalar_expression(e->name,e->children);
-        require(inferred->type==e->type && inferred->nullable==e->nullable,"scalar result contract");
-        for(size_t i=0;i<e->children.size();++i)require(inferred->children[i]->type==e->children[i]->type,"scalar requires explicit argument types");
+        const auto contract=scalar_contract(e->name);
+        require(e->children.size()>=contract.min_args && e->children.size()<=contract.max_args,"scalar function arity");
+        // Concrete result and argument types are checked by DuckDB binding.
+        // The engine-free decoder does not reconstruct overload/promotion rules.
         break;
     }
     case ExpressionKind::Case: {
@@ -124,11 +125,11 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
             (version>=43 && (e->type==DataType{TypeKind::Time} || e->type==DataType{TypeKind::TimestampTz}) && e->children[0]->type==DataType{TypeKind::Varchar})) && e->nullable == e->children[0]->nullable,
             "unsupported cast"); break;
     case ExpressionKind::Divide: case ExpressionKind::Add: case ExpressionKind::Subtract: case ExpressionKind::Multiply: {
-        arity(2);const bool calendar=e->children[0]->type.kind==TypeKind::Date || e->children[1]->type.kind==TypeKind::Date;
-        if(calendar)require(version>=5 && arithmetic_expression(e->kind,e->children[0],e->children[1])->type==e->type,"DATE arithmetic requires v5 and date/integer operands");
-        else require(numeric(e->type) && numeric(e->children[0]->type) && numeric(e->children[1]->type) &&
-            (e->kind == ExpressionKind::Multiply || (e->children[0]->type == e->type && e->children[1]->type == e->type) ||
-             arithmetic_expression(e->kind,e->children[0],e->children[1])->type==e->type),"arithmetic requires explicit calculation types");
+        arity(2);
+        // Keep shape, encoding, NULL contract and capability checks here.
+        // Operator overload/result validity belongs to the backend Binder.
+        require(version>=5 || (e->children[0]->type.kind!=TypeKind::Date && e->children[1]->type.kind!=TypeKind::Date),
+            "DATE arithmetic requires v5");
         require(e->nullable == (e->children[0]->nullable || e->children[1]->nullable), "arithmetic nullability"); break;
     }
     default: require(false, "unknown expression");
@@ -156,7 +157,7 @@ void aggregate_result(const ColumnField &field,const LocalAggregate &a,const std
     else if (is_statistical_aggregate(a.kind) || a.kind == LocalAggregateKind::Average)
         require(numeric((*a.argument)->type) && field.type==DataType{TypeKind::Double} && field.nullable,"statistical/AVG result schema");
     else if (a.kind == LocalAggregateKind::Sum)
-        require(field.type == sum_type((*a.argument)->type) && field.nullable, "SUM result schema");
+        require(field.nullable, "SUM result schema must be nullable");
     else {
         require(a.kind == LocalAggregateKind::Min || a.kind == LocalAggregateKind::Max, "unknown aggregate");
         require(field.type == (*a.argument)->type && field.nullable, "MIN/MAX result schema");

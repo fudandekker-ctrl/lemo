@@ -94,6 +94,27 @@ struct NativePhysicalBuild {
 physical::EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const physical::FragmentRequest &);
 
+// Query-local proof only. No graph rewrite, persisted cache, or output authority.
+struct ExchangeReuseOptions {
+    bool enabled = true;
+    size_t maximum_signature_bytes = 16 * 1024 * 1024;
+    size_t maximum_expression_nodes = 100000;
+    unsigned maximum_expression_depth = 64;
+};
+using ExchangeReuseField = physical::ExchangeReuseField;
+using ExchangeReuseCandidate = physical::ExchangeReuseCandidate;
+using ExchangeReuseAnalysis = physical::ExchangeReuseAnalysis;
+physical::OutputProperties remap_exchange_reuse_properties(
+    const physical::OutputProperties &, const physical::Columns &representative,
+    const physical::Columns &requested, physical::OutputRef representative_output, physical::OutputRef requested_output);
+ExchangeReuseAnalysis analyze_native_exchange_reuse(const NativePlanningSession &,
+    const physical::PreparedPhysicalPlan &, const physical::PartitionedPhysicalPlan &,
+    const ExchangeReuseOptions & = {});
+
+// Recompute against the current frozen session and actual RDD contracts. Diagnostics are not authority.
+bool verify_native_exchange_reuse(const NativePlanningSession &, const physical::PreparedPhysicalPlan &,
+    const physical::PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseOptions & = {});
+
 // Compile-time bridge capabilities, not Worker inventory or runtime evidence.
 const std::map<physical::PhysicalNodeKind, physical::CapabilityState> &native_physical_capabilities();
 

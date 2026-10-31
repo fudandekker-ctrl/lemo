@@ -1,4 +1,4 @@
-#include "../task_plan_fixture.hpp"
+#include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"
@@ -114,11 +114,14 @@ void worker_status_outbox(const fs::path &root) {
         while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"Worker status outbox deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     };
     RemoteTask task;task.registration="status-generation";task.spec.identity={"status-outbox",0,0,0};task.spec.operation=TaskOperation::LocalPlan;
-    const Schema schema{{1,"value",{},false}};LocalPlan plan;plan.version=52;
-    LocalPlanNode values;values.kind=LocalNodeKind::Values;values.schema=schema;values.expressions={integer_expression(42)};
-    plan.nodes={values};plan.outputs={{0,0,true}};task.spec.local_plan=plan;
-    task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};task.spec.table_output=TableOutput{0,schema};task.spec.output_directory="/ignored";
-    cspark::test::slow_fragment(*task.spec.local_plan,1000000000);
+    const Schema schema{{1,"value",{},false}};
+    const auto workload = [&](int64_t rows) {
+        TaskSpec spec;spec.identity=task.spec.identity;spec.output_directory="/ignored";
+        spec.native_fragment=test::resource_fragment_fixture(rows);
+        spec.output_ports={{0,OutputLayout::Single,1,0,0}};spec.table_output=TableOutput{0,schema};
+        return spec;
+    };
+    task.spec=workload(1000000000);
     NetworkClient client(worker.endpoint(),1000);client.submit(worker.incarnation(),task);
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="running";});
     const auto running=worker.task_status_updates(task.registration);
@@ -133,7 +136,7 @@ void worker_status_outbox(const fs::path &root) {
     check(worker.task_status_updates(task.registration).size()==1,"old acknowledgement erased a newer terminal notice");
     worker.acknowledge_task_status(task.registration,terminal);worker.acknowledge_task_status(task.registration,terminal);
     check(worker.task_status_updates(task.registration).empty(),"terminal acknowledgement was not idempotent");
-    task.spec.local_plan=plan;task.spec.identity.task_id=1;client.submit(worker.incarnation(),task);
+    task.spec=workload(0);task.spec.identity.task_id=1;client.submit(worker.incarnation(),task);
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && terminal_task_status(pending[0].state);});
     check(worker.task_status_updates(task.registration)[0].state=="succeeded","ordinary task did not publish success status");
     worker.set_cluster_registration("");worker.set_cluster_registration("replacement-generation");
@@ -409,7 +412,7 @@ int main(int argc,char **argv) {
             ClusterRegistry registry(500); const auto lease=registry.register_worker(stable,old_incarnation,worker.endpoint());
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==29 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==30 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
@@ -476,9 +479,11 @@ int main(int argc,char **argv) {
             rejects([&] { registry.heartbeat(stable,old_incarnation,lease); });
             worker.set_cluster_registration(next);
             RemoteTask task; task.spec.identity={"stale",0,0,0}; task.spec.operation=TaskOperation::LocalPlan;
-            task.spec.local_plan=cspark::test::identity_fragment(raw_schema());
-            cspark::test::slow_fragment(*task.spec.local_plan,200000000);
-            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+            const TableDefinition source({"/fixture/input.parquet"},raw_schema());
+            const auto workload=test::delayed_query_fixture(test::scan_query_fixture("stale_input",source),200000000);
+            task.spec.native_fragment=test::fixed_task_fragment(workload,{{"stale_input",source}});
+            task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
+            task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
             task.spec.output_directory="/remote/output";
             // Use a real input so rejection is specifically membership admission, before execution.
             const auto data=root/"a.parquet"; DuckDBExecutor db((root/"db").string());

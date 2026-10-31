@@ -2,6 +2,43 @@
 
 本文保存 adapter／原生逻辑规划迁移的历史基线和取舍。后续显式 PhysicalPlan 的 W01～W07 架构切换已在分支提交 `2098137` 完成，当前实现与独立后续事项统一见[物理计划收尾边界](../design/physical-plan.md#架构阶段收尾与后续事项)。本页历史 main 集成与优化/AQE 记录不代表新物理链的当前能力，也不授权本分支合并 main。
 
+## 后端类型收敛（2026-10-31）
+
+本次用户授权将 adapter 后计算类型统一到固定 DuckDB。基线 `ea5ec72f`；保留 frontend 无 DuckDB、PG兼容输入合同、现有19类wire/持久编码及字段/NULL/Hash/Attempt权威。类型合同与未删除的输入检查统一见[类型设计](../design/types.md#2-逻辑类型物理表示与公共schema)，模块归属见[模块参考](../reference/modules.md)。
+
+实际读取固定 v2.0.0 源码归档的 `src/include/duckdb/common/types.hpp`（值复制、Serialize/Deserialize接口）、`src/common/types.cpp::IsValid/IsComplete/Verify/EqualsIncludingCollation`，以及 `test/common/test_logical_type_is_complete.cpp`、`test_logical_type_immutable.cpp`。采用上游类型值所有权、含collation的原生相等和递归完整性检查；不迁移序列化格式，现有编码必须精确往返，未知/宽/嵌套/alias/collation不能静默降级。未运行上游测试，也未重新审查全部Binder、函数、Hash或存储实现；不改变其算法或失败恢复。
+
+PhysicalPlan及其属性/RDD准备保留原生类型；Stage/片段与文件结果描述沿单一编码适配。Worker恢复输入合同类型，原生树/Writer/结果流内部使用LogicalType；普通类型推导继续由DuckDB负责，LocalPlan兼容SUM采用已声明结果域。验证与限制如下，不把编码收敛等同于新增类型能力或全仓通过。
+
+- 首轮范围验收 `runs/test-runner/20261031T125312Z-1af5709c/report.json`：15个main入口中12项通过，documentation另通过；失败为物理管线、native_analysis和pg_resident_integer_types。通过项覆盖类型/物理合同、Worker LocalPlan、分桶输出类型、原生绑定、执行器、结果流/消费、HDFS、PG adapter、INSERT合同和常驻PG时间类型。
+- 物理管线断言调整为在实际编码边界拒绝HUGEINT；迭代另修复Range隐藏桶列从旧默认BIGINT迁移时遗漏显式类型，以及公开结果边界先编码再比对的错误分类。最终 `runs/test-runner/20261031T130249Z-359d6d5e/report.json` 通过整个native_physical_pipeline，包含正常/空/NULL/重复行、分区、聚合、窗口、Range和篡改拒绝场景。其余已通过场景的类型映射及合同未变，复用首轮证据，不因重新链接重复执行。
+- 基线 `ea5ec72f` 的对照 `runs/test-runner/20261031T125614Z-52b6b9a3/report.json` 同样在整数聚合处拒绝HUGEINT物化，并在native_analysis的执行探针报“closed native region has no fixed input domain”。仅为该基线测试补当前入口的include/link；未改变生产实现或断言。两项保留为已有能力/验证缺口，本次未修复，也不计为通过。对照后已恢复全部本轮源码并重建最终制品。
+- 所选测试中缺失的当前编译入口include/link与旧RPC消息名作最小夹具修正。旧native_fragment仍引用已删除stage.hpp；额外尝试的plan_service仍使用已删除source_partitioner并有局部变量重定义；不恢复旧规划入口，二者不作为本次通过证据。当前物理管线与consumption分别覆盖实际片段交接及修正消息名的结果解码。
+- 不包含上游测试、完整SQL/类型支持、独立metadata构建、真实多机或全仓回归；协议与持久编码保持不变。
+
+### 后续类型推导与整数聚合收口
+
+用户另授权删除重复类型推导，并明确同意具体类型是否合法统一由 DuckDB 在绑定阶段检查。以 `1edbe380` 为基线：common/protocol 不再保存数值合并、算术精度/scale 和 SUM 定型公式；实现位于后端 `duckdb/expression.cpp`，Worker 复用现有事务上下文检查声明，frontend 依赖仍无 DuckDB。结构、编码、版本与字段/NULL 声明一致性检查继续保留；显式 PG 兼容结果 CAST 与私有守卫合同见[类型设计](../design/types.md)。FLOAT+DECIMAL 采用内核共同域 FLOAT，删除历史 DOUBLE 提升；旧计划不会静默改写，签名冲突在绑定拒绝。
+
+源码证据为固定 DuckDB 2.0.0 的 `src/common/types.cpp::MaxLogicalType`、`src/function/function_binder.cpp`、`bind_case_expression.cpp`、`bind_operator_expression.cpp`、`bind_comparison_expression.cpp`，以及 `test/sql/types/decimal/decimal_arithmetic.test`、`test/sql/projection/test_coalesce.test_slow`。只调用现有内核接口，不复制其精度公式；NULL、固定结果 ABI 及 LocalPlan 严格 NULL TRUNC 等兼容合同仍显式维护。未运行上游测试，未审查全部函数与优化机制。
+
+整数 SUM 混合 DISTINCT 的既有失败由 `multi_stage_aggregate_rewriter.cpp` 的共享 CTE/单行分支改写触发；采用既有全局聚合收尾区域保留原生宽值和最终受检 CAST，不新增 HUGEINT 公共编码、不降低为 DOUBLE。已读取对应 DISTINCT rewrite、SUM、big_sum_cast_bug 上游测试和 PG 17.4 `parse_coerce.c::coerce_to_target_type`；完整机制与适配差异归[聚合收尾](../design/physical-plan.md#global-aggregate-finalize)。空输入、全 NULL、重复行与超 BIGINT 的混合聚合管线已在聚焦测试通过，常驻 PG 整数链路也已通过。上文原有整数失败已在此修复，source-free closed-region 的 native_analysis 基线问题仍独立保留。
+
+数值专项另发现原生 SIGN 返回 TINYINT 时，PG 的 SMALLINT 描述没有对应的实际 CAST。已在 adapter 观察到 TINYINT 后保留显式 RelabelType 边界，既有 exporter 将其生成为真正 CAST；不改内核 SIGN。额外读取 DuckDB 2.0.0 `extension/core_functions/scalar/math/numeric.cpp::SignFun::GetFunctions`（固定 TINYINT 结果）及 PG 17.4 `nodes/makefuncs.c::makeRelabelType`。整数专项新增五类来源的 SIGN 值与 SMALLINT Describe 检查；未迁移上游 SIGN 算法或运行其上游测试。
+
+验证记录：
+
+- `runs/test-runner/20261031T134540Z-14408ec8/report.json`：15 个 main 中 14 项通过，documentation 另通过。覆盖 LocalPlan、Worker 签名篡改且无发布、物理合同与完整管线（含混合聚合冻结证明/最终 CAST 失败）、typed execution、Dataset、任务/查询编码、消费、输出类型、PG adapter、整数和条件小数 AVG。通用 pg_resident 在 optimizer 分支要求旧 `auto MapJoin build=` 诊断，实际 trace 无此文本而失败；未修改该断言或 Join 策略，不将整项计为通过。
+- SIGN 补齐后的 `runs/test-runner/20261031T135159Z-2b332292/report.json`：PG adapter、整数（新增 SIGN）、条件小数 AVG、模块边界和文档全部通过；其余 C++ 行为未变，复用前述证据。
+- `runs/test-runner/20261031T135253Z-0f919ca2/report.json`：FLOAT32 专项通过，包括真实值、聚合/窗口/Join、二进制、NULL、非有限值及溢出。
+- `runs/test-runner/20261031T135335Z-a32274fa/report.json`：DECIMAL comparison 专项通过，覆盖共同精度/scale、精确阈值、NULL、受检溢出及非空 Q58。
+- 数值函数补充探针 `runs/test-runner/20261031T135036Z-b07947a5/report.json` 在完成前七组查询后，因 oracle 对 `trunc(price,NULL::INTEGER)` 的 precision 参数报 Binder 错误而中止，尚未调用产品查询；不计为专项通过，不声称新原生入口保持全部历史 LocalPlan 数值语义。更早的同专项暴露并促成上述 SIGN 修复。
+- 构建预检先发现两个测试夹具缺少迁移后的后端构造器链接，已修复；不将链接失败计为运行失败。迭代一次 Worker 测试在 remote-result release 幂等检查失败，最终匹配范围回归已通过该项；未修改释放机制或测试约束。
+
+本地 main 集成以 `982759d1` 为对端，保留其 Worker 测试改名与自动广播/统计估算。合并适配将来源 Schema 在 `physical.cpp` 进入估算时恢复原生类型，并将 `project_physical_estimate` 的固定宽度选择改为 LogicalTypeId、DECIMAL 精度改用 DecimalType::GetWidth；原 Spark size-only 估算值、溢出/未知宽度、广播阈值及 Join 合法性不变。合同测试补充固定宽度类型及 DECIMAL(18/38) 对照，保留两侧新增测试。
+
+合并制品 `runs/test-runner/20261031T140046Z-a44c9575/report.json` 的物理合同/管线、改名后的 worker_execution、PG 整数和模块边界均通过，documentation 另通过；验证含新增自动广播/统计与本轮原生类型的交互。首次构建发现来源统计 Schema 遗漏原生转换，已修复后运行上述验证；不重复未受影响的上一轮专项。新一轮清理只作源码检查，未删除实现或测试。
+
 ## 目标与基线
 
 2026-10-29 用户将整个迁移明确设为持续目标。实现基线 `4a71f6a`；目标方案以

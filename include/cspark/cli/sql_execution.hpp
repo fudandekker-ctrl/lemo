@@ -7,5 +7,5 @@ namespace cspark {
 ExecutionPlan compile_native_query(const NativeQuery &, const TableCatalog &, uint32_t buckets,
     const NativePlanningOptions & = {});
 NativePlanningOptions native_entry_options(JoinStrategy strategy = JoinStrategy::Auto,
-                                          ScanPlanningOptions scan = {}, NativeOptimizerOptions optimizer = {});
+                                          NativeOptimizerOptions optimizer = {});
 } // namespace cspark

@@ -2,6 +2,8 @@
 
 Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），C++ 与 Protobuf 均保留该操作码原值 9。旧 SQL Task 操作与载荷已删除，Task v1、Result v1 和旧操作名明确拒绝；不存在测试专用 SQL Worker。Protobuf TaskSpec 字段 8 及旧操作名/编号保留为不可复用项，携带旧字段 8 的请求拒绝。
 
+
+当前 Worker 只接纳并执行一个输出端口的 Task；该端口仍可包含多个 Hash/Range 桶。旧 LocalPlan 多输出载荷的文本与 Protobuf 解码、规范编码和完整结果校验保留用于历史核对，不表示仍可提交执行。
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
 表达式构造统一使用 `arithmetic_expression`；旧 `add_expression` / `multiply_expression` 构造接口已删除，已有保存 LocalPlan 的表达式解码与校验保持不变。
@@ -12,12 +14,12 @@ Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v29 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v30 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 29 / Remote 8；托管集群接受 Task 5..29 / Remote 8 及固定 DuckDB。
+当前 Worker 广告 Task 30 / Remote 8；托管集群接受 Task 5..30 / Remote 8 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -546,3 +548,7 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 PP 冻结完整谓词和 streamed/replicated 角色，streamed 侧分布要求为 Any，继承其已有分区域，不强制插入 Hash Exchange；右侧沿已有 Broadcast Exchange 交接。Stage/RDD 保留 streamed 分区域，逐任务验证其唯一消费及右侧完整复制，不能重复消费 streamed 分区或只读取复制侧子集。输出只保留仍可证明的 streamed 分布，不新增顺序；后续 Exchange 仍须满足消费者自己的合同。计算可直接按既定输出合同写 Shuffle 桶，不要求中间普通文件；格式 20 / Task 29 不变。取消、重试、Attempt 选择和完整输出发布复用原路径。
 
 Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope；Protobuf 分区枚举新增值 12，旧 Worker 在派发前被能力门禁拒绝。普通等值广播、Range 和既有格式的最低版本不变。首期不支持 Outer/Semi/Anti/Cross、任意三输入组合或自动成本选择。
+
+## 格式21：直接输出列来源与 Task30
+
+在可利用 Hash 属性的 Filter/Project 和 Inner Join 片段中，`output_lineage` 按输出字段记录直接输入 `(port, field)`，只保留类型不变的直接列；不是对任意表达式或外连接的等价声明。格式21要求非空、唯一且类型匹配的来源，保存文本及 Protobuf 字段22携带相同内容。Task校验沿 Narrow 来源追到真实 HashExchange，对照键和逐任务桶归属；Worker恢复原生树后重新推导来源并精确核验。缺失/伪造证明、错误桶归属或降为Task29均拒绝。格式21最低Task30，旧格式的最低能力保持不变。开关边界见[优化器合同](../optimizer-framework.md#已有单键-hash-分区利用)。

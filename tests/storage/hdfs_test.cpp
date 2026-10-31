@@ -1,4 +1,5 @@
-#include "../task_plan_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
@@ -37,11 +38,13 @@ int main(int argc, char **argv) {
             const auto incarnation = client.health();
             cspark::RemoteTask task;
             task.spec.identity = {"hdfs-rpc-cancel", 0, 0, 0};
-            task.spec.operation = cspark::TaskOperation::LocalPlan;
-            task.spec.inputs = {{{}, 0, argv[3]}};
-            task.spec.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
-            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-            task.spec.output_directory = root / "remote-output";
+            cspark::TableDefinition source({},cspark::raw_schema());source.object_uris={argv[3]};
+            const auto query=cspark::test::scan_query_fixture("hdfs_input",source);
+            const auto plan=cspark::compile_native_query(query,{{"hdfs_input",source}},1);
+            if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1 || !plan.stages.front().native_fragment)
+                throw std::runtime_error("HDFS cancellation fixture must compile to one native task");
+            task.spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+                task.spec.identity,root / "remote-output");
             task.files.resize(1);
             client.submit(incarnation, task);
             const auto marker = root / "cancel-rpc.started";
@@ -158,13 +161,16 @@ int main(int argc, char **argv) {
             spec.operation = cspark::TaskOperation::LocalPlan;
             spec.inputs = {{{}, 0, argv[3]}};
             const cspark::Schema schema{{1,"id",{cspark::TypeKind::BigInt},false},{2,"value",{cspark::TypeKind::BigInt},true}};
-            spec.local_plan=cspark::test::identity_fragment(schema);spec.local_plan->version=20;
-            cspark::LocalPlanNode filter;filter.id=1;filter.kind=cspark::LocalNodeKind::Filter;
-            filter.children={0};filter.schema=schema;
-            filter.predicate=cspark::comparison_expression("=",cspark::scalar_expression("mod",{cspark::test::field(schema[0]),cspark::integer_expression(7)}),cspark::integer_expression(0));
-            spec.local_plan->nodes.push_back(filter);spec.local_plan->outputs[0].node=1;
-            spec.input_ports={{0,{0}}};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-            spec.output_directory = root / "output";
+            cspark::TableDefinition source({},schema);source.object_uris={argv[3]};
+            auto query=cspark::test::scan_query_fixture("hdfs_input",source);
+            query.native_blocks[0].filter=cspark::comparison_expression("=",
+                cspark::scalar_expression("mod",{cspark::test::query_column(query,1,"id"),cspark::integer_expression(7)}),
+                cspark::integer_expression(0));
+            const auto plan=cspark::compile_native_query(query,{{"hdfs_input",source}},1);
+            if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1 || !plan.stages.front().native_fragment)
+                throw std::runtime_error("HDFS filter fixture must compile to one native task");
+            spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+                spec.identity,root / "output");
             spec = cspark::decode_task_spec(cspark::encode_task_spec(spec));
             if (spec.inputs[0].uri != argv[3]) throw std::runtime_error("logical HDFS URI lost in protocol");
             cspark::DuckDBExecutor executor((root / "task-spill").string());
@@ -185,6 +191,8 @@ int main(int argc, char **argv) {
                 if (pending.wait_for(std::chrono::seconds(3)) != std::future_status::ready || !pending.get())
                     throw std::runtime_error("task cancellation did not terminate I/O");
                 if (std::filesystem::exists(spec.output_directory)) throw std::runtime_error("cancelled task published output");
+                if (std::filesystem::exists(spec.output_directory.string() + ".tmp"))
+                    throw std::runtime_error("cancelled task retained temporary output");
                 executor.request_stop(); // Handler must already be detached and its bridge released.
             } else {
                 cspark::execute_task(spec, &executor);

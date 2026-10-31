@@ -1,5 +1,5 @@
-#include "../task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"
@@ -63,11 +63,11 @@ private:
         if(command==inventory_command && retention_fault_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
             return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 5 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+                " 29 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
         }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 5 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                " 29 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-port-0-part-0";
@@ -141,10 +141,8 @@ private:
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &,uint32_t,const std::string &) {
-            ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.local_plan=cspark::test::identity_fragment(raw_schema());
-            stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
+        [&](const NativeQuery &query,uint32_t,const std::string &) {
+            return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
     FixtureClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
@@ -178,10 +176,8 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &,uint32_t,const std::string &) {
-            ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.local_plan=cspark::test::identity_fragment(raw_schema());
-            stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
+        [&](const NativeQuery &query,uint32_t,const std::string &) {
+            return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
@@ -210,11 +206,8 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
         const auto directory=root/std::to_string(static_cast<int>(race));
         NetworkOptions options;options.rpc_timeout_ms=5000;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",options,10000,
-            [&](const NativeQuery &,uint32_t,const std::string &) {
-                ExecutionPlan plan;plan.partition_count=1;
-                PlanStage stage;stage.operation=TaskOperation::LocalPlan;
-                stage.local_plan=cspark::test::identity_fragment(raw_schema());
-                stage.tasks={cspark::test::source_task(0,{{file,{}}})};plan.stages={stage};return plan;
+            [&](const NativeQuery &query,uint32_t,const std::string &) {
+                return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
         FixtureClient client(service.endpoint(),2000);

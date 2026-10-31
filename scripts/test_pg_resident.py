@@ -435,8 +435,7 @@ def main():
                 elif key=='--table':
                     name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
                 else:
-                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe',
-                                   '--scan-max-bytes','--scan-open-cost-bytes','--scan-min-partitions'),key
+                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'),key
                     policy.extend([key,str(value)])
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
@@ -447,8 +446,7 @@ def main():
                 # Source and authorization configuration is shared; every replay
                 # starts from production policy defaults, then its explicit options.
                 arguments=list(master_args[:4]);arguments[3]=directory
-                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe',
-                             '--scan-max-bytes','--scan-open-cost-bytes','--scan-min-partitions'}
+                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'}
                 for option,value in zip(master_args[4::2],master_args[5::2]):
                     if option not in policy_keys:arguments.extend([option,value])
                 arguments.extend(policy)
@@ -3263,12 +3261,23 @@ print(json.dumps(result))
                     'SELECT id,CASE WHEN id<3 THEN value ELSE NULL END,COALESCE(value,0) FROM '+relation+' ORDER BY id',
                     'SELECT id FROM '+relation+' WHERE value='+str(high)+' ORDER BY id',
                     'SELECT id,value FROM '+relation+' WHERE id<0',
+                    'SELECT id,SIGN(value) AS direction FROM '+relation+' ORDER BY id',
                 ]
                 for index,sql in enumerate(queries):
                     oracle=sql.replace(relation,name);width=len(db.execute(oracle).description)
                     expected=[list(row) for row in db.execute('SELECT '+','.join('CAST(c'+str(i)+' AS VARCHAR)' for i in range(width))+' FROM ('+oracle+') q('+','.join('c'+str(i) for i in range(width))+')').fetchall()]
+                    if index == 4:
+                        (root/(typ+'-aggregate.bound')).write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                     actual=query(sql);assert actual==expected,(sql,actual,expected)
                     record={'sql':sql,'rows':len(actual)}
+                    if index == 11:
+                        _,errors,description,_=client.query(sql+' LIMIT 1')
+                        assert not errors,errors
+                        offset=2;sign_types=[]
+                        for _ in range(struct.unpack_from('!H',description)[0]):
+                            offset=description.index(b'\0',offset)+1
+                            sign_types.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
+                        assert sign_types[-1]==21,sign_types
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                         composition=shlex.split(saved.read_text())[2]

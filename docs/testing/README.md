@@ -84,8 +84,8 @@
 | 改动行为 | 直接检查入口 | 条件追加 |
 |---|---|---|
 | PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
-| NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment`、`dataset`，按契约加 `local_plan` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
-| Worker 原生绑定、表达式、执行与输出 | `local_plan`、`worker_local_plan`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
+| NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment_codec`、`native_physical_pipeline`，按契约加 `local_plan` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
+| Worker 原生绑定、表达式、执行与输出 | `local_plan`、`worker_execution`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖 `network_cluster` 中实际受影响的运行中失效/重试场景 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
 | Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `internal_tables`、`pg_internal`、`metadata_loop`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
@@ -94,6 +94,24 @@
 | 公共协议/类型、通用 transport/common、依赖或全局构建 | 相应 codec/组件及真实消费者；先配置和构建预检 | 消费者及兼容/拒绝/恢复边界无法可靠限定时完整 CTest；独立 metadata 按第 4 节另验 |
 
 执行前记录：制品与行为 → 选中入口及原因 → 条件追加/排除原因 → 注册快照 → 结果。具名选择应使用锚定测试名并先预览，避免正则误选；`--no-tests=error` 只防止零匹配，不能检测一个集合中部分入口缺失。需要将期望名单与注册 JSON 逐项比对。`ctest -N` 不会重新配置 CMake，旧 build 的注册不能代表当前源码；先核对依赖 provenance，重新配置成功后再检查 COMMAND/LABELS。
+
+### 退役入口的断言归属
+
+旧 `native_fragment` 与 `worker_local_plan` 入口及文件已退役，不恢复已删除的直接 Stage 或文本 RPC 夹具。有效断言按下表接入当前入口，过去报告中的旧名称仅表示当时制品的证据，不自动等价于新入口通过。
+
+| 原检查范围 | 当前入口与处理 |
+|---|---|
+| 片段跨实例编解码、绑定/重复值、分批输入、聚合状态、损坏/身份拒绝、分布证明、原生规则开关 | `native_fragment_codec`，保留独立内核合同；Inner 左右广播均合法，非法端口组合仍拒绝 |
+| 旧 `lower_native_query/aggregate/order` 直接 Stage 数量和旧开关断言 | 删除旧路径断言；生产结构、冻结计算及真实执行由 `native_physical_pipeline`、`native_physical_contract` 负责，不把旧 Stage 数量迁成新链要求 |
+| 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 由现行 `native_physical_pipeline`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
+| Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | `worker_execution` 保留有效检查；计时回复改用当前 typed Worker RPC，移除文本协议版本夹具 |
+| 原 native 网络文件的 Worker/RPC 合同 | `native_fragment_network` 由 `tests/worker/native_fragment_network_test.cpp` 拥有，保留两个独立进程、跨 chunk/重复/NULL、摘要与传输计量、同 Attempt 幂等/冲突、能力/忙碌拒绝、坏载荷/Schema 拒绝、重试、连接隔离、取消后复用与关闭，以及即时/缓冲 Writer 摘要 |
+| 服务消费/显式来源分区 | `plan_service` 使用现行 compile_native_query，保持 132 行、两分区及消费预算/丢失结果不重算合同；`native_scan_policy` 分开检查专用 RDD 分区 helper 与原生固定文件出现次数，不声称已接生产 row-group 策略 |
+| Buffered Writer 类型专项 | `partitioned_output_types` 名称和命令参数不变，改由 `worker_execution_test` 提供 |
+
+2026-10-31 进一步撤销旧文件的 extended/subquery/table-output/adaptive/skew/join/range/scan/generator 九个网络别名，它们调用已删除的直接 Stage 构造或已退出的策略注入，不能作为当前链路验收入口。算子结构和行袋按 `native_physical_pipeline` / `native_physical_contract`、`native_fragment_codec`、`task_protocol` 和对应 PG 专项选择；AQE 变换值合同归 `dataset` / `native_adaptive`，正常入口仍未自动注入旧 native Inspector。移除旧激活测试不代表新 PP 已恢复完整 AQE 网络激活或全部旧故障矩阵；运行中重试与 FetchFailed 继续由 `scheduler_retry` / `network_cluster` 的实际覆盖场景验证。
+
+旧 DatasetGraph/RDDGraph 编译测试已退出：`typed_execution` 直接使用固定 ExecutionPlan，保留多端口/独立桶数、读组缺失拒绝、深 DAG 重复子引用、共享生产者一次重算、表输出和结果行袋、广播读取、两文件读取、Union 空分支及现有 AQE 值变换执行。旧自动 Stage 融合数量/图模型展开断言删除；生产结构与分区映射继续由 `native_physical_contract` / `native_physical_pipeline` 维护。`dataset` 保留物化代际、输出追踪、来源分区及 AQE 合同，未整项删除。生产执行图校验、Worker LocalPlan、扫描 helper 及运行中 AQE 实现不因旧编译器退出而删除。
 
 ### 层级含义与注册
 
@@ -129,6 +147,8 @@ python3 scripts/run_tests.py --suite all
 master 退出后未完成查询失败，不支持通过旧目录、持久任务回执或 AQE 修订链接管。旧 `network_resume_*`、`network_dag_recovery`、`typed_recovery` 和 `coordinator_checkpoint` 不在当前源码选择清单中，不作为必须运行的入口。旧重启恢复夹具和依赖已撤下命令的历史网络测试分支已删除；有效 AQE 候选及完整输入域校验通过 `dataset` 的内存状态入口验证，当前网络测试按注册场景运行。
 
 运行期间的任务重试、Worker 失效、上游输出补算、取消与结果消费继续按对应行为验证；表格式原生提交恢复独立于查询生命周期。网络测试使用 owned 计划 fixture，SQL 解析/绑定由正式 resident PG 专项覆盖；`--native-query` 场景不代表 SQL 前端验证。
+
+旧 `native_join_policy` 和 `native_auto_join_network` 随无生产消费者的 fixed-source selector 删除。现行自动广播的合法侧、阈值、未知统计与角色篡改在 `native_physical_contract` / `native_physical_pipeline` 验证；计算 lower 键、NULL 安全比较、Shuffle/Auto、重复/NULL 行袋场景保留在后者。现行计算键保持完整 Single Join，Auto 请求不代表该类键已经自动广播；测试分别验证结构和实际行袋。引用已退役 Stage/扫描接口的网络夹具已移除相应分支，当前独立 Worker 检查见上方断言归属表。
 
 ## 4. 环境预检与最终验证
 

@@ -414,7 +414,10 @@ struct NetworkCoordinator::Impl {
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
-            if (sink.native_fragment) {
+            if (sink.native_fragment && sink.physical_read) {
+                if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
+                materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
+            } else if (sink.native_fragment) {
                 if (!options.native_adaptive_inspector) return;
                 const auto proof = options.native_adaptive_inspector(*sink.native_fragment);
                 if (!proof) return;
@@ -455,7 +458,7 @@ struct NetworkCoordinator::Impl {
                     if (side == 0) materialized = value; else secondary = value;
                 }
             } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            if (!materialized || ((sink.native_fragment || sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
+            if (!materialized || ((sink.native_fragment ? !sink.physical_read : sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;

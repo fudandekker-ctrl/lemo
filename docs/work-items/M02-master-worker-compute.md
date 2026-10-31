@@ -6,7 +6,7 @@
 
 ## 一句话目标
 
-沿用 Spark 的依赖、阶段划分与 Shuffle 机制，在现有 cspark 中打通带 Schema、多输入多输出的计算图到分区任务的规划与恢复，并由 Worker 将类型化局部计划直接接入 DuckDB 优化执行，完成 master–worker 基本分布式计算架构，不做缓存复用、AQE 或性能基线。
+沿用 Spark 的依赖、阶段划分与 Shuffle 机制，在现有 cspark 中打通带 Schema、多输入和单 Task 单输出的计算图到分区任务的规划与恢复，并由 Worker 将类型化局部计划直接接入 DuckDB 优化执行，完成 master–worker 基本分布式计算架构，不做缓存复用、AQE 或性能基线。
 
 ## 现有提交与证据
 
@@ -19,13 +19,13 @@
 ## 已定决策：无需重新争论
 
 1. Dataset 是带 Schema 的分区数据集合描述；Operator 描述 Dataset 之间的转换。Dataset 的存在不表示落盘。
-2. 计算图和接口允许多入、多出，每种算子按语义约束端口数量；不要求首版实现所有多输出算子。
+2. 计算图保留多输入、分支和共享读取；Task 只执行一个输出端口，该端口可包含多个桶文件。
 3. Dependency、窄依赖父分区映射和 Shuffle 阶段边界直接采用 Spark v4.0.1 的成熟机制。适配已有代码，不另建同义 RDD 框架，不拼接 Flink 的另一套执行模型。
 4. 多个窄依赖算子可以组合进同一局部计划和 Stage；必要语义验收边界保留，不按每个 Dataset 机械物化。
 5. master 决定分布式计划、读取范围与输入输出契约；DuckDB 决定局部优化和物理执行。
 6. Task 下发类型化局部计划，Worker 本地绑定并适配为 DuckDB 原生逻辑计划；SQL 字符串不是长期必经表示。
 7. Exchange 描述重分布，Shuffle 沿用成熟机制，适配 DuckDB 的输入输出。Broadcast 与 Hash Shuffle 区分；各 Exchange 的布局独立。
-8. 多输出由执行计划定义。运行时只按必需输出契约完整发布、验收和选择 Attempt，不另作计算决策。
+8. 输出分区由执行计划定义。运行时只按单输出端口的完整桶合同发布、验收和选择 Attempt，不另作计算决策。
 9. 缓存复用、AQE、性能基线、推测执行、公平池、扩缩容和 HA 不在本目标内。不要再次把基线或缓存优化作为下一步工作。
 
 ## 当前代码的真实差距
@@ -84,7 +84,7 @@
 - 源分区、Exchange 布局、读取规格、物理任务、Worker 槽位独立表达；至少验证不同 Exchange 的不同桶数。
 - 局部计算以类型化计划直接接入 DuckDB；执行路径不依赖生成并重新解析计算 SQL，源码构建/头文件/ABI 依赖可复现。
 - 范围内 Hash/Broadcast Join、聚合及 Join 后聚合正确；与单机 DuckDB 做袋语义对照，覆盖空、NULL、重复键、精度及溢出边界。不以函数同名推定 PG/DuckDB 语义一致。
-- 多输出接口有实际执行与部分发布失败的验证；不要求全部 SQL 算子都有多输出，不强制缓存或共享执行优化。
+- 保留完整桶发布与部分发布失败的断言；旧多输出任务保留解码并明确拒绝执行，不强制缓存或共享执行优化。
 - 上游输出丢失后重算与重新绑定正确；Worker 失联/重启、派发响应丢失、重试预算、迟到结果围栏、多查询 FIFO、排队和在途取消、资源释放等既有行为保持。
 - 计划/Task/Result/恢复格式如需升级，显式版本化；旧资料可按支持的兼容路径恢复，或在任何执行/清理动作前明确拒绝。不静默误读、不删除旧恢复证据。
 - 更新标准设计、当前协议/模块说明及实际验收记录。明确已实现、已验证、限制和未实现部分，不以设计、编译或孤立 PoC 宣称 master–worker 全链路完成。
@@ -93,6 +93,6 @@
 
 按仓库 AGENTS.md：开发阶段运行受改动影响的聚焦测试；代码、文档和依赖预检完成后，对最终版本运行一次范围匹配的完整回归。完整回归覆盖 quick 时不重复 quick。环境/bootstrap 问题与真实测试失败分别记录；不得为了绿色检查删除故障场景或任意放宽超时。
 
-已有重点用例包括 `master_control`、`cluster_registry`、`cluster_service`、`scheduler_retry`、`coordinator_checkpoint`、`dataset`、`task_protocol`、`bound_aggregation_network`、`bound_plan_network`、`network_cluster` 和相应 PG 集成。新增直接计划与多输出用例后，以实际 CTest 列表确定范围。调整 include/归属时运行 `python3 scripts/check_module_boundaries.py`。
+已有重点用例包括 `master_control`、`cluster_registry`、`cluster_service`、`scheduler_retry`、`coordinator_checkpoint`、`dataset`、`task_protocol`、`bound_aggregation_network`、`bound_plan_network`、`network_cluster` 和相应 PG 集成。直接计划与完整桶输出用例的验证，以实际 CTest 列表确定范围。调整 include/归属时运行 `python3 scripts/check_module_boundaries.py`。
 
 交付应包含实现提交、协议/依赖变化、可复现验证命令及结果、故障证据、剩余限制；不要未经用户要求 push，也不要把本机回环结果写成物理多机或规模验证。

@@ -106,7 +106,9 @@ struct Comparison {
     static bool same(const PlanStage &a, const PlanStage &b) {
         return a.id == b.id && a.operation == b.operation &&
             sequence(a.tasks, b.tasks) && optional(a.local_plan, b.local_plan) &&
-            sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output);
+            sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output) &&
+            a.physical_read == b.physical_read && bool(a.native_fragment) == bool(b.native_fragment) &&
+            (!a.native_fragment || encode_native_task_fragment(*a.native_fragment) == encode_native_task_fragment(*b.native_fragment));
     }
     static bool same(const ExecutionPlan &a, const ExecutionPlan &b) {
         return a.partition_count == b.partition_count && a.partition_rule == b.partition_rule &&

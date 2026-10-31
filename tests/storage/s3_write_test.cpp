@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
             auto worker=make_registered_worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
             cspark::NetworkClient client(worker->endpoint(),3000);const auto incarnation=worker->incarnation();
             cspark::RemoteTask task;task.spec.identity={"publish",0,0,0};task.spec.output_directory="/ignored";
+            // This saved request is historical recovery evidence. Keep its
+            // LocalPlan encoding; replacing it would stop testing old receipts.
             task.spec.local_plan=cspark::test::constant_rows(cspark::raw_schema(),{cspark::integer_expression(7),cspark::integer_expression(9)});
             task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};task.spec.table_output=cspark::TableOutput{0,cspark::raw_schema()};
             task.publication=cspark::RemoteTableWrite{catalog_server.endpoint(),"write",argv[3]};

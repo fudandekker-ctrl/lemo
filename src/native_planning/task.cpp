@@ -1,4 +1,5 @@
 #include "cspark/native_planning/task.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <duckdb/main/relation.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
@@ -9,34 +10,10 @@
 namespace cspark {
 namespace {
 namespace d = duckdb;
-d::LogicalType native_type(DataType type) {
-    switch (type.kind) {
-    case TypeKind::BigInt: return d::LogicalType::BIGINT;
-    case TypeKind::Decimal: return d::LogicalType::DECIMAL(type.precision, type.scale);
-    case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
-    case TypeKind::Varchar: return d::LogicalType::VARCHAR;
-    case TypeKind::Date: return d::LogicalType::DATE;
-    case TypeKind::Integer: return d::LogicalType::INTEGER;
-    case TypeKind::Double: return d::LogicalType::DOUBLE;
-    case TypeKind::SmallInt: return d::LogicalType::SMALLINT;
-    case TypeKind::Float: return d::LogicalType::FLOAT;
-    case TypeKind::Uuid: return d::LogicalType::UUID;
-    case TypeKind::Blob: return d::LogicalType::BLOB;
-    case TypeKind::Timestamp: return d::LogicalType::TIMESTAMP;
-    case TypeKind::Time: return d::LogicalType::TIME;
-    case TypeKind::TimestampTz: return d::LogicalType::TIMESTAMP_TZ;
-    case TypeKind::TinyInt: return d::LogicalType::TINYINT;
-    case TypeKind::UTinyInt: return d::LogicalType::UTINYINT;
-    case TypeKind::USmallInt: return d::LogicalType::USMALLINT;
-    case TypeKind::UInteger: return d::LogicalType::UINTEGER;
-    case TypeKind::UBigInt: return d::LogicalType::UBIGINT;
-    }
-    throw std::invalid_argument("unsupported native task type");
-}
 NativeFragmentSource native_source(const NativeTaskSource &source) {
     NativeFragmentSource result; result.port = source.port; result.identity = source.identity;
     for (const auto &field : source.schema) {
-        result.names.push_back(field.name); result.types.push_back(native_type(field.type));
+        result.names.push_back(field.name); result.types.push_back(decode_duckdb_type(field.type));
     }
     return result;
 }
@@ -44,7 +21,7 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
     NativeFragment result; result.format_version = 1; result.engine_version = fragment.engine_version;
     result.payload = fragment.payload;
     for (const auto &field : fragment.output_schema) {
-        result.names.push_back(field.name); result.types.push_back(native_type(field.type));
+        result.names.push_back(field.name); result.types.push_back(decode_duckdb_type(field.type));
     }
     if (fragment.format_version >= 2) {
         result.partitioning = fragment.partitioning;
@@ -53,6 +30,14 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
             const auto field = std::find_if(source->schema.begin(), source->schema.end(), [&](const auto &f) { return f.id == key.field; });
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
+    }
+    result.output_lineage=fragment.output_lineage;
+    for(auto &lineage:result.output_lineage) {
+        const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
+        const auto field=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &f){return f.id==lineage.source.field;});
+        const auto output=std::find_if(fragment.output_schema.begin(),fragment.output_schema.end(),[&](const auto &f){return f.id==lineage.output;});
+        lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
+        lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
     result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==18) && fragment.state_codec);
     result.topn=fragment.topn;result.range=fragment.range;
@@ -76,18 +61,13 @@ NativeFragmentSource native_source_definition(const NativeTaskSource &source) {
 Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
     Schema result;
     for (const auto &type : types) {
-        std::optional<DataType> mapped;
-        if (type.id() == d::LogicalTypeId::DECIMAL) {
-            DataType decimal{TypeKind::Decimal, d::DecimalType::GetWidth(type), d::DecimalType::GetScale(type)};
-            if (native_type(decimal) == type) mapped = decimal;
-        } else for (unsigned kind = 0; kind <= unsigned(TypeKind::Last); ++kind) {
-            if (kind == unsigned(TypeKind::Decimal)) continue;
-            DataType candidate{static_cast<TypeKind>(kind), 0, 0};
-            if (native_type(candidate) == type) { mapped = candidate; break; }
+        DataType mapped;
+        try { mapped = encode_duckdb_type(type); }
+        catch (const UnsupportedTypeEncoding &) {
+            throw std::invalid_argument("unsupported native intermediate type: " + type.ToString());
         }
-        if (!mapped) throw std::invalid_argument("unsupported native intermediate type: " + type.ToString());
         const auto id = static_cast<uint32_t>(result.size() + 1);
-        result.push_back({id, "__cspark_col_" + std::to_string(id), *mapped, true});
+        result.push_back({id, "__cspark_col_" + std::to_string(id), mapped, true});
     }
     validate_schema(result);
     return result;
@@ -120,9 +100,21 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin)result.format_version=18;
     if(fragment.range){result.format_version=19;result.range=fragment.range;}
     if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)result.format_version=20;
+    if(!fragment.output_lineage.empty()) {
+        result.format_version=21;result.output_lineage=fragment.output_lineage;
+        for(auto &lineage:result.output_lineage) {
+            const auto source=std::find_if(result.sources.begin(),result.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
+            if(source==result.sources.end() || lineage.source.field>=source->schema.size() || lineage.output>=result.output_schema.size())
+                throw std::invalid_argument("native output lineage signature mismatch");
+            lineage.source.field=source->schema[lineage.source.field].id;
+            lineage.output=result.output_schema[lineage.output].id;
+        }
+    }
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
-    if (expected.names != fragment.names || expected.types != fragment.types)
+    if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||
+        !std::equal(expected.types.begin(), expected.types.end(), fragment.types.begin(),
+            [](const d::LogicalType &a, const d::LogicalType &b) { return a.EqualsIncludingCollation(b); }))
         throw std::invalid_argument("native task output schema differs from compiled signature");
     return result;
 }
@@ -134,7 +126,7 @@ NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const Nativ
     }
     NativeLogicalPlan result;
     result.root=restore_native_fragment(connection,native_fragment(fragment),inputs);
-    for(const auto &field:fragment.output_schema){result.names.emplace_back(field.name);result.types.push_back(native_type(field.type));}
+    for(const auto &field:fragment.output_schema){result.names.emplace_back(field.name);result.types.push_back(decode_duckdb_type(field.type));}
     return result;
 }
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,

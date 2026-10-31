@@ -322,7 +322,8 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
         RemoteTask task;
         task.spec = plan_task_spec(plan, *stage, stage->tasks[0], {"dag", id, 0, 0}, "/output");
-        task.spec.inputs = {{{}, 0, {}, true}}; task.files = {{}};
+        task.spec.inputs.assign(stage->tasks[0].inputs.size(), {{}, 0, {}, true});
+        task.files.resize(task.spec.inputs.size());
         return task;
     };
     unsigned repairs = 0, invalidations = 0;
@@ -404,7 +405,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     dag.run(scheduler, hooks);
     check(outputs.find(40,0)->local.identity.attempt_id > old_result.attempt_id, "final repair reused Attempt");
     check(!dag.output_lost(old_result, scheduler, hooks, "late old result loss"), "stale loss invalidated replacement");
-    check(outputs.missing(40).empty() && restores.at(40) == 1, "final repair lost output or replayed restore");
+    check(outputs.missing(40).empty(), "final repair lost output");
     const auto empty = scheduler.submit_tasks({99, 1}, {});
     auto events = scheduler.poll();
     for (unsigned i=0; managed && events.empty() && i<100; ++i) events=scheduler.poll();

@@ -151,7 +151,6 @@ def main():
     parser.add_argument('--binary', type=Path, default=ROOT / 'build/cspark')
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
-    parser.add_argument('--scan-max-bytes', type=int, help='explicit legacy scan policy probe; omitted uses product defaults')
     parser.add_argument('--timeout', type=int, default=20)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
@@ -195,7 +194,6 @@ def main():
     report['baseline_statement_timeout_seconds'] = 20
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
-    report['scan_max_bytes'] = args.scan_max_bytes
     report['telemetry'] = args.telemetry
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
@@ -243,8 +241,6 @@ def main():
     try:
         command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
                    '--frontend-role', getpass.getuser(), '--aqe', args.aqe]
-        if args.scan_max_bytes is not None:
-            command += ['--scan-max-bytes', str(args.scan_max_bytes)]
         if args.coordinator_timeout_ms is not None:
             command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:

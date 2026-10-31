@@ -116,7 +116,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     auto &aggregate = op.Cast<d::LogicalAggregate>();
     if (!state_aggregate_eligible(aggregate)) return {};
     require(op.children.size() == 1, "state aggregate input arity");
-    const auto final_types = public_types(op.types); // No implicit HUGEINT-to-DECIMAL narrowing.
+    const auto final_types = op.types; // No implicit HUGEINT-to-DECIMAL narrowing.
     const size_t groups = aggregate.groups.size();
     auto child_path = path; child_path.push_back(0);
     const auto parent = build(*op.children.front(), draft, std::move(child_path));
@@ -179,13 +179,13 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     }
     for (size_t i = 0; i < state_types.size(); ++i) {
         p::PhysicalColumn column{allocate_id<p::ValueId>(next_value), "__state_" + std::to_string(i),
-            {TypeKind::Blob,0,0}, false, p::ValueRole::AggregateState, comparison(d::LogicalType::BLOB)};
+            d::LogicalType::BLOB, false, p::ValueRole::AggregateState, comparison(d::LogicalType::BLOB)};
         state_columns.push_back(column);
         const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
         d::vector<d::LogicalType> arguments;
         for (const auto &argument : call.GetChildren()) arguments.push_back(argument->GetReturnType());
         partial_spec.states.push_back({"v2.0.0",call.Function().GetName().GetIdentifierName() + ":" + state_types[i].ToString(),
-            std::string("CSPARK_STATE_1:") + native_fragment_build_id, public_types(arguments), {column}});
+            std::string("CSPARK_STATE_1:") + native_fragment_build_id, std::vector<d::LogicalType>(arguments.begin(), arguments.end()), {column}});
     }
     auto partial_description = state_description(parent,state_columns,p::ConsumptionDomain::PerPartition,draft);
     partial_spec.computation = partial_description.regions.front();

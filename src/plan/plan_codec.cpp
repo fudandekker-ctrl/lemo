@@ -107,7 +107,8 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     const bool table_headers=table_intent || range_shuffle || native;
     bool task_fragments=table_headers;
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)task_fragments|=task.local_plan.has_value();
-    out << "CSPARK_EXECUTION_PLAN " << (native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3))))))))) << "\nquery " << std::quoted(query_id)
+    const bool physical_read = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
+    out << "CSPARK_EXECUTION_PLAN " << (physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3)))))))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -119,6 +120,15 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     for (const auto &s : plan.stages) {
         out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(std::string{})
             << ' ' << std::quoted(std::string{}) << '\n';
+        if (physical_read) {
+            out << "physical_read " << bool(s.physical_read);
+            if (s.physical_read) {
+                const auto &read = *s.physical_read;
+                out << ' ' << read.plan << ' ' << read.node << ' ' << read.revision << ' ' << read.buckets << ' ' << read.boundaries.size();
+                for (auto boundary : read.boundaries) out << ' ' << boundary;
+            }
+            out << '\n';
+        }
         out << "explicit_read_sets 0 dataset_input none\n";
         if (table_headers) {
             out << "table_output " << bool(s.table_output) << '\n';
@@ -172,7 +182,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(13); require(version >= 3 && version != 4, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(14); require(version >= 3 && version != 4, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -189,6 +199,16 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     for (uint64_t i = 0; i < stages; ++i) {
         r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
         require(r.quoted().empty() && r.quoted().empty(), "retired SQL/key fields must be empty");
+        if (version >= 14) {
+            r.field("physical_read");
+            if (r.number(1)) {
+                PhysicalCoalesceRead read;
+                read.plan = r.number(UINT64_MAX); read.node = r.number(UINT64_MAX); read.revision = r.number(1);
+                read.buckets = r.number(max_entries); const auto count = r.count();
+                for (uint64_t j = 0; j < count; ++j) read.boundaries.push_back(r.number(max_entries));
+                s.physical_read = std::move(read);
+            }
+        }
         r.field("explicit_read_sets"); require(r.number(1) == 0, "retired read-set field");
         r.field("dataset_input"); r.field("none");
         if (version >= 11) {

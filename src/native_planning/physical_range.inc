@@ -113,7 +113,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     draft.add_node(std::make_unique<p::ExchangeNode>(broadcast,broadcast_spec));
     auto route_columns = data_columns;
     const auto bucket_value = allocate_id<p::ValueId>(next_value);
-    route_columns.push_back({bucket_value,"__range_bucket",{},false,p::ValueRole::Bucket,comparison(d::LogicalType::BIGINT)});
+    route_columns.push_back({bucket_value,"__range_bucket",d::LogicalType::BIGINT,false,p::ValueRole::Bucket,comparison(d::LogicalType::BIGINT)});
     auto route = range_description({data_ref,broadcast_ref},route_columns,draft,true);
     route.inputs[1].kind = p::InputKind::Metadata;
     route.inputs[1].domain = p::ConsumptionDomain::ReplicatedBuild;

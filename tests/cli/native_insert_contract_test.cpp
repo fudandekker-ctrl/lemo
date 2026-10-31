@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/query.hpp"
 #include <filesystem>
 #include <functional>

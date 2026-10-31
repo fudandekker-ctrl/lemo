@@ -82,7 +82,7 @@
 
 | 位置 | 数量级与开销来源 |
 |---|---|
-| [消费计划构建](../../src/master/planning/compute_graph.cpp) | 逐桶、逐生产者构造 `PlanInput/ProducerPartition`，消费输入引用可达 O(M×R)；执行计划的多份持有进一步放大容器和引用开销 |
+| [消费计划展开](../../src/master/planning/physical_stages.cpp) | 旧 compute_graph 已退役；现行物理展开仍逐桶、逐生产者构造 `PlanInput/ProducerPartition`，消费输入引用可达 O(M×R)；执行计划的多份持有进一步放大容器和引用开销 |
 | [选中输出](../../include/cspark/master/output_tracker.hpp)与[物化状态](../../src/master/query/materialization.cpp) | 输出清单、远端位置、摘要及 `MaterializedBlock` 列表可达 O(M×R)，部分身份和文件描述重复保存 |
 | [任务派发](../../src/master/query/coordinator.cpp) | 将消费输入展开为 `TaskSpec.inputs` 和 `RemoteTask.files`，任务请求及 Attempt 快照再次持有相应描述 |
 | [统计汇总](../../src/master/query/stage_statistics.cpp) | 单输出端口的持久汇总约为 O(M+R)，但构建时输出路径去重集合可达 O(M×R)；不能把汇总大小当作构建峰值 |

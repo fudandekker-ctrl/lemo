@@ -11,22 +11,40 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     PhysicalBuildOptions result; result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; return result;
 }
-ExecutionPlan compile_physical(NativePhysicalBuild build) {
-    auto draft = physical::optimize_physical_plan(std::move(build.plan)); // No rules implemented.
-    auto prepared = physical::prepare_physical_plan(std::move(draft));
+ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options) {
+    physical::PhysicalOptimizerOptions optimizer;
+    optimizer.auto_broadcast = options.auto_broadcast;
+    optimizer.auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes;
+    switch (options.join_strategy) {
+    case JoinStrategy::Auto: optimizer.join_policy = physical::JoinSelectionPolicy::Auto; break;
+    case JoinStrategy::Shuffle: optimizer.join_policy = physical::JoinSelectionPolicy::Shuffle; break;
+    case JoinStrategy::BroadcastRight: optimizer.join_policy = physical::JoinSelectionPolicy::BroadcastRight; break;
+    default: throw physical::InvalidPhysicalPlan("unknown Join selection policy");
+    }
+    auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
+    physical::PhysicalPreparationOptions preparation;
+    preparation.reuse_hash_partitioning = options.reuse_hash_partitioning;
+    auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
     auto partitioned = physical::lower_physical_partitions(prepared);
+    ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
+    const auto reuse = analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options);
+    const auto verify = [&](const physical::PreparedPhysicalPlan &actual,
+                            const physical::PartitionedPhysicalPlan &partitions, const ExchangeReuseAnalysis &proof) {
+        return verify_native_exchange_reuse(*build.session,actual,partitions,proof,reuse_options);
+    };
+    const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
-        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); });
+        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); },
+        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
+    lowered.execution.strategy_reason += reuse.enabled ?
+        " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
+            " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
+        " / exchange-reuse disabled";
     validate_plan(lowered.execution); return std::move(lowered.execution);
 }
 } // namespace
-NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOptions scan,
+NativePlanningOptions native_entry_options(JoinStrategy strategy,
                                           NativeOptimizerOptions optimizer) {
-    scan.validate();
-    const ScanPlanningOptions defaults;
-    if (scan.max_partition_bytes != defaults.max_partition_bytes || scan.open_cost_bytes != defaults.open_cost_bytes ||
-        scan.minimum_partitions != defaults.minimum_partitions)
-        throw physical::PhysicalCapabilityUnavailable("scan size policy is not connected to the fixed-range provider");
     NativePlanningOptions options; options.join_strategy = strategy; options.optimizer = std::move(optimizer);
     // Source splitting has its own fixed-range provider seam. No old scan or
     // Join policy is injected into the native logical builder.
@@ -34,6 +52,6 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOp
 }
 ExecutionPlan compile_native_query(const NativeQuery &query, const TableCatalog &tables,
                                    uint32_t buckets, const NativePlanningOptions &options) {
-    return compile_physical(build_native_physical_query(query, tables, build_options(buckets, options)));
+    return compile_physical(build_native_physical_query(query, tables, build_options(buckets, options)), options);
 }
 } // namespace cspark

@@ -66,7 +66,7 @@ WorkerServer 拥有请求去重、排队与候选发布；WorkerNode 提供实�
 | 服务发布 | WorkerServer 在取消裁决内登记全部 artifact，完成后才报告 succeeded；随后 master 仍须验收并选择 |
 | 成功/失败/取消退出 | 先等待计算、Writer、下载和辅助连接退出，再清理私有输入/半成品；删除失败继续持有暂存额度，取消不删除共享实例 spill 或来源文件 |
 
-普通路径先准备完整文件输入，再开启计算连接；受限输入管线可在已物化文件之间重叠下载与消费，仍服从同一退出条件。它不是流式 Exchange，不允许读取未选中生产 Attempt 的活跃通道。读取失败的分类与依赖修复交给[Shuffle/执行契约](distributed-execution.md)。
+Worker 先准备完整文件输入，再开启计算连接；下载与计算阶段不重叠。它不是流式 Exchange，不允许读取未选中生产 Attempt 的活跃通道。读取失败的分类与依赖修复交给[Shuffle/执行契约](distributed-execution.md)。
 
 <a id="task-execution-architecture"></a>
 ### 节点内执行架构与单机 engine 边界
@@ -90,14 +90,14 @@ flowchart TD
 | [WorkerServer](../../src/worker/server.cpp) | Entry 保存规范请求、状态、取消、活动占用、连接及输入/输出持有；执行调用线程从本地队列取工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
 | [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；shared 使用同一实例，历史 fixed 使用槽位实例。它不重新选择分布式目标 |
 | [execute_task](../../src/worker/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
-| [execute_fragment](../../src/worker/fragment_execution.cpp) | 每输出端口独立创建 Writer 并执行所选根；当前没有多根共享计算。受限输入管线逐完整文件执行 Input/Filter/Project，所有文件共用一个端口 Writer |
+| [execute_fragment](../../src/worker/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
 | [LocalPlan Adapter](../../src/worker/local_plan.cpp) | 校验端口/范围及计划，把 owned 类型与节点绑定为 DuckDB 逻辑算子；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
 | [DuckDBExecutor 原生入口](../../src/executor/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
 | [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或预计算 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
 
 正常 LocalPlan 主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 兼容执行与 materialize helper 仍有各自用途，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
 
-普通输入先准备完整文件集合再创建计算连接；支持输入管线时，仍先取得整任务暂存额度，下载/校验完成的文件按就绪顺序交给计算，每文件独立绑定，保持重复文件的袋语义。URI、范围、缓存输入、有状态算子和多端口保持原整批路径；不能将逐文件聚合/Join 后拼接当成等价扩展。
+任务只执行一个输出端口，可在该端口发布多个 Hash/Range 桶文件。旧多输出 Task 仍可解码供历史核对，但 Worker 在接纳和执行前拒绝。输入先取得整任务暂存额度，并完成文件下载及摘要校验，再绑定完整输入集合，保留重复文件、NULL 和跨文件计算语义。
 
 计算和 Writer 结束后，execute_task 验收布局、写 manifest 并 rename 候选目录；调用者提供的计算连接此时可以仍然存活。WorkerServer 再读取完整结果、调用配置的原生表/存储适配并按 Direct/Consolidated 生成物理块，最后在状态锁内批量登记 artifact 并设 succeeded。连接释放和 active 清除在执行线程收尾，文件消费持有及查询关闭仍可继续存在。
 
@@ -107,7 +107,6 @@ flowchart TD
 
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
-| 多端口重复计算 | execute_fragment 按端口独立绑定和执行，共用上游可能重复扫描/计算；当前只保证结果和完整发布，不提供共享执行 | 多根共享扫描、昂贵计算和失败端口的实际次数、耗时及峰值资源 |
 | Writer 与外围资源缺少统一额度 | 多桶 Writer 持有桶状态及编码缓冲；候选输出、合并复制和 URI I/O 不全计入私有输入或 DuckDB spill 预算 | 高桶数、宽行/大字符串及合并模式下的 RSS、FD、磁盘峰值和取消回收；不能把实例内存设置当作进程硬隔离 |
 | 临时输出清理失败缺少显式反馈 | execute_task 的 IncompleteOutput 析构用 error_code 删除并忽略错误；与输入删除失败保留 staging_lease 的机制不同，临时候选可能留存至后续查询清理 | 删除失败注入、诊断与重试所有权；当前不承诺异常后物理目录必已删除 |
 | 成功与本地退出存在时间差 | succeeded 在 execute 内登记，InputCleanup、executor reset 与 active=false 随后执行；普通接纳按 active 和 queue 计数 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
@@ -127,13 +126,13 @@ flowchart TD
 | 广播/固定源缓存 | Worker 已接纳 Attempt，可已持有其他输入副本 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
 | 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未缓存文件的完整声明字节；单任务超上限明确失败，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
 | 全局/每 owner 网络许可 | 对应缓存字节或私有暂存预算 | 两项并发条件在同一预算锁下满足后一起登记；等待某 owner 不先占全局许可。主地址失败释放后按备用 owner 重取 |
-| DuckDB 计算及输出连接 | 普通路径已下载输入；受限管线仍持有整任务暂存预算 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
+| DuckDB 计算及输出连接 | 输入已完整下载并持有整任务暂存预算 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
 | 候选文件/合并容器/artifact | 输入、连接及 Writer 状态可部分重叠 | 当前没有覆盖全部候选文件与编码开销的统一节点磁盘/RSS 预留；Direct/Consolidated 的峰值分别核算，发布不自动归还全部输入或输出资源 |
 | master 结果消费暂存 | Worker 已建立的独立结果保留 | 每分区下载前按完整字节申请，不足直接报消费错误，不排队等待其他消费者；读者关闭并删除本地副本成功才归还 |
 
 URI 直读、DuckDB/HDFS 适配自己的缓存及 I/O 不全经过私有文件暂存和 Shuffle 网络许可，不能从表内两项额度推导它们已被覆盖。文件系统剩余空间检查不是物理空间预留；多个服务或历史目录仍可能竞争同一磁盘。
 
-受限输入管线只重叠读取已经完整物化的文件。下载/摘要完成后释放网络许可，再等待计算消费及删除文件的确认；取消/异常先停止并 join 全部读取线程。每个已消费文件可提前删除，但整任务 staging_lease 保留至统一输入清理，当前不按单文件删除增量归还该预留；磁盘实际减少与账本可接纳容量应分别报告。
+并行下载线程在返回或抛出前全部 join；摘要校验失败的文件不能交给计算。输入文件由统一清理路径删除，staging_lease 随清理结果释放，删除失败仍保留对应预留。
 
 ### 资源退出与活性边界
 
@@ -143,7 +142,7 @@ Registry 的未知占用规则针对当前有效成员域：成员仍有效但�
 
 现有完整输入预留、缓存回退和网络许可联合准入只解决各自的局部等待关系。缓存加载、暂存、实例执行、编码、文件系统和远端 reader 可跨阶段持有，尚未证明完整等待图无环、等待有界或跨查询公平。继续设计时应先列明每条等待的持有集合、可取消点和退出证据，再选择局部修正；不直接增加统一全局大锁或第二套调度器。
 
-验收需分别观察容量暂缺与单项超限、同 owner 等待与其他 owner 进展、缓存 loading 失败/取消、管线消费阻塞时网络许可归还、删除失败后额度保留及清理重试、URI 旁路预算、输出合并峰值、结果容量拒绝与旧成员退出未知。当前源码断言只覆盖其中的具名局部场景，未形成整条资源链的活性或压力验收。
+验收需分别观察容量暂缺与单项超限、同 owner 等待与其他 owner 进展、缓存 loading 失败/取消、读取线程退出时网络许可归还、删除失败后额度保留及清理重试、URI 旁路预算、输出合并峰值、结果容量拒绝与旧成员退出未知。当前源码断言只覆盖其中的具名局部场景，未形成整条资源链的活性或压力验收。
 
 ## 资源策略与配置
 
@@ -270,11 +269,10 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 |---|---|
 | 组件、调用链与状态归属 | [执行架构](#task-execution-architecture)的源码表；构建归属见[模块参考](../reference/modules.md) |
 | 原生计划、批次输出与版本适配 | [直接输出记录](../work-items/worker-direct-output.md)、[DuckDB 2.0.0 审计](../work-items/duckdb-2-upgrade-audit.md) |
-| 输入管线 | [输入计算管线](../work-items/input-compute-pipeline.md)；现行预算与活性以本页资源关系为准 |
 | 固定份额目标与已读上游路径 | [当前实现与差距](#当前实现与差距)；历史多实例 fixed 不证明单实例目标 |
 
 采用固定 DuckDB 2.0.0 的原生计划提交、批次消费、Parquet copy 回调和实例资源管理；上表记录版本适配和既有源码审计。cspark 调用链核对不代替 DuckDB 优化器、物理算子、spill 及完整故障恢复审计。
 
 ### 测试源码覆盖与未验证范围
 
-已有 [worker_node 测试](../../tests/worker/worker_test.cpp) 观察共享实例、任务取消隔离、临时输出清理及有限 OOM 后复用；[worker_local_plan 测试](../../tests/worker/local_plan_test.cpp) 包含 Schema、范围、管线袋语义、晚到失败和多输出原子发布场景；[native_plan 测试](../../tests/executor/native_plan_test.cpp) 观察原生批次、空值和取消；[shuffle_materialization 测试](../../tests/worker/shuffle_materialization_test.cpp) 观察输出布局及存储交接。上述为测试源码覆盖说明，不代表当前制品已执行通过，不能据此宣称整条 engine 链路已通过回归。
+已有 [worker_node 测试](../../tests/worker/worker_test.cpp) 观察共享实例、任务取消隔离、临时输出清理及有限 OOM 后复用；[worker_execution 测试](../../tests/worker/execution_contract_test.cpp) 包含 Schema、范围、重复输入袋语义、失败清理、完整 Hash 桶发布及旧多输出任务解码/执行拒绝场景；[native_plan 测试](../../tests/executor/native_plan_test.cpp) 观察原生批次、空值和取消；[shuffle_materialization 测试](../../tests/worker/shuffle_materialization_test.cpp) 观察输出布局及存储交接。上述为测试源码覆盖说明，不代表当前制品已执行通过，不能据此宣称整条 engine 链路已通过回归。

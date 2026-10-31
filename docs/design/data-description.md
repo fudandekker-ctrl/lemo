@@ -116,15 +116,15 @@ Submit 前在某节点拒绝，仅证明未向该节点提交本次任务，不�
 普通 PG/CLI NativeQuery 编译入口源码已按 W06 接入 `DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task`。实现与未验证边界由[物理计划设计](physical-plan.md)统一维护；本次没有构建或运行，不能沿用此前旧路径验收作为新路径能力证据。
 
 - `native_planning/physical.cpp` 持有原生会话、来源/区域/值槽和首批节点工厂。
-- `master/planning/physical.cpp` 满足已选合同；自有优化器接口为空，不实现可选规则。
+- `master/planning/physical.cpp` 执行必要合同准备，并在独立开关控制下接入初始自动广播及已有单键 Hash 利用；关闭可选优化不关闭必要准备，见[优化器合同](../reference/optimizer-framework.md)。
 - `physical_rdd.cpp` 具体化源出现次数、分区域和读取映射；`physical_stages.cpp` 展开任务并调用编码回调。
 - 旧 Dataset/RDD 结构仍服务显式历史与专用消费者；`prepare_dataset_physical`、`prepare_exchange_reuse` 和 ExchangeEquivalence 已删除，历史路径不再消除/复用 Exchange。它们不作为普通原生入口后备。
 
 ## 完整生产计算的等价描述
 
-本节描述后续恢复 Exchange 复用时必须满足的等价条件；对应旧选择实现已在 W07 删除，当前新链没有实现复用优化，不代表下面的机制仍已接入。
+本节描述后续恢复 Exchange 复用时必须满足的等价条件；对应旧选择实现已在 W07 删除；当前新链接回已有 Hash/Broadcast Exchange 的保守证明、显式代表引用与正常执行裁剪，实际范围和未验收故障边界见[复用合同](../reference/optimizer-framework.md#exchange-复用候选证明)，不是下列旧机制的全量恢复。
 
-单个 `Dataset` 的 Schema、来源和 ID 不足以证明两份结果相同。关系语义来自 `DatasetGraph` 中的 `DatasetOperator.computation` 及其完整输入祖先；Dataset 物理准备在 RDD 具体化之后继续核对固定来源范围、分区域和 Exchange 布局。两份输出的字段相同、估计行数相同，甚至来自同表，都不是生产等价证明。
+单个物理输出的 Schema、来源和 DatasetId 不足以证明两份结果相同。关系语义来自已绑定 DuckDB LP 的计算区域及其完整输入祖先；PhysicalPlan 准备与 PhysicalRDD 具体化继续核对固定来源范围、分区域和 Exchange 布局。两份输出的字段相同、估计行数相同，甚至来自同表，都不是生产等价证明。
 
 恢复时可采用保守的结构规范化作为充分条件：固定来源身份及快照上下文、文件/对象/范围和重复次数一致；完整输入计算、端口对应及分区映射一致；算子、谓词、参数值、表达式树、聚合函数/参数/DISTINCT、类型/精度/NULL 和输出位置一致。允许无语义影响的节点/字段编号、显示名重命名及已有纯身份投影消除；没有把任意不同形状的 SQL 做代数等价判定，也不忽略分区内计算的输入布局。
 
@@ -155,15 +155,13 @@ LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物�
 
 ### 编译规则与复合 Hash 沿用
 
-`RelationalOptimizerOptions` 分别控制关系规则和物理选择；`PhysicalOptimizationOptions` 随 DatasetGraph/RDDGraph 在编译期传递。规则登记表统一服务 CLI 解析和计划说明，未知规则或非 on/off 值拒绝。初始自动 MapJoin 默认开启，投影规范化与复合 Hash 沿用默认关闭；完整规则和默认值见[编译规则清单](../guides/deployment/cluster.md#优化开关使用手册)。关闭父规则时，其子扩展不产生决策；关闭一条规则不保证其他规则不能取得同样结果。
+固定 DuckDB 的 NativeOptimizerOptions 控制内核规则；PhysicalOptimizerOptions 控制已接通的物理选择，当前自动广播的阈值、合法侧与显式策略优先级见[选择合同](../reference/optimizer-framework.md#初始自动广播的选择合同)。旧图的 PhysicalOptimizationOptions 已删除，其历史开关不构成现行能力。
 
-复合 Hash 的推导在 Dataset 物理准备完成：以有序列元组描述隐藏 `__cspark_partition_hash` 的值来源，通过精确直接投影、Filter 和保留左侧值的集合运算向后追踪。投影删除隐藏列后，若后续重算相同元组，且已有 Hash 要求已落实为相同桶数，可证明重复 Hash 要求已满足。未知表达式、不同顺序、计算列或桶数不匹配均保留 Exchange；不凭 Schema 相同或单源文件数量作分布推断，不新增物化或合并独立输出边界。
-
-公共纯辅助函数仅提供值来源和布局追踪。RDD 验证实际父分区映射，保存执行计划验证实际 Shuffle 桶所有权；集合匹配各侧仍须分别证明且布局一致。所有生产 Task 的复合键描述必须一致。校验不受优化开关控制，持久化计划不依赖编译时开关。
+复合 Hash 满足与 Exchange 复用如需恢复，应以当前物理值身份、比较域、固定来源、桶数及完整输入映射建立证明；旧 Dataset/RDD 字段追踪及满足选择已退出，不能据旧测试认为生产已接通。执行图对实际 Shuffle 块与输入覆盖的检查继续有效，不受编译期优化开关控制。
 
 ### 初始自动 MapJoin
 
-正常查询通过 `native_planning/query.hpp` 的 NativePlanningOptions 注入 master 的 `select_native_join_build` 策略，执行当前原生规划器的 Join 选择。旧 BoundPlan→Dataset 的自动 MapJoin 实现及测试已删除；其历史阈值、规则名和适用形状不能作为当前 NativeQuery 的合同。当前默认值与选择边界见[规划复用设计](duckdb-distributed-planning.md)及[集群配置](../guides/deployment/cluster.md)。
+当前 Auto 先构造 Hash Join，再依据可选规模选择并安装合法侧广播；缺少合格统计或关闭自动规则时保持 Hash。显式 Shuffle 保持 Hash，BroadcastRight 构造右广播；旧 `select_native_join_build` 已删除。来源及简单 Filter/Project 的可选物理规模交接已实现，自动广播规则默认开启，转换只改变输入分布实现并接受冻结计算证明校验。统计单位见[统计信息策略](../reference/optimizer-statistics.md#原生物理计划的统计交接)，选择合同及显式策略优先见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)。旧 BoundPlan→Dataset 的自动 MapJoin 实现及测试已删除，其历史阈值与规则名不作为当前合同。
 
 ## 来源统计与中间关系估计
 

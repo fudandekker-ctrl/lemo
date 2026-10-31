@@ -59,8 +59,7 @@ Spark 调度、AQE、网络故障及聚合状态机制未在本片重新审计�
 ## 测试选择
 
 入口统一为 runner；先执行 `--list`，新增测试后再次核对注册。
-新测试 [fragment_test.cpp](../../tests/native_planning/fragment_test.cpp) 注册为
-`native_fragment`，标签 core/plan、TIMEOUT 30；未缩短数据、放宽断言或改测试超时。
+原 `native_fragment` 中独立的编解码合同现迁入 [fragment_codec_test.cpp](../../tests/native_planning/fragment_codec_test.cpp)，注册为 `native_fragment_codec`，标签 core/plan、TIMEOUT 30。旧直接 Stage 断言已退役；历史运行结果中的原入口名称不表示新入口已通过。
 
 | 入口 | 选择理由 |
 |---|---|

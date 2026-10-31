@@ -4,6 +4,8 @@
 #include <vector>
 
 namespace cspark {
+// Stable engine-free ingress, protocol and persisted-schema representation.
+// Backend computational plans use duckdb::LogicalType (duckdb/types.hpp).
 enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, TinyInt, UTinyInt, USmallInt, UInteger, UBigInt, Last = UBigInt };
 struct DataType {
     TypeKind kind = TypeKind::BigInt;

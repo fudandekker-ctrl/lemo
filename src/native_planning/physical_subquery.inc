@@ -57,7 +57,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
                   bool preserve_scalar_guards = false, bool retain_evaluation = false) {
     // A private grouping-input region has a public boundary, but owns every
     // intermediate type inside it. No internal aggregate state enters a wire Schema.
-    try {(void)public_types(root.types);}catch(const std::invalid_argument &){return false;}
+    try {check_materialized_types(root.types);}catch(const std::invalid_argument &){return false;}
     std::set<uint64_t> local_ctes;
     std::function<void(d::LogicalOperator &)> owners=[&](d::LogicalOperator &node) {
         if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
@@ -69,7 +69,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
     bool safe=true;
     std::function<void(d::LogicalOperator &,bool)> inspect=[&](d::LogicalOperator &node,bool demand) {
         if(!private_intermediates)
-            try {(void)public_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
+            try {check_materialized_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
         using K=d::LogicalOperatorType;
         switch(node.type) {
         case K::LOGICAL_GET:case K::LOGICAL_PROJECTION:case K::LOGICAL_FILTER:case K::LOGICAL_ORDER_BY:
@@ -165,7 +165,7 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     }
     auto &compressed = *aggregate.children[0];
     if (compressed.type != K::LOGICAL_PROJECTION || compressed.children.size() != 1) return false;
-    try { (void)public_types(op.types); (void)public_types(compressed.children[0]->types); }
+    try { check_materialized_types(op.types); check_materialized_types(compressed.children[0]->types); }
     catch (const std::invalid_argument &) { return false; }
     // Every private input slot must be produced by native string compression;
     // ordinary HUGEINT/UHUGEINT calculations are not admitted by this family.
@@ -180,7 +180,7 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
             return false;
     }
     for (const auto &expression : aggregate.expressions) {
-        try { (void)public_types({expression->GetReturnType()}); }
+        try { check_materialized_types({expression->GetReturnType()}); }
         catch (const std::invalid_argument &) { return false; }
     }
     for (const auto &group : groups.groups) {
@@ -194,7 +194,7 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     for (auto *node : {&op, &aggregate, &compressed}) {
         for (const auto &type : node->types) {
             if (type.id() == d::LogicalTypeId::UHUGEINT) private_type = true;
-            else try { (void)public_types({type}); }
+            else try { check_materialized_types({type}); }
             catch (const std::invalid_argument &) { valid = false; }
         }
         d::LogicalOperatorVisitor::EnumerateExpressions(*node, [&](d::unique_ptr<d::Expression> *expression) {
@@ -226,6 +226,49 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     return valid && private_type && compress && restore && closed_input(op, true, true);
 }
 
+// DuckDB's mixed DISTINCT rewrite shares the business input through a CTE,
+// then cross-products one-row global aggregate branches. Keep the wide SUM
+// and every consumer inside that native domain until the checked public CAST.
+bool shared_global_aggregate_finalize(d::LogicalOperator &root) {
+    using K = d::LogicalOperatorType;
+    if (root.type != K::LOGICAL_MATERIALIZED_CTE || root.HasSideEffects() || root.HasVolatileExpressions()) return false;
+    bool wide_sum = false;
+    std::function<bool(d::LogicalOperator &)> scalar = [&](d::LogicalOperator &node) {
+        if (node.type == K::LOGICAL_PROJECTION && node.children.size() == 1)
+            return scalar(*node.children[0]);
+        if (node.type == K::LOGICAL_MATERIALIZED_CTE && node.children.size() == 2) {
+            if (!node.Cast<d::LogicalMaterializedCTE>().correlated_columns.empty() ||
+                !closed_input(*node.children[0],true)) return false;
+            return scalar(*node.children[1]);
+        }
+        if (node.type == K::LOGICAL_CROSS_PRODUCT && node.children.size() == 2)
+            return scalar(*node.children[0]) && scalar(*node.children[1]);
+        if (node.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || node.children.size() != 1) return false;
+        const auto &aggregate = node.Cast<d::LogicalAggregate>();
+        if (!aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1)
+            return false;
+        try { check_materialized_types(node.children[0]->types); }
+        catch (const UnsupportedTypeEncoding &) { return false; }
+        for (const auto &value : aggregate.expressions) {
+            if (value->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
+            if (value->GetReturnType() != d::LogicalType::HUGEINT) {
+                try { check_materialized_types({value->GetReturnType()}); }
+                catch (const UnsupportedTypeEncoding &) { return false; }
+                continue;
+            }
+            const auto &call = value->Cast<d::BoundAggregateExpression>();
+            const auto name = call.Function().GetName().GetIdentifierName();
+            if ((name != "sum" && name != "sum_no_overflow") || call.GetChildren().size() != 1) return false;
+            const auto type = call.GetChildren()[0]->GetReturnType().id();
+            if (type != d::LogicalTypeId::TINYINT && type != d::LogicalTypeId::SMALLINT &&
+                type != d::LogicalTypeId::INTEGER && type != d::LogicalTypeId::BIGINT) return false;
+            wide_sum = true;
+        }
+        return true;
+    };
+    return scalar(root) && wide_sum;
+}
+
 // Keep native wide SUM and its already-bound final projections together.
 // Global finalization owns at most one row after slicing; grouped retains Hash
 // and separately proves complete consumption of any fallible projections.
@@ -247,12 +290,17 @@ bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
         for (const auto &expression : input->expressions) if (expression->IsVolatile()) return false;
         for (const auto &type : input->types) {
             if (type == d::LogicalType::HUGEINT) continue;
-            try { (void)public_types({type}); }
+            try { check_materialized_types({type}); }
             catch (const std::invalid_argument &) { return false; }
         }
         input = input->children[0].get();
     }
     auto &aggregate = *input;
+    if (!grouped && shared_global_aggregate_finalize(aggregate)) {
+        try { check_materialized_types(op.types); }
+        catch (const UnsupportedTypeEncoding &) { return false; }
+        return closed_input(op,true,true);
+    }
     if (aggregate.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || aggregate.children.size() != 1) return false;
     const auto &aggregate_op = aggregate.Cast<d::LogicalAggregate>();
     if (grouped != !aggregate_op.groups.empty() || !aggregate_op.grouping_functions.empty() || aggregate_op.grouping_sets.size() > 1) return false;
@@ -266,13 +314,13 @@ bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
             group->Cast<d::BoundColumnRefExpression>().Depth()) return false;
     }
     if (grouped && !native_join_hash_type(aggregate_op.groups.front()->GetReturnType(),true)) return false;
-    try { (void)public_types(op.types); (void)public_types(aggregate.children[0]->types); }
+    try { check_materialized_types(op.types); check_materialized_types(aggregate.children[0]->types); }
     catch (const std::invalid_argument &) { return false; }
     bool wide_sum = false;
     for (const auto &expression : aggregate.expressions) {
         if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE || expression->IsVolatile()) return false;
         if (expression->GetReturnType() != d::LogicalType::HUGEINT) {
-            try { (void)public_types({expression->GetReturnType()}); }
+            try { check_materialized_types({expression->GetReturnType()}); }
             catch (const std::invalid_argument &) { return false; }
             continue;
         }
@@ -359,7 +407,7 @@ bool aggregate_demand_closure(d::LogicalOperator &op) {
         if (grouped_aggregate_finalize_family(node) && sensitive_finalize_projection(node)) {
             selected = true; return true;
         }
-        try { (void)public_types(node.types); }
+        try { check_materialized_types(node.types); }
         catch (const std::invalid_argument &) { return false; }
         for (auto &child : node.children) if (!inspect(*child)) return false;
         return true;
@@ -609,7 +657,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                 if(grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_UNION &&
                     node.children.size()==grouping->grouping_sets.size()) occurrence=i;
                 bool producer=grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && i==0;
-                if(producer) try{(void)public_types(node.children[i]->types);}catch(const std::invalid_argument &){producer=false;}
+                if(producer) try{check_materialized_types(node.children[i]->types);}catch(const std::invalid_argument &){producer=false;}
                 collect(*node.children[i], std::move(child),child_domain||producer,occurrence,child_demand||producer);
             }
         };
@@ -749,7 +797,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             if(!input) continue;
             const auto key=resolve(*input);if(!key) continue;
             const auto index=kernel.indices[j];const auto &column=draft.plan().output(key->output).columns.at(key->ordinal);
-            require(column.type==grouping->groups[index]->type,"GroupingSets bound group type differs");
+            require(column.type.EqualsIncludingCollation(decode_duckdb_type(grouping->groups[index]->type)),"GroupingSets bound group type differs");
             if(group_keys[index]) require(group_keys[index]->output==key->output && group_keys[index]->ordinal==key->ordinal &&
                 group_keys[index]->value==key->value,"GroupingSets group has ambiguous input identity");
             else group_keys[index]=key;
