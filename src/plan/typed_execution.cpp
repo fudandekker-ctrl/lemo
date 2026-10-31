@@ -193,7 +193,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19), "native Stage requires format 2 through 19");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20), "native Stage requires format 2 through 20");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -295,7 +295,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     }), "native skew requires explicit subset reads");
                     continue; // The complete subset/pair proof runs after common producer validation.
                 }
-                if(contract.scope==NativePartitionScope::BroadcastJoin) {
+                if((contract.scope==NativePartitionScope::BroadcastJoin || contract.scope==NativePartitionScope::PartitionedNestedLoopJoin)) {
                     require(contract.broadcast && task.input_ports.size()==2,"native Broadcast consumer input shape");
                     for(const auto &port:task.input_ports) {
                         const bool build=port.port==contract.broadcast->build_port,probe=port.port==contract.broadcast->probe_port;
@@ -627,8 +627,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(source != sources.end(), "unknown native Stage input"); input_schema = &source->schema;
                 const auto &contract=stage.native_fragment->partitioning;
                 const bool range_route=stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Route;
-                const bool probe=contract.scope==NativePartitionScope::BroadcastJoin && contract.broadcast && port.port==contract.broadcast->probe_port;
-                const bool build=contract.scope==NativePartitionScope::BroadcastJoin && contract.broadcast && port.port==contract.broadcast->build_port;
+                const bool probe=(contract.scope==NativePartitionScope::BroadcastJoin || contract.scope==NativePartitionScope::PartitionedNestedLoopJoin) && contract.broadcast && port.port==contract.broadcast->probe_port;
+                const bool build=(contract.scope==NativePartitionScope::BroadcastJoin || contract.scope==NativePartitionScope::PartitionedNestedLoopJoin) && contract.broadcast && port.port==contract.broadcast->build_port;
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = contract.scope == NativePartitionScope::Single && stage.tasks.size() == 1 && !port.read_group;

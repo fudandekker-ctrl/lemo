@@ -1,3 +1,4 @@
+#include "cspark/cli/sql_execution.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/local_plan.hpp"
@@ -12,7 +13,6 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/native_planning/query.hpp"
-#include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
@@ -1908,7 +1908,7 @@ int main(int argc,char **argv) {
             require(fs::is_empty(directory/"network-worker"/("session-"+server.incarnation())/"broadcast"),
                 "closed range query retained its cached source");
             const auto range_inventory=client.inventory(server.incarnation());
-            require(range_inventory.task_protocol==28 && range_inventory.remote_protocol==8,
+            require(range_inventory.task_protocol==29 && range_inventory.remote_protocol==8,
                 "range/native task capability not advertised");
             require(range_inventory.result_lease_protocol==1,"result lease capability not advertised");
             {

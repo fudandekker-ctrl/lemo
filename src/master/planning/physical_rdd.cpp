@@ -34,6 +34,8 @@ struct LowerContext : VisitContext {
             dependency.producer = input.producer; dependency.kind = dependency_kind;
             if (node.kind() == PhysicalNodeKind::BroadcastJoin)
                 dependency.replicated_input = input.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port;
+            if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin)
+                dependency.replicated_input = input.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port;
             if (node.kind() == PhysicalNodeKind::RangeRoute)
                 dependency.replicated_input = input.port == node.inputs()[1].port;
             if (dependency_kind != DependencyKind::Narrow) dependency.exchange = node.id();
@@ -140,6 +142,11 @@ public:
         auto &c = get(context);
         require(c.parent(node, 0).partitions == c.parent(node, 1).partitions, "Join partition domains differ");
         c.add(node, c.parent(node).partitions);
+    }
+    void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        require(c.parent(node,1).partitions == std::vector<uint32_t>{0}, "non-equi replica domain is incomplete");
+        c.add(node,c.parent(node,0).partitions);
     }
     void visit(const BroadcastJoinNode &node, VisitContext &context) override {
         auto &c = get(context); const auto &spec = node.parameters();
