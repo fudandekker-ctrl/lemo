@@ -198,6 +198,32 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
         } else validate_local_plan(*stage.local_plan);
+        if (stage.physical_read) {
+            const auto &read = *stage.physical_read;
+            require(read.plan && read.node && read.revision <= 1 && read.buckets > 1 && read.buckets <= 4096 &&
+                read.boundaries.size() == stage.tasks.size() + 1 && read.boundaries.front() == 0 &&
+                read.boundaries.back() == read.buckets && stage.native_fragment && stage.exchanges.empty(),
+                "invalid physical Shuffle-read revision");
+            const auto &fragment = *stage.native_fragment;
+            require(fragment.sources.size() == 1 &&
+                (fragment.partitioning.scope == NativePartitionScope::RowLocal || fragment.partitioning.scope == NativePartitionScope::HashAggregate),
+                "unsupported physical coalesce computation");
+            for (size_t i = 0; i < stage.tasks.size(); ++i) {
+                const auto &task = stage.tasks[i];
+                require(read.boundaries[i] < read.boundaries[i + 1] && task.id == read.boundaries[i] &&
+                    (read.revision || read.boundaries[i + 1] == read.boundaries[i] + 1) &&
+                    task.input_ports.size() == 1 && task.input_ports[0].kind == PartitionReadKind::Shuffle &&
+                    !task.input_ports[0].read_group && task.output_ports.size() == 1 && task.output_ports[0].layout == OutputLayout::Single,
+                    "physical Shuffle-read domain differs from Task");
+                std::set<uint32_t> buckets;
+                for (const auto &input : task.inputs) {
+                    require(input.producer && input.producer->partition >= read.boundaries[i] &&
+                        input.producer->partition < read.boundaries[i + 1], "physical read outside selected bucket interval");
+                    buckets.insert(input.producer->partition);
+                }
+                require(buckets.size() == read.boundaries[i + 1] - read.boundaries[i], "incomplete physical bucket interval");
+            }
+        }
         if (stage.local_plan) for(const auto &node:stage.local_plan->nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
             require(stage.tasks.size()==1,"global operator requires one complete Task");
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");

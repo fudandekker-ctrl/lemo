@@ -31,6 +31,10 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         const auto previous = std::find_if(expected.stages.begin(), expected.stages.end(), [&](const auto &s) { return s.id == id; });
         if (updated == plan.stages.end() || previous == expected.stages.end()) throw std::runtime_error("adaptive stage missing");
         previous->tasks = updated->tasks;
+        previous->physical_read = updated->physical_read;
+        // A native algorithm change requires the live candidate proof, rather
+        // than treating a task-domain replacement as permission to change it.
+        if (validated) previous->native_fragment = updated->native_fragment;
     }
     expected_timer.stop();
     AqeTelemetry::Scope contract(telemetry, AqeTelemetry::ContractEncodeCompare);

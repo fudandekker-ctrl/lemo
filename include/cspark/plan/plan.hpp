@@ -51,6 +51,17 @@ struct PlanTask {
     // the Stage's output contracts. Most tasks share the Stage template.
     std::optional<LocalPlan> local_plan = {};
 };
+// Physical Shuffle-read arrangement selected by lowering, then revised by AQE.
+// Boundaries address original immutable Hash buckets, never a new hash modulus.
+struct PhysicalCoalesceRead {
+    uint64_t plan = 0, node = 0, revision = 0;
+    uint32_t buckets = 0;
+    std::vector<uint32_t> boundaries;
+    bool operator==(const PhysicalCoalesceRead &other) const {
+        return plan == other.plan && node == other.node && revision == other.revision &&
+            buckets == other.buckets && boundaries == other.boundaries;
+    }
+};
 struct PlanStage {
     uint32_t id = 0;
     TaskOperation operation = TaskOperation::LocalPlan;
@@ -59,6 +70,7 @@ struct PlanStage {
     std::vector<PlanExchange> exchanges = {};
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
+    std::optional<PhysicalCoalesceRead> physical_read = {};
 };
 inline bool is_table_output(const PlanStage &stage) {
     return stage.table_output.has_value();

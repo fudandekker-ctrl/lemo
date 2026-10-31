@@ -29,7 +29,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 编码格式与兼容
 
-编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。编码按所需能力选择版本，当前最高 v13，不强制所有简单图写成最高版本。
+编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。编码按所需能力选择版本，当前最高 v14，不强制所有简单图写成最高版本。
 
 | 格式 | 兼容内容 |
 |---|---|
@@ -45,6 +45,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 | v11 | 独立 TableOutput 端口及目标 Schema |
 | v12 | Range 布局、桶路由与结果分区顺序 |
 | v13 | 原生 Stage 片段与分区执行合同，保留原 Stage/Task/Exchange/输入引用格式 |
+| v14 | Stage 可选 physical_read：物理 plan/node 身份、读取修订、原 Hash 桶数和连续区间边界；校验边界与任务读取域一致 |
 
 现行类型化格式保留原空字段的位置，以免无关任务升级外壳：Stage 的两项旧 SQL/key 字符串、三项旧 Schema、read-set/dataset 标签和 Task 两项旧整数都只接受固定空值、0 或 none。内存值已移除这些字段；它们不能承载旧执行逻辑。旧模分区规则不再准入。
 
@@ -56,7 +57,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 Task 保存 task ID、兼容分区字段与精确输入集合。输入按 producer（Stage/Task/partition，类型化图再带 port）、empty、uri 或 file 编码。v5 起每项保留 range 标志；输入端口记录读取 kind、Exchange 及输入索引；v9 起可带 read_group，v10 起可带独立 task_plan。v11/v12 的 Stage 先保存 table_output 标志及可选 table_port/目标 Schema，v12 再允许 Range Exchange/OutputLayout。
 
-版本选择由实际特征决定，优先级为原生 Stage→Range→TableOutput→Task 片段→依赖组→倾斜消费者→双侧配对→单侧倾斜→范围输入→类型化/旧扩展图；编码器不会把所有图无条件写成 v13。空的 task_plan 表示沿用 Stage 片段，不是空计算。
+版本选择由实际特征决定，优先级为物理读取安排→原生 Stage→Range→TableOutput→Task 片段→依赖组→倾斜消费者→双侧配对→单侧倾斜→范围输入→类型化/旧扩展图；编码器不会把所有图无条件写成 v14。空的 task_plan 表示沿用 Stage 片段，不是空计算。
 
 ## 原生 Stage
 

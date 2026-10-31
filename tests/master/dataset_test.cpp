@@ -1074,6 +1074,12 @@ int main() {
         }
 
         tracker_ports();
+        check(coalesce_shuffle_boundaries({10,0,90,20,0},100,0) == std::vector<uint32_t>({0,3,5}));
+        check(coalesce_shuffle_boundaries({0,0,0},100,0) == std::vector<uint32_t>({0,3}));
+        check(coalesce_shuffle_boundaries({100,110,100},100,0) == std::vector<uint32_t>({0,1,2,3}));
+        check(coalesce_shuffle_boundaries({64,1,64},64,2) == std::vector<uint32_t>({0,1,3}));
+        check(coalesce_shuffle_boundaries({64,1},64,2) == std::vector<uint32_t>({0,2}));
+        rejects([&] { coalesce_shuffle_boundaries({1},0,0); });
         adaptive_diagnostic_contract();
         adaptive_coalescing();
         native_adaptive_contracts();

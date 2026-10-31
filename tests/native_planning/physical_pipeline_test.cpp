@@ -21,6 +21,11 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include "cspark/master/planning.hpp"
+#include "cspark/master/plan_comparison.hpp"
+#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/stage_execution.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include <map>
 #include <optional>
 #include <set>
@@ -1761,6 +1766,130 @@ void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &r
         check(actual==expected,"automatic broadcast differs from oracle: "+std::to_string(index));
     }
 }
+void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
+    WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
+    auto query = aggregate_query(tables.at("l"), true);
+    const auto plan = compile_native_query(query, tables, 8);
+    const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(),
+        [](const auto &stage) { return stage.physical_read.has_value(); });
+    check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
+    const auto wire = encode_plan(plan, "coalesce-contract");
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 14\n",0) == 0 &&
+        same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
+    NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
+    const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
+    check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
+        [](const auto &stage) { return stage.physical_read.has_value(); }),
+        "disabled compilation emitted AQE read contracts");
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 13\n",0) == 0,
+        "disabled compilation changed the original plan encoding version");
+    // Compare lowering with exactly the same selected physical graph/session.
+    // Off must differ only by the absent optional AQE descriptors.
+    PhysicalBuildOptions build_options; build_options.buckets = 8;
+    auto build = build_native_physical_query(query,tables,build_options);
+    auto prepared = physical::prepare_physical_plan(std::move(build.plan));
+    const auto partitioned = physical::lower_physical_partitions(prepared);
+    const auto factory = [&](const physical::FragmentRequest &request) {
+        return encode_native_region(*build.session,request);
+    };
+    auto reference = physical::lower_physical_stages(prepared,partitioned,factory).execution;
+    const auto off = physical::lower_physical_stages(prepared,partitioned,factory,
+        physical::PhysicalStageLoweringOptions{false}).execution;
+    for (auto &stage : reference.stages) stage.physical_read.reset();
+    check(encode_plan(reference,"coalesce-contract") == encode_plan(off,"coalesce-contract"),
+        "disabled lowering changed computation, tasks, Exchange or input/output contracts");
+    auto malformed = plan;
+    auto &bad = *std::find_if(malformed.stages.begin(),malformed.stages.end(),[&](const auto &s){return s.id==sink->id;})->physical_read;
+    bad.boundaries[1] = 0;
+    bool rejected = false;
+    try { validate_plan(malformed); } catch (const std::exception &) { rejected = true; }
+    check(rejected,"physical read accepted an overlapping bucket interval");
+    auto changed_fragment = plan;
+    changed_fragment.stages.front().native_fragment->output_schema.front().name += "_changed";
+    check(!same_adaptive_plan(plan,changed_fragment), "adaptive snapshot ignored a changed native fragment");
+    const auto parent_id = sink->tasks.front().inputs.front().producer->stage_id;
+    const auto &parent = *std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==parent_id;});
+    std::vector<ResultManifest> manifests;
+    for (const auto &task : parent.tasks) {
+        ResultManifest manifest{{"coalesce-contract",parent_id,task.id,0},TaskOperation::LocalPlan,{}};
+        for (const auto &port : task.output_ports)
+            for (uint32_t bucket=0;bucket<port.buckets;++bucket)
+                manifest.outputs.push_back({bucket,"/tmp/coalesce-block-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,port.port});
+        manifests.push_back(std::move(manifest));
+    }
+    MaterializationState materialization(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+    const auto &view = materialization.commit(parent_id,manifests);
+    auto stale = view; stale.generation = 0;
+    rejected = false;
+    try { (void)coalesce_stage_partitions(plan,sink->id,stale); }
+    catch (const std::exception &) { rejected = true; }
+    check(rejected,"physical coalesce accepted unversioned materialization");
+    auto incomplete = view; incomplete.blocks.pop_back();
+    rejected = false;
+    try { (void)coalesce_stage_partitions(plan,sink->id,incomplete); }
+    catch (const std::exception &) { rejected = true; }
+    check(rejected,"physical coalesce accepted incomplete selected blocks");
+    const auto decision = coalesce_stage_partitions(plan,sink->id,view);
+    check(decision && decision->task_groups.size()==1,"native physical coalesce produced no reduction");
+    AdaptivePlanState accepted(plan,"coalesce-contract");
+    check(accepted.append(plan,view,*decision),"physical revision failed live proof validation");
+    const auto validated=accepted.validated_plan();
+    MaterializationState installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+    installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
+    StageExecutionState lifecycle(plan,"coalesce-contract");
+    lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages);
+    auto forged = *decision;
+    auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
+    ++changed.physical_read->node;
+    rejected=false;
+    try { AdaptivePlanState state(plan,"coalesce-contract"); state.append(plan,view,forged); } catch(const std::exception &) { rejected=true; }
+    check(rejected,"adaptive proof accepted a different physical node");
+    for (auto id : validate_plan(plan)) {
+        const auto &stage=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==id;});
+        std::vector<uint32_t> tasks; for(const auto &task:stage.tasks)tasks.push_back(task.id);
+        const auto execution=lifecycle.begin(id,tasks);
+        if(id==sink->id)break;
+        lifecycle.complete(execution);
+    }
+    rejected=false;
+    try { lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages); }
+    catch(const std::exception &) { rejected=true; }
+    check(rejected,"physical coalesce accepted an already attempted Stage");
+    auto expected=rows(db,"SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k");
+    std::sort(expected.begin(),expected.end());
+    for (bool empty : {false, true}) {
+        auto sources = tables;
+        if (empty) sources["l"] = tables.at("empty");
+        const auto enabled_execution = empty ? compile_native_query(aggregate_query(sources.at("l"),true), sources,8) : plan;
+        const auto disabled_execution = empty ? compile_native_query(aggregate_query(sources.at("l"),true),sources,8,disabled_options) : disabled_plan;
+        for (unsigned mode = 0; mode < 5; ++mode) {
+            const auto &execution = mode >= 3 ? disabled_execution : enabled_execution;
+            NetworkOptions options;
+            options.aqe_enabled = mode != 0 && mode != 3;
+            options.aqe_rules.coalesce = mode != 2 && mode != 4;
+            const auto job = root / ("physical-coalesce-" + std::to_string(empty) + "-" + std::to_string(mode));
+            const auto consumer = std::find_if(execution.stages.begin(),execution.stages.end(),
+                [&](const auto &stage){return stage.id == sink->id;});
+            check(empty || consumer != execution.stages.end(), "grouped coalesce lost its consumer Stage");
+            std::set<uint32_t> dispatched;
+            SchedulingHooks hooks;
+            hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &identity) {
+                if (consumer != execution.stages.end() && identity.stage_id == consumer->id) dispatched.insert(identity.task_id);
+                return true;
+            };
+            test::RegisteredCoordinator coordinator(job, {first.endpoint(), second.endpoint()}, options, hooks);
+            const auto result = coordinator.execute(execution);
+            const bool coalesced = mode == 1 && consumer != execution.stages.end() && consumer->physical_read;
+            check(dispatched.size() == (consumer == execution.stages.end() ? 0 : (coalesced ? 1 : consumer->tasks.size())),
+                "physical coalesce dispatched the wrong task domain");
+            auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
+            std::sort(actual.begin(), actual.end());
+            check(actual == (empty ? Rows{} : expected), "physical coalesce on/off result mismatch");
+        }
+    }
+    std::cout<<"PASS physical coalesce on/off/rule-off and proof boundaries"<<std::endl;
+}
+
 void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
                                     WorkerServer &second, DuckDBExecutor &db) {
     const auto left=root/"computed-key-left.parquet",right=root/"computed-key-right.parquet";
@@ -2094,6 +2223,7 @@ int main() {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
+            verify_physical_coalesce(tables,root,first,second,db,left);
             verify_automatic_broadcast_execution(tables,root,first,second,db,left);
             verify_computed_join_keys(root,first,second,db);
             namespace p = cspark::physical;

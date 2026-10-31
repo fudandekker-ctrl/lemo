@@ -25,7 +25,8 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     auto prepared = physical::prepare_physical_plan(std::move(draft));
     auto partitioned = physical::lower_physical_partitions(prepared);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
-        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); });
+        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); },
+        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce});
     validate_plan(lowered.execution); return std::move(lowered.execution);
 }
 } // namespace

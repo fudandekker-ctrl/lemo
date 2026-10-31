@@ -906,7 +906,7 @@ LoweringResult lower_physical_stages(
 | `master/planning/relational.cpp` | 原生入口不绕经旧关系优化图；不要求适配历史图，可直接删除旧生产链，不新增第二份计划权威 |
 | `master/planning/rdd.cpp`、StagePlanner、`native_planning/stage.cpp` | 复用来源/依赖/任务展开设施，生产原生路径退出直接 Stage 构造；有界历史 fixture 不成为隐式后备链 |
 | `fragment.cpp`、`task.cpp` | 保留固定 codec、原生区域封装和 Worker 输入重建，核验物理选择而不重选方案 |
-| 原生 Inspector 与 master AQE | 不要求本次接通；后续恢复时先形成有效修订物理方案再展开，不能为旧 AQE 保留绕过 PhysicalPlan 的隐式策略 |
+| 原生 Inspector 与 master AQE | 旧 Join Inspector 不注入；单输入 coalesce 由物理 lowering 声明读取域，并先形成显式桶区间修订再展开 Task；其他运行时物理改写仍待恢复 |
 | Worker / Executor | 继续固定输入、LogicalPlanStatement 提交、批次与输出发布；不引入全局物理规划或跨进程 DuckDB PhysicalOperator |
 
 owned 计划描述和结构校验归 `plan/`，物理决策与公共 lowering 归 master 规划，DuckDB 树遍历/改写/codec 归 `native_planning/`。入口层通过 owned 描述和回调组合，原生区域持有者必须覆盖构建和片段编码生命周期；异常和重复编译不能留下悬挂引用。公共 plan、frontend、transport 和调度不能引入 DuckDB 内部类型，桥接不反向链接 master 角色。实施时核对[模块归属](../reference/modules.md)和 include/CMake 边界。
@@ -954,6 +954,16 @@ W00/W01 的退出标准是全部概念和目录定义完整，而不是所有节
 
 当前运行构建和代表验证范围见[实现边界](#当前实现与验证边界)。O28 继续要求白名单和区域审核，不能以 Single 支持一切代替其他目录项。任何参数范围和缺口都须分别报告，不能将具名代表场景通过写成整个 SQL 组合域已恢复。
 
+### 单输入 Shuffle coalesce 的物理读取修订
+
+初始 PreparedPhysicalPlan 的算子、表达式、Schema 和 Exchange 布局保持固定。`physical_stages.cpp` 为直接读取 Hash Shuffle 的 CompleteAggregate/PartitionLocal 节点生成 `PhysicalCoalesceRead`，绑定物理 plan/node 身份、原桶数和初始单桶边界。这是运行时物理读取安排的显式扩展，不代表已接通任意 PhysicalPlan 重优化。
+
+Coordinator 在上游完整物化、消费者尚未启动时读取选中输出统计。入口将总开关与 coalesce 子开关的合取传入物理 lowering；关闭时不生成读取描述、不进入新增读取校验，保留原 v13 编码及初始任务合同。运行时总开关和 coalesce 子开关再控制候选生成；候选采用连续原桶区间，先更新读取修订，再具体化 Task 输入。保留原 Hash 模数、完整块集合及原生计算片段；不得用合并后的 Task 数重新 Hash。仅支持单输入原生 HashAggregate/RowLocal 消费者，以及到结果的唯一、无 Exchange 的 RowLocal 窄链；排序、窗口、Join、共享分支、表输出和其他链形保持原方案。每个读取域只合并一次。
+
+大小策略适配 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoalesceShufflePartitions.apply`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）及 `AQEShuffleReadExec.outputPartitioning`：按实际字节连续装箱，小分区优先与较小邻居合并。沿用项目 64MiB 目标，最小分区为 min(1MiB, target)，暂不引入 Spark defaultParallelism、多个 Shuffle 的协同分组或 skew 混合布局。Parquet 空块含文件头，仍读取并完整覆盖，不复制 Spark 对零字节 Shuffle 块的省略。
+
+实际核对了固定上游 `ShufflePartitionsUtilSuite` 的单 Shuffle、空分区、大分区及最小尺寸场景和 `CoalesceShufflePartitionsSuite` 的聚合结果/分区数量断言；没有运行上游测试，也没有审计或迁移完整 AQE 重规划和失败恢复。候选继续按当前物化 generation/选中 Attempt 重算核验；安装沿既有输出/Stage/Coordinator 串行流程，异常使查询失败并清理，不新增回滚或 master 重启接续保证。
+
 ### 7.2 文件与旧决策退出清单
 
 | 旧决策/入口 | 新所有者 | 退出要求 |
@@ -965,7 +975,7 @@ W00/W01 的退出标准是全部概念和目录定义完整，而不是所有节
 | `dataset.cpp::prepare_dataset_physical/prepare_exchange_reuse` | W03 唯一 prepare | 替换旧图依赖；复用未恢复可删除入口，不为其保存旧图 |
 | 旧 `plan_rdds` / `compile_rdd_graph` | physical_rdd.cpp / physical_stages.cpp | 旧图模型与编译器已删除；只展开 Prepared 的显式物理布局 |
 | `compile_native_query` 直接产 ExecutionPlan | W02 构建接口 + W06 组合入口 | 统一委托新链或删除旧签名，raw SQL 不能成为另一条分布式路径 |
-| 原生 AQE Inspector/任务图改写入口 | W07 断开/后续恢复 | 不能接受新图后仍只修改任务图、绕过新物理权威；暂不接入允许，无需本次恢复 |
+| 原生 AQE Inspector/任务图改写入口 | 旧 Join Inspector 保持断开；单输入 coalesce 使用显式物理读取修订 | lowering 固定消费节点和原 Hash 桶域，运行时先生成连续桶边界，再展开 Task；不重新选择 Join 算法 |
 
 退出依据必须包含调用方，不以“某文件已删除”代替全部生产路径已切换。保留与物理规划无关的元信息绑定、事务和来源解析职责，不按函数名批量删除整个模块。接口可以破坏兼容，但不能误把源解析或最终写入组合当作旧优化器。
 

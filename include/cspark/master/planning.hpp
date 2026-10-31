@@ -23,6 +23,10 @@ NativeScanPartitionPlan plan_source_partitions(const TableDefinition &source, co
 uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
     const std::map<std::string, TableStatistics> &file_statistics = {});
 
+// Spark ShufflePartitionsUtil's contiguous, size-based read arrangement.
+std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &sizes,
+    uint64_t target_bytes, uint64_t minimum_bytes);
+
 struct AdaptiveSourceBinding {
     uint32_t stage = 0;
     uint64_t generation = 0;

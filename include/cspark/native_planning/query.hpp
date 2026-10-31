@@ -22,6 +22,7 @@ struct NativePlanningOptions {
     JoinStrategy join_strategy = JoinStrategy::Auto;
     NativeOptimizerOptions optimizer;
     bool auto_broadcast = true;
+    bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
     bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
     bool state_aggregates = false; // Explicit phase construction; no optimizer rule.

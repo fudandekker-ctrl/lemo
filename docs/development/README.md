@@ -12,7 +12,7 @@
 | RBO/CBO | 有界关系规则、来源统计、Project/Filter/Join/Aggregate 估计、可选 Join 顺序搜索和 Hash/Broadcast 成本选择可用 | [优化器框架](../reference/optimizer-framework.md)、[策略对照与依赖](roadmap.md)；完整 Join 搜索、直方图与通用成本模型仍有缺口 |
 | 分布与复用 | Hash/Range、保守 Exchange 复用、Dataset 属性推导与受控分布沿用可用 | [分布式执行](../design/distributed-execution.md)、[优化开关](../guides/deployment/cluster.md#优化开关使用手册)；一般属性与成本选择仍有缺口 |
 | 统计采集 | 本地 Parquet 页脚及已有元信息提供统计；每项指标独立标记未知与来源，缺失时保守回退 | [统计信息策略](../reference/optimizer-statistics.md)；不提供主动扫描数据补齐统计的 API/CLI |
-| 调度与 AQE | 共享任务调度、有效输出驱动的依赖恢复与 AQE 可用；总开关及子规则可独立控制，候选/核验/激活与预计/实际反馈可诊断 | [master 设计](../design/master.md)、[优化器框架](../reference/optimizer-framework.md)；AQE 修订在查询内存激活，不支持 master 重启后接管旧查询，不宣称多对象原子安装 |
+| 调度与 AQE | 共享任务调度、有效输出驱动的依赖恢复；普通 SQL 接入受限单输入 coalesce，总开关和 coalesce 子开关独立控制 | [物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)、[master 设计](../design/master.md)；运行时广播/skew 尚未接回新物理链，修订仅在查询内存生效，不宣称重启接续或多对象原子安装 |
 | 集群成员与扩展 | 已实现有界注册核验、上报心跳、随机重连、成员到期回收与带版本资源视图，保留旧代次围栏 | [成员协议](../reference/protocols/cluster.md#大规模成员生命周期)、[源码对照与证据边界](../work-items/large-cluster-membership.md)；12000模拟成员两机实测属于旧传输，不能证明当前gRPC的同等规模、物理万机容量或长期稳定性 |
 | Worker 资源份额 | 启动可配置资源总预算和 Task 槽位上限；默认 shared 单实例共享，历史 fixed 多实例切份；单实例固定份额未实现 | [需求与现状](../design/worker.md#52-单实例-task-固定份额目标尚未实现)、[待办](roadmap.md#worker-fixed-shares)；现有配置及多实例验收不能证明单实例内 Task 不越额 |
 | 性能与部署证据 | 已有固定输入的查询计划与框架开销专项证据 | [性能计量方法](../testing/benchmarking.md)、[工作项索引](../work-items/README.md)；物理多机、HA、容量和生产收益需独立验证 |

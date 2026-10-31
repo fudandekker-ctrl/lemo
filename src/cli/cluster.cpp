@@ -165,14 +165,16 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 return fixed;
             };
-        const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
+        const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
+        const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal);
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.auto_broadcast=auto_broadcast;
+                native_options.adaptive_coalesce=adaptive_coalesce;
                 native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
                 return cspark::compile_native_query(plan,fixed,partitions,native_options);
             };
-        // Physical-plan AQE is reserved; no native adaptive rewrite is injected.
+        // Physical coalesce uses explicit read revisions; legacy native Join rewrites remain disconnected.
         if (strategy == cspark::JoinStrategy::Shuffle) execution_options.aqe_rules.broadcast = false;
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {

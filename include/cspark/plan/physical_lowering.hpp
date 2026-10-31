@@ -70,6 +70,9 @@ struct PhysicalStageTrace {
     std::vector<FragmentPortBinding> ports;
     std::optional<UnionFragmentPhase> union_phase;
 };
+struct PhysicalStageLoweringOptions {
+    bool adaptive_coalesce = true;
+};
 struct LoweringResult {
     PlanIdentity identity;
     SessionId session;
@@ -81,5 +84,5 @@ struct LoweringResult {
 // Implemented in master/planning. Factory borrows the native session only for
 // this call; returned plans/fragments own their bytes and contain no callbacks.
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &,
-    const PartitionedPhysicalPlan &, const NativeFragmentFactory &);
+    const PartitionedPhysicalPlan &, const NativeFragmentFactory &, const PhysicalStageLoweringOptions & = {});
 } // namespace cspark::physical
