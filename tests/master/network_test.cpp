@@ -176,7 +176,7 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     auto &block=bound.native_blocks.front();block.aggregation=true;
     const auto key=cspark::test::query_column(bound,1,"user_id");block.groups={key};
     const cspark::DataType decimal{cspark::TypeKind::Decimal,38,0};
-    block.aggregates={{"sum",decimal,{cspark::test::query_column(bound,1,"amount")}}};
+    block.aggregates={{"sum",decimal,{cspark::cast_expression(cspark::test::query_column(bound,1,"amount"),decimal)}}};
     cspark::test::query_outputs(bound,{{"user_id",key},{"partial_sum",cspark::test::aggregate_reference(decimal,1)}});
     task.spec.native_fragment=cspark::test::fixed_task_fragment(bound,{{"replay_input",source}});
     task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};

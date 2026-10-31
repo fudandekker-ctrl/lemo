@@ -1824,9 +1824,9 @@ int main(int argc,char **argv) {
         auto incomplete = manifest; incomplete.outputs.pop_back(); rejected = false;
         try { validate_result_layout(task, incomplete); } catch (const std::exception &) { rejected = true; }
         require(rejected, "partial required port selected");
-        auto crossed = manifest; crossed.outputs.back().port = 5; rejected = false;
+        auto crossed = manifest; ++crossed.outputs.back().port; rejected = false;
         try { validate_result_layout(task, crossed); } catch (const std::exception &) { rejected = true; }
-        require(rejected, "mixed output ports selected");
+        require(rejected, "foreign output port selected");
         {
             setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
             WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
@@ -1995,7 +1995,8 @@ int main(int argc,char **argv) {
             const auto remote_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
                 remote_task_key(remote.spec.identity);
             require(fs::is_regular_file(remote_root/"shuffle/port-5.data") &&
-                fs::is_regular_file(remote_root/"shuffle/port-9.data"), "Worker did not install packed output storage");
+                std::distance(fs::directory_iterator(remote_root/"shuffle"),fs::directory_iterator{}) == 1,
+                "Worker did not install the single port's packed output storage");
             for (const auto &file : status.result->outputs)
                 require(!fs::exists(remote_root/"output"/output_file_name(remote.spec.operation,file.port,file.partition)),
                     "Worker retained original bucket files after publication");
@@ -2129,7 +2130,7 @@ int main(int argc,char **argv) {
                 return NetworkClient(server.endpoint(),3000).output_hashes(server.incarnation(),*status.result);
             });
             auto retaining=std::async(std::launch::async,[&] {
-                return NetworkClient(server.endpoint(),3000).retain_result(server.incarnation(),*status.result,3,hashes[3],30000);
+                return NetworkClient(server.endpoint(),3000).retain_result(server.incarnation(),*status.result,2,hashes.at(2),30000);
             });
             while (!client.close_query(server.incarnation(), remote.spec.identity.query_id)) {
                 require(std::chrono::steady_clock::now() < deadline, "typed network query cleanup deadline");
@@ -2137,7 +2138,7 @@ int main(int argc,char **argv) {
             }
             try {require(metadata.get()==hashes,"concurrent query close changed output fingerprints");}
             catch(const NetworkError &) { /* Close may win before the metadata lease is acquired. */ }
-            const auto raced_key=remote_task_key(remote.spec.identity)+"-result-3-held";
+            const auto raced_key=remote_task_key(remote.spec.identity)+"-result-2-held";
             bool accepted_hold=false;
             try {
                 require(retaining.get()==raced_key,"concurrent hold changed result identity");
@@ -2145,8 +2146,8 @@ int main(int argc,char **argv) {
             } catch(const NetworkError &) { /* A close winner rejects new retention. */ }
             if(accepted_hold) {
                 const auto path=directory/"raced-retained.parquet";
-                client.download(raced_key,status.result->outputs[3].bytes,path);
-                require(fingerprint_local_file(path).sha256==hashes[3],"accepted hold lost its source during close");
+                client.download(raced_key,status.result->outputs.at(2).bytes,path);
+                require(fingerprint_local_file(path).sha256==hashes.at(2),"accepted hold lost its source during close");
             }
             require(client.release_result(server.incarnation(),raced_key),"concurrent hold cleanup failed");
             rejected=false;
@@ -2300,7 +2301,11 @@ int main(int argc,char **argv) {
         auto big = arithmetic_expression(ExpressionKind::Add,column(0, join.schema[0]), integer_expression(INT64_MAX));
         bad.expressions = {std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,
             {TypeKind::Integer}, true, 0, 0, {}, {}, 0, {big}})};
-        failing.output_ports[1] = {9, OutputLayout::Single, 1, 0, 0};
+        // Select the failing computation as the sole output. The optional
+        // Join root must not hide its arithmetic error after multi-output retirement.
+        failing.local_plan->outputs = {decoded.outputs.back()};
+        failing.local_plan->outputs.front().required = true;
+        failing.output_ports = {{9, OutputLayout::Single, 1, 0, 0}};
         rejected = false;
         for (const auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
             rejected = false;
@@ -2315,6 +2320,8 @@ int main(int argc,char **argv) {
             invalid.output_directory=directory/("bad-signature-"+std::to_string(fault));
             if (fault==2) {
                 invalid=task; invalid.identity.attempt_id=12;
+                invalid.local_plan->outputs = failing.local_plan->outputs;
+                invalid.output_ports = failing.output_ports;
                 invalid.output_directory=directory/"bad-sum-signature";
                 invalid.local_plan->nodes[0].schema[0].type={TypeKind::BigInt};
             } else {
