@@ -134,6 +134,8 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 | `executor/` | `cspark_executor` | 通过 storage_base 复用有序字节流 SHA256（无 DuckDB 反向依赖）；DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
+表达式只保留 owned 描述及 DuckDB 绑定/构图入口；无消费者的 `expression_sql()` 已删除。自动广播选择统一归 `master/planning/physical.cpp::select_broadcast_join`，旧 NativeJoinSelector/facts 接口及 fixed-source selector 已删除；当前合同见[优化器参考](optimizer-framework.md#初始自动广播的选择合同)。
+
 `native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 
 W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧 RDD/Stage 类型保留给独立历史/专用消费者；实现和验证范围仍归[物理计划设计](../design/physical-plan.md)。

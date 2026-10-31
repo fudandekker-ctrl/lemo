@@ -142,6 +142,8 @@ master 退出后未完成查询失败，不支持通过旧目录、持久任务�
 
 运行期间的任务重试、Worker 失效、上游输出补算、取消与结果消费继续按对应行为验证；表格式原生提交恢复独立于查询生命周期。网络测试使用 owned 计划 fixture，SQL 解析/绑定由正式 resident PG 专项覆盖；`--native-query` 场景不代表 SQL 前端验证。
 
+旧 `native_join_policy` 和 `native_auto_join_network` 随无生产消费者的 fixed-source selector 删除。现行自动广播的合法侧、阈值、未知统计与角色篡改在 `native_physical_contract` / `native_physical_pipeline` 验证；计算 lower 键、NULL 安全比较、Shuffle/Auto、重复/NULL 行袋场景保留在后者。现行计算键保持完整 Single Join，Auto 请求不代表该类键已经自动广播；测试分别验证结构和实际行袋。其余引用已退役 Stage/扫描接口的历史网络夹具尚待单独整理，本次不宣称这些入口可构建运行。
+
 ## 4. 环境预检与最终验证
 
 先用统一入口 `--list` 核对源码选择；它不准备环境，也不证明实际 CTest 注册成功。需要构建时使用 `--prepare-only`，对已有准备结果使用 `--check-only` 校验来源、配置及注册快照，不直接调用 CMake、CTest、bootstrap 或 pip 绕过入口。

@@ -73,7 +73,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/local_plan.cpp src/worker/native_fragment.cpp src/worker/server.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
-cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp src/master/planning/native_join.cpp
+cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
   src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
@@ -375,10 +375,6 @@ if(BUILD_TESTING)
   target_compile_options(catalog_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME catalog COMMAND catalog_test)
   set_tests_properties(catalog PROPERTIES TIMEOUT 30)
-  add_executable(native_join_policy_test tests/master/native_join_policy_test.cpp)
-  target_link_libraries(native_join_policy_test PRIVATE cspark_master)
-  add_test(NAME native_join_policy COMMAND native_join_policy_test)
-  set_tests_properties(native_join_policy PROPERTIES TIMEOUT 30)
   add_executable(native_scan_policy_test tests/native_planning/scan_policy_test.cpp)
   target_link_libraries(native_scan_policy_test PRIVATE cspark_master cspark_duckdb_planning cspark_table cspark_executor)
   add_test(NAME native_scan_policy COMMAND native_scan_policy_test)
@@ -501,8 +497,6 @@ if(BUILD_TESTING)
   set_tests_properties(native_join_network PROPERTIES TIMEOUT 60)
   add_test(NAME native_range_sort_network COMMAND native_fragment_network_test --range-sort-only)
   set_tests_properties(native_range_sort_network PROPERTIES TIMEOUT 90)
-  add_test(NAME native_auto_join_network COMMAND native_fragment_network_test --auto-join-only)
-  set_tests_properties(native_auto_join_network PROPERTIES TIMEOUT 90)
   add_test(NAME native_scan_network COMMAND native_fragment_network_test --scan-only)
   set_tests_properties(native_scan_network PROPERTIES TIMEOUT 60)
   add_test(NAME native_generator_network COMMAND native_fragment_network_test --generators-only)

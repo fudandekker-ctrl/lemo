@@ -39,6 +39,5 @@ Expression null_expression(DataType type = {});
 Expression comparison_expression(const std::string &op, Expression left, Expression right);
 Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children);
 Expression null_test_expression(Expression child, bool negated);
-std::string expression_sql(const Expression &expression);
 bool expression_requires_acceptance(const Expression &expression, unsigned depth = 0);
 } // namespace cspark

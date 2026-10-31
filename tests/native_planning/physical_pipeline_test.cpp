@@ -15,6 +15,7 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
@@ -1760,6 +1761,41 @@ void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &r
         check(actual==expected,"automatic broadcast differs from oracle: "+std::to_string(index));
     }
 }
+void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
+                                    WorkerServer &second, DuckDBExecutor &db) {
+    const auto left=root/"computed-key-left.parquet",right=root/"computed-key-right.parquet";
+    db.query("COPY (SELECT * FROM (VALUES ('MiXeD'::VARCHAR,1::BIGINT),('mixed',2),(NULL,3),('alone',4)) t(k,n)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT * FROM (VALUES ('MIXED'::VARCHAR,1.25::DOUBLE),('mixed',2.5),(NULL,3.75),('other',5)) t(k,x)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+    const TableCatalog tables{{"l",discover_parquet_table({left,left})},{"r",discover_parquet_table({right})}};
+    for(bool null_safe:{false,true})for(bool automatic:{false,true}) {
+        NativePlanningOptions options;options.join_strategy=automatic?JoinStrategy::Auto:JoinStrategy::Shuffle;
+        auto query=test::join_query_fixture(tables,"l","r");
+        query.native_blocks.front().joins.back().condition=test::join_key_fixture(
+            scalar_expression("lower",{test::query_column(query,1,"k")}),
+            scalar_expression("lower",{test::query_column(query,2,"k")}),null_safe);
+        test::query_outputs(query,{{"original_left",test::query_column(query,1,"k")},
+            {"n",test::query_column(query,1,"n")},{"original_right",test::query_column(query,2,"k")},
+            {"x",test::query_column(query,2,"x")}});
+        const auto plan=compile_native_query(query,tables,3,options);
+        // Current PP only distributes direct column keys. Computed keys
+        // retain their complete Single domain in both requested strategies.
+        auto build=build_native_physical_query(query,tables);
+        bool single_join=false;
+        for(const auto &node:build.plan.plan().nodes())
+            single_join|=node.second->kind()==physical::PhysicalNodeKind::SingleJoin;
+        check(single_join,"computed key lost its complete Join domain");
+        for(const auto &stage:plan.stages)if(stage.native_fragment)
+            check(stage.native_fragment->partitioning.scope!=NativePartitionScope::BroadcastJoin &&
+                stage.native_fragment->partitioning.scope!=NativePartitionScope::HashJoin,
+                "computed key unexpectedly entered a direct-key distributed Join");
+        test::RegisteredCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(automatic)),{first.endpoint(),second.endpoint()});
+        const auto output=coordinator.execute(plan);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+        auto expected=rows(db,"SELECT l.k,l.n,r.k,r.x FROM read_parquet(["+sql_string(left.string())+","+sql_string(left.string())+"]) l JOIN read_parquet("+sql_string(right.string())+") r ON lower(l.k) "+(null_safe?"IS NOT DISTINCT FROM":"=")+" lower(r.k)");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
+    }
+}
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
     try {
@@ -2059,6 +2095,7 @@ int main() {
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
             verify_automatic_broadcast_execution(tables,root,first,second,db,left);
+            verify_computed_join_keys(root,first,second,db);
             namespace p = cspark::physical;
             {
                 auto query = test::join_query_fixture(tables,"l","r");

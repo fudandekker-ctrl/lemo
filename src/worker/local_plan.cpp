@@ -799,8 +799,8 @@ private:
                 return d::FunctionBinder(*connection_.context).BindScalarFunction(
                     "main",d::Identifier(name),std::move(arguments),true);
             };
-            // Keep the separator-only compatibility call aligned with expression_sql:
-            // DuckDB requires one value, and ignores this typed NULL value.
+            // A separator-only compatibility call still needs one native value;
+            // DuckDB ignores this typed NULL value.
             if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)));
             // 2.0 binds DECIMAL precision as a non-NULL constant. Preserve

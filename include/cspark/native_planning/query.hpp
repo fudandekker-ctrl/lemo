@@ -4,7 +4,6 @@
 #include <stdexcept>
 #include <functional>
 #include "cspark/plan/native_optimizer.hpp"
-#include "cspark/plan/native_join.hpp"
 
 namespace cspark {
 // Planning diagnostics only. These codes do not authorize fallback or retries.
