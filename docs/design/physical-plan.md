@@ -18,7 +18,7 @@
 
 | 节点 | 已接通实现与选定合同 | 代表验证与保留限制 |
 |---|---|---|
-| Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 仅接通显式 `grouping_sets_input` 与 `grouping_sets_state` 完整域，不作为通用后备 |
+| Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 接通显式 `grouping_sets_input` / `grouping_sets_state` 完整域和必要的 `evaluation_demand` 求值域，不作为通用后备 |
 | Values / Generator | 0 输入独立 Single，或完整 Single seed 后逐行展开；受控 integer generate_series | VALUES 重复行/NULL、生成器及空生成器；不开放任意 LATERAL 或多 SRF zip |
 | Exchange / HashPartitionedJoin / BroadcastJoin / SingleJoin | Hash/Gather/Broadcast/Range 显式布局；Hash 单个直接等值键；固定 BroadcastRight；完整域 Cross/非等值 Join | Inner、Left/Right/Full、固定广播 Inner/Left、NOT NULL 侧的扩展/保留；Semi/Anti 使用相同已绑定类型和分区合同，不推导输出 Hash；没有独立覆盖所有 JoinType 的运行结论。Full Broadcast、非法 build 侧和自动广播不开放 |
 | CompleteAggregate | 普通分组按首键聚集，全局为 Single；不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；SUM BIGINT 的 HUGEINT 中间结果仍拒绝，不能靠提前 DECIMAL cast 改变语义 |
@@ -87,7 +87,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | RangeRoute | 有限、显式选项 | 固定边界广播和桶路由，当前消费者/末端形态受限；普通 Single Sort 已有正确实现 |
 | SharedBoundary | 有限 | 非相关物化 CTE producer 一次；无保留读者的求值边界未接通 |
 | SharedRead | 有限 | SharedId/occurrence 与完整宽度对应；每个读取 occurrence 有独立输出 ValueId，同次读取内保留重复值；无递归/相关读和通用列子集映射，不把文件行序当排序保证 |
-| SingleRegion | 仅 SourceFree 原因接通 | DummyScan 的一次求值；其他 reason 仍拒绝，不是任意 LP 的兜底 |
+| SingleRegion | SourceFree、有限分组与需求闭合域接通 | DummyScan 一次求值；`ClosedEvaluation/evaluation_demand` 保留显式 Limit/CTE 内部求值；`grouping_sets_input` / `grouping_sets_state` 完整私有域有专用证明和冻结校验；其他 family 仍拒绝，不是任意 LP 的兜底 |
 
 #### 按调用链复核的覆盖索引
 
@@ -96,7 +96,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | 节点范围 | 构造/执行责任接点 | 已有观察点 | 剩余边界 |
 |---|---|---|---|
 | Source、Empty、PartitionLocal | `source/local/build`；Source split、unary RDD、区域编码 | `native_physical_contract/pipeline`；row-domains、order-demand | 动态/虚拟来源；LocalRegionSpec 步骤/计算区域/输入顺序已冻结核对 |
-| Values、Generator、SingleRegion | `extended/build`；Single seed、独立/逐 seed 校验 | seed/zero-column 合同；first-batch、row-domains | seed/模板行数/生成函数/结果类型/端点/ordinality 及 SourceFree 原因已冻结；一般表函数/LATERAL 未准入；前端 generator 参数中的 unary-minus 表达式仍拒绝（显式负数字面值可用） |
+| Values、Generator、SingleRegion | `extended/build`；Single seed、独立/逐 seed 校验 | seed/zero-column 合同；first-batch、row-domains | seed/模板行数/生成函数/结果类型/端点/ordinality、SourceFree、有限分组域及 evaluation_demand family 已冻结；一般表函数/LATERAL 未准入；前端 generator 参数中的 unary-minus 表达式仍拒绝（显式负数字面值可用） |
 | Hash/Broadcast/Single Join | `relational/extended`；输入布局满足、逐端口 RDD reads | input-read 正反例；first-batch | 类型/谓词区域/左右键及等值模式、Broadcast 角色已冻结；各类型与布局组合仍应分项补证 |
 | CompleteAggregate | `relational`；首组键聚集或全局 Single | computed-key、first-batch、closed-inputs | 完整分组列表与计算区域已冻结；中间类型准入及全部函数组合仍有限；PG 前端聚合内 ORDER BY 明确拒绝，未恢复 |
 | Partial/Merge/FinalAggregate | `physical_aggregate.inc`；显式状态阶段、codec 签名 | pipeline 的显式阶段执行与状态篡改拒绝 | 阶段/分组/计算区域及完整状态签名已冻结；仅显式选项，不自动 partial，状态函数有限 |
@@ -121,13 +121,28 @@ ClosedSubquery、Range 和 Shared 参数保护已补齐；Union 按选定分支�
 
 后续继续核对来源与尚未覆盖的关系组合、空输入/NULL/重复/求值域，不把已知未支持的语法、类型和布局称为已恢复。明确拒绝的能力与缺验证分别维护，不以 SQL 数量或 28 类 visitor 数量推算完成百分比。
 
+### 主干验收范围与门槛
+
+主干完整度按选定合同闭环验收，不能按 28 类节点、SQL 接受数或 TPC-DS 通过比例计算。每个“通过”必须绑定制品和实际观察；预期能力拒绝、类型阻断、错误结果、执行超时及尚未验证分别登记。
+
+| 门槛 | 所需证据 | 当前边界 |
+|---|---|---|
+| 代码到合同 | kind/Spec、必要属性满足、RDD 分区域、Stage 输入、原生编码均有正反例 | 28 类有选定实现，不等于其全部参数已支持 |
+| SQL 到预期物理路径 | 原始 SQL、固定数据、EXPLAIN/计划与真实 Worker 执行；只被前端接受不算通过 | 空输入可能被裁剪为 Empty，不能据此证明预期 Join/Window 已实际运行 |
+| 结果与异常 | 非空、空输入、NULL、重复、列槽/公共类型、行袋/顺序及预期错误，与固定 DuckDB 对照 | 错误结果不能因为属于暂缓的类型工作就记为通过 |
+| 跨边界组合 | 集合→NULL-aware 子查询→分组、共享读取→有限/完整消费、排序隐藏键→切片、多规格窗口等 | 每类各有一条 SQL 不代表组合闭合；发现差异须回到通用合同修复 |
+| 选定策略与未恢复能力 | 默认 PG 路径与显式 API 选择分别报告；范围外形态明确拒绝 | Partial/Merge/Final、Range 由 API 选项验证，普通 SQL 数量不能证明这些策略已选择 |
+
+工程完成标准是：声明支持范围内各主干族都有非空结果、边界和关键组合的有效证据，没有未解释的正确性差异；范围外能力清楚拒绝。测试不构成任意 SQL 的穷尽证明。类型、优化器和 AQE 的实施顺序可以后置，但消费需求导致的额外求值/错误属于主干正确性。
+
+
 ### 求值需求与物化边界：集中审计
 
-源码基线 `31eed8ac`。本节是静态控制流与固定上游源码/测试的集中审计，未修改引擎、未新增诊断测试，也未运行跨物化反例；不能将候选 SQL 写成 cspark 已复现的缺陷。
+静态审计基线为 `31eed8ac`；该轮未运行反例。后续 `b92f68be` 的真实 PG/双 Worker 观测已复现一个跨物化需求差异，见下方运行证据。静态结论、已复现范围与未验证效果分别保留，不据单个反例推断全部表达式或精确求值次数。
 
-**整体结论：分层职责可保留，但“每个算子无条件完整物化”缺少通用的求值安全合同。** 当前节点/输入/行袋/排序/计算规格校验，不能证明表达式在原有需求范围和次数内执行。这是区域切分与物化策略的机制缺口；不足以推出需要重写 LP→PP→RDD→Stage/Task→Worker 架构。普通纯且不会失败的计算完整物化通常只增加成本；完整排序/TopN 的候选键本来就可能要求全域，不能把所有额外读取称为语义错误。
+**审计基线结论：分层职责可保留，但“每个算子无条件完整物化”缺少通用的求值安全合同。** 当前节点/输入/行袋/排序/计算规格校验，不能证明表达式在原有需求范围和次数内执行。这是区域切分与物化策略的机制缺口；不足以推出需要重写 LP→PP→RDD→Stage/Task→Worker 架构。普通纯且不会失败的计算完整物化通常只增加成本；完整排序/TopN 的候选键本来就可能要求全域，不能把所有额外读取称为语义错误。
 
-#### 已确认控制流与保留能力
+#### 审计基线的控制流与保留能力
 
 | 路径 | 实际控制流/现有保护 | 结论边界 |
 |---|---|---|
@@ -145,15 +160,19 @@ ClosedSubquery、Range 和 Shared 参数保护已补齐；Union 按选定分支�
 
 | 缺口 | 需要表达/证明的内容 | 当前证据等级 |
 |---|---|---|
-| G1 消费需求模型 | 完整/有限/零/未知消费，需求列、条件分支与求值作用域；Filter 前的所需输入行数不能简单等于 Limit 的 n | 静态确认未统一建模；不是已实现接口 |
-| G2 表达式效果分类 | 纯确定且不会失败、可能失败、易变、具有副作用分别处理；CanThrow、IsVolatile、HasSideEffects 不互相替代 | 普通链缺统一边界检查；逐函数语义和实际可达差异未全审 |
-| G3 切分安全证明 | 对每个拟物化边界证明完整生产与原生需求等价；结果列/顺序/Spec 一致只覆盖其中一部分 | 已确认的编译期合同缺口；哪些 SQL 产生额外错误需运行复现 |
-| G4 共享 producer 的完成政策 | 需求按所有活跃/可能活跃消费者合并；需要完整消费的读者不能被另一有限读者截断；完成模式受效果分类约束 | 固定上游存在提前停止的源码和回归测试，本项目无等价需求政策；未在 cspark 运行复现 |
+| G1 消费需求模型 | 完整/有限/零/未知消费，需求列、条件分支与求值作用域；Filter 前的所需输入行数不能简单等于 Limit 的 n | 已新增 native_planning 内部输出需求分析；列级/条件分支需求仍未统一 |
+| G2 表达式效果分类 | 纯确定且不会失败、可能失败、易变、具有副作用分别处理；CanThrow、IsVolatile、HasSideEffects 不互相替代 | 显式有限域已有 CanThrow/IsVolatile 检查；逐函数、列级及全部可达差异未全审 |
+| G3 切分安全证明 | 对每个拟物化边界证明完整生产与原生需求等价；结果列/顺序/Spec 一致只覆盖其中一部分 | 显式 Limit/CTE 有限域已有构造前闭合与输出槽保护；其他切分形态仍待逐项验证 |
+| G4 共享 producer 的完成政策 | 需求按所有活跃/可能活跃消费者合并；需要完整消费的读者不能被另一有限读者截断；完成模式受效果分类约束 | 已有按 cte_index 合并与必要原生域闭合；多读者晚错误的 oracle 不稳定/超时仍未完成验收 |
 | G5 需求与错误的验证 | 保存最终 LP/PP/Stage 形状、固定 DuckDB 实际结果或异常、cspark 实际结果或异常；次数证明需可计数探针 | 现有 SQL 行数、共享值相等及预期拒绝不能证明精确求值次数 |
+
+`pg_resident --case physical-chain-audit` 在 `b92f68be` 上记录四个独立观测（`runs/test-runner/20261030T234433Z-edcc16f5/report.json`；详细 SQL、原生 EXPLAIN、oracle 与产品结果位于 `runs/pg-resident-ppwerfdj/physical-chain-audit.json`）。EXCEPT ALL 非空输入、INTERSECT ALL 含 NULL 输入经过 NOT IN 与 GroupingSets 的结果一致。有限 Shared CTE 场景中，固定 DuckDB 返回一行 `1`，cspark 在 Worker 抛出后部 `'bad'`→BIGINT 转换错误；增加完整 SUM DOUBLE 消费者后，两端均按预期报错。序列规模与晚错误边界采用固定上游 `test_materialized_cte.test` 的 1000 万/500 万行参数，不调大超时、删掉晚错误或修改生产策略取通过。观测完成不代表产品全部通过；此报告的 `product_pass=false`。
+
+上述反例证明有限需求未贯穿当前物化路径，涉及完整生产与上游表达式求值边界；不能仅凭这条 SQL 把唯一根因归给 SharedRead，也不证明精确调用次数或 volatile 行为。它不是类型转换能力缺失：同一已支持的转换在完整消费者存在时，两端一致报错。该反例促成下述有限/完整需求合并与安全切分合同；实现保留所有本地读者和内部原生控制点，没有把单个 LIMIT 简单下推后截断所有共享读者。
 
 固定 DuckDB v2.0.0 `physical_streaming_limit.cpp::Execute` 到达需求后返回 FINISHED；`physical_projection.cpp::Execute` 只计算收到的 chunk，`physical_filter.cpp::ExecuteInternal` 对收到的 chunk 做选择。`plan_limit.cpp` 的实现选择说明不能从 SQL 文本假定所有 Limit 都走同一路径。实际读取 `limit_exceeds_child_cardinality.test`、`case_short_circuit.test`、`top_n_limit_zero.test`、`test_volatile_independence.test` 和 `volatile_aggregate.test`：表达式内 CASE 保护、Limit 零域与 volatile 独立性各有原生边界；精确次数的上游测试使用专用计数函数，行数不能代替计数证据。未运行上游测试。
 
-共享侧更直接的依据是同一版本 `plan_cte.cpp` 按 CTE body 的 HasSideEffects 选择 RUN_TO_COMPLETION 或 STOP_WHEN_UNCONSUMED；`physical_cte.cpp` 记录提前停止，`pipeline_broadcast_exchange.cpp` 在后一模式且无活跃消费者时停止。`test_materialized_cte.test` 以千万行输入、后半部才触发 error 的 CTE 加 LIMIT 5，期望返回前五行且不触发晚错误。这说明物化 CTE 在固定内核中可以按需求停止，不应把“物化”直接解释为无条件算到 EOF。该测试使用的 range/error 不是本项目 PG 准入证明，不能直接宣称是 cspark 运行复现；`lazy_cte_bind.test` 的未使用 CTE 惰性绑定也不等于执行时惰性。
+本轮实际复核依赖只读归档 `v2.0.0-source.tar.gz` 内的 `plan_cte.cpp`、`physical_cte.cpp`、`pipeline_broadcast_exchange.cpp` 和 `test_materialized_cte.test`，未运行上游测试。共享侧更直接的依据是同一版本 `plan_cte.cpp` 按 CTE body 的 HasSideEffects 选择 RUN_TO_COMPLETION 或 STOP_WHEN_UNCONSUMED；`physical_cte.cpp` 记录提前停止，`pipeline_broadcast_exchange.cpp` 在后一模式且无活跃消费者时停止。`test_materialized_cte.test` 以千万行输入、后半部才触发 error 的 CTE 加 LIMIT 5，期望返回前五行且不触发晚错误。`PhysicalCTEConsumerSource::SourceFinished` 退订消费者，`ShouldUseBufferedConsumer` 根据 `CanStopSourceEarly` 区分有限读者，`CompletePush` 同时检查 direct 与 buffered 消费者才允许停止。这说明物化 CTE 在固定内核中可以按需求停止，不应把“物化”直接解释为无条件算到 EOF。该测试使用的 range/error 不是本项目 PG 准入证明，不能直接宣称是 cspark 运行复现；`lazy_cte_bind.test` 的未使用 CTE 惰性绑定也不等于执行时惰性。
 
 #### 现有证据与需要补的诊断
 
@@ -168,9 +187,17 @@ ClosedSubquery、Range 和 Shared 参数保护已补齐；Union 按选定分支�
 
 输入必须跨 chunk，失败点置于足够晚的位置并考虑内核并行/预取；先观察固定 DuckDB 的实际行为，不预设 LIMIT 1 必然只计算一行。无序 Limit 的具体选行不是唯一判据，可用恒定安全输出及异常差异区分。若准入拒绝或优化器已删去目标节点，应单列而非算作按需执行通过。未来新增诊断须经统一 runner，禁止为测试放开随机/序列或引入生产副作用函数。
 
-#### 实施前需确定的边界
+#### 有限需求与共享消费者的实现合同
 
-建议先确定统一需求/效果/切分合同，再由诊断证据确定实现范围。现有“不做窄链融合”的限制下，可以先对无法证明完整物化安全的形态明确拒绝；若要继续支持这些形态，需要允许最小必要的同一原生求值区域，保留局部早停和条件控制。后一方案改变区域切分策略，应先讨论范围，不能将整条查询包为通用 SingleRegion 后备。
+`native_planning/evaluation_demand.hpp` 在最终 LP 构造之后、PP 构造之前分析输出消费需求：None 仅为合并初值，Prefix 保存直接前缀上界，Unknown 不等于 Complete，Complete 表示该节点输出完整消费；同时保存有限消费来源及读者是否可能未启动。所有 CTE 引用按 cte_index 合并：多个直接前缀取较大值，Unknown 与前缀合并仍为 Unknown，确证完整读者保留 Complete。先分析 continuation（含嵌套 producer），再分析其 producer；不能按第一个读者截断共享输入。前缀只用于证明，不下推成生产行数限制。
+
+Project 传递输出需求；Filter 的有限输出不证明有限输入行数；Union 的部分消费不证明各分支必达；Join 等未证明的关系边标记 Unknown。完整消费的 Aggregate/Order/TopN/Window/Distinct 可要求完整输入；已确定启动的 Aggregate/Order/TopN 即使只需有限输出仍要求完整候选输入，但可能未启动的 Union/Join 分支不能据阻塞算子升级为 Complete。无有限来源的普通 Join Unknown 不自动触发本次 CTE 闭合。任何内层 Limit 都重新建立前缀需求，故完整 CTE 输出不意味着其内部每个表达式完整求值。以上是输出行域分析，不替代参数、列级或条件表达式的需求证明。区域的公开输出还必须显式投影固定槽顺序，避免内部 Cross Join 重排改变结果列位置。
+
+针对显式 Limit 或物化 CTE 控制范围内、非完整需求下的 CanThrow/IsVolatile 计算，构造前选择最近的控制祖先为必要求值域；CTE producer 的控制祖先包含 owner、producer 和全部本地读者。复用已有原生叶替换机制，只提取固定 Source/外部 Shared 叶，不把域内危险 Project 提前物化；内部原始 Limit、Filter、共享读者仍由固定 DuckDB 执行。采用 `SingleRegion(ClosedEvaluation, evaluation_demand)`，不是构造失败后兜底，也不按 SQL 名称选路。不增加网络流式共享、Task 提前成功、取消转成功、恢复状态或自有优化规则；Stage 正常完成后发布这个有限结果域的完整输出。
+
+准入要求为已支持的常量/UNSET Limit 或 CTE 根、公共中间类型、非副作用、无内部排序需求且作用域闭合；百分比、动态与 scan-pruned offset 不借此区域放开。未知/相关/递归节点、未闭合依赖、排序或私有类型缺少证明时明确拒绝。已有 GroupingSets/private-state/subquery 专用区域保持原合同。`SharedSpec.complete_production` 仍是跨 Stage 完整发布承诺，不能直接改为 false 代表流式早停。ClosedEvaluation family、理由、完整外部输入、单次独立 seed 及冻结计算规格分别校验；任意 family 不可作为单机后备。
+
+适用范围仅为上述显式消费控制边界；没有 Limit/CTE 控制祖先的 Unknown（例如普通 Join 两侧的条件可达性）、列级和窗口参数需求、精确 volatile 次数、固定 Source 的存储/解码晚错误仍未统一解决。不得据新增合同宣称全部求值边界已完整。
 
 跨 Stage streaming、消费者退订及共享广播 exchange 是更大的调度/发布生命周期改造，不能作为本轮静默修复。保留必要原生求值区域也不承诺解决存储 I/O、取消/重试或任意副作用语义；本轮未集中审计这些路径。自有优化器、成本规则与 AQE 均不在建议实施范围内。
 
@@ -196,6 +223,12 @@ P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需
 审计实际另读固定 DuckDB v2.0.0 的 logical_get/empty/comparison_join、CTE bindings 与 materialized CTE 列裁剪，以及 count.cpp 和 `test/sql/aggregate/aggregates/test_count.test`，用于确认字段/COUNT 的原生语义；未运行上游测试，未重新核查全部 Spark 分布实现。后续机制实现仍须按对应任务核查固定上游源码与测试。
 
 上述审计是静态结论；后续按通用合同实施并验证，不按 SQL 新增实现分支。
+
+中间制品 `physical-evaluation-demand` 的扩展观测（`runs/pg-resident-3zuq9nv2/physical-evaluation-demand.json`）有 10 项 matched、2 项 oracle_blocked，整个 runner 入口失败，不能报告全部通过。两有限读者的相同 SQL，在 `ppp4o3r8` 的 oracle 返回四行，在 `3zuq9nv2` 的 oracle 抛晚转换错误，而产品返回四行；完整读者在前的 oracle 超时。保留为基线不稳定/错误行为分歧与基线超时，未归因为产品缺陷或上游 bug，不能选一次成功覆盖差异。项目 generator 为带 seed 的 builtin in-out，独立 SQL oracle 是 standalone source；源码表明管线模式与预取可不同，但未采集这几次 oracle 实际管线/调度，不能推断唯一原因。原始错误探针不删改、不缩规模、不调整超时。
+
+最终工作树制品的编译及合同正反例通过（`runs/test-runner/20261031T002721Z-17707aae/report.json`）。`physical-chain-audit` 四项均 matched（`runs/pg-resident-fgfgjfb7/physical-chain-audit.json`），包含原单有限 CTE 反例已返回一行、完整消费者仍触发晚错误。`physical-shared-prefix-rows` 两项 matched（`runs/pg-resident-gr69tvzw/physical-shared-prefix-rows.json`）：确定性双读者排序/Offset 行袋，以及不同聚合结果的 Cross Join 公开列槽；后者与 Q28 修复共同保护区域内重排后的输出顺序。这些证据不能替代上述不稳定的多读者晚错误边界。
+
+同一最终制品另行完成全部 99 条 TPC-DS 观测（`runs/test-runner/20261031T003019Z-d40d00be/report.json`；`runs/tpcds-local-26rmhb1w/observation/report.json`）：80 条一致（74 ordered、6 bag），Q14/Q28 一致；原 Q43/Q59 结果差异、16 条宽整数拒绝、Q64 原 20 秒超时保留。二进制 SHA256 为 `5dc1ed76d4c649d76acce4414cd3cff88f53f34fe89cb3186e88350610c2cf23`，不是把中间 99 条与修复后聚焦结果拼成全量声明。无控制祖先的 Join Unknown、逐列/窗口参数需求及存储晚错误仍是后续审计范围。
 
 ### 零列、空输入与一次求值的行域
 
@@ -791,7 +824,7 @@ LoweringResult lower_physical_stages(
 
 ### 5.5 首批确定性构建表与设计样例
 
-`PhysicalBuildOptions` 首期只要求显式桶数 N（1～4096）和必要资源/来源配置，不提供 Auto/CBO 入口。优化后的 DuckDB 子节点顺序沿用内核结果，cspark 不重新搜索 Join 顺序。构建优先匹配已支持具体算子，不以整个查询封装 SingleRegion 绕过 Join/聚合描述。
+`PhysicalBuildOptions` 首期只要求显式桶数 N（1～4096）和必要资源/来源配置，不提供 Auto/CBO 入口。优化后的 DuckDB 子节点顺序沿用内核结果，cspark 不重新搜索 Join 顺序。满足求值合同后优先匹配已支持具体算子；只有下述显式 Limit/CTE 需求域因不能安全切分而采用 ClosedEvaluation，不以整个查询封装 SingleRegion 作为通用后备。
 
 | 逻辑输入 | 首批确定构建 | 不满足首批条件时 |
 |---|---|---|
@@ -1079,6 +1112,6 @@ Grouping 输入中的非相关大 IN 列表可按固定 DuckDB 改写保留局�
 
 Q14 的后续修复基线为 `d144b55f` 加工作区改动：owner 作用域合同与物理 pipeline 检查通过（`runs/test-runner/20261030T232621Z-3801dd28/report.json`），包括 2/3 分支依赖 owner 的节点/读取身份不变、可失败 producer 仍保持原表达式、sequence/volatile 不搬移，以及 Join/Limit/未知 owner 负例。`physical-cte-inputs` 专项通过（`runs/test-runner/20261030T232704Z-31ff0818/report.json`）：7 个正常结果、1 个 scalar 多行预期错误，以及 1 个 Union 域外标量读取的预期能力拒绝；后者不算执行通过。已拥有的物化 CTE producer 只移动一次，私有分组状态 owner 不移动，没有新增类型转换或查询特判。
 
-对受影响的全部 9 条含 ROLLUP/grouping sets 的原始 TPC-DS SQL 聚焦回归通过（`runs/test-runner/20261030T232802Z-ae6d5b9b/report.json`）：Q05/14/18/22/67/70/77/80/86 均有非空结果并与 DuckDB 完整顺序一致，Q14 为 100 行；查询及制品摘要见 `runs/tpcds-local-6zz1_zx7/observation/report.json`。本轮没有重新运行其余 90 条，不将旧 99 条观测与当前聚焦结果拼接成新的全量通过声明；类型问题、Q64 超时及物理多机/恢复仍不在本轮结论内。
+对受影响的全部 9 条含 ROLLUP/grouping sets 的原始 TPC-DS SQL 聚焦回归通过（`runs/test-runner/20261030T232802Z-ae6d5b9b/report.json`）：Q05/14/18/22/67/70/77/80/86 均有非空结果并与 DuckDB 完整顺序一致，Q14 为 100 行；查询及制品摘要见 `runs/tpcds-local-6zz1_zx7/observation/report.json`。Q14 修复轮次只运行这 9 条，没有将旧 99 条与聚焦结果拼接成全量声明。随后在 `b92f68be` 上另行完成一次完整 99 条观测（`runs/test-runner/20261030T233954Z-00e21c9a/report.json`）：80 条一致，其中 57 条非空、23 条为空；Q43/Q59 数值差异、16 条宽整数拒绝和 Q64 超时保持不变。完整原始结果见 `runs/tpcds-local-i4o1detj/observation/report.json`。该通过数不覆盖前述物化需求反例，也不构成物理多机/恢复结论。
 
 `pg_resident --case physical-closed-inputs` 当前 16 个本地 PG/双 Worker 场景全部通过（`runs/test-runner/20261030T141151Z-ed72c3b0/report.json`），覆盖 Join/计算投影/普通聚合/Union 派生输入、重复集合、真实与合成 NULL、空输入、物化 CTE 重复读取、相关子查询切片、EXISTS、可失败表达式切片及 scalar 多行错误；新增共享 CTE 非等值自连接的完整顺序和 Limit，修复前已复现结果不一致。合同测试新增派生 Join 物理子图存在性、键绑定、重复 occurrence、输入缺绑定/改端口/异生产者拒绝。该证据限已列形状与固定本地依赖，不表示全部相关子查询或 GroupingSets 组合已通过。

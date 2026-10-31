@@ -488,7 +488,9 @@ public:
         const bool private_grouping = spec.reason == SingleRegionReason::ClosedNativeRegion &&
             (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
             spec.semantic_families == std::vector<std::string>{"grouping_sets_input"});
-        if (!private_grouping && (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty()))
+        const bool evaluation = spec.reason == SingleRegionReason::ClosedEvaluation &&
+            spec.semantic_families == std::vector<std::string>{"evaluation_demand"};
+        if (!private_grouping && !evaluation && (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty()))
             throw PhysicalCapabilityUnavailable("Stage SingleRegion family is not connected");
         get(c).computation(node);
     }

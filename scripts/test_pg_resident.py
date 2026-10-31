@@ -69,7 +69,7 @@ def assert_shared_hash_join(physical):
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
+    'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
     'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
     'domain-adoption', 'statistics-contract', 'optimizer',
@@ -87,7 +87,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['tpcds-local', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['tpcds-local', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'mixed-group-boundaries', 'mixed-group-control', 'grouped-local-having', 'grouped-local-boundaries', 'cte-having-candidate', 'having-only-boundaries', 'having-only-correlation', 'row-having-witness', 'row-having-input', 'mixed-having-control', 'mixed-aggregate-having', 'having-input-witness', 'aggregate-having-input', 'aggregate-result-control', 'multi-aggregate', 'nested-grouped-aggregate', 'nested-aggregate', 'nested-aggregate-audit', 'nested-distinct-hash', 'nested-slice-distinct', 'nested-slice-sort', 'nested-slice-order', 'nested-slice', 'deferred-error', 'nested-slice-audit', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'slice-guard', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     if args.case == 'tpcds-local':
@@ -598,6 +598,111 @@ def main():
             print('PASS physical-computation-contracts aggregate_order_not_restored (expected capability rejection)',flush=True)
             (root/'physical-computation-contracts.json').write_text(json.dumps({'status':'passed','scenarios':records,'scope':'resident PG, production master, two registered Workers; computation contracts across relational inputs'},indent=2)+'\n')
             print('PASS resident PG physical-computation-contracts',root)
+            return
+        if args.case in ('physical-chain-audit','physical-evaluation-demand','physical-shared-prefix-rows'):
+            # Observation only: each product query executes once, and a failed
+            # family must not hide the remaining independent observations.
+            baseline={'commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'oracle':'DuckDB '+duckdb.__version__,'environment':'resident PG/master/two local registered Workers','binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest(),'working_tree_dirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())}
+            records=[]
+            output=root/(args.case+'.json')
+            bag='SELECT user_id%3 AS k FROM business.orders WHERE user_id<8 UNION ALL SELECT user_id%3 AS k FROM business.orders WHERE user_id<4'
+            scenarios=[]
+            for operation,nullable in [('EXCEPT ALL',False),('INTERSECT ALL',True)]:
+                rhs='SELECT user_id%3 AS k FROM business.orders WHERE user_id<3' if nullable else 'SELECT 2::bigint AS k FROM business.orders WHERE user_id<8'
+                if nullable:rhs+=' UNION ALL SELECT NULL::bigint AS k'
+                membership='(SELECT k FROM ('+bag+') bag '+operation+' SELECT k FROM ('+rhs+') rhs)'
+                # Preserve NULL through INTERSECT ALL on both bags; NOT IN must
+                # then retain UNKNOWN rather than silently becoming an antijoin.
+                if nullable:
+                    nullable_bag=bag+' UNION ALL SELECT NULL::bigint AS k'
+                    membership='(SELECT k FROM ('+nullable_bag+') bag '+operation+' SELECT k FROM ('+rhs+') rhs)'
+                sql='SELECT user_id%3 AS k,GROUPING(user_id%3) AS omitted,COUNT(*) AS n,SUM(amount::double precision) AS total FROM business.orders WHERE user_id<10 AND user_id%3 NOT IN '+membership+' GROUP BY GROUPING SETS ((user_id%3),()) ORDER BY omitted,k NULLS FIRST'
+                scenarios.append(('set_bag_'+('intersect_null' if nullable else 'except_nonnull'),sql,False))
+            # Fixed DuckDB v2.0.0 test_materialized_cte.test uses this 10M/5M
+            # boundary so producer prefetch cannot reach the late error before
+            # a finite reader stops. Keep the upstream size and error boundary.
+            producer="WITH s AS MATERIALIZED (SELECT i,CAST(CASE WHEN i>5000000 THEN 'bad' ELSE '1' END AS bigint) AS v FROM generate_series(1::bigint,10000000::bigint) t(i)) "
+            scenarios.append(('shared_limited_consumer',producer+'SELECT v FROM s LIMIT 1',False))
+            scenarios.append(('shared_limited_and_full_consumer',producer+'SELECT v::double precision AS value FROM (SELECT v FROM s LIMIT 1) limited UNION ALL SELECT SUM(v::double precision) AS value FROM s',True))
+            if args.case=='physical-evaluation-demand':
+                scenarios.extend([
+                    ('shared_two_prefixes',producer+'SELECT v FROM (SELECT v FROM s LIMIT 1) a UNION ALL SELECT v FROM (SELECT v FROM s LIMIT 3 OFFSET 2) b',False),
+                    ('shared_filtered_prefix',producer+'SELECT v FROM s WHERE i%2=0 LIMIT 2',False),
+                    ('ordinary_project_prefix',"SELECT CAST(CASE WHEN i>5000000 THEN 'bad' ELSE '1' END AS bigint) AS v FROM generate_series(1::bigint,10000000::bigint) t(i) LIMIT 1",False),
+                    ('complete_producer_inner_prefix',"WITH s AS MATERIALIZED (SELECT CAST(CASE WHEN i>5000000 THEN 'bad' ELSE '1' END AS bigint) AS v FROM generate_series(1::bigint,10000000::bigint) t(i) LIMIT 1) SELECT SUM(v::double precision) FROM s",False),
+                    ('shared_full_only',producer+'SELECT SUM(v::double precision) FROM s',True),
+                    ('shared_full_first',producer+'SELECT SUM(v::double precision) AS v FROM s UNION ALL SELECT v::double precision FROM (SELECT v FROM s LIMIT 1) limited',True),
+                    ('shared_zero',producer+'SELECT v FROM s LIMIT 0',False),
+                    ('shared_possible_full',producer+'SELECT v FROM (SELECT v::double precision AS v FROM (SELECT v FROM s LIMIT 1) limited UNION ALL SELECT SUM(v::double precision) AS v FROM s) u LIMIT 1',True),
+                ])
+            if args.case=='physical-shared-prefix-rows':
+                scenarios=[('shared_ordered_prefix_rows','WITH s AS MATERIALIZED (SELECT user_id AS k FROM business.orders WHERE user_id<10) SELECT k FROM (SELECT k FROM s ORDER BY k LIMIT 2) a UNION ALL SELECT k FROM (SELECT k FROM s ORDER BY k LIMIT 3 OFFSET 4) b ORDER BY k',False)]
+                branches=["(SELECT SUM(CAST(CAST(CASE WHEN user_id<0 THEN 'bad' ELSE '1' END AS bigint) AS double precision)) AS v"+str(n)+",COUNT(*) AS n"+str(n)+" FROM business.orders WHERE user_id<"+str(n)+") b"+str(n) for n in (3,5,7)]
+                scenarios.append(('finite_cross_output_slots','SELECT * FROM '+','.join(branches)+' LIMIT 1',False))
+            for name,sql,oracle_should_error in scenarios:
+                print('OBSERVE '+args.case+' '+name,flush=True)
+                reference=sql.replace('business.orders','read_parquet('+literal(file)+')')
+                record={'name':name,'sql':sql,'reference':reference,'product_execution_pass':False}
+                expected=None;oracle_error=None;native_types=[]
+                # An oracle execution error can leave native pipeline state
+                # behind. Isolate scenarios and retain timeouts as invalid
+                # baselines, never as an expected product error or a pass.
+                oracle_program="""import duckdb,json,sys
+try:
+    native=duckdb.connect().execute(sys.argv[1])
+    result={'status':'success','types':[str(f[1]) for f in native.description],
+            'rows':[[None if v is None else str(v) for v in row] for row in native.fetchall()]}
+except duckdb.Error as failure:
+    result={'status':'error','type':type(failure).__name__,'message':str(failure)}
+print(json.dumps(result))
+"""
+                oracle_timeout=False
+                try:
+                    completed=subprocess.run([sys.executable,'-c',oracle_program,reference],text=True,capture_output=True,timeout=20,check=True)
+                    record['oracle']=json.loads(completed.stdout)
+                    native_types=record['oracle'].get('types',[])
+                    expected=record['oracle'].get('rows')
+                    oracle_error=record['oracle'].get('message')
+                except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as failure:
+                    oracle_timeout=True
+                    oracle_error=str(failure)
+                    record['oracle']={'status':'baseline_failure','type':type(failure).__name__,'message':oracle_error}
+                oracle_valid=not oracle_timeout and (oracle_error is not None)==oracle_should_error
+                if oracle_should_error:oracle_valid=oracle_valid and 'bad' in (oracle_error or '') and 'convert' in (oracle_error or '').casefold()
+                record['oracle_fixture_valid']=oracle_valid
+                try:
+                    explain_rows,explain_errors,_,_=client.query('EXPLAIN (FORMAT JSON) '+sql)
+                    record['explain']={'rows':explain_rows,'errors':explain_errors}
+                except Exception as failure:
+                    record['explain']={'exception_type':type(failure).__name__,'message':str(failure)}
+                try:
+                    rows,errors,description,_=client.query(sql)
+                    record['product']={'rows':rows,'errors':errors,'description_hex':description.hex() if description else ''}
+                    if errors:
+                        message=errors[0].get('M','');state=errors[0].get('C','')
+                        record['status']='execution_error'
+                        if 'unsupported native intermediate type' in message or 'unsupported PG type' in message:record['status']='type_blocker'
+                        elif state=='0A000' or 'physical_capability_unavailable' in message:record['status']='explicit_capability'
+                        elif oracle_valid and oracle_error is not None and 'bad' in message and 'convert' in message.casefold():record['status']='matched'
+                    elif not oracle_valid or oracle_error is not None:
+                        record['status']='mismatch'
+                    else:
+                        def audit_rows(values):
+                            return [tuple(None if value is None else Decimal(str(value)) for value in row) for row in values]
+                        record['status']='matched' if audit_rows(rows)==audit_rows(expected) else 'mismatch'
+                        record['product_execution_pass']=record['status']=='matched'
+                except Exception as failure:
+                    record['status']='execution_error'
+                    record['product']={'exception_type':type(failure).__name__,'message':str(failure)}
+                if not oracle_valid:record['status']='oracle_blocked'
+                records.append(record)
+                output.write_text(json.dumps({'status':'observing','baseline':baseline,'records':records},indent=2)+'\n')
+                print('OBSERVED '+args.case+' '+name+' '+record['status'],flush=True)
+            output.write_text(json.dumps({'status':'observation_complete','product_pass':all(r['status']=='matched' and r['oracle_fixture_valid'] for r in records),'baseline':baseline,'records':records,'scope':str(len(scenarios))+' independent SQL observations; completion does not imply product correctness'},indent=2)+'\n')
+            print('OBSERVATION COMPLETE '+args.case,root)
+            assert all(record['oracle_fixture_valid'] for record in records),'invalid oracle scenario; inspect '+str(output)
+            if args.case in ('physical-evaluation-demand','physical-shared-prefix-rows'):
+                assert all(record['status']=='matched' for record in records),'evaluation demand correctness failure; inspect '+str(output)
             return
         if args.case=='physical-cte-inputs':
             records=[]

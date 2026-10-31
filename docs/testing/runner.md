@@ -54,6 +54,10 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 
 `pg_resident --case physical-cte-inputs` 验证完整分组 Union 输入中的共享/依赖 CTE、scalar AVG、NULL/空输入、CASE 守卫和标量多行错误；域外标量读取的预期能力拒绝单列记录，不算 SQL 执行通过。合同覆盖范围及固定源码依据见[物理计划设计](../design/physical-plan.md)。
 
+`pg_resident --case physical-chain-audit` 是四条主干组合与消费需求的观测入口，分别记录 oracle、原生 EXPLAIN、产品结果/错误和提交基线。`observation_complete` 只说明采集完成，必须读取 `product_pass` 及逐项 `matched` / `execution_error` / `mismatch` / `explicit_capability` / `type_blocker`；oracle 场景前提不成立会在采集结束后失败。晚错误场景沿固定 DuckDB 2.0.0 上游测试的 1000 万/500 万行边界，不能通过删错误、缩规模或改超时获得通过。
+
+`pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
+
 ## 本地 TPC-DS 功能观测
 
 `python3 scripts/run_tests.py --tests pg_resident --case tpcds-local` 使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 关闭）。`CSPARK_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL，同样核对摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。

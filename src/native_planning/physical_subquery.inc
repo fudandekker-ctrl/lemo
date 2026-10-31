@@ -53,7 +53,8 @@ static bool consumes_all_rows(d::LogicalOperatorType kind) {
 }
 // A materialized input must be a self-contained business-typed subtree. Internal
 // state, correlation and scalar demand guards remain owned by the closed body.
-bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false, bool preserve_scalar_guards = false) {
+bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false,
+                  bool preserve_scalar_guards = false, bool retain_evaluation = false) {
     // A private grouping-input region has a public boundary, but owns every
     // intermediate type inside it. No internal aggregate state enters a wire Schema.
     try {(void)public_types(root.types);}catch(const std::invalid_argument &){return false;}
@@ -108,7 +109,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
                 // Ordinary PP materialization may split descendants into tasks, so
                 // demand must reach each expression. A private complete region
                 // retains the original internal demand/guard placement intact.
-                if(!demand && !(private_intermediates && full_input) &&
+                if(!demand && !retain_evaluation && !(private_intermediates && full_input) &&
                     (value.IsVolatile() || value.CanThrow())) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
@@ -127,10 +128,33 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
 // Included in the session implementation: only explicitly recognized native
 // subquery closures use this path. Every external source/shared-read occurrence
 // is a separate physical input; the closed DuckDB domain is evaluated once.
+bool evaluation_closure(d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    // A selected correctness domain, never a failed-build fallback. Keep all
+    // local CTE ownership inside it. Other effects/types/order need proofs.
+    bool limits = true;
+    std::function<void(d::LogicalOperator &)> inspect = [&](d::LogicalOperator &node) {
+        if (node.type == K::LOGICAL_LIMIT) {
+            const auto &limit = node.Cast<d::LogicalLimit>();
+            const auto constant = [](const d::BoundLimitNode &value) {
+                return value.Type() == d::LimitNodeType::CONSTANT_VALUE || value.Type() == d::LimitNodeType::UNSET;
+            };
+            limits &= !limit.unpruned_offset.IsValid() && constant(limit.limit_val) && constant(limit.offset_val);
+        }
+        for (auto &child : node.children) inspect(*child);
+    };
+    inspect(op);
+    return limits && (op.type == K::LOGICAL_LIMIT || op.type == K::LOGICAL_MATERIALIZED_CTE) &&
+        !op.HasSideEffects() && !has_order(op) && closed_input(op, true, false, false, true);
+}
+
 p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
-                             bool grouping_private_state = false, bool grouping_private_input = false) {
+                             bool grouping_private_state = false, bool grouping_private_input = false,
+                             bool evaluation_domain = false) {
+    require(!evaluation_domain || (!grouping && !grouping_private_state && !grouping_private_input && evaluation_closure(op)),
+        "unproven evaluation demand closure");
     require(!(grouping_private_state && grouping_private_input) &&
         !(grouping && (grouping_private_state || grouping_private_input)),
         "conflicting closed grouping region modes");
@@ -289,7 +313,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             const bool retained_compression=grouping && input_domain && compressed_boundary(node);
             const bool eligible=!retained_state && !retained_compression && !position.empty() &&
                 (grouping ? input_domain : has_fixed_input(node));
-            const bool subtree=eligible && closed_input(node,grouping && full_demand);
+            const bool subtree=!evaluation_domain && eligible && closed_input(node,grouping && full_demand);
             // Select this finite domain before building it, rather than catching a
             // failed ordinary build. Its complete output is the one GroupingSets
             // input; private intermediate values remain inside native execution.
@@ -362,7 +386,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     }
     const auto ref = region_id();
     p::NodeDescription description{allocate_id<p::NodeId>(next_node), {}, {output(columns)}, {ref},
-        {{}, grouping ? "closed GroupingSets complete source domain" : "closed native subquery complete source domain"}};
+        {{}, evaluation_domain ? "closed evaluation demand domain" :
+            grouping ? "closed GroupingSets complete source domain" : "closed native subquery complete source domain"}};
     NativeRegionInfo info{ref, description.id, op.GetName(), path, description.outputs, {}, {}};
     info.source_leaf_inputs = true;
     info.independent_evaluation = leaves.empty();
@@ -497,6 +522,14 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         for (const auto &order : grouping->order) grouping_functions(order.expression);
         regions.at(ref.region).info.grouping_sets = spec;
         draft.add_node(std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec)));
+    } else if(evaluation_domain) {
+        p::SingleRegionSpec spec;
+        spec.reason = p::SingleRegionReason::ClosedEvaluation;
+        spec.computation = ref;
+        spec.closure_reason = "retain finite consumption and all local shared consumers";
+        spec.semantic_families = {"evaluation_demand"};
+        auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
+        freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
     } else if(private_grouping) {
         p::SingleRegionSpec spec;
         spec.reason=p::SingleRegionReason::ClosedNativeRegion;

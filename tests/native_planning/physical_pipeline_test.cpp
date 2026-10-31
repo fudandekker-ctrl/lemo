@@ -3,6 +3,7 @@
 #include "private_state_contracts.hpp"
 #include "grouping_input_contracts.hpp"
 #include "cte_scope_contracts.hpp"
+#include "evaluation_demand_contracts.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include <duckdb/main/database.hpp>
@@ -581,7 +582,8 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     auto seed = test::scan_query_fixture("l",tables.at("l")); seed.relational->relations.clear();
     seed.native_blocks[0] = {}; test::query_outputs(seed,{{"n",integer_expression(42)}});
     reject_changed_computation<p::SingleRegionNode>(seed,{},p::PhysicalNodeKind::SingleRegion,
-        [](auto &spec) { spec.reason = p::SingleRegionReason::ClosedEvaluation; spec.closure_reason = "changed"; },
+        [](auto &spec) { spec.reason = p::SingleRegionReason::ClosedEvaluation; spec.closure_reason = "changed";
+            spec.semantic_families = {"evaluation_demand"}; },
         "SingleRegion reason");
     reject_changed_computation<p::SingleRegionNode>(seed,{},p::PhysicalNodeKind::SingleRegion,
         [](auto &spec) { spec.semantic_families.push_back("changed"); },"SingleRegion closure semantics");
@@ -1248,6 +1250,7 @@ int main() {
         test::verify_fragment_port_contracts();
         verify_fragment_local_ports(tables);
         test::verify_cte_scope_contracts();
+        test::verify_evaluation_demand_contracts();
         test::verify_grouping_input_contracts(tables);
         verify_nested_grouping_states(tables);
         verify_closed_input_contracts(tables);

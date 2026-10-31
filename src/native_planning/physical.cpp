@@ -5,6 +5,7 @@
 #include "query_internal.hpp"
 #include "row_domains.hpp"
 #include "cte_scopes.hpp"
+#include "evaluation_demand.hpp"
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -153,6 +154,7 @@ struct NativePlanningSession::Impl {
     detail::RowWitnesses row_witnesses;
     std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
+    native_query_detail::EvaluationDemands evaluation;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
@@ -1057,6 +1059,11 @@ struct NativePlanningSession::Impl {
             return result;
         }
         if (auto private_state = build_private_states(op, draft, path)) return *private_state;
+        if (evaluation.closures.count(&op)) {
+            if (!evaluation_closure(op))
+                unavailable("evaluation demand cannot be closed at this materialization boundary");
+            return closed_subquery(op, draft, path, nullptr, false, false, true);
+        }
         if (auto shared = build_shared(op, draft, path)) return *shared;
         if (native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
@@ -1325,6 +1332,9 @@ struct NativePlanningSession::Impl {
                 const auto &spec = selected->parameters();
                 if (spec.reason == p::SingleRegionReason::SourceFree)
                     supported = actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN && request.inputs.empty();
+                else if (spec.reason == p::SingleRegionReason::ClosedEvaluation)
+                    supported = spec.semantic_families == std::vector<std::string>{"evaluation_demand"} &&
+                        (actual == d::LogicalOperatorType::LOGICAL_LIMIT || actual == d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
                 else if (spec.reason == p::SingleRegionReason::ClosedNativeRegion) {
                     if (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"})
                         supported = private_grouping_state_family(*body.root);
@@ -1579,11 +1589,13 @@ struct NativePlanningSession::Impl {
             require(types[i] == expected_schema[i].type, "encoded output type differs");
             body.names.emplace_back(expected_schema[i].name);
         }
-        const bool closed_payload = (request.kind == p::PhysicalNodeKind::SingleRegion ||
+        const bool evaluation_payload = request.kind == p::PhysicalNodeKind::SingleRegion && request.selected_node &&
+            dynamic_cast<const p::SingleRegionNode &>(*request.selected_node).parameters().reason == p::SingleRegionReason::ClosedEvaluation;
+        const bool closed_payload = evaluation_payload || ((request.kind == p::PhysicalNodeKind::SingleRegion ||
             request.kind == p::PhysicalNodeKind::ClosedSubquery) &&
             (body.root->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
              body.root->type == d::LogicalOperatorType::LOGICAL_FILTER ||
-             body.root->type == d::LogicalOperatorType::LOGICAL_GET);
+             body.root->type == d::LogicalOperatorType::LOGICAL_GET));
         if (closed_payload || (request.kind == p::PhysicalNodeKind::PartitionLocal && body.root->type == d::LogicalOperatorType::LOGICAL_FILTER) || request.kind == p::PhysicalNodeKind::Source || request.kind == p::PhysicalNodeKind::HashPartitionedJoin ||
             request.kind == p::PhysicalNodeKind::BroadcastJoin || request.kind == p::PhysicalNodeKind::SingleJoin) {
             // A materialized region exposes its selected output slots,
@@ -1741,6 +1753,7 @@ struct NativePlanningSession::Impl {
             });
         }
         closed_grouping_outputs=public_bindings;
+        evaluation = native_query_detail::evaluation_demands(*logical.root);
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
         p::ResultContract contract;

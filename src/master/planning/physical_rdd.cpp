@@ -67,9 +67,11 @@ public:
     }
     void visit(const SingleRegionNode &node, VisitContext &context) override {
         const auto &spec = node.parameters();
-        if (spec.reason == SingleRegionReason::ClosedNativeRegion &&
+        if ((spec.reason == SingleRegionReason::ClosedNativeRegion &&
             (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
-            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})) {
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})) ||
+            (spec.reason == SingleRegionReason::ClosedEvaluation &&
+            spec.semantic_families == std::vector<std::string>{"evaluation_demand"})) {
             auto &c = get(context);
             for (size_t side = 0; side < node.inputs().size(); ++side)
                 require(c.parent(node,side).partitions == std::vector<uint32_t>{0},
