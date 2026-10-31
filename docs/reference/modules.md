@@ -122,22 +122,23 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 | 模块 | 构建库 | 边界 |
 |---|---|---|
-| `common/` | `cspark_common` | 类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
+| `common/` | `cspark_common` | 接入/协议/持久类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
-| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；不持有 DuckDB 对象、物理工作生成策略或物化状态 |
+| `duckdb/` | `cspark_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换；仅依赖 common 和现有 DuckDB，不持有连接或角色状态 |
+| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；保存 DuckDB LogicalType 值，不持有连接/算子对象、物理工作生成策略或物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
 | `executor/` | `cspark_executor` | 通过 storage_base 复用有序字节流 SHA256（无 DuckDB 反向依赖）；DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
-`native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared，不链接 DuckDB。会话中的 DuckDB 类型不进入公共 plan 头。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
+`native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 
 W04 在既有 `plan/rdd.hpp` 增加 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述，避免把原生区域反填为旧 LocalPlan。`master/planning/physical_rdd.cpp` 只把 Prepared 的已选节点具体化为分区/窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。没有新增角色依赖或运行状态，普通入口已在 W06 源码切换，旧 RDD/Stage 类型保留给独立历史/专用消费者；实现和验证范围仍归[物理计划设计](../design/physical-plan.md)。
 
-W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，不链接 DuckDB。 Union 分支的 BranchProjection/Concatenate 是同一所选物理节点的显式片段展开；阶段标记仅在编译期请求和 trace 中存在，分支完整 Schema 与投影后中间 Schema 分开，不新增 Worker wire 格式或调度状态。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。生产入口已切换，细节、源码对照与验证范围归[物理计划设计](../design/physical-plan.md)。
+W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，只使用 DuckDB 类型值及无损边界编码，不创建连接或执行算子。 Union 分支的 BranchProjection/Concatenate 是同一所选物理节点的显式片段展开；阶段标记仅在编译期请求和 trace 中存在，分支完整 Schema 与投影后中间 Schema 分开，不新增 Worker wire 格式或调度状态。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。生产入口已切换，细节、源码对照与验证范围归[物理计划设计](../design/physical-plan.md)。
 
 共享类型与校验不承担服务决策；旧 BoundPlan/subquery lowering、semantic_demand 和规划错误包装已删除。物化输出的选择、generation 和失效状态属于 master/query；任务执行函数声明归 Worker。
 
@@ -161,7 +162,7 @@ entry ─────────────────→ frontend / master /
 cspark 可执行程序 ──────→ entry / worker
 ```
 
-CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
+CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 cspark_plan 经 cspark_duckdb_types 复用类型值；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
 旧 `compile_sql`、`bind_sql` 及仅承载 C++ libpq 编译包装的 cspark_frontend 构建目标已删除；生产 PG 模块与 cspark_frontend_runtime 保留。native_entry_options 传递当前物理构建选项，入口直接调用统一物理链的 compile_native_query；仅做历史标记检查的 compile_native_entry 包装已删除。独立 CLI、历史执行包装和无调用方的 compile_entry_plan 已移除。旧 INSERT 查询上下文及回调构造也已删除；transaction/append.hpp 继续维护表提交自身接口。
 
@@ -175,7 +176,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
 - `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
-- `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划不直接调用 DuckDB。
+- `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划使用原生类型值，不直接调用 DuckDB 执行器。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 5，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
 - 消费合并由 Coordinator 的 DAG 准备回调激活，AdaptivePlanState 在内存安装修订；原 execution.plan 仅作诊断保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前已接单输入/成对合并、运行时右广播、单侧及双侧倾斜拆分和直接消费者引用展开，并在内存保存有界多阶段决策链。新固定图不因 Join 后聚合额外切 Stage；任务专属片段未建立改写证明时保持原图，历史独立物化布局的 AQE 契约保留，具体适用条件见规划校验和[当前进展](../development/README.md)。

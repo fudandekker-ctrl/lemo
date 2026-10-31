@@ -4,11 +4,11 @@
 namespace cspark::physical {
 // Stable wire slots are positional; ValueId stays in the owning physical plan.
 inline Schema physical_wire_schema(const Columns &columns) {
-    Schema result;
+    DuckDBSchema result;
     for (size_t i = 0; i < columns.size(); ++i)
         result.push_back({static_cast<uint32_t>(i + 1), "__physical_slot_" + std::to_string(i + 1),
             columns[i].type, columns[i].nullable});
-    validate_schema(result); return result;
+    return encode_duckdb_schema(result);
 }
 struct FragmentInput {
     uint32_t port = 0;

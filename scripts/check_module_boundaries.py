@@ -7,16 +7,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "common": {"common"},
+    "duckdb": {"duckdb", "common"},
     "client": {"client", "common", "plan", "protocol", "transport"},
     "transport": {"transport", "common"},
     "protocol": {"protocol", "common", "transport", "storage"},
-    "plan": {"plan", "common", "protocol", "storage"},
-    "executor": {"executor", "common"},
-    "native_planning": {"native_planning", "common", "protocol", "plan"},
+    "plan": {"plan", "common", "protocol", "storage", "duckdb"},
+    "executor": {"executor", "common", "duckdb"},
+    "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"master", "plan", "common", "protocol", "storage", "transport", "executor"},
-    "worker": {"worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning"},
+    "worker": {"worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "transaction": {"transaction", "table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
@@ -74,7 +75,10 @@ def main():
         if source in seen:
             continue
         seen.add(source)
-        for name in INCLUDE.findall(source.read_text()):
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/duckdb/)', text):
+            errors.append(f"frontend query contract reaches DuckDB types: {source.relative_to(ROOT)}")
+        for name in INCLUDE.findall(text):
             if name in forbidden:
                 errors.append(f"frontend query contract reaches execution-only header: {name}")
             if name.startswith("cspark/") and (ROOT / "include" / name).is_file():

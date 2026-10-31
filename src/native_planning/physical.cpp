@@ -89,24 +89,10 @@ NativePlanningOptions binding_options(const PhysicalBuildOptions &options) {
     // No source partitioner, Join selector or Stage policy belongs to W02.
     return result;
 }
-std::vector<DataType> public_types(const d::vector<d::LogicalType> &types) {
-    if (types.empty()) return {};
-    const auto schema = native_intermediate_schema(types);
-    std::vector<DataType> result;
-    for (const auto &field : schema) result.push_back(field.type);
-    return result;
-}
-std::vector<DataType> public_types(d::LogicalOperator &op) {
-    try {
-        return public_types(op.types);
-    } catch (const std::invalid_argument &error) {
-        std::string context = std::string(error.what()) + "; LP boundary=" + op.GetName() + "; outputs=";
-        for (const auto &type : op.types) context += type.ToString() + ",";
-        d::LogicalOperatorVisitor::EnumerateExpressions(op, [&](d::unique_ptr<d::Expression> *expression) {
-            context += "; expression=" + (*expression)->ToString() + " -> " + (*expression)->GetReturnType().ToString();
-        });
-        throw std::invalid_argument(context);
-    }
+// Region closure decisions must know whether an exposed edge can be
+// materialized. Keep this capability check separate from in-memory typing.
+void check_materialized_types(const d::vector<d::LogicalType> &types) {
+    for (const auto &type : types) (void)encode_duckdb_type(type);
 }
 p::ComparisonSemantics comparison(const d::LogicalType &type) {
     p::ComparisonSemantics result;
@@ -233,7 +219,7 @@ struct NativePlanningSession::Impl {
         const auto &definition = found->second;
         const auto &fixed = fixed_sources.at(port);
         const auto bindings = op.GetColumnBindings();
-        const auto types = public_types(op);
+        const auto types = op.types;
         require(types.size() == bindings.size(), "Source native output dimensions");
         p::Columns columns;
         std::vector<uint32_t> positions;
@@ -244,11 +230,11 @@ struct NativePlanningSession::Impl {
             const auto position = index.GetPrimaryIndex();
             require(position < definition.schema.size(), "native source column outside fixed schema");
             const auto &field = definition.schema[position];
-            require(types[i] == field.type, "native source output type differs from fixed schema");
+            require(types[i].EqualsIncludingCollation(decode_duckdb_type(field.type)), "native source output type differs from fixed schema");
             auto value = allocate_id<p::ValueId>(next_value);
             for (size_t previous = 0; previous < i; ++previous)
                 if (bindings[previous] == bindings[i]) { value = columns[previous].value; break; }
-            columns.push_back({value, field.name, field.type, field.nullable,
+            columns.push_back({value, field.name, types[i], field.nullable,
                 p::ValueRole::Business, comparison(op.types[i])});
             positions.push_back(static_cast<uint32_t>(position));
         }
@@ -471,7 +457,7 @@ struct NativePlanningSession::Impl {
                 if (grouping_sets) column.nullable = true;
                 columns.push_back(std::move(column));
             }
-            const auto types = public_types(op);
+            const auto types = op.types;
             for (size_t i = 0; i < aggregate.expressions.size(); ++i) {
                 auto &expression = *aggregate.expressions[i];
                 if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE)
@@ -599,7 +585,7 @@ struct NativePlanningSession::Impl {
         const auto &parent_output = draft.plan().output(parent);
         const auto child_bindings = op.children.front()->GetColumnBindings();
         const auto original_bindings = op.GetColumnBindings();
-        const auto types = public_types(op);
+        const auto types = op.types;
         require(types.size() == original_bindings.size(), "local native output dimensions");
         p::Columns columns;
         for (size_t i = 0; i < types.size(); ++i) {
@@ -652,7 +638,7 @@ struct NativePlanningSession::Impl {
             columns = join_columns(op, parents, draft, op.Cast<d::LogicalAnyJoin>().join_type);
         else if (type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT) columns = inherited_columns(op, parents, draft);
         else {
-            const auto types = public_types(op);
+            const auto types = op.types;
             for (size_t i = 0; i < types.size(); ++i) {
                 if (type == d::LogicalOperatorType::LOGICAL_WINDOW && i < op.children[0]->types.size())
                     columns.push_back(draft.plan().output(parents[0]).columns.at(i));
@@ -1102,7 +1088,7 @@ struct NativePlanningSession::Impl {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
             require(op.children.empty(), "source-free leaf has children");
-            p::Columns columns; const auto types = public_types(op);
+            p::Columns columns; const auto types = op.types;
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
                 "__seed_" + std::to_string(i), types[i], true, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
                     p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
@@ -1143,7 +1129,7 @@ struct NativePlanningSession::Impl {
     static bool same_columns(const p::Columns &a, const p::Columns &b) {
         if (a.size() != b.size()) return false;
         for (size_t i = 0; i < a.size(); ++i)
-            if (a[i].value != b[i].value || a[i].type != b[i].type || a[i].nullable != b[i].nullable || a[i].role != b[i].role ||
+            if (a[i].value != b[i].value || !a[i].type.EqualsIncludingCollation(b[i].type) || a[i].nullable != b[i].nullable || a[i].role != b[i].role ||
                 a[i].comparison.domain != b[i].comparison.domain || a[i].comparison.collation != b[i].comparison.collation ||
                 a[i].comparison.nulls_equal != b[i].comparison.nulls_equal || a[i].comparison.nans_equal != b[i].comparison.nans_equal) return false;
         return true;
@@ -1301,14 +1287,14 @@ struct NativePlanningSession::Impl {
                 require(same, "GroupingSets contract differs from native region");
             }
             const auto same_column = [](const p::PhysicalColumn &a, const p::PhysicalColumn &b) {
-                return a.value == b.value && a.name == b.name && a.type == b.type && a.nullable == b.nullable &&
+                return a.value == b.value && a.name == b.name && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable &&
                     a.role == b.role && a.comparison.domain == b.comparison.domain &&
                     a.comparison.collation == b.comparison.collation &&
                     a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal;
             };
             const auto same_state = [&](const p::AggregateStateSignature &a, const p::AggregateStateSignature &b) {
                 if (a.engine_version != b.engine_version || a.function_identity != b.function_identity ||
-                    a.codec != b.codec || a.arguments != b.arguments || a.state_columns.size() != b.state_columns.size()) return false;
+                    a.codec != b.codec || !same_duckdb_types(a.arguments, b.arguments) || a.state_columns.size() != b.state_columns.size()) return false;
                 for (size_t i = 0; i < a.state_columns.size(); ++i)
                     if (!same_column(a.state_columns[i], b.state_columns[i])) return false;
                 return true;
@@ -1616,10 +1602,10 @@ struct NativePlanningSession::Impl {
             result.fragment.sources = std::move(inputs);
         }
         require(bool(body.root) && body.root->types.size() == expected_schema.size(), "encoded output width differs");
-        const auto types = public_types(*body.root);
+        const auto types = body.root->types;
         body.names.clear(); body.types = body.root->types;
         for (size_t i = 0; i < expected_schema.size(); ++i) {
-            require(types[i] == expected_schema[i].type, "encoded output type differs");
+            require(types[i].EqualsIncludingCollation(decode_duckdb_type(expected_schema[i].type)), "encoded output type differs");
             body.names.emplace_back(expected_schema[i].name);
         }
         const bool evaluation_payload = request.kind == p::PhysicalNodeKind::SingleRegion && request.selected_node &&
@@ -1816,7 +1802,12 @@ struct NativePlanningSession::Impl {
             auto &column = contract.columns[i];
             column.name = logical.names[i].GetIdentifierName();
             if (public_schema) {
-                require(column.type == public_schema->at(i).type, "public output type differs from native region");
+                // The PG result description is an actual encoding boundary.
+                // Reject an unrepresentable native result before comparing its
+                // public signature; never coerce HUGEINT into a nominal Decimal.
+                require(encode_duckdb_type(column.type) == public_schema->at(i).type,
+                    "public output type differs from native region: " + column.name + " actual=" + column.type.ToString() +
+                    " expected=" + type_sql(public_schema->at(i).type));
                 if (!public_schema->at(i).nullable && column.nullable)
                     unavailable("public NOT NULL output requires an unconnected expression proof");
                 column.name = public_schema->at(i).name;

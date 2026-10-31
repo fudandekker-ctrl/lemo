@@ -12,7 +12,9 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 逻辑类型决定值域、精度、合法CAST、函数重载、比较/排序/Hash、聚合状态和客户端描述，不只影响存储。物理表示决定向量载荷、读取/写出和执行模板；同一物理表示可以承载不同逻辑语义。例如VARCHAR/BLOB共享物理VARCHAR，BIGINT/TIME/TIMESTAMP共享INT64，都不能因此互换比较、单位或协议含义。
 
-公共`DataType`使用自有稳定kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。当前仅有`kind/precision/scale`，非Decimal参数必须为0；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前结构不足以表达。
+后端计算计划统一使用固定 DuckDB 的 `LogicalType`：原生 LP、分布式 PhysicalPlan 的列/Hash/Generator/聚合状态签名，以及 Worker 构图后的树 Schema、输出 Writer 和结果流均保存原生类型值。`LogicalType` 的复制不携带 Connection、Binder 或运行状态；字段 ID、nullable、比较域及分布合同继续由 cspark 拥有。
+
+公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。当前仅有`kind/precision/scale`，非Decimal参数必须为0；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前结构不足以表达。
 
 | 公共kind / ID | DuckDB逻辑类型 | DuckDB物理表示 | PG可见类型 / OID |
 |---|---|---|---|
@@ -35,6 +37,10 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 | USmallInt / 16 | USMALLINT | UINT16 | 显式拓宽为integer / 23 |
 | UInteger / 17 | UINTEGER | UINT32 | 显式拓宽为bigint / 20 |
 | UBigInt / 18 | UBIGINT | UINT64 | 显式拓宽为numeric(20,0) / 1700 |
+
+`duckdb/types.hpp` 的 `decode_duckdb_type/encode_duckdb_type` 是唯一标量编码边界：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
+
+保留的 LocalPlan、NativeQuery、Dataset/RDD 专用消费者和 Catalog 值仍是接入/交接描述，不作为另一套 DuckDB LP。LocalPlan 在 Worker 构图时恢复原生 Schema，SUM 使用已校验的声明输出类型，不在 Worker 再推导。公共表达式构造器及 LocalPlan decoder 中既有算术/SUM检查保留为输入合同和PG兼容处理；本次不改变这些兼容语义，也不声称它们已全部删除。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 

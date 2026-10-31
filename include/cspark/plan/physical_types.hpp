@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cspark/common/schema.hpp"
+#include "cspark/duckdb/types.hpp"
 #include "cspark/common/source_snapshot.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -12,7 +12,8 @@
 #include <utility>
 #include <vector>
 
-// Owned planning descriptions only. No DuckDB, Task, Worker or runtime handles.
+// Owned planning descriptions and DuckDB type values. No engine contexts,
+// Task, Worker or runtime handles.
 namespace cspark::physical {
 
 template <class Tag> struct Id {
@@ -62,7 +63,7 @@ enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetada
 struct PhysicalColumn {
     ValueId value;
     std::string name;
-    DataType type;
+    duckdb::LogicalType type;
     bool nullable = true;
     ValueRole role = ValueRole::Business;
     ComparisonSemantics comparison;
@@ -85,7 +86,7 @@ struct HashContract {
     std::string engine_version;
     std::string algorithm;
     std::string bucket_mapping;
-    std::vector<DataType> key_types;
+    std::vector<duckdb::LogicalType> key_types;
     std::vector<ComparisonSemantics> comparisons;
 };
 struct BucketGroup {
@@ -225,7 +226,7 @@ struct GeneratorSpec {
     std::string function;
     RegionRef parameters;
     SeedMode seed = SeedMode::Independent;
-    DataType result_type;
+    duckdb::LogicalType result_type;
     bool inclusive_end = true;
     std::optional<ValueId> ordinality;
 };
@@ -273,7 +274,7 @@ struct AggregateStateSignature {
     std::string engine_version;
     std::string function_identity;
     std::string codec;
-    std::vector<DataType> arguments;
+    std::vector<duckdb::LogicalType> arguments;
     Columns state_columns;
 };
 // The concrete class fixes the stage; no independently mutable stage tag.

@@ -59,7 +59,7 @@ inline void verify_grouping_input_contracts(const TableCatalog &tables) {
             if (string_keys) {
                 check(node.parameters().aggregate.groups.size()==2,"ROLLUP lost channel/key groups");
                 const auto &key=node.parameters().aggregate.groups[0];
-                check(input.columns[key.ordinal].type.kind==TypeKind::Varchar,
+                check(input.columns[key.ordinal].type==duckdb::LogicalType::VARCHAR,
                     "private compressed channel escaped as a grouping input type");
             }
         }

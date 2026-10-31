@@ -1,5 +1,7 @@
 # 分布式物理计划设计
 
+后端列、Hash和聚合签名使用 DuckDB `LogicalType`，只在实际交接边界编码为稳定 Schema；类型完整性与物化能力分开校验，详见[类型设计](types.md#2-逻辑类型物理表示与公共schema)。
+
 ## 1. 状态、目标与范围
 
 状态：**W01～W07 架构切换阶段已完成；28 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有优化器仍原样返回，不新增 AQE、成本选择、窄链融合或上游算法。
@@ -699,7 +701,7 @@ public:
 };
 ```
 
-`required_inputs/derive_output_properties/validate` 是公共计划层的纯合同计算，只读 owned 参数和传入的子属性；不能访问 Catalog、DuckDB、网络、统计服务或 master 角色。Region/表达式语义证明仍由桥接提供。输出保证的最终证据只存 Prepared 图按 OutputRef 索引的准备结果，不同时存一份可变节点缓存；实现选择与 Exchange 插入仍由 master prepare/桥接构建负责，不隐藏进 accessor。
+`required_inputs/derive_output_properties/validate` 是公共计划层的纯合同计算，只读 owned 参数和传入的子属性；仅可使用固定 DuckDB 的类型值/完整性检查，不能访问 Catalog、DuckDB 连接/执行、网络、统计服务或 master 角色。Region/表达式语义证明仍由桥接提供。输出保证的最终证据只存 Prepared 图按 OutputRef 索引的准备结果，不同时存一份可变节点缓存；实现选择与 Exchange 插入仍由 master prepare/桥接构建负责，不隐藏进 accessor。
 
 节点没有 `execute / doExecute / lower_to_tasks` 方法，不持有 FragmentFactory 或 master 上下文；lowering 由 master 的外部 `PhysicalLoweringVisitor` 完成，编码由桥接工厂完成。`PhysicalNodeVisitor` 在公共 plan 层只声明节点类型访问接口，I/O/Task 构造实现不反向进入 plan 库。
 
@@ -798,7 +800,7 @@ NativePhysicalBuild build_native_physical_query(
 NativeTaskFragment encode_native_region(
     NativePlanningSession &, const FragmentRequest &);
 
-// master/planning：不包含 DuckDB 内部类型。
+// master/planning：使用 DuckDB 类型值，不持有原生算子/连接。
 PreparedPhysicalPlan prepare_physical_plan(
     DraftPhysicalPlan, const PhysicalPreparationOptions &);
 PartitionedPhysicalPlan lower_physical_partitions(
@@ -839,7 +841,7 @@ LoweringResult lower_physical_stages(
 
 错误诊断不是新的 SQLSTATE/wire 兼容合同，入口可直接调整旧接口。运行时结果未知继续与编译期不支持区分，但其完整恢复行为可后续处理。
 
-不变量编号用于交接审查：**I1** 所有新业务路径经过 PreparedPhysicalPlan；**I2** 唯一物理图；**I3** Task 构造无策略选择；**I4** 公共层无 DuckDB 对象；**I5** 完整字段/输入/输出映射；**I6** session 覆盖片段编码；**I7** 未恢复能力不隐式成功或回旧链；**I8** 首期不夹带复杂优化器；**I9** 编译计划与 Worker/Attempt 状态分离；**I10** O01～O28 全部有参数/校验/分派合同，定义完整与运行接通分开；**I11** 同值重复列槽、重复行袋和重复消费分别保留，不能按 ValueId/SourceId 去重；**I12** 节点用只读具体类/typed Spec，kind 固定、无总表 variant 镜像、外部 lowering 无默认成功路径。
+不变量编号用于交接审查：**I1** 所有新业务路径经过 PreparedPhysicalPlan；**I2** 唯一物理图；**I3** Task 构造无策略选择；**I4** 后端计划仅保存 DuckDB 类型值，不持有引擎连接/算子，frontend 协议闭包保持无 DuckDB；**I5** 完整字段/输入/输出映射；**I6** session 覆盖片段编码；**I7** 未恢复能力不隐式成功或回旧链；**I8** 首期不夹带复杂优化器；**I9** 编译计划与 Worker/Attempt 状态分离；**I10** O01～O28 全部有参数/校验/分派合同，定义完整与运行接通分开；**I11** 同值重复列槽、重复行袋和重复消费分别保留，不能按 ValueId/SourceId 去重；**I12** 节点用只读具体类/typed Spec，kind 固定、无总表 variant 镜像、外部 lowering 无默认成功路径。
 
 ### 5.5 首批确定性构建表与设计样例
 

@@ -7,7 +7,7 @@ void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan(message);
 }
 bool same_value(const PhysicalColumn &a, const PhysicalColumn &b) {
-    return a.value == b.value && a.type == b.type && a.nullable == b.nullable && a.role == b.role &&
+    return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable && a.role == b.role &&
         a.comparison.domain == b.comparison.domain && a.comparison.collation == b.comparison.collation &&
         a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal;
 }

@@ -1,5 +1,6 @@
 #include "cspark/native_planning/analysis.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/duckdb/types.hpp"
 #include "query_internal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
@@ -49,10 +50,8 @@ d::unique_ptr<d::Expression> unwrap(d::FunctionBindExpressionInput &input) {
 }
 NativeInferredType inferred(uint32_t id,const d::LogicalType &type) {
     NativeInferredType result{id,type.ToString(),{}};
-    try {result.public_type=native_intermediate_schema({type})[0].type;}
-    catch(const std::invalid_argument &error) {
-        if(std::string(error.what()).find("unsupported native intermediate type: ")!=0)throw;
-    }
+    try {result.public_type=encode_duckdb_type(type);}
+    catch(const UnsupportedTypeEncoding &) {}
     return result;
 }
 std::set<uint32_t> requested_ids(const NativeQuery &query) {

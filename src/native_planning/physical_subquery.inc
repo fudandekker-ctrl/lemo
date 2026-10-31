@@ -57,7 +57,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
                   bool preserve_scalar_guards = false, bool retain_evaluation = false) {
     // A private grouping-input region has a public boundary, but owns every
     // intermediate type inside it. No internal aggregate state enters a wire Schema.
-    try {(void)public_types(root.types);}catch(const std::invalid_argument &){return false;}
+    try {check_materialized_types(root.types);}catch(const std::invalid_argument &){return false;}
     std::set<uint64_t> local_ctes;
     std::function<void(d::LogicalOperator &)> owners=[&](d::LogicalOperator &node) {
         if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
@@ -69,7 +69,7 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
     bool safe=true;
     std::function<void(d::LogicalOperator &,bool)> inspect=[&](d::LogicalOperator &node,bool demand) {
         if(!private_intermediates)
-            try {(void)public_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
+            try {check_materialized_types(node.types);}catch(const std::invalid_argument &){safe=false;return;}
         using K=d::LogicalOperatorType;
         switch(node.type) {
         case K::LOGICAL_GET:case K::LOGICAL_PROJECTION:case K::LOGICAL_FILTER:case K::LOGICAL_ORDER_BY:
@@ -165,7 +165,7 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     }
     auto &compressed = *aggregate.children[0];
     if (compressed.type != K::LOGICAL_PROJECTION || compressed.children.size() != 1) return false;
-    try { (void)public_types(op.types); (void)public_types(compressed.children[0]->types); }
+    try { check_materialized_types(op.types); check_materialized_types(compressed.children[0]->types); }
     catch (const std::invalid_argument &) { return false; }
     // Every private input slot must be produced by native string compression;
     // ordinary HUGEINT/UHUGEINT calculations are not admitted by this family.
@@ -180,7 +180,7 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
             return false;
     }
     for (const auto &expression : aggregate.expressions) {
-        try { (void)public_types({expression->GetReturnType()}); }
+        try { check_materialized_types({expression->GetReturnType()}); }
         catch (const std::invalid_argument &) { return false; }
     }
     for (const auto &group : groups.groups) {
@@ -194,7 +194,7 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     for (auto *node : {&op, &aggregate, &compressed}) {
         for (const auto &type : node->types) {
             if (type.id() == d::LogicalTypeId::UHUGEINT) private_type = true;
-            else try { (void)public_types({type}); }
+            else try { check_materialized_types({type}); }
             catch (const std::invalid_argument &) { valid = false; }
         }
         d::LogicalOperatorVisitor::EnumerateExpressions(*node, [&](d::unique_ptr<d::Expression> *expression) {
@@ -247,7 +247,7 @@ bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
         for (const auto &expression : input->expressions) if (expression->IsVolatile()) return false;
         for (const auto &type : input->types) {
             if (type == d::LogicalType::HUGEINT) continue;
-            try { (void)public_types({type}); }
+            try { check_materialized_types({type}); }
             catch (const std::invalid_argument &) { return false; }
         }
         input = input->children[0].get();
@@ -266,13 +266,13 @@ bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
             group->Cast<d::BoundColumnRefExpression>().Depth()) return false;
     }
     if (grouped && !native_join_hash_type(aggregate_op.groups.front()->GetReturnType(),true)) return false;
-    try { (void)public_types(op.types); (void)public_types(aggregate.children[0]->types); }
+    try { check_materialized_types(op.types); check_materialized_types(aggregate.children[0]->types); }
     catch (const std::invalid_argument &) { return false; }
     bool wide_sum = false;
     for (const auto &expression : aggregate.expressions) {
         if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE || expression->IsVolatile()) return false;
         if (expression->GetReturnType() != d::LogicalType::HUGEINT) {
-            try { (void)public_types({expression->GetReturnType()}); }
+            try { check_materialized_types({expression->GetReturnType()}); }
             catch (const std::invalid_argument &) { return false; }
             continue;
         }
@@ -359,7 +359,7 @@ bool aggregate_demand_closure(d::LogicalOperator &op) {
         if (grouped_aggregate_finalize_family(node) && sensitive_finalize_projection(node)) {
             selected = true; return true;
         }
-        try { (void)public_types(node.types); }
+        try { check_materialized_types(node.types); }
         catch (const std::invalid_argument &) { return false; }
         for (auto &child : node.children) if (!inspect(*child)) return false;
         return true;
@@ -609,7 +609,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                 if(grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_UNION &&
                     node.children.size()==grouping->grouping_sets.size()) occurrence=i;
                 bool producer=grouping && !input_domain && node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && i==0;
-                if(producer) try{(void)public_types(node.children[i]->types);}catch(const std::invalid_argument &){producer=false;}
+                if(producer) try{check_materialized_types(node.children[i]->types);}catch(const std::invalid_argument &){producer=false;}
                 collect(*node.children[i], std::move(child),child_domain||producer,occurrence,child_demand||producer);
             }
         };
@@ -621,7 +621,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         unavailable("GroupingSets requires one proven complete materialized input domain");
     if(grouping && grouping->grouping_sets.empty()) unavailable("GroupingSets requires explicit occurrences");
     p::Columns columns;
-    const auto types = public_types(op.types);
+    const auto &types = op.types;
     std::vector<std::optional<size_t>> public_slots(types.size());
     if(grouping) {
         require(grouping->projections.size()==closed_grouping_outputs.size(),"GroupingSets public binding width differs");
@@ -749,7 +749,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             if(!input) continue;
             const auto key=resolve(*input);if(!key) continue;
             const auto index=kernel.indices[j];const auto &column=draft.plan().output(key->output).columns.at(key->ordinal);
-            require(column.type==grouping->groups[index]->type,"GroupingSets bound group type differs");
+            require(column.type.EqualsIncludingCollation(decode_duckdb_type(grouping->groups[index]->type)),"GroupingSets bound group type differs");
             if(group_keys[index]) require(group_keys[index]->output==key->output && group_keys[index]->ordinal==key->ordinal &&
                 group_keys[index]->value==key->value,"GroupingSets group has ambiguous input identity");
             else group_keys[index]=key;

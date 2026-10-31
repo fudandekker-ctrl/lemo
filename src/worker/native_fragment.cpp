@@ -23,12 +23,13 @@ std::vector<OutputFile> execute_native_fragment(const NativeTaskFragment &fragme
             executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); });
         }
     } registration{executor, hdfs};
+    const auto output_schema = decode_duckdb_schema(fragment.output_schema);
     DuckDBPlan plan{[fragment, bindings](duckdb::Connection &connection) {
         return restore_native_task(connection, fragment, bindings);
     }};
     executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
-        validate_chunk(chunk,fragment.output_schema);
+        validate_chunk(chunk,output_schema);
         writer->append(chunk);
         return true;
     });

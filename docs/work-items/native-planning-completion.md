@@ -2,6 +2,20 @@
 
 本文保存 adapter／原生逻辑规划迁移的历史基线和取舍。后续显式 PhysicalPlan 的 W01～W07 架构切换已在分支提交 `2098137` 完成，当前实现与独立后续事项统一见[物理计划收尾边界](../design/physical-plan.md#架构阶段收尾与后续事项)。本页历史 main 集成与优化/AQE 记录不代表新物理链的当前能力，也不授权本分支合并 main。
 
+## 后端类型收敛（2026-10-31）
+
+本次用户授权将 adapter 后计算类型统一到固定 DuckDB。基线 `ea5ec72f`；保留 frontend 无 DuckDB、PG兼容输入合同、现有19类wire/持久编码及字段/NULL/Hash/Attempt权威。类型合同与未删除的输入检查统一见[类型设计](../design/types.md#2-逻辑类型物理表示与公共schema)，模块归属见[模块参考](../reference/modules.md)。
+
+实际读取固定 v2.0.0 源码归档的 `src/include/duckdb/common/types.hpp`（值复制、Serialize/Deserialize接口）、`src/common/types.cpp::IsValid/IsComplete/Verify/EqualsIncludingCollation`，以及 `test/common/test_logical_type_is_complete.cpp`、`test_logical_type_immutable.cpp`。采用上游类型值所有权、含collation的原生相等和递归完整性检查；不迁移序列化格式，现有编码必须精确往返，未知/宽/嵌套/alias/collation不能静默降级。未运行上游测试，也未重新审查全部Binder、函数、Hash或存储实现；不改变其算法或失败恢复。
+
+PhysicalPlan及其属性/RDD准备保留原生类型；Stage/片段与文件结果描述沿单一编码适配。Worker恢复输入合同类型，原生树/Writer/结果流内部使用LogicalType；普通类型推导继续由DuckDB负责，LocalPlan兼容SUM采用已声明结果域。验证与限制如下，不把编码收敛等同于新增类型能力或全仓通过。
+
+- 首轮范围验收 `runs/test-runner/20261031T125312Z-1af5709c/report.json`：15个main入口中12项通过，documentation另通过；失败为物理管线、native_analysis和pg_resident_integer_types。通过项覆盖类型/物理合同、Worker LocalPlan、分桶输出类型、原生绑定、执行器、结果流/消费、HDFS、PG adapter、INSERT合同和常驻PG时间类型。
+- 物理管线断言调整为在实际编码边界拒绝HUGEINT；迭代另修复Range隐藏桶列从旧默认BIGINT迁移时遗漏显式类型，以及公开结果边界先编码再比对的错误分类。最终 `runs/test-runner/20261031T130249Z-359d6d5e/report.json` 通过整个native_physical_pipeline，包含正常/空/NULL/重复行、分区、聚合、窗口、Range和篡改拒绝场景。其余已通过场景的类型映射及合同未变，复用首轮证据，不因重新链接重复执行。
+- 基线 `ea5ec72f` 的对照 `runs/test-runner/20261031T125614Z-52b6b9a3/report.json` 同样在整数聚合处拒绝HUGEINT物化，并在native_analysis的执行探针报“closed native region has no fixed input domain”。仅为该基线测试补当前入口的include/link；未改变生产实现或断言。两项保留为已有能力/验证缺口，本次未修复，也不计为通过。对照后已恢复全部本轮源码并重建最终制品。
+- 所选测试中缺失的当前编译入口include/link与旧RPC消息名作最小夹具修正。旧native_fragment仍引用已删除stage.hpp；额外尝试的plan_service仍使用已删除source_partitioner并有局部变量重定义；不恢复旧规划入口，二者不作为本次通过证据。当前物理管线与consumption分别覆盖实际片段交接及修正消息名的结果解码。
+- 不包含上游测试、完整SQL/类型支持、独立metadata构建、真实多机或全仓回归；协议与持久编码保持不变。
+
 ## 目标与基线
 
 2026-10-29 用户将整个迁移明确设为持续目标。实现基线 `4a71f6a`；目标方案以

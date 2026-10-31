@@ -10,7 +10,7 @@ struct ParquetResultStream::Impl {
     duckdb_connection connection=nullptr;
     duckdb::unique_ptr<duckdb::QueryResultStream<>> result;
     duckdb::unique_ptr<duckdb::DataChunk> chunk;
-    Schema schema;
+    DuckDBSchema schema;
     std::string file;
     duckdb::idx_t position=0;
     bool end=false, initialized=false;
@@ -21,7 +21,7 @@ ParquetResultStream::ParquetResultStream(std::shared_ptr<DuckDBInstance> instanc
                                        ResultStreamStart start)
     : impl_(std::make_unique<Impl>()) {
     validate_schema(schema);if(!instance)throw std::invalid_argument("missing result database");
-    impl_->instance=std::move(instance);impl_->schema=std::move(schema);
+    impl_->instance=std::move(instance);impl_->schema=decode_duckdb_schema(schema);
     impl_->file=file;
     if(duckdb_connect(impl_->instance->database_,&impl_->connection)==DuckDBError)throw std::runtime_error("result connection failed");
     if(start==ResultStreamStart::Immediate)initialize();
@@ -37,7 +37,7 @@ void ParquetResultStream::initialize() {
     if(impl_->result->HasError())throw std::runtime_error(impl_->result->GetError());
     if(impl_->result->GetTypes().size()!=impl_->schema.size())throw std::runtime_error("result schema width changed");
     for(size_t i=0;i<impl_->schema.size();++i)
-        if(impl_->result->GetTypes()[i].ToString()!=type_sql(impl_->schema[i].type) || impl_->result->GetNames()[i].GetIdentifierName()!=impl_->schema[i].name)
+        if(!impl_->result->GetTypes()[i].EqualsIncludingCollation(impl_->schema[i].type) || impl_->result->GetNames()[i].GetIdentifierName()!=impl_->schema[i].name)
             throw std::runtime_error("result schema changed");
     impl_->initialized=true;
 }
@@ -54,13 +54,13 @@ std::optional<ResultRow> ParquetResultStream::next() {
             impl_->end=true;return {};
         }
         // Inspect string lengths without constructing unbounded std::strings.
-        for(size_t column=0;column<impl_->schema.size();++column) if(impl_->schema[column].type.kind==TypeKind::Varchar || impl_->schema[column].type.kind==TypeKind::Blob) {
+        for(size_t column=0;column<impl_->schema.size();++column) if(impl_->schema[column].type.id()==duckdb::LogicalTypeId::VARCHAR || impl_->schema[column].type.id()==duckdb::LogicalTypeId::BLOB) {
             duckdb::UnifiedVectorFormat format;
             impl_->chunk->data[column].ToUnifiedFormat(impl_->chunk->size(),format);
             const auto strings=duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(format);
             for(duckdb::idx_t row=0;row<impl_->chunk->size();++row) {
                 auto index=format.sel->get_index(row);
-                if(format.validity.RowIsValid(index) && strings[index].GetSize()>(impl_->schema[column].type.kind==TypeKind::Blob?(512*1024-2)/2:512*1024))
+                if(format.validity.RowIsValid(index) && strings[index].GetSize()>(impl_->schema[column].type.id()==duckdb::LogicalTypeId::BLOB?(512*1024-2)/2:512*1024))
                     throw std::runtime_error("result cell exceeds transfer limit");
             }
         }
@@ -71,18 +71,18 @@ std::optional<ResultRow> ParquetResultStream::next() {
         auto value=impl_->chunk->GetValue(column,impl_->position);
         if(value.IsNull())row.push_back({});else {
             std::string text;
-            if(impl_->schema[column].type.kind==TypeKind::Blob){
+            if(impl_->schema[column].type.id()==duckdb::LogicalTypeId::BLOB){
                 const auto &bytes=duckdb::StringValue::Get(value);static const char hex[]="0123456789abcdef";
                 text="\\x";text.reserve(2+bytes.size()*2);
                 for(unsigned char byte:bytes){text+=hex[byte>>4];text+=hex[byte&15];}
             }else {
-                if(impl_->schema[column].type.kind==TypeKind::TimestampTz){
+                if(impl_->schema[column].type.id()==duckdb::LogicalTypeId::TIMESTAMP_TZ){
                     const auto utc=duckdb::timestamp_t(duckdb::TimestampTZValue::Get(value).value);
                     text=duckdb::Timestamp::ToString(utc);
                     if(utc.IsFinite())text+="+00";
                 }else text=value.ToString();
                 // DuckDB places (BC) after the date; PG accepts BC after the complete timestamp.
-                if(impl_->schema[column].type.kind==TypeKind::Timestamp || impl_->schema[column].type.kind==TypeKind::TimestampTz){
+                if(impl_->schema[column].type.id()==duckdb::LogicalTypeId::TIMESTAMP || impl_->schema[column].type.id()==duckdb::LogicalTypeId::TIMESTAMP_TZ){
                     auto bc=text.find(" (BC)");
                     if(bc!=std::string::npos){text.erase(bc,5);text+=" BC";}
                 }

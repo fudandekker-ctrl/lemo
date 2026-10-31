@@ -74,7 +74,7 @@ class Contracts final : public UnavailablePhysicalNodeVisitor {
             }
             const auto target = binding->target_ordinal;
             const auto &column = output.columns[target];
-            if (column.type != input.columns[target].type ||
+            if (!column.type.EqualsIncludingCollation(input.columns[target].type) ||
                 !same_comparison(column.comparison, input.columns[target].comparison)) {
                 layout = {}; break;
             }
@@ -333,7 +333,7 @@ public:
 
 bool same_hash_contract(const HashContract &a, const HashContract &b) {
     if (a.engine_version != b.engine_version || a.algorithm != b.algorithm || a.bucket_mapping != b.bucket_mapping ||
-        a.key_types != b.key_types || a.comparisons.size() != b.comparisons.size()) return false;
+        !same_duckdb_types(a.key_types, b.key_types) || a.comparisons.size() != b.comparisons.size()) return false;
     for (size_t i = 0; i < a.comparisons.size(); ++i)
         if (!same_comparison(a.comparisons[i], b.comparisons[i])) return false;
     return true;

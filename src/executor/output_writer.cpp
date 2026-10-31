@@ -15,7 +15,7 @@ namespace cspark {
 namespace d = duckdb;
 struct ParquetOutputWriter::Impl {
     DuckDBExecutor &owner;
-    Schema schema;
+    DuckDBSchema schema;
     std::vector<std::filesystem::path> files;
     std::optional<size_t> hash_column;
     DuckDBExecutor sink;
@@ -41,10 +41,9 @@ struct ParquetOutputWriter::Impl {
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
          std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode)
-        : owner(executor), schema(std::move(fields)), files(std::move(paths)), hash_column(key),
+        : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_column(key),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
-        validate_schema(schema);
         if (mode != PartitionWriteMode::Immediate && mode != PartitionWriteMode::Buffered)
             throw std::invalid_argument("invalid partition write mode");
         buffered = mode == PartitionWriteMode::Buffered && key.has_value() && files.size() > 1;
@@ -63,27 +62,7 @@ struct ParquetOutputWriter::Impl {
         d::vector<d::LogicalType> types;
         for (const auto &field : schema) {
             names.push_back(d::Identifier(field.name));
-            switch (field.type.kind) {
-            case TypeKind::BigInt: types.push_back(d::LogicalType::BIGINT); break;
-            case TypeKind::Float: types.push_back(d::LogicalType::FLOAT); break;
-            case TypeKind::Double: types.push_back(d::LogicalType::DOUBLE); break;
-            case TypeKind::SmallInt: types.push_back(d::LogicalType::SMALLINT); break;
-            case TypeKind::Integer: types.push_back(d::LogicalType::INTEGER); break;
-            case TypeKind::Boolean: types.push_back(d::LogicalType::BOOLEAN); break;
-            case TypeKind::Varchar: types.push_back(d::LogicalType::VARCHAR); break;
-            case TypeKind::Date: types.push_back(d::LogicalType::DATE); break;
-            case TypeKind::Uuid: types.push_back(d::LogicalType::UUID); break;
-            case TypeKind::Blob: types.push_back(d::LogicalType::BLOB); break;
-            case TypeKind::Timestamp: types.push_back(d::LogicalType::TIMESTAMP); break;
-            case TypeKind::Time: types.push_back(d::LogicalType::TIME); break;
-            case TypeKind::TinyInt: types.push_back(d::LogicalType::TINYINT); break;
-            case TypeKind::UTinyInt: types.push_back(d::LogicalType::UTINYINT); break;
-            case TypeKind::USmallInt: types.push_back(d::LogicalType::USMALLINT); break;
-            case TypeKind::UInteger: types.push_back(d::LogicalType::UINTEGER); break;
-            case TypeKind::UBigInt: types.push_back(d::LogicalType::UBIGINT); break;
-            case TypeKind::TimestampTz: types.push_back(d::LogicalType::TIMESTAMP_TZ); break;
-            case TypeKind::Decimal: types.push_back(d::LogicalType::DECIMAL(field.type.precision, field.type.scale)); break;
-            }
+            types.push_back(field.type);
         }
         d::CopyInfo info;
         info.is_from = false;

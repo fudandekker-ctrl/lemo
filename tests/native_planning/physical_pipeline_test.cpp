@@ -272,16 +272,18 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
     } catch (const std::invalid_argument &error) {
         // DuckDB may put the final projection above Limit. The wide value
         // would then cross that control edge, which remains unsupported.
-        rejected=std::string(error.what()).find("unsupported native intermediate type: HUGEINT")==0;
+        rejected=std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT")==0;
     }
     check(rejected,"finite grouped finalization lost its error-demand guard");
-    PhysicalBuildOptions states; states.state_aggregates=true; rejected=false;
-    try { (void)build_native_physical_query(query,tables,states); }
+    // Native wide types may remain in PP; the explicit state selection must
+    // still be rejected when an unsupported value would enter a Task edge.
+    NativePlanningOptions states; states.state_aggregates=true; rejected=false;
+    try { (void)compile_native_query(query,tables,3,states); }
     catch (const p::PhysicalCapabilityUnavailable &error) {
         rejected=std::string(error.what()).find("aggregate has no selected native state codec")!=std::string::npos;
     }
     catch (const std::invalid_argument &error) {
-        rejected=std::string(error.what()).find("unsupported native intermediate type: HUGEINT")==0;
+        rejected=std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT")==0;
     }
     check(rejected,"grouped finalization overrode an explicit state-aggregate selection");
 }
@@ -391,8 +393,8 @@ void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &t
         if (node.parameters().semantic_families!=std::vector<std::string>{"compressed_aggregate"}) continue;
         ++closures;
         check(node.inputs().size()==1,"compressed aggregate did not retain one business input");
-        check(node.inputs()[0].columns[0].type.kind==TypeKind::Varchar &&
-            node.outputs()[0].columns[0].type.kind==TypeKind::Varchar,"compressed string escaped the region boundary");
+        check(node.inputs()[0].columns[0].type==duckdb::LogicalType::VARCHAR &&
+            node.outputs()[0].columns[0].type==duckdb::LogicalType::VARCHAR,"compressed string escaped the region boundary");
     }
     check(closures==1,"ordinary compressed aggregate was not closed at its restore boundary");
     auto prepared=p::prepare_physical_plan(std::move(build.plan));
@@ -920,7 +922,7 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
         [](auto &spec) { spec.inclusive_end = !spec.inclusive_end; },"Generator endpoint");
     reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
-        [](auto &spec) { spec.result_type = {TypeKind::Double}; },"Generator result type");
+        [](auto &spec) { spec.result_type = duckdb::LogicalType::DOUBLE; },"Generator result type");
     reject_changed_computation<p::GeneratorNode>(generator,{},p::PhysicalNodeKind::Generator,
         [](auto &spec, const p::NodeDescription &description) { spec.ordinality = description.outputs[0].columns[0].value; },
         "Generator ordinality");
@@ -1681,11 +1683,11 @@ int main() {
         try {
             compile_native_query(aggregate_query(tables.at("l"),true,true), tables, 3);
         } catch (const std::invalid_argument &error) {
-            if (std::string(error.what()).find("unsupported native intermediate type: HUGEINT") != 0) throw;
+            if (std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT") != 0) throw;
             hugeint_rejected = true;
         }
         check(hugeint_rejected, "SUM(BIGINT) intermediate capability changed; review this explicit gap");
-        std::cout << "GAP SUM(BIGINT): unsupported native intermediate type: HUGEINT" << std::endl;
+        std::cout << "GAP SUM(BIGINT): unsupported encoded DuckDB type: HUGEINT" << std::endl;
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

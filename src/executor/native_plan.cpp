@@ -107,13 +107,16 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
 
 namespace cspark {
 void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
+    validate_chunk(chunk, decode_duckdb_schema(schema));
+}
+void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema) {
     auto &native = *reinterpret_cast<duckdb::DataChunk *>(chunk);
     if (native.ColumnCount() != schema.size())
         throw std::runtime_error("native chunk schema width mismatch: actual=" + std::to_string(native.ColumnCount()) +
             " expected=" + std::to_string(schema.size()));
     for (size_t column = 0; column < schema.size(); ++column) {
         const auto &field = schema[column];
-        if (native.data[column].GetType().ToString() != type_sql(field.type))
+        if (!native.data[column].GetType().EqualsIncludingCollation(field.type))
             throw std::runtime_error("native chunk type differs from contract");
         // Values and DECIMAL range checks belong to DuckDB's operators and
         // casts. Only the output's declared NOT NULL contract is ours.
@@ -130,7 +133,7 @@ void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
 }
 std::shared_ptr<DuckDBExecutor> DuckDBExecutor::materialize(const DuckDBPlan &plan, const Schema &schema,
     const std::function<void(const std::shared_ptr<DuckDBExecutor> &)> &register_sink) {
-    validate_schema(schema);
+    const auto native_schema = decode_duckdb_schema(schema);
     auto sink = std::make_shared<DuckDBExecutor>(instance_);
     if (register_sink) register_sink(sink);
     check_stopped();
@@ -148,7 +151,7 @@ std::shared_ptr<DuckDBExecutor> DuckDBExecutor::materialize(const DuckDBPlan &pl
     if (duckdb_appender_create(sink->connection_, nullptr, "computed", &appender.value) == DuckDBError)
         throw std::runtime_error("cannot create native output appender");
     query(plan, [&](duckdb_data_chunk chunk) {
-        validate_chunk(chunk, schema);
+        validate_chunk(chunk, native_schema);
         if (duckdb_append_data_chunk(appender.value, chunk) == DuckDBError)
             throw std::runtime_error(duckdb_appender_error(appender.value));
         return true;

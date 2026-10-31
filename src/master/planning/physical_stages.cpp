@@ -349,7 +349,7 @@ struct StageContext : VisitContext {
             const auto &branch = node.inputs()[side];
             require(branch.columns.size() == columns.size(), "UnionAll input/output width differs");
             for (size_t i = 0; i < columns.size(); ++i)
-                require(branch.columns[i].type == columns[i].type &&
+                require(branch.columns[i].type.EqualsIncludingCollation(columns[i].type) &&
                     (!branch.columns[i].nullable || columns[i].nullable),
                     "UnionAll input/output type or nullability differs");
             require(next_stage <= 10000, "UnionAll branch Stage limit");

@@ -12,6 +12,7 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"

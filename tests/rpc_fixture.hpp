@@ -48,12 +48,12 @@ inline ResultDescriptor result_descriptor(const std::string &bytes) {
     return protobuf::from_wire(response<wire::ResultDescriptor>(bytes));
 }
 inline bool result_pending(const std::string &bytes,uint64_t sequence) {
-    const auto value=response<wire::ResultFetchResponse>(bytes);
+    const auto value=response<wire::FetchBatchResponse>(bytes);
     if(!value.has_pending())return false;
     wire_text::require(value.sequence()==sequence,"pending response sequence mismatch");return true;
 }
 inline ResultBatch result_batch(const std::string &bytes,const ResultLimits &limits) {
-    const auto value=response<wire::ResultFetchResponse>(bytes);
+    const auto value=response<wire::FetchBatchResponse>(bytes);
     if(value.has_error())throw ResultFetchError(value.error().sqlstate(),value.error().message());
     wire_text::require(value.has_batch(),"expected result batch");
     return protobuf::from_wire(value.batch(),limits);
@@ -123,7 +123,7 @@ public:
                 if(!value.has_pending() || version==2)return value.SerializeAsString();
                 if(std::chrono::steady_clock::now()>=until)throw NetworkError("fixture synchronous fetch deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
-            catch(const ResultFetchError &error){wire::ResultFetchResponse value;value.mutable_error()->set_sqlstate(error.sqlstate);value.mutable_error()->set_message(error.what());return value.SerializeAsString();}
+            catch(const ResultFetchError &error){wire::FetchBatchResponse value;value.mutable_error()->set_sqlstate(error.sqlstate);value.mutable_error()->set_message(error.what());return value.SerializeAsString();}
         }
         if(command=="write_result"){wire_text::require(in.number(1)==1,"fixture write result version");auto id=in.text(80);in.end();return encode_write_result(client.write_result(id));}
         if(command=="status" || command=="query_status" || command=="cancel" || command=="release") {

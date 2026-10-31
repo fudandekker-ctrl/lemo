@@ -1,6 +1,7 @@
 #include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/analysis.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/task.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb.hpp>

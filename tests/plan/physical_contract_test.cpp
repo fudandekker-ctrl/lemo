@@ -1,6 +1,7 @@
 #include "cspark/plan/physical_lowering.hpp"
 #include <functional>
 #include <iostream>
+#include <type_traits>
 
 namespace {
 using namespace cspark;
@@ -12,8 +13,51 @@ void rejects(const std::function<void()> &action, const char *message) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error(message);
 }
+void native_type_boundaries() {
+    static_assert(std::is_same<decltype(p::PhysicalColumn::type), duckdb::LogicalType>::value,
+        "physical values must retain native types");
+    static_assert(std::is_same<decltype(p::HashContract::key_types), std::vector<duckdb::LogicalType>>::value,
+        "Hash proofs must retain native types");
+    for (unsigned kind = 0; kind <= unsigned(TypeKind::Last); ++kind) {
+        if (kind == unsigned(TypeKind::Decimal)) continue;
+        const DataType encoded{static_cast<TypeKind>(kind)};
+        check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "scalar type encoding changed");
+    }
+    for (uint32_t width = 1; width <= 38; ++width) {
+        for (uint32_t scale = 0; scale <= width; ++scale) {
+            const DataType encoded{TypeKind::Decimal, width, scale};
+            check(encode_duckdb_type(decode_duckdb_type(encoded)) == encoded, "decimal encoding lost precision/scale");
+        }
+    }
+    rejects([] { decode_duckdb_type({TypeKind::BigInt,1,0}); }, "invalid scalar parameters accepted");
+    rejects([] { decode_duckdb_type({TypeKind::Decimal,257,0}); }, "decimal width narrowed before validation");
+    rejects([] { decode_duckdb_type({TypeKind::Decimal,3,4}); }, "decimal scale accepted");
+    rejects([] { encode_duckdb_type(duckdb::LogicalType(duckdb::LogicalType::BIGINT).WithAlias("business_id")); },
+        "wire silently discarded a type alias");
+    rejects([] { encode_duckdb_type(duckdb::LogicalType::VARCHAR_COLLATION("nocase")); },
+        "wire silently discarded collation");
+    check(!same_duckdb_types({duckdb::LogicalType::VARCHAR},
+        {duckdb::LogicalType::VARCHAR_COLLATION("nocase")}), "native signature ignored collation");
+    const Schema encoded{{7,"amount",{TypeKind::Decimal,18,3},false},
+                         {9,"payload",{TypeKind::Blob},true}};
+    const auto decoded = decode_duckdb_schema(encoded);
+    check(encode_duckdb_schema(decoded) == encoded, "schema encoding lost field identity or nullability");
+    for (const auto &type : {duckdb::LogicalType(duckdb::LogicalType::HUGEINT),
+                             duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT)}) {
+        // Complete native types can live in an owned physical plan, even when
+        // the existing materialized/wire format cannot represent them.
+        p::Columns fields{{p::ValueId(1),"native",type,true,p::ValueRole::Business,{}}};
+        p::NodeDescription description{p::NodeId(1),{},{{0,p::DatasetId(1),fields}},{},{}};
+        p::EmptyNode node(description,{});
+        check(node.outputs()[0].columns[0].type == type, "physical plan narrowed native type");
+        rejects([&] { p::physical_wire_schema(fields); }, "unsupported materialized type accepted");
+    }
+    p::Columns fields{{p::ValueId(1),"unknown",duckdb::LogicalTypeId::ANY,true,p::ValueRole::Business,{}}};
+    p::NodeDescription description{p::NodeId(1),{},{{0,p::DatasetId(1),fields}},{},{}};
+    rejects([&] { p::EmptyNode node(description,{}); }, "incomplete physical type accepted");
+}
 p::Columns columns(uint64_t value, bool nullable) {
-    return {{p::ValueId(value), "k", {TypeKind::BigInt}, nullable, p::ValueRole::Business, {"contract:BIGINT", "", false, false}}};
+    return {{p::ValueId(value), "k", duckdb::LogicalType::BIGINT, nullable, p::ValueRole::Business, {"contract:BIGINT", "", false, false}}};
 }
 void source(p::DraftPhysicalPlan &draft, uint64_t id, bool nullable, size_t ranges) {
     auto fields = columns(id, nullable);
@@ -225,7 +269,7 @@ void public_result_contract() {
     for (int mismatch=0;mismatch<4;++mismatch) {
         auto incompatible = draft.clone();
         auto changed = incompatible.plan().result();
-        if (mismatch==0) changed.columns[0].type={TypeKind::Double};
+        if (mismatch==0) changed.columns[0].type=duckdb::LogicalType::DOUBLE;
         if (mismatch==1) changed.columns[0].value=p::ValueId(99);
         if (mismatch==2) changed.columns[0].comparison.domain="another-domain";
         if (mismatch==3) changed.columns[0].role=p::ValueRole::HiddenKey;
@@ -289,9 +333,9 @@ p::DraftPhysicalPlan mapped_columns_plan(bool public_subset) {
     p::DraftPhysicalPlan draft({p::PlanId(8),0},p::SessionId(8));
     auto fields = columns(11,false);
     fields[0].name = "number";
-    fields.push_back({p::ValueId(12),"label",{TypeKind::Varchar},true,p::ValueRole::Business,
+    fields.push_back({p::ValueId(12),"label",duckdb::LogicalType::VARCHAR,true,p::ValueRole::Business,
         {"contract:VARCHAR","",false,false}});
-    fields.push_back({p::ValueId(13),"measure",{TypeKind::Double},false,p::ValueRole::Business,
+    fields.push_back({p::ValueId(13),"measure",duckdb::LogicalType::DOUBLE,false,p::ValueRole::Business,
         {"contract:DOUBLE","",false,true}});
     p::FixedSource fixed;
     fixed.id=p::SourceId(1); fixed.identity="mapped-column-source"; fixed.columns=fields;
@@ -330,7 +374,7 @@ void mapped_columns_contract() {
                 auto &input=description.inputs[0];
                 if (mismatch==0) input.bindings.pop_back();
                 if (mismatch==1) input.bindings[0].value=p::ValueId(99);
-                if (mismatch==2) input.columns[1].type={TypeKind::Double};
+                if (mismatch==2) input.columns[1].type=duckdb::LogicalType::DOUBLE;
                 if (mismatch==3) input.bindings[0].source_ordinal=5;
                 std::vector<p::PhysicalNodePtr> replacements;
                 replacements.push_back(std::make_unique<p::PartitionLocalNode>(description,node.parameters()));
@@ -480,6 +524,7 @@ void closed_seed_contract() {
 }
 int main() {
     try {
+        native_type_boundaries();
         const p::RegionRef ref{p::SessionId(1),p::RegionId(1)};
         p::NodeDescription demand{p::NodeId(1),{},{{0,p::DatasetId(1),columns(1,true)}},{ref},{}};
         p::SingleRegionSpec spec;
