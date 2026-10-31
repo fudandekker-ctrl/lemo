@@ -261,7 +261,7 @@ Dataset 到 RDD 是分布式规划，不是把一个类改名。一个数据转�
 | Attempt | 一次 Task 执行身份、节点绑定及运行状态 | 改写 Task 的计算语义 |
 | 有效物化结果 | 已选 Attempt 的完整输出、位置、摘要与统计 | 另一份计算定义或输出选择策略 |
 
-多输入、多输出、分支与共享引用由分布式规划明确。正常 PG 提交 NativeQuery，固定 Binder/Planner/Optimizer 处理关系语义，master 生成分布要求、Exchange、Stage 和原生任务片段；来源元数据使用独立 SourceBinding。旧 BoundPlan v7 及其算子图不再是生产交接合同，详见[查询值契约](../reference/protocols/bound-plan.md)。现有 LocalPlan、保存执行计划和 Worker 的算子作用域校验继续承担对应内部契约；这些值的保留不构成第二套 SQL 规划入口。
+多输入、分支与共享引用由分布式规划明确；每个 Task 只执行一个输出端口，该端口可以包含多个分区文件。正常 PG 提交 NativeQuery，固定 Binder/Planner/Optimizer 处理关系语义，master 生成分布要求、Exchange、Stage 和原生任务片段；来源元数据使用独立 SourceBinding。旧 BoundPlan v7 及其算子图不再是生产交接合同，详见[查询值契约](../reference/protocols/bound-plan.md)。现有 LocalPlan、保存执行计划和 Worker 的算子作用域校验继续承担对应内部契约；这些值的保留不构成第二套 SQL 规划入口。
 
 ### Dependency、Exchange 与 Stage：采用 Spark 机制
 
@@ -308,7 +308,7 @@ master 固定任务读取范围、分布式依赖、计算语义、字段类型�
 - 该 Binder 默认生成 `col0` 等结果名；字段身份、别名和可空性须由适配层及输出校验明确衔接。
 - `PendingQueryResult` 提供执行推进和结果读取；连接 `Interrupt()` 走 ClientContext 的中断状态。必须实测任务级取消、连接复用及异常清理，不能从源码入口存在直接推广为所有阶段均可取消。
 - M02 使用 checksum 固定的官方动态库及同版本源码归档头文件，`bootstrap_duckdb.py --cpp` 可重现安装。原生桥接明确依赖该版本的 Connection/DataChunk C 句柄表示；不是稳定 ABI，也不由本机链接成功推广到其他平台。原生路径的历史验证以对应交付记录为准，不从源码或本机链接成功外推其他平台。
-- 普通入口承接一个逻辑计划根及查询结果，不自动支持任意多根、多输出执行图。由执行规划与适配层实现所需输出根/Sink，运行时按端口发布。各输出适配必须按公共端口契约校验。
+- 普通入口承接一个逻辑计划根及查询结果，不自动支持任意多根、多输出执行图。执行规划与适配层为每个 Task 固定一个输出根/Sink，运行时按完整分区布局发布并验收。
 - v1.4.3 的右侧嵌套 Union 在隐式插入顺序保留的流式收集路径中复现少行，最小原生计划及同形 SQL 均可复现。cspark 对含 Union 的原生查询仅在本连接、本次执行期间关闭隐式插入顺序保留，继续流式返回；显式 ORDER BY 和 DISTINCT 语义保持，结束/失败/取消时恢复原连接设置，其他 Task/连接与共享实例设置不变。先前完整物化规避已撤销，不重排分布式图或增加 Stage，也不承诺 RDD 输入行序。根因、测试和适配边界见[Union 流式修复](../work-items/union-streaming-fix.md)。
 
 原生 Relation/语句对象也有不经完整 SQL 文本解析的构造路径，但不等价于已绑定逻辑计划。不要为了方便把已确认的直接计划接入目标悄悄退化为 SQL 字符串生成；如果主路径遇到实际阻碍，先提交精确源码、错误和可复现证据，再说明适配选项。

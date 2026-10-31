@@ -118,7 +118,6 @@
 - [已有 Exchange 的语义去重](exchange-semantic-reuse.md)
 - [Converter、DOUBLE、表达式与 AVG](expression-types.md)
 - [已有单键 Hash 分布满足](hash-distribution-satisfaction.md)
-- [输入读取与计算流水化推进计划](input-compute-pipeline.md)
 - [TINYINT / 无符号整数批量接入](integer-types.md)
 - [JOIN USING / NATURAL 基础能力补齐](join-using-natural.md)
 - [LAG / LEAD 基础能力与分支原始 LocalPlan v40](lag-lead.md)

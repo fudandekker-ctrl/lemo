@@ -695,9 +695,6 @@ void reader_contract(const std::filesystem::path &directory) {
         unsigned successes=0;
         reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input,uint64_t,bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
         require(successes==1 && fingerprint_local_file(verified[0].destination).sha256==expected,"verified batch did not recover mirror");
-        verified[0].destination=directory/"verified-pipeline";
-        reader.fetch_pipeline(verified,single_owner,[]{},[](uint32_t,uint64_t,bool ok){require(ok,"mirror pipeline failed");},
-            [&](uint32_t input){require(input==31 && fingerprint_local_file(verified[0].destination).sha256==expected,"pipeline consumed corrupt primary");});
         mirrored.fallback_key="corrupt";bool rejected=false;
         try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},&single_owner,expected);}
         catch(const ShuffleFetchFailure &failure){rejected=failure.input==32;}
@@ -817,41 +814,6 @@ void reader_contract(const std::filesystem::path &directory) {
         if (succeeded) { std::lock_guard<std::mutex> lock(completion_mutex); completed.insert(input); }
     });
     require(completed.size() == requests.size(), "prefetch lost a completed logical input");
-    {
-        std::atomic<unsigned> fetched{0}; unsigned consumed = 0;
-        for (auto &request : requests) request.destination += "-pipeline";
-        reader.fetch_pipeline(requests, budget, []{}, [&](uint32_t, uint64_t, bool success) {
-            if (success) ++fetched;
-        }, [&](uint32_t input) {
-            require(std::filesystem::is_regular_file(requests[input].destination), "pipeline consumed an incomplete file");
-            require(fetched.load() <= consumed + 4, "pipeline exceeded four unacknowledged files");
-            if (!consumed) require(fetched.load() < requests.size(), "pipeline waited for the whole batch");
-            ++consumed;
-        });
-        require(consumed == requests.size(), "pipeline omitted input");
-        for (const auto &request : requests)
-            require(!std::filesystem::exists(request.destination), "pipeline retained consumed input");
-        bool consume_failed = false;
-        try {
-            reader.fetch_pipeline(requests, budget, []{}, [](uint32_t, uint64_t, bool){},
-                [](uint32_t) { throw std::runtime_error("consumer failure"); });
-        } catch (const std::runtime_error &error) { consume_failed = std::string(error.what()) == "consumer failure"; }
-        require(consume_failed, "pipeline replaced consumer failure with sibling cancellation");
-        auto available = budget.reserve_read([]{}); available.reset();
-        for (auto &request : requests) request.destination += "-read-failure";
-        auto missing = requests; missing[0].source.key = "missing";
-        bool read_failed = false;
-        try { reader.fetch_pipeline(missing, budget, []{}, [](uint32_t, uint64_t, bool){}, [](uint32_t){}); }
-        catch (const ShuffleFetchFailure &error) { read_failed = error.input == 0; }
-        require(read_failed, "pipeline lost failing input identity");
-        for (auto &request : requests) request.destination += "-cancel";
-        std::atomic<bool> stop{false}; bool interrupted = false;
-        try {
-            reader.fetch_pipeline(requests, budget, [&] { if (stop.load()) throw Cancelled(); },
-                [](uint32_t, uint64_t, bool){}, [&](uint32_t) { stop.store(true); });
-        } catch (const Cancelled &) { interrupted = true; }
-        require(interrupted, "pipeline ignored cancellation during consumption");
-    }
     file.key = "missing";
     failed = false;
     try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, uint64_t, bool){}); }
@@ -1714,13 +1676,11 @@ int main(int argc,char **argv) {
         require(rejected, "duplicate runtime port binding");
         TaskSpec task;
         task.identity = {"typed-task", 4, 2, 0}; task.operation = TaskOperation::LocalPlan;
-        // Keep this LocalPlan: one Attempt must publish both ports with their
-        // independent bucket domains. Native Tasks currently expose only port 0;
-        // splitting this fixture into Tasks would weaken atomic output acceptance.
-        task.local_plan = decoded; task.output_directory = directory / "published";
+        task.local_plan = decoded; task.local_plan->outputs.back().required = false;
+        task.output_directory = directory / "published";
         task.inputs = {{left_file, fs::file_size(left_file)}, {right_file, fs::file_size(right_file)}};
         task.input_ports = {{3, {0}}, {7, {1}}};
-        task.output_ports = {{5, OutputLayout::Hash, 3, 0, 91}, {9, OutputLayout::Hash, 5, 0, 92}};
+        task.output_ports = {{5, OutputLayout::Hash, 3, 0, 91}};
         {
             TaskSpec writing;
             writing.identity = {"table-acceptance",0,0,0}; writing.operation = TaskOperation::LocalPlan;
@@ -1764,21 +1724,27 @@ int main(int argc,char **argv) {
         auto invalid_task = task; invalid_task.input_ports[1].inputs = {0}; rejected = false;
         try { validate_task_spec(invalid_task); } catch (const std::exception &) { rejected = true; }
         require(rejected, "overlapping task input ports accepted");
-        invalid_task = task; invalid_task.output_ports.pop_back(); rejected = false;
+        invalid_task = task; invalid_task.local_plan->outputs.back().required = true; rejected = false;
         try { validate_task_spec(invalid_task); } catch (const std::exception &) { rejected = true; }
         require(rejected, "missing required output contract accepted");
         invalid_task.local_plan->outputs.back().required = false;
         validate_task_spec(invalid_task); // An unrequested optional root may be omitted.
+        auto retired = task; retired.local_plan = decoded;
+        retired.output_ports.push_back({9,OutputLayout::Hash,5,0,92});
+        const auto historical = encode_task_spec(retired);
+        require(encode_task_spec(decode_task_spec(historical))==historical,"historical multi-output Task lost decoding");
+        rejected=false;
+        try {execute_task(retired,&executor);}catch(const std::invalid_argument &){rejected=true;}
+        require(rejected && !fs::exists(retired.output_directory),"retired multi-output Task reached execution");
         execute_task(decode_task_spec(wire), &executor);
         const auto manifest = accept_result(task);
-        require(manifest.outputs.size() == 8, "independent output layouts");
+        require(manifest.outputs.size() == 3, "complete Hash output layout");
         require(encode_result_manifest(decode_result_manifest(encode_result_manifest(manifest))) == encode_result_manifest(manifest), "typed result codec roundtrip");
-        uint64_t join_rows = 0, aggregate_rows = 0;
+        uint64_t join_rows = 0;
         for (const auto &file : manifest.outputs) {
             if (file.port == 5) join_rows += file.rows;
-            if (file.port == 9) aggregate_rows += file.rows;
         }
-        require(join_rows == 4 && aggregate_rows == 1, "multiple typed output data");
+        require(join_rows == 4, "typed Hash output bag");
         {
             auto packed_spec = task;
             packed_spec.output_directory = directory / "pack-contract" / "output";
@@ -1818,8 +1784,8 @@ int main(int argc,char **argv) {
                     fingerprint_local_file(manifest.outputs[i].path).sha256, "packing changed a Parquet payload");
                 require(!fs::exists(file.path), "packing retained per-bucket files");
             }
-            require(containers.size() == 2 && std::distance(fs::directory_iterator(packed_spec.output_directory.parent_path()/"shuffle"),
-                fs::directory_iterator{}) == 2, "multi-port packing did not produce one container per port");
+            require(containers.size() == 1 && std::distance(fs::directory_iterator(packed_spec.output_directory.parent_path()/"shuffle"),
+                fs::directory_iterator{}) == 1, "packing did not produce one container for the output port");
             packed_spec.output_directory = directory / "pack-late-cancel" / "output";
             fs::create_directories(packed_spec.output_directory);
             candidate = manifest;
@@ -1842,7 +1808,7 @@ int main(int argc,char **argv) {
             auto fixed_task=task;fixed_task.identity.query_id="fixed-typed";fixed_task.output_directory=directory/"fixed-output";
             fixed.execute(fixed_task,*connection);
             const auto fixed_manifest=accept_result(fixed_task);
-            require(fixed_manifest.outputs.size()==8,"fixed native multi-output materialization failed");
+            require(fixed_manifest.outputs.size()==3,"fixed Hash materialization failed");
             require(other->query("SELECT 42").rows==1,"native materialization consumed another fixed slot");
         }
 
@@ -1919,37 +1885,33 @@ int main(int argc,char **argv) {
                 "range/native task capability not advertised");
             require(range_inventory.result_lease_protocol==1,"result lease capability not advertised");
             {
-                LocalPlan plan; plan.inputs = {{0,schema}};
-                LocalPlanNode input; input.schema = schema;
-                plan.nodes = {input}; plan.outputs = {{0,0,true}};
-                // This explicitly tests Worker fetch/compute overlap, not only
-                // equivalent rows. Native Tasks do not enter this pipeline yet.
-                RemoteTask pipeline; pipeline.spec.identity = {"pipeline-network",0,0,0};
-                pipeline.spec.operation = TaskOperation::LocalPlan; pipeline.spec.local_plan = plan;
-                pipeline.spec.output_directory = "/network/pipeline-output";
-                pipeline.spec.input_ports = {{0,{0,1,2,3,4,5}}};
-                pipeline.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                const TableDefinition source({left_file},schema);
+                const auto bound=test::scan_query_fixture("batch_input",source);
+                RemoteTask batch; batch.spec.identity = {"batch-network",0,0,0};
+                batch.spec.native_fragment=test::fixed_task_fragment(bound,{{"batch_input",source}});
+                batch.spec.output_directory = "/network/batch-output";
+                batch.spec.input_ports = {{batch.spec.native_fragment->sources.at(0).port,{0,1,2,3,4,5}}};
+                batch.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
                 for (unsigned i=0; i<6; ++i) {
-                    pipeline.spec.inputs.push_back({"/network/source",fs::file_size(left_file)});
-                    pipeline.files.push_back({server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::ExchangeOutput});
-                    pipeline.input_sha256.emplace(i,fingerprint_local_file(left_file).sha256);
+                    batch.spec.inputs.push_back({"/network/source",fs::file_size(left_file)});
+                    batch.files.push_back({server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::ExchangeOutput});
+                    batch.input_sha256.emplace(i,fingerprint_local_file(left_file).sha256);
                 }
-                require(supports_input_pipeline(pipeline.spec), "rowwise network task bypassed pipeline");
-                client.submit(server.incarnation(),pipeline);
+                client.submit(server.incarnation(),batch);
                 const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
                 for (;;) {
-                    const auto status=client.status(server.incarnation(),pipeline.spec.identity);
+                    const auto status=client.status(server.incarnation(),batch.spec.identity);
                     if(status.state=="succeeded") {
                         require(status.result && status.result->outputs.size()==1 && status.result->outputs[0].rows==24,
-                            "pipeline network task changed duplicate bag semantics"); break;
+                            "batch network task changed duplicate bag semantics"); break;
                     }
                     require(status.state=="queued" || status.state=="running",status.detail.c_str());
-                    require(std::chrono::steady_clock::now()<deadline,"pipeline network deadline");
+                    require(std::chrono::steady_clock::now()<deadline,"batch network deadline");
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
-                client.timings(); // v5 classified overlap and disjoint totals.
-                while(!client.close_query(server.incarnation(),"pipeline-network")){
-                    require(std::chrono::steady_clock::now()<deadline,"pipeline query did not drain");
+                client.timings(); // Existing typed phase timing contract.
+                while(!client.close_query(server.incarnation(),"batch-network")){
+                    require(std::chrono::steady_clock::now()<deadline,"batch query did not drain");
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
@@ -1957,6 +1919,13 @@ int main(int argc,char **argv) {
             remote.spec.output_directory = "/network/output";
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},
                 {server.endpoint(), "right", fs::file_size(right_file), {}, {}, InputOrigin::CoordinatorSource}};
+            {
+                auto retired=remote;retired.spec.identity.query_id="retired-multi-output";
+                retired.spec.local_plan=decoded;retired.spec.output_ports.push_back({9,OutputLayout::Hash,5,0,92});
+                bool refused=false;
+                try {client.submit(server.incarnation(),retired);}catch(const std::exception &){refused=true;}
+                require(refused,"Worker accepted a retired multi-output request");
+            }
             {
                 auto failing=remote;failing.spec.identity.query_id="typed-publication-conflict";
                 const auto key=remote_task_key(failing.spec.identity);
@@ -1977,7 +1946,7 @@ int main(int argc,char **argv) {
                 bool rejected=false;
                 try {client.download(first_key,first.bytes,directory/"partial-publication.parquet");}
                 catch(const NetworkError &error){rejected=std::string(error.what()).find("unknown or retired artifact")!=std::string::npos;}
-                require(rejected,"failed multi-output publication exposed its first artifact");
+                require(rejected,"failed bucket publication exposed its first artifact");
                 client.download(conflict_key,fs::file_size(right_file),directory/"conflict-original.parquet");
                 require(fingerprint_local_file(directory/"conflict-original.parquet").sha256==fingerprint_local_file(right_file).sha256,
                     "failed publication overwrote the preexisting artifact");
@@ -2131,9 +2100,9 @@ int main(int argc,char **argv) {
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
             try { validate_result_layout(remote.spec,partial); }
             catch (const std::exception &) { rejected = true; }
-            require(rejected, "partial multi-port output accepted");
+            require(rejected, "partial Hash bucket output accepted");
             validate_result_layout(remote.spec,*status.result);
-            require(status.result->outputs.size()==8 && remote.spec.local_plan.has_value(),"typed multi-port result lost");
+            require(status.result->outputs.size()==3 && remote.spec.local_plan.has_value(),"typed Hash result lost");
             bool unavailable=false;
             try {client.retain_result(server.incarnation(),*status.result,2,std::string(64,'0'),30000);}
             catch(const NetworkError &){unavailable=true;}
@@ -2279,31 +2248,17 @@ int main(int argc,char **argv) {
         {
             auto streamed = source_task; streamed.inputs.push_back(streamed.inputs.front());
             streamed.input_ports.front().inputs.push_back(1);
-            streamed.output_directory = directory / "pipeline-filtered";
-            require(supports_input_pipeline(streamed), "Filter/Project pipeline rejected");
-            execute_task(streamed, &executor, [&](const TaskInputConsumer &consume) {
-                consume(streamed.inputs[1]); consume(streamed.inputs[0]);
-            });
-            require(accept_result(streamed).outputs[0].rows == 2, "pipeline Filter/Project lost duplicate rows");
-            streamed.output_directory = directory / "pipeline-incomplete";
-            bool failed = false;
-            try {
-                execute_task(streamed, &executor, [&](const TaskInputConsumer &consume) {
-                    consume(streamed.inputs[0]); throw std::runtime_error("later fetch failed");
-                });
-            } catch (const std::runtime_error &) { failed = true; }
-            require(failed && !fs::exists(streamed.output_directory) && !fs::exists(streamed.output_directory.string()+".tmp"),
-                "failed pipeline published partial task or retained writer files");
+            streamed.output_directory = directory / "batch-filtered";
+            execute_task(streamed, &executor);
+            require(accept_result(streamed).outputs[0].rows == 2, "batch Filter/Project lost duplicate rows");
             auto hashed = streamed;
             auto nullable_schema = source_schema; nullable_schema[1].nullable = true;
             LocalPlan nullable_plan; nullable_plan.inputs = {{0,nullable_schema}};
             auto nullable_scan = source_scan; nullable_scan.schema = nullable_schema;
             nullable_plan.nodes = {nullable_scan}; nullable_plan.outputs = {{0,0,true}};
             hashed.local_plan = nullable_plan; hashed.output_ports = {{0,OutputLayout::Hash,3,0,1}};
-            hashed.output_directory = directory / "pipeline-hash";
-            execute_task(hashed, &executor, [&](const TaskInputConsumer &consume) {
-                for (const auto &input : hashed.inputs) consume(input);
-            });
+            hashed.output_directory = directory / "batch-hash";
+            execute_task(hashed, &executor);
             const auto result = accept_result(hashed); std::string files = "[";
             uint64_t rows = 0;
             for (const auto &output : result.outputs) {
@@ -2311,15 +2266,13 @@ int main(int argc,char **argv) {
                 files += sql_string(output.path.string()); rows += output.rows;
             }
             files += "]";
-            require(result.outputs.size()==3 && rows==4,"pipeline Hash output lost rows or buckets");
+            require(result.outputs.size()==3 && rows==4,"batch Hash output lost rows or buckets");
             const auto actual = "SELECT * FROM read_parquet("+files+")";
             const auto expected = "SELECT * FROM read_parquet("+sql_string(source_file.string())+") UNION ALL SELECT * FROM read_parquet("+sql_string(source_file.string())+")";
             require(executor.query("("+actual+") EXCEPT ALL ("+expected+")").rows==0 &&
                 executor.query("("+expected+") EXCEPT ALL ("+actual+")").rows==0,
-                "pipeline Hash output changed NULL or duplicate values");
-            auto ranged = streamed; ranged.inputs[0].range = ParquetReadRange{0,1};
-            require(!supports_input_pipeline(ranged) && !supports_input_pipeline(task),
-                "pipeline admitted ranges or cross-file Join/aggregate");
+                "batch Hash output changed NULL or duplicate values");
+
         }
         const auto filtered_file = accept_result(source_task).outputs[0].path;
         int64_t filtered_value = 0;
@@ -2351,7 +2304,7 @@ int main(int argc,char **argv) {
         rejected = false;
         for (const auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
             rejected = false;
-            try { execute_task(failing, &executor, {}, mode); } catch (const std::exception &) { rejected = true; }
+            try { execute_task(failing, &executor, mode); } catch (const std::exception &) { rejected = true; }
             require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
         }
         // Wire decoding accepts complete declarations; native binding rejects

@@ -88,7 +88,7 @@ httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET 
 
 `DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；正常原生 LocalPlan 分支当前只记录 prepare/pending/fetch 阶段及诊断，未填写可选类型。Worker 状态进一步保存 failed/detail，不承诺结构化类型端到端保留，也不按文本推断重试。主动取消抛 `Cancelled`。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
 
-正常 LocalPlan 直接构造原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。多输出根分别执行，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表；materialize helper 的 computed 表不代表正常执行主路径。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不提供多根共享执行。
+正常 LocalPlan 直接构造原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。只执行一个指定输出根，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表；materialize helper 的 computed 表不代表正常执行主路径。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不执行多输出任务。
 
 SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为；原生 LocalPlan 和 Parquet 结果流使用 `Submit` + `QueryResultStream`。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
 
@@ -104,11 +104,11 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 计时覆盖实际执行的成功/失败 Attempt。旧 SQL Task 的 `CSPARK_PROFILE_TASKS` 文件收集及 Profile RPC 已退役。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
 
-## 就绪文件消费
+## 输入准备与单输出执行
 
-正常 Worker 入口对多完整文件、单输入/输出端口、仅 Input/Filter/Project 的 LocalPlan 自动采用就绪文件消费。四个槽包含下载中、等待消费和消费中的文件；每个文件成功消费并删除后才重新使用该槽。输入按就绪顺序执行，查询无序结果的重复行和 NULL 语义保持；所有文件共用同一输出端口 writer，最后才发布完整任务清单。任何失败先回收读取线程，再由既有任务清理撤销临时输出和输入。
+Worker 使用有界并行下载准备完整输入，摘要校验通过后再创建计算连接。暂存空间仍按整任务预留；失败或取消按统一输入清理路径回收。任务只有一个执行输出端口，该端口可发布多个 Hash/Range 桶文件；完整桶覆盖、重复行和 NULL 语义保持。旧多输出任务可用于历史解码核对，但提交与执行会明确拒绝。
 
-聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。`Worker.Timings` 与 `Worker.AttemptTimings` 返回类型化计时消息；输入管线的未隐藏等待计入 fetch，文件消费计入 execute，不能将重叠下载与计算耗时直接相加。管线范围与原实现证据见[输入计算管线](../../work-items/input-compute-pipeline.md)。
+`Worker.Timings` 与 `Worker.AttemptTimings` 保留类型化计时消息；fetch 记录输入准备，execute 记录计算及写出，不再提供旧下载/计算流水线。
 
 2.0.0 的兼容计算 profile 显式启用 `legacy_metrics_format=true`，先选 JSON 再设置 `.json` 输出路径，保持现有摘要消费者字段。该上游格式开关已弃用；新格式迁移不在本次升级范围内。升级源码和验证边界见[审计记录](../../work-items/duckdb-2-upgrade-audit.md)。
 

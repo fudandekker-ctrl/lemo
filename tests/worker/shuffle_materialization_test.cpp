@@ -52,7 +52,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     spec.output_ports={{0,OutputLayout::Hash,buckets,0,1}}; spec.output_directory=root/"output";
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot"); depot.start();
     rusage before{},after{}; getrusage(RUSAGE_SELF,&before);
-    const auto write_start=Clock::now(); execute_task(spec,&executor,{},buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
+    const auto write_start=Clock::now(); execute_task(spec,&executor,buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
     const auto manifest=accept_result(spec); const auto write_seconds=seconds(write_start);
     ShuffleMaterializationMetrics metrics;
     const auto publication_start=Clock::now();

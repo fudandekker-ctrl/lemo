@@ -129,7 +129,7 @@ void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
             auto request = task(root,"native-writer-receipt",stage++,std::move(fragment),{},{});
             request.spec.input_ports.clear();
             std::vector<std::string> hashes{"stale receipt"};
-            execute_task(request.spec,&executor,{},mode,&hashes);
+            execute_task(request.spec,&executor,mode,&hashes);
             const auto result = accept_result(request.spec);
             require(hashes.size()==result.outputs.size(),"native writer receipt was not propagated");
             for (size_t i=0;i<hashes.size();++i) {

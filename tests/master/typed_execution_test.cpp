@@ -36,14 +36,12 @@ ExecutionPlan fixture(const std::vector<fs::path> &left, const fs::path &right) 
     Schema source{{17,"k",{},true},{18,"v",{},true}};
     LocalPlan scan; scan.inputs = {{4,source}};
     LocalPlanNode input; input.id=1; input.input_port=4; input.schema=source;
-    LocalPlanNode count; count.id=2; count.kind=LocalNodeKind::Aggregate; count.children={1};
-    count.schema={{99,"rows",{},false}}; count.aggregates={{LocalAggregateKind::CountStar,{}}};
-    scan.nodes={input,count}; scan.outputs={{10,1,true},{11,2,true}};
+    scan.nodes={input}; scan.outputs={{10,1,true}};
     auto a=typed(0,scan); a.exchanges={{20,10,ExchangeKind::Hash,3,17}};
     for (size_t i=0;i<left.size();++i) {
         PlanTask task; task.id=i; task.inputs={{left[i],{}}};
         task.input_ports={{4,{0},PartitionReadKind::Source,0}};
-        task.output_ports={{10,OutputLayout::Hash,3,0,17},{11,OutputLayout::Single,1,0,0}};
+        task.output_ports={{10,OutputLayout::Hash,3,0,17}};
         a.tasks.push_back(task);
     }
     scan.nodes={input}; scan.outputs={{10,1,true}};
@@ -97,12 +95,12 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
 ExecutionPlan diamond_plan(const fs::path &a,const fs::path &b) {
     const Schema schema{{17,"k",{},true},{18,"v",{},true}};
     LocalPlan source;source.inputs={{0,schema}};
-    LocalPlanNode input;input.schema=schema;source.nodes={input};source.outputs={{0,0,true},{9,0,true}};
+    LocalPlanNode input;input.schema=schema;source.nodes={input};source.outputs={{0,0,true}};
     auto producer=typed(0,source);producer.exchanges={{20,0,ExchangeKind::Hash,3,17}};
     for(const auto &file:{a,b}) {
         PlanTask task;task.id=producer.tasks.size();task.inputs={{file,{}}};
         task.input_ports={{0,{0},PartitionReadKind::Source,0}};
-        task.output_ports={{0,OutputLayout::Hash,3,0,17},{9,OutputLayout::Single,1,0,0}};
+        task.output_ports={{0,OutputLayout::Hash,3,0,17}};
         producer.tasks.push_back(task);
     }
     LocalPlan local;local.inputs={{0,schema},{1,schema}};
@@ -134,8 +132,8 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
     auto missing_group=diamond;missing_group.stages.back().tasks.front().input_ports.back().read_group.reset();
     bool rejected=false;try{validate_plan(missing_group);}catch(const std::exception &){rejected=true;}
     require(rejected,"incomplete cloned dependency accepted");
-    const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
-    require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
+    const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.id==0;});
+    require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost shared producer partitions");
     const auto wire=encode_plan(diamond,"diamond");
     require(encode_plan(decode_plan(wire,"diamond"),"diamond")==wire,"diamond roundtrip changed shared dependencies");
     for(bool loss:{false,true}) {
@@ -476,7 +474,7 @@ int main(int argc, char **argv) {
             const auto actual="SELECT * FROM read_parquet("+sql_string(union_result.string())+")";
             require(db.query("("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")").rows==0,"Union empty branches changed the complete input bag");
         }
-        std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, live loss handling and memory state\n";
+        std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, complete bucket outputs, Join/aggregate, live loss handling and memory state\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<" root="<<root<<'\n';return 1;}
     fs::remove_all(root);
 }
