@@ -20,9 +20,9 @@ void check_columns(const Columns &columns) {
     for (const auto &column : columns) {
         require(bool(column.value), "zero ValueId");
         require(column.type.IsComplete(), "invalid/incomplete value type");
-        require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::RowWitness),
+        require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
-        if (column.role == ValueRole::AggregateState)
+        if (column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue)
             require(column.type.id() == duckdb::LogicalTypeId::BLOB, "aggregate state wire type must be BLOB");
     }
 }
@@ -49,7 +49,7 @@ void check_keys(const PhysicalKey &keys, const NodeDescription &node) {
 void check_order(const SortKeys &keys, const NodeDescription &node) {
     for (const auto &key : keys) {
         const auto &column = check_ref(key.value, node);
-        require(column.role != ValueRole::AggregateState, "aggregate state is not an ordering key");
+        require(column.role != ValueRole::AggregateState && column.role != ValueRole::NativeValue, "encoded native value is not an ordering key");
         require(same_comparison(key.comparison, column.comparison), "sort comparison domain mismatch");
     }
 }

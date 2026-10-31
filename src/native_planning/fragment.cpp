@@ -548,9 +548,20 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
             static_cast<uint32_t>(column.GetPrimaryIndex())};
     }
     if (op.type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
-        const auto &expr = *op.expressions.at(index);
-        if (expr.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return {};
-        const auto &ref = expr.Cast<d::BoundColumnRefExpression>();
+        const d::Expression *expr = op.expressions.at(index).get();
+        // Exact wide-integer envelopes are canonical for a fixed type/build.
+        // Equal decoded keys therefore share one wire Hash bucket. This is an
+        // equality proof, not an order or native-hash identity proof.
+        if(expr->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
+            const auto &call=expr->Cast<d::BoundFunctionExpression>();
+            if(call.Function().GetName().GetIdentifierName()!=native_value_unpack ||
+                call.GetChildren().size()!=2 || !native_value_codec_type(call.GetReturnType()) ||
+                call.GetReturnType().IsAggregateState() || call.GetChildren()[0]->GetReturnType()!=d::LogicalType::BLOB)
+                return {};
+            expr=call.GetChildren()[0].get();
+        }
+        if (expr->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return {};
+        const auto &ref = expr->Cast<d::BoundColumnRefExpression>();
         if (ref.Depth()) return {};
         binding = ref.Binding();
     } else if (op.type != d::LogicalOperatorType::LOGICAL_FILTER) return {};
@@ -729,6 +740,26 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         result.keys.push_back(*key);
     }
     return result;
+}
+// A logical aggregate owns complete groups even if its result is a state.
+// Only an explicitly selected distributed Partial phase may relax that domain.
+std::optional<NativePartitionContract> complete_export_contract(d::LogicalOperator &root) {
+    auto *op=&root;
+    while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) &&
+        op->children.size()==1)op=op->children[0].get();
+    if(!native_partial_aggregate(*op))return {};
+    auto &aggregate=op->Cast<d::LogicalAggregate>();
+    if(aggregate.groups.empty())return NativePartitionContract{};
+    const auto &group=*aggregate.groups.front();
+    if(group.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
+        group.Cast<d::BoundColumnRefExpression>().Depth())return {};
+    const auto &type=group.GetReturnType();
+    if(!native_join_hash_type(type,true) && !(native_value_codec_type(type) && !type.IsAggregateState()))return {};
+    std::vector<uint32_t> ports;
+    if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
+    const auto key=source_key(*op->children[0],group.Cast<d::BoundColumnRefExpression>().Binding());
+    if(!key)return {};
+    return NativePartitionContract{NativePartitionScope::HashAggregate,{*key}};
 }
 NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadcastJoin roles) {
     auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
@@ -949,6 +980,16 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
 }
 
 NativeFragment serialize_native_fragment(d::Connection &connection,NativeLogicalPlan &plan) {return serialize_fragment(connection,plan,{});}
+NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    auto result=serialize_native_fragment(connection,plan);
+    if(result.partitioning && result.partitioning->scope==NativePartitionScope::PartialAggregate) {
+        const auto complete=complete_export_contract(*plan.root);
+        require(bool(complete),"complete state export has no proven grouping domain");
+        result.partitioning=*complete;
+    }
+    return result;
+}
+
 NativeFragment serialize_native_hash_lineage_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     require(result.partitioning && (result.partitioning->scope==NativePartitionScope::RowLocal ||
@@ -1047,6 +1088,12 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root,fragment.join_keys);
+        if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
+            (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
+            const auto complete=complete_export_contract(*root);
+            require(bool(complete),"complete state export has no proven grouping domain");
+            actual_partition=*complete;
+        }
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
             require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");

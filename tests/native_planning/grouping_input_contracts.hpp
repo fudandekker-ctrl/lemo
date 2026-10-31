@@ -41,8 +41,10 @@ inline void verify_grouping_input_contracts(const TableCatalog &tables) {
         inspect(*logical.root);
         if (!string_keys) check(mark&&chunk,"long IN fixture did not retain native MARK/CHUNK_GET semantics");
         else check(compressed,"channel fixture did not retain native UHUGEINT compression");
-        bool grouped=false,closed=false;
+        bool grouped=false,closed=false,cascade=false;
         for (const auto &entry:build.plan.plan().nodes()) {
+            for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
+                cascade |= column.role==p::ValueRole::AggregateState;
             if (entry.second->kind()==p::PhysicalNodeKind::SingleRegion) {
                 const auto &spec=dynamic_cast<const p::SingleRegionNode &>(*entry.second).parameters();
                 closed=closed || std::find(spec.semantic_families.begin(),spec.semantic_families.end(),
@@ -63,7 +65,7 @@ inline void verify_grouping_input_contracts(const TableCatalog &tables) {
                     "private compressed channel escaped as a grouping input type");
             }
         }
-        check(grouped && (string_keys || closed),"private native grouping input was not explicitly closed");
+        check((grouped && (string_keys || closed)) || cascade,"grouping has neither an explicit kernel nor a typed state cascade");
         auto prepared=p::prepare_physical_plan(std::move(build.plan));
         auto partitions=p::lower_physical_partitions(prepared);
         bool checked=false;
@@ -74,6 +76,10 @@ inline void verify_grouping_input_contracts(const TableCatalog &tables) {
                 catch (const std::invalid_argument &) { rejected=true; }
                 check(rejected,"grouping boundary accepted changed computation or slot identity");
             };
+            if(cascade && !request.node.regions.empty() && std::any_of(request.node.outputs.front().columns.begin(),
+                    request.node.outputs.front().columns.end(),[](const auto &column){return column.role==p::ValueRole::AggregateState;})) {
+                auto forged=request;forged.selected_node.reset();reject(forged);checked=true;
+            }
             if (request.kind==p::PhysicalNodeKind::SingleRegion) {
                 const auto &node=dynamic_cast<const p::SingleRegionNode &>(*request.selected_node);
                 if (std::find(node.parameters().semantic_families.begin(),node.parameters().semantic_families.end(),

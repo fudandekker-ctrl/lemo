@@ -104,7 +104,7 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 
 | 类型 | 暂缓原因 | 重新启动前必须补齐 |
 |---|---|---|
-| HUGEINT / UHUGEINT | 默认Parquet往返变DOUBLE；最大值失真。完整值域还需要39位，而公共Decimal上限38位 | 精确大整数公共表示、无损中间存储和PG结果/参数映射，不能借DOUBLE或截到Decimal38 |
+| HUGEINT / UHUGEINT | 默认 Parquet 往返变 DOUBLE；公共 Decimal 上限38位。HUGEINT/UHUGEINT 已有内部精确值信封及等值分组证明 | 公共表示、完整运算/排序键能力与 PG 结果/参数映射仍须单独补齐；内部信封见[物理计划](physical-plan.md#内部宽整数与已展开-groupingsets)，不能借 DOUBLE 或截到 Decimal38 |
 | BIGNUM / VARINT | Parquet变VARCHAR，公共类型没有变长大整数及其范围/资源合同 | 独立类型身份、精确编码、PG表示和算术/比较能力；不能仅保留十进制显示串 |
 | BIT | Parquet变VARCHAR，位串身份及长度合同丢失 | 无损存储元信息、PG varbit/长度映射和比较/Hash规则 |
 | INTERVAL | 1微秒经当前Parquet写读变成零 | 无损月/日/微秒三分量表示及PG映射；确认比较/Hash归一化和时间算术，不用固定秒数替代月份 |

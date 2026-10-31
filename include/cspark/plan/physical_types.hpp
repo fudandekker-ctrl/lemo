@@ -59,7 +59,7 @@ struct ComparisonSemantics {
     bool nulls_equal = false;
     bool nans_equal = false;
 };
-enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata, RowWitness };
+enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata, RowWitness, NativeValue };
 struct PhysicalColumn {
     ValueId value;
     std::string name;

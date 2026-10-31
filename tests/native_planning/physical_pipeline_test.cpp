@@ -371,7 +371,14 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
         // would then cross that control edge, which remains unsupported.
         rejected=std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT")==0;
     }
-    check(rejected,"finite grouped finalization lost its error-demand guard");
+    if(!rejected) {
+        auto finite_build=build_native_physical_query(finite,tables,options);
+        bool typed_control=false;
+        for(const auto &entry:finite_build.plan.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::Limit)
+            for(const auto &column:entry.second->inputs().front().columns)
+                typed_control |= column.role==p::ValueRole::NativeValue;
+        check(typed_control,"finite grouped finalization has neither a demand guard nor an exact wide-value control edge");
+    }
     // Native wide types may remain in PP; the explicit state selection must
     // still be rejected when an unsupported value would enter a Task edge.
     NativePlanningOptions states; states.state_aggregates=true; rejected=false;
@@ -483,39 +490,28 @@ NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::st
 void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &tables) {
     namespace p=physical;
     auto build=build_native_physical_query(query,tables);
-    size_t closures=0;
-    for (const auto &entry:build.plan.plan().nodes()) {
-        if (entry.second->kind()!=p::PhysicalNodeKind::SingleRegion) continue;
-        const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
-        if (node.parameters().semantic_families!=std::vector<std::string>{"compressed_aggregate"}) continue;
-        ++closures;
-        check(node.inputs().size()==1,"compressed aggregate did not retain one business input");
-        check(node.inputs()[0].columns[0].type==duckdb::LogicalType::VARCHAR &&
-            node.outputs()[0].columns[0].type==duckdb::LogicalType::VARCHAR,"compressed string escaped the region boundary");
+    bool typed=false;
+    for(const auto &entry:build.plan.plan().nodes()) {
+        if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion)
+            check(dynamic_cast<const p::SingleRegionNode &>(*entry.second).parameters().semantic_families!=
+                std::vector<std::string>{"compressed_aggregate"},"compressed aggregate forced Single");
+        for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
+            typed |= column.role==p::ValueRole::NativeValue;
     }
-    check(closures==1,"ordinary compressed aggregate was not closed at its restore boundary");
+    check(typed,"compressed keys did not exercise native value transport");
     auto prepared=p::prepare_physical_plan(std::move(build.plan));
     auto partitions=p::lower_physical_partitions(prepared);
+    bool checked=false;
     p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
-        if (request.kind==p::PhysicalNodeKind::SingleRegion && request.selected_node) {
-            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*request.selected_node);
-            if (node.parameters().semantic_families==std::vector<std::string>{"compressed_aggregate"}) {
-                check(partitions.output({node.id(),0}).partitions==std::vector<uint32_t>{0},
-                    "compressed aggregate lost complete input semantics");
-                auto forged=request; forged.selected_node.reset(); bool rejected=false;
-                try { (void)encode_native_region(*build.session,forged); }
-                catch (const p::InvalidPhysicalPlan &) { rejected=true; }
-                check(rejected,"compressed aggregate accepted a missing computation snapshot");
-                auto spec=node.parameters(); spec.closure_reason+=" forged";
-                forged=request; forged.selected_node=std::make_shared<p::SingleRegionNode>(node.description(),spec);
-                rejected=false;
-                try { (void)encode_native_region(*build.session,forged); }
-                catch (const p::InvalidPhysicalPlan &) { rejected=true; }
-                check(rejected,"compressed aggregate accepted a changed computation proof");
-            }
+        if(request.kind==p::PhysicalNodeKind::CompleteAggregate) {
+            check(request.partition_keys.size()==1,"wide grouping key lost its Hash requirement");
+            auto forged=request;forged.selected_node.reset();bool rejected=false;
+            try{(void)encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+            check(rejected,"compressed aggregate accepted a missing computation snapshot");checked=true;
         }
         return encode_native_region(*build.session,request);
     });
+    check(checked,"compressed aggregate did not retain its normal aggregation contract");
 }
 
 void verify_nested_grouping_states(const TableCatalog &tables) {
@@ -737,8 +733,10 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
         block.aggregates={{"sum",{TypeKind::Double},{cast_expression(test::query_column(query,2,"v"),{TypeKind::Double})}}};
         test::query_outputs(query,{{"key",key},{"total",test::aggregate_reference({TypeKind::Double},1)}});
         auto build=build_native_physical_query(query,tables);
-        bool join=false,grouped=false;
+        bool join=false,grouped=false,cascade=false;
         for(const auto &entry:build.plan.plan().nodes()) {
+            for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
+                cascade |= column.role==p::ValueRole::AggregateState;
             join=join||entry.second->kind()==p::PhysicalNodeKind::HashPartitionedJoin;
             if(entry.second->kind()==p::PhysicalNodeKind::GroupingSetsAggregate) {
                 const auto &node=dynamic_cast<const p::GroupingSetsAggregateNode &>(*entry.second);
@@ -749,7 +747,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
                     "GroupingSets bound key does not match materialized input");grouped=true;
             }
         }
-        check(join&&grouped,"GroupingSets swallowed its Join input instead of compiling PP");
+        check(join&&(grouped||cascade),"GroupingSets lost its independently compiled Join input or aggregate cascade");
         auto prepared=p::prepare_physical_plan(std::move(build.plan));auto partitions=p::lower_physical_partitions(prepared);
         p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){
             if(request.kind==p::PhysicalNodeKind::GroupingSetsAggregate) {
@@ -793,8 +791,10 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
         outer.output_schema={{1,"k",key->type,true},{2,"total",{TypeKind::Double},true}};
         query.native_blocks.push_back(outer);query.native_root=query.native_blocks.size();
         auto build=build_native_physical_query(query,tables);
-        bool grouped=false;
-        for(const auto &entry:build.plan.plan().nodes())
+        bool grouped=false,cascade=false;
+        for(const auto &entry:build.plan.plan().nodes()) {
+            for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
+                cascade |= column.role==p::ValueRole::AggregateState;
             if(entry.second->kind()==p::PhysicalNodeKind::GroupingSetsAggregate) {
                 const auto &node=dynamic_cast<const p::GroupingSetsAggregateNode &>(*entry.second);
                 check(node.inputs().size()==1 && node.parameters().sets==outer.grouping_sets,
@@ -805,7 +805,8 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
                     "private grouping input key has no exact boundary identity");
                 grouped=true;
             }
-        check(grouped,"private complete input has no GroupingSets boundary");
+        }
+        check(grouped||cascade,"grouping input has neither a residual GroupingSets kernel nor a typed cascade");
         auto prepared=p::prepare_physical_plan(std::move(build.plan));
         auto partitions=p::lower_physical_partitions(prepared);
         p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
@@ -856,7 +857,20 @@ void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &table
     auto build = build_native_physical_query(query,tables);
     const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
         [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::GroupingSetsAggregate; });
-    check(found != build.plan.plan().nodes().end(), "GroupingSets fixture has no physical aggregate");
+    if(found==build.plan.plan().nodes().end()) {
+        auto prepared=p::prepare_physical_plan(std::move(build.plan));
+        auto partitions=p::lower_physical_partitions(prepared);bool checked=false;
+        p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+            if(!request.aggregate_states.empty()) {
+                auto forged=request;forged.aggregate_states.front().codec+=" forged";bool rejected=false;
+                try{(void)encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"GroupingSets cascade accepted a changed state signature");checked=true;
+            }
+            return encode_native_region(*build.session,request);
+        });
+        check(checked,"GroupingSets fixture has neither a residual kernel nor a checked state cascade");
+        return;
+    }
     const auto &node = dynamic_cast<const p::GroupingSetsAggregateNode &>(*found->second);
     auto spec = node.parameters();
     check(!spec.sets.empty(), "GroupingSets fixture has no declared occurrences");
@@ -2143,7 +2157,25 @@ int main() {
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);
         test::state_codec_contracts::aggregate_state_contracts();
+        test::state_codec_contracts::wide_integer_contracts();
         std::vector<Scenario> scenarios;
+        // One finest group spans both source files. Exporting its state must
+        // not emit one independently finalized row per source partition.
+        auto rollup_boundary=aggregate_query(tables.at("l"),true);
+        rollup_boundary.native_blocks[0].grouping_sets={{0},{},{0}};
+        {
+            auto built=build_native_physical_query(rollup_boundary,tables);
+            bool state=false;
+            for(const auto &entry:built.plan.plan().nodes()) {
+                check(entry.second->kind()!=physical::PhysicalNodeKind::PartialAggregate,
+                    "logical GroupingSets export was mistaken for distributed Partial");
+                for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
+                    state |= column.role==physical::ValueRole::AggregateState;
+            }
+            check(state,"multi-file grouping fixture did not exercise native state export");
+        }
+        scenarios.push_back({"state_export_complete_groups_across_files",rollup_boundary,
+            "SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY GROUPING SETS ((k),(),(k))"});
         const auto partial_fact=root/"partial fact.parquet",partial_dim=root/"partial dim.parquet";
         const auto partial_fact_b=root/"partial fact b.parquet",partial_empty=root/"partial empty.parquet";
         const std::string partial_rows="SELECT CASE WHEN i%997=0 THEN NULL ELSE (i%1000)::BIGINT END k, "

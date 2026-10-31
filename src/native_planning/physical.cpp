@@ -97,15 +97,16 @@ void check_materialized_types(const d::vector<d::LogicalType> &types) {
 // Private states have a typed native identity but a codec envelope on task wires.
 d::vector<d::LogicalType> boundary_types(d::LogicalOperator &op) {
     auto types = op.types;
-    for (auto &type : types) if (type.IsAggregateState()) type = d::LogicalType::BLOB;
+    for (auto &type : types) if (native_value_codec_type(type)) type = d::LogicalType::BLOB;
     return types;
 }
 p::ValueRole boundary_role(const d::LogicalType &type) {
-    return type.IsAggregateState() ? p::ValueRole::AggregateState : p::ValueRole::Business;
+    return type.IsAggregateState() ? p::ValueRole::AggregateState :
+        native_value_codec_type(type) ? p::ValueRole::NativeValue : p::ValueRole::Business;
 }
 p::ComparisonSemantics comparison(const d::LogicalType &type) {
     p::ComparisonSemantics result;
-    result.domain = "duckdb-v2.0.0:" + (type.IsAggregateState() ? native_state_type_identity(type) : type.ToString());
+    result.domain = "duckdb-v2.0.0:" + (native_value_codec_type(type) ? native_value_type_identity(type) : type.ToString());
     if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
     result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
     return result;
@@ -507,7 +508,8 @@ struct NativePlanningSession::Impl {
             if (!grouping_sets && !aggregate_spec.groups.empty()) {
                 const auto &key = aggregate_spec.groups.front();
                 const auto &native_type = op.children.front()->types[key.ordinal];
-                if (!native_join_hash_type(native_type, true)) unavailable("group hash type");
+                if (!native_join_hash_type(native_type, true) &&
+                    !(native_value_codec_type(native_type) && !native_type.IsAggregateState())) unavailable("group hash type");
                 aggregate_spec.hash = hash(draft.plan().output(key.output).columns[key.ordinal]);
             }
         } else columns = inherited_columns(op, parents, draft);
@@ -579,9 +581,6 @@ struct NativePlanningSession::Impl {
                 for (size_t i = 0; i < aggregate.groups.size(); ++i)
                     spec.synthetic_null_outputs.push_back(description.outputs.front().columns[i].value);
                 node = std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec));
-            } else if (native_partial_aggregate(op)) {
-                description.inputs.front().domain = p::ConsumptionDomain::PerPartition;
-                node = std::make_unique<p::PartialAggregateNode>(description, std::move(aggregate_spec));
             } else {
                 description.inputs.front().domain = aggregate_spec.groups.empty() ?
                     p::ConsumptionDomain::Complete : p::ConsumptionDomain::CoPartitioned;
@@ -1116,7 +1115,7 @@ struct NativePlanningSession::Impl {
             building_closed_grouping = false;
             return result;
         }
-        if (auto private_state = build_private_states(op, draft, path)) return *private_state;
+        // Optimizer-generated state cascades use ordinary typed PP boundaries.
         const auto demand = evaluation.outputs.find(&op);
         if (!state_aggregates && demand != evaluation.outputs.end() &&
             demand->second.kind == native_query_detail::DemandKind::Complete &&
@@ -1126,8 +1125,6 @@ struct NativePlanningSession::Impl {
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, true);
         if (!state_aggregates && grouped_aggregate_finalize_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, true);
-        if (compressed_aggregate_family(op))
-            return closed_subquery(op, draft, path, nullptr, false, false, false, true);
         if (evaluation.closures.count(&op)) {
             if (!evaluation_closure(op))
                 unavailable("evaluation demand cannot be closed at this materialization boundary");
@@ -1433,7 +1430,7 @@ struct NativePlanningSession::Impl {
             case p::PhysicalNodeKind::Limit: supported = actual == d::LogicalOperatorType::LOGICAL_LIMIT; break;
             default: break;
             }
-            if (!supported) unavailable("selected node/region kind is not connected");
+            if (!supported) unavailable("selected node/region kind is not connected: kind=" + std::to_string(static_cast<unsigned>(request.kind)) + " native=" + body.root->GetName());
         } else if (request.kind != p::PhysicalNodeKind::Exchange && request.kind != p::PhysicalNodeKind::UnionAll && request.kind != p::PhysicalNodeKind::SharedBoundary && request.kind != p::PhysicalNodeKind::SharedRead &&
                    !(request.kind == p::PhysicalNodeKind::Sort && request.synthetic_order))
             unavailable("fragment request has no connected computation region");
@@ -1514,13 +1511,13 @@ struct NativePlanningSession::Impl {
                                 b.port == input.port && b.value.value == value.value; });
                         if (frozen != info.bindings.end()) {
                             const auto &type = info.inputs.at(side).proxy.types.at(frozen->ordinal);
-                            if (type.IsAggregateState()) {
-                                require(value.role == p::ValueRole::AggregateState && value.type.id() == d::LogicalTypeId::BLOB &&
+                            if (native_value_codec_type(type)) {
+                                require(value.role == boundary_role(type) && value.type.id() == d::LogicalTypeId::BLOB &&
                                     value.comparison.domain == comparison(type).domain, "state input signature differs");
                                 d::vector<d::unique_ptr<d::ParsedExpression>> args;
                                 args.push_back(std::move(column));
                                 args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(type)));
-                                column = state_function(native_state_unpack, std::move(args));
+                                column = state_function(type.IsAggregateState()?native_state_unpack:native_value_unpack, std::move(args));
                             }
                         }
                     }
@@ -1748,7 +1745,7 @@ struct NativePlanningSession::Impl {
         // Encode only at the materialization boundary; state-valued expressions
         // inside the region retain DuckDB's original type and combine semantics.
         if (std::any_of(body.root->types.begin(), body.root->types.end(),
-                [](const d::LogicalType &type) { return type.IsAggregateState(); })) {
+                [](const d::LogicalType &type) { return native_value_codec_type(type); })) {
             register_native_state_functions(*connection);
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
@@ -1759,12 +1756,15 @@ struct NativePlanningSession::Impl {
                 d::vector<d::unique_ptr<d::Expression>> expressions;
                 for (size_t i = 0; i < bindings.size(); ++i) {
                     d::unique_ptr<d::Expression> expression = d::make_uniq<d::BoundColumnRefExpression>(body.root->types[i], bindings[i]);
-                    if (body.root->types[i].IsAggregateState()) {
-                        require(!request.public_result && request.node.outputs.front().columns.at(i).role == p::ValueRole::AggregateState,
+                    if (native_value_codec_type(body.root->types[i])) {
+                        require(!request.public_result && request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]),
                             "private aggregate state cannot be a public result");
                         d::vector<d::unique_ptr<d::Expression>> args; args.push_back(std::move(expression));
                         d::ErrorData error;
-                        expression = functions.BindScalarFunction(pack, std::move(args), error, false, binder.get());
+                        auto &codec=body.root->types[i].IsAggregateState()?pack:
+                            d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
+                                d::QualifiedName("system","main",d::Identifier(native_value_pack)));
+                        expression = functions.BindScalarFunction(codec, std::move(args), error, false, binder.get());
                         if (!expression) error.Throw();
                     }
                     expressions.push_back(std::move(expression));
@@ -1811,6 +1811,8 @@ struct NativePlanningSession::Impl {
             if (request.kind == p::PhysicalNodeKind::TopN)
                 return serialize_native_topn_fragment(encoding_connection, body, NativeTopNRole::Global);
             if (request.hash_lineage) return serialize_native_hash_lineage_fragment(encoding_connection, body);
+            if (request.kind == p::PhysicalNodeKind::CompleteAggregate)
+                return serialize_native_complete_aggregate_fragment(encoding_connection,body);
             if (!request.broadcast) return serialize_native_fragment(encoding_connection, body);
             auto native_port = [&](uint32_t physical) {
                 const auto port = std::find_if(result.ports.begin(), result.ports.end(),
@@ -1919,7 +1921,10 @@ struct NativePlanningSession::Impl {
                 // The PG result description is an actual encoding boundary.
                 // Reject an unrepresentable native result before comparing its
                 // public signature; never coerce HUGEINT into a nominal Decimal.
-                require(encode_duckdb_type(column.type) == public_schema->at(i).type,
+                // Check the native result before an internal codec can hide
+                // its type behind a BLOB carrier in the physical columns.
+                require(encode_duckdb_type(logical.types.at(i)) == public_schema->at(i).type &&
+                    encode_duckdb_type(column.type) == public_schema->at(i).type,
                     "public output type differs from native region: " + column.name + " actual=" + column.type.ToString() +
                     " expected=" + type_sql(public_schema->at(i).type));
                 if (!public_schema->at(i).nullable && column.nullable)
@@ -2024,7 +2029,15 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     statement->node = native_query_detail::build_query(*state.connection, query);
     state.logical = plan_native_query(*state.connection, std::move(statement));
     const auto &root_block = query.native_blocks.at(query.native_root - 1);
-    if (!root_block.grouping_sets.empty()) state.closed_grouping = root_block;
+    bool native_grouping_sets=false;
+    std::function<void(d::LogicalOperator &)> grouping=[&](d::LogicalOperator &op) {
+        if(op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)
+            native_grouping_sets |= op.Cast<d::LogicalAggregate>().grouping_sets.size()>1;
+        for(auto &child:op.children)grouping(*child);
+    };
+    grouping(*state.logical.root);
+    // A rewritten cascade is already an ordinary CTE/aggregate/Union graph.
+    if (!root_block.grouping_sets.empty() && native_grouping_sets) state.closed_grouping = root_block;
     auto plan = state.finish(&root_block.output_schema);
     return {std::move(session), std::move(plan)};
 }

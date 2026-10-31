@@ -8,7 +8,7 @@
 
 公共类型仍为 19 种；协议版本由[执行计划](../reference/protocols/execution-plan.md)和[Task/片段](../reference/protocols/task.md)维护。旧 BoundPlan、直接 Stage 分派、自动 partial/final、Exchange 复用和局部 TopN 候选的历史记录不代表已恢复到新链。完整物理节点实现清单及运行证据入口见[物理计划当前边界](../design/physical-plan.md#当前实现与验证边界)。
 
-现有原生聚合状态现可经普通 PP/Exchange/SharedRead 的版本化 BLOB codec 传输，完整类型身份与阶段分布合同见[聚合状态边界](../design/physical-plan.md#通用聚合状态物化边界)。当前 SF 0.01 原始 TPC-DS 99 条观测为 **96 条完整匹配**，其中 Q64/Q72 已在默认 20 秒通过；Q14 的 GroupingSets 输入域、Q17/Q29 的 HUGEINT 中间边界仍拒绝。未新增优化规则或 AQE。
+原生聚合状态与内部 HUGEINT/UHUGEINT 可经普通 PP/Exchange/SharedRead 的版本化 BLOB codec 无损传输；宽整数不成为公共业务类型；仅以规范编码证明等值分组 Hash，不按信封排序。已展开的 GroupingSets 走正常 CTE/聚合/Union，不选旧状态/字符串压缩 Single builder。当前本机双 Worker、SF 0.01、默认 20 秒、AQE 关闭的原始 TPC-DS **99/99 结果匹配**。完整身份、native-2 构建门槛、验证制品边界与逐查询证据见[状态和内部宽整数](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。未新增优化规则或 AQE。
 
 默认 PG 路径已通过读取/过滤/投影、Inner/Cross/非等值 Join、SUM DOUBLE 分组/全局及空输入、排序/TopN/Limit、VALUES、受控整数生成器、DISTINCT/DISTINCT ON、Union/Intersect/Except、非递归物化 CTE、代表 Window 和封闭 Scalar/Exists/NotIn 的真实 SQL 验证。多行 scalar 保留原生错误；GroupingSets 的单直接来源/直接键场景保留重复集合、GROUPING 和 COUNT 语义。代表性通过不授权任意类型、函数或作用域组合。
 

@@ -72,6 +72,16 @@ inline void audit_native_optimizer_inputs(const std::filesystem::path &manifest)
             out<<"BEFORE\n"<<planner.plan->ToString()<<"\n";
             planner.Optimize();
             out<<"AFTER\n"<<planner.plan->ToString()<<"\n";
+            std::function<void(d::LogicalOperator &,std::string)> typed=[&](d::LogicalOperator &node,std::string path) {
+                out<<"NODE "<<path<<" "<<node.GetName()<<" TYPES";
+                for(const auto &type:node.types)out<<" ["<<type.ToString()<<"]";
+                out<<'\n';
+                d::LogicalOperatorVisitor::EnumerateExpressions(node,[&](d::unique_ptr<d::Expression> *expression) {
+                    out<<" EXPR "<<(*expression)->ToString()<<" TYPE "<<(*expression)->GetReturnType().ToString()<<'\n';
+                });
+                for(size_t i=0;i<node.children.size();++i)typed(*node.children[i],path+"/"+std::to_string(i));
+            };
+            typed(*planner.plan,"root");
             std::function<std::string(d::LogicalOperator &)> inspect=[&](d::LogicalOperator &node) {
                 std::vector<std::string> children;
                 for(auto &child:node.children)children.push_back(inspect(*child));

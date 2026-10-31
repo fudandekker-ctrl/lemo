@@ -123,11 +123,15 @@ Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍
 HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE 聚合重新推导
 作用域，不能用普通最终标量聚合冒充局部状态。
 
+STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），发送和接收端均由真实聚合组键/输入来源证明完整域；显式 Partial/Merge/Final 才沿 PartialAggregate 作用域执行。该语义修正与新值 codec 同属 native-2 构建，未新增 Task 字段或优化规则。
+
 公共 Schema 的状态列为 BLOB，组键仍保留原类型。状态值以
 `CSPARK_STATE_1:`、固定 `native_fragment_build_id` 和分隔符开头，之后为 DuckDB
 BinarySerializer 编码的状态类型签名及值。单状态序列化体上限 8 MiB；解码核对版本/构建、
 大小、类型签名、值类型和完整消费，拒绝 NULL 信封、尾随字节和错配函数/类型。
 NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
+
+内部 HUGEINT/UHUGEINT 另用 `cspark_native_value_pack_v1/unpack_v1`、`CSPARK_VALUE_1:` 和相同的完整类型/值序列化校验；PP 标为 NativeValue，不冒充 AggregateState 或公共 BLOB。沿已有 codec 片段标记和字段传输，原生构建身份升为 `cspark-native-2`；native-1 Worker 在执行前因 build 不符拒绝。它不开放公共宽整数/PG 映射。对固定宽整数类型，规范信封相等当且仅当原生值相等（含有类型 NULL），可用现有 BLOB Hash 保证等值分组共同定位；消费端仍恢复原生值比较，不宣称 Hash 数值等同原生整数 Hash，亦不允许按信封字节排序。
 
 LP→PP 对 DuckDB 已生成的状态也使用同一信封。PP 的 AggregateState 角色、完整原生类型签名和聚合 Spec 随冻结模板/Stage 请求校验；不把状态视为可比较的业务 BLOB，不允许状态作为分区/排序键或公共结果。纯 Exchange/SharedRead 保持信封，普通计算输入恢复原生类型、输出再封装；纯导出沿现有 PartialAggregate，混合状态与标量输出仍遵循原分组完整域。此交接不新增 Task wire 字段；已有支持状态 codec 的格式/作用域继续校验真实图，其他能力组合不因此自动开放。
 
