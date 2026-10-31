@@ -64,6 +64,8 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 
 `CSPARK_TPCDS_DATASET` 可只读复用已有、摘要与 SF 0.01 均匹配的数据目录；`CSPARK_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
 
+`CSPARK_TPCDS_TELEMETRY=1` 启用既有计时与 Worker 计数采集，并在逐查询执行前保存 `qNN-explain.json`（含 EXPLAIN 错误）及前端 owned 计划。EXPLAIN 成功只证明计划生成；查询失败或取消时，完整 Coordinator 计时可能未导出，需同时检查保留的 master 查询目录中的 `events.log`、`task-timings.log` 和 `materializations.log`。此选项不调整超时、AQE 或查询文本。
+
 入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
 
 ## 并发与资源

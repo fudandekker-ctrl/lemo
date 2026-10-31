@@ -99,6 +99,8 @@ def main():
                         '--scale', '0.01', '--aqe', 'off']
         if os.environ.get('CSPARK_TPCDS_QUERIES'):
             command += ['--queries-dir', os.environ['CSPARK_TPCDS_QUERIES']]
+        if os.environ.get('CSPARK_TPCDS_TELEMETRY') == '1':
+            command += ['--telemetry']
         selected = list(range(1,100))
         if os.environ.get('CSPARK_TPCDS_QUERY_IDS'):
             selected = [int(value) for value in os.environ['CSPARK_TPCDS_QUERY_IDS'].split(',')]

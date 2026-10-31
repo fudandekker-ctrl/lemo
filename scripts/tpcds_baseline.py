@@ -295,6 +295,10 @@ def main():
                 (output / f'q{number:02}-bound.plan').write_text(compiled[0][0])
             row['compile'] = 'rejected' if errors else 'accepted'
             row['errors'] = errors
+            if args.telemetry and not errors:
+                explained, explain_errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + sql)
+                (output / f'q{number:02}-explain.json').write_text(
+                    json.dumps({'rows': explained, 'errors': explain_errors}, ensure_ascii=False, indent=2) + '\n')
             if not errors:
                 known_diagnostics = set(diagnostic_root.iterdir()) if args.telemetry else set()
                 if args.telemetry:

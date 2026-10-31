@@ -485,12 +485,13 @@ public:
     void visit(const UnionAllNode &node, VisitContext &c) override { get(c).union_all(node); }
     void visit(const SingleRegionNode &node, VisitContext &c) override {
         const auto &spec = node.parameters();
-        const bool private_grouping = spec.reason == SingleRegionReason::ClosedNativeRegion &&
+        const bool closed_native = spec.reason == SingleRegionReason::ClosedNativeRegion &&
             (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
-            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"});
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"} ||
+            spec.semantic_families == std::vector<std::string>{"compressed_aggregate"});
         const bool evaluation = spec.reason == SingleRegionReason::ClosedEvaluation &&
             spec.semantic_families == std::vector<std::string>{"evaluation_demand"};
-        if (!private_grouping && !evaluation && (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty()))
+        if (!closed_native && !evaluation && (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty()))
             throw PhysicalCapabilityUnavailable("Stage SingleRegion family is not connected");
         get(c).computation(node);
     }

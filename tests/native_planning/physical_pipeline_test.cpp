@@ -110,6 +110,71 @@ void verify_fragment_local_ports(const TableCatalog &tables) {
     check(repeated,"fragment port fixture did not encode a materialized input");
 }
 
+NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::string &source) {
+    auto query = test::scan_query_fixture(source,tables.at(source));
+    const auto scan = query.native_blocks.front();
+    query.native_blocks.clear();
+    for (const auto &label : {"store_chan01", "catalog_ch02"}) {
+        query.native_blocks.push_back(scan);
+        BoundExpression text{ExpressionKind::TextLiteral,{TypeKind::Varchar},false}; text.name=label;
+        BoundExpression selected{ExpressionKind::Case,{TypeKind::Varchar},true};
+        selected.children={comparison_expression(">",bind_column(1,"s",tables.at(source).schema,"k"),integer_expression(1)),
+            std::make_shared<const BoundExpression>(text),null_expression({TypeKind::Varchar})};
+        auto &branch=query.native_blocks.back();
+        branch.projections={{"channel",std::make_shared<const BoundExpression>(selected)},
+            {"amount",cast_expression(bind_column(1,"s",tables.at(source).schema,"v"),{TypeKind::Double})}};
+        branch.output_schema={{1,"channel",{TypeKind::Varchar},true},{2,"amount",{TypeKind::Double},true}};
+    }
+    const auto schema=query.native_blocks.front().output_schema;
+    NativeQueryBlock combined; combined.kind=NativeQueryKind::UnionAll;
+    combined.left=1; combined.right=2; combined.output_schema=schema; query.native_blocks.push_back(combined);
+    NativeQueryBlock outer; outer.inputs={{0,3,"u",schema}};
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}}}; outer.join_root=1; outer.aggregation=true;
+    const auto channel=bind_column(1,"u",schema,"channel"); outer.groups={channel};
+    outer.aggregates={{"sum",{TypeKind::Double},{bind_column(1,"u",schema,"amount")}}};
+    outer.projections={{"channel",channel},{"total",test::aggregate_reference({TypeKind::Double},1)}};
+    outer.output_schema={{1,"channel",{TypeKind::Varchar},true},{2,"total",{TypeKind::Double},true}};
+    query.native_blocks.push_back(outer); query.native_root=4;
+    return query;
+}
+void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &tables) {
+    namespace p=physical;
+    auto build=build_native_physical_query(query,tables);
+    size_t closures=0;
+    for (const auto &entry:build.plan.plan().nodes()) {
+        if (entry.second->kind()!=p::PhysicalNodeKind::SingleRegion) continue;
+        const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+        if (node.parameters().semantic_families!=std::vector<std::string>{"compressed_aggregate"}) continue;
+        ++closures;
+        check(node.inputs().size()==1,"compressed aggregate did not retain one business input");
+        check(node.inputs()[0].columns[0].type.kind==TypeKind::Varchar &&
+            node.outputs()[0].columns[0].type.kind==TypeKind::Varchar,"compressed string escaped the region boundary");
+    }
+    check(closures==1,"ordinary compressed aggregate was not closed at its restore boundary");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));
+    auto partitions=p::lower_physical_partitions(prepared);
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind==p::PhysicalNodeKind::SingleRegion && request.selected_node) {
+            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*request.selected_node);
+            if (node.parameters().semantic_families==std::vector<std::string>{"compressed_aggregate"}) {
+                check(partitions.output({node.id(),0}).partitions==std::vector<uint32_t>{0},
+                    "compressed aggregate lost complete input semantics");
+                auto forged=request; forged.selected_node.reset(); bool rejected=false;
+                try { (void)encode_native_region(*build.session,forged); }
+                catch (const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"compressed aggregate accepted a missing computation snapshot");
+                auto spec=node.parameters(); spec.closure_reason+=" forged";
+                forged=request; forged.selected_node=std::make_shared<p::SingleRegionNode>(node.description(),spec);
+                rejected=false;
+                try { (void)encode_native_region(*build.session,forged); }
+                catch (const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"compressed aggregate accepted a changed computation proof");
+            }
+        }
+        return encode_native_region(*build.session,request);
+    });
+}
+
 void verify_nested_grouping_states(const TableCatalog &tables) {
     auto query = aggregate_query(tables.at("l"),true);
     auto &inner = query.native_blocks[0]; inner.parent = 2;
@@ -1253,6 +1318,12 @@ int main() {
         test::verify_evaluation_demand_contracts();
         test::verify_grouping_input_contracts(tables);
         verify_nested_grouping_states(tables);
+        auto compressed=compressed_aggregate_query(tables,"l");
+        verify_compressed_aggregate(compressed,tables);
+        scenarios.push_back({"compressed_aggregate",compressed,"SELECT channel,sum(amount) FROM (SELECT CASE WHEN k>1 THEN 'store_chan01' ELSE NULL END channel,v::DOUBLE amount FROM "+left+
+            " UNION ALL SELECT CASE WHEN k>1 THEN 'catalog_ch02' ELSE NULL END,v::DOUBLE FROM "+left+") u GROUP BY channel"});
+        scenarios.push_back({"compressed_aggregate_empty",compressed_aggregate_query(tables,"empty"),
+            "SELECT NULL::VARCHAR channel,NULL::DOUBLE total WHERE false"});
         verify_closed_input_contracts(tables);
         verify_zero_column_row_domains();
         verify_seed_contracts(tables);
@@ -1271,7 +1342,7 @@ int main() {
         try {
             compile_native_query(aggregate_query(tables.at("l"),true,true), tables, 3);
         } catch (const std::invalid_argument &error) {
-            if (std::string(error.what()) != "unsupported native intermediate type: HUGEINT") throw;
+            if (std::string(error.what()).find("unsupported native intermediate type: HUGEINT") != 0) throw;
             hugeint_rejected = true;
         }
         check(hugeint_rejected, "SUM(BIGINT) intermediate capability changed; review this explicit gap");

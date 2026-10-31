@@ -96,6 +96,18 @@ std::vector<DataType> public_types(const d::vector<d::LogicalType> &types) {
     for (const auto &field : schema) result.push_back(field.type);
     return result;
 }
+std::vector<DataType> public_types(d::LogicalOperator &op) {
+    try {
+        return public_types(op.types);
+    } catch (const std::invalid_argument &error) {
+        std::string context = std::string(error.what()) + "; LP boundary=" + op.GetName() + "; outputs=";
+        for (const auto &type : op.types) context += type.ToString() + ",";
+        d::LogicalOperatorVisitor::EnumerateExpressions(op, [&](d::unique_ptr<d::Expression> *expression) {
+            context += "; expression=" + (*expression)->ToString() + " -> " + (*expression)->GetReturnType().ToString();
+        });
+        throw std::invalid_argument(context);
+    }
+}
 p::ComparisonSemantics comparison(const d::LogicalType &type) {
     p::ComparisonSemantics result;
     result.domain = "duckdb-v2.0.0:" + type.ToString();
@@ -221,7 +233,7 @@ struct NativePlanningSession::Impl {
         const auto &definition = found->second;
         const auto &fixed = fixed_sources.at(port);
         const auto bindings = op.GetColumnBindings();
-        const auto types = public_types(op.types);
+        const auto types = public_types(op);
         require(types.size() == bindings.size(), "Source native output dimensions");
         p::Columns columns;
         std::vector<uint32_t> positions;
@@ -459,7 +471,7 @@ struct NativePlanningSession::Impl {
                 if (grouping_sets) column.nullable = true;
                 columns.push_back(std::move(column));
             }
-            const auto types = public_types(op.types);
+            const auto types = public_types(op);
             for (size_t i = 0; i < aggregate.expressions.size(); ++i) {
                 auto &expression = *aggregate.expressions[i];
                 if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE)
@@ -587,7 +599,7 @@ struct NativePlanningSession::Impl {
         const auto &parent_output = draft.plan().output(parent);
         const auto child_bindings = op.children.front()->GetColumnBindings();
         const auto original_bindings = op.GetColumnBindings();
-        const auto types = public_types(op.types);
+        const auto types = public_types(op);
         require(types.size() == original_bindings.size(), "local native output dimensions");
         p::Columns columns;
         for (size_t i = 0; i < types.size(); ++i) {
@@ -640,7 +652,7 @@ struct NativePlanningSession::Impl {
             columns = join_columns(op, parents, draft, op.Cast<d::LogicalAnyJoin>().join_type);
         else if (type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT) columns = inherited_columns(op, parents, draft);
         else {
-            const auto types = public_types(op.types);
+            const auto types = public_types(op);
             for (size_t i = 0; i < types.size(); ++i) {
                 if (type == d::LogicalOperatorType::LOGICAL_WINDOW && i < op.children[0]->types.size())
                     columns.push_back(draft.plan().output(parents[0]).columns.at(i));
@@ -1059,6 +1071,8 @@ struct NativePlanningSession::Impl {
             return result;
         }
         if (auto private_state = build_private_states(op, draft, path)) return *private_state;
+        if (compressed_aggregate_family(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, true);
         if (evaluation.closures.count(&op)) {
             if (!evaluation_closure(op))
                 unavailable("evaluation demand cannot be closed at this materialization boundary");
@@ -1079,7 +1093,7 @@ struct NativePlanningSession::Impl {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
             require(op.children.empty(), "source-free leaf has children");
-            p::Columns columns; const auto types = public_types(op.types);
+            p::Columns columns; const auto types = public_types(op);
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
                 "__seed_" + std::to_string(i), types[i], true, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
                     p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
@@ -1340,6 +1354,8 @@ struct NativePlanningSession::Impl {
                         supported = private_grouping_state_family(*body.root);
                     else if (spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})
                         supported = closed_input(*body.root,true,true,true);
+                    else if (spec.semantic_families == std::vector<std::string>{"compressed_aggregate"})
+                        supported = compressed_aggregate_family(*body.root);
                 }
                 break;
             }
@@ -1583,7 +1599,7 @@ struct NativePlanningSession::Impl {
             result.fragment.sources = std::move(inputs);
         }
         require(bool(body.root) && body.root->types.size() == expected_schema.size(), "encoded output width differs");
-        const auto types = public_types(body.root->types);
+        const auto types = public_types(*body.root);
         body.names.clear(); body.types = body.root->types;
         for (size_t i = 0; i < expected_schema.size(); ++i) {
             require(types[i] == expected_schema[i].type, "encoded output type differs");

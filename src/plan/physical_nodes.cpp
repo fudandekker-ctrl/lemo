@@ -584,9 +584,10 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
             "closed evaluation family is not connected");
     if (spec.reason == SingleRegionReason::ClosedNativeRegion) {
         require((spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
-            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"}),
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"} ||
+            spec.semantic_families == std::vector<std::string>{"compressed_aggregate"}),
             "closed native region family is not connected");
-        require(!node.inputs.empty(), "private grouping-state region has no fixed input domain");
+        require(!node.inputs.empty(), "closed native region has no fixed input domain");
     }
 }
 } // namespace detail

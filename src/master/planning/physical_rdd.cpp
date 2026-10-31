@@ -69,13 +69,14 @@ public:
         const auto &spec = node.parameters();
         if ((spec.reason == SingleRegionReason::ClosedNativeRegion &&
             (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
-            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"})) ||
+            spec.semantic_families == std::vector<std::string>{"grouping_sets_input"} ||
+            spec.semantic_families == std::vector<std::string>{"compressed_aggregate"})) ||
             (spec.reason == SingleRegionReason::ClosedEvaluation &&
             spec.semantic_families == std::vector<std::string>{"evaluation_demand"})) {
             auto &c = get(context);
             for (size_t side = 0; side < node.inputs().size(); ++side)
                 require(c.parent(node,side).partitions == std::vector<uint32_t>{0},
-                    "private grouping-state input is not complete Single");
+                    "closed native region input is not complete Single");
             c.add(node,{0}); return;
         }
         if (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty())

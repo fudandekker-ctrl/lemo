@@ -148,11 +148,91 @@ bool evaluation_closure(d::LogicalOperator &op) {
         !op.HasSideEffects() && !has_order(op) && closed_input(op, true, false, false, true);
 }
 
+// Preserve the upstream compress/aggregate/restore island as one computation.
+// This recognizes an existing LP shape; it does not rewrite expressions or
+// select a different aggregate algorithm. Only business types cross its edges.
+bool compressed_aggregate_family(d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    if (op.type != K::LOGICAL_PROJECTION || op.children.size() != 1) return false;
+    auto &aggregate = *op.children[0];
+    if (aggregate.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || aggregate.children.size() != 1) return false;
+    const auto &groups = aggregate.Cast<d::LogicalAggregate>();
+    if (groups.groups.empty() || !groups.grouping_functions.empty() || groups.grouping_sets.size() > 1) return false;
+    if (!groups.grouping_sets.empty()) {
+        const auto &set = groups.grouping_sets.front();
+        if (set.size() != groups.groups.size()) return false;
+        for (size_t i = 0; i < groups.groups.size(); ++i) if (!set.count(d::ProjectionIndex(i))) return false;
+    }
+    auto &compressed = *aggregate.children[0];
+    if (compressed.type != K::LOGICAL_PROJECTION || compressed.children.size() != 1) return false;
+    try { (void)public_types(op.types); (void)public_types(compressed.children[0]->types); }
+    catch (const std::invalid_argument &) { return false; }
+    // Every private input slot must be produced by native string compression;
+    // ordinary HUGEINT/UHUGEINT calculations are not admitted by this family.
+    const auto input_bindings = compressed.GetColumnBindings();
+    for (size_t i = 0; i < compressed.types.size(); ++i) {
+        if (compressed.types[i] != d::LogicalType::UHUGEINT) continue;
+        const auto &value = *compressed.expressions.at(i);
+        if (value.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION) return false;
+        const auto &call = value.Cast<d::BoundFunctionExpression>();
+        if (d::CMUtils::GetExpressionType(call) != d::CMExpressionType::COMPRESS ||
+            call.GetChildren().size() != 1 || call.GetChildren()[0]->GetReturnType() != d::LogicalType::VARCHAR)
+            return false;
+    }
+    for (const auto &expression : aggregate.expressions) {
+        try { (void)public_types({expression->GetReturnType()}); }
+        catch (const std::invalid_argument &) { return false; }
+    }
+    for (const auto &group : groups.groups) {
+        if (group->GetReturnType() != d::LogicalType::UHUGEINT) continue;
+        if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        const auto &ref = group->Cast<d::BoundColumnRefExpression>();
+        if (ref.Depth() || std::find(input_bindings.begin(),input_bindings.end(),ref.Binding()) == input_bindings.end())
+            return false;
+    }
+    bool compress = false, restore = false, private_type = false, valid = true;
+    for (auto *node : {&op, &aggregate, &compressed}) {
+        for (const auto &type : node->types) {
+            if (type.id() == d::LogicalTypeId::UHUGEINT) private_type = true;
+            else try { (void)public_types({type}); }
+            catch (const std::invalid_argument &) { valid = false; }
+        }
+        d::LogicalOperatorVisitor::EnumerateExpressions(*node, [&](d::unique_ptr<d::Expression> *expression) {
+            if ((*expression)->IsVolatile()) valid = false;
+            // Pinned CM functions can be marked fallible (compression asserts
+            // its statistics in debug builds). Their original calls remain
+            // inside the complete aggregate domain, with no new evaluation.
+            if (node->type == K::LOGICAL_PROJECTION && (*expression)->CanThrow()) {
+                const auto *call = (*expression)->GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION ?
+                    &(*expression)->Cast<d::BoundFunctionExpression>() : nullptr;
+                if (!call || d::CMUtils::GetExpressionType(*call) == d::CMExpressionType::NONE ||
+                    call->GetChildren().size() != 1 ||
+                    call->GetChildren()[0]->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF)
+                    valid = false;
+            }
+            d::ExpressionIterator::EnumerateExpression(*expression, [&](d::Expression &value) {
+                if (value.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION) return;
+                const auto &call = value.Cast<d::BoundFunctionExpression>();
+                const auto kind = d::CMUtils::GetExpressionType(call);
+                if (kind == d::CMExpressionType::COMPRESS && call.GetReturnType() == d::LogicalType::UHUGEINT &&
+                    call.GetChildren().size() == 1 && call.GetChildren()[0]->GetReturnType() == d::LogicalType::VARCHAR)
+                    compress = true;
+                if (kind == d::CMExpressionType::DECOMPRESS && call.GetReturnType() == d::LogicalType::VARCHAR &&
+                    call.GetChildren().size() == 1 && call.GetChildren()[0]->GetReturnType() == d::LogicalType::UHUGEINT)
+                    restore = true;
+            });
+        });
+    }
+    return valid && private_type && compress && restore && closed_input(op, true, true);
+}
+
 p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
                              bool grouping_private_state = false, bool grouping_private_input = false,
-                             bool evaluation_domain = false) {
+                             bool evaluation_domain = false, bool compression_domain = false) {
+    require(!compression_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
+        !evaluation_domain && compressed_aggregate_family(op)), "unproven compressed aggregate domain");
     require(!evaluation_domain || (!grouping && !grouping_private_state && !grouping_private_input && evaluation_closure(op)),
         "unproven evaluation demand closure");
     require(!(grouping_private_state && grouping_private_input) &&
@@ -530,13 +610,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.semantic_families = {"evaluation_demand"};
         auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
         freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
-    } else if(private_grouping) {
+    } else if(private_grouping || compression_domain) {
         p::SingleRegionSpec spec;
         spec.reason=p::SingleRegionReason::ClosedNativeRegion;
         spec.computation=ref;
-        spec.closure_reason=grouping_private_state ? "private native GroupingSets state cascade" :
+        spec.closure_reason=compression_domain ? "native string compression aggregate and restore" :
+            grouping_private_state ? "private native GroupingSets state cascade" :
             "complete native GroupingSets input domain";
-        spec.semantic_families={grouping_private_state ? "grouping_sets_state" : "grouping_sets_input"};
+        spec.semantic_families={compression_domain ? "compressed_aggregate" :
+            grouping_private_state ? "grouping_sets_state" : "grouping_sets_input"};
         auto closed_node=std::make_unique<p::SingleRegionNode>(description,std::move(spec));
         freeze_computation(*closed_node);draft.add_node(std::move(closed_node));
     } else {
