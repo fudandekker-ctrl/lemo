@@ -14,28 +14,20 @@
 
 namespace cspark {
 namespace fs = std::filesystem;
-bool supports_input_pipeline(const TaskSpec &spec) {
-    if (spec.operation != TaskOperation::LocalPlan || !spec.local_plan || spec.inputs.size() < 2 ||
-        spec.input_ports.size() != 1 || spec.output_ports.size() != 1 || spec.table_output || spec.local_plan->inputs.size() != 1 ||
-        spec.local_plan->outputs.size() != 1) return false;
-    for (const auto &input : spec.inputs)
-        if (!input.uri.empty() || input.empty || input.range) return false;
-    return worker_detail::supports_input_pipeline(*spec.local_plan);
-}
-void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline, PartitionWriteMode mode, std::vector<std::string> *hashes) {
+void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes) {
     if (hashes) hashes->clear();
     std::vector<std::string> written_hashes;
     validate_task_spec(spec);
+    if (spec.output_ports.size() != 1) throw std::invalid_argument("task execution requires one output port");
     if (spec.operation != TaskOperation::LocalPlan)
         throw std::invalid_argument("unsupported task operation");
-    if (pipeline && !supports_input_pipeline(spec)) throw std::invalid_argument("task does not support input pipeline");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
         throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
     for (const auto &input : spec.inputs) {
         if (input.uri.rfind("file://", 0) == 0 && !fs::is_regular_file(input.uri.substr(7)))
             throw std::runtime_error("shared local input missing: " + input.uri.substr(7));
-        if (pipeline || !input.uri.empty() || input.empty) continue;
+        if (!input.uri.empty() || input.empty) continue;
         if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes) {
             throw std::runtime_error("task input missing or resized: " + input.path.string());
         }
@@ -108,8 +100,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
             if (spec.native_fragment)
                 manifest.outputs = worker_detail::execute_native_fragment(*spec.native_fragment, bindings,
                     spec.output_ports.front(), executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
-            else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
-                executor, temporary, committed, hdfs, pipeline, spec.table_output, mode, &written_hashes);
+            else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports.front(),
+                executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
         }
         if (hdfs) {
             const auto stats = hdfs->stats();

@@ -1,4 +1,6 @@
-#include "../task_plan_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/sql_execution.hpp"
+#include <limits>
 #include "cspark/worker/worker.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include <duckdb/storage/buffer_manager.hpp>
@@ -38,15 +40,24 @@ int main() {
         // Both connections hold the same temporary names during actual task execution.
         const auto data=root/"input.parquet";
         first->query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+sql_string(data.string())+" (FORMAT PARQUET)");
+        const TableDefinition source({data},raw_schema());
+        auto task_spec=[&](int id, bool fail = false) {
+            auto query=test::scan_query_fixture("worker_input",source);
+            const auto amount=test::query_column(query,1,"amount");
+            test::query_outputs(query,{{"user_id",test::query_column(query,1,"user_id")},
+                {"amount",cast_expression(arithmetic_expression(ExpressionKind::Add,amount,
+                    integer_expression(fail ? std::numeric_limits<int64_t>::max() : id)),DataType{})}});
+            const auto plan=compile_native_query(query,{{"worker_input",source}},1);
+            check(plan.stages.size()==1 && plan.stages.front().tasks.size()==1 &&
+                  plan.stages.front().native_fragment.has_value(),"Worker fixture must compile to one native task");
+            auto spec=plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+                {"local",0,static_cast<uint32_t>(id),0},root/("task-"+std::to_string(id)));
+            for(auto &input:spec.inputs)input.bytes=fs::file_size(input.path);
+            return spec;
+        };
         auto task=[&](int id) {
             auto executor=node.open_task();
-            TaskSpec spec; spec.identity={"local",0,static_cast<uint32_t>(id),0};
-            spec.inputs={{data,fs::file_size(data)}}; spec.output_directory=root/("task-"+std::to_string(id));
-            spec.local_plan=cspark::test::identity_fragment(raw_schema());
-            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema=raw_schema();
-            project.expressions={cspark::test::field(raw_schema()[0]),cast_expression(arithmetic_expression(ExpressionKind::Add,cspark::test::field(raw_schema()[1]),integer_expression(id)),DataType{})};
-            spec.local_plan->nodes.push_back(project);spec.local_plan->outputs[0].node=1;
-            spec.input_ports={{0,{0}}};spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+            auto spec=task_spec(id);
             node.execute(spec,*executor);
             return spec;
         };
@@ -55,9 +66,8 @@ int main() {
         check(scalar(*second,"SELECT amount FROM read_parquet("+sql_string(accept_result(l).outputs[0].path.string())+")")==2 &&
               scalar(*second,"SELECT amount FROM read_parquet("+sql_string(accept_result(r).outputs[0].path.string())+")")==3,"concurrent task results crossed");
         {
-            auto spec=l;
+            auto spec=task_spec(0,true);
             spec.output_directory=root/"failed-task";
-            cspark::test::execution_error(*spec.local_plan);
             auto failing=node.open_task();
             bool failed=false;
             try { node.execute(spec,*failing); } catch (const DuckDBQueryError &) { failed=true; }

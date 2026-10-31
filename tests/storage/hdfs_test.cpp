@@ -1,4 +1,5 @@
-#include "../task_plan_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/storage/hdfs.hpp"
@@ -7,7 +8,6 @@
 #include "cspark/protocol/task.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/table/iceberg_write.hpp"
-#include "cspark/native_planning/task.hpp"
 #include <fstream>
 #include <cstdlib>
 #include <charconv>
@@ -38,11 +38,13 @@ int main(int argc, char **argv) {
             const auto incarnation = client.health();
             cspark::RemoteTask task;
             task.spec.identity = {"hdfs-rpc-cancel", 0, 0, 0};
-            task.spec.operation = cspark::TaskOperation::LocalPlan;
-            task.spec.inputs = {{{}, 0, argv[3]}};
-            task.spec.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
-            task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-            task.spec.output_directory = root / "remote-output";
+            cspark::TableDefinition source({},cspark::raw_schema());source.object_uris={argv[3]};
+            const auto query=cspark::test::scan_query_fixture("hdfs_input",source);
+            const auto plan=cspark::compile_native_query(query,{{"hdfs_input",source}},1);
+            if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1 || !plan.stages.front().native_fragment)
+                throw std::runtime_error("HDFS cancellation fixture must compile to one native task");
+            task.spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+                task.spec.identity,root / "remote-output");
             task.files.resize(1);
             client.submit(incarnation, task);
             const auto marker = root / "cancel-rpc.started";
@@ -144,10 +146,8 @@ int main(int argc, char **argv) {
                 cspark::sql_string(argv[6]) + " (FORMAT PARQUET)");
             return 0;
         }
-        if (std::string(argv[5]) == "task" || std::string(argv[5]) == "cancel-task" ||
-            std::string(argv[5]) == "native-task" || std::string(argv[5]) == "cancel-native-task") {
-            const bool cancel = std::string(argv[5]) == "cancel-task" || std::string(argv[5]) == "cancel-native-task";
-            const bool native = std::string(argv[5]) == "native-task" || std::string(argv[5]) == "cancel-native-task";
+        if (std::string(argv[5]) == "task" || std::string(argv[5]) == "cancel-task") {
+            const bool cancel = std::string(argv[5]) == "cancel-task";
             setenv("CSPARK_HDFS_ENDPOINT", argv[1], 1);
             setenv("CSPARK_HDFS_AUTHORITY", argv[2], 1);
             setenv("CSPARK_HDFS_USER", argv[4], 1);
@@ -161,25 +161,16 @@ int main(int argc, char **argv) {
             spec.operation = cspark::TaskOperation::LocalPlan;
             spec.inputs = {{{}, 0, argv[3]}};
             const cspark::Schema schema{{1,"id",{cspark::TypeKind::BigInt},false},{2,"value",{cspark::TypeKind::BigInt},true}};
-            spec.local_plan=cspark::test::identity_fragment(schema);spec.local_plan->version=20;
-            cspark::LocalPlanNode filter;filter.id=1;filter.kind=cspark::LocalNodeKind::Filter;
-            filter.children={0};filter.schema=schema;
-            filter.predicate=cspark::comparison_expression("=",cspark::scalar_expression("mod",{cspark::test::field(schema[0]),cspark::integer_expression(7)}),cspark::integer_expression(0));
-            spec.local_plan->nodes.push_back(filter);spec.local_plan->outputs[0].node=1;
-            if (native) {
-                duckdb::DuckDB database(nullptr);
-                duckdb::Connection connection(database);
-                const cspark::NativeTaskSource source{1, "hdfs-test", schema};
-                cspark::register_native_fragment_source(connection, cspark::native_source_definition(source));
-                auto statements = connection.ExtractStatements("SELECT id, value FROM " +
-                    cspark::native_source_function(1) + "() WHERE id % 7 = 0");
-                auto plan = cspark::plan_native_query(connection, std::move(statements.at(0)));
-                spec.native_fragment = cspark::native_task_fragment(
-                    cspark::serialize_native_fragment(connection, plan), {source}, schema);
-                spec.local_plan.reset();
-            }
-            spec.input_ports={{native ? 1u : 0u,{0}}};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-            spec.output_directory = root / "output";
+            cspark::TableDefinition source({},schema);source.object_uris={argv[3]};
+            auto query=cspark::test::scan_query_fixture("hdfs_input",source);
+            query.native_blocks[0].filter=cspark::comparison_expression("=",
+                cspark::scalar_expression("mod",{cspark::test::query_column(query,1,"id"),cspark::integer_expression(7)}),
+                cspark::integer_expression(0));
+            const auto plan=cspark::compile_native_query(query,{{"hdfs_input",source}},1);
+            if(plan.stages.size()!=1 || plan.stages.front().tasks.size()!=1 || !plan.stages.front().native_fragment)
+                throw std::runtime_error("HDFS filter fixture must compile to one native task");
+            spec=cspark::plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+                spec.identity,root / "output");
             spec = cspark::decode_task_spec(cspark::encode_task_spec(spec));
             if (spec.inputs[0].uri != argv[3]) throw std::runtime_error("logical HDFS URI lost in protocol");
             cspark::DuckDBExecutor executor((root / "task-spill").string());

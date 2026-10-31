@@ -1,6 +1,7 @@
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
 #include "../task_plan_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include <transport.grpc.pb.h>
@@ -170,8 +171,16 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     cspark::RemoteTask task;
     task.spec.identity = {query, 0, 0, 0};
     task.spec.inputs = {{"/network/input.parquet", file.bytes}};
-    task.spec.local_plan=cspark::test::aggregate_fragment();
-    task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
+    const cspark::TableDefinition source({"/fixture/input.parquet"},cspark::raw_schema());
+    auto bound=cspark::test::scan_query_fixture("replay_input",source);
+    auto &block=bound.native_blocks.front();block.aggregation=true;
+    const auto key=cspark::test::query_column(bound,1,"user_id");block.groups={key};
+    const cspark::DataType decimal{cspark::TypeKind::Decimal,38,0};
+    block.aggregates={{"sum",decimal,{cspark::test::query_column(bound,1,"amount")}}};
+    cspark::test::query_outputs(bound,{{"user_id",key},{"partial_sum",cspark::test::aggregate_reference(decimal,1)}});
+    task.spec.native_fragment=cspark::test::fixed_task_fragment(bound,{{"replay_input",source}});
+    task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
+    task.spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
     task.spec.output_directory = "/network/output";
     task.files = {file};
     return task;
