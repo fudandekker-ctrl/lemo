@@ -2,7 +2,7 @@
 
 ## 1. 状态、目标与范围
 
-状态：**W01～W07 架构切换阶段已完成；28 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有优化器仍原样返回，不新增 AQE、成本选择、窄链融合或上游算法。
+状态：**W01～W07 架构切换阶段已完成；29 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有优化器仍原样返回，不新增 AQE、成本选择、窄链融合或上游算法。
 
 核对环境为 macOS ARM64 / Debug、本机两个注册 Worker；架构首批实现基线为 `2098137`；后续源码审计基线为 `85b3d542`（`codex/physical-plan`）；该实现系列已在 `96c03bee` 合入本地 main，未推送；后续工作区改动的运行范围须以对应 runner 报告为准。实际证据由统一 runner 的 `native_physical_pipeline`、`native_physical_contract` 和 `pg_resident --case physical-operators-first-batch` 提供。组合验证由 `pg_resident --case physical-combinations` 补充。协议描述测试使用不执行的片段工厂，不能替代查询结果；原 PG 首批入口另由 `physical-pipeline` 覆盖。没有物理多机、故障恢复、完整 SQL 或全部旧测试通过的结论。
 
@@ -12,19 +12,37 @@
 
 自有优化器只预留空接口，不实现任何可选优化规则；DuckDB 自带关系优化保留。首期不新增复杂优化器：不新增成本搜索、Join 重排、通用表达式等价推理、自动子图物化、跨查询缓存或新的 AQE 策略。DuckDB 关系规划和节点内计算职责保留。下文的类型、输入域、分区、状态和顺序合同描述目标架构应表达的语义，不要求此次完成全部行为恢复或运行证明。
 
-剩余查询的定位边界：Q43/Q59 的 DECIMAL scale 损失发生在 LP 形成前，现沿[入口定型合同](duckdb-distributed-planning.md#34-语义与权限)修正无约束 NUMERIC NULL，不由 PP 补回精度。Q64/Q72 在 `60fd878f` 加临时只读 LP 诊断的观测中仍触发原有 20 秒超时（`runs/tpcds-local-6luwf2pg/observation/report.json`；同目录 `logical-plans.txt`）：Q64 的 LP 包含两份 customer_demographics 的 marital-status 不等值连接；Q72 的 LP 先连接 date_dim 周序号，再应用跨日期不等式。已核对 PP 的 Join 构造保留原生谓词区域、只用选定等值键决定 Hash 布局；未确认丢谓词或重复输入缺陷，不能仅凭大中间结果或超时认定全部原因属于优化器。两条仍为未通过项，未调整 Join 顺序、超时、数据或 AQE；诊断代码已移除，不据此宣称性能修复或完整 99 条通过。
+剩余查询的定位边界：Q43/Q59 的 DECIMAL scale 损失发生在 LP 形成前，已沿[入口定型合同](duckdb-distributed-planning.md#34-语义与权限)修正无约束 NUMERIC NULL。Q64/Q72 在 `0c824c53` 上加临时编译诊断复现原有 20 秒超时（`runs/tpcds-local-_zig_oak/observation/report.json`）。对 Q64 的 15 个、Q72 的 10 个普通 Join，逐一比较 LP 区域与编码后重新解码的原生片段：Join 类型、条件数和条件文本一致；Q72 后续 Join 的三条等值与数量不等式均保留，不能把仅一个 Hash 分布键误解为仅执行一个谓词。编译/执行两次会话均核对，原始映射与编码记录在同目录 `lp-pp-join-audit.txt`。两个热点 SingleJoin 各是一个完整域 Task，两侧各读一次声明输入，未发现重复分区读取。
+
+已确认的物化代价：Q64 的客户人口属性不等值连接映射为 PP node 31 / Stage 58，完整写出 295,157,808 行、211,060,684 存储字节，耗时约 13.24 秒；后续 Stage 59 重分区在取消前已运行约 5.80 秒。Q72 的日期不等式连接映射为 PP node 11 / Stage 20，完整写出 93,776,165 行、53,409,257 存储字节，耗时约 4.40 秒；Stage 21 重分区约 5.61 秒，Stage 22 的后续等值连接尚未完成便被取消。行数和字节来自该次 master `materializations.log`，时长来自 `events.log`；取消时长不是完成耗时。以固定数据独立计算婚姻状态频数乘积及三份 date_dim 连接基数，分别与上述 Stage 行数完全一致（`runs/tpcds-local-svjudym2/join-cardinality-audit.json`；runner `20261031T124007Z-dfe3d0b1`），只证明这两处基数，不能替代完整 SQL 结果比较。
+
+因此当前证据支持“LP 已有大中间关系，PP 又逐 Join 物化并重分区”的执行区域边界限制，而非已复现的丢谓词或重复行缺陷。固定 DuckDB v2.0.0 的 `plan_comparison_join.cpp` 保留全部条件选择 Hash/range/nested-loop 实现，`physical_operator.cpp::BuildPipelines` 按 source/sink 与管线组织本地执行；已读取相应源码，未运行上游测试。cspark 的完整原生区域仍可使用本地管线，但当前普通 Join 分别生成 Stage，不能据此宣称已具备跨 Join 的片段组合。后续应评估受分布、消费及副作用合同约束的原生片段组合，并明确 Exchange/共享输入/恢复边界；不能未经证明合并 HashJoin 或取消 Exchange。该方向尚未设计和实现，不能承诺解决两条超时。本轮未调整 Join 顺序、算法策略、超时、数据或 AQE，临时 C++/oracle 诊断入口已撤销，未交付运行代码变更。
 
 本轮 NUMERIC NULL 修正后的同一制品分两批覆盖全部原始 99 条 TPC-DS SQL：97 条与固定 DuckDB oracle 一致，仅 Q64/Q72 保留原有 20 秒超时，Q43/Q59 均恢复完整有序结果。首批 runner 在 Q65 后达到其 300 秒整体上限（报告状态为 failure，观测报告仍标记 running），随后仅补跑 Q66–Q99；这不是一次完成的 99 条运行。两批主程序 SHA256 为 `909d123c960220dff132893cc3a72590330936b8ee8bb1696b535d3187c71194`，前端模块为 `bc0bcb7d06b38409d9036f919eab18d48525f8566354b02de20c784099f60d51`，数据清单相同；汇总及两份原始报告指针见 `runs/tpcds-decimal-final-coverage.json`。环境仍为 SF 0.01、macOS ARM64/Debug、本机双 Worker、AQE 关闭；未修改查询、数据或单条超时，不能外推性能、多机或全部 SQL 能力。
 
+### 分区非等值 Inner Join
+
+`PartitionedNestedLoopJoinNode`（O29）接通固定左侧 streamed、右侧完整复制的普通非等值 Inner comparison Join。LP→PP 在无可用等值键、条件确为非等值比较、谓词无易变/副作用且左侧存在可 Hash 公共直接列时选择该规格；按左输入列序选择首个可 Hash 列作为行路由键，桶数沿既有编译参数。它不是连接等值键，也不使用统计信息、成本模型、Join 重排或 AQE。Outer/Semi/Anti/Cross 和其他形态保留已有实现，不能把此规格当作通用后备。
+
+规格冻结原生谓词区域、左右端口、路由 ValueId/槽、Hash 合同和桶数；属性准备显式建立左 Hash Exchange 与右 Broadcast Exchange，RDD/Stage 沿左侧分区域逐任务完整读取右侧。全图验证拒绝重复 streamed 桶、复制侧缺块/角色交换；native codec 重新核对实际图的左右来源、Inner 类型和全部非等值谓词。输出保留任务分区域，但不推导新的 Hash/排序保证；原后续 HashJoin 和 Exchange 不合并、不取消。来源空输入、NULL、重复行及可失败表达式继续由原生模板负责，恢复/取消/Attempt 选择权威不变。
+
+原生格式 20、scope 12、Task 29 与 Protobuf 新枚举显式区分该能力，详见[Task 协议](../reference/protocols/task.md#task-v29-分区非等值-inner-join)。`fragment.cpp::partition_contract` 的既有二来源等值 Hash 合同不被放宽，三输入组合和跨 Join 片段融合未接入。直接合成全局 SingleRegion 会改变父 HashJoin 的分桶；固定 DuckDB `physical_join.cpp::BuildJoinPipelines` 的右 build 依赖也意味着简单合并不能保证消除巨大状态，故不据此宣称解决 Q64/Q72。
+
+源码依据为固定 Spark v4.0.1 [BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 的输入分布、Inner 行对枚举与 streamed 分区域，以及 [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 的显式分布要求；已读取 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala) 的非等值结果和分布选择测试。节点内算法仍由固定 DuckDB v2.0.0 `plan_comparison_join.cpp` 选择，比较/NULL 语义不重写。只采用完整复制、分区覆盖与唯一输出约束，不移植 Spark JVM/codegen、自动广播阈值或优化规则；未运行上游测试。
+
+最终聚焦验证：`runs/test-runner/20261031T132917Z-ea378e37/report.json` 中物理管线、Worker local plan、Task 协议与文档检查通过，覆盖三分区、NULL/重复行、自连接、多文件复制子集拒绝、IS DISTINCT FROM、左右空输入、LIMIT 0、可失败 CAST、冻结布局篡改、重复消费及 Worker 重新解码拒绝伪造等值 payload。物理合同、typed_execution 与模块边界检查在 `20261031T132412Z-3ad983ef` 通过。Registry 最后一轮并行夹具出现“worker registration pending”，单独以 jobs=1 复验通过（`20261031T133050Z-b70abfec`）；未放宽等待时限。旧 `native_fragment` / `native_fragment_network` 测试仍引用已删除的 `native_planning/stage.hpp`，前者构建失败、后者未运行，不能计为通过；本轮 codec/真实 Worker RPC 由当前物理管线测试覆盖。测试夹具同时对齐现有 FetchBatchResponse 和当前入口链接。
+
+最终原始 Q64/Q72 观测为 `runs/tpcds-local-5ysdzy4c/observation/report.json`（runner `20261031T133124Z-262e49a4`）：两条均编译接受，但分别约 20.04/20.02 秒触发原 statement_timeout，结果对照未运行，不能计为 SQL 通过。runner 的 passed 仅表示观测流程完整结束。环境保持 SF 0.01、macOS ARM64/Debug、本机双 Worker、AQE 关闭，未修改 SQL、数据或单条超时；本制品未重跑全部 99 条。首次格式 20 / scope 12 的两个 Task 观测见 `runs/tpcds-local-3q9anl57/observation/report.json`：Q64 热点 Task 各约 8.91/9.09 秒，后续重分区在取消前各约 9.06 秒；Q72 热点 Task 各约 2.78 秒，重分区约 3.28/3.31 秒。阶段时长仅为该次观测，不作为性能基准。
+
 ### 当前实现与验证边界
 
-公共模型、typed Spec、visitor、克隆和结构校验由 `cspark_plan` 拥有；[节点目录](../../include/cspark/plan/physical_node_list.inc)仍为 28 类。普通编译组合归 [sql_execution.cpp](../../src/cli/sql_execution.cpp)，原生会话、值槽和模板归 [physical.cpp](../../src/native_planning/physical.cpp)。模板不含运行状态，Stage 展开只消费已选方案，Worker 继续执行固定原生片段。
+公共模型、typed Spec、visitor、克隆和结构校验由 `cspark_plan` 拥有；[节点目录](../../include/cspark/plan/physical_node_list.inc)现为 29 类。普通编译组合归 [sql_execution.cpp](../../src/cli/sql_execution.cpp)，原生会话、值槽和模板归 [physical.cpp](../../src/native_planning/physical.cpp)。模板不含运行状态，Stage 展开只消费已选方案，Worker 继续执行固定原生片段。
 
 | 节点 | 已接通实现与选定合同 | 代表验证与保留限制 |
 |---|---|---|
 | Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 接通显式 `grouping_sets_input` / `grouping_sets_state` 完整域和必要的 `evaluation_demand` 求值域，不作为通用后备 |
 | Values / Generator | 0 输入独立 Single，或完整 Single seed 后逐行展开；受控 integer generate_series | VALUES 重复行/NULL、生成器及空生成器；不开放任意 LATERAL 或多 SRF zip |
-| Exchange / HashPartitionedJoin / BroadcastJoin / SingleJoin | Hash/Gather/Broadcast/Range 显式布局；Hash 单个直接等值键；固定 BroadcastRight；完整域 Cross/非等值 Join | Inner、Left/Right/Full、固定广播 Inner/Left、NOT NULL 侧的扩展/保留；Semi/Anti 使用相同已绑定类型和分区合同，不推导输出 Hash；没有独立覆盖所有 JoinType 的运行结论。Full Broadcast、非法 build 侧和自动广播不开放 |
+| Exchange / HashPartitionedJoin / BroadcastJoin / SingleJoin | Hash/Gather/Broadcast/Range 显式布局；Hash 单个直接等值键；固定 BroadcastRight；其他完整域 Cross/非等值 Join | Inner、Left/Right/Full、固定广播 Inner/Left、NOT NULL 侧的扩展/保留；Semi/Anti 使用相同已绑定类型和分区合同，不推导输出 Hash；没有独立覆盖所有 JoinType 的运行结论。Full Broadcast、非法 build 侧和自动广播不开放 |
 | CompleteAggregate | 普通分组按首键聚集，全局为 Single；不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；HUGEINT 不直接成为边界列；全局与所选分组收尾片段可保留内部值，跨 Task 宽整数仍拒绝 |
 | PartialAggregate / MergeAggregate / FinalAggregate | `NativePlanningOptions.state_aggregates=true` 明确选择；原生 export → BLOB 状态封装 → combine → finalize | 分组/全局/空域及签名/阶段篡改拒绝；限定原生回调齐备的 COUNT、数值 SUM/AVG、固定宽度 MIN/MAX；DISTINCT/FILTER/ORDER 不强拆。默认仍 Complete，无自动拆分规则 |
 | GroupingSetsAggregate | 一个经证明的完整物化输入/直接分组键；DuckDB 优化出的内部 CTE/状态留在同一模板 | 普通/重复 grouping set、COUNT/GROUPING 掩码；保留 set occurrence、真实/合成 NULL；复杂来源须满足有限完整输入证明，相关或未闭合状态仍拒绝 |
@@ -34,6 +52,7 @@
 | Window | 完整 Single 的窗口区域，显式输入分组键/排序要求，不宣称结果有序 | 分区排序 ROW_NUMBER；不同 partition/order/frame（含实际 offset/exclusion）规格拆成连续窗口节点，并恢复原始列序；其他函数仍由原生模板/codec准入，未恢复 Hash 窗口布局 |
 | RangeBounds / RangeRoute | `NativePlanningOptions.range_sort=true` 选 ExistingNativeRangeV1；同一已求值数据袋求 min/max、广播边界、路由、Range Exchange、末端桶内 Sort | 一键排序与空域；隐藏桶列不返回。只支持末端可见直接键，非末端排序/额外上层投影不声称可用；不新增采样或均衡算法 |
 | SharedBoundary / SharedRead | 非递归物化 CTE 的显式 SharedId/occurrence；producer 编译一次，读取保留实际分区域 | 共享自连接、重复 Union 消费；不自动共享相似子图，不开放递归、相关或未消费物化域 |
+| PartitionedNestedLoopJoin | 固定左流分区、右完整复制；非等值 Inner、完整原生谓词 | 显式行路由和分区覆盖，格式 20 / Task 29；不支持 Outer 或三输入融合 |
 | ClosedSubquery | 经原生去关联的 Scalar/Mark/Single/Delim 封闭区域；自包含输入子图按端口绑定完整 Single 域 | 标量、相关 EXISTS、NOT IN/NULL、多行错误；保留原生三值与基数错误，不新增跨 Task Apply；无外部来源采用显式独立一次求值；一般相关形态及部分公开 NOT NULL 证明仍有限制 |
 
 [shared](../../src/native_planning/physical_shared.inc)、[subquery](../../src/native_planning/physical_subquery.inc)、[aggregate](../../src/native_planning/physical_aggregate.inc)、[range](../../src/native_planning/physical_range.inc)及[私有分组状态](../../src/native_planning/physical_private_states.inc)是同一 session 实现的私有片段，不是第二个编译器。state/range 的显式选项由现有编译 API 接收，当前 PG 常驻默认路径不自动选择它们，也没有新增对应 SQL 语法或 CLI 开关。
@@ -91,7 +110,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | Exchange | 接通选定布局 | Hash/Gather/Broadcast/Range；Hash writer 单键，Range 依赖显式 Bounds/Route，末端 Exchange 结果仍需计算节点 |
 | HashPartitionedJoin | 接通所选合同，部分变体缺独立验证 | 首个可用直接等值/NOT DISTINCT 键分桶，完整连接条件保留；多条件 SQL 不因此被简化为单条件 |
 | BroadcastJoin | 有限 | 显式合法 BroadcastRight；build 完整复制，probe 按既定 RDD 域消费；支持所选 Narrow/Shuffle/Gather，已复制 probe 仅一次完整消费 |
-| SingleJoin | 接通所选完整域 | Cross/非等值及无可用 Hash 键的显式 Single 实现；完整 predicate 由 DuckDB 执行 |
+| SingleJoin | 接通所选完整域 | Cross 和不满足分区准入的非等值使用显式 Single；完整 predicate 由 DuckDB 执行 |
 | ClosedSubquery | 有限 | Scalar/Mark/Single/Delim 闭合域；无外部叶的闭合计算已用独立一次求值合同接通；一般 Apply 及更广相关形态未通用接入；Delim 不能由 EXISTS 示例推导全部已验证 |
 | CompleteAggregate | 接通普通所选合同 | 全局 Single 或按首组键聚集，原生计算保留全部组键；依赖直接物化键和可支持中间类型 |
 | PartialAggregate | 有限、显式选项 | 固定状态 export/codec，非 DISTINCT/FILTER/ORDER 自动分解 |
@@ -558,6 +577,7 @@ Scan 是 Source 对固定读取的描述，不另造重复 Scan 节点。原生�
 | O07 HashPartitionedJoin | JoinSpec、完整条件与 residual、等值比较模式；2 输入、1 输出 | CoPartitioned；两侧 Hash 合同及桶组相容；普通 Inner 可保留对应键，Semi/Anti/Outer 只传播经证明的保留侧 | 对每个桶组执行完整本地 Join；Outer 未匹配行仅归属所属桶；无等值键/比较域不合法拒绝，不用 Hash 相等替代完整匹配 |
 | O08 BroadcastJoin | JoinSpec + 明确 build/probe 侧；2 输入、1 输出 | probe PerPartition、build 完整 ReplicatedBuild；通常保留 probe 分布，无顺序保证 | build 全量发布后每个 probe Task 读取一次；Inner 可任选合法侧，Left/左 Semi/左 Anti 只能 build 右侧，Right/右 Semi/右 Anti 反之；Full 不支持此实现，除非另行设计全局未匹配归属 |
 | O09 SingleJoin | Join 类型、完整谓词/输出模板；2 输入、1 输出 | 两侧 Complete+Single；输出 Single，无顺序 | Gather 两侧后执行非等值、Cross 或完整域 Join；条件为空仅在 Cross 合法。不能把此合同当作每分区重复读两侧完整表 |
+| O29 PartitionedNestedLoopJoin | Inner 类型、完整谓词、streamed/replicated 端口、左行路由、Hash 与桶数；2 输入、1 输出 | 左固定 Hash 域、右完整 Broadcast；输出无新 Hash/顺序保证 | 逐 streamed 桶执行一次，完整复制右输入；原生片段重证非等值及固定左右角色 |
 | O10 ClosedSubquery | Scalar/Mark/Single/Delim 模式、外层/相关域键、NULL/多行处理、原生封闭区域；按区域声明 1..N 输入、1 输出 | 每个声明输入为 Complete+Single；输出 Single；Scalar/Mark 的值和错误语义由原生区域实现 | 完整域一次执行；Mark 的三值逻辑、Scalar 多行错误、Delim 相关域不可丢。外引用未封闭或需要跨 Task Apply 时拒绝，不新增任意分布式 Apply |
 
 O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每一项是否运行可用单独标记。SQL NOT IN 不能未经 NULL/三值证明直接标为普通 Anti。构建首批只接 Inner；其他类型不是默认成功。O10 允许封闭区域内部保留 DuckDB 去关联产生的局部 Join，但必须标明封闭原因、输入域和模式，不允许区域内部启动另一个分布式编译器。

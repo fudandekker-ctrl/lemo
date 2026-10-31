@@ -191,6 +191,7 @@ enum NativePartitionScopeValue {
   NATIVE_PARTITION_SKEW_JOIN = 9;
   NATIVE_PARTITION_RANGE_ROUTE = 10;
   NATIVE_PARTITION_RANGE_SORT = 11;
+  NATIVE_PARTITION_NESTED_LOOP_JOIN = 12;
 }
 message NativeHashKey { uint32 port = 1; uint32 field = 2; }
 message NativeBroadcastJoin { uint32 build_port = 1; uint32 probe_port = 2; }

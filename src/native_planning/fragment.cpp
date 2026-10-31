@@ -727,6 +727,23 @@ NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadc
     auto contract=partition_contract(root,true);require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Broadcast requires proven direct equi keys");
     contract.scope=NativePartitionScope::BroadcastJoin;contract.broadcast=roles;return contract;
 }
+NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles) {
+    auto *op = &root;
+    while (op->type == d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size() == 1) op = op->children[0].get();
+    require(op->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size() == 2 &&
+        op->Cast<d::LogicalComparisonJoin>().join_type == d::JoinType::INNER &&
+        !op->HasSideEffects() && !op->HasVolatileExpressions(), "non-equi Join requires pure ordinary Inner graph");
+    const auto &join = op->Cast<d::LogicalComparisonJoin>();
+    require(!join.conditions.empty(), "non-equi Join predicate is empty");
+    for (const auto &condition : join.conditions)
+        require(condition.IsComparison() && condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL &&
+            condition.GetComparisonType() != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM, "non-equi Join has equality or arbitrary condition");
+    std::vector<uint32_t> stream, replica;
+    require(row_local(*op->children[0],stream) && row_local(*op->children[1],replica) &&
+        stream.size() == 1 && replica.size() == 1 && stream[0] != replica[0] &&
+        roles.probe_port == stream[0] && roles.build_port == replica[0], "non-equi Join source roles mismatch");
+    return {NativePartitionScope::PartitionedNestedLoopJoin,{},roles};
+}
 NativePartitionContract skew_contract(d::LogicalOperator &root) {
     auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2 && op->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER,"native Skew requires ordinary Inner Join");
@@ -889,6 +906,14 @@ NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,Nat
     require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && !result.state_codec,"native Broadcast requires clean ordinary Join graph");
     result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;return result;
 }
+NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
+    auto result = serialize_native_fragment(connection,plan);
+    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations &&
+        !result.window && !result.composition && !result.state_codec && !result.join_keys && !result.topn && !result.range,
+        "non-equi Join requires clean graph");
+    result.partitioning = nested_loop_contract(*plan.root,roles);
+    return result;
+}
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
@@ -968,6 +993,12 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
             require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");
             actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);
+        } else if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartitionedNestedLoopJoin) {
+            require(fragment.partitioning->broadcast && !fragment.join_keys && !fragment.topn && !fragment.range &&
+                !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join &&
+                !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,
+                "non-equi Join mixed capabilities or missing roles");
+            actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast);
         }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin){
             require(fragment.join_keys && !fragment.topn && !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"native Skew requires clean ordinary graph capability");

@@ -1,5 +1,6 @@
 #include <google/protobuf/unknown_field_set.h>
 #include "../task_plan_fixture.hpp"
+#include "../rpc_fixture.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "../../src/protocol/worker_wire.hpp"
 #include "cspark/protocol/task.hpp"
@@ -238,6 +239,24 @@ void protocol_tests(const fs::path &root) {
             if(which==3)bad.native_fragment->join_keys=false;
             if(which==4)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native Broadcast identity/scope");
+        }
+        auto nested=broadcast;nested.native_fragment->format_version=20;nested.native_fragment->join_keys=false;
+        nested.native_fragment->partitioning={cspark::NativePartitionScope::PartitionedNestedLoopJoin,{},cspark::NativeBroadcastJoin{2,1}};
+        const auto nested_wire=cspark::encode_task_spec(nested);
+        require(nested_wire.rfind("CSPARK_TASK 29\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(nested_wire))==nested_wire,"partitioned non-equi Task29 roundtrip");
+        require(!cspark::task_protocol_compatible(nested,28) && cspark::task_protocol_compatible(nested,29),"non-equi Task accepted old Worker28");
+        auto downgraded_nested=nested_wire;downgraded_nested.replace(0,std::string("CSPARK_TASK 29").size(),"CSPARK_TASK 28");
+        rejects([&]{cspark::decode_task_spec(downgraded_nested);},"non-equi Task accepted protocol downgrade");
+        for(unsigned which=0;which<6;++which) {
+            auto bad=nested;
+            if(which==0)bad.native_fragment->partitioning.broadcast.reset();
+            if(which==1)bad.native_fragment->partitioning.broadcast->probe_port=2;
+            if(which==2)bad.native_fragment->partitioning.keys={{1,1}};
+            if(which==3)bad.native_fragment->join_keys=true;
+            if(which==4)bad.native_fragment->format_version=17;
+            if(which==5)bad.native_fragment->any_join=true;
+            rejects([&]{cspark::encode_task_spec(bad);},"invalid non-equi roles/keys/format");
         }
         auto range=native;range.native_fragment->format_version=19;range.native_fragment->partitioning={cspark::NativePartitionScope::Single,{}};
         range.native_fragment->output_schema={{1,"lo",{},true},{2,"hi",{},true}};
@@ -737,10 +756,25 @@ void execution_tests(const fs::path &root) {
 }
 } // namespace
 
+void result_fixture_messages() {
+    cspark::wire::FetchBatchResponse pending;pending.set_sequence(7);pending.set_pending(true);
+    require(cspark::test_rpc::result_pending(pending.SerializeAsString(),7),"typed pending fixture response");
+    rejects([&]{cspark::test_rpc::result_pending(pending.SerializeAsString(),8);},"pending fixture sequence mismatch");
+    cspark::wire::FetchBatchResponse ready;
+    auto *batch=ready.mutable_batch();batch->set_sequence(0);batch->set_columns(1);batch->set_end(true);
+    batch->add_rows()->add_cells();
+    const auto value=cspark::test_rpc::result_batch(ready.SerializeAsString(),{1,256});
+    require(value.end && value.rows.size()==1 && !value.rows[0][0],"typed batch fixture NULL response");
+    cspark::wire::FetchBatchResponse failed;
+    failed.mutable_error()->set_sqlstate("22003");failed.mutable_error()->set_message("overflow");
+    rejects([&]{cspark::test_rpc::result_batch(failed.SerializeAsString(),{1,256});},"typed fixture error response");
+}
+
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark tasks 'quoted'-" + std::to_string(getpid()));
     try {
         require(fs::create_directory(root), "test root already exists");
+        result_fixture_messages();
         protocol_tests(root);
         execution_tests(root);
     } catch (const std::exception &error) {

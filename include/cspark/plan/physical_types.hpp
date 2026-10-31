@@ -259,6 +259,15 @@ struct JoinSpec {
     uint32_t buckets = 1;
 };
 struct BroadcastJoinSpec { JoinSpec join; uint32_t build_port = 0, probe_port = 1; };
+// Fixed left stream / complete right replica. Routing is not an equality key.
+struct PartitionedNestedLoopJoinSpec {
+    JoinType type = JoinType::Inner;
+    RegionRef predicate;
+    uint32_t stream_port = 0, replicated_port = 1;
+    PhysicalValueRef routing;
+    HashContract hash;
+    uint32_t buckets = 2;
+};
 struct SingleJoinSpec { JoinType type = JoinType::Inner; std::optional<RegionRef> predicate; };
 enum class SubqueryMode { Scalar, Mark, Single, Delim };
 struct ClosedSubquerySpec {

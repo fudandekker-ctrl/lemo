@@ -110,6 +110,74 @@ void verify_fragment_local_ports(const TableCatalog &tables) {
     check(repeated,"fragment port fixture did not encode a materialized input");
 }
 
+void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &tables) {
+    namespace p=physical;
+    PhysicalBuildOptions options;options.buckets=3;
+    auto build=build_native_physical_query(query,tables,options);
+    const p::PartitionedNestedLoopJoinNode *selected=nullptr;
+    for(const auto &entry:build.plan.plan().nodes())
+        if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin)
+            selected=&dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second);
+    check(selected!=nullptr,"non-equi Join was not selected");
+    const auto id=selected->id();
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));
+    auto partitioned=p::lower_physical_partitions(prepared);
+    check(partitioned.output({id,0}).partitions==std::vector<uint32_t>({0,1,2}),"non-equi Join lost stream partitions");
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request){
+        if(request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
+            const auto &node=dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*request.selected_node);
+            auto spec=node.parameters();++spec.buckets;
+            auto forged=request;forged.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(node.description(),spec);
+            bool rejected=false;try{(void)encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+            check(rejected,"non-equi Join accepted changed routing/bucket proof");
+        }
+        return encode_native_region(*build.session,request);
+    });
+    validate_plan(lowered.execution);
+    const auto found=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),[](const PlanStage &stage){
+        return stage.native_fragment->partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin;
+    });
+    check(found!=lowered.execution.stages.end() && found->tasks.size()==3,"non-equi Join did not emit three Tasks");
+    const auto fragment=*found->native_fragment;
+    check(fragment.format_version==20 && native_task_protocol(fragment)==29 && fragment.partitioning.keys.empty(),
+        "non-equi Join masqueraded as equality hash keys");
+    check(decode_native_task_fragment(encode_native_task_fragment(fragment)).partitioning==fragment.partitioning,
+        "non-equi fragment wire roundtrip changed roles");
+    {
+        auto forged=fragment;std::swap(forged.partitioning.broadcast->build_port,forged.partitioning.broadcast->probe_port);
+        duckdb::DuckDB db(nullptr);duckdb::Connection connection(db);
+        bool rejected=false;try{(void)restore_native_task_plan(connection,forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"native decoder accepted swapped non-equi source roles");
+    }
+    auto reject=[&](auto mutate,const char *message){
+        auto plan=lowered.execution;
+        auto &stage=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const PlanStage &value){return value.id==found->id;});
+        mutate(stage);bool rejected=false;try{validate_plan(plan);}catch(const std::exception &){rejected=true;}
+        check(rejected,message);
+    };
+    reject([](auto &stage){auto repeated=stage.tasks.front();repeated.id=1000;stage.tasks.push_back(repeated);},
+        "non-equi stream partition was consumed twice");
+    reject([](auto &stage){
+        const auto port=stage.native_fragment->partitioning.broadcast->build_port;
+        for(auto &read:stage.tasks.front().input_ports)if(read.port==port)read.inputs.clear();
+    },"non-equi Join accepted an incomplete replicated input");
+    const auto build_port=fragment.partitioning.broadcast->build_port;
+    const auto &build_read=*std::find_if(found->tasks.front().input_ports.begin(),found->tasks.front().input_ports.end(),
+        [&](const PlanInputPort &read){return read.port==build_port;});
+    if(build_read.inputs.size()>1)reject([&](auto &stage){
+        auto &task=stage.tasks.front();
+        auto &read=*std::find_if(task.input_ports.begin(),task.input_ports.end(),
+            [&](const PlanInputPort &value){return value.port==build_port;});
+        const auto removed=read.inputs.back();
+        task.inputs.erase(task.inputs.begin()+removed);
+        for(auto &port:task.input_ports) {
+            port.inputs.erase(std::remove(port.inputs.begin(),port.inputs.end(),removed),port.inputs.end());
+            for(auto &index:port.inputs)if(index>removed)--index;
+        }
+    },"non-equi Join accepted a nonempty subset of its replica");
+
+}
+
 NativeQuery global_finalize_query(const TableCatalog &tables, const std::string &source) {
     auto query=test::scan_query_fixture(source,tables.at(source));
     auto &block=query.native_blocks[0]; block.aggregation=true;
@@ -871,11 +939,11 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::BroadcastJoinNode>(join,tables,p::PhysicalNodeKind::BroadcastJoin,
         [](auto &spec) { spec.join.keys[0].equality = p::EqualityMode::NotDistinct; },
         "Broadcast Join NULL equality",false,broadcast);
-    auto single = join;
+    auto single = test::join_query_fixture(tables,"l","r",NativeJoinKind::Left);
     single.native_blocks[0].joins.back().condition = comparison_expression("<",
         test::query_column(single,1,"k"),test::query_column(single,2,"k"));
     reject_changed_computation<p::SingleJoinNode>(single,tables,p::PhysicalNodeKind::SingleJoin,
-        [](auto &spec) { spec.type = p::JoinType::Left; },"Single Join type");
+        [](auto &spec) { spec.type = p::JoinType::Right; },"Single Join type");
     auto aggregate = aggregate_query(tables.at("l"),true);
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
         [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"CompleteAggregate group list");
@@ -1514,6 +1582,48 @@ int main() {
             if (kind == NativeJoinKind::Left) scenarios.push_back({"broadcast_left", outer,
                 "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left + " l LEFT JOIN " + right + " r ON l.k=r.k", false, broadcast});
         }
+        auto non_equi=test::join_query_fixture(tables,"l","r");
+        non_equi.native_blocks[0].joins.back().condition=comparison_expression("<>",
+            test::query_column(non_equi,1,"k"),test::query_column(non_equi,2,"k"));
+        test::query_outputs(non_equi,{{"k",test::query_column(non_equi,1,"k")},
+            {"lv",test::query_column(non_equi,1,"v")},{"rv",test::query_column(non_equi,2,"v")}});
+        verify_partitioned_non_equi(non_equi,tables);
+        scenarios.push_back({"partitioned_non_equi_duplicates_nulls",non_equi,
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k"});
+        auto repeated_source=test::join_query_fixture(tables,"l","l");
+        repeated_source.native_blocks[0].joins.back().condition=comparison_expression("<>",
+            test::query_column(repeated_source,1,"k"),test::query_column(repeated_source,2,"k"));
+        test::query_outputs(repeated_source,{{"k",test::query_column(repeated_source,1,"k")},
+            {"lv",test::query_column(repeated_source,1,"v")},{"rv",test::query_column(repeated_source,2,"v")}});
+        verify_partitioned_non_equi(repeated_source,tables);
+        scenarios.push_back({"partitioned_non_equi_repeated_source",repeated_source,
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+left+" r ON l.k<>r.k"});
+        auto null_distinct=non_equi;
+        null_distinct.native_blocks[0].joins.back().condition=scalar_expression("distinct_from",
+            {test::query_column(null_distinct,1,"k"),test::query_column(null_distinct,2,"k")});
+        verify_partitioned_non_equi(null_distinct,tables);
+        scenarios.push_back({"partitioned_non_equi_null_distinct",null_distinct,
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k IS DISTINCT FROM r.k"});
+        for(const auto &side:{std::string("left"),std::string("right")}) {
+            auto empty_join=test::join_query_fixture(tables,side=="left"?"empty":"l",side=="right"?"empty":"r");
+            empty_join.native_blocks[0].joins.back().condition=comparison_expression("<",
+                test::query_column(empty_join,1,"k"),test::query_column(empty_join,2,"k"));
+            test::query_outputs(empty_join,{{"k",test::query_column(empty_join,1,"k")},
+                {"lv",test::query_column(empty_join,1,"v")},{"rv",test::query_column(empty_join,2,"v")}});
+            scenarios.push_back({"partitioned_non_equi_empty_"+side,empty_join,
+                "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<r.k WHERE false"});
+        }
+        auto zero_non_equi=non_equi;zero_non_equi.native_blocks[0].has_slice=true;zero_non_equi.native_blocks[0].limit=0;
+        scenarios.push_back({"partitioned_non_equi_zero",zero_non_equi,
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k LIMIT 0"});
+        auto fallible_non_equi=non_equi;
+        fallible_non_equi.native_blocks[0].joins.back().condition=comparison_expression("<",
+            test::query_column(fallible_non_equi,1,"k"),
+            cast_expression(cast_expression(test::query_column(fallible_non_equi,2,"v"),{TypeKind::TinyInt}),{TypeKind::BigInt}));
+        verify_partitioned_non_equi(fallible_non_equi,tables);
+        auto unused_non_equi=fallible_non_equi;unused_non_equi.native_blocks[0].has_slice=true;unused_non_equi.native_blocks[0].limit=0;
+        scenarios.push_back({"partitioned_non_equi_unreached_cast",unused_non_equi,
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<CAST(r.v AS TINYINT) LIMIT 0"});
         auto null_extended = test::join_query_fixture(tables,"l","nn",NativeJoinKind::Left);
         auto right_key = *test::query_column(null_extended,2,"k"); right_key.nullable = true;
         null_extended.native_blocks[0].joins.back().condition = comparison_expression("=",
@@ -1891,6 +2001,33 @@ int main() {
                 test::RegisteredCoordinator coordinator(root/"aggregate-demand-error",{first.endpoint(),second.endpoint()});
                 try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
                 check(reference_error && product_error,"consumed aggregate cast error was suppressed");
+            }
+            {
+                bool oracle_error=false,product_error=false;
+                try{(void)rows(db,"SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<CAST(r.v AS TINYINT)");}
+                catch(const std::exception &error){oracle_error=std::string(error.what()).find("out of range")!=std::string::npos;}
+                auto plan=compile_native_query(fallible_non_equi,tables,3);
+                test::RegisteredCoordinator coordinator(root/"non-equi-cast-error",{first.endpoint(),second.endpoint()});
+                try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("out of range")!=std::string::npos;}
+                check(oracle_error && product_error,"partitioned non-equi Join lost its cast error");
+            }
+            {
+                auto plan=compile_native_query(join,tables,3,broadcast);
+                bool forged=false;
+                for(auto &stage:plan.stages) {
+                    auto &fragment=*stage.native_fragment;
+                    if(fragment.partitioning.scope!=NativePartitionScope::BroadcastJoin)continue;
+                    fragment.format_version=20;fragment.join_keys=false;fragment.partitioning.keys.clear();
+                    fragment.partitioning.scope=NativePartitionScope::PartitionedNestedLoopJoin;forged=true;
+                }
+                check(forged,"worker non-equi proof fixture lost equi Join");
+                validate_plan(plan); // Envelope/read proof is valid; the Worker must inspect the payload.
+                bool rejected=false;
+                test::RegisteredCoordinator coordinator(root/"non-equi-worker-proof",{first.endpoint(),second.endpoint()});
+                try{(void)coordinator.execute(plan);}catch(const std::exception &error){
+                    rejected=std::string(error.what()).find("non-equi Join has equality")!=std::string::npos;
+                }
+                check(rejected,"Worker accepted an equi payload under non-equi roles");
             }
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;

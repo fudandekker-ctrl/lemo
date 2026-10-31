@@ -259,6 +259,13 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &b = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
         return a.build_port == b.build_port && a.probe_port == b.probe_port && same_join(a.join,b.join);
     }
+    if (frozen.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
+        const auto &a = dynamic_cast<const PartitionedNestedLoopJoinNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const PartitionedNestedLoopJoinNode &>(selected).parameters();
+        return a.type == b.type && a.predicate == b.predicate && a.stream_port == b.stream_port &&
+            a.replicated_port == b.replicated_port && same_key(a.routing,b.routing) &&
+            a.buckets == b.buckets && same_hash_contract(a.hash,b.hash);
+    }
     if (frozen.kind() == PhysicalNodeKind::SingleJoin) {
         const auto &a = dynamic_cast<const SingleJoinNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const SingleJoinNode &>(selected).parameters();
@@ -447,6 +454,16 @@ void validate_parameters(const BroadcastJoinSpec &spec, const NodeDescription &n
         (!build_left || (type != JoinType::Left && type != JoinType::LeftSemi && type != JoinType::LeftAnti)) &&
         (build_left || (type != JoinType::Right && type != JoinType::RightSemi && type != JoinType::RightAnti)),
         "broadcast side cannot preserve unmatched rows");
+}
+void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(spec.type == JoinType::Inner, "partitioned non-equi Join requires Inner");
+    check_region(spec.predicate,node); check_buckets(spec.buckets);
+    require(spec.stream_port == node.inputs[0].port && spec.replicated_port == node.inputs[1].port &&
+        spec.stream_port != spec.replicated_port, "partitioned non-equi Join side mismatch");
+    require(node.inputs[0].domain == ConsumptionDomain::PerPartition &&
+        node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "partitioned non-equi Join domains");
+    require(spec.routing.output == node.inputs[0].producer, "non-equi routing is not on stream input");
+    check_hash(spec.hash,{spec.routing},node);
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);

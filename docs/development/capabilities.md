@@ -20,7 +20,7 @@
 
 显式 SlotBinding 已接通完整生产文件到消费者的列子集/重排，以及公共结果的列子集/重排；原生区域按 ValueId 重绑，删除仍被引用的值会拒绝。默认 LP 构造尚未自动计算最小列需求；闭合区域所需列、Range 恒等输入及 Union 共用源形状等限制仍保留。实际 Worker/合同证据见[列槽映射边界](../design/physical-plan.md#显式列槽映射的实现边界)。
 
-Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值/Cross 使用显式完整 SingleJoin，不作为其他节点的后备。
+Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值普通 Inner comparison Join 在两侧公共类型、谓词无易变/副作用且左侧存在可 Hash 直接列时，选择固定右侧复制的 PartitionedNestedLoopJoin；左侧按首个可 Hash 列和固定桶数显式分发，保留完整谓词，不引入成本选择。Outer/Cross 或不满足资格的非等值形态继续使用完整 SingleJoin；不是任意失败的后备。
 
 普通计算 Stage 现统一展开 RDD 已声明的父逻辑分区，Broadcast probe 保留既定 Narrow/Shuffle/Gather 输入；已复制 probe 仅允许一个完整消费者。执行校验保留块覆盖、重复和 Exchange/桶归属检查，见[读取合同](../design/physical-plan.md#pp-输入合同与-stage-读取方式)。显式 BroadcastRight 与 DuckDB 优化后的 Outer Join 左右方向仍可能冲突并拒绝，未自动切换 build 侧；这项能力缺口不以读取校验放宽绕过。
 
