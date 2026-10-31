@@ -35,9 +35,9 @@
 
 资源顺序另核对了 ShuffleReadBudget 的联合许可、BroadcastInputCache 的 loading/回退与 release_query、Worker 输入管线的消费确认，以及 QueryService 的 acquire_remote_file/drop_remote_cache；文件删除与额度归还见 [staging_cleanup.hpp](../../src/worker/staging_cleanup.hpp)。[Registry](../../src/master/cluster/registry.cpp) 的 expire_locked/register_worker 撤销旧成员域账本，与向原进程确认终止分开；[AsyncWorkPool](../../include/cspark/master/async_work.hpp) 队满返回未接纳，不在控制线程等待排队空间。
 
-已阅读 [worker/local_plan_test.cpp](../../tests/worker/local_plan_test.cpp) 的同 owner 等待不占全局许可、备用 owner 许可归还、暂存超限/取消及删除失败后的额度保留与重试断言。仅为局部静态证据，未执行，未证明跨层无环或大负载活性；资源预算不是新的上游机制迁移。
+已阅读 [worker/execution_contract_test.cpp](../../tests/worker/execution_contract_test.cpp) 的同 owner 等待不占全局许可、备用 owner 许可归还、暂存超限/取消及删除失败后的额度保留与重试断言。仅为局部静态证据，未执行，未证明跨层无环或大负载活性；资源预算不是新的上游机制迁移。
 
-补充阅读了 [control_test.cpp](../../tests/master/control_test.cpp) 的异步完成通知与 offers 断言、[native_plan_test.cpp](../../tests/executor/native_plan_test.cpp) 的原生绑定构造，以及 [worker/local_plan_test.cpp](../../tests/worker/local_plan_test.cpp) 的多文件 Schema 拒绝/行袋断言。只据所读场景说明测试意图，未执行，未审计整份故障矩阵。既有设计中的固定 Spark/DuckDB/PG 源码对照保留；本次不声称重新核对全部上游或新增机制迁移。
+补充阅读了 [control_test.cpp](../../tests/master/control_test.cpp) 的异步完成通知与 offers 断言、[native_plan_test.cpp](../../tests/executor/native_plan_test.cpp) 的原生绑定构造，以及 [worker/execution_contract_test.cpp](../../tests/worker/execution_contract_test.cpp) 的多文件 Schema 拒绝/行袋断言。只据所读场景说明测试意图，未执行，未审计整份故障矩阵。既有设计中的固定 Spark/DuckDB/PG 源码对照保留；本次不声称重新核对全部上游或新增机制迁移。
 
 ## 现有角色
 
@@ -67,7 +67,7 @@
 ## 公共基础
 
 2026-10-29 新增独立的 `native_planning/` / `cspark_duckdb_planning`，
-普通 NativeQuery 编译组合由 `cli/sql_execution.hpp/.cpp` 的 compile_native_query 提供，属于 cspark_entry；调用桥接 build、master 的空 optimizer/prepare/RDD/Stage，再以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。旧 `native_planning/stage.hpp`、split/stage/partial 直接 Stage 实现已删除，来源绑定只返回 NativeTaskSource。
+普通 NativeQuery 编译组合由 `cli/sql_execution.hpp/.cpp` 的 compile_native_query 提供，属于 cspark_entry；调用桥接 build、master 的初始广播选择/转换 optimizer/prepare/RDD/Stage，再以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。旧 `native_planning/stage.hpp`、split/stage/partial 直接 Stage 实现已删除，来源绑定只返回 NativeTaskSource。
 
 native AQE Inspector 不再由 CLI 自动注入新链；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立历史/专用消费者仍有 LocalPlan/RDD/codec，不作为普通 Query/SQL 的后备。详见[物理计划当前边界](../design/physical-plan.md)。
 它依赖 `cspark_plan` 及值协议、基础辅助库，

@@ -385,7 +385,7 @@ cspark_label_tests(tooling ok bad)
         return result, instance
 
     def test_jvm_resource_lock_serializes_only_its_group(self):
-        names = ('external_catalog', 'hudi_cow', 'hudi_distributed', 'background')
+        names = ('external_catalog', 'jvm_peer_a', 'jvm_peer_b', 'background')
         fixture = self.root / 'resource_fixture.py'
         fixture.write_text("""import json,pathlib,sys,time
 root=pathlib.Path(sys.argv[1]); name=sys.argv[2]
@@ -415,7 +415,12 @@ else:
             'cmake_minimum_required(VERSION 3.20)\nproject(resource_fixture NONE)\nenable_testing()\n'
             + ''.join('add_test(NAME %s COMMAND "%s" "%s" "%s" %s)\n' %
                       (n, sys.executable, fixture, self.root, n) for n in names)
-            + 'include(cmake/TestResources.cmake)\ninclude(cmake/TestLabels.cmake)\n')
+            + 'include(cmake/TestResources.cmake)\n'
+            # Exercise the real resource group's lock with fixture-only peers;
+            # retired integration test names must not define current membership.
+            + 'get_property(jvm_lock TEST external_catalog PROPERTY RESOURCE_LOCK)\n'
+            + 'set_tests_properties(jvm_peer_a jvm_peer_b PROPERTIES RESOURCE_LOCK "${jvm_lock}")\n'
+            + 'include(cmake/TestLabels.cmake)\n')
         labels = self.root / 'cmake/TestLabels.cmake'
         labels.write_text(labels.read_text().replace('core ok bad', 'core ' + ' '.join(names))
                           .replace('tooling ok bad', 'tooling ' + ' '.join(names)))

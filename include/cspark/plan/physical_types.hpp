@@ -159,7 +159,14 @@ struct PhysicalEstimate {
     std::optional<uint64_t> rows;
     std::optional<uint64_t> bytes;
     std::string origin;
+    std::optional<uint64_t> row_upper;
+    std::optional<uint64_t> stored_bytes; // Whole fixed-source bag; never decoded RAM.
+    std::string bytes_unavailable; // missing-input, unsupported-width or overflow.
 };
+// Spark 4.0.1 size-only unary propagation, limited to fixed-width types.
+// Missing sizes and arithmetic overflow remain unknown. Rows are not re-estimated.
+PhysicalEstimate project_physical_estimate(const PhysicalEstimate &, const Columns &input,
+                                           const Columns &output, bool filter);
 struct ReadRange { uint64_t begin = 0, end = 0; };
 struct SourceRange {
     std::string location;
@@ -260,6 +267,15 @@ struct JoinSpec {
     uint32_t buckets = 1;
 };
 struct BroadcastJoinSpec { JoinSpec join; uint32_t build_port = 0, probe_port = 1; };
+// Fixed left stream / complete right replica. Routing is not an equality key.
+struct PartitionedNestedLoopJoinSpec {
+    JoinType type = JoinType::Inner;
+    RegionRef predicate;
+    uint32_t stream_port = 0, replicated_port = 1;
+    PhysicalValueRef routing;
+    HashContract hash;
+    uint32_t buckets = 2;
+};
 struct SingleJoinSpec { JoinType type = JoinType::Inner; std::optional<RegionRef> predicate; };
 enum class SubqueryMode { Scalar, Mark, Single, Delim };
 struct ClosedSubquerySpec {

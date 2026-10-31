@@ -158,7 +158,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=28; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=29; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:entries) if(item.second->active || item.second->state=="queued")value.active_attempts.push_back(item.first);
@@ -170,7 +170,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto value=inventory_value();
         std::ostringstream out;
         out << "CSPARK_WORKER_INVENTORY 5 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
-            << " 28 8 \"duckdb_hash_2_0_0\" " << value.slots << ' ' << value.threads << ' ' << value.memory_bytes << ' ' << value.active_attempts.size();
+            << ' ' << value.task_protocol << ' ' << value.remote_protocol << ' ' << std::quoted(value.hash_semantics) << ' ' << value.slots << ' ' << value.threads << ' ' << value.memory_bytes << ' ' << value.active_attempts.size();
         for (const auto &key:value.active_attempts) out << ' ' << std::quoted(key);
         out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1 " << value.snapshot_sequence;
         return out.str();

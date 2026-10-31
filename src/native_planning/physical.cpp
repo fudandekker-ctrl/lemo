@@ -252,6 +252,27 @@ struct NativePlanningSession::Impl {
         for (const auto &uri : fixed.object_uris) binding.ranges.push_back({uri, {}});
         draft.add_source(std::move(binding));
         draft.add_node(std::make_unique<p::SourceNode>(description, p::SourceSpec{source_id}));
+        p::PhysicalEstimate estimate;
+        estimate.origin = "fixed-source";
+        if (fixed.statistics) {
+            if (fixed.statistics->rows_known) {
+                estimate.rows = fixed.statistics->rows;
+                estimate.row_upper = fixed.statistics->rows;
+            }
+            if (fixed.statistics->data_bytes_known) {
+                estimate.bytes = fixed.statistics->data_bytes;
+                estimate.stored_bytes = fixed.statistics->data_bytes;
+            }
+        }
+        // Source columns may already have been pruned by DuckDB. Scale using
+        // the complete physical source schema, not a SQL alias or source count.
+        p::Columns full_columns;
+        for (const auto &field : definition.schema) {
+            p::PhysicalColumn column; column.type = decode_duckdb_type(field.type); full_columns.push_back(column);
+        }
+        estimate = p::project_physical_estimate(estimate, full_columns, columns, false);
+        estimate.origin = "fixed-source/spark-4.0.1-size-only";
+        draft.set_estimate({id, 0}, std::move(estimate));
         source_bindings.push_back({source_id, definition, std::move(positions)});
         NativeLogicalPlan body;
         connection->context->RunFunctionInTransaction([&] {
@@ -270,7 +291,7 @@ struct NativePlanningSession::Impl {
             node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
             node.kind() != p::PhysicalNodeKind::OrderedDistinct && node.kind() != p::PhysicalNodeKind::SetOperation &&
             node.kind() != p::PhysicalNodeKind::PartitionLocal && node.kind() != p::PhysicalNodeKind::HashPartitionedJoin &&
-            node.kind() != p::PhysicalNodeKind::BroadcastJoin && node.kind() != p::PhysicalNodeKind::SingleJoin &&
+            node.kind() != p::PhysicalNodeKind::BroadcastJoin && node.kind() != p::PhysicalNodeKind::PartitionedNestedLoopJoin && node.kind() != p::PhysicalNodeKind::SingleJoin &&
             node.kind() != p::PhysicalNodeKind::CompleteAggregate && node.kind() != p::PhysicalNodeKind::Values &&
             node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
             node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
@@ -502,7 +523,26 @@ struct NativePlanningSession::Impl {
                 spec.keys.push_back({left, right, condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ? p::EqualityMode::Ordinary : p::EqualityMode::NotDistinct});
                 spec.hash = hash(draft.plan().output(left.output).columns[left.ordinal]); break;
             }
-            if (spec.keys.empty()) {
+            std::optional<size_t> routing;
+            if (spec.keys.empty() && !join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition) {
+                return condition.IsComparison() && condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL &&
+                    condition.GetComparisonType() != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+            }) && join.join_type == d::JoinType::INNER &&
+                !op.HasSideEffects() && !op.HasVolatileExpressions()) {
+                for (size_t i = 0; i < op.children[0]->types.size(); ++i)
+                    if (native_join_hash_type(op.children[0]->types[i],true)) { routing = i; break; }
+            }
+            if (routing) {
+                p::PartitionedNestedLoopJoinSpec nested;
+                nested.predicate = ref; nested.buckets = buckets;
+                nested.stream_port = description.inputs[0].port; nested.replicated_port = description.inputs[1].port;
+                const auto &column = description.inputs[0].columns[*routing];
+                nested.routing = {parents[0],static_cast<uint32_t>(*routing),column.value};
+                nested.hash = hash(column);
+                description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
+                description.inputs[1].domain = p::ConsumptionDomain::ReplicatedBuild;
+                node = std::make_unique<p::PartitionedNestedLoopJoinNode>(description,std::move(nested));
+            } else if (spec.keys.empty()) {
                 for (auto &input : description.inputs) input.domain = p::ConsumptionDomain::Complete;
                 node = std::make_unique<p::SingleJoinNode>(description, p::SingleJoinSpec{spec.type, ref});
             } else if (join_strategy == JoinStrategy::BroadcastRight) {
@@ -627,6 +667,10 @@ struct NativePlanningSession::Impl {
         } else semantic_order[result] = {};
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
         cut_region(op, description, path); freeze_computation(*node); draft.add_node(std::move(node));
+        const auto estimate = draft.plan().estimates().find(parent);
+        if (estimate != draft.plan().estimates().end())
+            draft.set_estimate(result, p::project_physical_estimate(estimate->second, parent_output.columns,
+                columns, op.type == d::LogicalOperatorType::LOGICAL_FILTER));
         return result;
     }
     p::OutputRef extended(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,
@@ -1361,6 +1405,7 @@ struct NativePlanningSession::Impl {
             }
             case p::PhysicalNodeKind::PartitionLocal: supported = actual == d::LogicalOperatorType::LOGICAL_FILTER ||
                 actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
+            case p::PhysicalNodeKind::PartitionedNestedLoopJoin:
             case p::PhysicalNodeKind::BroadcastJoin:
             case p::PhysicalNodeKind::HashPartitionedJoin: supported = actual == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN; break;
             case p::PhysicalNodeKind::CompleteAggregate:
@@ -1616,7 +1661,7 @@ struct NativePlanningSession::Impl {
              body.root->type == d::LogicalOperatorType::LOGICAL_FILTER ||
              body.root->type == d::LogicalOperatorType::LOGICAL_GET));
         if (closed_payload || (request.kind == p::PhysicalNodeKind::PartitionLocal && body.root->type == d::LogicalOperatorType::LOGICAL_FILTER) || request.kind == p::PhysicalNodeKind::Source || request.kind == p::PhysicalNodeKind::HashPartitionedJoin ||
-            request.kind == p::PhysicalNodeKind::BroadcastJoin || request.kind == p::PhysicalNodeKind::SingleJoin) {
+            request.kind == p::PhysicalNodeKind::BroadcastJoin || request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin || request.kind == p::PhysicalNodeKind::SingleJoin) {
             // A materialized region exposes its selected output slots,
             // independently of a scan/Join's internal payload layout.
             connection->context->RunFunctionInTransaction([&] {
@@ -1706,6 +1751,9 @@ struct NativePlanningSession::Impl {
                     [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
                 require(port != result.ports.end(), "unknown Broadcast physical port"); return port->native_port;
             };
+            if (request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin)
+                return serialize_native_partitioned_nested_loop_fragment(encoding_connection,body,
+                    NativeBroadcastJoin{native_port(request.broadcast->build_port),native_port(request.broadcast->probe_port)});
             return serialize_native_broadcast_fragment(encoding_connection, body,
                 NativeBroadcastJoin{native_port(request.broadcast->build_port), native_port(request.broadcast->probe_port)});
         }();
@@ -1877,7 +1925,7 @@ const std::map<p::PhysicalNodeKind, p::CapabilityState> &native_physical_capabil
             state.builder_connected = descriptor.kind == p::PhysicalNodeKind::Source ||
                 descriptor.kind == p::PhysicalNodeKind::PartitionLocal ||
                 descriptor.kind == p::PhysicalNodeKind::Empty || descriptor.kind == p::PhysicalNodeKind::SingleRegion ||
-                descriptor.kind == p::PhysicalNodeKind::HashPartitionedJoin || descriptor.kind == p::PhysicalNodeKind::BroadcastJoin ||
+                descriptor.kind == p::PhysicalNodeKind::HashPartitionedJoin || descriptor.kind == p::PhysicalNodeKind::BroadcastJoin || descriptor.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin ||
                 descriptor.kind == p::PhysicalNodeKind::CompleteAggregate ||
                 descriptor.kind == p::PhysicalNodeKind::Sort || descriptor.kind == p::PhysicalNodeKind::Limit ||
                 descriptor.kind == p::PhysicalNodeKind::Values || descriptor.kind == p::PhysicalNodeKind::Generator ||

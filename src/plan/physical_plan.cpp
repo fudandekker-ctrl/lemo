@@ -1,5 +1,8 @@
 #include "cspark/plan/physical_plan.hpp"
+#include <algorithm>
 #include <set>
+#include <limits>
+#include <numeric>
 
 namespace cspark::physical {
 namespace {
@@ -171,16 +174,34 @@ void DraftPhysicalPlan::add_node(PhysicalNodePtr node) {
     const auto id = node->id();
     require(plan_.nodes_.emplace(id, std::move(node)).second, "duplicate NodeId");
 }
+void DraftPhysicalPlan::set_estimate(OutputRef output, PhysicalEstimate estimate) {
+    (void)plan_.output(output); // Bind to an existing physical output, never an alias.
+    plan_.estimates_[output] = std::move(estimate);
+    plan_.broadcast_candidates_.clear(); // A previous choice may depend on this input.
+}
+void DraftPhysicalPlan::set_broadcast_candidate(NodeId id, BroadcastSelection selection) {
+    const auto &node = plan_.node(id);
+    require(node.kind() == PhysicalNodeKind::HashPartitionedJoin ||
+        node.kind() == PhysicalNodeKind::BroadcastJoin, "broadcast selection requires an equi Join");
+    if (selection.build_port)
+        require(std::any_of(node.inputs().begin(), node.inputs().end(),
+            [&](const InputPort &input) { return input.port == *selection.build_port; }),
+            "broadcast selection refers to absent input port");
+    plan_.broadcast_candidates_[id] = std::move(selection);
+}
 void DraftPhysicalPlan::set_result(ResultContract result) { plan_.result_ = std::move(result); }
 DraftPhysicalPlan DraftPhysicalPlan::clone() const {
     DraftPhysicalPlan result(plan_.identity_, plan_.session_);
     result.plan_.sources_ = plan_.sources_;
     result.plan_.result_ = plan_.result_;
+    result.plan_.estimates_ = plan_.estimates_;
+    result.plan_.broadcast_candidates_ = plan_.broadcast_candidates_;
     for (const auto &entry : plan_.nodes_)
         result.add_node(entry.second->with_inputs(entry.second->inputs()));
     return result;
 }
 void DraftPhysicalPlan::replace_nodes(std::vector<PhysicalNodePtr> replacements) {
+    if (replacements.empty()) return;
     auto candidate = clone();
     std::set<NodeId> replaced;
     for (auto &replacement : replacements) {
@@ -190,8 +211,54 @@ void DraftPhysicalPlan::replace_nodes(std::vector<PhysicalNodePtr> replacements)
             "missing or repeated replacement NodeId");
         candidate.plan_.nodes_.at(id) = std::move(replacement);
     }
+    // Replacement can change any downstream estimate. Recompute explicitly.
+    candidate.plan_.estimates_.clear();
+    candidate.plan_.broadcast_candidates_.clear();
     candidate.plan_.validate();
     plan_ = std::move(candidate.plan_);
 }
 
+PhysicalEstimate project_physical_estimate(const PhysicalEstimate &input, const Columns &before,
+                                           const Columns &after, bool filter) {
+    auto result = input;
+    result.origin = "spark-4.0.1-size-only";
+    if (filter) {
+        if (result.rows) result.row_upper = result.rows;
+        result.rows.reset(); // A filter does not prove its output count.
+    }
+    auto width = [](const Columns &columns) -> std::optional<uint64_t> {
+        uint64_t total = 8; // Spark EstimationUtils.getSizePerRow generic row overhead.
+        for (const auto &column : columns) {
+            uint64_t size;
+            switch (column.type.id()) {
+            case duckdb::LogicalTypeId::BOOLEAN: case duckdb::LogicalTypeId::TINYINT: case duckdb::LogicalTypeId::UTINYINT: size = 1; break;
+            case duckdb::LogicalTypeId::SMALLINT: case duckdb::LogicalTypeId::USMALLINT: size = 2; break;
+            case duckdb::LogicalTypeId::INTEGER: case duckdb::LogicalTypeId::UINTEGER: case duckdb::LogicalTypeId::FLOAT: case duckdb::LogicalTypeId::DATE: size = 4; break;
+            case duckdb::LogicalTypeId::BIGINT: case duckdb::LogicalTypeId::UBIGINT: case duckdb::LogicalTypeId::DOUBLE:
+            case duckdb::LogicalTypeId::TIMESTAMP: case duckdb::LogicalTypeId::TIMESTAMP_TZ: case duckdb::LogicalTypeId::TIME: size = 8; break;
+            case duckdb::LogicalTypeId::DECIMAL: size = duckdb::DecimalType::GetWidth(column.type) <= 18 ? 8 : 16; break;
+            case duckdb::LogicalTypeId::UUID: size = 16; break;
+            default: return {}; // Do not invent missing variable-length widths.
+            }
+            if (size > std::numeric_limits<uint64_t>::max() - total) return {};
+            total += size;
+        }
+        return total;
+    };
+    const auto denominator = width(before), numerator = width(after);
+    result.bytes.reset();
+    if (!input.bytes) {
+        if (result.bytes_unavailable.empty()) result.bytes_unavailable = "missing-input";
+        return result;
+    }
+    if (!denominator || !numerator) { result.bytes_unavailable = "unsupported-width"; return result; }
+    // Reduce before multiplying; never wrap a planning estimate into a small candidate.
+    auto a = *input.bytes, b = *numerator, divisor = *denominator;
+    auto common = std::gcd(a, divisor); a /= common; divisor /= common;
+    common = std::gcd(b, divisor); b /= common; divisor /= common;
+    if (b && a > std::numeric_limits<uint64_t>::max() / b) { result.bytes_unavailable = "overflow"; return result; }
+    result.bytes = std::max<uint64_t>(1, a * b / divisor);
+    result.bytes_unavailable.clear();
+    return result;
+}
 } // namespace cspark::physical

@@ -12,12 +12,12 @@ Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v28 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v29 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 28 / Remote 8；托管集群接受 Task 5..28 / Remote 8 及固定 DuckDB。
+当前 Worker 广告 Task 29 / Remote 8；托管集群接受 Task 5..29 / Remote 8 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
@@ -536,3 +536,11 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 单侧probe子集在Stage中恰好覆盖全部块，build复制完整同桶块；双侧对子集组做完整Cartesian配对覆盖，缺对或重复对均拒绝。
 只复用已选完整物化，保留generation和未启动任务激活门禁，不能通过改写Manifest冒充倾斜统计。
 实现与验证范围见[原生AQE工作项](../../work-items/native-adaptive-planning.md)。
+
+### Task v29 分区非等值 Inner Join
+
+原生格式 20 使用独立 scope `PartitionedNestedLoopJoin(12)`，固定左侧 streamed、右侧完整复制，两个来源端口必须不同，`keys` 为空，不携带等值 Join 的 `join_keys` 或其他图能力。格式复用 `native_join_keys` 行中的角色字段，但其布尔值必须为 0；它不是格式 17 的等值 Hash 合同。接收端必须重新解码实际 LP，核对普通 Inner comparison Join、非空且不含等值/NULL 等值条件、无易变/副作用、两侧独立 row-local 来源与固定左右角色；伪造为非等值的等值 payload 必须由 Worker 拒绝。
+
+PP 另冻结 streamed 行路由键、Hash 合同和固定桶数，prepare 生成显式 Hash Exchange；右侧沿已有 Broadcast Exchange 交接。Stage/RDD 保留 streamed 分区域，逐任务验证其唯一消费及右侧完整复制，不能重复消费 streamed 桶或只读取复制侧子集。输出不自动宣称 Hash 或全局顺序；后续 Exchange 仍须满足消费者自己的合同。取消、重试、Attempt 选择和完整输出发布复用原路径。
+
+Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope；Protobuf 分区枚举新增值 12，旧 Worker 在派发前被能力门禁拒绝。普通等值广播、Range 和既有格式的最低版本不变。首期不支持 Outer/Semi/Anti/Cross、任意三输入组合或自动成本选择。

@@ -173,6 +173,8 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
             const auto &parent = graph.rdds.at(dependency.parent);
             const bool replicated = (node.kind() == PhysicalNodeKind::BroadcastJoin &&
                 dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
+                (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin &&
+                dependency.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port) ||
                 (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port);
             require(dependency.replicated_input == replicated,
                 "replicated read marker differs from Broadcast Join build input");

@@ -3558,6 +3558,24 @@ print(json.dumps(result))
             return
         if args.case=='conditional-decimal-avg':
             average_evidence=[]
+            # Unconstrained NULL must not turn fractional CASE/COALESCE input
+            # into DECIMAL(38,0) before SUM. Explicit fixed types still bind.
+            for precision,scale in [(5,2),(7,2),(9,9),(18,18)]:
+                value='d'+str(precision)+'_'+str(scale)
+                for expression in [
+                    'CASE WHEN id=0 THEN '+value+' ELSE NULL END',
+                    'CASE WHEN id=0 THEN NULL ELSE '+value+' END',
+                    'CASE id WHEN 0 THEN '+value+' ELSE NULL END',
+                    'COALESCE('+value+',NULL)',
+                    'COALESCE(NULL,'+value+')',
+                    'CASE WHEN id=0 THEN '+value+' ELSE NULL::DECIMAL(38,0) END',
+                    'CAST(CASE WHEN id=0 THEN '+value+' ELSE NULL END AS DECIMAL(38,0))',
+                ]:
+                    sql='SELECT SUM('+expression+') FROM business.demand_avg'
+                    average_evidence.append(native_baseline(sql,reference=sql.replace('business.demand_avg','demand_avg')))
+                for predicate in ['id=2','id<0']:
+                    sql='SELECT SUM(CASE WHEN id>=0 THEN '+value+' ELSE NULL END) FROM business.demand_avg WHERE '+predicate
+                    average_evidence.append(native_baseline(sql,reference=sql.replace('business.demand_avg','demand_avg')))
             for precision,scale in [(5,2),(7,2),(9,9),(18,0),(18,18)]:
                 value='d'+str(precision)+'_'+str(scale)
                 for aggregate in ['AVG('+value+')','AVG(DISTINCT '+value+')',

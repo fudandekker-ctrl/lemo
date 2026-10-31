@@ -213,6 +213,21 @@ public:
             // No automatic Join-output Hash propagation in the first slice.
         }
     }
+    void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx); const auto &spec = node.parameters();
+        auto stream = any(spec.stream_port);
+        stream.distribution.kind = DistributionKind::Clustered;
+        stream.distribution.keys = {spec.routing}; stream.distribution.hash = spec.hash;
+        stream.distribution.partitions = spec.buckets;
+        auto replica = any(spec.replicated_port);
+        replica.distribution.kind = DistributionKind::Broadcast; replica.distribution.partitions = 1;
+        c.requirements = {stream,replica};
+        if (c.children) {
+            for (const auto &r : c.requirements)
+                require(distribution_satisfies(c.children->at(r.port),r.distribution), "non-equi Join input layout mismatch");
+            if (spec.buckets == 1) establish_single(c);
+        }
+    }
     void visit(const BroadcastJoinNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
         const auto &spec = node.parameters();

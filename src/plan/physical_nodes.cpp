@@ -160,7 +160,9 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
 }
 
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
-    if (frozen.kind() != selected.kind()) return false;
+    const bool broadcast_conversion = frozen.kind() == PhysicalNodeKind::HashPartitionedJoin &&
+        selected.kind() == PhysicalNodeKind::BroadcastJoin;
+    if (frozen.kind() != selected.kind() && !broadcast_conversion) return false;
     const auto key_input = [](const PhysicalNode &node, const PhysicalValueRef &key) {
         std::pair<uint32_t,const PhysicalColumn *> result{0,nullptr};
         for (const auto &input : node.inputs()) {
@@ -247,6 +249,33 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         // Hash codec and bucket counts are independently checked layout contracts.
         return true;
     };
+    if (broadcast_conversion) {
+        const auto &a = dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters();
+        const auto &broadcast = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
+        const auto &b = broadcast.join;
+        if (!same_join(a,b) || a.buckets != b.buckets || !same_hash_contract(a.hash,b.hash) ||
+            frozen.id() != selected.id() || frozen.inputs().size() != selected.inputs().size() ||
+            frozen.outputs().size() != selected.outputs().size()) return false;
+        for (size_t i=0;i<frozen.inputs().size();++i) {
+            const auto &before=frozen.inputs()[i], &after=selected.inputs()[i];
+            if (before.port!=after.port || before.kind!=after.kind || before.columns.size()!=after.columns.size() ||
+                before.bindings.size()!=after.bindings.size() || before.domain!=ConsumptionDomain::CoPartitioned ||
+                after.domain!=(after.port==broadcast.build_port ? ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition)) return false;
+            for(size_t j=0;j<before.columns.size();++j)
+                if(!same_column(before.columns[j],after.columns[j]))return false;
+            for(size_t j=0;j<before.bindings.size();++j) {
+                const auto &x=before.bindings[j], &y=after.bindings[j];
+                if(x.source_ordinal!=y.source_ordinal || x.target_ordinal!=y.target_ordinal || x.value!=y.value)return false;
+            }
+        }
+        for(size_t i=0;i<frozen.outputs().size();++i) {
+            const auto &before=frozen.outputs()[i], &after=selected.outputs()[i];
+            if(before.port!=after.port || before.dataset!=after.dataset || before.columns.size()!=after.columns.size())return false;
+            for(size_t j=0;j<before.columns.size();++j)
+                if(!same_column(before.columns[j],after.columns[j]))return false;
+        }
+        return true;
+    }
     if (frozen.kind() == PhysicalNodeKind::HashPartitionedJoin)
         return same_join(dynamic_cast<const HashPartitionedJoinNode &>(frozen).parameters(),
             dynamic_cast<const HashPartitionedJoinNode &>(selected).parameters());
@@ -254,6 +283,13 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const BroadcastJoinNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const BroadcastJoinNode &>(selected).parameters();
         return a.build_port == b.build_port && a.probe_port == b.probe_port && same_join(a.join,b.join);
+    }
+    if (frozen.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
+        const auto &a = dynamic_cast<const PartitionedNestedLoopJoinNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const PartitionedNestedLoopJoinNode &>(selected).parameters();
+        return a.type == b.type && a.predicate == b.predicate && a.stream_port == b.stream_port &&
+            a.replicated_port == b.replicated_port && same_key(a.routing,b.routing) &&
+            a.buckets == b.buckets && same_hash_contract(a.hash,b.hash);
     }
     if (frozen.kind() == PhysicalNodeKind::SingleJoin) {
         const auto &a = dynamic_cast<const SingleJoinNode &>(frozen).parameters();
@@ -443,6 +479,16 @@ void validate_parameters(const BroadcastJoinSpec &spec, const NodeDescription &n
         (!build_left || (type != JoinType::Left && type != JoinType::LeftSemi && type != JoinType::LeftAnti)) &&
         (build_left || (type != JoinType::Right && type != JoinType::RightSemi && type != JoinType::RightAnti)),
         "broadcast side cannot preserve unmatched rows");
+}
+void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(spec.type == JoinType::Inner, "partitioned non-equi Join requires Inner");
+    check_region(spec.predicate,node); check_buckets(spec.buckets);
+    require(spec.stream_port == node.inputs[0].port && spec.replicated_port == node.inputs[1].port &&
+        spec.stream_port != spec.replicated_port, "partitioned non-equi Join side mismatch");
+    require(node.inputs[0].domain == ConsumptionDomain::PerPartition &&
+        node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "partitioned non-equi Join domains");
+    require(spec.routing.output == node.inputs[0].producer, "non-equi routing is not on stream input");
+    check_hash(spec.hash,{spec.routing},node);
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);

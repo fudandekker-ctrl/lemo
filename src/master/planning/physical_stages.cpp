@@ -62,6 +62,10 @@ struct StageContext : VisitContext {
                 {node.inputs()[1].port, spec.join.keys.front().right.ordinal}};
             r.broadcast = PhysicalBroadcastPorts{spec.build_port, spec.probe_port};
         }
+        if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
+            const auto &spec = dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
+            r.broadcast = PhysicalBroadcastPorts{spec.replicated_port,spec.stream_port};
+        }
         if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
             const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
             if (!spec.groups.empty()) r.partition_keys = {{node.inputs().front().port, spec.groups.front().ordinal}};
@@ -148,6 +152,9 @@ struct StageContext : VisitContext {
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
         }
+        if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
+            require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
+                encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
         if (request.broadcast) {
             const auto native_port = [&](uint32_t physical_port) {
                 const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
@@ -472,6 +479,7 @@ public:
     COMPUTE(CompleteAggregate) COMPUTE(Sort) COMPUTE(Limit)
     COMPUTE(SingleJoin) COMPUTE(GroupingSetsAggregate)
     COMPUTE(BroadcastJoin)
+    COMPUTE(PartitionedNestedLoopJoin)
     COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
     COMPUTE(RangeBounds) COMPUTE(RangeRoute)
     COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window)

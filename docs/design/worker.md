@@ -277,4 +277,4 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 
 ### 测试源码覆盖与未验证范围
 
-已有 [worker_node 测试](../../tests/worker/worker_test.cpp) 观察共享实例、任务取消隔离、临时输出清理及有限 OOM 后复用；[worker_local_plan 测试](../../tests/worker/local_plan_test.cpp) 包含 Schema、范围、管线袋语义、晚到失败和多输出原子发布场景；[native_plan 测试](../../tests/executor/native_plan_test.cpp) 观察原生批次、空值和取消；[shuffle_materialization 测试](../../tests/worker/shuffle_materialization_test.cpp) 观察输出布局及存储交接。上述为测试源码覆盖说明，不代表当前制品已执行通过，不能据此宣称整条 engine 链路已通过回归。
+已有 [worker_node 测试](../../tests/worker/worker_test.cpp) 观察共享实例、任务取消隔离、临时输出清理及有限 OOM 后复用；[worker_execution 测试](../../tests/worker/execution_contract_test.cpp) 包含 Schema、范围、管线袋语义、晚到失败和多输出原子发布场景；[native_plan 测试](../../tests/executor/native_plan_test.cpp) 观察原生批次、空值和取消；[shuffle_materialization 测试](../../tests/worker/shuffle_materialization_test.cpp) 观察输出布局及存储交接。上述为测试源码覆盖说明，不代表当前制品已执行通过，不能据此宣称整条 engine 链路已通过回归。

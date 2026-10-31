@@ -35,6 +35,10 @@ PhysicalPlan及其属性/RDD准备保留原生类型；Stage/片段与文件结�
 - 数值函数补充探针 `runs/test-runner/20261031T135036Z-b07947a5/report.json` 在完成前七组查询后，因 oracle 对 `trunc(price,NULL::INTEGER)` 的 precision 参数报 Binder 错误而中止，尚未调用产品查询；不计为专项通过，不声称新原生入口保持全部历史 LocalPlan 数值语义。更早的同专项暴露并促成上述 SIGN 修复。
 - 构建预检先发现两个测试夹具缺少迁移后的后端构造器链接，已修复；不将链接失败计为运行失败。迭代一次 Worker 测试在 remote-result release 幂等检查失败，最终匹配范围回归已通过该项；未修改释放机制或测试约束。
 
+本地 main 集成以 `982759d1` 为对端，保留其 Worker 测试改名与自动广播/统计估算。合并适配将来源 Schema 在 `physical.cpp` 进入估算时恢复原生类型，并将 `project_physical_estimate` 的固定宽度选择改为 LogicalTypeId、DECIMAL 精度改用 DecimalType::GetWidth；原 Spark size-only 估算值、溢出/未知宽度、广播阈值及 Join 合法性不变。合同测试补充固定宽度类型及 DECIMAL(18/38) 对照，保留两侧新增测试。
+
+合并制品 `runs/test-runner/20261031T140046Z-a44c9575/report.json` 的物理合同/管线、改名后的 worker_execution、PG 整数和模块边界均通过，documentation 另通过；验证含新增自动广播/统计与本轮原生类型的交互。首次构建发现来源统计 Schema 遗漏原生转换，已修复后运行上述验证；不重复未受影响的上一轮专项。新一轮清理只作源码检查，未删除实现或测试。
+
 ## 目标与基线
 
 2026-10-29 用户将整个迁移明确设为持续目标。实现基线 `4a71f6a`；目标方案以
