@@ -12,6 +12,10 @@
 
 自有优化器只预留空接口，不实现任何可选优化规则；DuckDB 自带关系优化保留。首期不新增复杂优化器：不新增成本搜索、Join 重排、通用表达式等价推理、自动子图物化、跨查询缓存或新的 AQE 策略。DuckDB 关系规划和节点内计算职责保留。下文的类型、输入域、分区、状态和顺序合同描述目标架构应表达的语义，不要求此次完成全部行为恢复或运行证明。
 
+剩余查询的定位边界：Q43/Q59 的 DECIMAL scale 损失发生在 LP 形成前，现沿[入口定型合同](duckdb-distributed-planning.md#34-语义与权限)修正无约束 NUMERIC NULL，不由 PP 补回精度。Q64/Q72 在 `60fd878f` 加临时只读 LP 诊断的观测中仍触发原有 20 秒超时（`runs/tpcds-local-6luwf2pg/observation/report.json`；同目录 `logical-plans.txt`）：Q64 的 LP 包含两份 customer_demographics 的 marital-status 不等值连接；Q72 的 LP 先连接 date_dim 周序号，再应用跨日期不等式。已核对 PP 的 Join 构造保留原生谓词区域、只用选定等值键决定 Hash 布局；未确认丢谓词或重复输入缺陷，不能仅凭大中间结果或超时认定全部原因属于优化器。两条仍为未通过项，未调整 Join 顺序、超时、数据或 AQE；诊断代码已移除，不据此宣称性能修复或完整 99 条通过。
+
+本轮 NUMERIC NULL 修正后的同一制品分两批覆盖全部原始 99 条 TPC-DS SQL：97 条与固定 DuckDB oracle 一致，仅 Q64/Q72 保留原有 20 秒超时，Q43/Q59 均恢复完整有序结果。首批 runner 在 Q65 后达到其 300 秒整体上限（报告状态为 failure，观测报告仍标记 running），随后仅补跑 Q66–Q99；这不是一次完成的 99 条运行。两批主程序 SHA256 为 `909d123c960220dff132893cc3a72590330936b8ee8bb1696b535d3187c71194`，前端模块为 `bc0bcb7d06b38409d9036f919eab18d48525f8566354b02de20c784099f60d51`，数据清单相同；汇总及两份原始报告指针见 `runs/tpcds-decimal-final-coverage.json`。环境仍为 SF 0.01、macOS ARM64/Debug、本机双 Worker、AQE 关闭；未修改查询、数据或单条超时，不能外推性能、多机或全部 SQL 能力。
+
 ### 当前实现与验证边界
 
 公共模型、typed Spec、visitor、克隆和结构校验由 `cspark_plan` 拥有；[节点目录](../../include/cspark/plan/physical_node_list.inc)仍为 28 类。普通编译组合归 [sql_execution.cpp](../../src/cli/sql_execution.cpp)，原生会话、值槽和模板归 [physical.cpp](../../src/native_planning/physical.cpp)。模板不含运行状态，Stage 展开只消费已选方案，Worker 继续执行固定原生片段。

@@ -136,6 +136,10 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 恢复。原 SQL、参数和来源类型保持，现有兼容例外逐项登记，不借改造静默改语义。
 其他前端必须提供其身份和授权路径，不因接入 DuckDB Binder 获得 PG 权限。
 
+无固定 typmod 的 NUMERIC NULL 在原生分析期间沿已有 `__cspark_native_analysis_numeric` 空 lexeme 路径生成待推导 NULL，由固定 DuckDB Binder 选择 CASE/COALESCE 的公共类型；不会因桥接默认 `DECIMAL(38,0)` 而把同分支的 `DECIMAL(7,2)` 逐行舍入。仅调整 `plan_adapter.c::owned_expr_impl` 的分析输入；固定 typmod NULL、真实 CAST、RANGE 专用数值及最终结果定型继续走原有路径，不在 PP 猜测 scale，也不改变关系优化或执行算法。原始 Q43/Q59 的旧错误已在 LP→PP 前存在，诊断基线保留于 `runs/tpcds-local-p6yrqkoz/observation/report.json` 及同目录 `logical-plans.txt`。
+
+源码依据为固定 PostgreSQL 17.4 的 `parse_expr.c::transformCaseExpr`、`parse_coerce.c::select_common_type` 和固定 DuckDB v2.0.0 的 `bind_case_expression.cpp::ExpressionBinder::BindExpression`；已读取 `test/sql/function/generic/case_condition.test`、`case_null_fill.test` 的分支/NULL 选择场景。cspark 只适配前端预定型的无约束 NULL，公共类型与分支 CAST 仍由原生 Binder 负责；未迁移 PG/DuckDB 类型算法，未运行上游测试。项目 `pg_resident --case conditional-decimal-avg` 的 119 个用例通过（`runs/test-runner/20261031T121958Z-baceab11/report.json`），覆盖小数 CASE 两分支/simple CASE、COALESCE、显式固定 NULL/最终 CAST、空/全 NULL，以及既有 AVG、子查询和错误边界；不使用数值容差。通用 Binder/Describe/参数专项 `native-analyzer` 也通过（`runs/test-runner/20261031T122102Z-0b596973/report.json`）；原始 Q43/Q59 的聚焦结果见 `runs/tpcds-local-ghd6izh2/observation/report.json`，后续 99 条分批覆盖及中断边界见[物理计划证据](physical-plan.md#当前实现与验证边界)前的制品说明。
+
 ## 4. 规划接管的精确位置
 
 ### 4.1 采用的入口

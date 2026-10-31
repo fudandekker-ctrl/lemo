@@ -314,9 +314,9 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
     if(!context->native_range_numeric && (context->native_analysis || context->native_values_cells) && IsA(node,Const) && exprType(node)==NUMERICOID && exprTypmod(node)<VARHDRSZ){
         Const *c=(Const *)node;
-        if(!c->constisnull || context->native_values_cells){
-            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));CsparkPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=CSPARK_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
-        }
+        /* An unconstrained NUMERIC NULL contributes no fixed scale to native
+         * common-type inference. Fixed typmods and real CASTs keep their path. */
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));CsparkPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=CSPARK_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
     }
     if(context->scope && IsA(node,Var)){
         Var *var=(Var *)node;
