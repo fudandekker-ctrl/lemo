@@ -14,6 +14,7 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "../native_query_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
@@ -48,9 +49,12 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
     producer.publish("selected-block",corrupt);producer.start();
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",directory/"shuffle-consumer");worker.start();
     const Schema schema{{1,"k",{},true}};
-    LocalPlan plan;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;plan.nodes={input};plan.outputs={{0,0,true}};
+    const TableDefinition source({selected},schema);
+    const auto bound=test::scan_query_fixture("digest_input",source);
     RemoteTask task;task.spec.identity={"normal-shuffle-digest",1,0,0};task.spec.operation=TaskOperation::LocalPlan;
-    task.spec.local_plan=plan;task.spec.input_ports={{0,{0}}};task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+    task.spec.native_fragment=test::fixed_task_fragment(bound,{{"digest_input",source}});
+    task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
+    task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
     task.spec.inputs={{"/network/input.parquet",proof.bytes}};task.spec.output_directory="/network/output";
     task.files={{producer.endpoint(),"selected-block",proof.bytes,{},{},InputOrigin::ExchangeOutput}};
     task.input_sha256={{0,proof.sha256}};
@@ -1710,6 +1714,9 @@ int main(int argc,char **argv) {
         require(rejected, "duplicate runtime port binding");
         TaskSpec task;
         task.identity = {"typed-task", 4, 2, 0}; task.operation = TaskOperation::LocalPlan;
+        // Keep this LocalPlan: one Attempt must publish both ports with their
+        // independent bucket domains. Native Tasks currently expose only port 0;
+        // splitting this fixture into Tasks would weaken atomic output acceptance.
         task.local_plan = decoded; task.output_directory = directory / "published";
         task.inputs = {{left_file, fs::file_size(left_file)}, {right_file, fs::file_size(right_file)}};
         task.input_ports = {{3, {0}}, {7, {1}}};
@@ -1915,6 +1922,8 @@ int main(int argc,char **argv) {
                 LocalPlan plan; plan.inputs = {{0,schema}};
                 LocalPlanNode input; input.schema = schema;
                 plan.nodes = {input}; plan.outputs = {{0,0,true}};
+                // This explicitly tests Worker fetch/compute overlap, not only
+                // equivalent rows. Native Tasks do not enter this pipeline yet.
                 RemoteTask pipeline; pipeline.spec.identity = {"pipeline-network",0,0,0};
                 pipeline.spec.operation = TaskOperation::LocalPlan; pipeline.spec.local_plan = plan;
                 pipeline.spec.output_directory = "/network/pipeline-output";
