@@ -1,4 +1,4 @@
-#include "task_plan_fixture.hpp"
+#include "native_resource_fixture.hpp"
 #include <sstream>
 #include <iomanip>
 // Test-only conversion between saved/local fixture formats and generated messages.
@@ -19,18 +19,12 @@ int main(int argc,char **argv) {
             std::istringstream in(data);std::string query,kind;
             if(!(in>>std::quoted(query)>>kind))throw std::invalid_argument("expected resource query/mode");
             in>>std::ws;if(!in.eof())throw std::invalid_argument("trailing resource fixture arguments");
-            const Schema schema{{1,"value",{},true}};
-            auto fragment=test::constant_rows(schema,{integer_expression(42)});
-            if(kind=="long")test::slow_fragment(fragment,1000000000000LL);
-            else if(kind=="oom") {
-                fragment.version=63;LocalPlanNode series;series.id=0;series.kind=LocalNodeKind::IntegerSeries;
-                series.schema={{1,"value",{},false}};
-                series.expressions={integer_expression(0),integer_expression(999999),integer_expression(1)};
-                LocalPlanNode groups;groups.id=1;groups.kind=LocalNodeKind::Aggregate;groups.children={0};
-                groups.schema=series.schema;groups.expressions={test::field(series.schema[0])};
-                fragment.nodes={series,groups};fragment.outputs={{0,1,true}};
-            } else if(kind!="constant")throw std::invalid_argument("unknown resource fixture mode");
-            RemoteTask remote;remote.spec=test::task({query,0,0,0},{},"/unused",fragment);
+            if(kind!="constant" && kind!="long" && kind!="oom")
+                throw std::invalid_argument("unknown resource fixture mode");
+            RemoteTask remote;remote.spec.identity={query,0,0,0};remote.spec.output_directory="/unused";
+            remote.spec.native_fragment=test::resource_fragment_fixture(
+                kind=="long"?1000000000000LL:kind=="oom"?1000000:0,kind=="oom");
+            remote.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
             std::cout<<encode_remote_task(remote);
         }
         else if(mode=="decode-remote")decode<wire::RemoteTask>(data,decode_remote_task);
