@@ -1,5 +1,4 @@
 #include "cspark/master/planning.hpp"
-#include "fragment_boundaries.hpp"
 #include <algorithm>
 #include <functional>
 #include <regex>
@@ -24,12 +23,10 @@ struct Fragment {
     LocalPlan plan;
     PlanTask task;
     uint32_t next_node=0;
-    std::set<std::pair<uint32_t,uint32_t>> boundaries;
-    std::map<std::pair<uint32_t,uint32_t>,std::pair<uint32_t,uint32_t>> exchange_aliases;
 };
 class StagePlanner {
 public:
-    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries) {
+    explicit StagePlanner(const RDDGraph &graph):graph_(graph) {
         for(const auto &dataset:graph.rdds)datasets_.emplace(dataset.id,&dataset);
         for(const auto &op:graph.operators)for(const auto &output:op.outputs)producers_.emplace(output.rdd_id,&op);
         for(const auto &exchange:graph.exchanges) {
@@ -50,13 +47,10 @@ public:
         };
         visit(result.stage);
         for(const auto &entry:stages_)if(needed.count(entry.first))plan.stages.push_back(entry.second);
-        if(boundaries_) boundaries_->erase(std::remove_if(boundaries_->begin(),boundaries_->end(),
-            [&](const auto &b){return !needed.count(b.stage);}),boundaries_->end());
         validate_plan(plan); return plan;
     }
 private:
     const RDDGraph &graph_;
-    std::vector<planning_detail::FragmentBoundary> *boundaries_;
     std::map<uint32_t,const RDD *> datasets_;
     std::map<uint32_t,const RDDOperator *> producers_;
     std::map<uint32_t,const RDDExchange *> exchanges_;
@@ -97,7 +91,6 @@ private:
         fragment.task.input_ports.push_back(std::move(read));
         LocalPlanNode node; node.id=fragment.next_node++; node.input_port=port; node.schema=datasets_.at(dataset)->schema;
         fragment.plan.nodes.push_back(node);
-        if(boundaries_)fragment.boundaries.emplace(dataset,node.id);
         return node.id;
     }
     bool shared(uint32_t dataset) const {
@@ -150,12 +143,6 @@ private:
             const auto encoded=encode_local_plan(fragment.plan);
             if(!stage.local_plan) {stage.local_plan=fragment.plan;canonical=encoded;}
             else if(canonical!=encoded)fragment.task.local_plan=fragment.plan;
-            if(boundaries_)for(const auto &b:fragment.boundaries) {
-                planning_detail::FragmentBoundary boundary{b.first,stage_id,partition,b.second};
-                const auto alias=fragment.exchange_aliases.find(b);
-                if(alias!=fragment.exchange_aliases.end())boundary.reused_exchange=alias->second;
-                boundaries_->push_back(std::move(boundary));
-            }
             stage.tasks.push_back(std::move(fragment.task));
         }
         std::map<uint32_t,std::set<uint32_t>> aliases;
@@ -167,12 +154,6 @@ private:
         return {stage_id,0};
     }
     uint32_t collect(uint32_t dataset,const std::vector<uint32_t> &partitions,const RDDOperator *root_op,
-        Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path,std::optional<uint32_t> materialization_root) {
-        const auto node=collect_node(dataset,partitions,root_op,fragment,port_ids,path,materialization_root);
-        if(boundaries_)fragment.boundaries.emplace(dataset,node);
-        return node;
-    }
-    uint32_t collect_node(uint32_t dataset,const std::vector<uint32_t> &partitions,const RDDOperator *root_op,
         Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path,std::optional<uint32_t> materialization_root) {
         const auto &definition=*datasets_.at(dataset);
         if(partitions.empty())return leaf(fragment,port_ids,path+"/empty/"+std::to_string(dataset),dataset,PartitionReadKind::Source,0,{});
@@ -276,8 +257,6 @@ private:
                     const auto canonical=exchanges_.at(representative)->rdd_id;
                     const bool alias=datasets_.at(canonical)->schema!=parent.schema;
                     result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),alias?canonical:parent.id,kind,representative,inputs);
-                    if(!alias && representative!=dependency->exchange && boundaries_)
-                        fragment.exchange_aliases.emplace(std::make_pair(parent.id,result),std::make_pair(dependency->exchange,representative));
                     if(alias) {
                         // ReusedExchangeExec-style output mapping in this same
                         // task: restore the requested attributes, never a Stage.
@@ -287,10 +266,6 @@ private:
                             project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
                                 ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
                         result=project.id;fragment.plan.nodes.push_back(std::move(project));
-                        if(boundaries_) {
-                            fragment.boundaries.emplace(parent.id,result);
-                            fragment.exchange_aliases.emplace(std::make_pair(parent.id,result),std::make_pair(dependency->exchange,representative));
-                        }
                     }
                 }
                 translated.emplace(id,result);continue;
@@ -306,12 +281,5 @@ private:
 }
 ExecutionPlan compile_rdd_graph(const RDDGraph &graph) {
     validate_rdd_graph(graph);auto plan=StagePlanner(graph).compile();plan.strategy_reason=graph.strategy_reason;return plan;
-}
-planning_detail::FragmentCompilation planning_detail::compile_rdd_boundaries(const RDDGraph &graph) {
-    validate_rdd_graph(graph);
-    FragmentCompilation result;
-    result.plan=StagePlanner(graph,&result.boundaries).compile();
-    result.plan.strategy_reason=graph.strategy_reason;
-    return result;
 }
 } // namespace cspark
