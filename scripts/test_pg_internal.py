@@ -174,11 +174,10 @@ def main():
                                  '--catalog', native_proxy.endpoint, '--internal-warehouse', warehouse,
                                  '--internal-table', 'orders=orders', '--table', 'input=' + str(source), '--table', 'other=' + str(source),
                                  '--table', 'input=' + str(source_second), '--table', 'other=' + str(source_second),
-                                 '--scan-max-bytes', '1',
                                  '--aqe-rule', 'coalesce=off',
                                  '--frontend-role', getpass.getuser(), '--frontend-role', 'native_writer',
                                  '--frontend-role', 'native_reader', '--consumer-lease-ms', '2500'], 'coordinator')
-            # One slot per Worker and two source partitions make both nodes
+            # One slot per Worker and two fixed source-file partitions make both nodes
             # eligible in the same TaskSet, even for this deliberately tiny bag.
             # Keep both Exchange consumers: AQE coalescing would legitimately
             # let only one Worker consume this tiny Shuffle.

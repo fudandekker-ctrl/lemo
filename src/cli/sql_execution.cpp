@@ -34,7 +34,8 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     };
     const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
-        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); }, &selected, verify);
+        [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); },
+        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
     lowered.execution.strategy_reason += reuse.enabled ?
         " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
@@ -42,13 +43,8 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     validate_plan(lowered.execution); return std::move(lowered.execution);
 }
 } // namespace
-NativePlanningOptions native_entry_options(JoinStrategy strategy, ScanPlanningOptions scan,
+NativePlanningOptions native_entry_options(JoinStrategy strategy,
                                           NativeOptimizerOptions optimizer) {
-    scan.validate();
-    const ScanPlanningOptions defaults;
-    if (scan.max_partition_bytes != defaults.max_partition_bytes || scan.open_cost_bytes != defaults.open_cost_bytes ||
-        scan.minimum_partitions != defaults.minimum_partitions)
-        throw physical::PhysicalCapabilityUnavailable("scan size policy is not connected to the fixed-range provider");
     NativePlanningOptions options; options.join_strategy = strategy; options.optimizer = std::move(optimizer);
     // Source splitting has its own fixed-range provider seam. No old scan or
     // Join policy is injected into the native logical builder.

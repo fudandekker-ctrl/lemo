@@ -103,13 +103,6 @@ public:
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
         const std::function<void()> &check_cancelled,
         const std::function<void(uint32_t, uint64_t, bool)> &finished) const;
-    // Consume verified files on the caller thread as they complete. Four slots
-    // include fetching, ready and consuming files; a slot is acknowledged only
-    // after consumption and deletion. All producers join on every exit path.
-    void fetch_pipeline(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
-        const std::function<void()> &check_cancelled,
-        const std::function<void(uint32_t, uint64_t, bool)> &finished,
-        const std::function<void(uint32_t)> &consume) const;
 
 };
 } // namespace cspark

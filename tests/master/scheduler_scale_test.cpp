@@ -1,4 +1,5 @@
-#include "../task_plan_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/registry.hpp"
@@ -36,7 +37,7 @@ public:
             if (command == worker_rpc::inventory_command) {
                 WorkerResourceConfig resources; resources.slots = 64; resources.threads = 1; resources.memory_bytes = 268435456;
                 std::ostringstream out;
-                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
+                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" 29 8 \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
                     << std::quoted(encode_worker_resources(resources)) << " 0 0";
                 return RpcResponse{0, out.str()};
             }
@@ -96,14 +97,24 @@ struct Query {
     ~Query() { if (context) context->detach(); }
 };
 static RemoteTask request(const std::string &query, uint32_t task) {
-    RemoteTask value; value.spec.identity = {query, 1, task, 0};
-    value.spec.operation = TaskOperation::LocalPlan;
-    value.spec.local_plan = cspark::test::identity_fragment(raw_schema());
-    value.spec.input_ports = {{0,{0}}}; value.spec.output_ports = {{0,OutputLayout::Single,1,0,0}}; value.spec.output_directory = "/output";
-    value.spec.inputs = {{{}, 0, {}, true}}; value.files = {{}};
+    // Compile once outside the measured task loop; this is a protocol/scheduler
+    // fixture, not a second planner or a query-planning benchmark.
+    static const TaskSpec prototype = [] {
+        const TableDefinition source({"/fixture/input.parquet"},raw_schema());
+        const auto bound=test::scan_query_fixture("scale_input",source);
+        const auto plan=compile_native_query(bound,{{"scale_input",source}},1);
+        require(plan.stages.size()==1 && plan.stages.front().tasks.size()==1 &&
+                plan.stages.front().native_fragment.has_value(),"scale fixture must compile to one native task");
+        auto spec=plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
+            {"scale",1,0,0},"/output");
+        spec.inputs={{{},0,{},true}};
+        return spec;
+    }();
+    RemoteTask value;value.spec=prototype;value.spec.identity={query,1,task,0};value.files={{}};
     return value;
 }
 static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, unsigned round, std::ostream &out) {
+    (void)request("warmup",0);
     NetworkClient client(endpoint, 3000); const auto incarnation = client.health();
     ClusterRegistry registry(600000, 3000); registry.register_worker("scale-fixture", incarnation, endpoint);
     FifoTaskQueue fifo; TaskSchedulerImpl scheduler;

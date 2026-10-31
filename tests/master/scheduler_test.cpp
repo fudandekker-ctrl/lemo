@@ -1,4 +1,6 @@
 #include "../task_plan_fixture.hpp"
+#include "../native_resource_fixture.hpp"
+#include <limits>
 #include "cspark/master/aqe_telemetry.hpp"
 #include <sstream>
 #include "cspark/worker/task_execution.hpp"
@@ -78,17 +80,34 @@ int worker(const fs::path &file) {
     }
 }
 
+cspark::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive = false, bool fail = false) {
+    using namespace cspark;
+    const auto schema=final?partial_sum_schema():raw_schema();
+    const TableDefinition source({"/fixture/input.parquet"},schema);
+    auto query=test::scan_query_fixture("task_input",source);
+    auto &block=query.native_blocks.front();block.aggregation=true;
+    const auto key=test::query_column(query,1,schema[0].name);
+    block.groups={key};
+    const DataType decimal{TypeKind::Decimal,38,0};
+    block.aggregates={{"sum",decimal,{test::query_column(query,1,schema[1].name)}}};
+    auto sum=test::aggregate_reference(decimal,1);
+    if(fail)sum=cast_expression(arithmetic_expression(ExpressionKind::Add,cast_expression(sum,DataType{}),
+        integer_expression(std::numeric_limits<int64_t>::max())),decimal);
+    test::query_outputs(query,{{"user_id",key},{final?"total":"partial_sum",sum}});
+    if(expensive)query=test::delayed_query_fixture(std::move(query),5000000);
+    return test::fixed_task_fragment(query,{{"task_input",source}});
+}
+
 cspark::TaskSpec map_task(const fs::path &root, const std::string &query, uint32_t task,
-                         const fs::path &input, bool expensive = false) {
+                         const fs::path &input, bool expensive = false, bool fail = false) {
     const auto job = root / query;
     fs::create_directories(job);
     cspark::TaskSpec spec;
     spec.identity = {query, 0, task, 0};
     spec.inputs = {{input, fs::file_size(input)}};
     spec.output_directory = job / cspark::task_name(spec.identity);
-    spec.local_plan=cspark::test::aggregate_fragment();
-    if(expensive)cspark::test::slow_fragment(*spec.local_plan,5000000);
-    spec.input_ports={{0,{0}}};spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
+    spec.native_fragment=aggregate_fragment(false,expensive,fail);
+    spec.input_ports={{spec.native_fragment->sources.at(0).port,{0}}};spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
     return spec;
 }
 
@@ -99,8 +118,8 @@ cspark::TaskSpec make_task(const fs::path &job, bool final, uint32_t task,
     const bool partial = !final;
     spec.identity = {job.filename().string(), partial ? 0U : 1U, task, attempt};
     spec.inputs = inputs;
-    spec.local_plan=cspark::test::aggregate_fragment(final);
-    cspark::TaskInputPort port;port.port=0;for(uint32_t i=0;i<inputs.size();++i)port.inputs.push_back(i);
+    spec.native_fragment=aggregate_fragment(final);
+    cspark::TaskInputPort port;port.port=spec.native_fragment->sources.at(0).port;for(uint32_t i=0;i<inputs.size();++i)port.inputs.push_back(i);
     spec.input_ports={port};spec.output_ports={{0,partial?cspark::OutputLayout::Hash:cspark::OutputLayout::Single,
         partial?static_cast<uint32_t>(partitions):1u,0,partial?1u:0u}};
     spec.output_directory = job / cspark::task_name(spec.identity);
@@ -170,8 +189,8 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
         spec.operation = TaskOperation::LocalPlan;
         spec.inputs = cspark::test::selected_partition(maps, partition);
         spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
-        spec.local_plan=cspark::test::aggregate_fragment(true);
-        cspark::TaskInputPort port;port.port=0;for(uint32_t i=0;i<spec.inputs.size();++i)port.inputs.push_back(i);
+        spec.native_fragment=aggregate_fragment(true);
+        cspark::TaskInputPort port;port.port=spec.native_fragment->sources.at(0).port;for(uint32_t i=0;i<spec.inputs.size();++i)port.inputs.push_back(i);
         spec.input_ports={port};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
         reducers.push_back(spec);
     }
@@ -201,10 +220,9 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     }
     auto killed_peer = map_task(root, "terminal-peer", 0, input);
     killed_peer.identity.query_id = "always-kill";
-    killed_peer.local_plan = killed.local_plan;
-    auto terminal_peer = map_task(root, "terminal-peer", 1, input);
+    killed_peer.native_fragment = killed.native_fragment;
+    auto terminal_peer = map_task(root, "terminal-peer", 1, input, false, true);
     terminal_peer.identity.query_id = "always-kill";
-    cspark::test::execution_error(*terminal_peer.local_plan);
     rejects([&] { scheduler.run({killed_peer, terminal_peer}); }, "stage with terminal peer failure");
     require(scheduler.reports()[0].attempts.size() == 1 && scheduler.reports()[0].state == TaskState::Failed &&
             scheduler.reports()[1].attempts.size() == 1 && scheduler.reports()[1].state == TaskState::Failed,
@@ -217,8 +235,7 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     require(no_retry.reports()[0].attempts.size() == 1, "max_attempts=1 was ignored");
 
     cspark::test::ProcessSchedulerFixture actual(production);
-    auto bad_sql = map_task(root, "bad-sql", 0, input);
-    cspark::test::execution_error(*bad_sql.local_plan);
+    auto bad_sql = map_task(root, "bad-sql", 0, input, false, true);
     rejects([&] { actual.run({bad_sql}); }, "typed execution error");
     require(actual.reports()[0].attempts.size() == 1 &&
             actual.reports()[0].attempts[0].failure == FailureKind::TaskError, "computation error was retried");

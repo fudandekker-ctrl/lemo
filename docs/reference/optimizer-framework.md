@@ -4,8 +4,7 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由 master 安装代表引用；不接入新 AQE 规则，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。现有 AQE 辅助代码的选中输出与摘要证明保留，不表示已接入新物理链。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
-
+必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由 master 安装代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的单输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助代码的选中输出与摘要证明保留，不表示运行时广播/skew 已接入新物理链。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
 ## 可选优化的独立开关
 
 每项可选优化必须能独立关闭；关闭后仍由必要物理准备生成合法的保守计划。不能关闭输入要求、Exchange 补齐、冻结计算核验或实际分区域校验，也不能让 RDD/Stage 重新选择策略。开关作用于新查询，不撤销运行中的已选计划。

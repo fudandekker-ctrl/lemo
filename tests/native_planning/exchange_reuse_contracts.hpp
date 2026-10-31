@@ -131,7 +131,7 @@ inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
     std::set<p::NodeId> encoded;
     const auto shared=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){
         encoded.insert(request.node.id);return encode_native_region(*build.session,request);
-    },&selected,verify);
+    },{},&selected,verify);
     check(shared.reused_exchanges.size()==1 && !shared.pruned_nodes.empty(),"selected Exchange did not prune its producer branch");
     check(shared.execution.stages.size()+shared.pruned_nodes.size()+shared.reused_exchanges.size()==before.execution.stages.size(),
         "duplicate producer computations were still materialized");
@@ -175,7 +175,7 @@ inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
         std::set<p::NodeId> visited;
         const auto lowered=p::lower_physical_stages(diamond_plan,diamond_parts,[&](const p::FragmentRequest &request){
             visited.insert(request.node.id);return encode_native_region(*build.session,request);
-        },&chosen,verify);
+        },{},&chosen,verify);
         check(lowered.reused_exchanges.size()==1 && !lowered.pruned_nodes.count(live.node) && visited.count(live.node),
             "Exchange pruning removed an ancestor still required by another consumer");
     }
@@ -193,7 +193,7 @@ inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
         "mutable diagnostics authorized reuse without a native proof");
     rejects([&]{p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request){
         return encode_native_region(*build.session,request);
-    },&selected,{});},"selected reference bypassed final proof validation");
+    },{},&selected,{});},"selected reference bypassed final proof validation");
     for(bool hash_reuse:{false,true})for(bool exchange_reuse:{false,true}) {
         NativePlanningOptions entry;entry.auto_broadcast=false;entry.optimizer=options.optimizer;
         entry.reuse_hash_partitioning=hash_reuse;entry.exchange_reuse=exchange_reuse;

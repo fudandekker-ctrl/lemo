@@ -1,4 +1,6 @@
+#include <spawn.h>
 #include "../registered_cluster_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "../task_plan_fixture.hpp"
@@ -15,7 +17,6 @@
 #include <fstream>
 #include <iostream>
 #include <set>
-#include <spawn.h>
 #include <sstream>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -43,14 +44,15 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
         "(i%101)::BIGINT v,CASE WHEN i%19=0 THEN NULL ELSE repeat(md5((i%31)::VARCHAR),"+
         std::to_string(width)+") END s FROM range("+std::to_string(rows)+") t(i)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
     const Schema schema{{1,"k",{},true},{2,"v",{},false},{3,"s",{TypeKind::Varchar},true}};
-    LocalPlan plan; plan.inputs={{0,schema}};
-    LocalPlanNode scan; scan.schema=schema; plan.nodes={scan}; plan.outputs={{0,0,true}};
+    const TableDefinition source({input},schema);
+    const auto query=test::scan_query_fixture("shuffle_input",source);
     TaskSpec spec; spec.identity={"shuffle-comparison",0,0,0}; spec.operation=TaskOperation::LocalPlan;
-    spec.local_plan=plan; spec.inputs={{input,fs::file_size(input)}}; spec.input_ports={{0,{0}}};
+    spec.native_fragment=test::fixed_task_fragment(query,{{"shuffle_input",source}});
+    spec.inputs={{input,fs::file_size(input)}}; spec.input_ports={{spec.native_fragment->sources.at(0).port,{0}}};
     spec.output_ports={{0,OutputLayout::Hash,buckets,0,1}}; spec.output_directory=root/"output";
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot"); depot.start();
     rusage before{},after{}; getrusage(RUSAGE_SELF,&before);
-    const auto write_start=Clock::now(); execute_task(spec,&executor,{},buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
+    const auto write_start=Clock::now(); execute_task(spec,&executor,buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
     const auto manifest=accept_result(spec); const auto write_seconds=seconds(write_start);
     ShuffleMaterializationMetrics metrics;
     const auto publication_start=Clock::now();
@@ -224,11 +226,13 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     const auto input=root/"policy.parquet";
     executor.query("COPY (SELECT 0::BIGINT k FROM range(8192) t(i)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
     const Schema schema{{1,"k",{},false}};
-    LocalPlan plan; plan.inputs={{0,schema}}; LocalPlanNode scan;scan.schema=schema;
-    plan.nodes={scan};plan.outputs={{0,0,true}};
+    const TableDefinition source({input},schema);
+    const auto query=test::scan_query_fixture("storage_input",source);
     RemoteTask task;task.spec.identity={"default-storage",0,0,0};task.spec.operation=TaskOperation::LocalPlan;
-    task.spec.local_plan=plan;task.spec.output_directory="/remote/output";
-    task.spec.inputs={{"/remote/source",fs::file_size(input)}}; task.spec.input_ports={{0,{0}}};
+    task.spec.native_fragment=test::fixed_task_fragment(query,{{"storage_input",source}});
+    task.spec.output_directory="/remote/output";
+    task.spec.inputs={{"/remote/source",fs::file_size(input)}};
+    task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
     task.spec.output_ports={{0,OutputLayout::Hash,4,0,1}};
     server.publish("source",input);
     task.files={{server.endpoint(),"source",fs::file_size(input),{},{},InputOrigin::CoordinatorSource}};

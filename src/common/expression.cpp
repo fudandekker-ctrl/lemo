@@ -1,7 +1,5 @@
 #include "cspark/common/expression.hpp"
 #include <stdexcept>
-#include <algorithm>
-#include <cctype>
 
 namespace cspark {
 namespace {
@@ -65,108 +63,7 @@ Expression null_test_expression(Expression child, bool negated) {
     return std::make_shared<const BoundExpression>(BoundExpression{negated ? ExpressionKind::IsNotNull : ExpressionKind::IsNull,
         {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {child}});
 }
-std::string expression_sql(const Expression &e) {
-    require(bool(e), "missing expression");
-    switch (e->kind) {
-    case ExpressionKind::Column: return sql_identifier(e->qualifier) + "." + sql_identifier(e->name);
-    case ExpressionKind::Integer: return std::to_string(e->integer);
-    case ExpressionKind::DoubleLiteral: return "CAST('" + e->name + "' AS " + type_sql(e->type) + ")";
-    case ExpressionKind::DecimalLiteral: return "CAST(" + e->name + " AS " + type_sql(e->type) + ")";
-    case ExpressionKind::BooleanLiteral: return e->integer ? "TRUE" : "FALSE";
-    case ExpressionKind::TextLiteral: {
-        std::string quoted="'";
-        for(char c:e->name){quoted+=c;if(c=='\'')quoted+='\'';}
-        return quoted+"'";
-    }
-    case ExpressionKind::DateLiteral: return "DATE '" + e->name + "'";
-    case ExpressionKind::Cast: return "CAST(" + expression_sql(e->children.at(0)) + " AS " + type_sql(e->type) + ")";
-    case ExpressionKind::Add: case ExpressionKind::Subtract:
-        return "CAST((" + expression_sql(e->children.at(0)) + (e->kind == ExpressionKind::Add ? " + " : " - ") +
-            expression_sql(e->children.at(1)) + ") AS " + type_sql(e->type) + ")";
-    case ExpressionKind::Multiply: return "CAST((" + expression_sql(e->children.at(0)) + " * " + expression_sql(e->children.at(1)) + ") AS " + type_sql(e->type) + ")";
-    case ExpressionKind::Divide: return "("+expression_sql(e->children.at(0))+" / "+expression_sql(e->children.at(1))+")";
-    case ExpressionKind::Case: {
-        std::string s="CASE";for(size_t i=0;i+1<e->children.size();i+=2)s+=" WHEN "+expression_sql(e->children[i])+" THEN "+expression_sql(e->children[i+1]);
-        return s+" ELSE "+expression_sql(e->children.back())+" END";
-    }
-    case ExpressionKind::Scalar: {
-        auto semantic=scalar_contract(e->name);
-        if(semantic.family==ScalarFamily::BoundSubquery || semantic.family==ScalarFamily::BoundParameter)throw std::invalid_argument("unlowered bound subquery in executable expression");
-        if(e->name=="__cspark_partition_hash"){
-            std::string args;for(const auto &arg:e->children){if(!args.empty())args+=",";args+=expression_sql(arg);}
-            return "CAST(hash("+args+") AS DECIMAL(20,0))";
-        }
-        if(e->name=="__cspark_regr_pair"){
-            return "CASE WHEN list_count(list_value("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+"))=2 THEN CAST(1 AS BIGINT) ELSE CAST(NULL AS BIGINT) END";
-        }
-        if(e->name=="__cspark_deferred_error"){
-            const auto value=expression_sql(e->children[0]),state=expression_sql(e->children[1]),type=type_sql(e->type);
-            return "CASE WHEN "+state+"=0 THEN "+value+" WHEN "+state+"=1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+state+"=2 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+state+"=3 THEN CAST(error('LIMIT must not be negative') AS "+type+") WHEN "+state+"=4 THEN CAST(error('interval cannot be 0!') AS "+type+") ELSE CAST(error('invalid deferred error state') AS "+type+") END";
-        }
-        if(e->name=="__cspark_slice_bounds"){
-            const auto value=expression_sql(e->children[0]),limit=expression_sql(e->children[1]),offset=expression_sql(e->children[2]),type=type_sql(e->type);
-            return "CASE WHEN "+offset+"<0 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+limit+"<0 THEN CAST(error('LIMIT must not be negative') AS "+type+") ELSE "+value+" END";
-        }
-        if(e->name=="__cspark_scalar_value"){
-            const auto value=expression_sql(e->children[0]),count=expression_sql(e->children[1]),type=type_sql(e->type);
-            return "CASE WHEN "+count+"<0 THEN CAST(error('invalid scalar subquery row count') AS "+type+") WHEN "+count+">1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+count+"=0 THEN CAST(NULL AS "+type+") ELSE "+value+" END";
-        }
-        if(e->name=="date_extract"){
-            const auto field=expression_sql(e->children[0]),date=expression_sql(e->children[1]);
-            auto part=e->children[0];while(part->kind==ExpressionKind::Cast)part=part->children[0];
-            auto key=part->name;for(auto &c:key)if(c>='A' && c<='Z')c=char(c-'A'+'a');
-            auto value="date_part("+field+","+date+")";
-            if(key=="year" || key=="isoyear")value="CASE WHEN "+value+"<=0 THEN "+value+"-1 ELSE "+value+" END";
-            return "CASE WHEN "+field+" IS NULL OR "+date+" IS NULL THEN CAST(NULL AS INTEGER) WHEN NOT isfinite("+date+") THEN CAST(error('date extraction requires finite DATE') AS INTEGER) ELSE CAST("+value+" AS INTEGER) END";
-        }
-        if(scalar_contract(e->name).family==ScalarFamily::TextRepeat){
-            auto source=expression_sql(e->children[0]),count=expression_sql(e->children[1]);
-            return "CASE WHEN "+source+" IS NULL OR "+count+" IS NULL THEN CAST(NULL AS VARCHAR) WHEN CAST(strlen("+source+") AS BIGINT)*CAST("+count+" AS BIGINT)>1073741819 THEN CAST(error('requested repeat result too large') AS VARCHAR) ELSE repeat("+source+","+count+") END";
-        }
-        if(scalar_contract(e->name).family==ScalarFamily::TextPad){
-            auto source=expression_sql(e->children[0]),length=expression_sql(e->children[1]),fill=e->children.size()==3?expression_sql(e->children[2]):"' '";
-            return "CASE WHEN "+source+" IS NULL OR "+length+" IS NULL OR "+fill+" IS NULL THEN CAST(NULL AS VARCHAR) WHEN "+fill+"='' THEN left("+source+",greatest("+length+",0)) WHEN "+length+">268435454 THEN CAST(error('requested padding length too large') AS VARCHAR) ELSE "+e->name+"("+source+","+length+","+fill+") END";
-        }
-        if(e->name=="concat_ws" && e->children.size()==1)return "concat_ws("+expression_sql(e->children[0])+",CAST(NULL AS VARCHAR))";
-        if(e->name=="null_if")return "NULLIF("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+")";
-        if(e->name=="distinct_from")return "("+expression_sql(e->children[0])+" IS DISTINCT FROM "+expression_sql(e->children[1])+")";
-        if(e->name=="not")return "(NOT "+expression_sql(e->children.at(0))+")";
-        if(e->name=="in" || e->name=="not_in"){
-            std::string result="("+expression_sql(e->children.at(0))+(e->name=="in"?" IN (":" NOT IN (");
-            for(size_t i=1;i<e->children.size();++i){if(i>1)result+=",";result+=expression_sql(e->children[i]);}return result+"))";
-        }
-        if(e->name=="like" || e->name=="not_like")return "("+expression_sql(e->children.at(0))+(e->name=="like"?" LIKE ":" NOT LIKE ")+expression_sql(e->children.at(1))+" ESCAPE "+(e->children.size()==3?expression_sql(e->children[2]):"'\\'")+")";
-        if(e->name=="lower")return "translate("+expression_sql(e->children[0])+",'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')";
-        if(e->name=="substring"){
-            auto value=expression_sql(e->children[0]),start=expression_sql(e->children[1]);
-            auto position="CASE WHEN "+start+">=1 THEN "+start+" ELSE 1 END";
-            if(e->children.size()==2)return "CASE WHEN "+start+" IS NULL THEN NULL ELSE substring("+value+","+position+") END";
-            auto length=expression_sql(e->children[2]);
-            return "CASE WHEN "+value+" IS NULL OR "+start+" IS NULL OR "+length+" IS NULL THEN NULL WHEN "+length+"<0 THEN error('negative substring length not allowed') ELSE substring("+value+","+position+",greatest(CASE WHEN "+start+">=1 THEN "+length+" ELSE "+length+"+"+start+"-1 END,0)) END";
-        }
-        std::string result=e->name+"(";
-        for(size_t i=0;i<e->children.size();++i){if(i)result+=",";result+=expression_sql(e->children[i]);}return e->name=="round" ? "CAST("+result+") AS "+type_sql(e->type)+")" : result+")";
-    }
-    case ExpressionKind::Coalesce: {
-        std::string result = "COALESCE(";
-        for (size_t i = 0; i < e->children.size(); ++i) { if (i) result += ','; result += expression_sql(e->children[i]); }
-        return result + ')';
-    }
-    case ExpressionKind::Null: return "CAST(NULL AS " + type_sql(e->type) + ")";
-    case ExpressionKind::Compare: return "(" + expression_sql(e->children.at(0)) + " " + e->name + " " + expression_sql(e->children.at(1)) + ")";
-    case ExpressionKind::IsNull: case ExpressionKind::IsNotNull:
-        return "(" + expression_sql(e->children.at(0)) + (e->kind == ExpressionKind::IsNull ? " IS NULL)" : " IS NOT NULL)");
-    case ExpressionKind::And: case ExpressionKind::Or: {
-        std::string result = "(";
-        for (size_t i = 0; i < e->children.size(); ++i) {
-            if (i) result += e->kind == ExpressionKind::And ? " AND " : " OR ";
-            result += expression_sql(e->children[i]);
-        }
-        return result + ")";
-    }
-    }
-    throw std::invalid_argument("unknown expression kind");
-}
+
 } // namespace cspark
 
 namespace cspark {

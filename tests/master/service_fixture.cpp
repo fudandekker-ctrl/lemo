@@ -1,5 +1,5 @@
 #include "../task_plan_fixture.hpp"
-#include "../native_query_fixture.hpp"
+#include "../native_resource_fixture.hpp"
 #include <fstream>
 #include "cspark/master/query_service.hpp"
 #include "cspark/executor/executor.hpp"
@@ -49,28 +49,51 @@ int main(int argc,char **argv) {
                     }
                 }
                 cspark::ExecutionPlan plan; cspark::PlanStage stage;
-                stage.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
-                if(scenario=="slow" || scenario=="slow-many")cspark::test::slow_fragment(*stage.local_plan,500000000);
+                const cspark::TableDefinition input({file},cspark::raw_schema());
+                auto workload=cspark::test::scan_query_fixture("fixture",input);
+                if(scenario=="slow" || scenario=="slow-many")
+                    workload=cspark::test::delayed_query_fixture(std::move(workload),500000000);
+                stage.native_fragment=cspark::test::fixed_task_fragment(workload,{{"fixture",input}});
                 uint32_t count=scenario=="slow-many"?8:2;
                 if(scenario=="many") {
                     if (!partitions || partitions>2048) throw std::invalid_argument("remote fixture partitions outside 1..2048");
                     count=partitions;
                 }
-                for(uint32_t i=0;i<count;++i)stage.tasks.push_back(cspark::test::source_task(i,{{file,{}}}));
+                for(uint32_t i=0;i<count;++i) {
+                    auto task=cspark::test::source_task(i,{{file,{}}});
+                    task.input_ports[0].port=stage.native_fragment->sources.at(0).port;
+                    stage.tasks.push_back(std::move(task));
+                }
                 if(scenario=="slow" || scenario=="slow-many") {
-                    cspark::LocalPlan merged;cspark::PlanTask result;std::vector<uint32_t> children;
+                    cspark::NativeQuery merged;merged.native_query_version=19;merged.relational=cspark::LogicalPlan{};
+                    cspark::TableCatalog tables;cspark::PlanTask result;
+                    std::vector<uint32_t> branches;
                     for(uint32_t i=0;i<count;++i) {
                         auto source=stage;source.id=i;source.tasks={stage.tasks[i]};source.tasks[0].id=0;
                         plan.stages.push_back(std::move(source));
-                        merged.inputs.push_back({i,cspark::raw_schema()});cspark::LocalPlanNode input;
-                        input.id=i;input.input_port=i;input.schema=cspark::raw_schema();merged.nodes.push_back(input);children.push_back(i);
+                        const auto name="branch_"+std::to_string(i);
+                        auto branch=cspark::test::scan_query_fixture(name,input);
+                        auto relation=branch.relational->relations.front();relation.id=i+1;
+                        merged.relational->relations.push_back(std::move(relation));
+                        branch.native_blocks[0].inputs[0].source=i+1;
+                        merged.native_blocks.push_back(std::move(branch.native_blocks[0]));
+                        branches.push_back(merged.native_blocks.size());tables.emplace(name,input);
                         result.inputs.push_back({{},cspark::ProducerPartition{i,0,0,0}});
-                        result.input_ports.push_back({i,{i},cspark::PartitionReadKind::Narrow,0});
+                        result.input_ports.push_back({i+1,{i},cspark::PartitionReadKind::Narrow,0});
                     }
-                    cspark::LocalPlanNode combined;combined.id=count;combined.kind=cspark::LocalNodeKind::UnionAll;
-                    combined.children=children;combined.schema=cspark::raw_schema();merged.nodes.push_back(combined);merged.outputs={{0,count,true}};
+                    merged.native_root=branches.front();
+                    for(size_t i=1;i<branches.size();++i) {
+                        cspark::NativeQueryBlock combined;combined.kind=cspark::NativeQueryKind::UnionAll;
+                        combined.left=merged.native_root;combined.right=branches[i];combined.output_schema=cspark::raw_schema();
+                        merged.native_blocks.push_back(std::move(combined));merged.native_root=merged.native_blocks.size();
+                    }
                     result.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-                    cspark::PlanStage collector;collector.id=count;collector.local_plan=merged;collector.tasks={result};
+                    cspark::PlanStage collector;collector.id=count;
+                    collector.native_fragment=cspark::test::fixed_task_fragment(merged,tables);
+                    if(collector.native_fragment->sources.size()!=count)throw std::runtime_error("collector source count changed");
+                    for(uint32_t i=0;i<count;++i)if(collector.native_fragment->sources[i].port!=i+1)
+                        throw std::runtime_error("collector source port changed");
+                    collector.tasks={result};
                     plan.stages.push_back(collector);plan.result_stage=count;
                 } else plan.stages={stage};
                 return plan;

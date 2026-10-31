@@ -188,21 +188,6 @@ try:
             finally:
                 stall_release.set()
 
-            task = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user,
-                'native-task', sys.argv[2], str(root / 'native-task')], capture_output=True, timeout=20)
-            assert task.returncode == 0, task.stderr
-            task_root = root / 'cancel-native-task'
-            task_root.mkdir()
-            stall_marker = str(task_root / 'cancel.started')
-            stall_release = threading.Event()
-            try:
-                task = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/stall-range', user,
-                    'cancel-native-task', sys.argv[2], str(task_root)], capture_output=True, timeout=10)
-                assert task.returncode == 0, task.stderr
-                assert pathlib.Path(stall_marker).exists()
-            finally:
-                stall_release.set()
-
             stall_marker = str(root / 'cancel.started')
             stall_release = threading.Event()
             try:

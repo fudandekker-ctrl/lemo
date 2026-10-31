@@ -2,6 +2,8 @@
 
 Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），C++ 与 Protobuf 均保留该操作码原值 9。旧 SQL Task 操作与载荷已删除，Task v1、Result v1 和旧操作名明确拒绝；不存在测试专用 SQL Worker。Protobuf TaskSpec 字段 8 及旧操作名/编号保留为不可复用项，携带旧字段 8 的请求拒绝。
 
+
+当前 Worker 只接纳并执行一个输出端口的 Task；该端口仍可包含多个 Hash/Range 桶。旧 LocalPlan 多输出载荷的文本与 Protobuf 解码、规范编码和完整结果校验保留用于历史核对，不表示仍可提交执行。
 公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
 
 表达式构造统一使用 `arithmetic_expression`；旧 `add_expression` / `multiply_expression` 构造接口已删除，已有保存 LocalPlan 的表达式解码与校验保持不变。

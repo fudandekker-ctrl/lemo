@@ -1,7 +1,6 @@
 #include "../task_plan_fixture.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/protocol/task.hpp"
-#include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
 #include "cspark/master/shuffle_manager.hpp"
@@ -1075,6 +1074,12 @@ int main() {
         }
 
         tracker_ports();
+        check(coalesce_shuffle_boundaries({10,0,90,20,0},100,0) == std::vector<uint32_t>({0,3,5}));
+        check(coalesce_shuffle_boundaries({0,0,0},100,0) == std::vector<uint32_t>({0,3}));
+        check(coalesce_shuffle_boundaries({100,110,100},100,0) == std::vector<uint32_t>({0,1,2,3}));
+        check(coalesce_shuffle_boundaries({64,1,64},64,2) == std::vector<uint32_t>({0,1,3}));
+        check(coalesce_shuffle_boundaries({64,1},64,2) == std::vector<uint32_t>({0,2}));
+        rejects([&] { coalesce_shuffle_boundaries({1},0,0); });
         adaptive_diagnostic_contract();
         adaptive_coalescing();
         native_adaptive_contracts();
@@ -1125,54 +1130,7 @@ int main() {
         selected[0].identity.attempt_id = 1;
         check(runtime.commit(7, selected).generation == 2);
         check(!runtime.invalidate({"q", 7, 0, 0}));
-        // Data definitions are independent of source splitting and RDD domains.
-        DatasetGraph data;
-        data.datasets={{1,schema,TableDefinition({"/tmp/source-a.parquet","/tmp/source-b.parquet"},schema)},
-            {2,schema,{}},{3,schema,{}}};data.result_dataset=3;
-        LocalPlan identity;identity.inputs={{0,schema}};
-        LocalPlanNode input;input.schema=schema;identity.nodes={input};identity.outputs={{0,0,true}};
-        data.operators={{1,identity,{{1,0,DataDistribution::Hash,1}},{{0,2}}},
-            {2,identity,{{2,0,DataDistribution::Preserve,0}},{{0,3}}}};
-        validate_dataset_graph(data);
-        const auto rdds=plan_rdds(data,4);
-        check(rdds.rdds.size()==3 && rdds.rdds[0].source_partitions.size()==2 && rdds.rdds.back().partitions.size()==4);
-        check(rdds.rdds.back().dataset_id==3 && data.datasets[0].source->files.size()==2);
-        const auto planned=compile_rdd_graph(rdds);
-        check(planned.stages.size()==2 && planned.stages[0].tasks.size()==4);
-        {
-            // A deep fragment with a repeated child must retain one producer
-            // and two bag-union references, regardless of wire node order.
-            auto deep=identity;uint32_t previous=0;
-            for(uint32_t level=1;level<=64;++level) {
-                LocalPlanNode project;project.id=level;project.kind=LocalNodeKind::Project;project.children={previous};project.schema=schema;
-                for(const auto &field:schema)project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
-                deep.nodes.push_back(std::move(project));previous=level;
-            }
-            LocalPlanNode united;united.id=65;united.kind=LocalNodeKind::UnionAll;united.children={previous,previous};united.schema=schema;
-            deep.nodes.push_back(united);deep.outputs={{0,65,true}};std::reverse(deep.nodes.begin(),deep.nodes.end());
-            DatasetGraph graph;graph.datasets={data.datasets.front(),{2,schema,{}}};graph.result_dataset=2;
-            graph.operators={{1,deep,{{1,0,DataDistribution::Preserve,0}},{{0,2}}}};
-            const auto compiled=compile_rdd_graph(plan_rdds(graph,2));check(compiled.stages.size()==1);
-            const auto &fragment=*compiled.stages.front().local_plan;check(fragment.nodes.size()==66);
-            const auto output=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==fragment.outputs.front().node;});
-            check(output!=fragment.nodes.end() && output->kind==LocalNodeKind::UnionAll && output->children.size()==2 && output->children[0]==output->children[1]);
-            check(encode_plan(decode_plan(encode_plan(compiled,"deep"),"deep"),"deep")==encode_plan(compiled,"deep"));
-        }
-        // Changing execution parallelism leaves the table-style data graph intact.
-        check(plan_rdds(data,2).rdds.back().partitions.size()==2);
-        auto bad_data=data;bad_data.operators[1].inputs[0].dataset_id=3;
-        rejects([&]{plan_rdds(bad_data);});
-        bad_data=data;bad_data.datasets[1].schema[0].name="wrong";
-        rejects([&]{plan_rdds(bad_data);});
-        auto bad_rdd=rdds;bad_rdd.operators[0].inputs[0].partition_map={{0,{0,1}},{1,{1,2,3}},{2,{2}},{3,{3}}};
-        rejects([&]{compile_rdd_graph(bad_rdd);});
-        bad_rdd=rdds;bad_rdd.rdds.back().partitions={9};
-        rejects([&]{compile_rdd_graph(bad_rdd);});
-        data.datasets[0].source=TableDefinition({},schema);data.datasets[0].source->empty_source=true;
-        const auto empty_plan=compile_rdd_graph(plan_rdds(data,2));
-        check(std::any_of(empty_plan.stages.begin(),empty_plan.stages.end(),[](const auto &stage){return stage.tasks[0].inputs[0].empty;}));
-        std::cout << "PASS dataset dependency expansion and validation\n";
+        std::cout << "PASS materialization, output tracking, source partitions and adaptive contracts\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

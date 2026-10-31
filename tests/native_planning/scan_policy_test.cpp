@@ -1,6 +1,6 @@
 #include "cspark/plan/native_query.hpp"
 #include "cspark/master/planning.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
 #include <algorithm>
@@ -35,11 +35,11 @@ int main() {
         const auto fixed=discover_parquet_table({large});check(fixed.file_row_groups.at(large.string()).size()==3,"fixture needs three row groups");
         const auto bound=query(fixed.schema);
         const auto run=[&](const TableDefinition &source,const ScanPlanningOptions &scan,const std::string &name){
-            const auto partitioned=plan_source_partitions(source,scan);NativePlanningOptions options;
-            options.source_partitioner=[scan](const TableDefinition &table){return plan_source_partitions(table,scan);};
-            const auto native=compile_native_query(bound,{{"scan",source}},2,options);
-            check(source_tasks(native)==partitioned.groups.size(),name+": native compiler ignored scan partition callback");
-            if(!partitioned.reason.empty())check(describe_plan(native).find(partitioned.reason)!=std::string::npos,"native plan lost configured scan reason");
+            const auto partitioned=plan_source_partitions(source,scan);
+            // This helper owns explicit RDD source partition contracts; it is
+            // not injected into the production PhysicalPlan compiler.
+            const auto native=compile_native_query(bound,{{"scan",source}},2);
+            check(source_tasks(native)==source.files.size(),name+": fixed native source occurrences changed");
             return partitioned;
         };
         check(run(fixed,{},"default").groups.size()==1,"default scan grouping changed");
@@ -49,6 +49,6 @@ int main() {
         const auto second=root/"second.parquet";writer.query("COPY (SELECT 7::INTEGER AS id) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
         const auto multiple=discover_parquet_table({large,second});run(multiple,{128ULL*1024*1024,128ULL*1024*1024,0},"open-cost");
         check(compile_native_query(bound,{{"scan",fixed}},2).stages.size()>0,"default native API no longer works without callback");
-        fs::remove_all(root);std::cout<<"PASS native scan policy, fixed row groups and production partition callback\n";return 0;
+        fs::remove_all(root);std::cout<<"PASS explicit source partition contracts and fixed native file occurrences\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<"\nretained "<<root<<'\n';return 1;}
 }

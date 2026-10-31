@@ -11,11 +11,13 @@ struct StageContext : VisitContext {
     const PreparedPhysicalPlan &prepared;
     const PartitionedPhysicalPlan &partitioned;
     const NativeFragmentFactory &factory;
+    const PhysicalStageLoweringOptions &options;
     LoweringResult result;
     uint32_t next_stage = 1, next_exchange = 1;
     std::set<OutputRef> hash_lineage_outputs;
-    StageContext(const PreparedPhysicalPlan &p, const PartitionedPhysicalPlan &r, const NativeFragmentFactory &f)
-        : prepared(p), partitioned(r), factory(f) {
+    StageContext(const PreparedPhysicalPlan &p, const PartitionedPhysicalPlan &r, const NativeFragmentFactory &f,
+                 const PhysicalStageLoweringOptions &o)
+        : prepared(p), partitioned(r), factory(f), options(o) {
         result.identity = p.plan().identity(); result.session = p.plan().session(); result.result = p.plan().result();
         result.execution.partition_rule = PartitionRule::DuckDBHash;
         result.execution.partition_count = 1;
@@ -281,6 +283,19 @@ struct StageContext : VisitContext {
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};
             stage.tasks.push_back(std::move(task));
         }
+        // First AQE slice: unary Hash consumers with a proven native grouping
+        // or row-local contract. Other physical algorithms retain their layout.
+        if (options.adaptive_coalesce && (node.kind() == PhysicalNodeKind::CompleteAggregate || node.kind() == PhysicalNodeKind::PartitionLocal) &&
+            ports.size() == 1 && stage.tasks.size() > 1 &&
+            stage.tasks.front().input_ports.front().kind == PartitionReadKind::Shuffle &&
+            (stage.native_fragment->partitioning.scope == NativePartitionScope::HashAggregate ||
+             stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal)) {
+            PhysicalCoalesceRead read;
+            read.plan = result.identity.plan.value; read.node = node.id().value;
+            read.buckets = static_cast<uint32_t>(stage.tasks.size());
+            for (uint32_t i = 0; i <= read.buckets; ++i) read.boundaries.push_back(i);
+            stage.physical_read = std::move(read);
+        }
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), stage.id, node.description().regions, ports});
         result.execution.stages.push_back(std::move(stage));
@@ -523,10 +538,11 @@ public:
 } // namespace
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         const PartitionedPhysicalPlan &partitioned, const NativeFragmentFactory &factory,
+        const PhysicalStageLoweringOptions &options,
         const PhysicalExchangeReusePlan *reuse, const ExchangeReuseProofVerifier &verify) {
     require(bool(factory), "missing native fragment factory"); validate_physical_rdd_graph(prepared, partitioned.graph());
     if(reuse)validate_physical_exchange_reuse(prepared,partitioned,*reuse,verify);
-    StageContext context(prepared, partitioned, factory); PhysicalLoweringVisitor visitor;
+    StageContext context(prepared, partitioned, factory, options); PhysicalLoweringVisitor visitor;
     std::set<NodeId> done;
     std::vector<std::pair<NodeId, bool>> stack{{prepared.plan().result().root.node, false}};
     while (!stack.empty()) {
@@ -560,6 +576,19 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
     if (root.read_kind != PartitionReadKind::Narrow)
         throw PhysicalCapabilityUnavailable("terminal Exchange requires an explicit physical result computation");
     context.result.execution.result_stage = root.stage; context.result.execution.result_port = root.port;
+    // Exchange realization may attach an output layout to a previously lowered
+    // computation. Such a stage is outside this first coalesce slice.
+    if (options.adaptive_coalesce) for (auto &stage : context.result.execution.stages) {
+        if (!stage.physical_read) continue;
+        const auto &first = stage.tasks.front();
+        const auto &producer = *first.inputs.front().producer;
+        const auto parent = std::find_if(context.result.execution.stages.begin(), context.result.execution.stages.end(),
+            [&](const auto &s) { return s.id == producer.stage_id; });
+        const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(),
+            [&](const auto &e) { return e.id == first.input_ports.front().exchange; });
+        if (!stage.exchanges.empty() || exchange == parent->exchanges.end() || exchange->kind != ExchangeKind::Hash ||
+            exchange->buckets != stage.physical_read->buckets) stage.physical_read.reset();
+    }
     validate_plan(context.result.execution);
     return std::move(context.result);
 }

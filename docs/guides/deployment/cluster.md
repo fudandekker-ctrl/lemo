@@ -87,6 +87,7 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则；未知名称或非法值拒绝。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - `--aqe on|off` 控制运行时 AQE，默认开启。`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 可分别关闭子策略；三者默认开启。
+- 普通 SQL 主链路当前接通受限单输入 coalesce：原生分组聚合/逐行消费及其唯一窄链；`--aqe off` 或 `--aqe-rule coalesce=off` 均跳过物理读取描述生成并保持原编码和初始任务域。运行时广播、skew 的旧规则开关仍保留，但未接入新的物理规划链，开启不代表它们生效。具体边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
 - `--aqe-rule avoid-sparse-broadcast=on` 启用稀疏分区广播抑制，默认关闭。总开关关闭时，子规则不能单独启用 AQE。
 
 旧关系优化器及其 `--optimizer-rule`、`--projection-normalization` 参数已移入或退出测试夹具，不属于生产配置。历史 MapJoin/CBO 基准不能证明原生路径具备相同策略或性能。

@@ -1,17 +1,13 @@
 #pragma once
 #include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/logical.hpp"
-#include "cspark/plan/rdd.hpp"
 #include "cspark/plan/native_scan.hpp"
-#include "cspark/plan/native_join.hpp"
 #include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
 #include <set>
 #include "cspark/master/adaptive_options.hpp"
 
 namespace cspark {
-// Fixed-source Auto policy; native bridge receives this via compile-only injection.
-std::optional<NativeJoinDecision> select_native_join_build(const NativeJoinFacts &);
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
@@ -26,6 +22,10 @@ struct ScanPlanningOptions {
 NativeScanPartitionPlan plan_source_partitions(const TableDefinition &source, const ScanPlanningOptions &options);
 uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
     const std::map<std::string, TableStatistics> &file_statistics = {});
+
+// Spark ShufflePartitionsUtil's contiguous, size-based read arrangement.
+std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &sizes,
+    uint64_t target_bytes, uint64_t minimum_bytes);
 
 struct AdaptiveSourceBinding {
     uint32_t stage = 0;
@@ -85,7 +85,4 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes = 128ULL * 1024 * 1024, uint64_t open_cost_bytes = 4ULL * 1024 * 1024,
     const std::map<std::string, TableStatistics> &file_statistics = {});
-// Historical Dataset inputs are expanded without property selection or reuse.
-RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
-ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark

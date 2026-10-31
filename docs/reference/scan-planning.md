@@ -4,12 +4,17 @@
 
 ## 数据流与接口
 
-正常类型化规划现按存储字节及打开开销组织完整文件，默认目标 128 MiB、每文件开销 4 MiB；固定来源逐文件统计优先，缺失的本地大小才探测文件系统，未知远端对象单独一组。达到目标的大文件由来源适配查询 footer 行组；master 把连续行组按压缩字节目标组成独立范围任务，范围为原文件半开行号区间。单个大行组不做任意行内拆分；不足两个有效范围、同名 `file_row_number` 列或元数据预算不足时保留完整文件。重复文件输入保留袋重数。
+生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区；默认 `fixed_source_partitions` 为每个固定文件/对象出现次数生成一个完整读取分区，空来源保留一个有 Schema 的空分区。重复文件保留袋重数，运行中重试沿用固定输入身份。默认入口没有接入按字节打包或按行组拆分的自动策略，也不提供扫描大小、打开开销、最小分区数 CLI 配置。
 
-范围进入 ExecutionPlan v5；旧LocalPlan沿Task v3，原生片段沿[Task25](protocols/task.md#task-v25-原生文件行范围)的编码与校验契约，Worker 按单文件过滤并移除辅助列。扫描任务数与 Exchange 桶数独立，运行期间重试沿用固定范围。本地来源仍按原完整文件 RPC 下载，范围减少计算扫描但尚未减少对应网络文件传输；S3/HDFS URI 由 Worker 使用原读取适配。固定 DuckDB 统计可能保守多读边界行组，不能宣称每范围只产生精确字节 I/O。原生入口配置/helper共用、完整文件打包与row-group行范围已完成本批所选验收，分项证据见[工作项](../work-items/native-source-scans.md)；不据此宣称带宽收益或生产多机验证。
+固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。本地来源仍经完整文件 RPC 下载，范围读取不表示已经减少对应网络文件传输；S3/HDFS URI 使用原读取适配。
 
-扫描策略唯一由master的 `plan_source_partitions` 计算；旧RDD及原生编译入口共用。
-原生编译以纯值callback接收固定来源分区，metadata Analyzer默认不调用，不改变plan模块值/validator职责。
+## 独立来源分区 helper
+
+`master/planning/source_partitions.cpp::plan_source_partitions` 保留显式分区合同，使用 `ScanPlanningOptions` 的 128 MiB 大小目标、4 MiB 每文件打开开销及最小分区提示。固定来源逐文件统计优先；本地大小缺失可探测文件系统，未知远端对象单独一组。满足 footer、行组和预算条件时按连续行组压缩字节组成范围；单个大行组不任意拆分，不足两个有效范围、同名 `file_row_number` 列或元数据预算不足时保留完整文件。
+
+该 helper 及 `native_scan_policy`、`dataset`、`scan` 中的有效合同检查继续保留，生产 NativeQuery 编译不调用它，也不通过旧回调注入扫描策略。[历史工作项](../work-items/native-source-scans.md) 只说明原制品的验收，不能作为现行生产已接通该策略的证据。未来如接入，应沿现有 `SourceSplitProvider` 独立实现和验证。
+
+## 来源快照固定
 
 `ScanPlanner::pin(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者通过固定 DuckDB 的匹配扩展读取 Iceberg v2 JSON、Avro manifest list 和 manifest。当前内核为 2.0.0；扩展版本与摘要以 bootstrap 清单为准，旧 `1c0c4c60` 只属于 1.4.3 的历史取证，不作为当前安装标识。
 

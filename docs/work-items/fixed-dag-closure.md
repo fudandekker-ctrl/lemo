@@ -10,10 +10,10 @@
 
 - `src/master/planning/rdd.cpp`：相同 RDD 输出、Exchange 种类、桶数及 Hash 字段复用一个 Exchange 身份；消费依赖和读取次数各自保留。不同输出或键不合并。已有 StagePlanner 按 Exchange ID 复用生产 Stage，无需再建调度模型。
 - `src/executor/native_plan.cpp`：原生多文件 UnionAll 的流式读取复现少行，完整物化读取可返回全量。含 Union 的绑定树采用 DuckDB 内部完整物化，其余片段保留流式读取。未修改 DuckDB 依赖、SQL 化计算或增加 Stage；该适配会影响本地资源峰值和首批延迟，大结果容量未验证。
-- `tests/master/typed_graph_fixture.hpp`：既有 LocalPlan 组成多输出共享生产者、两条过滤分支及 UnionAll 汇合。Dataset 分布要求生成 RDD，未手写绕过规划器的 Stage 图。
+- `tests/master/typed_execution_test.cpp`：固定 ExecutionPlan 描述单输出共享生产者、两条过滤分支及 UnionAll 汇合；不实现测试规划器。
 - `typed_execution`：覆盖相同/不同分布身份、Hash/Gather/Broadcast 共享、窄依赖融合两 Stage 与再分布四 Stage、重复与 NULL 数据、共享输出丢失后只补对应生产分区一次、保存图和发布完整性。
 - `typed_recovery`：新增菱形图 Coordinator SIGKILL、选中结果复用、Worker 重启且输出丢失、原尝试预算耗尽；恢复入口仍是生产 CLI，保存图字节不变。
-- DAGScheduler、TaskScheduler、OutputTracker 和 Attempt 原子发布机制沿用既有实现。独立分支非波次推进、并发失效/迟到报告、Worker 失败及必需多输出验收由既有 control/network/worker 场景一并验收。
+- DAGScheduler、TaskScheduler、OutputTracker 和 Attempt 原子发布机制沿用既有实现。独立分支非波次推进、并发失效/迟到报告、Worker 失败及必需桶覆盖验收由既有 control/network/worker 场景一并验收。
 
 ## 开发验证与定位
 
@@ -33,4 +33,4 @@
 
 ## 限制
 
-验证仅限 macOS ARM64 本机/回环。并未证明任意规模 DAG、物理多机、Linux、吞吐或大物化结果资源上限。共享身份限同一固定 RDD 输出与完整分布契约，不跨查询缓存，也不承诺纯窄依赖公共子图只计算一次。多个不同 Exchange 布局仍可分别生产；多输出根的公共纯计算仍可能展开执行。
+验证仅限 macOS ARM64 本机/回环。并未证明任意规模 DAG、物理多机、Linux、吞吐或大物化结果资源上限。共享身份限同一固定 RDD 输出与完整分布契约，不跨查询缓存，也不承诺纯窄依赖公共子图只计算一次。多个不同 Exchange 布局仍可分别生产；每个 Task 只执行一个输出根。

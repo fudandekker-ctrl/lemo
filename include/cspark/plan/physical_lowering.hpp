@@ -107,6 +107,9 @@ struct PhysicalStageTrace {
     std::optional<UnionFragmentPhase> union_phase;
     std::optional<OutputRef> reused_exchange;
 };
+struct PhysicalStageLoweringOptions {
+    bool adaptive_coalesce = true;
+};
 struct LoweringResult {
     PlanIdentity identity;
     SessionId session;
@@ -121,5 +124,6 @@ struct LoweringResult {
 // this call; returned plans/fragments own their bytes and contain no callbacks.
 LoweringResult lower_physical_stages(const PreparedPhysicalPlan &,
     const PartitionedPhysicalPlan &, const NativeFragmentFactory &,
+    const PhysicalStageLoweringOptions &options = {},
     const PhysicalExchangeReusePlan *reuse = nullptr, const ExchangeReuseProofVerifier &verify = {});
 } // namespace cspark::physical
