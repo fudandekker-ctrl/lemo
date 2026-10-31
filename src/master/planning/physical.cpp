@@ -52,7 +52,7 @@ public:
         c.result = std::make_unique<HashPartitionedJoinNode>(c.description, std::move(spec));
     }
     void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &base) override {
-        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.routing);
+        auto &c = get(base); auto spec = node.parameters();
         c.result = std::make_unique<PartitionedNestedLoopJoinNode>(c.description,std::move(spec));
     }
     void visit(const BroadcastJoinNode &node, VisitContext &base) override {

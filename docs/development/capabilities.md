@@ -8,6 +8,8 @@
 
 公共类型仍为 19 种；协议版本由[执行计划](../reference/protocols/execution-plan.md)和[Task/片段](../reference/protocols/task.md)维护。旧 BoundPlan、直接 Stage 分派、自动 partial/final、Exchange 复用和局部 TopN 候选的历史记录不代表已恢复到新链。完整物理节点实现清单及运行证据入口见[物理计划当前边界](../design/physical-plan.md#当前实现与验证边界)。
 
+现有原生聚合状态现可经普通 PP/Exchange/SharedRead 的版本化 BLOB codec 传输，完整类型身份与阶段分布合同见[聚合状态边界](../design/physical-plan.md#通用聚合状态物化边界)。当前 SF 0.01 原始 TPC-DS 99 条观测为 **96 条完整匹配**，其中 Q64/Q72 已在默认 20 秒通过；Q14 的 GroupingSets 输入域、Q17/Q29 的 HUGEINT 中间边界仍拒绝。未新增优化规则或 AQE。
+
 默认 PG 路径已通过读取/过滤/投影、Inner/Cross/非等值 Join、SUM DOUBLE 分组/全局及空输入、排序/TopN/Limit、VALUES、受控整数生成器、DISTINCT/DISTINCT ON、Union/Intersect/Except、非递归物化 CTE、代表 Window 和封闭 Scalar/Exists/NotIn 的真实 SQL 验证。多行 scalar 保留原生错误；GroupingSets 的单直接来源/直接键场景保留重复集合、GROUPING 和 COUNT 语义。代表性通过不授权任意类型、函数或作用域组合。
 
 `pg_resident --case physical-combinations` 另已验证 9 个代表组合：Join/聚合/HAVING/排序/Limit、三表 Join、嵌套聚合、聚合 CTE 多消费者、EXISTS 后聚合、Union 后聚合、窗口后过滤、GroupingSets/HAVING/切片与空 Join 全局聚合。聚合使用现有 DOUBLE 路径；类型对齐、其他组合及故障行为未因此获得验证。
@@ -20,7 +22,7 @@
 
 显式 SlotBinding 已接通完整生产文件到消费者的列子集/重排，以及公共结果的列子集/重排；原生区域按 ValueId 重绑，删除仍被引用的值会拒绝。默认 LP 构造尚未自动计算最小列需求；闭合区域所需列、Range 恒等输入及 Union 共用源形状等限制仍保留。实际 Worker/合同证据见[列槽映射边界](../design/physical-plan.md#显式列槽映射的实现边界)。
 
-Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值普通 Inner comparison Join 在两侧公共类型、谓词无易变/副作用且左侧存在可 Hash 直接列时，选择固定右侧复制的 PartitionedNestedLoopJoin；左侧按首个可 Hash 列和固定桶数显式分发，保留完整谓词，不引入成本选择。Outer/Cross 或不满足资格的非等值形态继续使用完整 SingleJoin；不是任意失败的后备。
+Hash Join 已接入直接单键及所声明的普通 Inner/Outer/Semi/Anti 类型；Inner 和 Left/Right/Full 有聚焦运行证据。固定 BroadcastRight 可通过现有编译选项选择并已验证 Inner/Left；不自动选择广播，Full Broadcast 和非法 build 侧拒绝。非等值普通 Inner comparison Join 在两侧公共类型、谓词无易变/副作用时，选择固定右侧复制的 PartitionedNestedLoopJoin；左侧继承已有分区域，不强制 Hash 分发，保留完整谓词，不引入成本选择。Outer/Cross 或不满足资格的非等值形态继续使用完整 SingleJoin；不是任意失败的后备。
 
 普通计算 Stage 现统一展开 RDD 已声明的父逻辑分区，Broadcast probe 保留既定 Narrow/Shuffle/Gather 输入；已复制 probe 仅允许一个完整消费者。执行校验保留块覆盖、重复和 Exchange/桶归属检查，见[读取合同](../design/physical-plan.md#pp-输入合同与-stage-读取方式)。显式 BroadcastRight 与 DuckDB 优化后的 Outer Join 左右方向仍可能冲突并拒绝，未自动切换 build 侧；这项能力缺口不以读取校验放宽绕过。
 

@@ -191,6 +191,8 @@ def main():
                   'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
                   'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
     report['statement_timeout_seconds'] = args.timeout
+    report['run_purpose'] = 'extended_timeout_diagnostic' if args.timeout > 20 else 'compatibility_observation'
+    report['baseline_statement_timeout_seconds'] = 20
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
     report['scan_max_bytes'] = args.scan_max_bytes

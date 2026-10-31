@@ -21,8 +21,10 @@ struct NativeFragmentSource {
 
 std::string native_source_function(uint32_t port);
 // Register the fixed contract per connection; immutable functions may share a database.
-// The proxy has unknown statistics and cannot execute.
-void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source);
+// Optional row estimates belong to this connection, not a fragment source wire field.
+// Missing estimates remain unknown. The proxy cannot execute.
+void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source,
+    std::optional<uint64_t> estimated_rows = {});
 
 // Owned native objects remain tied to the caller's planning context until serialized.
 struct NativeLogicalPlan {

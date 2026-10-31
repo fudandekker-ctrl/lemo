@@ -77,6 +77,54 @@ p::EncodedPhysicalFragment fragment(const p::FragmentRequest &request) {
     encoded.ports = {{port,1}};
     return encoded;
 }
+void exchange_writer_contract() {
+    for (bool shared : {false,true}) for (auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather}) {
+        p::DraftPhysicalPlan draft({p::PlanId(40),0},p::SessionId(40)); source(draft,1,false,2);
+        const auto fields = draft.plan().output({p::NodeId(1),0}).columns;
+        p::ExchangeSpec spec; spec.mode=mode; spec.buckets=mode==p::ExchangeMode::Hash?3:1;
+        if (mode==p::ExchangeMode::Hash) {
+            spec.keys={{{p::NodeId(1),0},0,fields[0].value}};
+            spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type},{fields[0].comparison}};
+        }
+        p::NodeDescription exchange{p::NodeId(2),{edge(draft,0,1)},{{0,p::DatasetId(2),fields}},{},{}};
+        draft.add_node(std::make_unique<p::ExchangeNode>(exchange,spec));
+        if (shared) {
+            p::NodeDescription root{p::NodeId(3),{edge(draft,0,1),edge(draft,1,2)},
+                {{0,p::DatasetId(3),columns(3,false)}},{},{}};
+            draft.add_node(std::make_unique<p::UnionAllNode>(root,p::UnionAllSpec{}));
+        } else {
+            const p::RegionRef region{p::SessionId(40),p::RegionId(1)};
+            p::NodeDescription root{p::NodeId(3),{edge(draft,0,2)},{{0,p::DatasetId(3),fields}},{region},{}};
+            p::LocalRegionSpec local;local.steps={{p::LocalStepKind::Project,region}};
+            draft.add_node(std::make_unique<p::PartitionLocalNode>(root,local));
+        }
+        result(draft,{p::NodeId(3),0});
+        const auto prepared=p::prepare_physical_plan(std::move(draft));
+        const auto partitioned=p::lower_physical_partitions(prepared,splits);
+        const auto lowered=p::lower_physical_stages(prepared,partitioned,fragment);
+        validate_plan(lowered.execution);
+        const p::OutputRef producer{p::NodeId(1),0}, sink{p::NodeId(2),0};
+        if (shared) {
+            check(!lowered.inline_outputs.count(producer) && lowered.outputs.count(producer),
+                "Exchange writer discarded a shared producer output");
+            check(lowered.outputs.at(producer).stage!=lowered.outputs.at(sink).stage,
+                "shared producer was overwritten by an Exchange layout");
+        } else {
+            check(lowered.inline_outputs.at(producer)==sink.node && !lowered.outputs.count(producer),
+                "Exchange writer exposed a nonexistent ordinary intermediate file");
+            check(lowered.execution.stages.size()==2,"Exchange added a standalone map stage after its sole producer");
+            const auto &stage=lowered.execution.stages.front();
+            check(stage.tasks.size()==2 && stage.tasks[0].id==7 && stage.tasks[1].id==9,
+                "Exchange writer changed producer task/source partition identities");
+            check(stage.exchanges.size()==1 && stage.tasks[0].input_ports[0].kind==PartitionReadKind::Source,
+                "Exchange writer still reads an intermediate producer file");
+            if (mode==p::ExchangeMode::Hash) {
+                auto invalid=lowered.execution;invalid.stages[0].tasks[0].output_ports[0].buckets=2;
+                rejects([&]{validate_plan(invalid);},"fused writer accepted inconsistent Hash bucket contract");
+            }
+        }
+    }
+}
 void read_is(const p::PartitionedPhysicalPlan &plan, p::OutputRef root, uint32_t port,
              uint32_t partition, uint32_t expected) {
     const auto reads = plan.reads(root,port,partition);
@@ -505,6 +553,7 @@ int main() {
         validate_plan(lowered.execution);
         check(partitioned.output({p::NodeId(1),0}).partitions==std::vector<uint32_t>{0} &&
             lowered.execution.stages.back().tasks.size()==1,"evaluation domain did not lower to one complete task");
+        exchange_writer_contract();
         closed_seed_contract();
         union_contract(); single_branch_union_contract(); heterogeneous_union_contract(); repeated_branch_contract(); narrow_contract(); public_result_contract(); mapped_columns_contract(); ordered_local_contract();
         std::cout << "PASS physical UnionAll, Narrow isolation, public result, slot mapping and ordered local contracts\n";

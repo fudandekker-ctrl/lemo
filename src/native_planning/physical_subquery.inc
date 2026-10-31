@@ -621,7 +621,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         unavailable("GroupingSets requires one proven complete materialized input domain");
     if(grouping && grouping->grouping_sets.empty()) unavailable("GroupingSets requires explicit occurrences");
     p::Columns columns;
-    const auto types = public_types(op.types);
+    const auto types = boundary_types(op);
     std::vector<std::optional<size_t>> public_slots(types.size());
     if(grouping) {
         require(grouping->projections.size()==closed_grouping_outputs.size(),"GroupingSets public binding width differs");
@@ -637,7 +637,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         const bool nonnull=grouping && slot && !grouping->output_schema[*slot].nullable &&
             closed_grouping_nonnull(grouping->projections[*slot].expression,*grouping);
         columns.push_back({allocate_id<p::ValueId>(next_value), "__closed_" + std::to_string(i),
-            types[i], !nonnull, p::ValueRole::Business, comparison(op.types[i])});
+            types[i], !nonnull, boundary_role(op.types[i]), comparison(op.types[i])});
     }
     const auto ref = region_id();
     p::NodeDescription description{allocate_id<p::NodeId>(next_node), {}, {output(columns)}, {ref},

@@ -127,6 +127,8 @@ BinarySerializer 编码的状态类型签名及值。单状态序列化体上限
 大小、类型签名、值类型和完整消费，拒绝 NULL 信封、尾随字节和错配函数/类型。
 NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
 
+LP→PP 对 DuckDB 已生成的状态也使用同一信封。PP 的 AggregateState 角色、完整原生类型签名和聚合 Spec 随冻结模板/Stage 请求校验；不把状态视为可比较的业务 BLOB，不允许状态作为分区/排序键或公共结果。纯 Exchange/SharedRead 保持信封，普通计算输入恢复原生类型、输出再封装；纯导出沿现有 PartialAggregate，混合状态与标量输出仍遵循原分组完整域。此交接不新增 Task wire 字段；已有支持状态 codec 的格式/作用域继续校验真实图，其他能力组合不因此自动开放。
+
 状态是 DuckDB 导出的逻辑值，包含结构体时仍序列化其值，不复制进程内状态布局或指针。
 类型别名和状态参数按固定 DuckDB 绑定恢复；仅在已匹配引擎/构建的内部编译片段之间使用，
 不承诺跨 DuckDB 版本的持久状态兼容。Worker 还核对格式 3 标记与图中的 codec 使用一致，
@@ -541,6 +543,6 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 
 原生格式 20 使用独立 scope `PartitionedNestedLoopJoin(12)`，固定左侧 streamed、右侧完整复制，两个来源端口必须不同，`keys` 为空，不携带等值 Join 的 `join_keys` 或其他图能力。格式复用 `native_join_keys` 行中的角色字段，但其布尔值必须为 0；它不是格式 17 的等值 Hash 合同。接收端必须重新解码实际 LP，核对普通 Inner comparison Join、非空且不含等值/NULL 等值条件、无易变/副作用、两侧独立 row-local 来源与固定左右角色；伪造为非等值的等值 payload 必须由 Worker 拒绝。
 
-PP 另冻结 streamed 行路由键、Hash 合同和固定桶数，prepare 生成显式 Hash Exchange；右侧沿已有 Broadcast Exchange 交接。Stage/RDD 保留 streamed 分区域，逐任务验证其唯一消费及右侧完整复制，不能重复消费 streamed 桶或只读取复制侧子集。输出不自动宣称 Hash 或全局顺序；后续 Exchange 仍须满足消费者自己的合同。取消、重试、Attempt 选择和完整输出发布复用原路径。
+PP 冻结完整谓词和 streamed/replicated 角色，streamed 侧分布要求为 Any，继承其已有分区域，不强制插入 Hash Exchange；右侧沿已有 Broadcast Exchange 交接。Stage/RDD 保留 streamed 分区域，逐任务验证其唯一消费及右侧完整复制，不能重复消费 streamed 分区或只读取复制侧子集。输出只保留仍可证明的 streamed 分布，不新增顺序；后续 Exchange 仍须满足消费者自己的合同。计算可直接按既定输出合同写 Shuffle 桶，不要求中间普通文件；格式 20 / Task 29 不变。取消、重试、Attempt 选择和完整输出发布复用原路径。
 
 Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope；Protobuf 分区枚举新增值 12，旧 Worker 在派发前被能力门禁拒绝。普通等值广播、Range 和既有格式的最低版本不变。首期不支持 Outer/Semi/Anti/Cross、任意三输入组合或自动成本选择。

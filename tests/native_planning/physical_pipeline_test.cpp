@@ -4,6 +4,9 @@
 #include "grouping_input_contracts.hpp"
 #include "cte_scope_contracts.hpp"
 #include "evaluation_demand_contracts.hpp"
+#include "optimizer_input_audit.hpp"
+#include "source_statistics_contracts.hpp"
+#include "state_codec_contracts.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include <duckdb/main/database.hpp>
@@ -120,16 +123,24 @@ void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &t
             selected=&dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second);
     check(selected!=nullptr,"non-equi Join was not selected");
     const auto id=selected->id();
+    const auto stream = selected->inputs()[0].producer;
     auto prepared=p::prepare_physical_plan(std::move(build.plan));
     auto partitioned=p::lower_physical_partitions(prepared);
-    check(partitioned.output({id,0}).partitions==std::vector<uint32_t>({0,1,2}),"non-equi Join lost stream partitions");
+    // Preparation must not insert a routing Exchange on the streamed side.
+    const auto &prepared_join = prepared.plan().node(id);
+    check(prepared_join.inputs()[0].producer == stream, "non-equi Join inserted a streamed Exchange");
+    const auto stream_domain = partitioned.output(stream).partitions;
+    check(partitioned.output({id,0}).partitions == stream_domain, "non-equi Join lost stream partitions");
     const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request){
         if(request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
             const auto &node=dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*request.selected_node);
-            auto spec=node.parameters();++spec.buckets;
-            auto forged=request;forged.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(node.description(),spec);
-            bool rejected=false;try{(void)encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
-            check(rejected,"non-equi Join accepted changed routing/bucket proof");
+            bool rejected=false;
+            try {
+                auto spec=node.parameters();spec.type=p::JoinType::Left;
+                auto forged=request;forged.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(node.description(),spec);
+                (void)encode_native_region(*build.session,forged);
+            } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+            check(rejected,"non-equi Join accepted changed Join semantics");
         }
         return encode_native_region(*build.session,request);
     });
@@ -137,7 +148,7 @@ void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &t
     const auto found=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),[](const PlanStage &stage){
         return stage.native_fragment->partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin;
     });
-    check(found!=lowered.execution.stages.end() && found->tasks.size()==3,"non-equi Join did not emit three Tasks");
+    check(found!=lowered.execution.stages.end() && found->tasks.size()==stream_domain.size(),"non-equi Join did not inherit streamed Tasks");
     const auto fragment=*found->native_fragment;
     check(fragment.format_version==20 && native_task_protocol(fragment)==29 && fragment.partitioning.keys.empty(),
         "non-equi Join masqueraded as equality hash keys");
@@ -1515,6 +1526,10 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
 }
 } // namespace
 int main() {
+    if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
+        try { test::audit_native_optimizer_inputs(audit); return 0; }
+        catch (const std::exception &error) { std::cerr<<error.what()<<std::endl; return 1; }
+    }
     const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
     try {
         check(fs::create_directory(root), "fixture directory already exists");
@@ -1545,7 +1560,52 @@ int main() {
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
+        test::verify_native_source_statistics(tables);
+        test::state_codec_contracts::aggregate_state_contracts();
         std::vector<Scenario> scenarios;
+        const auto partial_fact=root/"partial fact.parquet",partial_dim=root/"partial dim.parquet";
+        const auto partial_fact_b=root/"partial fact b.parquet",partial_empty=root/"partial empty.parquet";
+        const std::string partial_rows="SELECT CASE WHEN i%997=0 THEN NULL ELSE (i%1000)::BIGINT END k, "
+            "CASE WHEN i%13=0 THEN NULL ELSE ((i*17)%100)::DOUBLE END v FROM range(100000) t(i)";
+        db.query("COPY ("+partial_rows+" WHERE i<50000) TO "+sql_string(partial_fact.string())+" (FORMAT PARQUET)");
+        db.query("COPY ("+partial_rows+" WHERE i>=50000) TO "+sql_string(partial_fact_b.string())+" (FORMAT PARQUET)");
+        db.query("COPY ("+partial_rows+" WHERE false) TO "+sql_string(partial_empty.string())+" (FORMAT PARQUET)");
+        db.query("COPY (SELECT (i%1000)::BIGINT k, ((i%1000)%7)::BIGINT a, ((i%1000)%11)::BIGINT b, ((i%1000)%13)::BIGINT c, ((i%1000)%17)::BIGINT d FROM range(2000) t(i)) TO "+
+            sql_string(partial_dim.string())+" (FORMAT PARQUET)");
+        Schema partial_fact_schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::Double},true}};
+        Schema partial_dim_schema{{1,"k",{TypeKind::BigInt},true},{2,"a",{TypeKind::BigInt},true},
+            {3,"b",{TypeKind::BigInt},true},{4,"c",{TypeKind::BigInt},true},{5,"d",{TypeKind::BigInt},true}};
+        tables.emplace("partial_fact",TableDefinition({partial_fact,partial_fact_b,partial_empty},partial_fact_schema));
+        tables.emplace("partial_dim",TableDefinition({partial_dim},partial_dim_schema));
+        for(const auto &entry:std::vector<std::pair<std::string,uint64_t>>{{"partial_fact",100000},{"partial_dim",2000}}) {
+            auto &table=tables.at(entry.first);table.statistics=TableStatistics{};
+            table.statistics->rows=entry.second;table.statistics->data_bytes_known=false;
+        }
+        auto partial_query=test::join_query_fixture(tables,"partial_fact","partial_dim");
+        auto &partial_block=partial_query.native_blocks[0];partial_block.aggregation=true;
+        std::vector<BoundProjection> partial_outputs;
+        for(const auto &name:{"a","b","c","d"}) {
+            const auto group=test::query_column(partial_query,2,name);
+            partial_block.groups.push_back(group);partial_outputs.push_back({name,group});
+        }
+        partial_block.aggregates={{"sum",{TypeKind::Double},{test::query_column(partial_query,1,"v")}}};
+        partial_outputs.push_back({"total",test::aggregate_reference({TypeKind::Double},1)});
+        test::query_outputs(partial_query,partial_outputs);
+        {
+            auto build=build_native_physical_query(partial_query,tables);
+            bool state=false;
+            for(const auto &entry:build.plan.plan().nodes()) {
+                check(entry.second->kind()!=physical::PhysicalNodeKind::SingleRegion,
+                    "partial aggregate state transport forced Single");
+                for(const auto &output:entry.second->description().outputs)
+                    for(const auto &column:output.columns)state |= column.role==physical::ValueRole::AggregateState;
+            }
+            check(state,"real statistics did not exercise native aggregate state transport");
+        }
+        scenarios.push_back({"partial_aggregate_state_duplicate_dimension",partial_query,
+            "SELECT r.a,r.b,r.c,r.d,sum(l.v) FROM read_parquet(["+sql_string(partial_fact.string())+","+
+            sql_string(partial_fact_b.string())+","+sql_string(partial_empty.string())+"]) l JOIN read_parquet("+sql_string(partial_dim.string())+") r ON l.k=r.k GROUP BY r.a,r.b,r.c,r.d"});
+
         auto scan = test::scan_query_fixture("l", tables.at("l"));
         scenarios.push_back({"read", scan, "SELECT * FROM " + left});
         auto filter = scan;
@@ -1590,6 +1650,14 @@ int main() {
         verify_partitioned_non_equi(non_equi,tables);
         scenarios.push_back({"partitioned_non_equi_duplicates_nulls",non_equi,
             "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k"});
+        auto grouped_non_equi=non_equi;
+        auto &non_equi_block=grouped_non_equi.native_blocks[0];non_equi_block.aggregation=true;
+        const auto group_key=test::query_column(grouped_non_equi,1,"k");
+        non_equi_block.groups={group_key};
+        non_equi_block.aggregates={{"sum",{TypeKind::Double},{cast_expression(test::query_column(grouped_non_equi,1,"v"),{TypeKind::Double})}}};
+        test::query_outputs(grouped_non_equi,{{"k",group_key},{"total",test::aggregate_reference({TypeKind::Double},1)}});
+        scenarios.push_back({"non_equi_direct_shuffle_aggregate",grouped_non_equi,
+            "SELECT l.k,sum(CAST(l.v AS DOUBLE)) FROM "+left+" l JOIN "+right+" r ON l.k<>r.k GROUP BY l.k"});
         auto repeated_source=test::join_query_fixture(tables,"l","l");
         repeated_source.native_blocks[0].joins.back().condition=comparison_expression("<>",
             test::query_column(repeated_source,1,"k"),test::query_column(repeated_source,2,"k"));

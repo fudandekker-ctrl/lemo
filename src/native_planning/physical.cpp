@@ -108,9 +108,18 @@ std::vector<DataType> public_types(d::LogicalOperator &op) {
         throw std::invalid_argument(context);
     }
 }
+// Private states have a typed native identity but a codec envelope on task wires.
+std::vector<DataType> boundary_types(d::LogicalOperator &op) {
+    auto types = op.types;
+    for (auto &type : types) if (type.IsAggregateState()) type = d::LogicalType::BLOB;
+    return public_types(types);
+}
+p::ValueRole boundary_role(const d::LogicalType &type) {
+    return type.IsAggregateState() ? p::ValueRole::AggregateState : p::ValueRole::Business;
+}
 p::ComparisonSemantics comparison(const d::LogicalType &type) {
     p::ComparisonSemantics result;
-    result.domain = "duckdb-v2.0.0:" + type.ToString();
+    result.domain = "duckdb-v2.0.0:" + (type.IsAggregateState() ? native_state_type_identity(type) : type.ToString());
     if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
     result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
     return result;
@@ -249,7 +258,7 @@ struct NativePlanningSession::Impl {
             for (size_t previous = 0; previous < i; ++previous)
                 if (bindings[previous] == bindings[i]) { value = columns[previous].value; break; }
             columns.push_back({value, field.name, field.type, field.nullable,
-                p::ValueRole::Business, comparison(op.types[i])});
+                boundary_role(op.types[i]), comparison(op.types[i])});
             positions.push_back(static_cast<uint32_t>(position));
         }
         const auto id = allocate_id<p::NodeId>(next_node);
@@ -471,7 +480,7 @@ struct NativePlanningSession::Impl {
                 if (grouping_sets) column.nullable = true;
                 columns.push_back(std::move(column));
             }
-            const auto types = public_types(op);
+            const auto types = boundary_types(op);
             for (size_t i = 0; i < aggregate.expressions.size(); ++i) {
                 auto &expression = *aggregate.expressions[i];
                 if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE)
@@ -479,11 +488,14 @@ struct NativePlanningSession::Impl {
                 const auto name = expression.Cast<d::BoundAggregateExpression>().Function().GetName().GetIdentifierName();
                 const auto ordinal = columns.size();
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__aggregate_" + std::to_string(i),
-                    types.at(ordinal), name != "count" && name != "count_star", p::ValueRole::Business, comparison(op.types[ordinal])});
+                    types.at(ordinal), name != "count" && name != "count_star", boundary_role(op.types[ordinal]), comparison(op.types[ordinal])});
             }
             for (size_t i = columns.size(); i < types.size(); ++i)
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__grouping_" + std::to_string(i),
-                    types[i], false, p::ValueRole::Business, comparison(op.types[i])});
+                    types[i], false, boundary_role(op.types[i]), comparison(op.types[i])});
+            for (size_t i = 0; i < columns.size(); ++i) if (op.types[i].IsAggregateState())
+                aggregate_spec.states.push_back({"v2.0.0", native_state_type_identity(op.types[i]),
+                    std::string("CSPARK_STATE_1:") + native_fragment_build_id, {}, {columns[i]}});
             aggregate_spec.buckets = buckets;
             if (!grouping_sets && !aggregate_spec.groups.empty()) {
                 const auto &key = aggregate_spec.groups.front();
@@ -516,22 +528,15 @@ struct NativePlanningSession::Impl {
                 spec.keys.push_back({left, right, condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ? p::EqualityMode::Ordinary : p::EqualityMode::NotDistinct});
                 spec.hash = hash(draft.plan().output(left.output).columns[left.ordinal]); break;
             }
-            std::optional<size_t> routing;
-            if (spec.keys.empty() && !join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition) {
+            const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition) {
                 return condition.IsComparison() && condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL &&
                     condition.GetComparisonType() != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
             }) && join.join_type == d::JoinType::INNER &&
-                !op.HasSideEffects() && !op.HasVolatileExpressions()) {
-                for (size_t i = 0; i < op.children[0]->types.size(); ++i)
-                    if (native_join_hash_type(op.children[0]->types[i],true)) { routing = i; break; }
-            }
-            if (routing) {
+                !op.HasSideEffects() && !op.HasVolatileExpressions();
+            if (partitioned_non_equi) {
                 p::PartitionedNestedLoopJoinSpec nested;
-                nested.predicate = ref; nested.buckets = buckets;
+                nested.predicate = ref;
                 nested.stream_port = description.inputs[0].port; nested.replicated_port = description.inputs[1].port;
-                const auto &column = description.inputs[0].columns[*routing];
-                nested.routing = {parents[0],static_cast<uint32_t>(*routing),column.value};
-                nested.hash = hash(column);
                 description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
                 description.inputs[1].domain = p::ConsumptionDomain::ReplicatedBuild;
                 node = std::make_unique<p::PartitionedNestedLoopJoinNode>(description,std::move(nested));
@@ -567,6 +572,9 @@ struct NativePlanningSession::Impl {
                 for (size_t i = 0; i < aggregate.groups.size(); ++i)
                     spec.synthetic_null_outputs.push_back(description.outputs.front().columns[i].value);
                 node = std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec));
+            } else if (native_partial_aggregate(op)) {
+                description.inputs.front().domain = p::ConsumptionDomain::PerPartition;
+                node = std::make_unique<p::PartialAggregateNode>(description, std::move(aggregate_spec));
             } else {
                 description.inputs.front().domain = aggregate_spec.groups.empty() ?
                     p::ConsumptionDomain::Complete : p::ConsumptionDomain::CoPartitioned;
@@ -607,6 +615,14 @@ struct NativePlanningSession::Impl {
         } else unavailable("unconnected relational constructor");
         semantic_order[result] = remap_order(std::move(order), result, description.outputs.front().columns);
         cut_region(op, description, path);
+        if (node->kind() == p::PhysicalNodeKind::CompleteAggregate)
+            regions.at(ref.region).info.state_signatures =
+                dynamic_cast<const p::CompleteAggregateNode &>(*node).parameters().states;
+        if (node->kind() == p::PhysicalNodeKind::PartialAggregate) {
+            regions.at(ref.region).info.state_signatures =
+                dynamic_cast<const p::PartialAggregateNode &>(*node).parameters().states;
+            regions.at(ref.region).info.aggregate_phase = p::PhysicalNodeKind::PartialAggregate;
+        }
         freeze_computation(*node);
         if (node->kind() == p::PhysicalNodeKind::GroupingSetsAggregate)
             regions.at(description.regions.front().region).info.grouping_sets =
@@ -618,7 +634,7 @@ struct NativePlanningSession::Impl {
         const auto &parent_output = draft.plan().output(parent);
         const auto child_bindings = op.children.front()->GetColumnBindings();
         const auto original_bindings = op.GetColumnBindings();
-        const auto types = public_types(op);
+        const auto types = boundary_types(op);
         require(types.size() == original_bindings.size(), "local native output dimensions");
         p::Columns columns;
         for (size_t i = 0; i < types.size(); ++i) {
@@ -641,7 +657,7 @@ struct NativePlanningSession::Impl {
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
                     types[i], op.expressions[i]->GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT ||
                         op.expressions[i]->Cast<d::BoundConstantExpression>().GetValue().IsNull(),
-                    p::ValueRole::Business, comparison(op.types[i])});
+                    boundary_role(op.types[i]), comparison(op.types[i])});
             }
         }
         for (size_t i=0;i<original_bindings.size();++i)
@@ -671,12 +687,12 @@ struct NativePlanningSession::Impl {
             columns = join_columns(op, parents, draft, op.Cast<d::LogicalAnyJoin>().join_type);
         else if (type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT) columns = inherited_columns(op, parents, draft);
         else {
-            const auto types = public_types(op);
+            const auto types = boundary_types(op);
             for (size_t i = 0; i < types.size(); ++i) {
                 if (type == d::LogicalOperatorType::LOGICAL_WINDOW && i < op.children[0]->types.size())
                     columns.push_back(draft.plan().output(parents[0]).columns.at(i));
                 else columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
-                    types[i], true, p::ValueRole::Business, comparison(op.types[i])});
+                    types[i], true, boundary_role(op.types[i]), comparison(op.types[i])});
             }
         }
         auto description = describe(op, parents, std::move(columns), draft);
@@ -1121,7 +1137,7 @@ struct NativePlanningSession::Impl {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
             require(op.children.empty(), "source-free leaf has children");
-            p::Columns columns; const auto types = public_types(op);
+            p::Columns columns; const auto types = boundary_types(op);
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
                 "__seed_" + std::to_string(i), types[i], true, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
                     p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
@@ -1462,6 +1478,7 @@ struct NativePlanningSession::Impl {
             const bool compound = request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
                 request.kind == p::PhysicalNodeKind::PartialAggregate || request.kind == p::PhysicalNodeKind::MergeAggregate ||
                 request.kind == p::PhysicalNodeKind::FinalAggregate;
+            register_native_state_functions(*connection);
             d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
             for (size_t side = 0; side < inputs.size(); ++side) {
                 const auto &input = request.inputs[side];
@@ -1476,8 +1493,26 @@ struct NativePlanningSession::Impl {
                     require(binding != input.bindings.end(), "missing consumer target slot"); return binding->source_ordinal;
                 };
                 const auto append = [&](uint32_t source, const std::string &name) {
-                    auto column = d::make_uniq<d::ColumnRefExpression>(d::Identifier(input.schema.at(source).name),
-                        d::Identifier("__cspark_boundary_input"));
+                    d::unique_ptr<d::ParsedExpression> column = d::make_uniq<d::ColumnRefExpression>(
+                        d::Identifier(input.schema.at(source).name), d::Identifier("__cspark_boundary_input"));
+                    if (!request.node.regions.empty()) {
+                        const auto &info = get(request.node.regions.front()).info;
+                        const auto &value = input.source_columns.at(source);
+                        const auto frozen = std::find_if(info.bindings.begin(), info.bindings.end(),
+                            [&](const NativeValueBinding &b) { return b.direction == NativeBindingDirection::Input &&
+                                b.port == input.port && b.value.value == value.value; });
+                        if (frozen != info.bindings.end()) {
+                            const auto &type = info.inputs.at(side).proxy.types.at(frozen->ordinal);
+                            if (type.IsAggregateState()) {
+                                require(value.role == p::ValueRole::AggregateState && value.type.kind == TypeKind::Blob &&
+                                    value.comparison.domain == comparison(type).domain, "state input signature differs");
+                                d::vector<d::unique_ptr<d::ParsedExpression>> args;
+                                args.push_back(std::move(column));
+                                args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(type)));
+                                column = state_function(native_state_unpack, std::move(args));
+                            }
+                        }
+                    }
                     column->SetAlias(d::Identifier(name)); select.select_list.push_back(std::move(column));
                 };
                 if (compound) {
@@ -1636,7 +1671,7 @@ struct NativePlanningSession::Impl {
             result.fragment.sources = std::move(inputs);
         }
         require(bool(body.root) && body.root->types.size() == expected_schema.size(), "encoded output width differs");
-        const auto types = public_types(*body.root);
+        const auto types = boundary_types(*body.root);
         body.names.clear(); body.types = body.root->types;
         for (size_t i = 0; i < expected_schema.size(); ++i) {
             require(types[i] == expected_schema[i].type, "encoded output type differs");
@@ -1697,6 +1732,36 @@ struct NativePlanningSession::Impl {
                 projection->children.push_back(std::move(bound.plan)); projection->ResolveOperatorTypes();
                 body.root = std::move(projection);
                 d::Planner::VerifyPlan(*connection->context,body.root);
+            });
+        }
+        // Encode only at the materialization boundary; state-valued expressions
+        // inside the region retain DuckDB's original type and combine semantics.
+        if (std::any_of(body.root->types.begin(), body.root->types.end(),
+                [](const d::LogicalType &type) { return type.IsAggregateState(); })) {
+            register_native_state_functions(*connection);
+            connection->context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*connection->context);
+                const auto bindings = body.root->GetColumnBindings();
+                d::FunctionBinder functions(*connection->context);
+                auto &pack = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
+                    d::QualifiedName("system", "main", d::Identifier(native_state_pack)));
+                d::vector<d::unique_ptr<d::Expression>> expressions;
+                for (size_t i = 0; i < bindings.size(); ++i) {
+                    d::unique_ptr<d::Expression> expression = d::make_uniq<d::BoundColumnRefExpression>(body.root->types[i], bindings[i]);
+                    if (body.root->types[i].IsAggregateState()) {
+                        require(!request.public_result && request.node.outputs.front().columns.at(i).role == p::ValueRole::AggregateState,
+                            "private aggregate state cannot be a public result");
+                        d::vector<d::unique_ptr<d::Expression>> args; args.push_back(std::move(expression));
+                        d::ErrorData error;
+                        expression = functions.BindScalarFunction(pack, std::move(args), error, false, binder.get());
+                        if (!expression) error.Throw();
+                    }
+                    expressions.push_back(std::move(expression));
+                }
+                auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
+                projection->children.push_back(std::move(body.root)); projection->ResolveOperatorTypes();
+                body.root = std::move(projection);
+                d::Planner::VerifyPlan(*connection->context, body.root);
             });
         }
         body.types = body.root->types; body.names.clear();

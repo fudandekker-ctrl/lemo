@@ -99,6 +99,18 @@ struct StateVisitor : d::LogicalOperatorVisitor {
     }
 };
 }
+std::string native_state_type_identity(const d::LogicalType &type) {
+    require(type.IsAggregateState(), "state identity requires an aggregate state");
+    d::MemoryStream stream;
+    d::BinarySerializer::Serialize(type, stream);
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string identity = std::string(native_fragment_build_id) + ":";
+    for (size_t i = 0; i < stream.GetPosition(); ++i) {
+        const auto byte = stream.GetData()[i];
+        identity.push_back(hex[byte >> 4]); identity.push_back(hex[byte & 15]);
+    }
+    return identity;
+}
 void register_native_state_functions(d::Connection &connection) {
     static std::mutex mutex;std::lock_guard<std::mutex> lock(mutex);
     connection.context->RunFunctionInTransaction([&] {

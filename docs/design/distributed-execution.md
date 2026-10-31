@@ -271,6 +271,8 @@ Dataset 转换描述语义和分布要求；RDD 规划选择可满足要求的�
 
 Exchange 的分布语义与具体传输方式分开。Hash 与需要跨分区收集的 Gather 在 RDD 图中明确数据交换依赖；Broadcast 的生产准备和完整数据分发须有独立明确契约，不强行解释为 Hash Shuffle，也不能因为消费者含 Join 就切分。Stage 规划消费该依赖契约，不分析业务算子名。
 
+当前 PP lowering 已将唯一直接消费者的恒等 Hash/Gather/Broadcast Exchange writer 接到生产计算 Task：保留 PP/RDD Exchange 身份及完整输出发布，省去其前的普通中间文件。共享输出、非恒等槽映射保留显式物化/映射；这不是任意窄依赖链融合。具体资格与当前验证边界由[物理计划](physical-plan.md#分区非等值-inner-join)维护。
+
 执行分区、源 Split、Exchange 桶、物理输出块、Task 与 Worker 槽位分别表达。依赖负责 RDD 分区关系，Task 读取规格负责物理输出引用，运行绑定再补选中 Attempt 和位置。数据依赖不提前指向某次执行。
 
 节点内局部阻塞和必要语义验收由 Worker 执行适配承担。master 降低后保留的显式兼容守卫须按声明的消费与求值边界执行，不能被 cspark 关系改写绕过；普通任务内表达式的裁剪及计算错误由固定 DuckDB 决定，不强制求值已裁剪子树，也不因表达式可能失败增加物化或 Stage。统一语义见[类型与计算契约](README.md#type-computation-contract)及[Worker 执行边界](worker.md)。

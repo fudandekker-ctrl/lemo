@@ -67,7 +67,7 @@ std::optional<p::OutputRef> build_shared(d::LogicalOperator &op, p::DraftPhysica
         unavailable("CTE reference has no preceding materialized producer");
     auto &binding = found->second;
     auto columns = draft.plan().output(binding.producer).columns;
-    const auto types = public_types(op.types);
+    const auto types = boundary_types(op);
     require(types.size() == columns.size(),
         "CTE read width differs from its materialized producer: " + std::to_string(types.size()) + "/" + std::to_string(columns.size()));
     for (size_t i = 0; i < columns.size(); ++i) {

@@ -84,6 +84,7 @@ struct SourceInfo : d::TableFunctionInfo {
 };
 struct SourceState : d::ClientContextState {
     std::map<uint32_t, NativeFragmentSource> sources;
+    std::map<uint32_t, uint64_t> estimated_rows;
 };
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
     auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
@@ -110,7 +111,14 @@ d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFu
 void execute_source(d::ClientContext &, d::TableFunctionInput &, d::DataChunk &) {
     throw d::InvalidInputException("native fragment source must be replaced before execution");
 }
-d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &, const d::FunctionData *) {
+d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, const d::FunctionData *data) {
+    auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    if (state && data) {
+        const auto port = data->Cast<SourceData>().source.port;
+        const auto found = state->estimated_rows.find(port);
+        if (found != state->estimated_rows.end())
+            return d::make_uniq<d::NodeStatistics>(found->second);
+    }
     return d::make_uniq<d::NodeStatistics>(); // Unknown, never an empty proxy table.
 }
 void serialize_source(d::Serializer &serializer, const d::optional_ptr<d::FunctionData> data,
@@ -463,7 +471,8 @@ std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &ro
     return result;
 }
 
-void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source) {
+void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source,
+        std::optional<uint64_t> estimated_rows) {
     check_version(); validate_source(source);
     // A shared Worker database stores immutable function definitions; source contracts
     // belong to the task connection. Serialize only our registration DDL, never execution.
@@ -486,7 +495,11 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
         auto state = connection.context->registered_state->GetOrCreate<SourceState>("cspark_native_sources_v1");
         const auto found = state->sources.find(source.port);
         if (found != state->sources.end()) check_source(source, found->second);
-        else state->sources.emplace(source.port, source);
+        const auto previous_rows = state->estimated_rows.find(source.port);
+        require(!estimated_rows || previous_rows == state->estimated_rows.end() ||
+            previous_rows->second == *estimated_rows, "native source row estimate changed on this connection");
+        if (found == state->sources.end()) state->sources.emplace(source.port, source);
+        if (estimated_rows) state->estimated_rows.emplace(source.port, *estimated_rows);
     });
 }
 

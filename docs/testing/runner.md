@@ -66,7 +66,13 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 
 `CSPARK_TPCDS_TELEMETRY=1` 启用既有计时与 Worker 计数采集，并在逐查询执行前保存 `qNN-explain.json`（含 EXPLAIN 错误）及前端 owned 计划。EXPLAIN 成功只证明计划生成；查询失败或取消时，完整 Coordinator 计时可能未导出，需同时检查保留的 master 查询目录中的 `events.log`、`task-timings.log` 和 `materializations.log`。此选项不调整超时、AQE 或查询文本。
 
+需要确认长查询能否完整返回时，可显式指定 `CSPARK_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS=120`（21..3600 秒）进行延长等待的诊断；SQL statement、Task 和 admission 的诊断等待预算均显式设为该值，默认单条仍为 20 秒且 Task 默认不变，runner 的外层期限不变。报告以 `run_purpose=extended_timeout_diagnostic` 和实际 `statement_timeout_seconds` 标记，完整结果对照可用于功能判断，不能据此宣称通过 20 秒基线或性能验收。
+
+`--case tpcds-cardinality-audit` 通过相同入口只读核算固定数据中 Q64/Q72 热点 LP 的中间基数及等值绑定后再检查不等条件的关系前缀基数；大关系以频数乘积求和代替写出展开行，记录所用 SQL 和精确计数。它不改变生产查询，也不证明分布式查询完整执行正确。
+
 入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
+
+`native_physical_pipeline` 可在 `CSPARK_NATIVE_OPTIMIZER_AUDIT=/absolute/manifest.txt` 下运行仅规划的输入统计诊断，替代该次默认 Worker 场景，不能把此模式的通过计为普通管线回归。manifest 使用 `dataset "绝对路径"`、`source "表名" 行数`、`query "标签" "owned-plan绝对路径"`；输出同目录未知统计/仅行数两组计划、Join 与 Filter 摘录及回调命中数，拒绝覆盖已有输出。当前诊断通过 TableDefinition 的行数可用性，对照真实来源注册路径；保留原 Query、Schema 和优化规则，不执行代理来源、不修改默认生产配置。原先仅替换测试回调的隔离实验另以其历史报告为准。
 
 ## 并发与资源
 

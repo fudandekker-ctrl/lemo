@@ -26,6 +26,8 @@ void check_columns(const Columns &columns) {
                 column.type.scale <= column.type.precision, "invalid decimal value type");
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::RowWitness),
             "invalid column role");
+        if (column.role == ValueRole::AggregateState)
+            require(column.type.kind == TypeKind::Blob, "aggregate state wire type must be BLOB");
     }
 }
 const InputPort &input_port(const NodeDescription &node, uint32_t port) {
@@ -45,11 +47,13 @@ const PhysicalColumn &check_ref(const PhysicalValueRef &ref, const NodeDescripti
     throw InvalidPhysicalPlan("key references a value outside the node inputs");
 }
 void check_keys(const PhysicalKey &keys, const NodeDescription &node) {
-    for (const auto &key : keys) (void)check_ref(key, node);
+    for (const auto &key : keys)
+        require(check_ref(key, node).role != ValueRole::AggregateState, "aggregate state is not a comparison key");
 }
 void check_order(const SortKeys &keys, const NodeDescription &node) {
     for (const auto &key : keys) {
         const auto &column = check_ref(key.value, node);
+        require(column.role != ValueRole::AggregateState, "aggregate state is not an ordering key");
         require(same_comparison(key.comparison, column.comparison), "sort comparison domain mismatch");
     }
 }
@@ -69,6 +73,7 @@ void check_hash(const HashContract &hash, const std::vector<PhysicalValueRef> &k
         hash.comparisons.size() == keys.size(), "hash signature width mismatch");
     for (size_t i = 0; i < keys.size(); ++i) {
         const auto &column = check_ref(keys[i], node);
+        require(column.role != ValueRole::AggregateState, "aggregate state is not a hash key");
         require(hash.key_types[i] == column.type && same_comparison(hash.comparisons[i], column.comparison),
             "hash type/comparison differs from key");
     }
@@ -263,8 +268,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const PartitionedNestedLoopJoinNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionedNestedLoopJoinNode &>(selected).parameters();
         return a.type == b.type && a.predicate == b.predicate && a.stream_port == b.stream_port &&
-            a.replicated_port == b.replicated_port && same_key(a.routing,b.routing) &&
-            a.buckets == b.buckets && same_hash_contract(a.hash,b.hash);
+            a.replicated_port == b.replicated_port;
     }
     if (frozen.kind() == PhysicalNodeKind::SingleJoin) {
         const auto &a = dynamic_cast<const SingleJoinNode &>(frozen).parameters();
@@ -457,13 +461,11 @@ void validate_parameters(const BroadcastJoinSpec &spec, const NodeDescription &n
 }
 void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(spec.type == JoinType::Inner, "partitioned non-equi Join requires Inner");
-    check_region(spec.predicate,node); check_buckets(spec.buckets);
+    check_region(spec.predicate,node);
     require(spec.stream_port == node.inputs[0].port && spec.replicated_port == node.inputs[1].port &&
         spec.stream_port != spec.replicated_port, "partitioned non-equi Join side mismatch");
     require(node.inputs[0].domain == ConsumptionDomain::PerPartition &&
         node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "partitioned non-equi Join domains");
-    require(spec.routing.output == node.inputs[0].producer, "non-equi routing is not on stream input");
-    check_hash(spec.hash,{spec.routing},node);
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);
@@ -479,14 +481,15 @@ void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &
 }
 void validate_parameters(const AggregateSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     check_region(spec.computation, node); check_keys(spec.groups, node);
-    if (kind != PhysicalNodeKind::CompleteAggregate) check_states(spec.states);
+    if (kind != PhysicalNodeKind::CompleteAggregate || !spec.states.empty()) check_states(spec.states);
     if (spec.groups.empty() && kind != PhysicalNodeKind::PartialAggregate) check_complete_domain(node);
     if (kind == PhysicalNodeKind::CompleteAggregate && !spec.groups.empty()) {
         check_buckets(spec.buckets);
         require(bool(spec.hash), "complete grouped aggregate has no selected hash layout");
         check_hash(*spec.hash, {spec.groups.front()}, node);
     }
-    if (kind == PhysicalNodeKind::PartialAggregate || kind == PhysicalNodeKind::MergeAggregate) {
+    if (kind == PhysicalNodeKind::PartialAggregate || kind == PhysicalNodeKind::MergeAggregate ||
+        kind == PhysicalNodeKind::CompleteAggregate) {
         for (const auto &state : spec.states)
             for (const auto &column : state.state_columns)
                 check_output_value(column.value, node, ValueRole::AggregateState);
@@ -497,8 +500,12 @@ void validate_parameters(const AggregateSpec &spec, const NodeDescription &node,
         require(has_state, "merge/final input has no aggregate state");
     }
     if (kind == PhysicalNodeKind::CompleteAggregate || kind == PhysicalNodeKind::FinalAggregate)
-        for (const auto &column : node.outputs.front().columns)
-            require(column.role != ValueRole::AggregateState, "scalar aggregate exposes a state column");
+        for (const auto &column : node.outputs.front().columns) if (column.role == ValueRole::AggregateState) {
+            require(kind == PhysicalNodeKind::CompleteAggregate && std::any_of(spec.states.begin(), spec.states.end(),
+                [&](const AggregateStateSignature &state) { return std::any_of(state.state_columns.begin(), state.state_columns.end(),
+                    [&](const PhysicalColumn &declared) { return declared.value == column.value; }); }),
+                "scalar aggregate exposes an undeclared state column");
+        }
 }
 void validate_parameters(const GroupingSetsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_region(spec.aggregate.computation, node); check_keys(spec.aggregate.groups, node); check_complete_domain(node);

@@ -216,16 +216,31 @@ public:
     void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &ctx) override {
         auto &c = context(ctx); const auto &spec = node.parameters();
         auto stream = any(spec.stream_port);
-        stream.distribution.kind = DistributionKind::Clustered;
-        stream.distribution.keys = {spec.routing}; stream.distribution.hash = spec.hash;
-        stream.distribution.partitions = spec.buckets;
         auto replica = any(spec.replicated_port);
         replica.distribution.kind = DistributionKind::Broadcast; replica.distribution.partitions = 1;
         c.requirements = {stream,replica};
         if (c.children) {
             for (const auto &r : c.requirements)
                 require(distribution_satisfies(c.children->at(r.port),r.distribution), "non-equi Join input layout mismatch");
-            if (spec.buckets == 1) establish_single(c);
+            auto layout = c.children->at(spec.stream_port).partitioning;
+            // Inner matching can duplicate/filter streamed rows, but does not
+            // move them between partitions. Retain a keyed layout only while
+            // its original values and comparison semantics remain visible.
+            for (auto &key : layout.keys) {
+                const auto &stream = node.inputs()[0];
+                const auto binding = std::find_if(stream.bindings.begin(),stream.bindings.end(),
+                    [&](const SlotBinding &slot) { return slot.source_ordinal == key.ordinal && slot.value == key.value; });
+                if (binding == stream.bindings.end()) { layout = {}; break; }
+                const auto &input = stream.columns.at(binding->target_ordinal);
+                const auto &columns = node.outputs().front().columns;
+                const auto visible = std::find_if(columns.begin(), columns.end(),
+                    [&](const PhysicalColumn &column) { return column.value == key.value &&
+                        column.type == input.type && same_comparison(column.comparison,input.comparison); });
+                if (visible == columns.end()) { layout = {}; break; }
+                key = {{node.id(), node.outputs().front().port},static_cast<uint32_t>(visible-columns.begin()),key.value};
+            }
+            c.output.partitioning = std::move(layout);
+            // Native Join algorithms need not preserve streamed row order.
         }
     }
     void visit(const BroadcastJoinNode &node, VisitContext &ctx) override {

@@ -68,6 +68,7 @@ struct StageContext : VisitContext {
         }
         if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
             const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
+            r.aggregate_states = spec.states;
             if (!spec.groups.empty()) r.partition_keys = {{node.inputs().front().port, spec.groups.front().ordinal}};
         }
         if (node.kind() == PhysicalNodeKind::PartialAggregate)
@@ -422,21 +423,70 @@ struct StageContext : VisitContext {
         result.traces.push_back({node.id(), stage.id, {}, ports, UnionFragmentPhase::Concatenate});
         result.execution.stages.push_back(std::move(stage));
     }
+    bool exchange_writer(const ExchangeNode &node, uint32_t key) {
+        const auto producer = node.inputs().front().producer;
+        const auto &producer_node = prepared.plan().node(producer.node);
+        // A shared boundary explicitly retains an independently readable result.
+        if (producer == prepared.plan().result().root ||
+            producer_node.kind() == PhysicalNodeKind::SharedBoundary) return false;
+        size_t consumers = 0;
+        for (const auto &entry : prepared.plan().nodes())
+            for (const auto &input : entry.second->inputs())
+                if (input.producer == producer) ++consumers;
+        if (consumers != 1) return false;
+        const auto &mapping = node.inputs().front();
+        const auto &columns = prepared.plan().output(producer).columns;
+        // A writer consumes the computation's actual slots. Projection/permutation
+        // needs an encoded computation; never reinterpret those slots as identity.
+        if (mapping.bindings.size() != columns.size() || mapping.columns.size() != columns.size() ||
+            physical_wire_schema(columns) != physical_wire_schema(node.outputs().front().columns)) return false;
+        for (const auto &binding : mapping.bindings)
+            if (binding.source_ordinal != binding.target_ordinal ||
+                columns.at(binding.source_ordinal).value != binding.value ||
+                node.outputs().front().columns.at(binding.target_ordinal).value != binding.value) return false;
+        const auto &parent = result.outputs.at(producer);
+        if (parent.read_kind != PartitionReadKind::Narrow || parent.port != 0) return false;
+        auto stage = std::find_if(result.execution.stages.begin(), result.execution.stages.end(),
+            [&](const PlanStage &value) { return value.id == parent.stage; });
+        if (stage == result.execution.stages.end() || !stage->exchanges.empty() ||
+            stage->tasks.size() != parent.partitions.size()) return false;
+        for (const auto &task : stage->tasks) {
+            const auto partition = parent.partitions.find(task.id);
+            if (partition == parent.partitions.end() || partition->second.size() != 1) return false;
+            const auto &coordinate = partition->second.front();
+            if (coordinate.stage_id != stage->id || coordinate.task_id != task.id || coordinate.partition || coordinate.port ||
+                task.output_ports.size() != 1 || task.output_ports.front().port ||
+                task.output_ports.front().layout != OutputLayout::Single || task.output_ports.front().partition) return false;
+        }
+        const auto &spec = node.parameters();
+        const auto exchange_id = next_exchange++;
+        const bool hash = spec.mode == ExchangeMode::Hash;
+        const auto kind = hash ? ExchangeKind::Hash :
+            spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
+        stage->exchanges = {{exchange_id, 0, kind, hash ? spec.buckets : 1, key}};
+        for (auto &task : stage->tasks)
+            task.output_ports = {{0, hash ? OutputLayout::Hash : OutputLayout::Single,
+                hash ? spec.buckets : 1, 0, key}};
+        const OutputRef ref{node.id(), node.outputs().front().port};
+        PhysicalStageOutput output; output.rdd = partitioned.output(ref).id;
+        output.stage = stage->id; output.exchange = exchange_id;
+        output.read_kind = hash ? PartitionReadKind::Shuffle :
+            spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
+        for (auto destination : partitioned.output(ref).partitions)
+            for (const auto &task : stage->tasks)
+                output.partitions[destination].push_back({stage->id, task.id, hash ? destination : 0, 0});
+        result.outputs.erase(producer);
+        result.inline_outputs.emplace(producer, node.id());
+        result.outputs.emplace(ref, std::move(output));
+        result.traces.push_back({node.id(), stage->id, {}, {}});
+        return true;
+    }
     void exchange(const ExchangeNode &node) {
         require(next_stage <= 10000 && next_exchange <= 10000, "Exchange Stage count limit");
         if (range_exchange(node)) return;
         const auto &spec = node.parameters();
         if (spec.mode != ExchangeMode::Hash && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
             throw PhysicalCapabilityUnavailable("Stage Exchange mode is not connected");
-        const auto producer = node.inputs().front().producer;
-        const auto &parent = result.outputs.at(producer);
-        auto requested = request(node);
-        // The map side applies the selected input projection to each already
-        // evaluated parent partition. Destination reads live in the output mapping.
-        PlanStage stage; stage.id = next_stage++;
-        std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
-        require(ports.size() == 1, "Exchange map requires one input");
-        const auto exchange_id = next_exchange++;
         uint32_t key = 0;
         if (spec.mode == ExchangeMode::Hash) {
             require(spec.keys.size() == 1 && spec.hash && spec.hash->engine_version == "v2.0.0" &&
@@ -449,6 +499,16 @@ struct StageContext : VisitContext {
             key = static_cast<uint32_t>(selected - columns.begin()) + 1;
             result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
         }
+        if (exchange_writer(node, key)) return;
+        const auto producer = node.inputs().front().producer;
+        const auto &parent = result.outputs.at(producer);
+        auto requested = request(node);
+        // The map side applies the selected input projection to each already
+        // evaluated parent partition. Destination reads live in the output mapping.
+        PlanStage stage; stage.id = next_stage++;
+        std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
+        require(ports.size() == 1, "Exchange map requires one input");
+        const auto exchange_id = next_exchange++;
         const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
         stage.exchanges = {{exchange_id, 0, exchange_kind,

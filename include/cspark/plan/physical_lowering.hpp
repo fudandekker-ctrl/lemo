@@ -75,7 +75,10 @@ struct LoweringResult {
     SessionId session;
     ExecutionPlan execution;
     ResultContract result;
+    // Only materialized outputs have producer coordinates. An inline output is
+    // consumed by the named Exchange writer inside the same map task.
     std::map<OutputRef, PhysicalStageOutput> outputs;
+    std::map<OutputRef, NodeId> inline_outputs;
     std::vector<PhysicalStageTrace> traces;
 };
 // Implemented in master/planning. Factory borrows the native session only for

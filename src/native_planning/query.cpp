@@ -820,7 +820,12 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         }
         physical.schema=layout->physical_schema;
     }
-    register_native_fragment_source(connection,native_source_definition(physical));
+    std::optional<uint64_t> estimated_rows;
+    if (fixed.statistics && fixed.statistics->rows_known) {
+        require(!fixed.empty_source || fixed.statistics->rows == 0, "empty native source has nonzero row statistics");
+        estimated_rows = fixed.statistics->rows;
+    }
+    register_native_fragment_source(connection,native_source_definition(physical),estimated_rows);
     auto relation=connection.TableFunction(native_source_function(physical.port));
     if(layout) {
         d::vector<d::unique_ptr<d::ParsedExpression>> expressions;d::vector<std::string> aliases;
