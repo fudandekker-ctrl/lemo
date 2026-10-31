@@ -21,7 +21,7 @@
 | Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 接通显式 `grouping_sets_input` / `grouping_sets_state` 完整域和必要的 `evaluation_demand` 求值域，不作为通用后备 |
 | Values / Generator | 0 输入独立 Single，或完整 Single seed 后逐行展开；受控 integer generate_series | VALUES 重复行/NULL、生成器及空生成器；不开放任意 LATERAL 或多 SRF zip |
 | Exchange / HashPartitionedJoin / BroadcastJoin / SingleJoin | Hash/Gather/Broadcast/Range 显式布局；Hash 单个直接等值键；固定 BroadcastRight；完整域 Cross/非等值 Join | Inner、Left/Right/Full、固定广播 Inner/Left、NOT NULL 侧的扩展/保留；Semi/Anti 使用相同已绑定类型和分区合同，不推导输出 Hash；没有独立覆盖所有 JoinType 的运行结论。Full Broadcast、非法 build 侧和自动广播不开放 |
-| CompleteAggregate | 普通分组按首键聚集，全局为 Single；不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；HUGEINT 不直接成为边界列；全局聚合与收尾投影可按下述有限区域保留内部值，分组及跨 Task 宽整数仍拒绝 |
+| CompleteAggregate | 普通分组按首键聚集，全局为 Single；不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；HUGEINT 不直接成为边界列；全局与所选分组收尾片段可保留内部值，跨 Task 宽整数仍拒绝 |
 | PartialAggregate / MergeAggregate / FinalAggregate | `NativePlanningOptions.state_aggregates=true` 明确选择；原生 export → BLOB 状态封装 → combine → finalize | 分组/全局/空域及签名/阶段篡改拒绝；限定原生回调齐备的 COUNT、数值 SUM/AVG、固定宽度 MIN/MAX；DISTINCT/FILTER/ORDER 不强拆。默认仍 Complete，无自动拆分规则 |
 | GroupingSetsAggregate | 一个经证明的完整物化输入/直接分组键；DuckDB 优化出的内部 CTE/状态留在同一模板 | 普通/重复 grouping set、COUNT/GROUPING 掩码；保留 set occurrence、真实/合成 NULL；复杂来源须满足有限完整输入证明，相关或未闭合状态仍拒绝 |
 | Distinct / OrderedDistinct | 显式完整 Single；Distinct On 携带选行排序，不宣称全局保序 | 普通去重、Distinct On、NULL/重复行；未恢复分布式 HashDistinct 选择规则 |
@@ -42,6 +42,10 @@
 全局聚合的连续收尾 `Projection → … → Aggregate` 在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 选择 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
 
 固定 DuckDB v2.0.0 `src/optimizer/aggregate_function_rewriter.cpp::AvgRewriteRule` 对全局 AVG 生成 SUM/COUNT 及最终除法；这里保留生成后的 LP，不自行重写 AVG。已读取 `test/optimizer/avg_rewrite_profitability.test` 的共享状态/NULL 边界和 `test/sql/aggregate/aggregates/test_avg.test`、`test_bigint_avg.test`；未运行上游测试。项目 `native_physical_pipeline` 覆盖跨分区全局 AVG/SUM/COUNT、超过 BIGINT 的精确 SUM、空输入/全 NULL、最终 CAST 越界、LIMIT 0 和冻结证明拒绝。原始 Q13 通过 TPC-DS 单查询入口观察，不把该区域外的 HUGEINT 拒绝或其他查询自动计为已恢复。
+
+分组聚合的连续收尾投影采用现有 `CompleteAggregate`：原 LP 的聚合输入是唯一片段输入，物化业务键按首键 Hash 聚集，全部分组键和聚合表达式留在原生片段，收尾后才输出公共类型。宽中间值的识别沿上述有符号整数 SUM 合同，不创建新的节点类型、聚合算法或分布策略。分组键仍须为已物化直接列；分组函数、非普通 grouping set、易变表达式及跨 Task 宽值继续拒绝。存在可失败收尾表达式时，构造必须从现有 `evaluation_demands` 取得该投影的 Complete 输出需求；有限/未知需求不提升为完整消费。片段编码重查 LP 形态、冻结分组键及原生 HashAggregate 合同，Stage/RDD 沿既有分区合同展开，不降为全局 Single。
+
+源码对照包括固定 `AvgRewriteRule::ShouldRewrite` 在 AVG 与同参数 SUM/COUNT 共存时的分组改写、`test/optimizer/avg_rewrite_profitability.test` 的不同 NULL 模式反例，以及 `src/execution/physical_plan/plan_aggregate.cpp` 的分组列/分区输入核对。cspark 只保留既有 LP 的聚合与收尾计算区域，Worker 继续选择本地物理算法；未迁移上游优化规则，未运行上游测试。`native_physical_pipeline` 覆盖多文件重复组、NULL 键、复合计算键、空/全 NULL、超过 BIGINT 的 AVG 累计、三分区展开、分组键/片段键篡改拒绝及有限消费拒绝；原始 Q17 由 TPC-DS 入口单独观察。
 
 区域编码在 Binder 分配的新索引上重绑，普通区域按 child 边界，封闭/状态/Range 区域仅递归替换已声明代理叶。会话内代理身份与片段 wire 端口分开：先在原会话复制模板，再于独立编码连接逐代理重绑为本片段 1…N；同步生成输入绑定及 Hash/Broadcast/Range 端口。单片段真实输入仍最多 128，不以累计编译身份消耗 wire 预算；原来源、固定 Schema 和会话模板不被重注册覆盖。复制树后解析类型；构造 TableFunction 的取锁调用在事务外。Source/Filter/Join 的内部 payload 通过显式输出投影恢复所选列槽，不截断批次。外连接 NULL 扩展创建新的 ValueId，保留侧不变。状态阶段和 GroupingSets 参数冻结到区域，prepare 只可重绑 producer，不可改变阶段、签名、set occurrence 或值槽。
 

@@ -164,6 +164,106 @@ void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatal
     });
 }
 
+NativeQuery grouped_finalize_query(const TableCatalog &tables, const std::string &source, bool composite=false) {
+    auto query=test::scan_query_fixture(source,tables.at(source));
+    auto &block=query.native_blocks[0]; block.aggregation=true;
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    block.groups={key};
+    block.aggregates={{"avg",{TypeKind::Double},{value}}, {"count",{TypeKind::BigInt},{value}},
+        {"stddev_samp",{TypeKind::Double},{cast_expression(value,{TypeKind::Double})}}};
+    const auto mean=test::aggregate_reference({TypeKind::Double},1),
+        count=test::aggregate_reference({TypeKind::BigInt},2), deviation=test::aggregate_reference({TypeKind::Double},3);
+    std::vector<BoundProjection> outputs{{"k",key}};
+    if (composite) {
+        const auto extra=arithmetic_expression(ExpressionKind::Add,value,integer_expression(1));
+        block.groups.push_back(extra); outputs.push_back({"next_value",extra});
+    }
+    outputs.insert(outputs.end(),{{"mean",mean},{"n",count},{"deviation",deviation},
+        {"ratio",arithmetic_expression(ExpressionKind::Divide,deviation,mean)}});
+    test::query_outputs(query,outputs); return query;
+}
+void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables) {
+    namespace p=physical;
+    PhysicalBuildOptions options; options.buckets=3;
+    auto build=build_native_physical_query(query,tables,options);
+    size_t fused=0;
+    for (const auto &entry:build.plan.plan().nodes()) {
+        if (entry.second->kind()!=p::PhysicalNodeKind::CompleteAggregate) continue;
+        const auto &node=dynamic_cast<const p::CompleteAggregateNode &>(*entry.second);
+        auto logical=build.session->copy_region(node.parameters().computation);
+        if (logical.root->type!=duckdb::LogicalOperatorType::LOGICAL_PROJECTION) continue;
+        ++fused;
+        check(node.parameters().groups.size()==query.native_blocks[0].groups.size() && node.parameters().hash &&
+            node.inputs().size()==1 && node.inputs()[0].domain==p::ConsumptionDomain::CoPartitioned,
+            "grouped finalization lost its complete group/hash contract");
+    }
+    check(fused==1,"grouped finalization did not retain a CompleteAggregate computation");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));
+    auto partitions=p::lower_physical_partitions(prepared);
+    bool encoded=false;
+    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind==p::PhysicalNodeKind::CompleteAggregate) {
+            const auto &node=dynamic_cast<const p::CompleteAggregateNode &>(*request.selected_node);
+            check(partitions.output({node.id(),0}).partitions==std::vector<uint32_t>({0,1,2}),
+                "grouped finalization was collapsed to one task");
+            auto spec=node.parameters(); const auto &input=node.inputs()[0];
+            const auto original=std::find_if(input.columns.begin(),input.columns.end(),
+                [&](const p::PhysicalColumn &column){return column.value==spec.groups[0].value;});
+            check(original!=input.columns.end(),"grouped fixture lost its key input");
+            const auto alternative=std::find_if(input.columns.begin(),input.columns.end(),
+                [&](const p::PhysicalColumn &column){return column.value!=original->value && column.type==original->type;});
+            check(alternative!=input.columns.end(),"grouped fixture has no alternate key of the same type");
+            const auto slot=std::find_if(input.bindings.begin(),input.bindings.end(),
+                [&](const p::SlotBinding &binding){return binding.target_ordinal==uint32_t(alternative-input.columns.begin());});
+            check(slot!=input.bindings.end(),"alternate grouped key has no input slot");
+            spec.groups[0]={input.producer,slot->source_ordinal,alternative->value};
+            auto forged=request; forged.selected_node=std::make_shared<p::CompleteAggregateNode>(node.description(),spec);
+            bool rejected=false;
+            try { (void)encode_native_region(*build.session,forged); }
+            catch (const p::InvalidPhysicalPlan &) { rejected=true; }
+            check(rejected,"grouped finalization accepted a changed grouping contract");
+            auto actual=encode_native_region(*build.session,request);
+            check(actual.fragment.partitioning.scope==NativePartitionScope::HashAggregate,
+                "grouped finalization codec lost its native hash proof");
+            encoded=true; return actual;
+        }
+        return encode_native_region(*build.session,request);
+    });
+    check(encoded,"grouped finalization was not encoded");
+    bool layout_rejected=false;
+    try {
+        (void)p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+            auto result=encode_native_region(*build.session,request);
+            if (request.kind==p::PhysicalNodeKind::CompleteAggregate) ++result.fragment.partitioning.keys[0].field;
+            return result;
+        });
+    } catch (const p::InvalidPhysicalPlan &error) {
+        layout_rejected=std::string(error.what()).find("native codec qualification differs")!=std::string::npos;
+    }
+    check(layout_rejected,"Stage lowering accepted a changed encoded grouping key");
+    auto finite=query; finite.native_blocks[0].has_slice=true; finite.native_blocks[0].limit=1;
+    bool rejected=false;
+    try { (void)compile_native_query(finite,tables,3); }
+    catch (const p::PhysicalCapabilityUnavailable &error) {
+        rejected=std::string(error.what()).find("evaluation demand")!=std::string::npos ||
+            std::string(error.what()).find("complete output demand")!=std::string::npos;
+    } catch (const std::invalid_argument &error) {
+        // DuckDB may put the final projection above Limit. The wide value
+        // would then cross that control edge, which remains unsupported.
+        rejected=std::string(error.what()).find("unsupported native intermediate type: HUGEINT")==0;
+    }
+    check(rejected,"finite grouped finalization lost its error-demand guard");
+    PhysicalBuildOptions states; states.state_aggregates=true; rejected=false;
+    try { (void)build_native_physical_query(query,tables,states); }
+    catch (const p::PhysicalCapabilityUnavailable &error) {
+        rejected=std::string(error.what()).find("aggregate has no selected native state codec")!=std::string::npos;
+    }
+    catch (const std::invalid_argument &error) {
+        rejected=std::string(error.what()).find("unsupported native intermediate type: HUGEINT")==0;
+    }
+    check(rejected,"grouped finalization overrode an explicit state-aggregate selection");
+}
+
 NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::string &source) {
     auto query = test::scan_query_fixture(source,tables.at(source));
     const auto scan = query.native_blocks.front();
@@ -1380,6 +1480,25 @@ int main() {
         verify_nested_grouping_states(tables);
         auto global=global_finalize_query(tables,"l");
         verify_global_aggregate_finalize(global,tables);
+        auto grouped=grouped_finalize_query(tables,"l");
+        verify_grouped_aggregate_finalize(grouped,tables);
+        scenarios.push_back({"grouped_finalize",grouped,
+            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k"});
+        auto composite=grouped_finalize_query(tables,"l",true);
+        verify_grouped_aggregate_finalize(composite,tables);
+        scenarios.push_back({"grouped_finalize_composite",composite,
+            "SELECT k,v+1,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k,v+1"});
+        scenarios.push_back({"grouped_finalize_allnull",grouped_finalize_query(tables,"allnull"),
+            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM read_parquet("+
+                sql_string(allnull.string())+") GROUP BY k"});
+        scenarios.push_back({"grouped_finalize_empty",grouped_finalize_query(tables,"empty"),
+            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" WHERE false GROUP BY k"});
+        scenarios.push_back({"grouped_finalize_wide",grouped_finalize_query(tables,"wide"),
+            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM read_parquet(["+
+                sql_string(wide_a.string())+","+sql_string(wide_b.string())+"]) GROUP BY k"});
+        auto grouped_zero=grouped; grouped_zero.native_blocks[0].has_slice=true; grouped_zero.native_blocks[0].limit=0;
+        scenarios.push_back({"grouped_finalize_zero",grouped_zero,
+            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k LIMIT 0"});
         scenarios.push_back({"global_finalize",global,
             "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM "+left});
         scenarios.push_back({"global_finalize_allnull",global_finalize_query(tables,"allnull"),

@@ -1073,6 +1073,8 @@ struct NativePlanningSession::Impl {
         if (auto private_state = build_private_states(op, draft, path)) return *private_state;
         if (global_aggregate_finalize_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, true);
+        if (!state_aggregates && grouped_aggregate_finalize_family(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, true);
         if (compressed_aggregate_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, true);
         if (evaluation.closures.count(&op)) {
@@ -1367,7 +1369,10 @@ struct NativePlanningSession::Impl {
                 actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::BroadcastJoin:
             case p::PhysicalNodeKind::HashPartitionedJoin: supported = actual == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN; break;
-            case p::PhysicalNodeKind::CompleteAggregate: supported = actual == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY; break;
+            case p::PhysicalNodeKind::CompleteAggregate:
+                supported = actual == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+                    grouped_aggregate_finalize_family(*body.root);
+                break;
             case p::PhysicalNodeKind::Sort: supported = actual == d::LogicalOperatorType::LOGICAL_ORDER_BY ||
                 (request.range && actual == d::LogicalOperatorType::LOGICAL_PROJECTION); break;
             case p::PhysicalNodeKind::Limit: supported = actual == d::LogicalOperatorType::LOGICAL_LIMIT; break;

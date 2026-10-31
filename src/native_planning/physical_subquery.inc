@@ -226,10 +226,10 @@ bool compressed_aggregate_family(d::LogicalOperator &op) {
     return valid && private_type && compress && restore && closed_input(op, true, true);
 }
 
-// A global aggregate produces exactly one row, including on empty input.
-// Keep its native wide SUM and already-bound final projection together; no
-// wide value is published or recast at an intermediate materialization edge.
-bool global_aggregate_finalize_family(d::LogicalOperator &op) {
+// Keep native wide SUM and its already-bound final projections together.
+// Global finalization owns one row; grouped finalization retains Hash grouping
+// and separately proves complete consumption of any fallible projections.
+bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
     using K = d::LogicalOperatorType;
     if (op.type != K::LOGICAL_PROJECTION || op.children.size() != 1 || op.HasSideEffects()) return false;
     auto *input = &op;
@@ -244,8 +244,18 @@ bool global_aggregate_finalize_family(d::LogicalOperator &op) {
     }
     auto &aggregate = *input;
     if (aggregate.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY || aggregate.children.size() != 1) return false;
-    const auto &global = aggregate.Cast<d::LogicalAggregate>();
-    if (!global.groups.empty() || !global.grouping_functions.empty() || global.grouping_sets.size() > 1) return false;
+    const auto &aggregate_op = aggregate.Cast<d::LogicalAggregate>();
+    if (grouped != !aggregate_op.groups.empty() || !aggregate_op.grouping_functions.empty() || aggregate_op.grouping_sets.size() > 1) return false;
+    if (!aggregate_op.grouping_sets.empty()) {
+        const auto &set = aggregate_op.grouping_sets.front();
+        if (set.size() != aggregate_op.groups.size()) return false;
+        for (size_t i = 0; i < aggregate_op.groups.size(); ++i) if (!set.count(d::ProjectionIndex(i))) return false;
+    }
+    for (const auto &group : aggregate_op.groups) {
+        if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+            group->Cast<d::BoundColumnRefExpression>().Depth()) return false;
+    }
+    if (grouped && !native_join_hash_type(aggregate_op.groups.front()->GetReturnType(),true)) return false;
     try { (void)public_types(op.types); (void)public_types(aggregate.children[0]->types); }
     catch (const std::invalid_argument &) { return false; }
     bool wide_sum = false;
@@ -266,13 +276,38 @@ bool global_aggregate_finalize_family(d::LogicalOperator &op) {
     }
     return wide_sum && closed_input(op, true, true);
 }
+bool global_aggregate_finalize_family(d::LogicalOperator &op) { return aggregate_finalize_family(op,false); }
+bool grouped_aggregate_finalize_family(d::LogicalOperator &op) { return aggregate_finalize_family(op,true); }
+bool sensitive_finalize_projection(d::LogicalOperator &op) {
+    auto *node = &op;
+    while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size() == 1) {
+        if (native_query_detail::evaluation_sensitive(*node)) return true;
+        node = node->children[0].get();
+    }
+    return false;
+}
 
 p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                              const std::vector<uint32_t> &path,
                              const NativeQueryBlock *grouping = nullptr,
                              bool grouping_private_state = false, bool grouping_private_input = false,
                              bool evaluation_domain = false, bool compression_domain = false,
-                             bool aggregate_finalize_domain = false) {
+                             bool aggregate_finalize_domain = false, bool grouped_finalize_domain = false) {
+    require(!grouped_finalize_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
+        !evaluation_domain && !compression_domain && !aggregate_finalize_domain && grouped_aggregate_finalize_family(op)),
+        "unproven grouped aggregate finalization domain");
+    d::LogicalAggregate *grouped_aggregate = nullptr;
+    d::LogicalOperator *grouped_input = nullptr;
+    if (grouped_finalize_domain) {
+        const auto demand = evaluation.outputs.find(&op);
+        if (sensitive_finalize_projection(op) && (demand == evaluation.outputs.end() ||
+            demand->second.kind != native_query_detail::DemandKind::Complete))
+            unavailable("grouped aggregate finalization requires complete output demand");
+        auto *node = &op;
+        while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION) node = node->children[0].get();
+        grouped_aggregate = &node->Cast<d::LogicalAggregate>();
+        grouped_input = node->children[0].get();
+    }
     require(!aggregate_finalize_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
         !evaluation_domain && !compression_domain && global_aggregate_finalize_family(op)),
         "unproven global aggregate finalization domain");
@@ -436,9 +471,12 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             // representation, not the original business grouping key. Retain
             // the compression Projection (and identity aliases) in this body.
             const bool retained_compression=grouping && input_domain && compressed_boundary(node);
+            const bool selected_grouped_input=grouped_finalize_domain && &node==grouped_input;
             const bool eligible=!retained_state && !retained_compression && !position.empty() &&
+                (!grouped_finalize_domain || selected_grouped_input) &&
                 (grouping ? input_domain : has_fixed_input(node));
-            const bool subtree=!evaluation_domain && eligible && closed_input(node,grouping && full_demand);
+            const bool subtree=selected_grouped_input ||
+                (!grouped_finalize_domain && !evaluation_domain && eligible && closed_input(node,grouping && full_demand));
             // Select this finite domain before building it, rather than catching a
             // failed ordinary build. Its complete output is the one GroupingSets
             // input; private intermediate values remain inside native execution.
@@ -486,6 +524,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             }
         };
     collect(op, {},false,{},false);
+    if (grouped_finalize_domain) require(leaves.size()==1 && leaves[0].bindings==grouped_input->GetColumnBindings(),
+        "grouped finalization must retain exactly its original aggregate input");
     if (leaves.empty() && grouping) unavailable("source-free GroupingSets input is not connected");
     if (grouping && leaves.size()!=1)
         unavailable("GroupingSets requires one proven complete materialized input domain");
@@ -511,7 +551,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     }
     const auto ref = region_id();
     p::NodeDescription description{allocate_id<p::NodeId>(next_node), {}, {output(columns)}, {ref},
-        {{}, evaluation_domain ? "closed evaluation demand domain" :
+        {{}, grouped_finalize_domain ? "native grouped aggregate and final projection" :
+            evaluation_domain ? "closed evaluation demand domain" :
             grouping ? "closed GroupingSets complete source domain" : "closed native subquery complete source domain"}};
     NativeRegionInfo info{ref, description.id, op.GetName(), path, description.outputs, {}, {}};
     info.source_leaf_inputs = true;
@@ -520,7 +561,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     for (size_t side = 0; side < leaves.size(); ++side) {
         const auto &leaf = leaves[side];
         p::InputPort input; input.port = side; input.producer = leaf.producer;
-        input.columns = draft.plan().output(leaf.producer).columns; input.domain = p::ConsumptionDomain::Complete;
+        input.columns = draft.plan().output(leaf.producer).columns;
+        input.domain = grouped_finalize_domain ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete;
         for (size_t i = 0; i < input.columns.size(); ++i)
             input.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), input.columns[i].value});
         description.inputs.push_back(input);
@@ -567,7 +609,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     });
     remember(std::move(info), std::move(body), op.GetColumnBindings());
     const p::OutputRef result{description.id, 0};
-    if (grouping) {
+    if (grouped_finalize_domain) {
+        p::AggregateSpec spec; spec.computation=ref; spec.buckets=buckets;
+        for (const auto &group:grouped_aggregate->groups)
+            spec.groups.push_back(value_ref(*group,*grouped_input,leaves.front().producer,draft));
+        const auto &key=spec.groups.front();
+        spec.hash=hash(draft.plan().output(key.output).columns.at(key.ordinal));
+        auto node=std::make_unique<p::CompleteAggregateNode>(description,std::move(spec));
+        freeze_computation(*node); draft.add_node(std::move(node));
+    } else if (grouping) {
         p::GroupingSetsSpec spec;
         spec.aggregate.computation = ref;
         spec.aggregate.buckets = 1;
