@@ -349,7 +349,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         require(total==6000,"writer lost or duplicated rows across batches");
     }
     if (mode == PartitionWriteMode::Buffered) return; // Dedicated partitioned_output_types entry.
-    // The v45 merge must retain every main type through offset windows and wire.
+    // All main types retain native offset/frame execution and legacy wire coverage.
     const auto window_source=directory/"typed-window-input.parquet";
     executor.query("COPY ("+source+") TO "+sql_string(window_source.string())+" (FORMAT PARQUET)");
     {
@@ -549,6 +549,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto expected="SELECT *,COUNT(*) OVER(ORDER BY CAST("+sql_identifier(field.name)+" AS DECIMAL(38,2)) NULLS FIRST RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) count FROM read_parquet("+sql_string(window_source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"exact RANGE numeric type/chunk/NULL/unsigned boundary mismatch");
     }
+    DuckDBExecutor typed_executor((directory/"typed-native-spill").string());
     for(const auto &field:schema){
         LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};
         LocalPlanNode input;input.id=1;input.schema=schema;
@@ -562,9 +563,41 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         window.schema.push_back({101,"following",field.type,true});
         plan.nodes={input,window};plan.outputs={{0,2,true}};
         plan=decode_local_plan(encode_local_plan(plan));
+        const auto write_native_window=[&](bool frame_values,const Schema &output_schema,const std::filesystem::path &output) {
+            const TableDefinition fixed({window_source},schema);
+            auto query=test::scan_query_fixture("typed_window_input",fixed);
+            auto &block=query.native_blocks.front();
+            const std::vector<std::string> names=frame_values?std::vector<std::string>{"first_value","last_value","nth_value"}:
+                std::vector<std::string>{"lag","lead"};
+            for(size_t index=0;index<names.size();++index) {
+                NativeQueryWindow value;value.function=names[index];value.type=field.type;
+                value.arguments={test::query_column(query,1,field.name)};
+                value.order={{test::query_column(query,1,"i"),false,false}};
+                value.end=NativeWindowBoundary::UnboundedFollowing;
+                if(frame_values) {
+                    value.start=NativeWindowBoundary::Preceding;value.end=NativeWindowBoundary::Following;
+                    value.start_offset=1;value.end_offset=1;value.exclusion=NativeWindowExclusion::CurrentRow;
+                    if(index==2)value.arguments.push_back(integer_expression(2));
+                } else {
+                    value.arguments.push_back(integer_expression(index+1));value.arguments.push_back(null_expression(field.type));
+                }
+                block.windows.push_back(std::move(value));
+                BoundExpression reference{ExpressionKind::Scalar,field.type,true};reference.name="__cspark_native_window";reference.integer=index+1;
+                block.projections.push_back({output_schema[schema.size()+index].name,std::make_shared<const BoundExpression>(reference)});
+            }
+            block.output_schema=output_schema;
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(query,{{"typed_window_input",fixed}})));
+            require(fragment.sources.size()==1,"typed window lost its single scan dependency");
+            NativeFileInput binding;binding.port=fragment.sources.front().port;binding.locations={window_source.string()};
+            const DuckDBPlan native_plan{[fragment,binding](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{binding});
+            }};
+            ParquetOutputWriter writer(typed_executor,output_schema,{output});
+            typed_executor.query(native_plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+        };
         const auto output=directory/("typed-window-"+field.name+".parquet");
-        {ParquetOutputWriter writer(executor,window.schema,{output});
-            executor.query(bind_local_output(plan,{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        write_native_window(false,window.schema,output);
         const auto scan="read_parquet("+sql_string(window_source.string())+")";
         const auto expected="SELECT *,LAG("+sql_identifier(field.name)+") OVER(ORDER BY i) previous,LEAD("+sql_identifier(field.name)+",2) OVER(ORDER BY i) AS next_value FROM "+scan;
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -574,7 +607,10 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         framed.window_values={{LocalValueWindowKind::First,column(0,field),{}},{LocalValueWindowKind::Last,column(0,field),{}},{LocalValueWindowKind::Nth,column(0,field),step(2)}};
         framed.schema.push_back({100,"first_value",field.type,true});framed.schema.push_back({101,"last_value",field.type,true});framed.schema.push_back({102,"nth_value",field.type,true});
         const auto value_output=directory/("typed-value-window-"+field.name+".parquet");
-        {ParquetOutputWriter writer(executor,framed.schema,{value_output});executor.query(bind_local_output(decode_local_plan(encode_local_plan(plan)),{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        // Preserve legacy v49 typed codec coverage independently of execution.
+        const auto legacy_frame=encode_local_plan(plan);
+        require(encode_local_plan(decode_local_plan(legacy_frame))==legacy_frame,"typed frame legacy codec changed");
+        write_native_window(true,framed.schema,value_output);
         const auto value_expected="SELECT *,FIRST_VALUE("+sql_identifier(field.name)+") OVER w AS first_value,LAST_VALUE("+sql_identifier(field.name)+") OVER w AS last_value,NTH_VALUE("+sql_identifier(field.name)+",2) OVER w AS nth_value FROM "+scan+" WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW)";
         const auto value_actual="SELECT * FROM read_parquet("+sql_string(value_output.string())+")";
         require(executor.query("WITH expected AS MATERIALIZED ("+value_expected+"),actual AS MATERIALIZED ("+value_actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"typed frame values/chunk mismatch");
