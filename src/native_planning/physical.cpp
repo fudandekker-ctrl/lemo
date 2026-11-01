@@ -40,6 +40,8 @@
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/function/window_function.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
@@ -68,6 +70,19 @@ void require(bool condition, const std::string &message) {
 }
 [[noreturn]] void unavailable(const std::string &message) {
     throw p::PhysicalCapabilityUnavailable("native physical session: " + message);
+}
+bool intrinsic_nonnull(const d::Expression &expression) {
+    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT)
+        return !expression.Cast<d::BoundConstantExpression>().GetValue().IsNull();
+    if (expression.GetReturnType() != d::LogicalType::BOOLEAN) return false;
+    const auto type = expression.GetExpressionType();
+    if (d::BoundComparisonExpression::IsComparison(expression))
+        return type == d::ExpressionType::COMPARE_DISTINCT_FROM || type == d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_OPERATOR && type == d::ExpressionType::OPERATOR_NOT) {
+        const auto &children = expression.Cast<d::BoundOperatorExpression>().GetChildren();
+        return children.size() == 1 && intrinsic_nonnull(*children.front());
+    }
+    return false;
 }
 uint64_t compilation_identity() {
     static std::atomic<uint64_t> next{1};
@@ -689,8 +704,7 @@ struct NativePlanningSession::Impl {
                 columns.push_back(*inherited);
             } else {
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
-                    types[i], op.expressions[i]->GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT ||
-                        op.expressions[i]->Cast<d::BoundConstantExpression>().GetValue().IsNull(),
+                    types[i], !intrinsic_nonnull(*op.expressions[i]),
                     boundary_role(op.types[i]), comparison(op.types[i])});
             }
         }

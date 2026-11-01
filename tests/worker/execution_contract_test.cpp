@@ -38,14 +38,14 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
-void write_native_window_fixture(cspark::NativeQuery query,const std::string &name,
+void write_native_query_fixture(cspark::NativeQuery query,const std::string &name,
     const cspark::TableDefinition &fixed,const std::filesystem::path &source,
     const cspark::Schema &output_schema,const std::filesystem::path &output) {
     using namespace cspark;
     query.native_blocks.at(query.native_root-1).output_schema=output_schema;
     const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
         test::fixed_task_fragment(query,{{name,fixed}})));
-    require(fragment.sources.size()==1,"window fixture lost its single scan dependency");
+    require(fragment.sources.size()==1,"native query fixture lost its single scan dependency");
     NativeFileInput input;input.port=fragment.sources.front().port;input.locations={source.string()};
     const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
         return restore_native_task(connection,fragment,{input});
@@ -248,7 +248,7 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
         window.start_calendar=CalendarOffset{0,0,1,0};window.end_calendar=window.start_calendar;
         auto &block=query.native_blocks.front();block.windows={window};block.projections.push_back({"n",native_window_reference({},1,false)});
         auto output_schema=fields;output_schema.push_back({3,"n",{},false});
-        write_native_window_fixture(query,"instant_range",fixed,source,output_schema,output);
+        write_native_query_fixture(query,"instant_range",fixed,source,output_schema,output);
         const auto table="read_parquet("+sql_string(source.string())+")",actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const auto expected="SELECT a.*,1+(SELECT COUNT(*) FROM "+table+" b WHERE isfinite(a.instant) AND isfinite(b.instant) AND a.instant<>b.instant AND abs(epoch_us(a.instant)-epoch_us(b.instant))<=1) n FROM "+table+" a";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TIMESTAMPTZ instant offsets preserve fold instants, NULL/infinity/peers across chunks");
@@ -405,7 +405,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         auto &block=query.native_blocks.front();block.windows={window};
         block.projections.push_back({"count",native_window_reference({},1,false)});
         auto output_schema=fields;output_schema.push_back({3,"count",{},false});
-        write_native_window_fixture(query,"calendar_zero",fixed,source,output_schema,output);
+        write_native_query_fixture(query,"calendar_zero",fixed,source,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT *,1::BIGINT count FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"calendar zero/NULL/infinite peers/EXCLUDE TIES across chunks");
     }
@@ -442,7 +442,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
             block.windows.push_back(std::move(window));block.projections.push_back({names[index],native_window_reference({},index+1,false)});
             output_schema.push_back({static_cast<uint32_t>(4+index),names[index],{},false});
         }
-        write_native_window_fixture(query,"empty_count",fixed,source,output_schema,output);
+        write_native_query_fixture(query,"empty_count",fixed,source,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const std::string expected="SELECT *,"+std::string(unit==2?"CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n,CASE WHEN \"key\" IS NULL AND m IS NOT NULL THEN 1 ELSE 0 END::BIGINT nm,CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n1":"0::BIGINT n,0::BIGINT nm,0::BIGINT n1")+" FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"crossed ROWS/GROUPS/RANGE count/NULL/peers/EXCLUDE TIES across chunks");
@@ -461,7 +461,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         auto &block=query.native_blocks.front();block.windows={window};
         block.projections.push_back({"count",native_window_reference({},1,false)});
         auto output_schema=fields;output_schema.push_back({3,"count",{},false});
-        write_native_window_fixture(query,"range_peer",fixed,input_path,output_schema,output);
+        write_native_query_fixture(query,"range_peer",fixed,input_path,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const auto expected="SELECT *,COUNT(*) OVER(PARTITION BY \"key\") count FROM read_parquet("+sql_string(input_path.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"RANGE same-bound peer/NaN/infinity/rounding/chunk mismatch");
@@ -580,7 +580,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         auto &block=query.native_blocks.front();block.windows={window};block.projections.push_back({"count",native_window_reference({},1,false)});
         auto output_schema=schema;output_schema.push_back({100,"count",{},false});
         const auto output=directory/("range-offset-"+field.name+".parquet");
-        write_native_window_fixture(query,"range_numeric",fixed,window_source,output_schema,output);
+        write_native_query_fixture(query,"range_numeric",fixed,window_source,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const auto expected="SELECT *,COUNT(*) OVER(ORDER BY CAST("+sql_identifier(field.name)+" AS DECIMAL(38,2)) NULLS FIRST RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) count FROM read_parquet("+sql_string(window_source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"exact RANGE numeric type/chunk/NULL/unsigned boundary mismatch");
@@ -1178,7 +1178,7 @@ int main(int argc,char **argv) {
                 output_schema.push_back({static_cast<uint32_t>(3+index),names[index],window.type,false});
             }
             const auto output=directory/"fraction-output.parquet";
-            write_native_window_fixture(query,"fraction_rank",fixed,source,output_schema,output);
+            write_native_query_fixture(query,"fraction_rank",fixed,source,output_schema,output);
             const auto expected="SELECT *,COUNT(*) OVER(ORDER BY peer DESC NULLS FIRST ROWS UNBOUNDED PRECEDING) n,PERCENT_RANK() OVER(ORDER BY peer DESC NULLS FIRST) p,CUME_DIST() OVER(ORDER BY peer DESC NULLS FIRST) c FROM read_parquet("+sql_string(source.string())+")";
             // Count's peer-row order is unspecified; compare the peer-invariant rankings by id.
             const auto actual="SELECT id,peer,p,c FROM read_parquet("+sql_string(output.string())+")";
@@ -1206,7 +1206,7 @@ int main(int argc,char **argv) {
                 block.projections.push_back({"n",native_window_reference({},2,false)});
                 auto output_schema=schema;output_schema.push_back({3,"total",total.type,true});output_schema.push_back({4,"n",{},false});
                 const auto output=directory/"groups-output.parquet";
-                write_native_window_fixture(query,"excluded_frame",fixed,source,output_schema,output);
+                write_native_query_fixture(query,"excluded_frame",fixed,source,output_schema,output);
                 const auto spec=std::string("ORDER BY ")+(groups?"peer":"id")+" NULLS FIRST "+(groups?"GROUPS":"ROWS")+" BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE "+exclusions[exclude];
                 const auto expected="SELECT *,SUM(id) OVER w AS total,COUNT(*) OVER w AS n FROM read_parquet("+sql_string(source.string())+") WINDOW w AS ("+spec+")";
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1280,7 +1280,7 @@ int main(int argc,char **argv) {
             block.projections.push_back({"next_value",native_window_reference(lead.type,3,true)});
             auto output_schema=schema;output_schema.push_back({4,"n",{},false});output_schema.push_back({5,"previous",lag.type,true});output_schema.push_back({6,"next_value",lead.type,true});
             const auto output=directory/"lag-output.parquet";
-            write_native_window_fixture(query,"lag_input",fixed,source,output_schema,output);
+            write_native_query_fixture(query,"lag_input",fixed,source,output_schema,output);
             const auto expected="SELECT *,ROW_NUMBER() OVER(ORDER BY id) n,LAG(v,step,'fallback') OVER(ORDER BY id) previous,LEAD(v) OVER(ORDER BY id) AS next_value FROM read_parquet("+sql_string(source.string())+")";
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"LAG/LEAD dynamic offset/NULL/default/shared ranking/chunk mismatch");
@@ -1344,13 +1344,11 @@ int main(int argc,char **argv) {
             const auto source=directory/"null-safe.parquet",output=directory/"null-safe-output.parquet";
             executor.query("COPY (SELECT a.v::INTEGER AS a,b.v::INTEGER AS b FROM (VALUES (NULL),(1),(2),(1)) a(v) CROSS JOIN (VALUES (NULL),(1),(2)) b(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::Integer},true}};
-            LocalPlan plan;plan.version=26;plan.inputs={{1,schema}};
-            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
-            auto distinct=scalar_expression("distinct_from",{column(0,schema[0]),column(0,schema[1])});
-            project.expressions={distinct,scalar_expression("not",{distinct})};project.schema={{1,"different",{TypeKind::Boolean},false},{2,"same",{TypeKind::Boolean},false}};
-            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("null_safe",fixed);
+            auto distinct=scalar_expression("distinct_from",{test::query_column(query,1,"a"),test::query_column(query,1,"b")});
+            test::query_outputs(query,{{"different",distinct},{"same",scalar_expression("not",{distinct})}});
+            const Schema output_schema{{1,"different",{TypeKind::Boolean},false},{2,"same",{TypeKind::Boolean},false}};
+            write_native_query_fixture(query,"null_safe",fixed,source,output_schema,output);
             auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             auto expected="SELECT a IS DISTINCT FROM b,a IS NOT DISTINCT FROM b FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"NULL-safe truth table/duplicates mismatch");

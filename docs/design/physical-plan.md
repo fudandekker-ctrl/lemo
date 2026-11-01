@@ -119,6 +119,8 @@ Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中
 
 ROW_NUMBER（BIGINT）、PERCENT_RANK／CUME_DIST（DOUBLE）另外按绑定窗口函数的名称、内核枚举和返回类型证明非空。依据固定 v2.0.0 的 [window_rownumber_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/window/window_rownumber_function.cpp) 和 [window_rank_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/window/window_rank_function.cpp)：这些执行器为每个消费行写入数值，比例排名的短分区／空帧分支写入零；同一空帧测试提供对应回归。NTILE 的 NULL 参数／空域可产生 NULL，不能套用此证明。其他排名函数、标量表达式及关闭区域仍不在此范围；未运行上游测试。
 
+局部投影另外识别绑定后的 BOOLEAN `IS DISTINCT FROM`／`IS NOT DISTINCT FROM` 为非空，NOT 仅在其子表达式已有同一局部证明时继承；普通等号及 NOT 的可空子表达式继续拒绝非空声明。依据固定 v2.0.0 的 [is_distinct_from.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/vector_operations/is_distinct_from.cpp)、[boolean_operators.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/vector_operations/boolean_operators.cpp)、`bind_operator_expression.cpp` 和 `execute_operator.cpp`，以及 [is_distinct_from_validation.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/fuzzer/pedro/is_distinct_from_validation.test)。只补充投影属性，不改变三值逻辑、求值／错误顺序或关闭区域；项目正反例由 `native_physical_pipeline` 验证，完整 NULL 真值表和重复行由 `worker_execution` 验证，未运行上游测试。
+
 <a id="global-aggregate-finalize"></a>
 全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 选择 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
 

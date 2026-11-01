@@ -2476,6 +2476,22 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void null_safe_boolean_proof_contracts(const TableCatalog &tables) {
+    for(bool null_safe:{false,true})for(bool negate:{false,true}) {
+        auto query=test::scan_query_fixture("l",tables.at("l"));
+        const auto left=test::query_column(query,1,"k"),right=test::query_column(query,1,"v");
+        auto value=null_safe?scalar_expression("distinct_from",{left,right}):comparison_expression("=",left,right);
+        if(negate)value=scalar_expression("not",{value});
+        test::query_outputs(query,{{"value",value}});query.native_blocks.front().output_schema.front().nullable=false;
+        bool accepted=false;
+        try{(void)build_native_physical_query(query,tables);accepted=true;}
+        catch(const physical::PhysicalCapabilityUnavailable &error){
+            check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"boolean rejection lost NULL proof identity");
+        }
+        check(accepted==null_safe,"boolean NULL proof confused ordinary and NULL-safe comparison");
+    }
+}
+
 void window_nonnull_output_contracts(const TableCatalog &tables) {
     for(const auto &function:{"count_star","count","row_number","percent_rank","cume_dist","sum","first_value","ntile"}) {
         const std::string name=function;
@@ -2529,6 +2545,7 @@ int main() {
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
         window_nonnull_output_contracts(tables);
+        null_safe_boolean_proof_contracts(tables);
         const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
         write(allnull,"(1,NULL),(2,NULL)");
         write(wide_a,"(1,9223372036854775807),(2,NULL)");
