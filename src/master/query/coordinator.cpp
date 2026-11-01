@@ -418,6 +418,7 @@ struct NetworkCoordinator::Impl {
                 if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
                 materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
             } else if (sink.native_fragment) {
+                if (has_native_partition_domains(sink)) return; // One legacy inspector cannot revise heterogeneous RDD branches.
                 if (!options.native_adaptive_inspector) return;
                 const auto proof = options.native_adaptive_inspector(*sink.native_fragment);
                 if (!proof) return;

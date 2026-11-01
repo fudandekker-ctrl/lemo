@@ -50,6 +50,8 @@ struct PlanTask {
     // A partition mapping may produce a different fragment shape while keeping
     // the Stage's output contracts. Most tasks share the Stage template.
     std::optional<LocalPlan> local_plan = {};
+    uint32_t native_variant = 0; // Zero selects the Stage template.
+    std::optional<uint32_t> partition_id; // Parent-RDD domain, distinct from a Union Task ID.
 };
 // Physical Shuffle-read arrangement selected by lowering, then revised by AQE.
 // Boundaries address original immutable Hash buckets, never a new hash modulus.
@@ -71,7 +73,16 @@ struct PlanStage {
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
     std::optional<PhysicalCoalesceRead> physical_read = {};
+    std::vector<NativeTaskFragment> native_variants;
 };
+inline bool has_native_partition_domains(const PlanStage &stage) {
+    for (const auto &task : stage.tasks) if (task.partition_id) return true;
+    return false;
+}
+inline const NativeTaskFragment &plan_native_fragment(const PlanStage &stage, const PlanTask &task) {
+    if (task.native_variant) return stage.native_variants.at(task.native_variant - 1);
+    return stage.native_fragment.value();
+}
 inline bool is_table_output(const PlanStage &stage) {
     return stage.table_output.has_value();
 }

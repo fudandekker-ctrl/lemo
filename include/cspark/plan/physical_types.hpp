@@ -162,9 +162,13 @@ struct PhysicalEstimate {
     std::optional<uint64_t> row_upper;
     std::optional<uint64_t> stored_bytes; // Whole fixed-source bag; never decoded RAM.
     std::string bytes_unavailable; // missing-input, unsupported-width or overflow.
+    // Planning-only non-NULL payload lengths, keyed by owned value identity.
+    // These remain estimates after filtering, never exact output facts.
+    std::map<ValueId, double> average_widths;
 };
-// Spark 4.0.1 size-only unary propagation, limited to fixed-width types.
-// Missing sizes and arithmetic overflow remain unknown. Rows are not re-estimated.
+// Spark 4.0.1 size-only unary propagation, with avgLen/type-default widths.
+// Known rows can supply a model size when bytes are absent. Unsupported types
+// and arithmetic overflow remain unknown. Rows are not re-estimated.
 PhysicalEstimate project_physical_estimate(const PhysicalEstimate &, const Columns &input,
                                            const Columns &output, bool filter);
 struct ReadRange { uint64_t begin = 0, end = 0; };

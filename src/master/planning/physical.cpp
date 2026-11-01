@@ -202,6 +202,21 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
             require(options.join_policy != JoinSelectionPolicy::BroadcastRight,
                 "explicit BroadcastRight conflicts with selected Hash Join");
             auto selection = select_broadcast_join(input, options);
+            // The native Broadcast codec currently rejects private state/value
+            // envelopes. Size eligibility cannot override that execution boundary.
+            auto private_values = [](const Columns &columns) {
+                return std::any_of(columns.begin(), columns.end(), [](const PhysicalColumn &column) {
+                    return column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue;
+                });
+            };
+            if (selection.build_port &&
+                (std::any_of(node.inputs().begin(), node.inputs().end(),
+                    [&](const InputPort &port) { return private_values(port.columns); }) ||
+                 std::any_of(node.outputs().begin(), node.outputs().end(),
+                    [&](const PhysicalOutput &port) { return private_values(port.columns); }))) {
+                selection.build_port.reset();
+                selection.reason = "unsupported-native-codec";
+            }
             if (selection.build_port) {
                 auto description = node.description();
                 BroadcastJoinSpec broadcast; broadcast.join = spec;

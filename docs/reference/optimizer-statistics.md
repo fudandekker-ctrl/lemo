@@ -25,7 +25,9 @@
 
 `PhysicalPlan::estimates()` 按当前计划的 `OutputRef` 保存可选规模信息。Source 从固定 `TableDefinition.statistics` 读取独立已知的 rows 与 stored bytes；`stored_bytes` 始终表示整个固定来源袋，重复文件不在桥接层去重。没有统计不生成零值，来源列裁剪不改变来源行数。
 
-Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnlyStatsPlanVisitor.visitUnaryNode` 与 `EstimationUtils.getSizePerRow`：以八字节通用行开销和类型宽度比例传递 `bytes` 估计，最小为一；这不是 logical bytes、实际传输或 Hash 内存保证。Filter 不估计选择率，清除精确 rows，只保留 row_upper；Project 不改变行数。当前仅连接定长类型宽度，UUID/无符号数/Time 按本项目类型适配；变长宽度保持未知，不照搬 Spark 默认长度。缺输入、宽度未覆盖或乘法溢出分别记录 missing-input、unsupported-width、overflow，不回绕为小值。NDV、列分布和复杂 Join/聚合/Union 中间规模尚未传播。
+Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnlyStatsPlanVisitor.visitUnaryNode` 与 `EstimationUtils.getSizePerRow`：以八字节通用行开销和类型宽度比例传递 `bytes` 估计，最小为一；这不是 logical bytes、实际传输或 Hash 内存保证。已有合法 VARCHAR/BLOB `average_width` 优先于类型默认宽度，字符串按 Spark 增加 12 字节对象开销；没有平均长度时 VARCHAR 使用 20、BLOB 使用 100。LIST/MAP 按一个元素/键值对、STRUCT 按字段和估计；DuckDB 固定 ARRAY 按已知元素数，UUID/无符号数/Time/INTERVAL 按本项目类型适配。默认长度不是实测列统计，不写回来源 `ColumnStatistics`。直接字段投影保留平均长度，表达式生成的新 ValueId 不继承输入字段平均长度。
+
+估计的回退顺序为：已有输入 bytes 按模型行宽比例折算；bytes 缺失但来源精确 rows 已知时，用 rows 乘投影后模型行宽（不填充 stored_bytes）；类型仍未覆盖时，纯字段子集/重排可保留未折算输入 bytes，新表达式或重复扩展保持未知；缺输入或算术溢出保持未知。Filter 不估计选择率，清除精确 rows，只保留 row_upper。Project 不改变行数。Semi/Anti Join 参照 Spark `visitJoin`，沿保留侧按输出列折算规模、保留行数上界，不声称所有输入行均匹配；包括 DuckDB 优化后的右侧保留实现。NDV、列分布及普通 Join/聚合/Union 的一般规模尚未传播。
 
 估计随 clone、必要准备保留；替换物理节点会使既有估计失效，必须重新建立。插入的 Exchange/Sort 不自动获得来源估计。统计不参与分布满足证明，不传入 Worker 协议，也不向 DuckDB Binder 声称零行。自动广播选择按可选估计 bytes 逐侧生成候选；默认开启，未知侧不参与。选择规则、阈值、显式优先与未应用物理改写的边界统一见[选择合同](optimizer-framework.md#初始自动广播的选择合同)。
 

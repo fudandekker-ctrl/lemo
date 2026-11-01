@@ -241,6 +241,26 @@ void protocol_tests(const fs::path &root) {
             if(which==4)bad.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
             rejects([&]{cspark::encode_task_spec(bad);},"invalid native Broadcast identity/scope");
         }
+        auto map = broadcast;
+        auto &map_fragment = *map.native_fragment;
+        map_fragment.format_version = 22;
+        map_fragment.partitioning = {};
+        map_fragment.partitioning.scope = cspark::NativePartitionScope::MapPipeline;
+        map_fragment.partitioning.probe_port = 1;
+        map_fragment.partitioning.build_ports = {2};
+        const auto map_wire = cspark::encode_task_spec(map);
+        require(map_wire.rfind("CSPARK_TASK 31\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(map_wire))==map_wire,"Map pipeline Task31 roundtrip");
+        require(!cspark::task_protocol_compatible(map,30) && cspark::task_protocol_compatible(map,31),
+            "Map pipeline dispatched to old Worker30");
+        for (unsigned which = 0; which < 4; ++which) {
+            auto bad = map;
+            if (which == 0) bad.native_fragment->partitioning.build_ports.push_back(2);
+            if (which == 1) bad.native_fragment->partitioning.probe_port = 2;
+            if (which == 2) bad.native_fragment->partitioning.build_ports = {3};
+            if (which == 3) bad.native_fragment->format_version = 17;
+            rejects([&]{cspark::encode_task_spec(bad);},"Map pipeline accepted malformed input domains");
+        }
         auto retained=reused;retained.native_fragment->format_version=21;
         retained.native_fragment->partitioning={cspark::NativePartitionScope::HashJoin,{{1,1},{2,1}}};
         retained.native_fragment->output_lineage={{1,{1,1}}};
@@ -536,7 +556,7 @@ void protocol_tests(const fs::path &root) {
         const auto state_values=cspark::decode_task_spec(version9);
         auto literal_values=native;literal_values.native_fragment->format_version=14;literal_values.native_fragment->values=true;
         auto closed_query=literal_values;closed_query.native_fragment->format_version=15;closed_query.native_fragment->subqueries=true;
-        for(const auto &value:std::vector<cspark::TaskSpec>{native,object,partitioned,aggregate,state_values,reused,broadcast,skew,wide,range,candidates,final_topn,composition,distinct,window,frames,any,sets,values,combined_values,ranges,combined_ranges,literal_values,closed_query,generator,ranged,sink}){
+        for(const auto &value:std::vector<cspark::TaskSpec>{native,object,partitioned,aggregate,state_values,reused,broadcast,map,skew,wide,range,candidates,final_topn,composition,distinct,window,frames,any,sets,values,combined_values,ranges,combined_ranges,literal_values,closed_query,generator,ranged,sink}){
             const auto typed=cspark::protobuf::to_wire(value);
             require(typed.has_native_fragment() && typed.native_fragment().payload()==value.native_fragment->payload,"typed RPC dropped native binary payload");
             require(cspark::encode_task_spec(cspark::protobuf::from_wire(typed))==cspark::encode_task_spec(value),"typed RPC changed native Task value contract");

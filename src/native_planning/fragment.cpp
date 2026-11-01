@@ -1,4 +1,5 @@
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
+#include <duckdb/planner/logical_operator_deep_copy.hpp>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -398,10 +399,18 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     require(found != inputs.end(), "missing native fragment input");
     const auto &input = *found->second;
     check_source(input.source, source);
-    require(bool(input.query), "missing native fragment input query");
+    require(bool(input.query) != bool(input.logical), "native input requires one query or owned plan");
     auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
-    auto query = input.query->Copy();
-    auto bound = child_binder->Bind(*query);
+    d::BoundStatement bound;
+    if (input.logical) {
+        d::LogicalOperatorDeepCopy copy(*child_binder, nullptr);
+        bound.plan = copy.DeepCopy(input.logical->root);
+        bound.types = input.logical->types;
+        bound.names = input.logical->names;
+    } else {
+        auto query = input.query->Copy();
+        bound = child_binder->Bind(*query);
+    }
     require(same_types(std::vector<d::LogicalType>(bound.types.begin(), bound.types.end()), source.types),
         "native fragment input type mismatch");
     require(bound.names.size() == source.names.size(), "native fragment input field mapping mismatch");
@@ -777,6 +786,61 @@ NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadc
     auto contract=partition_contract(root,true);require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Broadcast requires proven direct equi keys");
     contract.scope=NativePartitionScope::BroadcastJoin;contract.broadcast=roles;return contract;
 }
+// Spark narrow iterator composition: one partition-local spine, each Join's
+// other side a complete broadcast input. Verify the actual native tree, not a label.
+NativePartitionContract map_contract(d::LogicalOperator &root, uint32_t probe,
+                                     const std::vector<uint32_t> &builds) {
+    std::set<uint32_t> expected(builds.begin(), builds.end()), used;
+    require(probe && !builds.empty() && expected.size() == builds.size() && !expected.count(probe),
+        "Map pipeline roles are not distinct");
+    auto walk = [&](const auto &self, d::LogicalOperator &node) -> bool {
+        auto *op = &node;
+        while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION ||
+                op->type == d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size() == 1)
+            op = op->children.front().get();
+        if (op->type == d::LogicalOperatorType::LOGICAL_GET) {
+            std::vector<uint32_t> ports;
+            return row_local(*op, ports) && ports.size() == 1 && ports.front() == probe;
+        }
+        require(op->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size() == 2,
+            "Map pipeline contains a non-narrow operator");
+        auto &join = op->Cast<d::LogicalComparisonJoin>();
+        const auto left = native_fragment_sources(*op->children[0]);
+        const auto right = native_fragment_sources(*op->children[1]);
+        const auto contains_probe = [&](const auto &sources) {
+            return std::any_of(sources.begin(), sources.end(), [&](const auto &source) { return source.port == probe; });
+        };
+        const bool lp = contains_probe(left), rp = contains_probe(right);
+        require(lp != rp, "Map pipeline must have one probe occurrence");
+        const size_t stream = lp ? 0 : 1, build = 1 - stream;
+        std::vector<uint32_t> ports;
+        require(row_local(*op->children[build], ports) && ports.size() == 1 &&
+            expected.count(ports.front()) && used.insert(ports.front()).second,
+            "Map pipeline requires distinct complete build leaves");
+        using J = d::JoinType;
+        require(build == 0 ? (join.join_type == J::INNER || join.join_type == J::RIGHT) :
+            (join.join_type == J::INNER || join.join_type == J::LEFT || join.join_type == J::SEMI || join.join_type == J::ANTI),
+            "Map pipeline Join build side is illegal");
+        require(std::any_of(join.conditions.begin(), join.conditions.end(), [](const auto &condition) {
+            return condition.IsComparison() && (condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ||
+                condition.GetComparisonType() == d::ExpressionType::COMPARE_NOT_DISTINCT_FROM) &&
+                condition.GetLHS().GetReturnType() == condition.GetRHS().GetReturnType() &&
+                native_join_hash_type(condition.GetLHS().GetReturnType(), true);
+        }), "Map pipeline lacks an eligible equi key");
+        return self(self, *op->children[stream]);
+    };
+    auto *stream = &root;
+    // A map-side partial aggregate is a local sink, not a distribution boundary.
+    // Complete/global aggregates still require their existing grouping proof.
+    while (stream->type == d::LogicalOperatorType::LOGICAL_PROJECTION && stream->children.size() == 1)
+        stream = stream->children.front().get();
+    if (native_partial_aggregate(*stream)) stream = stream->children.front().get();
+    require(walk(walk, *stream) && used == expected, "Map pipeline input domain mismatch");
+    NativePartitionContract result;
+    result.scope = NativePartitionScope::MapPipeline; result.probe_port = probe;
+    result.build_ports.assign(expected.begin(), expected.end());
+    return result;
+}
 NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles) {
     auto *op = &root;
     while (op->type == d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size() == 1) op = op->children[0].get();
@@ -1000,6 +1064,16 @@ NativeFragment serialize_native_hash_lineage_fragment(d::Connection &connection,
 }
 NativeFragment serialize_native_range_fragment(d::Connection &connection,NativeLogicalPlan &plan,const NativeRangeContract &range) {return serialize_fragment(connection,plan,range);}
 
+NativeFragment serialize_native_map_fragment(d::Connection &connection, NativeLogicalPlan &plan,
+    uint32_t probe, const std::vector<uint32_t> &builds) {
+    auto result = serialize_native_fragment(connection, plan);
+    require(!result.generators && !result.subqueries && !result.values && !result.any_join &&
+        !result.set_operations && !result.window && !result.composition,
+        "Map pipeline requires a clean ordinary graph");
+    result.partitioning = map_contract(*plan.root, probe, builds);
+    result.join_keys = true;
+    return result;
+}
 NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
     auto result=serialize_native_fragment(connection,plan);
     require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && !result.state_codec,"native Broadcast requires clean ordinary Join graph");
@@ -1095,7 +1169,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition=*complete;
         }
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
-        if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
+        if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
+            require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
+            actual_partition = map_contract(*root, fragment.partitioning->probe_port, fragment.partitioning->build_ports);
+        } else if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
             require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");
             actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);
         } else if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartitionedNestedLoopJoin) {
@@ -1109,7 +1186,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.join_keys && !fragment.topn && !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"native Skew requires clean ordinary graph capability");
             actual_partition=skew_contract(*root);
         }
-        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::SkewJoin){
+        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline && actual_partition.scope!=NativePartitionScope::SkewJoin){
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");

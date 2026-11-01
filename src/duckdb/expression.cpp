@@ -39,7 +39,9 @@ template <class Function> auto with_binding(Function &&function) {
     if (binding_context) return function(*binding_context);
     // Normal execution borrows its existing context; this fallback is only
     // for descriptor builders outside an execution connection (e.g. fixtures).
-    thread_local MetadataBinding metadata;
+    // Descriptor-only fallback owns its database for this call. Do not retain
+    // DuckDB connections into thread-local teardown after execution resources.
+    MetadataBinding metadata;
     using Result = decltype(function(*metadata.connection->context));
     std::optional<Result> result;
     metadata.connection->context->RunFunctionInTransaction([&] {
