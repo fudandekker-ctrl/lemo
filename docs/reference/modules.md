@@ -340,6 +340,8 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 只执行 NativeTaskFragment。LocalPlan 图类型、文本/protobuf codec、Worker Adapter、master 旧表投影及旧图 AQE 分支已删除；专属旧测试和 LocalPlan 测试注册一并删除，不建立测试转译器。当前原生故障 fixture 继续调用生产绑定和编码接口。
 
+旧图专用的 protobuf Expression/ExpressionKindValue、IndexList 和无消费者的 DeferredErrorCode 已删除；ScalarContract 不再携带旧 LocalPlan 版本门槛；仅剩自调用的 expression_requires_acceptance 及专用 requires_acceptance 标记同步删除。当前 owned Expression、原生函数准入与求值边界继续保留。
+
 `worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围的 owned 描述；原生片段直接恢复到 DuckDB，复用现有 Writer、取消及完整发布合同。`TaskOperation::LocalPlan = 9` 仅保留原生 Task 的稳定操作编号和编码拼写，不包含旧图执行能力。
 
 旧 Task v1～v5、携带 protobuf TaskSpec 字段 5/8 的载荷和非空旧执行图槽明确拒绝。旧 LocalPlan 发布请求因此不再支持核对/释放；失败保留原恢复目录与数据，不自动删除或迁移。其他原生历史请求、Catalog 和表格式恢复不由此改变。详见[Task 协议](protocols/task.md)。

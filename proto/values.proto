@@ -2,11 +2,6 @@ syntax = "proto3";
 package cspark.wire;
 // Typed network values. Saved plans and checkpoints have independent codecs.
 enum TypeKindValue { TYPEKIND_BIGINT = 0; TYPEKIND_DECIMAL = 1; TYPEKIND_BOOLEAN = 2; TYPEKIND_VARCHAR = 3; TYPEKIND_DATE = 4; TYPEKIND_INTEGER = 5; TYPEKIND_DOUBLE = 6; TYPEKIND_SMALLINT = 7; TYPEKIND_FLOAT = 8; TYPEKIND_UUID = 9; TYPEKIND_BLOB = 10; TYPEKIND_TIMESTAMP = 11; TYPEKIND_TIME = 12; TYPEKIND_TIMESTAMPTZ = 13; TYPEKIND_TINYINT = 14; TYPEKIND_UTINYINT = 15; TYPEKIND_USMALLINT = 16; TYPEKIND_UINTEGER = 17; TYPEKIND_UBIGINT = 18; }
-enum ExpressionKindValue { EXPRESSIONKIND_COLUMN = 0; EXPRESSIONKIND_INTEGER = 1; EXPRESSIONKIND_NULL = 2; EXPRESSIONKIND_COMPARE = 3; EXPRESSIONKIND_AND = 4; EXPRESSIONKIND_OR = 5; EXPRESSIONKIND_ISNULL = 6; EXPRESSIONKIND_ISNOTNULL = 7; EXPRESSIONKIND_DECIMALLITERAL = 8; EXPRESSIONKIND_DATELITERAL = 9; EXPRESSIONKIND_CAST = 10; EXPRESSIONKIND_MULTIPLY = 11; EXPRESSIONKIND_ADD = 12; EXPRESSIONKIND_SUBTRACT = 13; EXPRESSIONKIND_COALESCE = 14; EXPRESSIONKIND_BOOLEANLITERAL = 15; EXPRESSIONKIND_TEXTLITERAL = 16; EXPRESSIONKIND_DOUBLELITERAL = 17; EXPRESSIONKIND_DIVIDE = 18; EXPRESSIONKIND_CASE = 19; EXPRESSIONKIND_SCALAR = 20; }
-
-
-
-
 
 enum TaskOperationValue {
   TASKOPERATION_UNSPECIFIED = 0;
@@ -29,30 +24,6 @@ message ColumnField {
   DataType type = 3;
   bool nullable = 4;
 }
-message Expression {
-  ExpressionKindValue kind = 1;
-  DataType type = 2;
-  bool nullable = 3;
-  uint32 relation_id = 4;
-  uint32 column_id = 5;
-  string qualifier = 6;
-  string name = 7;
-  int64 integer = 8;
-  repeated Expression children = 9;
-}
-
-
-
-
-
-
-
-
-message IndexList {
-  repeated uint32 values = 1;
-}
-
-
 
 message SourceSnapshot {
   string table_id = 1;

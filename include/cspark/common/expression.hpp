@@ -26,11 +26,9 @@ DataType common_numeric_type(DataType left, DataType right);
 Expression cast_expression(Expression value, DataType target);
 Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right);
 Expression case_expression(std::vector<Expression> children); // WHEN,value,...,ELSE
-// Whitelisted scalar identities, arities and versions are engine-free metadata.
+// Whitelisted scalar identities, arities and families are engine-free metadata.
 enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, PartitionHash, RangeBucket, ScalarSubqueryValue, RegressionPair, SliceBounds, DeferredError, BoundSubquery, BoundParameter };
-// Error categories are data until the owning consumer demands its candidate.
-enum class DeferredErrorCode : int64_t { None = 0, ScalarCardinality = 1, NegativeOffset = 2, NegativeLimit = 3, SeriesZeroStep = 4 };
-struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; bool requires_acceptance; uint32_t min_version = 1; };
+struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; };
 ScalarContract scalar_contract(const std::string &name);
 Expression scalar_expression(const std::string &name, std::vector<Expression> arguments);
 Expression round_even_expression(Expression argument);
@@ -39,5 +37,4 @@ Expression null_expression(DataType type = {});
 Expression comparison_expression(const std::string &op, Expression left, Expression right);
 Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children);
 Expression null_test_expression(Expression child, bool negated);
-bool expression_requires_acceptance(const Expression &expression, unsigned depth = 0);
 } // namespace cspark
